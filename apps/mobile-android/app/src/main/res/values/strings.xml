@@ -125,7 +125,7 @@
     <string name="library_no_paired_machines">No paired machines yet. Pair a computer to sync bots and threads.</string>
 
     <!-- Pairing -->
-    <string name="pairing_title">Pair a GOAT 2 host</string>
+    <string name="pairing_title">Pair a GOAT2 host</string>
     <string name="pairing_add_host">Add host</string>
     <string name="pairing_scan_qr">Scan QR code</string>
     <string name="pairing_paste_link">Paste pairing link</string>

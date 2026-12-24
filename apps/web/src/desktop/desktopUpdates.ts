@@ -6,6 +6,7 @@ import type {
   DesktopUpdateState,
   DesktopUpdateStatus,
   Goat2DesktopBridge,
+  RestartHostResult,
   UpdateActionResult,
 } from "../env.d.ts";
 import { useWebLocale, webT, type WebLocale } from "../i18n/index.ts";
@@ -125,6 +126,8 @@ export interface DesktopUpdatesStore {
   installUpdate(request?: DesktopUpdateInstallRequest): Promise<UpdateActionResult | null>;
   forceQuitAndRelaunch(): Promise<UpdateActionResult | null>;
   openUpdateLog(): Promise<boolean>;
+  /** Null when this app cannot restart its host. */
+  restartHostCore(force: boolean): Promise<RestartHostResult | null>;
   dismissPostUpdateNotice(): Promise<DesktopUpdateState | null>;
   setUpdateChannel(channel: DesktopUpdateChannel): Promise<DesktopUpdateState | null>;
   setInstallPolicy(policy: DesktopUpdateInstallPolicy): Promise<DesktopUpdateState | null>;
@@ -351,6 +354,7 @@ type DesktopUpdatesBridge = Pick<
   | "installUpdate"
   | "forceQuitAndRelaunchUpdate"
   | "openUpdateLog"
+  | "restartHostCore"
   | "dismissPostUpdateNotice"
   | "onUpdateState"
 >;
@@ -430,11 +434,12 @@ export function createDesktopUpdatesStore(
     localCounter += 1;
     const prev = state;
     state = next;
-    // Clear optimistic restart lock once authoritative state advances out of ready/downloaded or reports an install failure.
+    // Clear optimistic restart lock once authoritative state advances out of ready/downloaded or reports a new install
+    // failure (a push about something else still carries the failure the person is retrying).
     if (
       pendingAction !== null &&
       (!isReadyDesktopUpdateStatus(next.status) ||
-        (nextSeq !== null && nextSeq > pendingAction.baselineSeq && next.errorContext === "install"))
+        (nextSeq !== null && nextSeq > pendingAction.baselineSeq && next.errorContext === "install" && prev?.errorContext !== "install"))
     ) {
       pendingAction = null;
     }
@@ -527,7 +532,7 @@ export function createDesktopUpdatesStore(
     const bridge = getBridge();
     if (!bridge?.installUpdate) return null;
     const mode = request?.mode ?? "interactive";
-    const isRestartInitiation = mode === "interactive" || mode === "force";
+    const isRestartInitiation = mode === "interactive" || mode === "force" || mode === "ui-only";
 
     if (isRestartInitiation && pendingAction !== null) {
       return null;
@@ -598,6 +603,16 @@ export function createDesktopUpdatesStore(
     }
   };
 
+  const restartHostCore = async (force: boolean): Promise<RestartHostResult | null> => {
+    const bridge = getBridge();
+    if (!bridge?.restartHostCore) return null;
+    try {
+      return await bridge.restartHostCore(force);
+    } catch (error) {
+      return { kind: "refused", reason: error instanceof Error ? error.message : String(error) };
+    }
+  };
+
   const dismissPostUpdateNotice = async (): Promise<DesktopUpdateState | null> => {
     const bridge = getBridge();
     if (!bridge?.dismissPostUpdateNotice) return null;
@@ -651,6 +666,7 @@ export function createDesktopUpdatesStore(
     installUpdate,
     forceQuitAndRelaunch,
     openUpdateLog,
+    restartHostCore,
     dismissPostUpdateNotice,
     setUpdateChannel,
     setInstallPolicy,
@@ -669,6 +685,7 @@ export interface UseDesktopUpdatesResult {
   readonly installUpdate: DesktopUpdatesStore["installUpdate"];
   readonly forceQuitAndRelaunch: DesktopUpdatesStore["forceQuitAndRelaunch"];
   readonly openUpdateLog: DesktopUpdatesStore["openUpdateLog"];
+  readonly restartHostCore: DesktopUpdatesStore["restartHostCore"];
   readonly dismissPostUpdateNotice: DesktopUpdatesStore["dismissPostUpdateNotice"];
   readonly setUpdateChannel: DesktopUpdatesStore["setUpdateChannel"];
   readonly setInstallPolicy: DesktopUpdatesStore["setInstallPolicy"];
@@ -695,6 +712,7 @@ export function useDesktopUpdates(
     installUpdate: store.installUpdate,
     forceQuitAndRelaunch: store.forceQuitAndRelaunch,
     openUpdateLog: store.openUpdateLog,
+    restartHostCore: store.restartHostCore,
     dismissPostUpdateNotice: store.dismissPostUpdateNotice,
     setUpdateChannel: store.setUpdateChannel,
     setInstallPolicy: store.setInstallPolicy,

@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import org.json.JSONObject
 import si.goat.mobile.features.inbox.InboxUnreadableThreadsStore
+import si.goat.mobile.features.settings.machines.cloudagents.CloudAgentsRules
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 
 /** The scope that lets this phone change threads (RN `AuthOrchestrationOperateScope`). */
@@ -18,6 +19,7 @@ private const val OPERATE_SCOPE = "orchestration:operate"
  * - [softDeleteReceipts]: `host_status.softDeleteReceipts`. False means a delete is permanent.
  * - [remoteThreadCommands]: `host_status.remoteThreadCommands`. The host forwards pin, settle, snooze and
  *   rename to the machine that owns a thread (RN `remoteThreadCommandsCapability`).
+ * - [runsCloudAgents]: the host starts cloud agents with its own accounts, as the shared core reads `host_status`.
  * - [remoteDeleteArchive]: `host_status.remoteDeleteArchive`. The host forwards archive and delete there too.
  */
 internal data class ThreadHostAccess(
@@ -25,6 +27,7 @@ internal data class ThreadHostAccess(
     val softDeleteReceipts: Boolean? = null,
     val remoteThreadCommands: Boolean? = null,
     val remoteDeleteArchive: Boolean = false,
+    val runsCloudAgents: Boolean = false,
     /** `phone_hello.hello`: set when this app and the host speak no common version of the phone wire. */
     val protocolMismatch: HostProtocolMismatch? = null,
 )
@@ -82,6 +85,7 @@ internal object ThreadHostAccessStore {
                     softDeleteReceipts = frame.opt("softDeleteReceipts") as? Boolean,
                     remoteThreadCommands = frame.opt("remoteThreadCommands") == true,
                     remoteDeleteArchive = frame.opt("remoteDeleteArchive") == true,
+                    runsCloudAgents = CloudAgentsRules.core.isAvailable(frame.toString()),
                 )
             }
         }

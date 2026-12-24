@@ -54,6 +54,7 @@ import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadsListClient
+import si.goat.mobile.features.threads.accountIn
 import si.goat.mobile.features.threads.resolveLiveThreadRuntime
 
 /** Sends one request about this thread to the machine that owns it. */
@@ -90,7 +91,7 @@ internal fun ThreadContextRing(coreClient: GoatCoreClient, threadKey: String, on
 /** Why the chosen model cannot take a message, or null. A model the list does not know stays allowed. */
 internal fun unavailableModel(state: ThreadUiState): ComposerModelOption? = ComposerModelOption.resolve(
     state.availableModels, state.composerSelection.modelId, state.composerSelection.providerInstanceId,
-)?.takeIf { it.isUnavailable }
+)?.accountIn(state.composerSelection)?.takeIf { it.isUnavailable }
 
 /**
  * The apps the running agent may control, with the way to end that. A phone may not revoke one app (host-ws

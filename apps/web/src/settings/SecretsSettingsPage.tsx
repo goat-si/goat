@@ -15,6 +15,7 @@ import {
 } from "./projects/styles.tsx";
 import { getSecretsCopy } from "./secrets/copy.ts";
 import { createHostSecretsStore } from "./secrets/hostAdapter.ts";
+import { OnePasswordAccounts } from "./secrets/OnePasswordAccounts.tsx";
 import { SecretCreatePanel } from "./secrets/SecretCreatePanel.tsx";
 import { SecretRowCard } from "./secrets/SecretRowCard.tsx";
 import { SETTINGS_SECRETS_PATH } from "./SettingsMode.tsx";
@@ -310,6 +311,7 @@ export function SecretsSettingsMain({ store }: SecretsSettingsMainProps = {}) {
         </section>
 
         {remoteVault ? null : <PasskeysStatusRow />}
+        <OnePasswordAccounts />
 
         {statusNotice ? (
           <div

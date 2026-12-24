@@ -34,6 +34,7 @@ pub mod peer;
 mod peer_open;
 pub mod pen_delivery;
 pub mod phone;
+mod phones_feed;
 mod preview;
 mod project_pages;
 mod push;
@@ -72,6 +73,7 @@ use self::live_view_control::*;
 pub(crate) use self::live_view_control::{
     admit_peer_browser_control, close_live_view_tab_for_peer,
 };
+use self::phones_feed::*;
 use self::preview::*;
 use self::replay::*;
 pub use self::replay_fold::{THIN_ANSWER_CHARS, fold_settled_turns};

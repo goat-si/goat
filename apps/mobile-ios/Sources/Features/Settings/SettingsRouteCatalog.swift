@@ -53,6 +53,8 @@ public enum SettingsRouteName: String, CaseIterable, Sendable, Hashable {
     case settingsArchive = "SettingsArchive"
     case settingsMemory = "SettingsMemory"
     case settingsProviderAccounts = "SettingsProviderAccounts"
+    /// Native only: the 1Password accounts of one machine.
+    case settingsSecretProviders = "SettingsSecretProviders"
     case settingsEnvironmentNewThreads = "SettingsEnvironmentNewThreads"
     case settingsEnvironmentSourceControl = "SettingsEnvironmentSourceControl"
     case settingsEnvironmentAgentBehavior = "SettingsEnvironmentAgentBehavior"
@@ -106,6 +108,7 @@ public enum SettingsRouteName: String, CaseIterable, Sendable, Hashable {
         case .settingsArchive: return l10n(.threadsArchivedTitle)
         case .settingsMemory: return l10n(.memoryTitle)
         case .settingsProviderAccounts: return isKo ? "공급자 계정" : "Provider accounts"
+        case .settingsSecretProviders: return isKo ? "1Password 계정" : "1Password accounts"
         case .settingsEnvironmentNewThreads: return isKo ? "새 스레드" : "New threads"
         case .settingsEnvironmentSourceControl: return isKo ? "소스 제어" : "Source control"
         case .settingsEnvironmentAgentBehavior: return isKo ? "에이전트 동작" : "Agent behavior"
@@ -152,6 +155,7 @@ public enum SettingsRouteName: String, CaseIterable, Sendable, Hashable {
         case .settingsArchive: "settings/archive"
         case .settingsMemory: "settings/memory"
         case .settingsProviderAccounts: "settings/provider-accounts"
+        case .settingsSecretProviders: "settings/secret-providers"
         case .settingsEnvironmentNewThreads: "settings/new-threads"
         case .settingsEnvironmentSourceControl: "settings/source-control"
         case .settingsEnvironmentAgentBehavior: "settings/agent-behavior"

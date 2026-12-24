@@ -126,7 +126,22 @@ export interface DesktopUpdateRestartPhase {
   readonly stoppingStep?: "pausing_runs" | "flushing_threads" | "closing_helpers" | "swapping";
   readonly preStaged: boolean;
   readonly stalled?: boolean;
+  /** Confirmation only: the running host is proven to work with the new app, so "app only" may be chosen. */
+  readonly uiOnlyAvailable?: boolean;
 }
+
+/** The attached goat2-host is older than the one this app ships and must restart to catch up. */
+export interface DesktopHostCoreState {
+  readonly runningVersion: string;
+  readonly shippedVersion: string;
+  readonly replaceQueued: boolean;
+  readonly busyThreads: number | null;
+}
+
+export type RestartHostResult =
+  | { readonly kind: "replaced" }
+  | { readonly kind: "busy"; readonly busyThreads: number }
+  | { readonly kind: "refused"; readonly reason: string };
 
 export interface DesktopUpdateErrorDetail {
   readonly context: "check" | "download" | "stage" | "restart" | "environment";
@@ -150,7 +165,7 @@ export interface ConfirmUpdateWorkspaceResult {
 }
 
 export interface DesktopUpdateInstallRequest {
-  readonly mode?: "interactive" | "force" | "when-work-finishes" | "cancel";
+  readonly mode?: "interactive" | "force" | "when-work-finishes" | "ui-only" | "cancel";
   readonly attemptId?: string;
 }
 
@@ -192,6 +207,7 @@ export interface DesktopUpdateState {
   readonly restart?: DesktopUpdateRestartPhase | null;
   readonly errorDetail?: DesktopUpdateErrorDetail | null;
   readonly lastAppliedUpdate?: AppliedDesktopUpdateInfo;
+  readonly hostCore?: DesktopHostCoreState | null;
   readonly releaseNotes: readonly DesktopUpdateReleaseNote[];
   readonly omittedReleaseCount: number;
   readonly downloadPercent: number | null;
@@ -485,6 +501,8 @@ export interface Goat2DesktopBridge {
   installUpdate?(request?: DesktopUpdateInstallRequest): Promise<UpdateActionResult>;
   forceQuitAndRelaunchUpdate?(): Promise<UpdateActionResult>;
   openUpdateLog?(): Promise<boolean>;
+  /** "Restart host now". Without force a host with running work is only reported as busy. */
+  restartHostCore?(force: boolean): Promise<RestartHostResult>;
   dismissPostUpdateNotice?(): Promise<DesktopUpdateState>;
   /** The workspace mounted after an update applied (GOAT 1 #3992). Clears the install record and returns applied metadata. */
   confirmUpdateWorkspace?(): Promise<ConfirmUpdateWorkspaceResult | boolean>;

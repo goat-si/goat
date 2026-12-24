@@ -57,6 +57,8 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
 
     private let lock = NSLock()
     private var state = State()
+    /// A phone key of 32 real bytes, for tests that sign or compare it. Set before use.
+    nonisolated(unsafe) var identityNoisePubB64: String?
 
     var wakeCallback: (@Sendable () -> Void)? {
         get { lock.withLock { state.wakeCallback } }
@@ -361,13 +363,13 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
         }
         return PenPhoneIdentityRecord(
             noiseKeyB64: "bG9jYWxub2lzZWtleQ-\(idx)",
-            noisePubB64: "bm9pc2VwdWI-\(idx)",
+            noisePubB64: identityNoisePubB64 ?? "bm9pc2VwdWI-\(idx)",
             signPubB64: "c2lnbnB1Yg-\(idx)"
         )
     }
 
     func phoneIdentity(fromNoiseKeyB64 noiseKeyB64: String) throws -> PenPhoneIdentityRecord {
-        PenPhoneIdentityRecord(noiseKeyB64: noiseKeyB64, noisePubB64: "bm9pc2VwdWI", signPubB64: "c2lnbnB1Yg")
+        PenPhoneIdentityRecord(noiseKeyB64: noiseKeyB64, noisePubB64: identityNoisePubB64 ?? "bm9pc2VwdWI", signPubB64: "c2lnbnB1Yg")
     }
 
     func pairOpen(request: PenPairingDialRequest) throws -> PenPairingOpenedRecord {

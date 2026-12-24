@@ -49,6 +49,7 @@ import si.goat.mobile.features.pairing.pairing.ConnectionHopResult
 import si.goat.mobile.features.pairing.pairing.EnvironmentMachineKind
 import si.goat.mobile.designsystem.theme.GoatTheme
 import java.util.Locale
+import si.goat.mobile.designsystem.l10n.appCopy
 
 private fun hopMark(result: ConnectionHopResult): String = when (result) {
     ConnectionHopResult.OK -> "✓"
@@ -124,6 +125,7 @@ fun ConnectionDiagnosisDetails(
     diagnosis: ConnectionDiagnosis,
     modifier: Modifier = Modifier,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val context = LocalContext.current
     val hapticFeedback = LocalHapticFeedback.current
@@ -149,7 +151,7 @@ fun ConnectionDiagnosisDetails(
 
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
-                text = "What to try",
+                text = tr("What to try"),
                 style = PairingText.sm.copy(fontWeight = FontWeight.SemiBold),
                 color = colors.foreground,
             )
@@ -178,14 +180,14 @@ fun ConnectionDiagnosisDetails(
         }
 
         PairingPill(
-            label = "Copy diagnostics",
+            label = tr("Copy diagnostics"),
             icon = Icons.Rounded.ContentCopy,
             tone = PairingPillTone.Secondary,
             onClick = {
                 copyTextToClipboardWithHaptic(
                     context = context,
                     hapticFeedback = hapticFeedback,
-                    label = "$hostLabel connection diagnostics",
+                    label = tr("$hostLabel connection diagnostics"),
                     text = diagnosis.copyText,
                 )
             },
@@ -193,7 +195,7 @@ fun ConnectionDiagnosisDetails(
 
         if (moreInfoUrl != null) {
             PairingPill(
-                label = "More info",
+                label = tr("More info"),
                 icon = Icons.AutoMirrored.Rounded.OpenInNew,
                 tone = PairingPillTone.Secondary,
                 onClick = { openExternalUrl(context, moreInfoUrl) },
@@ -226,6 +228,7 @@ internal fun EnvironmentStatusLine(
     expanded: Boolean,
     onToggle: () -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val statusColor = if (isFailure) colors.danger else colors.foregroundMuted
     val maxLines = if (expanded) Int.MAX_VALUE else 1
@@ -240,10 +243,11 @@ internal fun EnvironmentStatusLine(
                 text = traceId,
             )
         }
-        val annotated = remember(statusLabel, traceId) {
+        val traceIdLabel = tr("Trace ID:")
+        val annotated = remember(statusLabel, traceId, traceIdLabel) {
             buildAnnotatedString {
                 append(statusLabel)
-                append(" Trace ID: ")
+                append(" $traceIdLabel ")
                 withStyle(SpanStyle(textDecoration = TextDecoration.Underline)) {
                     append(traceId)
                 }
@@ -258,9 +262,9 @@ internal fun EnvironmentStatusLine(
             modifier = Modifier
                 .semantics {
                     contentDescription =
-                        "$statusLabel. Copy trace ID $traceId. Long press to copy the trace ID"
+                        tr("$statusLabel. Copy trace ID $traceId. Long press to copy the trace ID")
                     customActions = listOf(
-                        CustomAccessibilityAction(label = "Copy trace ID") {
+                        CustomAccessibilityAction(label = tr("Copy trace ID")) {
                             copyTraceId()
                             true
                         },
@@ -269,7 +273,7 @@ internal fun EnvironmentStatusLine(
                 .combinedClickable(
                     onClick = onToggle,
                     onLongClick = copyTraceId,
-                    onLongClickLabel = "Copy trace ID",
+                    onLongClickLabel = tr("Copy trace ID"),
                 ),
         )
     } else {

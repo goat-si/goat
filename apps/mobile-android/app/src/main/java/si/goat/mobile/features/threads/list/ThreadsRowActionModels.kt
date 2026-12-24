@@ -122,6 +122,8 @@ data class ThreadRowMenuEntry(
     val checked: Boolean = false,
     val children: List<ThreadRowMenuEntry> = emptyList(),
     @param:StringRes val titleRes: Int? = null,
+    /** [title] is a name a person chose, so it is never translated. */
+    val titleIsName: Boolean = false,
 )
 
 internal data class ThreadRowActionContext(

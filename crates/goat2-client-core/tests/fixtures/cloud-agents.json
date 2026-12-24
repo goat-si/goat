@@ -1,0 +1,1953 @@
+{
+  "available": [
+    {
+      "expect": true,
+      "status": {
+        "cloudAgents": true,
+        "type": "host_status"
+      }
+    },
+    {
+      "expect": false,
+      "status": {
+        "cloudAgents": false,
+        "type": "host_status"
+      }
+    },
+    {
+      "expect": false,
+      "status": {
+        "type": "host_status"
+      }
+    },
+    {
+      "expect": false,
+      "status": {
+        "cloudAgents": "true",
+        "type": "host_status"
+      }
+    }
+  ],
+  "description": "Cloud agents on a phone. tests/cloud_agents_golden.rs, the FFI tests, the Swift tests and the Kotlin tests replay it.",
+  "overview": {
+    "kind": "overview",
+    "providers": [
+      {
+        "accounts": [
+          {
+            "displayName": "Work",
+            "providerInstanceId": "devin-2",
+            "state": "ready"
+          }
+        ],
+        "available": true,
+        "capabilities": {
+          "githubAccess": "provider_app",
+          "keepAwake": true,
+          "models": [],
+          "operatingSystems": [
+            "linux"
+          ],
+          "resourceSamples": true,
+          "sleep": true,
+          "spendingLimit": true,
+          "steer": true,
+          "vmPresets": []
+        },
+        "providerId": "devinCloud",
+        "selectedInstanceId": "devin-2"
+      },
+      {
+        "accounts": [
+          {
+            "providerInstanceId": "grok",
+            "state": "ready"
+          }
+        ],
+        "available": true,
+        "capabilities": {
+          "githubAccess": "provider_app",
+          "keepAwake": false,
+          "models": [],
+          "operatingSystems": [
+            "linux"
+          ],
+          "resourceSamples": true,
+          "sleep": false,
+          "spendingLimit": false,
+          "steer": true,
+          "vmPresets": []
+        },
+        "providerId": "grokCloud"
+      },
+      {
+        "accounts": [],
+        "available": false,
+        "providerId": "codexCloud"
+      }
+    ]
+  },
+  "preflights": [
+    {
+      "expect": {
+        "data": {
+          "checkedAt": "2026-12-24T00:00:00Z",
+          "providerId": "devinCloud",
+          "providerInstanceId": "devin-2",
+          "reachable": 1,
+          "repos": [
+            {
+              "access": "accessible",
+              "branch": "main",
+              "repository": "github.com/acme/app",
+              "state": "ready"
+            }
+          ],
+          "state": "ready",
+          "total": 1
+        }
+      },
+      "name": "ready",
+      "result": {
+        "kind": "preflight",
+        "preflight": {
+          "cached": false,
+          "checkedAt": "2026-12-24T00:00:00Z",
+          "providerId": "devinCloud",
+          "providerInstanceId": "devin-2",
+          "repoResults": [
+            {
+              "access": "accessible",
+              "branch": "main",
+              "repository": "github.com/acme/app",
+              "visibility": "private"
+            }
+          ],
+          "repoVisibility": "private",
+          "suggestedAlternatives": []
+        }
+      }
+    },
+    {
+      "expect": {
+        "data": {
+          "checkedAt": "2026-12-24T00:00:00Z",
+          "providerId": "devinCloud",
+          "providerInstanceId": "devin-2",
+          "reachable": 1,
+          "repos": [
+            {
+              "access": "accessible",
+              "branch": "main",
+              "repository": "github.com/acme/app",
+              "state": "ready"
+            },
+            {
+              "access": "reauth_or_install_needed",
+              "actionUrl": "https://github.com/apps/example/installations/new",
+              "branch": "main",
+              "repository": "github.com/acme/web",
+              "state": "blocked"
+            }
+          ],
+          "retryAt": "2026-12-24T00:01:00Z",
+          "state": "blocked",
+          "total": 2,
+          "useInstead": "devin-3"
+        }
+      },
+      "name": "blocked with another account",
+      "result": {
+        "kind": "preflight",
+        "preflight": {
+          "cached": false,
+          "checkedAt": "2026-12-24T00:00:00Z",
+          "providerId": "devinCloud",
+          "providerInstanceId": "devin-2",
+          "repoResults": [
+            {
+              "access": "accessible",
+              "branch": "main",
+              "repository": "github.com/acme/app",
+              "visibility": "private"
+            },
+            {
+              "access": "reauth_or_install_needed",
+              "actionUrl": "https://github.com/apps/example/installations/new",
+              "branch": "main",
+              "repository": "github.com/acme/web",
+              "visibility": "private"
+            }
+          ],
+          "repoVisibility": "private",
+          "retryAt": "2026-12-24T00:01:00Z",
+          "suggestedAlternatives": [
+            {
+              "coversAll": true,
+              "missingRepos": [],
+              "providerId": "devinCloud",
+              "providerInstanceId": "devin-3"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "expect": {
+        "data": {
+          "checkedAt": "2026-12-24T00:00:00Z",
+          "providerId": "devinCloud",
+          "providerInstanceId": "devin-2",
+          "reachable": 0,
+          "repos": [
+            {
+              "access": "sso_authorization_required",
+              "branch": "main",
+              "repository": "github.com/acme/app",
+              "state": "blocked"
+            }
+          ],
+          "state": "blocked",
+          "total": 1
+        }
+      },
+      "name": "sso_authorization_required",
+      "result": {
+        "kind": "preflight",
+        "preflight": {
+          "cached": false,
+          "checkedAt": "2026-12-24T00:00:00Z",
+          "providerId": "devinCloud",
+          "providerInstanceId": "devin-2",
+          "repoResults": [
+            {
+              "access": "sso_authorization_required",
+              "branch": "main",
+              "repository": "github.com/acme/app",
+              "visibility": "private"
+            }
+          ],
+          "repoVisibility": "private",
+          "suggestedAlternatives": []
+        }
+      }
+    },
+    {
+      "expect": {
+        "data": {
+          "checkedAt": "2026-12-24T00:00:00Z",
+          "providerId": "devinCloud",
+          "providerInstanceId": "devin-2",
+          "reachable": 0,
+          "repos": [
+            {
+              "access": "org_mismatch_or_restricted",
+              "branch": "main",
+              "repository": "github.com/acme/app",
+              "state": "blocked"
+            }
+          ],
+          "state": "blocked",
+          "total": 1
+        }
+      },
+      "name": "org_mismatch_or_restricted",
+      "result": {
+        "kind": "preflight",
+        "preflight": {
+          "cached": false,
+          "checkedAt": "2026-12-24T00:00:00Z",
+          "providerId": "devinCloud",
+          "providerInstanceId": "devin-2",
+          "repoResults": [
+            {
+              "access": "org_mismatch_or_restricted",
+              "branch": "main",
+              "repository": "github.com/acme/app",
+              "visibility": "private"
+            }
+          ],
+          "repoVisibility": "private",
+          "suggestedAlternatives": []
+        }
+      }
+    },
+    {
+      "expect": {
+        "data": {
+          "checkedAt": "2026-12-24T00:00:00Z",
+          "providerId": "devinCloud",
+          "providerInstanceId": "devin-2",
+          "reachable": 0,
+          "repos": [
+            {
+              "access": "no_github_remote",
+              "branch": "main",
+              "repository": "github.com/acme/app",
+              "state": "blocked"
+            }
+          ],
+          "state": "blocked",
+          "total": 1
+        }
+      },
+      "name": "no_github_remote",
+      "result": {
+        "kind": "preflight",
+        "preflight": {
+          "cached": false,
+          "checkedAt": "2026-12-24T00:00:00Z",
+          "providerId": "devinCloud",
+          "providerInstanceId": "devin-2",
+          "repoResults": [
+            {
+              "access": "no_github_remote",
+              "branch": "main",
+              "repository": "github.com/acme/app",
+              "visibility": "private"
+            }
+          ],
+          "repoVisibility": "private",
+          "suggestedAlternatives": []
+        }
+      }
+    },
+    {
+      "expect": {
+        "data": {
+          "checkedAt": "2026-12-24T00:00:00Z",
+          "providerId": "devinCloud",
+          "providerInstanceId": "devin-2",
+          "reachable": 0,
+          "repos": [
+            {
+              "access": "branch_not_on_remote",
+              "branch": "main",
+              "repository": "github.com/acme/app",
+              "state": "blocked"
+            }
+          ],
+          "state": "blocked",
+          "total": 1
+        }
+      },
+      "name": "branch_not_on_remote",
+      "result": {
+        "kind": "preflight",
+        "preflight": {
+          "cached": false,
+          "checkedAt": "2026-12-24T00:00:00Z",
+          "providerId": "devinCloud",
+          "providerInstanceId": "devin-2",
+          "repoResults": [
+            {
+              "access": "branch_not_on_remote",
+              "branch": "main",
+              "repository": "github.com/acme/app",
+              "visibility": "private"
+            }
+          ],
+          "repoVisibility": "private",
+          "suggestedAlternatives": []
+        }
+      }
+    },
+    {
+      "expect": {
+        "data": {
+          "checkedAt": "2026-12-24T00:00:00Z",
+          "providerId": "devinCloud",
+          "providerInstanceId": "devin-2",
+          "reachable": 0,
+          "repos": [
+            {
+              "access": "scratch_only",
+              "branch": "main",
+              "repository": "github.com/acme/app",
+              "state": "blocked"
+            }
+          ],
+          "state": "blocked",
+          "total": 1
+        }
+      },
+      "name": "scratch_only",
+      "result": {
+        "kind": "preflight",
+        "preflight": {
+          "cached": false,
+          "checkedAt": "2026-12-24T00:00:00Z",
+          "providerId": "devinCloud",
+          "providerInstanceId": "devin-2",
+          "repoResults": [
+            {
+              "access": "scratch_only",
+              "branch": "main",
+              "repository": "github.com/acme/app",
+              "visibility": "private"
+            }
+          ],
+          "repoVisibility": "private",
+          "suggestedAlternatives": []
+        }
+      }
+    },
+    {
+      "expect": {
+        "data": {
+          "checkedAt": "2026-12-24T00:00:00Z",
+          "providerId": "devinCloud",
+          "providerInstanceId": "devin-2",
+          "reachable": 0,
+          "repos": [
+            {
+              "access": "unknown_unverified",
+              "branch": "main",
+              "repository": "github.com/acme/app",
+              "state": "unverified"
+            }
+          ],
+          "state": "unverified",
+          "total": 1
+        }
+      },
+      "name": "unknown_unverified",
+      "result": {
+        "kind": "preflight",
+        "preflight": {
+          "cached": false,
+          "checkedAt": "2026-12-24T00:00:00Z",
+          "providerId": "devinCloud",
+          "providerInstanceId": "devin-2",
+          "repoResults": [
+            {
+              "access": "unknown_unverified",
+              "branch": "main",
+              "repository": "github.com/acme/app",
+              "visibility": "private"
+            }
+          ],
+          "repoVisibility": "private",
+          "suggestedAlternatives": []
+        }
+      }
+    },
+    {
+      "expect": {
+        "data": {
+          "checkedAt": "2026-12-24T00:00:00Z",
+          "providerId": "devinCloud",
+          "providerInstanceId": "devin-2",
+          "reachable": 0,
+          "repos": [
+            {
+              "access": "unrecognized",
+              "branch": "main",
+              "repository": "github.com/acme/app",
+              "state": "unverified"
+            }
+          ],
+          "state": "unverified",
+          "total": 1
+        }
+      },
+      "name": "a_newer_answer",
+      "result": {
+        "kind": "preflight",
+        "preflight": {
+          "cached": false,
+          "checkedAt": "2026-12-24T00:00:00Z",
+          "providerId": "devinCloud",
+          "providerInstanceId": "devin-2",
+          "repoResults": [
+            {
+              "access": "a_newer_answer",
+              "branch": "main",
+              "repository": "github.com/acme/app",
+              "visibility": "private"
+            }
+          ],
+          "repoVisibility": "private",
+          "suggestedAlternatives": []
+        }
+      }
+    }
+  ],
+  "projections": [
+    {
+      "expect": {
+        "data": {
+          "needsYou": 4,
+          "nextCursor": "next",
+          "sessions": [
+            {
+              "accountName": "Work",
+              "actions": [
+                {
+                  "action": "wake",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "not_asleep",
+                  "wakes": true
+                },
+                {
+                  "action": "raise_budget",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "not_at_limit",
+                  "wakes": true
+                },
+                {
+                  "action": "sleep",
+                  "available": false,
+                  "reason": "not_ready",
+                  "wakes": false
+                },
+                {
+                  "action": "keep_awake",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "not_ready",
+                  "wakes": false
+                },
+                {
+                  "action": "cancel_keep_awake",
+                  "available": false,
+                  "reason": "not_ready",
+                  "wakes": false
+                },
+                {
+                  "action": "stop",
+                  "available": true,
+                  "confirm": "ends_session",
+                  "wakes": false
+                }
+              ],
+              "badge": {
+                "key": "submitting",
+                "tone": "working"
+              },
+              "createdAt": "2026-12-24T00:00:00Z",
+              "id": "submitting",
+              "keepAwake": false,
+              "providerId": "devinCloud",
+              "providerInstanceId": "devin-2",
+              "updatedAt": "2026-12-24T00:05:00Z"
+            },
+            {
+              "accountName": "Work",
+              "actions": [
+                {
+                  "action": "wake",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "not_asleep",
+                  "wakes": true
+                },
+                {
+                  "action": "raise_budget",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "not_at_limit",
+                  "wakes": true
+                },
+                {
+                  "action": "sleep",
+                  "available": false,
+                  "reason": "not_ready",
+                  "wakes": false
+                },
+                {
+                  "action": "keep_awake",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "not_ready",
+                  "wakes": false
+                },
+                {
+                  "action": "cancel_keep_awake",
+                  "available": false,
+                  "reason": "not_ready",
+                  "wakes": false
+                },
+                {
+                  "action": "stop",
+                  "available": true,
+                  "confirm": "ends_session",
+                  "wakes": false
+                }
+              ],
+              "badge": {
+                "key": "booting",
+                "tone": "working"
+              },
+              "createdAt": "2026-12-24T00:00:00Z",
+              "id": "booting",
+              "keepAwake": false,
+              "providerId": "devinCloud",
+              "providerInstanceId": "devin-2",
+              "updatedAt": "2026-12-24T00:05:00Z"
+            },
+            {
+              "accountName": "Work",
+              "actions": [
+                {
+                  "action": "wake",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "not_asleep",
+                  "wakes": true
+                },
+                {
+                  "action": "raise_budget",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "not_at_limit",
+                  "wakes": true
+                },
+                {
+                  "action": "sleep",
+                  "available": true,
+                  "wakes": false
+                },
+                {
+                  "action": "keep_awake",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "already_on",
+                  "wakes": false
+                },
+                {
+                  "action": "cancel_keep_awake",
+                  "available": true,
+                  "wakes": false
+                },
+                {
+                  "action": "stop",
+                  "available": true,
+                  "confirm": "ends_session",
+                  "wakes": false
+                }
+              ],
+              "badge": {
+                "key": "running",
+                "tone": "working"
+              },
+              "branch": "main",
+              "createdAt": "2026-12-24T00:00:00Z",
+              "id": "running",
+              "keepAwake": true,
+              "maxCostCents": 500,
+              "message": "Running the tests",
+              "providerId": "devinCloud",
+              "providerInstanceId": "devin-2",
+              "repository": "github.com/acme/app",
+              "resources": {
+                "at": "2026-12-24T00:05:00Z",
+                "cpuPercent": 40,
+                "memoryPercent": 55
+              },
+              "spentCents": 120,
+              "title": "Fix the parser",
+              "updatedAt": "2026-12-24T00:05:00Z",
+              "url": "https://app.devin.ai/sessions/p-running"
+            },
+            {
+              "accountName": "Work",
+              "actions": [
+                {
+                  "action": "wake",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "not_asleep",
+                  "wakes": true
+                },
+                {
+                  "action": "raise_budget",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "not_at_limit",
+                  "wakes": true
+                },
+                {
+                  "action": "sleep",
+                  "available": true,
+                  "wakes": false
+                },
+                {
+                  "action": "keep_awake",
+                  "available": true,
+                  "confirm": "costs_money",
+                  "wakes": false
+                },
+                {
+                  "action": "cancel_keep_awake",
+                  "available": false,
+                  "reason": "already_off",
+                  "wakes": false
+                },
+                {
+                  "action": "stop",
+                  "available": true,
+                  "confirm": "ends_session",
+                  "wakes": false
+                }
+              ],
+              "badge": {
+                "key": "waiting_input",
+                "tone": "needs_you"
+              },
+              "createdAt": "2026-12-24T00:00:00Z",
+              "id": "waiting",
+              "keepAwake": false,
+              "message": "Which branch should I use?",
+              "providerId": "devinCloud",
+              "providerInstanceId": "devin-2",
+              "title": "테스트 정리",
+              "updatedAt": "2026-12-24T00:05:00Z"
+            },
+            {
+              "accountName": "Work",
+              "actions": [
+                {
+                  "action": "wake",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "not_asleep",
+                  "wakes": true
+                },
+                {
+                  "action": "raise_budget",
+                  "available": true,
+                  "confirm": "costs_money",
+                  "wakes": true
+                },
+                {
+                  "action": "sleep",
+                  "available": true,
+                  "wakes": false
+                },
+                {
+                  "action": "keep_awake",
+                  "available": true,
+                  "confirm": "costs_money",
+                  "wakes": false
+                },
+                {
+                  "action": "cancel_keep_awake",
+                  "available": false,
+                  "reason": "already_off",
+                  "wakes": false
+                },
+                {
+                  "action": "stop",
+                  "available": true,
+                  "confirm": "ends_session",
+                  "wakes": false
+                }
+              ],
+              "badge": {
+                "key": "budget_paused",
+                "tone": "needs_you"
+              },
+              "createdAt": "2026-12-24T00:00:00Z",
+              "id": "budget",
+              "keepAwake": false,
+              "maxCostCents": 500,
+              "providerId": "devinCloud",
+              "providerInstanceId": "devin-2",
+              "spentCents": 500,
+              "updatedAt": "2026-12-24T00:05:00Z"
+            },
+            {
+              "accountName": "Work",
+              "actions": [
+                {
+                  "action": "wake",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "not_asleep",
+                  "wakes": true
+                },
+                {
+                  "action": "raise_budget",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "not_at_limit",
+                  "wakes": true
+                },
+                {
+                  "action": "sleep",
+                  "available": true,
+                  "wakes": false
+                },
+                {
+                  "action": "keep_awake",
+                  "available": true,
+                  "confirm": "costs_money",
+                  "wakes": false
+                },
+                {
+                  "action": "cancel_keep_awake",
+                  "available": false,
+                  "reason": "already_off",
+                  "wakes": false
+                },
+                {
+                  "action": "stop",
+                  "available": true,
+                  "confirm": "ends_session",
+                  "wakes": false
+                }
+              ],
+              "badge": {
+                "key": "pr_ready",
+                "tone": "done"
+              },
+              "createdAt": "2026-12-24T00:00:00Z",
+              "id": "pr",
+              "keepAwake": false,
+              "providerId": "devinCloud",
+              "providerInstanceId": "devin-2",
+              "pullRequestUrl": "https://github.com/acme/app/pull/7",
+              "updatedAt": "2026-12-24T00:05:00Z"
+            },
+            {
+              "accountName": "Work",
+              "actions": [
+                {
+                  "action": "wake",
+                  "available": true,
+                  "confirm": "costs_money",
+                  "wakes": true
+                },
+                {
+                  "action": "raise_budget",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "not_at_limit",
+                  "wakes": true
+                },
+                {
+                  "action": "sleep",
+                  "available": false,
+                  "reason": "asleep",
+                  "wakes": false
+                },
+                {
+                  "action": "keep_awake",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "asleep",
+                  "wakes": false
+                },
+                {
+                  "action": "cancel_keep_awake",
+                  "available": false,
+                  "reason": "already_off",
+                  "wakes": false
+                },
+                {
+                  "action": "stop",
+                  "available": true,
+                  "confirm": "ends_session",
+                  "wakes": false
+                }
+              ],
+              "badge": {
+                "key": "sleeping",
+                "tone": "quiet"
+              },
+              "createdAt": "2026-12-24T00:00:00Z",
+              "id": "sleeping",
+              "keepAwake": false,
+              "providerId": "devinCloud",
+              "providerInstanceId": "devin-2",
+              "updatedAt": "2026-12-24T00:05:00Z"
+            },
+            {
+              "accountName": "Work",
+              "actions": [
+                {
+                  "action": "wake",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "ended",
+                  "wakes": true
+                },
+                {
+                  "action": "raise_budget",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "ended",
+                  "wakes": true
+                },
+                {
+                  "action": "sleep",
+                  "available": false,
+                  "reason": "ended",
+                  "wakes": false
+                },
+                {
+                  "action": "keep_awake",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "ended",
+                  "wakes": false
+                },
+                {
+                  "action": "cancel_keep_awake",
+                  "available": false,
+                  "reason": "ended",
+                  "wakes": false
+                },
+                {
+                  "action": "stop",
+                  "available": false,
+                  "confirm": "ends_session",
+                  "reason": "ended",
+                  "wakes": false
+                }
+              ],
+              "badge": {
+                "key": "expired",
+                "tone": "quiet"
+              },
+              "createdAt": "2026-12-24T00:00:00Z",
+              "id": "expired",
+              "keepAwake": false,
+              "providerId": "devinCloud",
+              "providerInstanceId": "devin-2",
+              "updatedAt": "2026-12-24T00:05:00Z"
+            },
+            {
+              "accountName": "Work",
+              "actions": [
+                {
+                  "action": "wake",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "ended",
+                  "wakes": true
+                },
+                {
+                  "action": "raise_budget",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "ended",
+                  "wakes": true
+                },
+                {
+                  "action": "sleep",
+                  "available": false,
+                  "reason": "ended",
+                  "wakes": false
+                },
+                {
+                  "action": "keep_awake",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "ended",
+                  "wakes": false
+                },
+                {
+                  "action": "cancel_keep_awake",
+                  "available": false,
+                  "reason": "ended",
+                  "wakes": false
+                },
+                {
+                  "action": "stop",
+                  "available": false,
+                  "confirm": "ends_session",
+                  "reason": "ended",
+                  "wakes": false
+                }
+              ],
+              "badge": {
+                "key": "failed",
+                "tone": "failed"
+              },
+              "createdAt": "2026-12-24T00:00:00Z",
+              "id": "failed",
+              "keepAwake": false,
+              "message": "The machine stopped.",
+              "providerId": "devinCloud",
+              "providerInstanceId": "devin-2",
+              "updatedAt": "2026-12-24T00:05:00Z"
+            },
+            {
+              "accountName": "Work",
+              "actions": [
+                {
+                  "action": "wake",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "state_unknown",
+                  "wakes": true
+                },
+                {
+                  "action": "raise_budget",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "state_unknown",
+                  "wakes": true
+                },
+                {
+                  "action": "sleep",
+                  "available": false,
+                  "reason": "state_unknown",
+                  "wakes": false
+                },
+                {
+                  "action": "keep_awake",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "state_unknown",
+                  "wakes": false
+                },
+                {
+                  "action": "cancel_keep_awake",
+                  "available": false,
+                  "reason": "state_unknown",
+                  "wakes": false
+                },
+                {
+                  "action": "stop",
+                  "available": true,
+                  "confirm": "ends_session",
+                  "wakes": false
+                }
+              ],
+              "badge": {
+                "key": "unrecognized",
+                "tone": "quiet"
+              },
+              "createdAt": "2026-12-24T00:00:00Z",
+              "id": "newer",
+              "keepAwake": false,
+              "notice": "state_unknown",
+              "providerId": "devinCloud",
+              "providerInstanceId": "devin-2",
+              "updatedAt": "2026-12-24T00:05:00Z"
+            },
+            {
+              "accountName": "Work",
+              "actions": [
+                {
+                  "action": "wake",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "not_confirmed",
+                  "wakes": true
+                },
+                {
+                  "action": "raise_budget",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "not_confirmed",
+                  "wakes": true
+                },
+                {
+                  "action": "sleep",
+                  "available": false,
+                  "reason": "not_confirmed",
+                  "wakes": false
+                },
+                {
+                  "action": "keep_awake",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "not_confirmed",
+                  "wakes": false
+                },
+                {
+                  "action": "cancel_keep_awake",
+                  "available": false,
+                  "reason": "not_confirmed",
+                  "wakes": false
+                },
+                {
+                  "action": "stop",
+                  "available": false,
+                  "confirm": "ends_session",
+                  "reason": "not_confirmed",
+                  "wakes": false
+                }
+              ],
+              "badge": {
+                "key": "unconfirmed",
+                "tone": "needs_you"
+              },
+              "createdAt": "2026-12-24T00:00:00Z",
+              "id": "lost",
+              "keepAwake": false,
+              "notice": "check_provider",
+              "providerId": "devinCloud",
+              "providerInstanceId": "devin-2",
+              "updatedAt": "2026-12-24T00:05:00Z",
+              "url": "https://app.devin.ai/"
+            },
+            {
+              "accountName": "Work",
+              "actions": [
+                {
+                  "action": "wake",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "state_unknown",
+                  "wakes": true
+                },
+                {
+                  "action": "raise_budget",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "state_unknown",
+                  "wakes": true
+                },
+                {
+                  "action": "sleep",
+                  "available": false,
+                  "reason": "state_unknown",
+                  "wakes": false
+                },
+                {
+                  "action": "keep_awake",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "state_unknown",
+                  "wakes": false
+                },
+                {
+                  "action": "cancel_keep_awake",
+                  "available": false,
+                  "reason": "state_unknown",
+                  "wakes": false
+                },
+                {
+                  "action": "stop",
+                  "available": true,
+                  "confirm": "ends_session",
+                  "wakes": false
+                }
+              ],
+              "badge": {
+                "key": "unconfirmed",
+                "tone": "needs_you"
+              },
+              "createdAt": "2026-12-24T00:00:00Z",
+              "id": "unconfirmed",
+              "keepAwake": false,
+              "notice": "check_provider",
+              "providerId": "devinCloud",
+              "providerInstanceId": "devin-2",
+              "updatedAt": "2026-12-24T00:05:00Z"
+            },
+            {
+              "actions": [
+                {
+                  "action": "wake",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "not_supported",
+                  "wakes": true
+                },
+                {
+                  "action": "raise_budget",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "not_supported",
+                  "wakes": true
+                },
+                {
+                  "action": "sleep",
+                  "available": false,
+                  "reason": "not_supported",
+                  "wakes": false
+                },
+                {
+                  "action": "keep_awake",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "not_supported",
+                  "wakes": false
+                },
+                {
+                  "action": "cancel_keep_awake",
+                  "available": false,
+                  "reason": "not_supported",
+                  "wakes": false
+                },
+                {
+                  "action": "stop",
+                  "available": true,
+                  "confirm": "ends_session",
+                  "wakes": false
+                }
+              ],
+              "badge": {
+                "key": "sleeping",
+                "tone": "quiet"
+              },
+              "createdAt": "2026-12-24T00:00:00Z",
+              "id": "limited",
+              "keepAwake": false,
+              "providerId": "grokCloud",
+              "providerInstanceId": "grok",
+              "updatedAt": "2026-12-24T00:05:00Z"
+            },
+            {
+              "actions": [
+                {
+                  "action": "wake",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "provider_unavailable",
+                  "wakes": true
+                },
+                {
+                  "action": "raise_budget",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "provider_unavailable",
+                  "wakes": true
+                },
+                {
+                  "action": "sleep",
+                  "available": false,
+                  "reason": "provider_unavailable",
+                  "wakes": false
+                },
+                {
+                  "action": "keep_awake",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "provider_unavailable",
+                  "wakes": false
+                },
+                {
+                  "action": "cancel_keep_awake",
+                  "available": false,
+                  "reason": "provider_unavailable",
+                  "wakes": false
+                },
+                {
+                  "action": "stop",
+                  "available": false,
+                  "confirm": "ends_session",
+                  "reason": "provider_unavailable",
+                  "wakes": false
+                }
+              ],
+              "badge": {
+                "key": "running",
+                "tone": "working"
+              },
+              "createdAt": "2026-12-24T00:00:00Z",
+              "id": "gone",
+              "keepAwake": false,
+              "notice": "provider_unavailable",
+              "providerId": "codexCloud",
+              "providerInstanceId": "codex",
+              "updatedAt": "2026-12-24T00:05:00Z"
+            },
+            {
+              "accountName": "Work",
+              "actions": [
+                {
+                  "action": "wake",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "not_asleep",
+                  "wakes": true
+                },
+                {
+                  "action": "raise_budget",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "not_at_limit",
+                  "wakes": true
+                },
+                {
+                  "action": "sleep",
+                  "available": true,
+                  "wakes": false
+                },
+                {
+                  "action": "keep_awake",
+                  "available": true,
+                  "confirm": "costs_money",
+                  "wakes": false
+                },
+                {
+                  "action": "cancel_keep_awake",
+                  "available": false,
+                  "reason": "already_off",
+                  "wakes": false
+                },
+                {
+                  "action": "stop",
+                  "available": true,
+                  "confirm": "ends_session",
+                  "wakes": false
+                }
+              ],
+              "badge": {
+                "key": "running",
+                "tone": "working"
+              },
+              "createdAt": "2026-12-24T00:00:00Z",
+              "id": "bad-page",
+              "keepAwake": false,
+              "providerId": "devinCloud",
+              "providerInstanceId": "devin-2",
+              "updatedAt": "2026-12-24T00:05:00Z"
+            }
+          ],
+          "working": 5
+        }
+      },
+      "name": "every lifecycle",
+      "overview": true,
+      "result": {
+        "kind": "sessions",
+        "nextCursor": "next",
+        "sessions": [
+          {
+            "createdAt": "2026-12-24T00:00:00Z",
+            "id": "submitting",
+            "lifecycle": "submitting",
+            "providerId": "devinCloud",
+            "providerInstanceId": "devin-2",
+            "sessionId": "p-submitting",
+            "updatedAt": "2026-12-24T00:05:00Z"
+          },
+          {
+            "createdAt": "2026-12-24T00:00:00Z",
+            "id": "booting",
+            "lifecycle": "booting",
+            "providerId": "devinCloud",
+            "providerInstanceId": "devin-2",
+            "sessionId": "p-booting",
+            "updatedAt": "2026-12-24T00:05:00Z"
+          },
+          {
+            "branch": "main",
+            "createdAt": "2026-12-24T00:00:00Z",
+            "id": "running",
+            "keepAwake": true,
+            "lifecycle": "running",
+            "maxCostCents": 500,
+            "message": "Running the tests",
+            "providerId": "devinCloud",
+            "providerInstanceId": "devin-2",
+            "repository": "github.com/acme/app",
+            "resources": {
+              "at": "2026-12-24T00:05:00Z",
+              "cpuPercent": 40,
+              "memoryPercent": 55
+            },
+            "sessionId": "p-running",
+            "spentCents": 120,
+            "title": "Fix the parser",
+            "updatedAt": "2026-12-24T00:05:00Z",
+            "url": "https://app.devin.ai/sessions/p-running"
+          },
+          {
+            "createdAt": "2026-12-24T00:00:00Z",
+            "id": "waiting",
+            "lifecycle": "waiting_input",
+            "message": "Which branch should I use?",
+            "providerId": "devinCloud",
+            "providerInstanceId": "devin-2",
+            "sessionId": "p-waiting",
+            "title": "테스트 정리",
+            "updatedAt": "2026-12-24T00:05:00Z"
+          },
+          {
+            "createdAt": "2026-12-24T00:00:00Z",
+            "id": "budget",
+            "lifecycle": "budget_paused",
+            "maxCostCents": 500,
+            "providerId": "devinCloud",
+            "providerInstanceId": "devin-2",
+            "sessionId": "p-budget",
+            "spentCents": 500,
+            "updatedAt": "2026-12-24T00:05:00Z"
+          },
+          {
+            "createdAt": "2026-12-24T00:00:00Z",
+            "id": "pr",
+            "lifecycle": "pr_ready",
+            "providerId": "devinCloud",
+            "providerInstanceId": "devin-2",
+            "pullRequestUrl": "https://github.com/acme/app/pull/7",
+            "sessionId": "p-pr",
+            "updatedAt": "2026-12-24T00:05:00Z"
+          },
+          {
+            "createdAt": "2026-12-24T00:00:00Z",
+            "id": "sleeping",
+            "lifecycle": "sleeping",
+            "providerId": "devinCloud",
+            "providerInstanceId": "devin-2",
+            "sessionId": "p-sleeping",
+            "updatedAt": "2026-12-24T00:05:00Z"
+          },
+          {
+            "createdAt": "2026-12-24T00:00:00Z",
+            "id": "expired",
+            "keepAwake": true,
+            "lifecycle": "expired",
+            "providerId": "devinCloud",
+            "providerInstanceId": "devin-2",
+            "sessionId": "p-expired",
+            "updatedAt": "2026-12-24T00:05:00Z"
+          },
+          {
+            "createdAt": "2026-12-24T00:00:00Z",
+            "id": "failed",
+            "lifecycle": "failed",
+            "message": "The machine stopped.",
+            "providerId": "devinCloud",
+            "providerInstanceId": "devin-2",
+            "sessionId": "p-failed",
+            "updatedAt": "2026-12-24T00:05:00Z"
+          },
+          {
+            "createdAt": "2026-12-24T00:00:00Z",
+            "id": "newer",
+            "lifecycle": "hibernating",
+            "providerId": "devinCloud",
+            "providerInstanceId": "devin-2",
+            "sessionId": "p-newer",
+            "updatedAt": "2026-12-24T00:05:00Z"
+          },
+          {
+            "createdAt": "2026-12-24T00:00:00Z",
+            "id": "lost",
+            "lifecycle": "unknown",
+            "providerId": "devinCloud",
+            "providerInstanceId": "devin-2",
+            "updatedAt": "2026-12-24T00:05:00Z",
+            "url": "https://app.devin.ai/"
+          },
+          {
+            "createdAt": "2026-12-24T00:00:00Z",
+            "id": "unconfirmed",
+            "lifecycle": "unknown",
+            "providerId": "devinCloud",
+            "providerInstanceId": "devin-2",
+            "sessionId": "p-unconfirmed",
+            "updatedAt": "2026-12-24T00:05:00Z"
+          },
+          {
+            "createdAt": "2026-12-24T00:00:00Z",
+            "id": "limited",
+            "lifecycle": "sleeping",
+            "providerId": "grokCloud",
+            "providerInstanceId": "grok",
+            "sessionId": "p-limited",
+            "updatedAt": "2026-12-24T00:05:00Z"
+          },
+          {
+            "createdAt": "2026-12-24T00:00:00Z",
+            "id": "gone",
+            "lifecycle": "running",
+            "providerId": "codexCloud",
+            "providerInstanceId": "codex",
+            "sessionId": "p-gone",
+            "updatedAt": "2026-12-24T00:05:00Z"
+          },
+          {
+            "createdAt": "2026-12-24T00:00:00Z",
+            "id": "bad-page",
+            "lifecycle": "running",
+            "providerId": "devinCloud",
+            "providerInstanceId": "devin-2",
+            "pullRequestUrl": "https://user:pass@github.com/a/b/pull/1",
+            "sessionId": "p-bad-page",
+            "updatedAt": "2026-12-24T00:05:00Z",
+            "url": "http://app.devin.ai/"
+          }
+        ]
+      }
+    },
+    {
+      "expect": {
+        "data": {
+          "needsYou": 0,
+          "sessions": [
+            {
+              "actions": [
+                {
+                  "action": "wake",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "provider_unavailable",
+                  "wakes": true
+                },
+                {
+                  "action": "raise_budget",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "provider_unavailable",
+                  "wakes": true
+                },
+                {
+                  "action": "sleep",
+                  "available": false,
+                  "reason": "provider_unavailable",
+                  "wakes": false
+                },
+                {
+                  "action": "keep_awake",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "provider_unavailable",
+                  "wakes": false
+                },
+                {
+                  "action": "cancel_keep_awake",
+                  "available": false,
+                  "reason": "provider_unavailable",
+                  "wakes": false
+                },
+                {
+                  "action": "stop",
+                  "available": false,
+                  "confirm": "ends_session",
+                  "reason": "provider_unavailable",
+                  "wakes": false
+                }
+              ],
+              "badge": {
+                "key": "running",
+                "tone": "working"
+              },
+              "createdAt": "2026-12-24T00:00:00Z",
+              "id": "running",
+              "keepAwake": false,
+              "notice": "provider_unavailable",
+              "providerId": "devinCloud",
+              "providerInstanceId": "devin-2",
+              "updatedAt": "2026-12-24T00:05:00Z"
+            }
+          ],
+          "working": 1
+        }
+      },
+      "name": "one session without the overview",
+      "overview": false,
+      "result": {
+        "kind": "session",
+        "session": {
+          "createdAt": "2026-12-24T00:00:00Z",
+          "id": "running",
+          "lifecycle": "running",
+          "providerId": "devinCloud",
+          "providerInstanceId": "devin-2",
+          "sessionId": "p-running",
+          "updatedAt": "2026-12-24T00:05:00Z"
+        }
+      }
+    },
+    {
+      "expect": {
+        "data": {
+          "needsYou": 0,
+          "sessions": [],
+          "working": 0
+        }
+      },
+      "name": "no sessions",
+      "overview": true,
+      "result": {
+        "kind": "sessions",
+        "sessions": []
+      }
+    }
+  ],
+  "requests": [
+    {
+      "expect": {
+        "data": {
+          "control": {
+            "kind": "stop"
+          },
+          "id": "s-1",
+          "kind": "control"
+        }
+      },
+      "step": {
+        "action": "stop",
+        "allowWake": true,
+        "id": "s-1",
+        "kind": "act"
+      }
+    },
+    {
+      "expect": {
+        "data": {
+          "kind": "overview"
+        }
+      },
+      "step": {
+        "kind": "overview"
+      }
+    },
+    {
+      "expect": {
+        "data": {
+          "kind": "sessions",
+          "limit": 30
+        }
+      },
+      "step": {
+        "kind": "list"
+      }
+    },
+    {
+      "expect": {
+        "data": {
+          "cursor": "next",
+          "kind": "sessions",
+          "limit": 30
+        }
+      },
+      "step": {
+        "cursor": "next",
+        "kind": "list"
+      }
+    },
+    {
+      "expect": {
+        "data": {
+          "id": "s-1",
+          "kind": "session"
+        }
+      },
+      "step": {
+        "id": "s-1",
+        "kind": "open"
+      }
+    },
+    {
+      "expect": {
+        "data": {
+          "id": "s-1",
+          "kind": "session",
+          "refresh": true
+        }
+      },
+      "step": {
+        "id": "s-1",
+        "kind": "open",
+        "refresh": true
+      }
+    },
+    {
+      "expect": {
+        "data": {
+          "control": {
+            "kind": "sleep"
+          },
+          "id": "s-1",
+          "kind": "control"
+        }
+      },
+      "step": {
+        "action": "sleep",
+        "id": "s-1",
+        "kind": "act"
+      }
+    },
+    {
+      "expect": {
+        "data": {
+          "control": {
+            "kind": "keepAwake"
+          },
+          "id": "s-1",
+          "kind": "control"
+        }
+      },
+      "step": {
+        "action": "keep_awake",
+        "id": "s-1",
+        "kind": "act"
+      }
+    },
+    {
+      "expect": {
+        "data": {
+          "control": {
+            "kind": "cancelKeepAwake"
+          },
+          "id": "s-1",
+          "kind": "control"
+        }
+      },
+      "step": {
+        "action": "cancel_keep_awake",
+        "id": "s-1",
+        "kind": "act"
+      }
+    },
+    {
+      "expect": {
+        "data": {
+          "control": {
+            "kind": "stop"
+          },
+          "id": "s-1",
+          "kind": "control"
+        }
+      },
+      "step": {
+        "action": "stop",
+        "id": "s-1",
+        "kind": "act"
+      }
+    },
+    {
+      "expect": {
+        "error": "would_wake"
+      },
+      "step": {
+        "action": "wake",
+        "id": "s-1",
+        "kind": "act"
+      }
+    },
+    {
+      "expect": {
+        "data": {
+          "control": {
+            "kind": "wake"
+          },
+          "id": "s-1",
+          "kind": "control"
+        }
+      },
+      "step": {
+        "action": "wake",
+        "allowWake": true,
+        "id": "s-1",
+        "kind": "act"
+      }
+    },
+    {
+      "expect": {
+        "error": "would_wake"
+      },
+      "step": {
+        "action": "raise_budget",
+        "id": "s-1",
+        "kind": "act",
+        "maxCostCents": 900
+      }
+    },
+    {
+      "expect": {
+        "data": {
+          "control": {
+            "kind": "raiseBudgetAndResume",
+            "maxCostCents": 900
+          },
+          "id": "s-1",
+          "kind": "control"
+        }
+      },
+      "step": {
+        "action": "raise_budget",
+        "allowWake": true,
+        "id": "s-1",
+        "kind": "act",
+        "maxCostCents": 900
+      }
+    },
+    {
+      "expect": {
+        "error": "invalid_request"
+      },
+      "step": {
+        "action": "raise_budget",
+        "allowWake": true,
+        "id": "s-1",
+        "kind": "act"
+      }
+    },
+    {
+      "expect": {
+        "error": "invalid_request"
+      },
+      "step": {
+        "id": " ",
+        "kind": "open"
+      }
+    }
+  ],
+  "outcomes": [
+    {"action": "wake", "code": "unknown_outcome", "held": null, "expect": "unknown"},
+    {"action": "wake", "code": "unknown_outcome", "held": "lost", "expect": "unknown"},
+    {"action": "wake", "code": "unknown_outcome", "held": "unknown", "expect": "unknown"},
+    {"action": "wake", "code": "internal", "held": null, "expect": "unknown"},
+    {"action": "wake", "code": "internal", "held": "lost", "expect": "unknown"},
+    {"action": "wake", "code": "internal", "held": "unknown", "expect": "unknown"},
+    {"action": "wake", "code": "failed_precondition", "held": null, "expect": "refused"},
+    {"action": "wake", "code": "failed_precondition", "held": "lost", "expect": "refused"},
+    {"action": "wake", "code": "failed_precondition", "held": "unknown", "expect": "refused"},
+    {"action": "wake", "code": "resource_exhausted", "held": null, "expect": "refused"},
+    {"action": "wake", "code": "resource_exhausted", "held": "lost", "expect": "refused"},
+    {"action": "wake", "code": "resource_exhausted", "held": "unknown", "expect": "refused"},
+    {"action": "wake", "code": "not_found", "held": null, "expect": "refused"},
+    {"action": "wake", "code": "not_found", "held": "lost", "expect": "refused"},
+    {"action": "wake", "code": "not_found", "held": "unknown", "expect": "refused"},
+    {"action": "wake", "code": "invalid_request", "held": null, "expect": "refused"},
+    {"action": "wake", "code": "invalid_request", "held": "lost", "expect": "lost"},
+    {"action": "wake", "code": "invalid_request", "held": "unknown", "expect": "unknown"},
+    {"action": "wake", "code": "unauthenticated", "held": null, "expect": "refused"},
+    {"action": "wake", "code": "unauthenticated", "held": "lost", "expect": "lost"},
+    {"action": "wake", "code": "unauthenticated", "held": "unknown", "expect": "unknown"},
+    {"action": "wake", "code": "permission_denied", "held": null, "expect": "refused"},
+    {"action": "wake", "code": "permission_denied", "held": "lost", "expect": "lost"},
+    {"action": "wake", "code": "permission_denied", "held": "unknown", "expect": "unknown"},
+    {"action": "wake", "code": "conflict", "held": null, "expect": "refused"},
+    {"action": "wake", "code": "conflict", "held": "lost", "expect": "lost"},
+    {"action": "wake", "code": "conflict", "held": "unknown", "expect": "unknown"},
+    {"action": "wake", "code": "unavailable", "held": null, "expect": "refused"},
+    {"action": "wake", "code": "unavailable", "held": "lost", "expect": "lost"},
+    {"action": "wake", "code": "unavailable", "held": "unknown", "expect": "unknown"},
+    {"action": "wake", "code": "revoked", "held": null, "expect": "refused"},
+    {"action": "wake", "code": "revoked", "held": "lost", "expect": "lost"},
+    {"action": "wake", "code": "revoked", "held": "unknown", "expect": "unknown"},
+    {"action": "wake", "code": "pending_limit_exceeded", "held": null, "expect": "refused"},
+    {"action": "wake", "code": "pending_limit_exceeded", "held": "lost", "expect": "lost"},
+    {"action": "wake", "code": "pending_limit_exceeded", "held": "unknown", "expect": "unknown"},
+    {"action": "wake", "code": null, "held": null, "expect": "lost"},
+    {"action": "wake", "code": null, "held": "lost", "expect": "lost"},
+    {"action": "wake", "code": null, "held": "unknown", "expect": "unknown"},
+    {"action": "wake", "code": "", "held": null, "expect": "lost"},
+    {"action": "wake", "code": "", "held": "lost", "expect": "lost"},
+    {"action": "wake", "code": "", "held": "unknown", "expect": "unknown"},
+    {"action": "wake", "code": "outcome_unknown", "held": null, "expect": "lost"},
+    {"action": "wake", "code": "outcome_unknown", "held": "lost", "expect": "lost"},
+    {"action": "wake", "code": "outcome_unknown", "held": "unknown", "expect": "unknown"},
+    {"action": "wake", "code": "rpc_outcome_unknown", "held": null, "expect": "lost"},
+    {"action": "wake", "code": "rpc_outcome_unknown", "held": "lost", "expect": "lost"},
+    {"action": "wake", "code": "rpc_outcome_unknown", "held": "unknown", "expect": "unknown"},
+    {"action": "wake", "code": "timeout", "held": null, "expect": "lost"},
+    {"action": "wake", "code": "timeout", "held": "lost", "expect": "lost"},
+    {"action": "wake", "code": "timeout", "held": "unknown", "expect": "unknown"},
+    {"action": "wake", "code": "cancelled", "held": null, "expect": "lost"},
+    {"action": "wake", "code": "cancelled", "held": "lost", "expect": "lost"},
+    {"action": "wake", "code": "cancelled", "held": "unknown", "expect": "unknown"},
+    {"action": "wake", "code": "a_code_of_a_later_version", "held": null, "expect": "lost"},
+    {"action": "wake", "code": "a_code_of_a_later_version", "held": "lost", "expect": "lost"},
+    {"action": "wake", "code": "a_code_of_a_later_version", "held": "unknown", "expect": "unknown"},
+    {"action": "stop", "code": "unknown_outcome", "held": null, "expect": "repeatable"},
+    {"action": "stop", "code": "unknown_outcome", "held": "lost", "expect": "repeatable"},
+    {"action": "stop", "code": "unknown_outcome", "held": "unknown", "expect": "repeatable"},
+    {"action": "stop", "code": "internal", "held": null, "expect": "repeatable"},
+    {"action": "stop", "code": "internal", "held": "lost", "expect": "repeatable"},
+    {"action": "stop", "code": "internal", "held": "unknown", "expect": "repeatable"},
+    {"action": "stop", "code": "failed_precondition", "held": null, "expect": "refused"},
+    {"action": "stop", "code": "failed_precondition", "held": "lost", "expect": "refused"},
+    {"action": "stop", "code": "failed_precondition", "held": "unknown", "expect": "refused"},
+    {"action": "stop", "code": "resource_exhausted", "held": null, "expect": "refused"},
+    {"action": "stop", "code": "resource_exhausted", "held": "lost", "expect": "refused"},
+    {"action": "stop", "code": "resource_exhausted", "held": "unknown", "expect": "refused"},
+    {"action": "stop", "code": "not_found", "held": null, "expect": "refused"},
+    {"action": "stop", "code": "not_found", "held": "lost", "expect": "refused"},
+    {"action": "stop", "code": "not_found", "held": "unknown", "expect": "refused"},
+    {"action": "stop", "code": "invalid_request", "held": null, "expect": "refused"},
+    {"action": "stop", "code": "invalid_request", "held": "lost", "expect": "lost"},
+    {"action": "stop", "code": "invalid_request", "held": "unknown", "expect": "unknown"},
+    {"action": "stop", "code": "unauthenticated", "held": null, "expect": "refused"},
+    {"action": "stop", "code": "unauthenticated", "held": "lost", "expect": "lost"},
+    {"action": "stop", "code": "unauthenticated", "held": "unknown", "expect": "unknown"},
+    {"action": "stop", "code": "permission_denied", "held": null, "expect": "refused"},
+    {"action": "stop", "code": "permission_denied", "held": "lost", "expect": "lost"},
+    {"action": "stop", "code": "permission_denied", "held": "unknown", "expect": "unknown"},
+    {"action": "stop", "code": "conflict", "held": null, "expect": "refused"},
+    {"action": "stop", "code": "conflict", "held": "lost", "expect": "lost"},
+    {"action": "stop", "code": "conflict", "held": "unknown", "expect": "unknown"},
+    {"action": "stop", "code": "unavailable", "held": null, "expect": "refused"},
+    {"action": "stop", "code": "unavailable", "held": "lost", "expect": "lost"},
+    {"action": "stop", "code": "unavailable", "held": "unknown", "expect": "unknown"},
+    {"action": "stop", "code": "revoked", "held": null, "expect": "refused"},
+    {"action": "stop", "code": "revoked", "held": "lost", "expect": "lost"},
+    {"action": "stop", "code": "revoked", "held": "unknown", "expect": "unknown"},
+    {"action": "stop", "code": "pending_limit_exceeded", "held": null, "expect": "refused"},
+    {"action": "stop", "code": "pending_limit_exceeded", "held": "lost", "expect": "lost"},
+    {"action": "stop", "code": "pending_limit_exceeded", "held": "unknown", "expect": "unknown"},
+    {"action": "stop", "code": null, "held": null, "expect": "lost"},
+    {"action": "stop", "code": null, "held": "lost", "expect": "lost"},
+    {"action": "stop", "code": null, "held": "unknown", "expect": "unknown"},
+    {"action": "stop", "code": "", "held": null, "expect": "lost"},
+    {"action": "stop", "code": "", "held": "lost", "expect": "lost"},
+    {"action": "stop", "code": "", "held": "unknown", "expect": "unknown"},
+    {"action": "stop", "code": "outcome_unknown", "held": null, "expect": "lost"},
+    {"action": "stop", "code": "outcome_unknown", "held": "lost", "expect": "lost"},
+    {"action": "stop", "code": "outcome_unknown", "held": "unknown", "expect": "unknown"},
+    {"action": "stop", "code": "rpc_outcome_unknown", "held": null, "expect": "lost"},
+    {"action": "stop", "code": "rpc_outcome_unknown", "held": "lost", "expect": "lost"},
+    {"action": "stop", "code": "rpc_outcome_unknown", "held": "unknown", "expect": "unknown"},
+    {"action": "stop", "code": "timeout", "held": null, "expect": "lost"},
+    {"action": "stop", "code": "timeout", "held": "lost", "expect": "lost"},
+    {"action": "stop", "code": "timeout", "held": "unknown", "expect": "unknown"},
+    {"action": "stop", "code": "cancelled", "held": null, "expect": "lost"},
+    {"action": "stop", "code": "cancelled", "held": "lost", "expect": "lost"},
+    {"action": "stop", "code": "cancelled", "held": "unknown", "expect": "unknown"},
+    {"action": "stop", "code": "a_code_of_a_later_version", "held": null, "expect": "lost"},
+    {"action": "stop", "code": "a_code_of_a_later_version", "held": "lost", "expect": "lost"},
+    {"action": "stop", "code": "a_code_of_a_later_version", "held": "unknown", "expect": "unknown"},
+    {"action": "raise_budget", "code": null, "held": null, "expect": "lost"},
+    {"action": "raise_budget", "code": "unknown_outcome", "held": null, "expect": "unknown"},
+    {"action": "raise_budget", "code": "failed_precondition", "held": null, "expect": "refused"},
+    {"action": "keep_awake", "code": null, "held": null, "expect": "lost"},
+    {"action": "keep_awake", "code": "unknown_outcome", "held": null, "expect": "unknown"},
+    {"action": "keep_awake", "code": "failed_precondition", "held": null, "expect": "refused"},
+    {"action": "a_step_of_a_later_version", "code": null, "held": null, "expect": "lost"},
+    {"action": "a_step_of_a_later_version", "code": "unknown_outcome", "held": null, "expect": "unknown"},
+    {"action": "a_step_of_a_later_version", "code": "failed_precondition", "held": null, "expect": "refused"},
+    {"action": "sleep", "code": null, "held": null, "expect": "lost"},
+    {"action": "sleep", "code": "unknown_outcome", "held": null, "expect": "repeatable"},
+    {"action": "sleep", "code": "failed_precondition", "held": null, "expect": "refused"},
+    {"action": "cancel_keep_awake", "code": null, "held": null, "expect": "lost"},
+    {"action": "cancel_keep_awake", "code": "unknown_outcome", "held": null, "expect": "repeatable"},
+    {"action": "cancel_keep_awake", "code": "failed_precondition", "held": null, "expect": "refused"}
+  ],
+  "settles": [
+    {"outcome": "refused", "waitedMs": 0, "expect": true},
+    {"outcome": "repeatable", "waitedMs": 0, "expect": true},
+    {"outcome": "unknown", "waitedMs": 0, "expect": false},
+    {"outcome": "unknown", "waitedMs": 44999, "expect": false},
+    {"outcome": "unknown", "waitedMs": 45000, "expect": true},
+    {"outcome": "lost", "waitedMs": 0, "expect": false},
+    {"outcome": "lost", "waitedMs": 44999, "expect": false},
+    {"outcome": "lost", "waitedMs": 45000, "expect": true}
+  ],
+  "limits": [
+    {"typed": "5", "current": 500, "expect": null},
+    {"typed": "5.01", "current": 500, "expect": 501},
+    {"typed": "9", "current": 500, "expect": 900},
+    {"typed": "12,5", "current": 500, "expect": 1250},
+    {"typed": "6", "current": null, "expect": 600},
+    {"typed": " 7.5 ", "current": null, "expect": 750},
+    {"typed": "0", "current": null, "expect": null},
+    {"typed": "12.345", "current": 500, "expect": null},
+    {"typed": "1,234.50", "current": 500, "expect": null},
+    {"typed": "-9", "current": 500, "expect": null},
+    {"typed": "+9", "current": 500, "expect": null},
+    {"typed": "", "current": 500, "expect": null},
+    {"typed": "9.", "current": 500, "expect": null},
+    {"typed": ".5", "current": null, "expect": null},
+    {"typed": "x", "current": 500, "expect": null},
+    {"typed": "\u0669", "current": null, "expect": null},
+    {"typed": "1000000", "current": null, "expect": 100000000},
+    {"typed": "1000000.01", "current": null, "expect": null},
+    {"typed": "99999999999", "current": null, "expect": null}
+  ]
+}

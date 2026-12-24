@@ -58,6 +58,7 @@ import si.goat.mobile.features.prs.data.StatusTone
 import si.goat.mobile.features.prs.data.capitalizeTerm
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /**
  * Port of `apps/mobile/src/features/pull-requests/PullRequestListRow.tsx:35-208`.
@@ -82,6 +83,7 @@ fun PullRequestListRow(
     modifier: Modifier = Modifier,
     nowMs: Long = System.currentTimeMillis(),
 ) {
+    val tr = appCopy()
     val entry = item.entry
     val colors = GoatTheme.colors
     val status = PullRequestStatus.state(entry.state, entry.isDraft)
@@ -102,18 +104,18 @@ fun PullRequestListRow(
     val tertiaryColor = colors.foregroundTertiary
 
     val spokenLabel = buildString {
-        append(terminology.singular.capitalizeTerm()).append(' ').append(entry.number)
+        append(tr.phrase(terminology.singular.capitalizeTerm())).append(' ').append(entry.number)
         append(", ").append(entry.title)
-        append(", ").append(status.label)
-        if (conflict != null) append(", ").append(conflict.lowercase())
-        append(", by ").append(entry.author?.login ?: "unknown author")
-        if (review != null) append(", ").append(review.accessibleLabel)
-        if (checks != null) append(", checks ").append(checks.wire)
-        entry.stack?.let { append(", stack ").append(it.position).append(" of ").append(it.size) }
+        append(", ").append(tr.phrase(status.label))
+        if (conflict != null) append(", ").append(tr(conflict))
+        append(", ").append(entry.author?.login ?: tr("unknown author"))
+        if (review != null) append(", ").append(tr(review.accessibleLabel))
+        if (checks != null) append(", ").append(tr("Checks ${checks.wire}"))
+        entry.stack?.let { append(", ").append(tr("Stack, ${it.position} of ${it.size}")) }
         if (entry.labels.isNotEmpty()) {
             append(", ").append(entry.labels.joinToString(", ") { it.name })
         }
-        append(", ").append(PullRequestListLogic.pullRequestListDiffStatsLabel(entry.additions, entry.deletions))
+        append(", ").append(tr(PullRequestListLogic.pullRequestListDiffStatsLabel(entry.additions, entry.deletions)))
     }
 
     Box(modifier = modifier.fillMaxWidth()) {
@@ -138,7 +140,7 @@ fun PullRequestListRow(
                 enabled = !busy,
                 role = Role.Button,
                 onClickLabel = "Open",
-                onLongClickLabel = "Quick actions",
+                onLongClickLabel = tr("Quick actions"),
                 onClick = { onSelect(item) },
                 onLongClick = { if (quickActions.isNotEmpty()) menuExpanded = true },
             )
@@ -258,7 +260,7 @@ fun PullRequestListRow(
                             val (checkIcon, checkTint) = checksIconAndTint(checks)
                             Icon(
                                 imageVector = checkIcon,
-                                contentDescription = "Checks ${checks.wire}",
+                                contentDescription = tr("Checks ${checks.wire}"),
                                 tint = checkTint,
                                 modifier = Modifier.size(14.dp),
                             )
@@ -267,7 +269,7 @@ fun PullRequestListRow(
                             val (reviewIcon, reviewTint) = reviewIconAndTint(review)
                             Icon(
                                 imageVector = reviewIcon,
-                                contentDescription = review.accessibleLabel,
+                                contentDescription = tr(review.accessibleLabel),
                                 tint = reviewTint,
                                 modifier = Modifier.size(14.dp),
                             )

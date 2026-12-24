@@ -1,0 +1,592 @@
+[
+  {
+    "path": "cloud.capabilities",
+    "name": "goat_cloud_capabilities",
+    "summary": "List cloud agent providers, their abilities and accounts",
+    "description": "Show which providers can run an agent in their cloud from this machine, what each can do, and the accounts that can start one. Reads only.",
+    "guide": "available false means this GOAT version cannot start that provider's agents. An empty accounts list means a person has to connect the provider first. selectedInstanceId is the account a start without providerInstanceId gets. Models, machine sizes and effort levels are the values cloud.start takes.",
+    "effect": "read",
+    "requires": "thread",
+    "hostRoutable": false,
+    "annotations": {
+      "title": "List cloud agent providers",
+      "idempotentHint": true,
+      "openWorldHint": true
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "See what can run in the cloud",
+        "args": {}
+      }
+    ]
+  },
+  {
+    "path": "cloud.preflight",
+    "name": "goat_cloud_preflight",
+    "summary": "Check whether a cloud account reaches repositories",
+    "description": "Check whether an account of a cloud provider can reach GitHub repositories before a start. Never starts or wakes anything.",
+    "guide": "Call it before cloud.start. Every repository has an access value, and only accessible is ready. actionUrl is the page where a person can fix access. suggestedAlternatives names other accounts, and coversAll means one reaches everything. Known answers are reused for a short time. refresh asks again, but not before retryAt.",
+    "effect": "read",
+    "requires": "thread",
+    "hostRoutable": false,
+    "annotations": {
+      "title": "Check cloud access to repositories",
+      "idempotentHint": true,
+      "openWorldHint": true
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "providerId": {
+          "type": "string",
+          "enum": [
+            "devinCloud",
+            "grokCloud",
+            "codexCloud",
+            "claudeCloud",
+            "antigravityCloud",
+            "cursorCloud"
+          ],
+          "description": "Provider id from cloud.capabilities."
+        },
+        "providerInstanceId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Account to use. Omit it for the default account."
+        },
+        "repos": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "description": "GitHub repositories to work in.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "remoteUrl": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048,
+                "description": "Address of the Git remote."
+              },
+              "branch": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              }
+            },
+            "required": [
+              "remoteUrl"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "refresh": {
+          "type": "boolean",
+          "description": "Ask the provider again."
+        },
+        "includeAlternatives": {
+          "type": "boolean",
+          "description": "Check the other accounts too."
+        }
+      },
+      "required": [
+        "providerId",
+        "repos"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Check one repository",
+        "args": {
+          "providerId": "devinCloud",
+          "repos": [
+            {
+              "remoteUrl": "https://github.com/acme/app",
+              "branch": "main"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "path": "cloud.status",
+    "name": "goat_cloud_status",
+    "summary": "Read one cloud session or list the newest",
+    "description": "Read one cloud session, or list the sessions of this machine without sessionId. Reads what is known and never wakes a sleeping machine.",
+    "guide": "Without refresh the last known state is returned, and updatedAt says how old it is. Pass sessionId with refresh true to ask the provider. lifecycle unknown means the provider may be running the session: open its url before starting another one. A list has 20 sessions unless limit says otherwise, shortens messages and continues with nextCursor. All threads of this machine see the same sessions.",
+    "effect": "read",
+    "requires": "thread",
+    "hostRoutable": false,
+    "annotations": {
+      "title": "Read cloud sessions",
+      "idempotentHint": true,
+      "openWorldHint": true
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Session id from cloud.start or cloud.status."
+        },
+        "refresh": {
+          "type": "boolean",
+          "description": "Ask the provider about this session."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "cursor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "nextCursor of the page before."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "List the newest sessions",
+        "args": {}
+      },
+      {
+        "title": "Ask the provider about one session",
+        "args": {
+          "sessionId": "s-1",
+          "refresh": true
+        }
+      }
+    ]
+  },
+  {
+    "path": "cloud.start",
+    "name": "goat_cloud_start",
+    "summary": "Start a paid agent session in a provider's cloud",
+    "description": "Start an agent on a provider's machines under one of this machine's accounts. It can cost money and works on GitHub repositories, not on local changes.",
+    "guide": "Check access with cloud.preflight first. Set maxCostCents when the provider has spendingLimit. Local changes that are not pushed are not included. Follow it with cloud.status. On unknown_outcome or outcome_unknown the step may have happened: look with cloud.status and do not send it again with a new clientRequestId before that. A refusal is final for its key.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "The thread's permission mode decides, and a step that costs money asks a person unless one stands behind a full access run.",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "cloud.status",
+    "requires": "thread",
+    "hostRoutable": false,
+    "annotations": {
+      "title": "Start a cloud session",
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "providerId": {
+          "type": "string",
+          "enum": [
+            "devinCloud",
+            "grokCloud",
+            "codexCloud",
+            "claudeCloud",
+            "antigravityCloud",
+            "cursorCloud"
+          ],
+          "description": "Provider id from cloud.capabilities."
+        },
+        "providerInstanceId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Account to use. Omit it for the default account."
+        },
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100000,
+          "description": "What the agent should do."
+        },
+        "repos": {
+          "type": "array",
+          "maxItems": 16,
+          "description": "GitHub repositories to work in.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "remoteUrl": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048,
+                "description": "Address of the Git remote."
+              },
+              "branch": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              }
+            },
+            "required": [
+              "remoteUrl"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Name of the session."
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Model id."
+        },
+        "effort": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Effort level of the model."
+        },
+        "vmPreset": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Machine size id."
+        },
+        "operatingSystem": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "For example linux."
+        },
+        "maxCostCents": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295,
+          "description": "Cost limit in US cents."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Unique key of this call. The same key never runs twice."
+        }
+      },
+      "required": [
+        "providerId",
+        "prompt",
+        "clientRequestId"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Start a session with a cost limit",
+        "args": {
+          "providerId": "devinCloud",
+          "prompt": "Fix the failing parser test and open a pull request.",
+          "repos": [
+            {
+              "remoteUrl": "https://github.com/acme/app",
+              "branch": "main"
+            }
+          ],
+          "maxCostCents": 500,
+          "clientRequestId": "cloud-start-1"
+        }
+      }
+    ]
+  },
+  {
+    "path": "cloud.sleep",
+    "name": "goat_cloud_sleep",
+    "summary": "Let a cloud session's machine sleep",
+    "description": "Put the machine of a cloud session to sleep. cloud.wake is the reverse.",
+    "guide": "Only for a provider with sleep. On unknown_outcome or outcome_unknown the step may have happened: look with cloud.status and do not send it again with a new clientRequestId before that. A refusal is final for its key.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "The thread's permission mode decides, and a step that costs money asks a person unless one stands behind a full access run.",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "cloud.status",
+    "requires": "thread",
+    "hostRoutable": false,
+    "annotations": {
+      "title": "Let a cloud session sleep",
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Session id from cloud.start or cloud.status."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Unique key of this call. The same key never runs twice."
+        }
+      },
+      "required": [
+        "sessionId",
+        "clientRequestId"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Let a session sleep",
+        "args": {
+          "sessionId": "s-1",
+          "clientRequestId": "cloud-sleep-1"
+        }
+      }
+    ]
+  },
+  {
+    "path": "cloud.wake",
+    "name": "goat_cloud_wake",
+    "summary": "Wake a sleeping cloud session",
+    "description": "Start the sleeping machine of a cloud session. It can cost money, so allowWake must be true.",
+    "guide": "Without allowWake true the answer is would_wake and nothing is sent. cloud.sleep is the reverse. On unknown_outcome or outcome_unknown the step may have happened: look with cloud.status and do not send it again with a new clientRequestId before that. A refusal is final for its key.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "The thread's permission mode decides, and a step that costs money asks a person unless one stands behind a full access run.",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "cloud.status",
+    "requires": "thread",
+    "hostRoutable": false,
+    "annotations": {
+      "title": "Wake a cloud session",
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Session id from cloud.start or cloud.status."
+        },
+        "allowWake": {
+          "type": "boolean",
+          "description": "Must be true: the machine can start and cost money."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Unique key of this call. The same key never runs twice."
+        }
+      },
+      "required": [
+        "sessionId",
+        "clientRequestId"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Wake a session",
+        "args": {
+          "sessionId": "s-1",
+          "allowWake": true,
+          "clientRequestId": "cloud-wake-1"
+        }
+      }
+    ]
+  },
+  {
+    "path": "cloud.keep_awake",
+    "name": "goat_cloud_keep_awake",
+    "summary": "Keep a cloud session awake, or end that",
+    "description": "Keep the machine of a cloud session from sleeping with enabled true, which can cost money. enabled false ends it.",
+    "guide": "Only for a provider with keepAwake. It does not wake a sleeping machine. On unknown_outcome or outcome_unknown the step may have happened: look with cloud.status and do not send it again with a new clientRequestId before that. A refusal is final for its key.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "The thread's permission mode decides, and a step that costs money asks a person unless one stands behind a full access run.",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "cloud.status",
+    "requires": "thread",
+    "hostRoutable": false,
+    "annotations": {
+      "title": "Keep a cloud session awake",
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Session id from cloud.start or cloud.status."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "true keeps it awake, false ends that."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Unique key of this call. The same key never runs twice."
+        }
+      },
+      "required": [
+        "sessionId",
+        "enabled",
+        "clientRequestId"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Keep a session awake",
+        "args": {
+          "sessionId": "s-1",
+          "enabled": true,
+          "clientRequestId": "cloud-awake-1"
+        }
+      }
+    ]
+  },
+  {
+    "path": "cloud.raise_budget",
+    "name": "goat_cloud_raise_budget",
+    "summary": "Raise a cloud session's cost limit and continue it",
+    "description": "Set a new cost limit for a cloud session that stopped at its limit and let it go on. It can cost money, so allowWake must be true.",
+    "guide": "For a session in budget_paused. maxCostCents is the new total. Without allowWake true the answer is would_wake and nothing is sent. On unknown_outcome or outcome_unknown the step may have happened: look with cloud.status and do not send it again with a new clientRequestId before that. A refusal is final for its key.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "The thread's permission mode decides, and a step that costs money asks a person unless one stands behind a full access run.",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "cloud.status",
+    "requires": "thread",
+    "hostRoutable": false,
+    "annotations": {
+      "title": "Raise a cloud session's cost limit",
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Session id from cloud.start or cloud.status."
+        },
+        "maxCostCents": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295,
+          "description": "New total cost limit in US cents."
+        },
+        "allowWake": {
+          "type": "boolean",
+          "description": "Must be true: the machine can start and cost money."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Unique key of this call. The same key never runs twice."
+        }
+      },
+      "required": [
+        "sessionId",
+        "maxCostCents",
+        "clientRequestId"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Raise the limit to ten dollars",
+        "args": {
+          "sessionId": "s-1",
+          "maxCostCents": 1000,
+          "allowWake": true,
+          "clientRequestId": "cloud-budget-1"
+        }
+      }
+    ]
+  },
+  {
+    "path": "cloud.stop",
+    "name": "goat_cloud_stop",
+    "summary": "Stop a cloud session",
+    "description": "End the work of a cloud session at its provider. It cannot be continued afterwards.",
+    "guide": "Any thread of this machine can stop any of its sessions, so check title and repository with cloud.status first. On unknown_outcome or outcome_unknown the step may have happened: look with cloud.status and do not send it again with a new clientRequestId before that. A refusal is final for its key.",
+    "effect": "destructive",
+    "capability": "none",
+    "capabilityReason": "The thread's permission mode decides, and a step that costs money asks a person unless one stands behind a full access run.",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "cloud.status",
+    "requires": "thread",
+    "hostRoutable": false,
+    "annotations": {
+      "title": "Stop a cloud session",
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Session id from cloud.start or cloud.status."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Unique key of this call. The same key never runs twice."
+        }
+      },
+      "required": [
+        "sessionId",
+        "clientRequestId"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Stop a session",
+        "args": {
+          "sessionId": "s-1",
+          "clientRequestId": "cloud-stop-1"
+        }
+      }
+    ]
+  }
+]

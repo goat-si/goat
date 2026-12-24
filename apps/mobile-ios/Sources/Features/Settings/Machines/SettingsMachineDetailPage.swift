@@ -9,6 +9,7 @@ public struct SettingsMachineDetailPage: View {
     @State private var showPermissions = false
     @State private var showComputerUseAdvanced = false
     @State private var worktrees: WorktreeInventoryViewModel?
+    @State private var cloudAgents: CloudAgentsModel?
 
     public init(model: SettingsMachineDetailViewModel) {
         self.model = model
@@ -77,6 +78,14 @@ public struct SettingsMachineDetailPage: View {
                     worktreesSection
                 }
 
+                if model.showsCloudAgents {
+                    Section {
+                        SettingsMachineActionRow(title: CloudAgentsText.title(), systemImage: "cloud",
+                                                 accessibilityLabel: CloudAgentsText.title()) { cloudAgents = model.makeCloudAgents() }
+                            .listRowBackground(palette.card.color)
+                    }
+                }
+
                 if model.canCheckForUpdates || model.showsGoatVersion {
                     updatesSection
                 }
@@ -106,6 +115,31 @@ public struct SettingsMachineDetailPage: View {
                                 Image(systemName: "chevron.right")
                                     .font(.footnote.weight(.semibold))
                                     .foregroundStyle(palette.iconMuted.color)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .listRowBackground(palette.card.color)
+                    }
+                }
+
+                if model.showsSecretProviders {
+                    Section {
+                        Button { model.openSecretProviders() } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "key")
+                                    .font(.body)
+                                    .foregroundStyle(palette.icon.color)
+                                    .frame(width: 24)
+                                    .accessibilityHidden(true)
+                                Text(SecretProvidersL10n.title)
+                                    .font(.body)
+                                    .foregroundStyle(palette.foreground.color)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(palette.iconMuted.color)
+                                    .accessibilityHidden(true)
                             }
                             .contentShape(Rectangle())
                         }
@@ -164,8 +198,18 @@ public struct SettingsMachineDetailPage: View {
             Text(model.setAsHubPrompt?.message ?? "")
         }
         .sheet(item: $worktrees) { WorktreeInventorySheetView(viewModel: $0) }
+        .sheet(item: $cloudAgents) { CloudAgentsSheet(model: $0) }
+        .onReceive(NotificationCenter.default.publisher(for: .goatCloudAgentsDidChange)) { change in
+            guard change.object as? String == model.environmentID else { return }
+            Task {
+                await model.loadCloudAgents()
+                if model.showsCloudAgents { await cloudAgents?.load() }
+            }
+        }
         .task(id: model.providerConnected) {
             await model.load()
+            // After a reconnect the open page shows what the computer says now.
+            if !Task.isCancelled, model.showsCloudAgents { await cloudAgents?.load() }
             if !Task.isCancelled { await model.observeProviders() }
         }
     }

@@ -40,6 +40,10 @@ url.workspace = true
 x25519-dalek = { version = "2.0.1", default-features = false, features = ["static_secrets", "zeroize"] }
 zeroize.workspace = true
 
+[features]
+# Sealing with fixed numbers, so that other crates can compare with src/secret_seal/vector_v1.json. Tests only.
+test-support = []
+
 [dev-dependencies]
 # Live tests against Go children (the cmd/initiator fixture): scrub_host_runtime_env (AGENTS.md self-hosting rule).
 goat2-engine-api.workspace = true

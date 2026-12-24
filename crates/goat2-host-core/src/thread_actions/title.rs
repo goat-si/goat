@@ -22,7 +22,7 @@
 use std::time::Duration;
 
 use goat2_contracts::{
-    LastTitleRegeneration, LogEvent, RequestId, ThreadCard, ThreadChanged, ThreadId, ThreadKind,
+    LastTitleRegeneration, LogEvent, RequestId, ThreadChanged, ThreadId,
     TitleRegeneration, TitleRegenerationOutcome, TitleSource,
 };
 use goat2_engine_api::TextGenerationRequest;

@@ -43,6 +43,7 @@ import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.threads.composer.ComposerInlineTokens
 import si.goat.mobile.features.threads.composer.ComposerMentionLinks
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 private val TITLE_WHITESPACE = Regex("""\s+""")
 private val TITLE_LINK = Regex("""(?<!!)\[([^\[\]\n]{1,512})]\([^()\s]{1,2048}\)""")
@@ -105,6 +106,7 @@ fun rememberNewTaskPendingDrafts(coreClient: GoatCoreClient): List<NewTaskDraftS
  */
 @Composable
 fun NewTaskPendingDraftSection(coreClient: GoatCoreClient, pending: List<NewTaskDraftState>, modifier: Modifier = Modifier) {
+    val tr = appCopy()
     val navigator = LocalGoatNavigator.current
     val colors = GoatTheme.colors
     val flow = rememberNewTaskFlow(coreClient)
@@ -140,7 +142,7 @@ fun NewTaskPendingDraftSection(coreClient: GoatCoreClient, pending: List<NewTask
                         Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     IconButton(onClick = { discarding = draft }, enabled = !draft.isBeingSent, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Discard draft, $title", tint = colors.foregroundMuted, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.Close, contentDescription = tr("Discard draft, $title"), tint = colors.foregroundMuted, modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -151,8 +153,8 @@ fun NewTaskPendingDraftSection(coreClient: GoatCoreClient, pending: List<NewTask
         val discardLabel = stringResource(R.string.library_rn_bf5602410d695db3)
         NewTaskAlertDialog(
             NewTaskAlert(
-                title = "Discard draft?",
-                message = "“${newTaskPendingDraftTitle(draft)}” will be removed.",
+                title = tr("Discard draft?"),
+                message = tr("“${newTaskPendingDraftTitle(draft)}” will be removed."),
                 buttons = listOf(NewTaskAlertButton(cancelLabel), NewTaskAlertButton(discardLabel) { flow.controller.discardDraft(draft.requestId) }),
             ),
         ) { discarding = null }

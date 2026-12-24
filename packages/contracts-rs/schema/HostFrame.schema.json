@@ -8676,6 +8676,17 @@
           "$ref": "#/$defs/LiveViewRemoteState",
           "description": "Result of `live_view_remote_guard`: remote viewers' live-view control on this machine."
         },
+        "machineCheck": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MachineCheckReply"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of `machine_check`."
+        },
         "machineInvite": {
           "$ref": "#/$defs/MachineInvite",
           "description": "Result of `machine_invite_create`."
@@ -9231,6 +9242,17 @@
             }
           ],
           "description": "Result of `open_secret_intake`."
+        },
+        "secretProviders": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretProvidersReply"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of `secret_providers`."
         },
         "secretReceipt": {
           "anyOf": [
@@ -18230,6 +18252,75 @@
       ],
       "type": "object"
     },
+    "MachineCheckReply": {
+      "oneOf": [
+        {
+          "properties": {
+            "commit": {
+              "type": "string"
+            },
+            "expiresAt": {
+              "description": "Unix milliseconds.",
+              "format": "int64",
+              "maximum": 9007199254740991,
+              "minimum": -9007199254740991,
+              "type": "integer"
+            },
+            "hostNoisePub": {
+              "type": "string"
+            },
+            "hostSignPub": {
+              "description": "The machine's Pen signing key. Its node id is derived from it.",
+              "type": "string"
+            },
+            "runId": {
+              "type": "string"
+            },
+            "step": {
+              "const": "opened",
+              "type": "string"
+            }
+          },
+          "required": [
+            "step",
+            "runId",
+            "hostSignPub",
+            "hostNoisePub",
+            "commit",
+            "expiresAt"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "nonce": {
+              "type": "string"
+            },
+            "step": {
+              "const": "revealed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "step",
+            "nonce"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "step": {
+              "const": "ended",
+              "type": "string"
+            }
+          },
+          "required": [
+            "step"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "MachineColorRecord": {
       "description": "Persisted accent color identity for this host machine.",
       "properties": {
@@ -21636,6 +21727,30 @@
           "type": "string"
         }
       ]
+    },
+    "OnePasswordAccount": {
+      "properties": {
+        "account": {
+          "description": "Sign-in address or account id for op.",
+          "type": "string"
+        },
+        "id": {
+          "description": "Name of the entry. References carry it as their provider.",
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "vault": {
+          "description": "Vault for references that name only an item and a field.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "account"
+      ],
+      "type": "object"
     },
     "OpenCodexHostSyncDeferral": {
       "description": "A Child `opencodex_sync` did not sync this time.",
@@ -33615,6 +33730,83 @@
       ],
       "type": "object"
     },
+    "SecretProviderTestResult": {
+      "anyOf": [
+        {
+          "enum": [
+            "ok",
+            "cli_missing",
+            "signed_out",
+            "vault_not_found",
+            "timed_out",
+            "busy",
+            "failed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "SecretProviderUse": {
+      "description": "A place that reads from an account. It never names the item.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/SecretProviderUseKind"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "name"
+      ],
+      "type": "object"
+    },
+    "SecretProviderUseKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "project",
+            "mcp_server"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "SecretProvidersReply": {
+      "properties": {
+        "accounts": {
+          "items": {
+            "$ref": "#/$defs/OnePasswordAccount"
+          },
+          "type": "array"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "test": {
+          "$ref": "#/$defs/SecretProviderTestResult"
+        },
+        "uses": {
+          "description": "Answer to where_used, and to a remove that was refused because the account is in use.",
+          "items": {
+            "$ref": "#/$defs/SecretProviderUse"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "revision",
+        "accounts"
+      ],
+      "type": "object"
+    },
     "SecretReceipt": {
       "description": "The answer to a sealed secret. It never holds the value.",
       "properties": {
@@ -33916,6 +34108,16 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "autoCompactWindow": {
+          "description": "The saved Claude `autoCompactWindow` in tokens (100,000 to 1,000,000), so a settings control can show which\none is set. Absent when none is saved (Claude's own default), for other drivers, and on an older host, which\nonly lists the key in `config`.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
           ]
         },
         "capabilities": {
@@ -43532,7 +43734,7 @@
           "type": "boolean"
         },
         "appearanceSync": {
-          "description": "This host keeps this machine's appearance settings for its local windows\n(`read_appearance`, `update_appearance`, `appearance_updated`; Settings > Appearance\nsaves to `<dataDir>/settings/client.json`). Clients send those frames only when this is\ntrue. Sent to local UI connections only; omitted when false, as a host before this field\nsends.",
+          "description": "This host keeps this machine's appearance settings for its local windows (`read_appearance`,\n`update_appearance`, `appearance_updated`; Settings > Appearance saves to\n`<dataDir>/settings/client.json`). Clients send those frames only when this is true. Sent to local\nUI connections only; omitted when false, as a host before this field sends.",
           "type": "boolean"
         },
         "artifacts": {
@@ -43647,7 +43849,7 @@
           "type": "boolean"
         },
         "crossMachineLaunchPages": {
-          "description": "This host rolls up and pages quiet launched threads per launcher across local\nand linked remote machines (capability\n[crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]:\n`projectPage.initial.crossMachineLaunchChildren`). Omitted when false.",
+          "description": "This host rolls up and pages quiet launched threads per launcher across local and linked remote\nmachines (capability [crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]:\n`projectPage.initial.crossMachineLaunchChildren`). Omitted when false.",
           "type": "boolean"
         },
         "decisionFreeText": {
@@ -43702,7 +43904,7 @@
           "type": "boolean"
         },
         "keybindings": {
-          "description": "This host keeps this machine's custom keyboard shortcuts (`keybindings_get`,\n`keybindings_save`, `keybindings_updated`; Settings > Shortcuts saves to\n`<dataDir>/keybindings.json`). Clients send those frames only when this is true. Omitted\nwhen false, as a host before this field sends.",
+          "description": "This host keeps this machine's custom keyboard shortcuts (`keybindings_get`, `keybindings_save`,\n`keybindings_updated`; Settings > Shortcuts saves to `<dataDir>/keybindings.json`). Clients send\nthose frames only when this is true. Omitted when false, as a host before this field sends.",
           "type": "boolean"
         },
         "lanConnections": {
@@ -43718,6 +43920,10 @@
         },
         "launchPages": {
           "description": "This host pages quiet launched threads per launcher (capability\n[crate::LAUNCH_PAGES_CAPABILITY]: `projectPage.initial.launchChildren`,\n`projectPage.children`, `card_page.pages[].parentThreadId`). Omitted when false.",
+          "type": "boolean"
+        },
+        "machineCheck": {
+          "description": "This host takes `machine_check` from its paired phones and shows the digits in its window.",
           "type": "boolean"
         },
         "machineIdentity": {
@@ -43799,7 +44005,7 @@
           "type": "boolean"
         },
         "remoteBoard": {
-          "description": "This host also routes the board frames (`subscribe_board`, `unsubscribe_board`,\n`board_action`) with `machine` to the named Pen peer, so a thread on another machine shows\nits board here, and relays that peer's `board_update` frames with the same `machine`.\nClients send `machine` on them only when this is true. Omitted when false, which is also\nwhat a host before this field sends.",
+          "description": "This host also routes the board frames (`subscribe_board`, `unsubscribe_board`, `board_action`)\nwith `machine` to the named Pen peer, so a thread on another machine shows its board here, and\nrelays that peer's `board_update` frames with the same `machine`. Clients send `machine` on them\nonly when this is true. Omitted when false, which is also what a host before this field sends.",
           "type": "boolean"
         },
         "remoteBotRevision": {
@@ -43865,7 +44071,7 @@
           "type": "boolean"
         },
         "remoteProjects": {
-          "description": "This host reads another machine's project list, scripts included\n(`subscribe_projects` with `machine`, peer capability `ui_remote_panels.projects/1`), for the\nproject scripts of a thread on that machine. Clients send `machine` on it only when this is\ntrue: an older host refuses the unknown field as `bad_frame`, so the client says to update\nit instead. Omitted when false.",
+          "description": "This host reads another machine's project list, scripts included (`subscribe_projects` with\n`machine`, peer capability `ui_remote_panels.projects/1`), for the project scripts of a thread on\nthat machine. Clients send `machine` on it only when this is true: an older host refuses the\nunknown field as `bad_frame`, so the client says to update it instead. Omitted when false.",
           "type": "boolean"
         },
         "remoteProviderFlows": {
@@ -43881,7 +44087,7 @@
           "type": "boolean"
         },
         "remoteSecretAnswers": {
-          "description": "This host sends a person's answer to a secret request of a thread on another machine\n(`answer_secret_request` with `machine`) to that machine, over the direct peer link and\nnever into a cache or log. Clients send `machine` on it only when this is true. Omitted\nwhen false.",
+          "description": "This host sends a person's answer to a secret request of a thread on another machine\n(`answer_secret_request` with `machine`) to that machine, over the direct peer link and never into\na cache or log. Clients send `machine` on it only when this is true. Omitted when false.",
           "type": "boolean"
         },
         "remoteSecrets": {
@@ -43901,7 +44107,7 @@
           "type": "boolean"
         },
         "remoteSkillsMcp": {
-          "description": "This host also routes machine-targeted Skills & MCP frames (`rescan_global_skills`\nwithout `threadId`, `remove_global_skill`, `patch_mcp_server`, `remove_mcp_server`) to\nthe named Pen peer. Clients send those frames with `machine` only\nwhen this is true: an older host drops the unknown `machine` and would act on itself.\nOmitted when false.",
+          "description": "This host also routes machine-targeted Skills & MCP frames (`rescan_global_skills` without\n`threadId`, `remove_global_skill`, `patch_mcp_server`, `remove_mcp_server`) to the named Pen peer.\nClients send those frames with `machine` only when this is true: an older host drops the unknown\n`machine` and would act on itself. Omitted when false.",
           "type": "boolean"
         },
         "remoteSourceControl": {
@@ -43952,6 +44158,10 @@
           "description": "This host takes `open_secret_intake` and `answer_secret_envelope`.",
           "type": "boolean"
         },
+        "secretProviders": {
+          "description": "This host takes `secret_providers`, also with `machine`.",
+          "type": "boolean"
+        },
         "secrets": {
           "description": "True when this host serves metadata-only managed secrets WS commands (`list_secrets`,\n`create_secret`, `rotate_secret`, `revoke_secret`). Omitted when false.",
           "type": "boolean"
@@ -43973,7 +44183,7 @@
           "type": "boolean"
         },
         "storageCleanupBackground": {
-          "description": "This host accepts `background` on `run_storage_cleanup` and\n`respond_worktree_cleanup_preview` and sends `storage_cleanup_run` frames (lane WC).\nOmitted when false; older hosts refuse the field.",
+          "description": "This host accepts `background` on `run_storage_cleanup` and `respond_worktree_cleanup_preview` and\nsends `storage_cleanup_run` frames (lane WC). Omitted when false; older hosts refuse the field.",
           "type": "boolean"
         },
         "storageCompact": {
@@ -44153,6 +44363,64 @@
         "subId",
         "inviteId",
         "reason"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "A phone checks this machine: the digits that the person compares with the phone. Only in the feed of this\ncomputer's own window, never in one of a browser. There is no answer to it, the phone decides.",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "expiresAt": {
+          "description": "Unix milliseconds.",
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "phoneName": {
+          "type": "string"
+        },
+        "runId": {
+          "type": "string"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "machine_check_code",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "runId",
+        "phoneName",
+        "code",
+        "expiresAt"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The check is over, or it took too long.",
+      "properties": {
+        "runId": {
+          "type": "string"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "machine_check_ended",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "runId"
       ],
       "type": "object"
     },

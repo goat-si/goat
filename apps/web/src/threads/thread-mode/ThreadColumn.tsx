@@ -14,7 +14,7 @@ import { TimelineReplaySkeleton, useSettledLines } from "../settledLines.tsx";
 import { QueuedMessages } from "../QueuedMessages.tsx";
 import { PressureHoldBanner } from "../PressureHoldBanner.tsx";
 import { useClient, useHostSelector, useThread, useThreadView } from "../../host/HostProvider.tsx";
-import { threadKey } from "../../host/threadIdentity.ts";
+import { threadKey } from "../../host/threadIdentity.ts"; import { PanelThreadContext } from "../../rightPanel/panelThreadContext.ts";
 import { splitPaneOwnsFind, useThreadFindShortcut } from "../threadFindShortcut.ts";
 import { useBotChatRowsFilter } from "../../bot-home/useBotChatRowsFilter.ts";
 import { threadSendTarget } from "../../bot-home/poolMainBot.ts";
@@ -51,14 +51,13 @@ import { useManualCompaction } from "../useManualCompaction.ts";
 import { deriveStatusBanners, StatusBanners, useHostDiskCritical } from "../StatusBanners.tsx";
 import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
 import { useWebLocale, webT } from "../../i18n/index.ts";
-import { WorkspaceRestoreBanner } from "../../surfaces.ts";
+import { forkOperation, parseStandaloneComposerSlashCommand, shortcutActionToast, WorkspaceRestoreBanner } from "../../surfaces.ts";
+import { CloudPhraseSlot } from "../../cloud-agents/CloudSlots.tsx";
+import { sendToCloud } from "../../cloud-agents/composerCloudSend.ts";
 import { useWorktreeHandoffFeedback, WorktreeHandoffResult } from "../WorktreeHandoff";
 import { INITIAL_COMPUTER_USE_STATE, usageLimitRecovery } from "@goat2/client";
 import { commandKeepingUncertainKey } from "../../host/uncertainWrites.ts";
-import { shortcutActionToast } from "../../surfaces.ts";
 import { useDesktopAgentCursor } from "../../host/useDesktopAgentCursor.ts";
-import { parseStandaloneComposerSlashCommand } from "../../surfaces.ts";
-import { forkOperation } from "../../surfaces.ts";
 import { waitForRemoteThread } from "../newThreadRemote.ts";
 import { EMPTY_CARDS, NO_RUNNING, NO_STREAMING, REMOTE_FORWARDED_WRITES } from "./constants.ts";
 import { useLocalCheckoutBranch } from "./useLocalCheckoutBranch.ts";
@@ -127,10 +126,10 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   const client = useClient();
   const viewId = card ? threadKey(card.id, card.machine) : null;
   const thread = useThread(viewId);
-  const view = useThreadView(viewId);
-  const settled = useSettledLines(view);
+  const view = useThreadView(viewId); const settled = useSettledLines(view);
   const agents = useAgents(client, viewId);
-  const agentPanel = useThreadRightPanel(viewId);
+  const panelThreadId = sideChatOf ? threadKey(sideChatOf.id, sideChatOf.machine) : viewId; // A side chat tab's panel is its main thread's.
+  const agentPanel = useThreadRightPanel(panelThreadId);
   // PERF-P0-05: with cards from the parent (thread-scoped), no second subscription to every card.
   const hostCards = useHostSelector((s) => cards === undefined ? s.state.cards : null, Object.is);
   const effectiveCards = cards ?? hostCards ?? EMPTY_CARDS;
@@ -336,7 +335,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
       inputRef.current?.focusAtEnd();
     });
   });
-  const openAgentsPanel = useStableCallback((selectedAgentKey?: string) => agentPanel.openAgents(selectedAgentKey));
+  const openAgentsPanel = useStableCallback((key?: string) => agentPanel.openAgents(key, sideChatOf ? viewId ?? undefined : undefined));
   const cancelSetup = useStableCallback(async () => { onDeleteThread?.(); });
   const loadOlder = useStableCallback(() => { if (viewId !== null) client.readOlder(viewId); });
   const expandFoldedTurn = useStableCallback((runId: string) => { if (viewId !== null) client.expandFoldedTurn(viewId, runId); });
@@ -522,6 +521,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     }
     const outgoingText = appendSnapShotContextToMessage(text, uploads.items);
     if (refusesInline(outgoingText)) return;
+    if (isNewMainThread && await sendToCloud(client, { text: outgoingText, attachments: sentAttachments.length, references: snapshot.contextRecords.length }, { sent: () => { setError(null); if (text) composer.recordSent(text); composer.clearAfterSend(snapshot.text, snapshot.largePastes); }, held: (message) => { if (mounted.current) setError(message); } })) return;
     // Fast stated for a model with a Fast switch, as the chip shows it (v1 withImplicitFastModeDefault).
     // The model must be one an enabled provider lists now (startableSelection); otherwise say why and keep the text.
     const startable = startableSelection(newSelection, providerEntries, newTarget.machine ? null : providersRefused);
@@ -835,7 +835,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   const sectionBanner = !card && !openingThread && sideChatOf === undefined ? <NewThreadSectionSlot /> : null;
   const attachedBanners = persistence.status || queuedBanner || sectionBanner ? <>{sectionBanner}{persistence.status}{queuedBanner}</> : null;
   return (
-    <div data-thread-main="" ref={bindPersistencePane} style={{ boxSizing: "border-box", containerType: "inline-size", display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "clip", position: "relative", width: "100%" }}>
+    <PanelThreadContext value={panelThreadId}><div data-thread-main="" ref={bindPersistencePane} style={{ boxSizing: "border-box", containerType: "inline-size", display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "clip", position: "relative", width: "100%" }}>
       {!card && !openingThread && startPending && <div role="status" style={{ padding: "8px 16px" }}>{webT("thread.starting", undefined, locale)}</div>}
       {/* v1 ChatView's conversation area (ChatView.tsx:3458-3461) holds v1's MessagesTimeline, which scrolls, pins
           to the end and pages older history itself. */}
@@ -861,7 +861,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
         // v1 CSS is scoped to [data-v1] descendants, so the boundary itself is laid out inline.
         <V1Boundary data-timeline={card.id} style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0 }}>
           <div className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-          <V1ThreadTimeline parentThreadLink={card.parent ? { threadId: threadKey(card.parent.threadId, card.machine), title: parentCard?.title ?? webT("thread.parentFallbackTitle", undefined, locale) } : null} forkedFromLink={!card.parent && card.forkedFrom ? { threadId: threadKey(card.forkedFrom.threadId, card.machine), title: forkedFromCard?.title ?? webT("thread.parentFallbackTitle", undefined, locale) } : null} enableFind threadId={threadKey(card.id, card.machine)} panelThreadId={sideChatOf ? threadKey(sideChatOf.id, sideChatOf.machine) : undefined} threadMachineProviders={card.machine ? threadMachineProviders.entries : null} lines={settled.lines} streaming={fenced ? NO_STREAMING : view.streaming} stopped={fenced} streamKinds={view.streamKinds} running={fenced ? NO_RUNNING : view.running} onOpenThread={onStarted}
+          <V1ThreadTimeline parentThreadLink={card.parent ? { threadId: threadKey(card.parent.threadId, card.machine), title: parentCard?.title ?? webT("thread.parentFallbackTitle", undefined, locale) } : null} forkedFromLink={!card.parent && card.forkedFrom ? { threadId: threadKey(card.forkedFrom.threadId, card.machine), title: forkedFromCard?.title ?? webT("thread.parentFallbackTitle", undefined, locale) } : null} enableFind threadId={threadKey(card.id, card.machine)} panelThreadId={panelThreadId ?? undefined} threadMachineProviders={card.machine ? threadMachineProviders.entries : null} lines={settled.lines} streaming={fenced ? NO_STREAMING : view.streaming} stopped={fenced} streamKinds={view.streamKinds} running={fenced ? NO_RUNNING : view.running} onOpenThread={onStarted}
             // A bot conversation (a bot's chat or one of its Slack conversations) beside the bot chat reads as the bot chat:
             // messages and decisions only. Its full trace stays one click away (the pane's Full button opens the thread view).
             {...(splitPane && card.kind === "bot" ? { rowsFilter: splitBotRowsFilter } : {})}
@@ -871,7 +871,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
             onVisualFollowUp={fenced ? undefined : sendVisualFollowUp}
             botName={bot?.name ?? null} locale={locale}
             conversationSubagents={agents.entries}
-            {...(sideChatOf === undefined ? { onOpenAgentsPanel: openAgentsPanel } : {})}
+            onOpenAgentsPanel={openAgentsPanel}
             cwd={effectiveThreadCwd(card) ?? effectiveThreadCwd(sideChatOf) ?? undefined} isCompacting={compaction.compacting} awaitingUser={hasBlockingOpenRequest(thread.openRequests) ? (dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null) : null} awaitingRequestId={dock.activeRequestId}
             history={timelineHistory}
             foldedTurns={view.foldedTurns} foldPages={view.foldPages} onExpandFoldedTurn={expandFoldedTurn}
@@ -981,8 +981,8 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
             onStash={() => (editing !== null || dock.active === "question" ? false : composer.stashCurrentDraft())}
             {...(editing === null && dock.active !== "question" ? { onPasteFiles: (files) => { if (uploads.available) uploads.add([...files]); else notifyFileAttachmentsUnavailable(); }, onPasteFolders: (folders) => addComposerFolders({ folders, editor: inputRef.current, remote: threadOnRemote }) } : {})}
             {...(editing === null ? { onLargePaste: composer.handleLargePaste, onRemoveLargePaste: composer.removeLargePaste, onExpandLargePaste: composer.expandLargePaste, onReplaceLargePaste: composer.replaceLargePaste, pasteUploadItems: uploads.items, pasteUploadsAvailable: !keepsSideDraft && uploads.available, onRetryPasteUpload: uploads.retry } : {})} /></>}
-          picker={<div data-composer-model-phrase="" style={{ display: "flex", alignItems: "center", gap: 0, minWidth: 0, flexShrink: 1 }}><ModelChip accountScope="thread" deferRequest={accountSwitch} persistence={persistence.choice} disabled={modelLocked} scopeKey={viewId} selection={displayedSelection} onChange={pickModel} label={card?.title ?? webT("thread.newThreadLabel", undefined, locale)} error={modelChange.error} applying={card ? modelChange.applying : false} handoffReady={Boolean(card?.handoffPending && !running)} switchingStopsTurn={running} locked={providerLock} openRequestNonce={modelPickerNonce}
-            {...(card?.machine ? { machine: card.machine, entriesOverride: threadMachineProviders.entries, ...(remoteLocked ? { lockedReason: [webT("modelChip.remoteLocked", { machine: card.machine.name || card.machine.nodeId }, locale), threadMachineProviders.error].filter(Boolean).join(" ") } : {}) } : !card && !openingThread && newTarget.machine ? { machine: newTarget.machine, entriesOverride: newTarget.providers } : {})} /><ContextUsageRing usage={contextUsage} fallbackMaxTokens={contextFallbackMaxTokens} modelName={contextModelName} onCompact={compaction.onCompact} compactDisabled={compaction.compactDisabled} compactBusy={compaction.compacting} compactDisabledReason={compaction.compactDisabledReason} compactError={compaction.compactError} preCompactionRecommended={card?.preCompactionRecommended} onPreCompactFork={preCompactFork.onPreCompactFork} preCompactForkBusy={preCompactFork.preCompactForkBusy} preCompactForkError={preCompactFork.preCompactForkError} /></div>}
+          picker={<div data-composer-model-phrase="" style={{ display: "flex", alignItems: "center", gap: 0, minWidth: 0, flexShrink: 1 }}><CloudPhraseSlot newThread={!card && !openingThread && sideChatOf === undefined}><ModelChip accountScope="thread" deferRequest={accountSwitch} persistence={persistence.choice} disabled={modelLocked} scopeKey={viewId} selection={displayedSelection} onChange={pickModel} label={card?.title ?? webT("thread.newThreadLabel", undefined, locale)} error={modelChange.error} applying={card ? modelChange.applying : false} handoffReady={Boolean(card?.handoffPending && !running)} switchingStopsTurn={running} locked={providerLock} openRequestNonce={modelPickerNonce}
+            {...(card?.machine ? { machine: card.machine, entriesOverride: threadMachineProviders.entries, ...(remoteLocked ? { lockedReason: [webT("modelChip.remoteLocked", { machine: card.machine.name || card.machine.nodeId }, locale), threadMachineProviders.error].filter(Boolean).join(" ") } : {}) } : !card && !openingThread && newTarget.machine ? { machine: newTarget.machine, entriesOverride: newTarget.providers } : {})} /></CloudPhraseSlot><ContextUsageRing key={viewId ?? "new"} provider={openingThread ? null : engineProvider} machine={card ? card.machine : newTarget.machine} usage={contextUsage} fallbackMaxTokens={contextFallbackMaxTokens} modelName={contextModelName} onCompact={compaction.onCompact} compactDisabled={compaction.compactDisabled} compactBusy={compaction.compacting} compactDisabledReason={compaction.compactDisabledReason} compactError={compaction.compactError} preCompactionRecommended={card?.preCompactionRecommended} onPreCompactFork={preCompactFork.onPreCompactFork} preCompactForkBusy={preCompactFork.preCompactForkBusy} preCompactForkError={preCompactFork.preCompactForkError} /></div>}
           voice={{ scopeKey: draftKey ?? sideChatOf?.id ?? "thread:new", disabled: dock.inputDisabled || editing !== null, onTranscript: (text) => inputRef.current?.insertTextAtCursor(text) }}
           runtimeMode={runtimeMode} onRuntimeModeChange={remoteLocked || openingThread ? null : changeRuntimeMode}
           interactionMode={interactionMode} showInteractionModeToggle={planModeEnabled}
@@ -995,6 +995,6 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
           send={dock.primary ?? sendButton} />
       </div>
       {!card && !openingThread && <div aria-hidden="true" style={{ flex: 1, minHeight: 0 }} />}
-    </div>
+    </div></PanelThreadContext>
   );
 }

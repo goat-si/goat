@@ -532,5 +532,5 @@ pub fn is_approval_gated_write_path(path: &str) -> bool {
             | "ssh.host_prepare"
             | "process.run"
             | "process.stop"
-    )
+    ) || super::cloud::is_write(path)
 }

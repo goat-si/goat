@@ -42,6 +42,7 @@
     <string name="bot_roster_member">成员机器人</string>
     <string name="bot_roster_needs_computer">待你处理 · %1$s</string>
     <string name="bot_roster_working_computer">正在处理 · %1$s</string>
+    <string name="bot_roster_empty">暂无可用的机器人。</string>
     <string name="bot_roster_no_computer">在运行 GOAT Bot 的电脑连接前暂不可用</string>
     <string name="bot_roster_update_computer">请更新 %1$s 上的 GOAT 以添加机器人</string>
     <string name="bot_roster_no_permission">您没有权限在 %1$s 上添加机器人</string>

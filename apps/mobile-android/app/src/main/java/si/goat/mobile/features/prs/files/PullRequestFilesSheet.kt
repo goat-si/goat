@@ -168,7 +168,7 @@ private fun FilesStatusHeader(
     val colors = GoatTheme.colors
     if (state.unavailableMessage != null) {
         Text(
-            text = state.unavailableMessage,
+            text = tr.message(state.unavailableMessage),
             style = MaterialTheme.typography.bodyMedium,
             color = colors.foregroundMuted,
             modifier = Modifier.padding(vertical = 24.dp),
@@ -268,7 +268,7 @@ internal fun FilesFooterContent(
         }
         if (state.viewedError != null) {
             Text(
-                text = state.viewedError,
+                text = tr.message(state.viewedError),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.danger,
                 modifier = Modifier.padding(vertical = 4.dp),
@@ -277,7 +277,7 @@ internal fun FilesFooterContent(
         val notice = (state.parsed as? PullRequestParsedDiff.Files)?.notice
         if (notice != null) {
             Text(
-                text = notice,
+                text = tr.message(notice),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.foregroundMuted,
                 modifier = Modifier.padding(vertical = 12.dp),

@@ -2561,6 +2561,16 @@
         }
       ]
     },
+    "autoCompactWindow": {
+      "description": "The saved Claude `autoCompactWindow` in tokens (100,000 to 1,000,000), so a settings control can show which\none is set. Absent when none is saved (Claude's own default), for other drivers, and on an older host, which\nonly lists the key in `config`.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
     "capabilities": {
       "$ref": "#/$defs/ProviderCapabilities"
     },

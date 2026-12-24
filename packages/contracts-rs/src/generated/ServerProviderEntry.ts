@@ -44,6 +44,12 @@ codeMode?: ProviderCodeMode,
  */
 codeModeNote?: string,
 /**
+ * The saved Claude `autoCompactWindow` in tokens (100,000 to 1,000,000), so a settings control can show which
+ * one is set. Absent when none is saved (Claude's own default), for other drivers, and on an older host, which
+ * only lists the key in `config`.
+ */
+autoCompactWindow?: number,
+/**
  * Whether this account can take work and, if not, why and until when. Absent while the account is open
  * with nothing to say, on an older host, and before the first check.
  */

@@ -3,7 +3,7 @@
     <string name="decisions_target_notice">From your notification</string>
     <string name="decisions_target_missing">This request is no longer pending or its computer is unavailable.</string>
     <string name="decisions_target_open_task">Open the task</string>
-    <string name="decisions_notice_update_machine">Update GOAT 2 on %1$s</string>
+    <string name="decisions_notice_update_machine">Update GOAT2 on %1$s</string>
     <string name="decisions_notice_machine_settings">Machine settings</string>
     <string name="decisions_notice_check_again">Check again</string>
     <string name="decisions_notice_unreadable">%1$s could not read the requests of this thread.</string>

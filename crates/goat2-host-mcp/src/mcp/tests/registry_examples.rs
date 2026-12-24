@@ -308,6 +308,11 @@ fn registry_examples_decode() {
                     serde_json::from_value::<goat2_contracts::ReviewFindingsRecordMcpInput>(a)
                         .map(|_| ())
                 }
+                p if goat2_host_ports::mcp::cloud::handles(p) => {
+                    goat2_host_ports::mcp::cloud::step(p, &a)
+                        .expect("a cloud path")
+                        .map(|_| ())
+                }
                 "review_findings.export" => {
                     serde_json::from_value::<extra_dispatch::ReviewFindingsExportArgs>(a)
                         .map(|_| ())

@@ -11,6 +11,8 @@
   "sidebar.childMenu.deleteFailed": "Could not delete thread: {reason}",
   "sidebar.childMenu.open": "Open",
   "sidebar.childMenu.stop": "Stop",
+  "sidebar.cloud.busy": "Wait until the thread stops working.",
+  "sidebar.cloud.continue": "Continue in the cloud…",
   "sidebar.copied.branch": "Branch copied",
   "sidebar.copied.other": "Copied",
   "sidebar.copied.path": "Path copied",

@@ -22,6 +22,7 @@ import ns_changes from "./ko/changes.json";
 import ns_chart from "./ko/chart.json";
 import ns_chat from "./ko/chat.json";
 import ns_childApprovals from "./ko/childApprovals.json";
+import ns_cloudAgents from "./ko/cloudAgents.json";
 import ns_codeCell from "./ko/codeCell.json";
 import ns_codexHooks from "./ko/codexHooks.json";
 import ns_composer from "./ko/composer.json";
@@ -119,6 +120,7 @@ import ns_settings_lead from "./ko/settings.lead.json";
 import ns_settings_machines from "./ko/settings.machines.json";
 import ns_settings_memory from "./ko/settings.memory.json";
 import ns_settings_notifications from "./ko/settings.notifications.json";
+import ns_settings_onePassword from "./ko/settings.onePassword.json";
 import ns_settings_permissions from "./ko/settings.permissions.json";
 import ns_settings_projects from "./ko/settings.projects.json";
 import ns_settings_routines from "./ko/settings.routines.json";
@@ -185,6 +187,7 @@ const catalog = {
   ...ns_chart,
   ...ns_chat,
   ...ns_childApprovals,
+  ...ns_cloudAgents,
   ...ns_codeCell,
   ...ns_codexHooks,
   ...ns_composer,
@@ -282,6 +285,7 @@ const catalog = {
   ...ns_settings_machines,
   ...ns_settings_memory,
   ...ns_settings_notifications,
+  ...ns_settings_onePassword,
   ...ns_settings_permissions,
   ...ns_settings_projects,
   ...ns_settings_routines,

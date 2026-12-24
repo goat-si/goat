@@ -25,6 +25,7 @@ import si.goat.mobile.core.transport.HostDialFailure
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PairingLinkParser
 import si.goat.mobile.core.transport.PairingParseResult
+import si.goat.mobile.core.transport.PairingSource
 import si.goat.mobile.core.transport.ParsedPairingPayload
 import si.goat.mobile.core.transport.SupervisorHostState
 import si.goat.mobile.features.devtools.CoreValueResult
@@ -124,7 +125,7 @@ internal class LivePairingHost(
     ): HubConnectResult {
         val trimmed = pairingUrl.trim()
         if (trimmed.isEmpty()) {
-            return HubConnectResult.Failed("Enter a GOAT 2 pairing link or QR code.", diagnosis = null)
+            return HubConnectResult.Failed("Enter a GOAT2 pairing link or QR code.", diagnosis = null)
         }
         val compiledRelays = pairingController.compiledRelaysForParsing()
         return when (val parsed = PairingLinkParser.parse(trimmed, compiledRelays, clockMs() / 1000L)) {
@@ -157,10 +158,10 @@ internal class LivePairingHost(
                     }
                 }
                 is ParsedPairingPayload.DirectHostUrl -> HubConnectResult.Unsupported(
-                    "Direct HTTP/HTTPS pairing requires a GOAT 2 Pen QR payload from your computer.",
+                    "Direct HTTP/HTTPS pairing requires a GOAT2 Pen QR payload from your computer.",
                 )
                 is ParsedPairingPayload.ManualCode -> HubConnectResult.Failed(
-                    "GOAT 2 pairs via QR code or goat2://pair link (the 6-digit code confirms an active pairing).",
+                    "GOAT2 pairs via QR code or goat2://pair link (the 6-digit code confirms an active pairing).",
                     diagnosis = null,
                 )
                 is ParsedPairingPayload.PenTokenLink -> HubConnectResult.Failed(
@@ -198,8 +199,13 @@ internal class LivePairingHost(
     override suspend fun runPenPairing(
         request: PenPairingRequest,
         onView: (PenPairingView) -> Unit,
+    ): PenPairingOutcome = runPenPairing(request, scanned = false, confirmNewKeys = { false }, onView = onView)
+
+    override suspend fun runPenPairing(
+        request: PenPairingRequest, scanned: Boolean, confirmNewKeys: suspend (machine: String) -> Boolean, onView: (PenPairingView) -> Unit,
     ): PenPairingOutcome = when (request) {
-        is PenPairingRequest.Payload -> runExplained(request.payload, onView)
+        is PenPairingRequest.Payload ->
+            runExplained(request.payload, if (scanned) PairingSource.CAMERA else PairingSource.LINK, confirmNewKeys, onView)
         is PenPairingRequest.Resume -> {
             val host = pairingController.allHosts().firstOrNull { it.nodeId == request.nodeId }
             val view = if (host != null) {
@@ -212,8 +218,13 @@ internal class LivePairingHost(
         }
     }
 
-    private suspend fun runExplained(payload: String, onView: (PenPairingView) -> Unit): PenPairingOutcome =
-        when (val outcome = pairingController.runPenPairingForHost(payload, onView)) {
+    private suspend fun runExplained(
+        payload: String,
+        source: PairingSource = PairingSource.LINK,
+        confirmNewKeys: suspend (String) -> Boolean = { false },
+        onView: (PenPairingView) -> Unit,
+    ): PenPairingOutcome =
+        when (val outcome = pairingController.runPenPairingForHost(payload, source, confirmNewKeys, onView)) {
             is PenPairingOutcome.Failed -> explained(outcome.message, payload)
             is PenPairingOutcome.Finished -> outcome
         }
@@ -250,15 +261,18 @@ internal class LivePairingHost(
     override suspend fun verifyPenRoute(routeFor: String, payload: String?, resumeNodeId: String?): String? {
         val target = routeFor.trim()
         if (target.isEmpty()) return null
-        val expectedNodeId = pairingController.allHosts()
-            .firstOrNull { it.environmentId == target || it.nodeId == target }?.nodeId ?: target
+        val expected = pairingController.allHosts().firstOrNull { it.environmentId == target || it.nodeId == target }
+        val expectedNodeId = expected?.nodeId ?: target
         val resolvedNodeId = when {
             !payload.isNullOrBlank() -> pairingController.inspectPenInviteNodeId(payload)
                 ?: return "This QR code is not a valid Pen pairing invite."
             !resumeNodeId.isNullOrBlank() -> resumeNodeId.trim()
             else -> return null
         }
-        return if (resolvedNodeId.isNotBlank() && resolvedNodeId != expectedNodeId) {
+        // Both keys are compared before anything is dialled.
+        val scannedKey = payload?.takeIf { it.isNotBlank() }?.let(pairingController::inspectPenInviteNoiseKey)
+        val isAnotherKey = expected != null && scannedKey != null && scannedKey != expected.remoteNoisePubB64
+        return if ((resolvedNodeId.isNotBlank() && resolvedNodeId != expectedNodeId) || isAnotherKey) {
             "This QR code belongs to a different machine."
         } else null
     }

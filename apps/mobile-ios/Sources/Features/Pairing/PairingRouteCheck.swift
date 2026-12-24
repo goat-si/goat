@@ -15,10 +15,21 @@ public enum PairingRouteCheck {
         return invite.nodeID
     }
 
+    /// The Noise key a Pen invite carries.
+    @MainActor
+    static func noisePub(in payload: String) -> String? {
+        guard case .penQR(let invite)? = try? PairingLinkParser.parse(payload) else { return nil }
+        return MachineKeys.canonicalKey(invite.serverNoisePubB64)
+    }
+
     /// Why this invite must not be dialled for `target`, or nil when it is that computer's own.
-    static func refusal(target: String, inviteNodeID: String, paired: [PenPairedMachine], label: String?) -> String? {
+    static func refusal(
+        target: String, inviteNodeID: String, inviteNoisePub: String? = nil, paired: [PenPairedMachine], label: String?
+    ) -> String? {
         if let machine = paired.first(where: { $0.environmentId == target }) {
-            return machine.nodeId == inviteNodeID ? nil : different(label ?? machine.label ?? machine.nodeId)
+            let isSameNode = (machine.penNodeID ?? machine.nodeId) == inviteNodeID
+            let isSameKey = machine.noisePubB64.map { MachineKeys.canonicalKey($0) == inviteNoisePub && inviteNoisePub != nil } ?? true
+            return isSameNode && isSameKey ? nil : different(label ?? machine.label ?? machine.nodeId)
         }
         // A computer this phone knows only through the hub is listed under its node ID.
         if target == inviteNodeID { return nil }

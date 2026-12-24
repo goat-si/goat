@@ -204,7 +204,7 @@
         <item>Pull Request mergen</item>
         <item>Merge Request-Status, {0}</item>
         <item>Merge nicht verfügbar</item>
-        <item>{0} per {2} in {1} mergen. Ebenen über #{3} bleiben offen.</item>
+        <item>#{0} per {2} in {1} mergen. Ebenen über #{3} bleiben offen.</item>
         <item>{0} Stack-Ebenen mergen?</item>
         <item>Gemergt</item>
         <item>Mocks</item>
@@ -368,7 +368,6 @@
         <item>durch {0} Dateien</item>
         <item>Daumen runter</item>
         <item>Daumen hoch</item>
-        <item>{0} und {1}</item>
         <item>{0} genehmigt</item>
         <item>{0} warten auf Aktion</item>
         <item>{0} hinter {1}</item>

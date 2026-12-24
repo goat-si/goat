@@ -3,7 +3,7 @@
     <string name="decisions_target_notice">来自通知的请求</string>
     <string name="decisions_target_missing">此请求已不再等待处理，或其电脑不可用。</string>
     <string name="decisions_target_open_task">打开任务</string>
-    <string name="decisions_notice_update_machine">请更新 %1$s 上的 GOAT 2</string>
+    <string name="decisions_notice_update_machine">请更新 %1$s 上的 GOAT2</string>
     <string name="decisions_notice_machine_settings">机器设置</string>
     <string name="decisions_notice_check_again">重新检查</string>
     <string name="decisions_notice_unreadable">%1$s 无法读取此对话的请求。</string>

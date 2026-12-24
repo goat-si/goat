@@ -6,7 +6,7 @@
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "../../host/client.ts";
-import { click, mountBotHome, setUpDom, tearDown, waitFor } from "../../bot-home/botHomeAppHarness.tsx";
+import { click, flush, mountBotHome, setUpDom, tearDown, waitFor } from "../../bot-home/botHomeAppHarness.tsx";
 import { slackStatusStore } from "../../bot-home/connectStatus.ts";
 import { libraryItems } from "./libraryItems.ts";
 
@@ -323,3 +323,45 @@ function withSlackNotSetUpAndNoRoutines(client: HostClient) {
       ? Promise.resolve({ type: "command_result", reqId: "routines", ok: true, value: { scheduledTasks: [] } })
       : (real as (...args: unknown[]) => ReturnType<HostClient["command"]>)(frame, ...rest)) as HostClient["command"]);
 }
+
+describe("Activity counts filter the lists (#7221)", () => {
+  it("filters to one bucket, gives the full list back, and lets go when the bucket empties", async () => {
+    const { container, host } = await mountBotHome();
+    const panel = await waitFor(() => q(container, '[data-bot-inspector="reviewer"]'), "the inspector");
+    const bucket = (id: string) => panel.querySelector<HTMLButtonElement>('button[data-bot-activity-bucket="' + id + '"]')!;
+    const tasks = () => qa(panel, "[data-task]").map((row) => row.dataset.task);
+    const all = await waitFor(() => (tasks().length > 1 ? tasks() : null), "the task list");
+    expect(all).toContain("t-fix-empty");
+
+    await click(bucket("running"), "Running");
+    expect(bucket("running").getAttribute("aria-pressed")).toBe("true");
+    expect(tasks()).toEqual(["t-fix-empty"]);
+    await click(bucket("running"), "Running again");
+    expect(bucket("running").getAttribute("aria-pressed")).toBe("false");
+    expect(tasks()).toEqual(all);
+
+    // The one running task ends while its filter is on: the list must not stay empty behind a disabled count.
+    await click(bucket("running"), "Running");
+    const fake = host as unknown as { world: { threads: Record<string, unknown> }; touch(t: unknown, patch: unknown): void };
+    await act(async () => { fake.touch(fake.world.threads["t-fix-empty"], { status: "idle", latestRunOutcome: "completed" }); });
+    await waitFor(() => bucket("running").disabled, "the empty Running count");
+    expect(bucket("running").getAttribute("aria-pressed")).toBe("false");
+    expect(tasks().length).toBeGreaterThan(1);
+  });
+
+  it("never moves the person off another tab when the filtered bucket empties there", async () => {
+    const { container, host } = await mountBotHome();
+    const panel = await waitFor(() => q(container, '[data-bot-inspector="reviewer"]'), "the inspector");
+    const bucket = () => panel.querySelector<HTMLButtonElement>('button[data-bot-activity-bucket="running"]')!;
+    await waitFor(() => bucket() && !bucket().disabled, "the Running count");
+    await click(bucket(), "Running");
+    await click(q(panel, '[data-inspector-tab="library"]'), "Library");
+    const fake = host as unknown as { world: { threads: Record<string, unknown> }; touch(t: unknown, patch: unknown): void };
+    await act(async () => { fake.touch(fake.world.threads["t-fix-empty"], { status: "idle", latestRunOutcome: "completed" }); });
+    await flush(100);
+    expect(q(panel, '[data-inspector-tab="library"]')!.getAttribute("aria-selected")).toBe("true");
+    await click(q(panel, '[data-inspector-tab="activity"]'), "Activity");
+    expect(bucket().disabled).toBe(true);
+    expect(bucket().getAttribute("aria-pressed")).toBe("false");
+  });
+});

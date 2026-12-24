@@ -226,9 +226,8 @@ remoteWorktreeScripts?: boolean,
  */
 remoteConversationBranching?: boolean,
 /**
- * This host accepts `background` on `run_storage_cleanup` and
- * `respond_worktree_cleanup_preview` and sends `storage_cleanup_run` frames (lane WC).
- * Omitted when false; older hosts refuse the field.
+ * This host accepts `background` on `run_storage_cleanup` and `respond_worktree_cleanup_preview` and
+ * sends `storage_cleanup_run` frames (lane WC). Omitted when false; older hosts refuse the field.
  */
 storageCleanupBackground?: boolean,
 /**
@@ -268,6 +267,14 @@ remoteProviderFlows?: boolean,
  * This host takes `open_secret_intake` and `answer_secret_envelope`.
  */
 secretIntake?: boolean,
+/**
+ * This host takes `machine_check` from its paired phones and shows the digits in its window.
+ */
+machineCheck?: boolean,
+/**
+ * This host takes `secret_providers`, also with `machine`.
+ */
+secretProviders?: boolean,
 /**
  * This host also routes machine-targeted `subscribe_storage_cleanup` and
  * `run_storage_cleanup` to the named Pen peer (Settings > Storage for another machine).
@@ -331,11 +338,10 @@ remoteFleetRouting?: boolean,
  */
 remoteUsageLedger?: boolean,
 /**
- * This host also routes machine-targeted Skills & MCP frames (`rescan_global_skills`
- * without `threadId`, `remove_global_skill`, `patch_mcp_server`, `remove_mcp_server`) to
- * the named Pen peer. Clients send those frames with `machine` only
- * when this is true: an older host drops the unknown `machine` and would act on itself.
- * Omitted when false.
+ * This host also routes machine-targeted Skills & MCP frames (`rescan_global_skills` without
+ * `threadId`, `remove_global_skill`, `patch_mcp_server`, `remove_mcp_server`) to the named Pen peer.
+ * Clients send those frames with `machine` only when this is true: an older host drops the unknown
+ * `machine` and would act on itself. Omitted when false.
  */
 remoteSkillsMcp?: boolean,
 /**
@@ -346,18 +352,16 @@ remoteSkillsMcp?: boolean,
  */
 remoteMcpEdit?: boolean,
 /**
- * This host keeps this machine's custom keyboard shortcuts (`keybindings_get`,
- * `keybindings_save`, `keybindings_updated`; Settings > Shortcuts saves to
- * `<dataDir>/keybindings.json`). Clients send those frames only when this is true. Omitted
- * when false, as a host before this field sends.
+ * This host keeps this machine's custom keyboard shortcuts (`keybindings_get`, `keybindings_save`,
+ * `keybindings_updated`; Settings > Shortcuts saves to `<dataDir>/keybindings.json`). Clients send
+ * those frames only when this is true. Omitted when false, as a host before this field sends.
  */
 keybindings?: boolean,
 /**
- * This host keeps this machine's appearance settings for its local windows
- * (`read_appearance`, `update_appearance`, `appearance_updated`; Settings > Appearance
- * saves to `<dataDir>/settings/client.json`). Clients send those frames only when this is
- * true. Sent to local UI connections only; omitted when false, as a host before this field
- * sends.
+ * This host keeps this machine's appearance settings for its local windows (`read_appearance`,
+ * `update_appearance`, `appearance_updated`; Settings > Appearance saves to
+ * `<dataDir>/settings/client.json`). Clients send those frames only when this is true. Sent to local
+ * UI connections only; omitted when false, as a host before this field sends.
  */
 appearanceSync?: boolean,
 /**
@@ -379,9 +383,8 @@ storageMeasure?: boolean,
 storageCompact?: boolean,
 /**
  * This host sends a person's answer to a secret request of a thread on another machine
- * (`answer_secret_request` with `machine`) to that machine, over the direct peer link and
- * never into a cache or log. Clients send `machine` on it only when this is true. Omitted
- * when false.
+ * (`answer_secret_request` with `machine`) to that machine, over the direct peer link and never into
+ * a cache or log. Clients send `machine` on it only when this is true. Omitted when false.
  */
 remoteSecretAnswers?: boolean,
 /**
@@ -403,9 +406,8 @@ push?: boolean,
  */
 launchPages?: boolean,
 /**
- * This host rolls up and pages quiet launched threads per launcher across local
- * and linked remote machines (capability
- * [crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]:
+ * This host rolls up and pages quiet launched threads per launcher across local and linked remote
+ * machines (capability [crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]:
  * `projectPage.initial.crossMachineLaunchChildren`). Omitted when false.
  */
 crossMachineLaunchPages?: boolean,
@@ -428,11 +430,10 @@ remoteAssets?: boolean,
  */
 remoteSkills?: boolean,
 /**
- * This host reads another machine's project list, scripts included
- * (`subscribe_projects` with `machine`, peer capability `ui_remote_panels.projects/1`), for the
- * project scripts of a thread on that machine. Clients send `machine` on it only when this is
- * true: an older host refuses the unknown field as `bad_frame`, so the client says to update
- * it instead. Omitted when false.
+ * This host reads another machine's project list, scripts included (`subscribe_projects` with
+ * `machine`, peer capability `ui_remote_panels.projects/1`), for the project scripts of a thread on
+ * that machine. Clients send `machine` on it only when this is true: an older host refuses the
+ * unknown field as `bad_frame`, so the client says to update it instead. Omitted when false.
  */
 remoteProjects?: boolean,
 /**
@@ -506,11 +507,10 @@ boardWsV2?: boolean,
  */
 boardResolve?: boolean,
 /**
- * This host also routes the board frames (`subscribe_board`, `unsubscribe_board`,
- * `board_action`) with `machine` to the named Pen peer, so a thread on another machine shows
- * its board here, and relays that peer's `board_update` frames with the same `machine`.
- * Clients send `machine` on them only when this is true. Omitted when false, which is also
- * what a host before this field sends.
+ * This host also routes the board frames (`subscribe_board`, `unsubscribe_board`, `board_action`)
+ * with `machine` to the named Pen peer, so a thread on another machine shows its board here, and
+ * relays that peer's `board_update` frames with the same `machine`. Clients send `machine` on them
+ * only when this is true. Omitted when false, which is also what a host before this field sends.
  */
 remoteBoard?: boolean,
 /**
@@ -745,7 +745,11 @@ pullRequestMethods?: Array<string>,
  * through (P1 backlog 2026-12-03). At most 64, one per instance, never empty: omitted when the host has
  * nothing to say, which is also what a host before this field sends.
  */
-providerRoutes?: Array<ProviderRouteHealth>, } | { "type": "phones", subId: string, phones: Array<PhoneRow>, } | { "type": "phone_pairing", subId: string, pairingId: string, inviteId: string, code: string, name: string, platform: string, expiresAt: string, } | { "type": "phone_pairing_ended", subId: string, pairingId: string, outcome: PhonePairingOutcome, } | { "type": "phone_invite_ended", subId: string, inviteId: string, reason: PhoneInviteEndReason, } | { "type": "notification_dismissed", sequence: number, threadId: ThreadId, requestId?: RequestId, reason: NotificationDismissReason, threadOpenAsks: number, badgeCount?: number, } | { "type": "temporary_web_session_alert", alert: TemporaryWebSessionAlert, } | { "type": "phone_alert", eventId: string, kind: PhoneAlertKind, threadId: ThreadId, botId?: string, requestId?: RequestId, preview?: string, viaPush: boolean, } | { "type": "push_seal_key", reqId: string, environmentId: string, accountId: string, deviceId: string, keyEpoch: number, kid: string, pushSealKey?: PushSealKeyMaterial, confirmed: boolean, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "thread_groups", subId: string, groups: Array<ThreadGroup>, cursor?: string, nextCursor?: string, hasMore?: boolean, } | { "type": "providers", subId: string,
+providerRoutes?: Array<ProviderRouteHealth>, } | { "type": "phones", subId: string, phones: Array<PhoneRow>, } | { "type": "phone_pairing", subId: string, pairingId: string, inviteId: string, code: string, name: string, platform: string, expiresAt: string, } | { "type": "phone_pairing_ended", subId: string, pairingId: string, outcome: PhonePairingOutcome, } | { "type": "phone_invite_ended", subId: string, inviteId: string, reason: PhoneInviteEndReason, } | { "type": "machine_check_code", subId: string, runId: string, phoneName: string, code: string,
+/**
+ * Unix milliseconds.
+ */
+expiresAt: number, } | { "type": "machine_check_ended", subId: string, runId: string, } | { "type": "notification_dismissed", sequence: number, threadId: ThreadId, requestId?: RequestId, reason: NotificationDismissReason, threadOpenAsks: number, badgeCount?: number, } | { "type": "temporary_web_session_alert", alert: TemporaryWebSessionAlert, } | { "type": "phone_alert", eventId: string, kind: PhoneAlertKind, threadId: ThreadId, botId?: string, requestId?: RequestId, preview?: string, viaPush: boolean, } | { "type": "push_seal_key", reqId: string, environmentId: string, accountId: string, deviceId: string, keyEpoch: number, kid: string, pushSealKey?: PushSealKeyMaterial, confirmed: boolean, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "thread_groups", subId: string, groups: Array<ThreadGroup>, cursor?: string, nextCursor?: string, hasMore?: boolean, } | { "type": "providers", subId: string,
 /**
  * Present when this feed serves another Pen-linked machine; absent for the local host.
  */

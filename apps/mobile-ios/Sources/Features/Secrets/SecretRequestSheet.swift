@@ -8,15 +8,21 @@ struct SecretRequestSheet: View {
     let card: ThreadSecretRequestCard
     @Bindable var flow: SecretRequestFlow
     let onTakeOver: (() -> Void)?
+    /// Opens the scanner for a machine, or for a new one. Nil when this screen cannot.
+    var onScan: ((String?) -> Void)?
+    var onAccounts: (() -> Void)?
     @State private var savesToVault = false
-    @State private var isSasPresented = false
-    @State private var sas = DirectSasVerificationState.unavailable
+    @State private var step: SecretConnectionStep?
+    @State private var accounts = SecretReferenceAccounts.loading
 
     private var kind: SecretFieldKind { card.fieldKind }
     private var machine: String { viewModel.secretMachineName(card.decisionID) }
     private var routeKey: String { viewModel.secretRouteKey(card.decisionID) }
     private var route: SecretRouteState { SecretRouteStore.shared.state(routeKey) ?? .checking }
-    private var isLocked: Bool { route.locksInput || !card.canRespond }
+    private var isLocked: Bool { route.locksInput || !card.canRespond || SecretSaveLedger.shared.wasSealedSent(routeKey) }
+    private var vault: SecretVaultDetails? { SecretRouteStore.shared.details(routeKey, of: card.vault) }
+    /// A typed op:// reference. On a sealed route it is refused instead.
+    private var isReference: Bool { (kind == .value || kind == .code) && OnePasswordReference.isValid(form.wrappedValue.value) }
     private var form: Binding<SecretRequestForm> {
         Binding(
             get: { SecretRequestDraftStore.shared.form(scope: viewModel.draftKey, requestID: card.decisionID) },
@@ -30,8 +36,8 @@ struct SecretRequestSheet: View {
                 VStack(alignment: .leading, spacing: 20) {
                     checkedSection
                     agentSection
-                    if let vault = card.vault { SecretPreviewFrame(details: vault, origin: card.siteOrigin) }
-                    if let skip = card.vault?.skip { note(SecretVaultL10n.skip(skip, machine: machine)) }
+                    if let vault { SecretPreviewFrame(details: vault, origin: card.siteOrigin) }
+                    if !route.isSealed, let skip = vault?.skip { note(SecretVaultL10n.skip(skip, machine: machine)) }
                     choicesSection
                     fieldsSection
                     if card.delivery?.lowercased() == "file" {
@@ -56,7 +62,45 @@ struct SecretRequestSheet: View {
         .secretPrivacyCover()
         .presentationDragIndicator(.visible)
         .interactiveDismissDisabled(flow.isSending)
-        .sheet(isPresented: $isSasPresented) { DirectHostSasPinSheet(machine: machine, state: $sas).presentationDetents([.medium]) }
+        // A machine may have been checked since the last look, for example by a scan.
+        .task { if route.locksInput { await viewModel.checkSecretRoute(card) } }
+        .task(id: isReference && !route.isSealed) { if isReference, !route.isSealed { accounts = await viewModel.secretReferenceAccounts() } }
+        .sheet(item: $step) { step in
+            switch step {
+            case .check(let model): DirectHostSasPinSheet(model: model, onChecked: recheck, onScan: scan(checkedID))
+            case .setUp(let model): SealingSetupSheet(model: model, onRecheck: recheck, onPairAgain: scan(model.hubID))
+            }
+        }
+    }
+
+    // MARK: Private sending
+
+    /// The machine that the open check is about.
+    private var checkedID: String? {
+        if case .checkCode(let id)? = SecretRouteStore.shared.way(routeKey) { return id }
+        return nil
+    }
+
+    private func scan(_ environmentID: String?) -> (() -> Void)? { onScan.map { open in { open(environmentID) } } }
+
+    private func recheck() { Task { await viewModel.checkSecretRoute(card) } }
+
+    /// Without a scanner to open, that way is not offered.
+    private var way: SecretPrivateWay? {
+        let way = SecretRouteStore.shared.way(routeKey)
+        if case .scan? = way, onScan == nil { return nil }
+        return way
+    }
+
+    private func follow(_ way: SecretPrivateWay) {
+        switch way {
+        case .scan(let environmentID): onScan?(environmentID)
+        case .checkCode(let environmentID): step = viewModel.machineCheck(environmentID, machine: machine).map(SecretConnectionStep.check)
+        case .setUp(let hubID):
+            var hub: String?
+            if case .hubUnconfirmed(let name, _, _) = route { hub = name }
+            step = viewModel.sealingSetup(hubID: hubID, hub: hub).map(SecretConnectionStep.setUp)
+        }
     }
 
     // MARK: Sections
@@ -70,12 +114,9 @@ struct SecretRequestSheet: View {
                 fact(SecretVaultL10n.pick("기기", "Machine"), machine)
                 Rectangle().fill(palette.hairlineColor).frame(height: GoatTokens.Layout.hairlineWidth)
                 SecretRouteRow(
-                    state: route, machine: machine, onRetry: { Task { await viewModel.checkSecretRoute(card) } },
-                    onTrustHub: { SecretRouteStore.shared.trustHub(routeKey) }
+                    state: route, machine: machine, way: way, onRetry: recheck,
+                    onTrustHub: { SecretRouteStore.shared.trustHub(routeKey) }, onWay: follow
                 )
-                if route.tier == .directUnpinnedSas {
-                    SecretTextButton(title: SecretVaultL10n.pick("6자리 번호 확인", "Check the 6 digits")) { isSasPresented = true }
-                }
             }
             .padding(16)
             .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(palette.card.color))
@@ -92,7 +133,7 @@ struct SecretRequestSheet: View {
     }
 
     @ViewBuilder private var choicesSection: some View {
-        let choices = card.vault?.choices ?? []
+        let choices = route.isSealed ? [] : vault?.choices ?? []
         let ready = viewModel.secretStore.readySecrets(in: viewModel.draftKey, requestID: card.decisionID, kind: kind)
         if !choices.isEmpty || !ready.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
@@ -122,7 +163,14 @@ struct SecretRequestSheet: View {
             SecretRequestFields(kind: kind, placeholder: card.placeholder, form: form)
                 .disabled(isLocked || flow.isSending)
                 .opacity(isLocked ? 0.5 : 1)
-            if route.allowsPhoneVaultSave, kind == .value {
+            if OnePasswordReference.looksLikeOne(form.wrappedValue.value), kind == .value || kind == .code {
+                if route.isSealed {
+                    note(SecretVaultL10n.notice(.referenceRefused))
+                } else if isReference {
+                    SecretReferenceAccountRow(accounts: accounts, machine: machine, accountID: form.accountID, onManage: onAccounts)
+                }
+            }
+            if route.allowsPhoneVaultSave, !isReference, kind == .value {
                 Toggle(isOn: $savesToVault) {
                     Text(SecretVaultL10n.pick("\(machine) 금고에도 저장", "Also save to \(machine) Vault"))
                         .goatScaledFont(size: 15)
@@ -150,7 +198,7 @@ struct SecretRequestSheet: View {
                 if let onTakeOver {
                     SecretPillButton(title: SecretVaultL10n.pick("직접 조작", "Take over"), isDisabled: flow.isSending, action: onTakeOver)
                 }
-                SecretPillButton(title: sendTitle, isPrimary: true, isDisabled: isLocked || flow.isSending || !form.wrappedValue.isComplete(kind), fillsWidth: true, action: send)
+                SecretPillButton(title: sendTitle, isPrimary: true, isDisabled: isLocked || flow.isSending || !canSend, fillsWidth: true, action: send)
             }
         }
         .padding(.horizontal, 20)
@@ -159,12 +207,24 @@ struct SecretRequestSheet: View {
         .overlay(alignment: .top) { Rectangle().fill(palette.hairlineColor).frame(height: GoatTokens.Layout.hairlineWidth) }
     }
 
+    private var canSend: Bool {
+        guard form.wrappedValue.isComplete(kind) else { return false }
+        if route.isSealed { return kind == .login || kind == .card || !OnePasswordReference.looksLikeOne(form.wrappedValue.value) }
+        return !isReference || accounts.provider(chosen: form.wrappedValue.accountID) != nil
+    }
+
     private var sendTitle: String {
         if flow.isSending { return SecretVaultL10n.pick("보내는 중", "Sending") }
-        return savesToVault && route.allowsPhoneVaultSave ? SecretVaultL10n.pick("저장하고 보내기", "Save and send") : SecretVaultL10n.pick("한 번 보내기", "Send once")
+        return savesToVault && route.allowsPhoneVaultSave && !isReference ? SecretVaultL10n.pick("저장하고 보내기", "Save and send") : SecretVaultL10n.pick("한 번 보내기", "Send once")
     }
 
     private func send() {
+        if isReference, !route.isSealed {
+            guard let provider = accounts.provider(chosen: form.wrappedValue.accountID) else { return }
+            let reference = form.wrappedValue.value.trimmingCharacters(in: .whitespacesAndNewlines), seen = route
+            Task { if await flow.send(VaultChoiceItem(id: reference, name: "1Password", provider: provider), seen: seen) { dismiss() } }
+            return
+        }
         let submission = form.wrappedValue.submission(kind)
         // After a failed save, the next tap sends without saving only if the person turned the toggle off.
         let name = savesToVault ? SecretRequestForm.vaultName(for: card.label) : nil

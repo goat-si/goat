@@ -254,11 +254,6 @@ public struct BotsTabView: View {
                         onUnhide: { viewModel.unhide(botID: $0.id) }
                     )
                 }
-                if !BotsRosterProjection.isSearch(query) {
-                    ConnectAppsEntryRow(showsDot: connectApps.connectApps.showsReauthDot) { showsConnectApps = true }
-                        .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
-                        .padding(.top, 16)
-                }
             } else if strip == nil {
                 VStack(spacing: 12) {
                     Text(BotL10n.noBotsYet(effectiveLocale))

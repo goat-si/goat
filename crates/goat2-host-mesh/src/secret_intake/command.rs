@@ -1,13 +1,16 @@
 //! What the two sealed secret commands share and that needs no host: who sent the frame, the replies and the errors.
 #![allow(clippy::result_large_err)] // reason: CommandError is the command router's wire error type
 
+use std::sync::Arc;
+
 use goat2_contracts::{
-    AgentSurfaceErrorCode, CommandError, CommandValue, RequestId, SecretIntakeOffer,
-    SecretIntakeReply, SecretReceipt, SecretReceiptOutcome, SecretRequestAnswer, SecretRouteTrust,
+    AgentSurfaceErrorCode, ClientFrame, CommandError, CommandValue, RequestId, RequestOpened,
+    SealedSecretEnvelope, SecretIntakeOffer, SecretIntakeReply, SecretReceipt,
+    SecretReceiptOutcome, SecretRequestAnswer, SecretRouteTrust, ThreadId,
 };
 use goat2_host_peer::rpc::EnvelopeDevice;
 
-use super::{Ingress, IntakeError};
+use super::{Ingress, IntakeError, IntakeRequest, SecretIntake, Submission};
 
 /// The sender of a frame that this machine handles itself.
 #[derive(Clone)]
@@ -71,6 +74,88 @@ pub fn receipt_reply(request_id: RequestId) -> CommandValue {
     }
 }
 
+/// The offer for this sender. None when it cannot send a sealed answer here, but may still learn how a plain one travels.
+pub async fn make_offer(
+    intake: Arc<SecretIntake>,
+    sender: Sender,
+    thread_id: ThreadId,
+    opened: RequestOpened,
+    left_ms: Option<u64>,
+    now_ms: i64,
+) -> Result<Option<SecretIntakeOffer>, CommandError> {
+    let own_phone = matches!(sender, Sender::Phone { .. });
+    let offer = tokio::task::spawn_blocking(move || {
+        let secret = opened.secret.as_ref().ok_or(IntakeError::NotOpen)?;
+        intake.open(
+            &IntakeRequest {
+                thread_id: &thread_id,
+                request_id: &opened.request_id,
+                kind: &secret.kind,
+                delivery: secret.delivery.as_ref(),
+                canonical_origin: secret.site_origin.as_deref(),
+                expires_at: left_ms.and_then(|left| now_ms.checked_add_unsigned(left)),
+            },
+            &sender.ingress(),
+            now_ms,
+        )
+    })
+    .await
+    .unwrap_or(Err(IntakeError::NotOpen));
+    match offer {
+        Err(IntakeError::UnknownDevice) if own_phone => Ok(None),
+        // This host cannot take a sealed answer at all now. The route is still known.
+        Err(IntakeError::LedgerUnavailable | IntakeError::NoIdentity) => Ok(None),
+        offer => offer.map(Some).map_err(intake_error),
+    }
+}
+
+/// A sealed answer with the request its frame names, and the scope its value will be stored under.
+pub struct Submitted {
+    pub thread_id: ThreadId,
+    pub request_id: RequestId,
+    pub scope: String,
+    pub envelope: Box<SealedSecretEnvelope>,
+}
+
+/// Why no answer came out of an envelope.
+pub struct Refused {
+    pub error: CommandError,
+    /// This call used the request up, so nobody can answer it any more.
+    pub used_up: bool,
+}
+
+/// Opens the envelope. That uses the request up, also when the answer in it turns out to be unusable.
+pub async fn take_answer(
+    intake: Arc<SecretIntake>,
+    sender: Sender,
+    submitted: Submitted,
+    now_ms: i64,
+) -> Result<SecretRequestAnswer, Refused> {
+    let from_peer = matches!(sender, Sender::Peer { .. });
+    let received = tokio::task::spawn_blocking(move || {
+        intake.receive(
+            &Submission {
+                thread_id: &submitted.thread_id,
+                request_id: &submitted.request_id,
+                scope: &submitted.scope,
+                envelope: &submitted.envelope,
+            },
+            &sender.ingress(),
+            now_ms,
+        )
+    })
+    .await
+    .unwrap_or(Err(IntakeError::Unreadable));
+    let value = received.map_err(|error| Refused {
+        used_up: error.used_up(),
+        error: intake_error(error),
+    })?;
+    read_answer(&value, from_peer).map_err(|error| Refused {
+        error,
+        used_up: true,
+    })
+}
+
 /// A linked machine names its phones itself, so it may bring a typed value and never the choice of a saved item.
 pub fn read_answer(value: &[u8], from_peer: bool) -> Result<SecretRequestAnswer, CommandError> {
     let invalid = |message| {
@@ -121,4 +206,20 @@ pub fn refusal(code: AgentSurfaceErrorCode, reason: &str, message: &str) -> Comm
         retryable: false,
         details: None,
     }
+}
+
+/// This machine cannot do it now.
+pub fn unavailable(message: &str) -> CommandError {
+    refusal(AgentSurfaceErrorCode::Unavailable, "not_available", message)
+}
+
+pub fn require_request_key(frame: &ClientFrame) -> Result<(), CommandError> {
+    if frame.client_request_id().is_none_or(str::is_empty) {
+        return Err(refusal(
+            AgentSurfaceErrorCode::InvalidRequest,
+            "invalid_request",
+            "clientRequestId is empty",
+        ));
+    }
+    Ok(())
 }

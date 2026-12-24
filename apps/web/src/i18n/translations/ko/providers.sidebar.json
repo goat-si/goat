@@ -1,4 +1,5 @@
 {
+  "providers.sidebar.accountCount": "계정 {count}개",
   "providers.sidebar.addCustomProvider": "사용자 지정 프로바이더 추가",
   "providers.sidebar.addPill": "+ 추가",
   "providers.sidebar.addQuery": "“{query}” 추가",

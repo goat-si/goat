@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b27_pair_keys_changed">Las claves de este equipo cambiaron. Escanea el código de su pantalla para confirmarlo de nuevo.</string>
+    <string name="b27_pair_new_keys_title">¿Reemplazar las claves de %1$s?</string>
+    <string name="b27_pair_new_keys_body">Ya confirmaste este equipo en este teléfono y ahora responde con otras claves. Es normal si GOAT se volvió a configurar allí. Si no, otro equipo podría estar usando su nombre.</string>
+    <string name="b27_pair_new_keys_keep">Conservar las guardadas</string>
+    <string name="b27_pair_new_keys_replace">Reemplazar</string>
+</resources>

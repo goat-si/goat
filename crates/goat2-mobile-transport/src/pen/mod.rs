@@ -26,3 +26,4 @@ pub mod pathrace;
 pub mod session;
 
 pub use goat2_pen_proto::pen::{identity, login, noise, stream, wire};
+pub use goat2_pen_proto::{machine_check, secret_seal};

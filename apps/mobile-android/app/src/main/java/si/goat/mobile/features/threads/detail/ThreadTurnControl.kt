@@ -7,6 +7,7 @@ import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ToolCallStatus
+import si.goat.mobile.features.threads.accountOf
 
 internal const val COMPACTION_ITEM_TYPE = "compaction"
 
@@ -60,7 +61,7 @@ internal fun withStartingRow(rows: List<ThreadFeedRow>, snapshot: ThreadDetailSn
     if (snapshot.isStreaming || rows.any { it is ThreadFeedRow.Thinking || it is ThreadFeedRow.Working }) return rows
     if (ServerQueueAndHoldStore.current(threadId).startingInputIds.isEmpty()) return rows
     val selection = snapshot.composerSelection
-    val provider = ComposerModelOption.resolve(snapshot.availableModels, selection.modelId, selection.providerInstanceId)?.provider
+    val provider = snapshot.availableModels.accountOf(selection)?.provider
     val name = provider?.trim()?.replaceFirstChar { it.uppercase() }.orEmpty()
     return rows + ThreadFeedRow.Thinking("live-activity-row", if (name.isEmpty()) "Starting" else "Starting $name")
 }

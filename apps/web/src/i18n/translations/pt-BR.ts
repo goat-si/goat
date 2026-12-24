@@ -22,6 +22,7 @@ import ns_changes from "./pt-BR/changes.json";
 import ns_chart from "./pt-BR/chart.json";
 import ns_chat from "./pt-BR/chat.json";
 import ns_childApprovals from "./pt-BR/childApprovals.json";
+import ns_cloudAgents from "./pt-BR/cloudAgents.json";
 import ns_codeCell from "./pt-BR/codeCell.json";
 import ns_codexHooks from "./pt-BR/codexHooks.json";
 import ns_composer from "./pt-BR/composer.json";
@@ -119,6 +120,7 @@ import ns_settings_lead from "./pt-BR/settings.lead.json";
 import ns_settings_machines from "./pt-BR/settings.machines.json";
 import ns_settings_memory from "./pt-BR/settings.memory.json";
 import ns_settings_notifications from "./pt-BR/settings.notifications.json";
+import ns_settings_onePassword from "./pt-BR/settings.onePassword.json";
 import ns_settings_permissions from "./pt-BR/settings.permissions.json";
 import ns_settings_projects from "./pt-BR/settings.projects.json";
 import ns_settings_routines from "./pt-BR/settings.routines.json";
@@ -185,6 +187,7 @@ const catalog = {
   ...ns_chart,
   ...ns_chat,
   ...ns_childApprovals,
+  ...ns_cloudAgents,
   ...ns_codeCell,
   ...ns_codexHooks,
   ...ns_composer,
@@ -282,6 +285,7 @@ const catalog = {
   ...ns_settings_machines,
   ...ns_settings_memory,
   ...ns_settings_notifications,
+  ...ns_settings_onePassword,
   ...ns_settings_permissions,
   ...ns_settings_projects,
   ...ns_settings_routines,
