@@ -19,6 +19,8 @@ import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.settings.LiveSettingsSuiteService
 import si.goat.mobile.features.settings.PreviewSettingsSuiteService
 import si.goat.mobile.features.settings.SettingsSuiteService
+import si.goat.mobile.features.threads.SEPARATE_ACCOUNT_DRIVERS
+import si.goat.mobile.features.threads.providerInstanceDisplayName
 import si.goat.mobile.preview.PreviewGoatCoreClient
 
 /**
@@ -68,7 +70,20 @@ interface ProviderAuthClient {
         instanceId: String,
     ): CoreValueResult<ProviderAuthState>
 
+    /** Creates or changes one account of a driver that keeps separate sign-ins. */
+    suspend fun setProviderInstance(environmentId: String, write: ProviderInstanceWrite): CoreValueResult<Unit>
+
+    /** Removes an extra account with its settings and sign-in. A driver's first account is refused. */
+    suspend fun deleteProviderInstance(environmentId: String, instanceId: String): CoreValueResult<Unit>
+
+    /** The account colour picked on this phone, null for the automatic one. */
+    fun pickedAccent(environmentId: String, instanceId: String): String?
+
+    fun pickAccent(environmentId: String, instanceId: String, accent: String?)
+
     companion object {
+        const val METHOD_SET_PROVIDER_INSTANCE: String = "set_provider_instance"
+        const val METHOD_DELETE_PROVIDER_INSTANCE: String = "delete_provider_instance"
         const val METHOD_PROVIDER_AUTH_START: String = "provider_auth_start"
         const val METHOD_PROVIDER_AUTH_RESPOND: String = "provider_auth_respond"
         const val METHOD_PROVIDER_AUTH_COMPLETE: String = "provider_auth_complete"
@@ -83,6 +98,7 @@ interface ProviderAuthClient {
 internal class LiveProviderAccountsStore {
     private val lock = Any()
     private val entriesByEnv = LinkedHashMap<String, List<ProviderAccountRecord>>()
+    @Volatile internal var accentPreferences = ProviderAccentPreferences()
     private val _version = MutableStateFlow(0L)
     val version: StateFlow<Long> = _version.asStateFlow()
 
@@ -94,11 +110,28 @@ internal class LiveProviderAccountsStore {
             if (parsed == null) {
                 entriesByEnv.remove(envId)
             } else {
-                entriesByEnv[envId] = parsed
+                entriesByEnv[envId] = withLooks(envId, parsed)
             }
         }
         _version.value += 1L
     }
+
+    /** Colours the accounts of [environmentId] again after a pick on this phone. */
+    fun recolor(environmentId: String) {
+        synchronized(lock) { entriesByEnv[environmentId]?.let { entriesByEnv[environmentId] = withLooks(environmentId, it) } }
+        _version.value += 1L
+    }
+
+    /** Takes a removed account off the list before the computer's next list arrives. */
+    fun removeEntry(environmentId: String, instanceId: String) {
+        synchronized(lock) {
+            entriesByEnv[environmentId]?.let { all -> entriesByEnv[environmentId] = withLooks(environmentId, all.filterNot { it.instanceId == instanceId }) }
+        }
+        _version.value += 1L
+    }
+
+    private fun withLooks(environmentId: String, records: List<ProviderAccountRecord>): List<ProviderAccountRecord> =
+        records.withAccountLooks { accentPreferences.get(environmentId, it) }
 
     fun updateAuthState(environmentId: String, instanceId: String, authState: ProviderAuthState) {
         synchronized(lock) {
@@ -337,16 +370,8 @@ internal class LiveProviderAuthClient(
         if (envId.isEmpty() || instId.isEmpty()) {
             return CoreValueResult.Failure(MSG_PROVIDER_UNAVAILABLE, isUnavailable = true)
         }
-        val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(envId)
-        if (transportEnv.isNullOrBlank()) {
-            return CoreValueResult.Failure("Host is not connected.", isUnavailable = true)
-        }
-        if (!runtime.frames.hostSupportsCapability(transportEnv, ProviderAuthClient.CAPABILITY_PROVIDER_AUTH)) {
-            return CoreValueResult.Failure(MSG_DESKTOP_ONLY, isUnavailable = true)
-        }
-        if (machineRef != null) {
-            return CoreValueResult.Failure(MSG_PROVIDER_UNAVAILABLE, isUnavailable = true)
-        }
+        managementRefusal(envId)?.let { return it }
+        val transportEnv = runtime.resolveTransportAndMachine(envId).first
         val entry = store.entries(envId)?.firstOrNull { it.instanceId == instId }
             ?: return CoreValueResult.Failure(MSG_PROVIDER_UNAVAILABLE, isUnavailable = true)
         if (!entry.canUseAuth) {
@@ -374,7 +399,6 @@ internal class LiveProviderAuthClient(
         val params = JSONObject(extraParams.toString()).put("instanceId", instId).apply {
             flowId?.trim()?.let { put("flowId", it) }
             interactionId?.trim()?.let { put("interactionId", it) }
-            machineRef?.let { put("machine", it) }
         }
         val rpcRes = runtime.performCanonicalRpc(transportEnv, method, params, freshCid())
         if (rpcRes is CoreValueResult.Failure) {
@@ -401,6 +425,57 @@ internal class LiveProviderAuthClient(
         }
         syncSnapshots()
         return CoreValueResult.Success(next)
+    }
+
+    /**
+     * Why this phone cannot change provider accounts of [envId], or null when it can. Sign-in, adding, editing and removing
+     * share it: current computers refuse all of them from a phone and do not advertise the capability.
+     */
+    private fun managementRefusal(envId: String): CoreValueResult.Failure? {
+        val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(envId)
+        return when {
+            transportEnv.isNullOrBlank() -> CoreValueResult.Failure("Host is not connected.", isUnavailable = true)
+            !runtime.frames.hostSupportsCapability(transportEnv, ProviderAuthClient.CAPABILITY_PROVIDER_AUTH) ->
+                CoreValueResult.Failure(MSG_DESKTOP_ONLY, isUnavailable = true)
+            machineRef != null -> CoreValueResult.Failure(MSG_PROVIDER_UNAVAILABLE, isUnavailable = true)
+            else -> null
+        }
+    }
+
+    override suspend fun setProviderInstance(environmentId: String, write: ProviderInstanceWrite): CoreValueResult<Unit> {
+        val envId = environmentId.trim()
+        managementRefusal(envId)?.let { return it }
+        val listed = store.entries(envId)?.firstOrNull { it.instanceId.equals(write.instanceId, ignoreCase = true) }
+        if (write.driver !in SEPARATE_ACCOUNT_DRIVERS || (listed != null && (listed.driver != write.driver || listed.instanceId != write.instanceId))) {
+            return CoreValueResult.Failure(MSG_PROVIDER_UNAVAILABLE, isUnavailable = true)
+        }
+        return sendInstanceChange(envId, ProviderAuthClient.METHOD_SET_PROVIDER_INSTANCE, write.toParams())
+    }
+
+    override suspend fun deleteProviderInstance(environmentId: String, instanceId: String): CoreValueResult<Unit> {
+        val envId = environmentId.trim()
+        managementRefusal(envId)?.let { return it }
+        val entry = store.entries(envId)?.firstOrNull { it.instanceId == instanceId }
+        if (entry?.isAccountRemovable != true) return CoreValueResult.Failure(MSG_PROVIDER_UNAVAILABLE, isUnavailable = true)
+        val result = sendInstanceChange(envId, ProviderAuthClient.METHOD_DELETE_PROVIDER_INSTANCE, JSONObject().put("instanceId", instanceId))
+        if (result is CoreValueResult.Success) {
+            store.removeEntry(envId, instanceId)
+            syncSnapshots()
+        }
+        return result
+    }
+
+    private suspend fun sendInstanceChange(envId: String, method: String, params: JSONObject): CoreValueResult<Unit> =
+        when (val sent = runtime.performCanonicalRpc(runtime.resolveTransportAndMachine(envId).first, method, params, freshCid())) {
+            is CoreValueResult.Failure -> sent
+            is CoreValueResult.Success -> CoreValueResult.Success(Unit)
+        }
+
+    override fun pickedAccent(environmentId: String, instanceId: String): String? = store.accentPreferences.get(environmentId, instanceId)
+
+    override fun pickAccent(environmentId: String, instanceId: String, accent: String?) {
+        runtime.frames.pickProviderAccent(environmentId, instanceId, accent)
+        syncSnapshots()
     }
 
     companion object {
@@ -519,10 +594,45 @@ internal class PreviewProviderAuthClient : ProviderAuthClient {
         return CoreValueResult.Success(next)
     }
 
+    private val accents = ProviderAccentPreferences()
+
+    override suspend fun setProviderInstance(environmentId: String, write: ProviderInstanceWrite): CoreValueResult<Unit> {
+        val name = providerInstanceDisplayName(write.driver, write.instanceId, write.displayName)
+        if (snapshot(environmentId)?.providers?.any { it.instanceId == write.instanceId } == true) {
+            mutateProvider(environmentId, write.instanceId) { it.copy(displayName = name, wireDisplayName = write.displayName, enabled = write.enabled) }
+        } else {
+            val added = ProviderAccountRecord(
+                write.instanceId, write.driver, name, write.enabled, installed = true, authStatus = "unauthenticated",
+                canAuthenticate = true, canLogout = true, wireDisplayName = write.displayName,
+            )
+            changeProviders(environmentId) { it + added }
+        }
+        return CoreValueResult.Success(Unit)
+    }
+
+    override suspend fun deleteProviderInstance(environmentId: String, instanceId: String): CoreValueResult<Unit> {
+        if (snapshot(environmentId)?.providers?.firstOrNull { it.instanceId == instanceId }?.isAccountRemovable != true) {
+            return CoreValueResult.Failure(LiveProviderAuthClient.MSG_PROVIDER_UNAVAILABLE, isUnavailable = true)
+        }
+        changeProviders(environmentId) { all -> all.filterNot { it.instanceId == instanceId } }
+        return CoreValueResult.Success(Unit)
+    }
+
+    override fun pickedAccent(environmentId: String, instanceId: String): String? = accents.get(environmentId, instanceId)
+
+    override fun pickAccent(environmentId: String, instanceId: String, accent: String?) {
+        accents.set(environmentId, instanceId, accent)
+        changeProviders(environmentId) { it }
+    }
+
     private fun mutateProvider(environmentId: String, instanceId: String, transform: (ProviderAccountRecord) -> ProviderAccountRecord) {
+        changeProviders(environmentId) { all -> all.map { if (it.instanceId == instanceId) transform(it) else it } }
+    }
+
+    private fun changeProviders(environmentId: String, change: (List<ProviderAccountRecord>) -> List<ProviderAccountRecord>) {
         _environments.update { current ->
             val env = current[environmentId] ?: return@update current
-            current + (environmentId to env.copy(providers = env.providers.map { if (it.instanceId == instanceId) transform(it) else it }))
+            current + (environmentId to env.copy(providers = change(env.providers).withAccountLooks { accents.get(environmentId, it) }))
         }
     }
 }

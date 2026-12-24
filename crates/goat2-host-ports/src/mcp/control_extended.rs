@@ -29,6 +29,7 @@ pub fn handles(path: &str) -> bool {
             | "skill.set_enabled"
             | "secret.list"
             | "secret.fetch"
+            | "secret.locate_peer_vault"
             | "channel.list"
             | "channel.status"
     )

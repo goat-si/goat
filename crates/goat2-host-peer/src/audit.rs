@@ -17,7 +17,7 @@ use goat2_host_kit::remote_audit::{
 };
 
 use crate::peer::PeerRole;
-use crate::rpc::{AgentAttachmentOp, PeerRpcBody, PeerRpcResponse};
+use crate::rpc::{AgentAttachmentOp, PeerRpcBody, PeerRpcResponse, VaultPeerCall};
 
 /// Allowlisted metadata extracted from a [`PeerRpcBody`] before dispatch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -205,6 +205,12 @@ pub fn peer_rpc_audit_metadata(body: &PeerRpcBody) -> PeerRpcAuditMeta {
             target_thread_id = Some(thread_id.as_str().to_owned());
             "resend_thread".to_owned()
         }
+        PeerRpcBody::VaultPeer { call } => {
+            if let VaultPeerCall::TransferOnce { thread_id, .. } = call {
+                target_thread_id = Some(thread_id.as_str().to_owned());
+            }
+            call.name().to_owned()
+        }
         PeerRpcBody::DecisionList { .. } => "decision_list".to_owned(),
         PeerRpcBody::DecisionRead { .. } => "decision_read".to_owned(),
         PeerRpcBody::DecisionAnswer { .. } => "decision_answer".to_owned(),
@@ -263,6 +269,34 @@ pub fn record_peer_rpc_audit(
             target_project_id: meta.target_project_id.clone(),
             outcome,
             error_code,
+        },
+    );
+}
+
+/// Records that this machine sent one of its Vault items, or tried to. asker is the Pen node id of the machine that got
+/// it, and the thread is one of that machine. Neither the item nor its site is recorded.
+pub fn record_vault_transfer(
+    data_dir: &Path,
+    asker: &str,
+    thread_id: &str,
+    approved_by: &'static str,
+    failed: Option<&str>,
+) {
+    record_remote_audit_best_effort(
+        data_dir,
+        RemoteAuditInput {
+            surface: RemoteAuditSurface::PeerRpc,
+            caller_node_id: asker.to_owned(),
+            caller_role: "vault_owner".to_owned(),
+            action: format!("vault_transfer:{approved_by}"),
+            target_thread_id: sanitize_audit_identifier(thread_id, 128),
+            target_project_id: None,
+            outcome: if failed.is_none() {
+                RemoteAuditOutcome::Ok
+            } else {
+                RemoteAuditOutcome::Error
+            },
+            error_code: failed.map(str::to_owned),
         },
     );
 }

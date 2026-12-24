@@ -20,6 +20,7 @@ import si.goat.mobile.features.settings.pages.SettingsPageUi
 import si.goat.mobile.features.settings.SettingsPullRequestRouting
 import si.goat.mobile.features.settings.SettingsRoute
 import si.goat.mobile.features.settings.SettingsSuiteSnapshot
+import si.goat.mobile.features.settings.about.LegalDocumentUrl
 import si.goat.mobile.features.settings.pages.choice
 import si.goat.mobile.features.settings.pages.info
 import si.goat.mobile.features.settings.pages.page
@@ -120,6 +121,7 @@ internal fun deletion(snapshot: SettingsSuiteSnapshot): SettingsPage {
     // RN SettingsAccountDeleteRouteScreen.tsx:222-276: warning, deleted, kept and active-run blocks.
     // Info labels are the bullet lines; the delete form draws them as a list.
     val blocks = buildList {
+        if (SettingsAccountDeletion.needsWebsite(snapshot.environments)) add(deletionOnWebsite())
         add(
             section(
                 title = "Before you delete",
@@ -175,6 +177,17 @@ internal fun deletion(snapshot: SettingsSuiteSnapshot): SettingsPage {
     }
     return SettingsPage(SettingsRoute.ACCOUNT_DELETE, SettingsAccountDeletion.title(pending), blocks)
 }
+
+/** The whole deletion on trygoat.ai, which needs no computer. */
+internal fun deletionOnWebsite() = section(
+    SettingsControl.Action(
+        id = SettingsControlIds.ACCOUNT_DELETE_WEBSITE,
+        label = "Delete account",
+        subtitle = "Permanently delete your GOAT Cloud account, relay access, and bindings.",
+        destructive = true,
+        effect = SettingsActionEffect.External("url:" + LegalDocumentUrl.ACCOUNT_DELETION_URL),
+    ),
+)
 
 internal fun account(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi): SettingsPage =
     accountModel(snapshot, ui, busyAction = null)

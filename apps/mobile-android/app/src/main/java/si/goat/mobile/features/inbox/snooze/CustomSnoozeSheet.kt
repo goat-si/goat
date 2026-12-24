@@ -69,6 +69,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 private val SheetDialogShape = RoundedCornerShape(28.dp)
 private val WheelItemHeight = 40.dp
@@ -127,6 +128,7 @@ fun CustomSnoozeCard(
     nowProvider: () -> Long = { System.currentTimeMillis() },
     is24HourOverride: Boolean? = null,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val context = LocalContext.current
     val is24Hour = is24HourOverride ?: remember(context) { DateFormat.is24HourFormat(context) }
@@ -191,7 +193,7 @@ fun CustomSnoozeCard(
                         .size(GoatTokens.MinTouchTarget)
                         .testTag("snooze-close")
                         .clip(CircleShape)
-                        .semantics { contentDescription = "Cancel custom snooze" }
+                        .semantics { contentDescription = tr("Cancel custom snooze") }
                         .clickable(role = Role.Button, onClick = onClose),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -213,7 +215,7 @@ fun CustomSnoozeCard(
                 }
 
                 Text(
-                    text = "Custom snooze",
+                    text = tr("Custom snooze"),
                     style = MaterialTheme.typography.titleLarge.copy(
                         fontSize = 18.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -375,6 +377,7 @@ private fun SnoozeDateTimeWheels(
     is24Hour: Boolean,
     onUpdateSelection: ((SnoozeDateSelection) -> SnoozeDateSelection) -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     Box(
         modifier = Modifier
@@ -400,7 +403,7 @@ private fun SnoozeDateTimeWheels(
                 items = days.map { it.label },
                 selectedIndex = selection.dayIndex,
                 onSelect = { idx -> onUpdateSelection { it.copy(dayIndex = idx) } },
-                contentDescriptionPrefix = "Date",
+                contentDescriptionPrefix = tr("Date"),
                 textAlign = TextAlign.End,
                 modifier = Modifier.weight(1.9f),
             )
@@ -409,7 +412,7 @@ private fun SnoozeDateTimeWheels(
                     items = Hours24,
                     selectedIndex = selection.hour24,
                     onSelect = { idx -> onUpdateSelection { it.copy(hour24 = idx) } },
-                    contentDescriptionPrefix = "Hour",
+                    contentDescriptionPrefix = tr("Hour"),
                     textAlign = TextAlign.Center,
                     modifier = Modifier.weight(0.9f),
                 )
@@ -418,7 +421,7 @@ private fun SnoozeDateTimeWheels(
                     items = Hours12,
                     selectedIndex = selection.hour12Index,
                     onSelect = { idx -> onUpdateSelection { it.withHour12(idx + 1, it.isPm) } },
-                    contentDescriptionPrefix = "Hour",
+                    contentDescriptionPrefix = tr("Hour"),
                     textAlign = TextAlign.Center,
                     modifier = Modifier.weight(0.8f),
                 )
@@ -427,7 +430,7 @@ private fun SnoozeDateTimeWheels(
                 items = Minutes,
                 selectedIndex = selection.minute,
                 onSelect = { idx -> onUpdateSelection { it.copy(minute = idx) } },
-                contentDescriptionPrefix = "Minute",
+                contentDescriptionPrefix = tr("Minute"),
                 textAlign = TextAlign.Center,
                 modifier = Modifier.weight(0.85f),
             )
@@ -440,7 +443,7 @@ private fun SnoozeDateTimeWheels(
                             current.withHour12(current.hour12Index + 1, pm = idx == 1)
                         }
                     },
-                    contentDescriptionPrefix = "Period",
+                    contentDescriptionPrefix = tr("Period"),
                     textAlign = TextAlign.Start,
                     modifier = Modifier.weight(0.85f),
                 )
@@ -554,6 +557,7 @@ private fun SnoozeDurationPicker(
     onChangeAmount: (Int) -> Unit,
     onChangeUnit: (CustomSnoozeUnit) -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     Column(
         modifier = Modifier
@@ -574,7 +578,7 @@ private fun SnoozeDurationPicker(
                     .clip(CircleShape)
                     .background(colors.secondarySurface)
                     .alpha(if (decEnabled) 1f else 0.45f)
-                    .semantics { contentDescription = "Decrease duration" }
+                    .semantics { contentDescription = tr("Decrease duration") }
                     .clickable(enabled = decEnabled, role = Role.Button) { onChangeAmount(amount - 1) },
                 contentAlignment = Alignment.Center,
             ) {
@@ -605,7 +609,7 @@ private fun SnoozeDurationPicker(
                     .clip(CircleShape)
                     .background(colors.secondarySurface)
                     .alpha(if (incEnabled) 1f else 0.45f)
-                    .semantics { contentDescription = "Increase duration" }
+                    .semantics { contentDescription = tr("Increase duration") }
                     .clickable(enabled = incEnabled, role = Role.Button) { onChangeAmount(amount + 1) },
                 contentAlignment = Alignment.Center,
             ) {

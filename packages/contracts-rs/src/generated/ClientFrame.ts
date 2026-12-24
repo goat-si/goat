@@ -125,6 +125,7 @@ import type { PullRequestThreadResolutionWireInput } from "./PullRequestThreadRe
 import type { PullRequestUpdateWireInput } from "./PullRequestUpdateWireInput.ts";
 import type { PullRequestWatchPolicy } from "./PullRequestWatchPolicy.ts";
 import type { RemoteLiveAccessPatch } from "./RemoteLiveAccessPatch.ts";
+import type { RemoteVaultAction } from "./RemoteVaultAction.ts";
 import type { ReplyModelOverride } from "./ReplyModelOverride.ts";
 import type { RequestId } from "./RequestId.ts";
 import type { RequestOutcomeKnown } from "./RequestOutcomeKnown.ts";
@@ -672,7 +673,11 @@ machine?: MachineRef, requestId: RequestId, } | { "type": "answer_secret_envelop
 /**
  * The thread's machine when it runs on another one.
  */
-machine?: MachineRef, requestId: RequestId, envelope: SealedSecretEnvelope, } | { "type": "machine_check", reqId: string, clientRequestId: string, request: MachineCheckRequest, } | { "type": "secret_providers", reqId: string, clientRequestId: string,
+machine?: MachineRef, requestId: RequestId, envelope: SealedSecretEnvelope, } | { "type": "remote_vault", reqId: string, clientRequestId: string, threadId: ThreadId,
+/**
+ * The thread's machine when it runs on another one.
+ */
+machine?: MachineRef, requestId: RequestId, action: RemoteVaultAction, } | { "type": "machine_check", reqId: string, clientRequestId: string, request: MachineCheckRequest, } | { "type": "secret_providers", reqId: string, clientRequestId: string,
 /**
  * Another Pen-linked machine whose accounts are meant.
  */

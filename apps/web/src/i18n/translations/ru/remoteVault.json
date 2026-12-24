@@ -1,0 +1,15 @@
+{
+  "remoteVault.approveThere": "Откройте этот запрос в окне GOAT на {host} или на телефоне, связанном с {host}, и отправьте оттуда.",
+  "remoteVault.failed": "Не получилось, и ничего не отправлено. Попробуйте ещё раз.",
+  "remoteVault.itemChanged": "На {host} больше нет этого элемента, или его нельзя использовать здесь. Ничего не отправлено.",
+  "remoteVault.outdated": "Обновите GOAT на {host} и {machine}, чтобы использовать это.",
+  "remoteVault.requestClosed": "Запрос изменился или уже закрыт.",
+  "remoteVault.runThere": "Выполнить на {host}",
+  "remoteVault.runningThere": "Агенту передано выполнить этот шаг на {host}.",
+  "remoteVault.saved": "Сохранено на {host}. Эта задача выполняется на {machine}.",
+  "remoteVault.sendOnce": "Отправить один раз с {host}",
+  "remoteVault.sentOnce": "Отправлено один раз с {host}. На {machine} это не сохраняется.",
+  "remoteVault.title": "Сохранено на другом устройстве",
+  "remoteVault.typeHere": "Ввести здесь",
+  "remoteVault.unknown": "Возможно, уже отправлено. Проверьте задачу, прежде чем повторять."
+}

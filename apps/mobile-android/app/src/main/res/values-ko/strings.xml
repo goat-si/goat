@@ -125,7 +125,7 @@
     <string name="library_no_paired_machines">연결된 기기가 아직 없어요. 컴퓨터를 연결해 봇과 스레드를 동기화하세요.</string>
 
     <!-- Pairing -->
-    <string name="pairing_title">GOAT 2 호스트 연결</string>
+    <string name="pairing_title">GOAT2 호스트 연결</string>
     <string name="pairing_add_host">호스트 추가</string>
     <string name="pairing_scan_qr">QR 코드 스캔</string>
     <string name="pairing_paste_link">페어링 링크 붙여넣기</string>

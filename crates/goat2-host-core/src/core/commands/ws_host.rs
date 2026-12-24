@@ -452,6 +452,9 @@ impl WsHost for Host {
         sender: crate::api::SealedSender,
         command: Command,
     ) -> CommandReply {
+        if matches!(command, Command::RemoteVault { .. }) {
+            return Box::pin(remote_vault::from_connection(self, sender, command)).await;
+        }
         Box::pin(secret_intake::from_connection(self, sender, command)).await
     }
 

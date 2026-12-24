@@ -63,6 +63,7 @@ internal object SecretIntakeHosts {
     /** Call before the first connection. The bus keeps one copy of the same listener. */
     fun attach() {
         HostLiveFeatureFrameBus.register(listener)
+        RemoteVaultHosts.attach()
     }
 
     /** Null when the computer has not said anything, which is not the same as an old host. */
@@ -135,6 +136,7 @@ internal fun rememberSecretCardConnections(request: ThreadPendingSecretRequest, 
                 delivery = known?.delivery,
                 origin = facts.canonicalOrigin,
             ),
+            remoteVault = liveRemoteVaultCalls(runtime, ref?.threadId ?: ids.threadId, coreClient as? LiveViewHostRpc),
             path = {
                 val (transport, machine) = runtime.answerRoute(ref, ids.environmentId)
                 secretAnswerPath(transport ?: ids.environmentId, machine, runtime.allHostsProvider())

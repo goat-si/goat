@@ -67,6 +67,7 @@ import si.goat.mobile.features.threads.ThreadExtendedActionsClient
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadRunBoundary
 import si.goat.mobile.features.threads.ThreadsListActionsClient
+import si.goat.mobile.features.threads.accountOf
 import si.goat.mobile.features.threads.agents.SubagentPillSegment
 import si.goat.mobile.features.threads.openApprovals
 import si.goat.mobile.features.usage.UsageSnapshotData
@@ -141,7 +142,7 @@ fun buildThreadSessionStatusSnapshot(
         modelId = sel.modelId,
         providerInstanceId = sel.providerInstanceId,
     )
-    val providerLabel = matchedModel?.provider?.trim().orEmpty()
+    val providerLabel = state.availableModels.accountOf(sel)?.provider?.trim().orEmpty()
         .ifEmpty { sel.providerInstanceId?.trim().orEmpty() }
     val explicitModelLabel = sel.modelLabel.trim().takeUnless {
         sel.modelId.isBlank() && it.equals("Choose model", ignoreCase = true)
@@ -488,7 +489,7 @@ internal fun isCodexSelection(
     fallbackModelLabel: String = "",
 ): Boolean {
     val matched = ComposerModelOption.resolve(availableModels, selection.modelId, selection.providerInstanceId)
-    val provider = (matched?.provider ?: selection.providerInstanceId).orEmpty().trim().lowercase(Locale.ROOT)
+    val provider = (matched?.providerDriver ?: matched?.provider ?: selection.providerInstanceId).orEmpty().trim().lowercase(Locale.ROOT)
     val explicitLabel = selection.modelLabel.trim().takeUnless {
         selection.modelId.isBlank() && it.equals("Choose model", ignoreCase = true)
     }.orEmpty()

@@ -3,7 +3,7 @@
     <string name="decisions_target_notice">Из вашего уведомления</string>
     <string name="decisions_target_missing">Этот запрос больше не ожидает ответа, или его компьютер недоступен.</string>
     <string name="decisions_target_open_task">Открыть задачу</string>
-    <string name="decisions_notice_update_machine">Обновите GOAT 2 на %1$s</string>
+    <string name="decisions_notice_update_machine">Обновите GOAT2 на %1$s</string>
     <string name="decisions_notice_machine_settings">Настройки компьютера</string>
     <string name="decisions_notice_check_again">Проверить снова</string>
     <string name="decisions_notice_unreadable">%1$s: не удалось прочитать запросы этой ветки.</string>

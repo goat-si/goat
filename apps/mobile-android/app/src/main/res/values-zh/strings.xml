@@ -125,7 +125,7 @@
     <string name="library_no_paired_machines">尚未配对任何设备。配对一台电脑即可同步机器人和线程。</string>
 
     <!-- Pairing -->
-    <string name="pairing_title">配对 GOAT 2 主机</string>
+    <string name="pairing_title">配对 GOAT2 主机</string>
     <string name="pairing_add_host">添加主机</string>
     <string name="pairing_scan_qr">扫描二维码</string>
     <string name="pairing_paste_link">粘贴配对链接</string>

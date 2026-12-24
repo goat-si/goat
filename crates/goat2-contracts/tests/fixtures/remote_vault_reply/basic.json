@@ -1,0 +1,17 @@
+{
+  "items": [
+    {
+      "itemId": "sec_1",
+      "label": "DEPLOY_KEY",
+      "canonicalOrigin": "https://deploy.example",
+      "kind": "secret",
+      "hostId": "node-a",
+      "hostName": "Mac Studio",
+      "updatedAt": "2026-12-24T00:00:00Z",
+      "allowCrossMachineAutoTransfer": false
+    }
+  ],
+  "notReached": [
+    "Linux box"
+  ]
+}

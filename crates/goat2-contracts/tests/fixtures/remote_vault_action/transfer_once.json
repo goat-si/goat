@@ -1,0 +1,9 @@
+{
+  "type": "transfer_once",
+  "vaultHost": {
+    "nodeId": "node-a",
+    "name": "Mac Studio"
+  },
+  "itemId": "sec_1",
+  "canonicalOrigin": "https://deploy.example"
+}

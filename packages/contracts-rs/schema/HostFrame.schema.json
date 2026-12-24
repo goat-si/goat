@@ -9164,6 +9164,17 @@
           ],
           "description": "Result of `uninstall_acp_registry_managed_binary`."
         },
+        "remoteVault": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RemoteVaultReply"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of `remote_vault` with the action locate."
+        },
         "requestId": {
           "anyOf": [
             {
@@ -18672,6 +18683,10 @@
     "ManagedSecretEntry": {
       "description": "Metadata-only descriptor for a host-managed secret.\nStructurally omits raw secret bytes so values can never be serialized onto the wire.",
       "properties": {
+        "allowCrossMachineAutoTransfer": {
+          "description": "The person allowed this item to be sent to another machine without a tap, when both machines are protected.",
+          "type": "boolean"
+        },
         "createdAt": {
           "type": "string"
         },
@@ -28986,6 +29001,85 @@
           "default": "control"
         }
       },
+      "type": "object"
+    },
+    "RemoteVaultItem": {
+      "additionalProperties": false,
+      "description": "A Vault item on another machine. Closed: a machine that sends any other field is refused, so a value, a user name or\nthe free-text description cannot travel with it.",
+      "properties": {
+        "allowCrossMachineAutoTransfer": {
+          "default": false,
+          "description": "The person allowed this item to be sent without a tap when both machines are protected. Off unless set.",
+          "type": "boolean"
+        },
+        "canonicalOrigin": {
+          "type": "string"
+        },
+        "hostId": {
+          "description": "Device id of the machine that holds it. The machine that asked fills this in from the connection.",
+          "type": "string"
+        },
+        "hostName": {
+          "type": "string"
+        },
+        "itemId": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/RemoteVaultItemKind"
+        },
+        "label": {
+          "description": "The name the person gave the item.",
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "itemId",
+        "label",
+        "canonicalOrigin",
+        "kind",
+        "hostId",
+        "hostName",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "RemoteVaultItemKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "secret"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "RemoteVaultReply": {
+      "description": "Result of a remote_vault command with the action locate.",
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/RemoteVaultItem"
+          },
+          "type": "array"
+        },
+        "notReached": {
+          "description": "Names of machines that did not answer. They may hold an item too.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "items"
+      ],
       "type": "object"
     },
     "ReplayGap": {
@@ -44077,6 +44171,10 @@
         },
         "remoteUsageLedger": {
           "description": "This host answers `query_usage` with `machine` (another Pen-linked machine's CLI token and\ncost ledger, read over Pen 2) or `fleet: true` (every reachable machine's ledger merged),\nwith `value.usageLedgerScope` naming the machines the answer covers. Clients send\n`machine` or `fleet` only when this is true: an older host drops both and would answer\nwith its own ledger. Omitted when false.",
+          "type": "boolean"
+        },
+        "remoteVault": {
+          "description": "This host takes `remote_vault`.",
           "type": "boolean"
         },
         "remoteWorktreeScripts": {

@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /**
  * The look of the RN connection pages (`ConnectionsNewRouteScreen`, `PairingScanCard`, `PairingManualSection`,
@@ -106,6 +107,7 @@ internal fun PairingPageHeader(
     /** False while the page shows its title itself. */
     showsTitle: Boolean = true,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     Row(
         modifier = Modifier
@@ -120,7 +122,7 @@ internal fun PairingPageHeader(
     ) {
         if (onBack != null) {
             IconButton(onClick = onBack, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Navigate up", tint = colors.foreground)
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = tr("Navigate up"), tint = colors.foreground)
             }
         } else if (centered && actions.isNotEmpty()) {
             Spacer(Modifier.width(GoatTokens.MinTouchTarget * actions.size))

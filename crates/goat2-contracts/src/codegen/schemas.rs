@@ -288,6 +288,10 @@ pub fn render_json_schemas() -> Files {
     schema_file::<VaultSkipReason>(&mut files, "VaultSkipReason");
     schema_file::<VaultChoiceSummary>(&mut files, "VaultChoiceSummary");
     schema_file::<SecretIntakeReply>(&mut files, "SecretIntakeReply");
+    schema_file::<RemoteVaultItemKind>(&mut files, "RemoteVaultItemKind");
+    schema_file::<RemoteVaultItem>(&mut files, "RemoteVaultItem");
+    schema_file::<RemoteVaultReply>(&mut files, "RemoteVaultReply");
+    schema_file::<RemoteVaultAction>(&mut files, "RemoteVaultAction");
     schema_file::<MachineCheckRequest>(&mut files, "MachineCheckRequest");
     schema_file::<MachineCheckReply>(&mut files, "MachineCheckReply");
     schema_file::<OnePasswordAccount>(&mut files, "OnePasswordAccount");

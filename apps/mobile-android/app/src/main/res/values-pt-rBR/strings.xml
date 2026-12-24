@@ -125,7 +125,7 @@
     <string name="library_no_paired_machines">Nenhuma máquina pareada ainda. Pareie um computador para sincronizar bots e threads.</string>
 
     <!-- Pairing -->
-    <string name="pairing_title">Parear um host GOAT 2</string>
+    <string name="pairing_title">Parear um host GOAT2</string>
     <string name="pairing_add_host">Adicionar host</string>
     <string name="pairing_scan_qr">Escanear código QR</string>
     <string name="pairing_paste_link">Colar link de pareamento</string>

@@ -162,6 +162,32 @@ for (const theme of ["light", "dark"] as const) {
     await page.screenshot({ element: host, path: "../../../.vitest/secret-card-" + theme + ".png" });
   });
 
+  it("says that the item is on another machine, on a narrow dock in Korean (" + theme + ")", async () => {
+    const site = "https://deploy.acme.example";
+    const client = {
+      ...makeClient(null),
+      watchHostStatus: (cb: (status: unknown) => void) => {
+        cb({ secrets: true, remoteSecrets: true, secretIntake: true, remoteVault: true });
+        return () => {};
+      },
+      command: async (body: { type: string }) => {
+        const routeTrust = { kind: "pen_relay_sealed", targetMachine: "Linux B", penLockEnabled: true };
+        if (body.type !== "remote_vault") return { ok: true, value: { secretIntake: { routeTrust } } };
+        const item = {
+          itemId: "sec_1", label: "ACME_DEPLOY", canonicalOrigin: site, kind: "secret", hostId: STUDIO.nodeId,
+          hostName: STUDIO.name, updatedAt: "2026-12-24T00:00:00Z", allowCrossMachineAutoTransfer: false,
+        };
+        return { ok: true, value: { remoteVault: { items: [item] } } };
+      },
+    } as unknown as HostClient;
+    const host = await mount(theme, client, card(entry({ siteOrigin: site }), { nodeId: "linux", name: "Linux B" }), 400);
+    await act(async () => setWebLocaleForTest("ko"));
+    await expect.poll(() => host.textContent).toContain("이 항목은 Mac Studio에 저장돼 있어요. 지금 작업은 Linux B에서 하고 있어요.");
+    checkDesign(host);
+    await settle();
+    await page.screenshot({ element: host, path: "../../../.vitest/secret-card-other-machine-" + theme + ".png" });
+  });
+
   it("offers the saved items of the host's connection report (" + theme + ")", async () => {
     const origin = "https://deploy.acme.example";
     const vaultChoices = [

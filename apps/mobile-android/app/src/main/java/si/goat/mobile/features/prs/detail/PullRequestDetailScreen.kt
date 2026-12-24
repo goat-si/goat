@@ -543,7 +543,7 @@ internal fun PullRequestDetailScreen(
             onDismissRequest = onDismissConfirmDialog,
             containerColor = colors.card,
             title = { Text(tr(confirm.title), style = MaterialTheme.typography.titleLarge, color = colors.foreground) },
-            text = { Text(tr(confirm.message), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted) },
+            text = { Text(tr.message(confirm.message), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted) },
             dismissButton = {
                 TextButton(onClick = onDismissConfirmDialog) {
                     Text(stringResource(R.string.action_cancel), style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted)

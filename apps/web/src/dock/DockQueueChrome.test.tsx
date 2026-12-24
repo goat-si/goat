@@ -2,7 +2,7 @@
 import { PROTECTED_SECRET_ARM_DELAY_MS } from "@goat2/client";
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "../host/client.ts";
 import { item } from "../host/fakeHost.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
@@ -12,6 +12,10 @@ import { resetKeptRequestDocksForTests } from "./keptDocks.ts";
 import type { Goat2OpenRequest } from "./requests.ts";
 import { openDefaultComputerUseSettings } from "./DockQueueChrome.tsx";
 import { useV1RequestDock, type Goat2ResolveRequest, type V1RequestDock } from "./useRequestDock.tsx";
+import { SecretRequestCard } from "../secrets/deferredSecretRequestCard.tsx";
+
+// Its chunk loads after the first frame in the app.
+beforeAll(() => SecretRequestCard.preload());
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 

@@ -1,0 +1,1100 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Composer placeholders and account copy. -->
+    <string name="b29_composer_ask_anything">Pregunta lo que quieras</string>
+    <string name="b29_composer_decline_with_feedback">Rechazar con comentarios</string>
+    <string name="b29_composer_connect_host">Conecta un host para enviar mensajes</string>
+    <string name="b29_account_add_another">Añadir otra cuenta</string>
+    <string name="b29_account_edit">Editar cuenta</string>
+    <string name="b29_account_automatic_color">Color automático</string>
+    <string name="b29_account_color_on_phone">El color se guarda en este teléfono.</string>
+    <string name="b29_account_name_taken">Otra cuenta ya tiene este nombre.</string>
+    <string name="b29_account_save_failed">No se pudo guardar la cuenta.</string>
+    <string name="b29_account_added">Se añadió la cuenta. Inicia sesión desde la lista cuando esté lista.</string>
+    <string name="b29_account_delete_detail">Se eliminan los ajustes y el inicio de sesión de la cuenta en %1$s.</string>
+    <string name="b29_account_use">Usar la cuenta %1$s</string>
+    <string name="b29_home_message_goat">Enviar mensaje a GOAT</string>
+    <string name="b29_home_needs_attention">%1$d elementos necesitan tu atención</string>
+    <string name="b29_new_task_in_project">en %1$s?</string>
+    <string name="b29_new_task_on_machine">en %1$s</string>
+    <string name="b29_stop_thread">Detener %1$s</string>
+    <string-array name="b29_copy_text">
+        <item>* si se factura a la tarifa completa de API</item>
+        <item>1 añadida, {0} eliminadas</item>
+        <item>1 error al cargar los pull requests</item>
+        <item>Coincidencia numérica de 2 dígitos</item>
+        <item>Código de verificación de 6 dígitos</item>
+        <item>Cuenta</item>
+        <item>En {0} sesión</item>
+        <item>En {0} sesiones</item>
+        <item>La acción falló inesperadamente. Inténtalo de nuevo.</item>
+        <item>Acciones</item>
+        <item>Las acciones pueden usar permisos de control de versiones más amplios que el entorno original.</item>
+        <item>Añade un entorno en Ajustes para ver sus pull requests.</item>
+        <item>Añadir carpeta existente</item>
+        <item>Añadir una carpeta existente</item>
+        <item>Añadir carpeta local</item>
+        <item>Añadir nuevo proyecto</item>
+        <item>Añadir proyecto</item>
+        <item>Añadir comentario de revisión</item>
+        <item>Agregar ruta</item>
+        <item>Añade el proyecto en {0} desde un ordenador</item>
+        <item>Añadir hilo al grupo</item>
+        <item>Añadir hilo…</item>
+        <item>Añade tus comentarios y revisa tus permisos antes de enviar.</item>
+        <item>Administrador</item>
+        <item>Todo</item>
+        <item>Todos los PR</item>
+        <item>Todos los autores</item>
+        <item>Todas las comprobaciones</item>
+        <item>Todos los borradores</item>
+        <item>Todos los entornos</item>
+        <item>Todas las etiquetas</item>
+        <item>Todos los proyectos</item>
+        <item>Todas las revisiones</item>
+        <item>Todos los estados</item>
+        <item>Todo el historial</item>
+        <item>Permitir una vez</item>
+        <item>Permitir sesión</item>
+        <item>Permitir siempre en esta sesión</item>
+        <item>Puede que una versión anterior de esta tarea ya haya empezado. Revisa Hilos antes de volver a enviar.</item>
+        <item>Se produjo un error.</item>
+        <item>Responder como: {0}</item>
+        <item>Respondida</item>
+        <item>Respondido: {0}</item>
+        <item>Respondido: {0} · {1}</item>
+        <item>Modelo de Antigravity no disponible</item>
+        <item>Los hilos archivados se eliminan de GOAT. Las sesiones del proveedor se conservan.</item>
+        <item>Acceso a la aplicación</item>
+        <item>Permiso de la aplicación</item>
+        <item>Aprobación</item>
+        <item>Se requiere aprobación</item>
+        <item>Aprobaciones</item>
+        <item>Aprobar</item>
+        <item>Aprobar acceso web temporal</item>
+        <item>Aprobar nueva computadora</item>
+        <item>Aprobar la unión de una nueva computadora a tu malla de GOAT2</item>
+        <item>Aprobar en {0}</item>
+        <item>Aprobar sesión web temporal de solo lectura en GOAT2</item>
+        <item>Aprobar inicio de sesión web temporal</item>
+        <item>Aprobar con biometría</item>
+        <item>Aplicaciones</item>
+        <item>Archivar</item>
+        <item>Archivar {0}</item>
+        <item>Pide a GOAT Bot que recuerde una regla permanente.</item>
+        <item>Pregunta lo que quieras</item>
+        <item>Adjunto no disponible</item>
+        <item>Autor</item>
+        <item>Resolución automática</item>
+        <item>Disponible</item>
+        <item>Disponible después del primer mensaje</item>
+        <item>Atrás</item>
+        <item>Barras</item>
+        <item>Rama base: {0}</item>
+        <item>Para que este teléfono firme aprobaciones, registra su clave biométrica en {0} y confirma una vez en el escritorio.</item>
+        <item>Facturando en inactividad · deténlo desde {0}</item>
+        <item>El archivo binario no se muestra.</item>
+        <item>Vincular clave de aprobación del teléfono</item>
+        <item>Aprobación biométrica cancelada.</item>
+        <item>Se canceló la confirmación biométrica.</item>
+        <item>La biometría registrada cambió; vuelve a vincular la clave de aprobación</item>
+        <item>Bloqueado</item>
+        <item>Tablero</item>
+        <item>La rama cambió</item>
+        <item>La rama cambió · Toca para elegir otra línea</item>
+        <item>Rama: {0}</item>
+        <item>Explorar carpeta</item>
+        <item>Explorar {0}</item>
+        <item>Navegador</item>
+        <item>Por máquina</item>
+        <item>Por modelo</item>
+        <item>Por velocidad</item>
+        <item>Por tipo</item>
+        <item>Creados por ti</item>
+        <item>Lectura de caché</item>
+        <item>Escritura de caché</item>
+        <item>Solo se solicita acceso a la cámara cuando tocas el escáner para leer un código QR de emparejamiento.</item>
+        <item>El acceso a la cámara está restringido</item>
+        <item>El acceso a la cámara está restringido por la política del dispositivo. Pega en su lugar un enlace de emparejamiento de GOAT Desktop.</item>
+        <item>El acceso a la cámara está desactivado</item>
+        <item>Cámara no disponible en este dispositivo</item>
+        <item>Cancelar</item>
+        <item>Cancelar posponer personalizado</item>
+        <item>¿Cancelar emparejamiento?</item>
+        <item>Cancelar escaneo</item>
+        <item>Cancelar configuración</item>
+        <item>Funciones</item>
+        <item>Categorías</item>
+        <item>Cambiar archivos</item>
+        <item>Cambiar hub</item>
+        <item>Cambiar de máquina</item>
+        <item>Los archivos modificados no están disponibles en este host.</item>
+        <item>Cambios</item>
+        <item>Para cambiar etiquetas necesitas permiso de triaje en este repositorio.</item>
+        <item>Gráfico</item>
+        <item>Uso compartido de ChatGPT</item>
+        <item>Comprobar de nuevo</item>
+        <item>Verifica antes de aprobar</item>
+        <item>Comprobando hosts SSH y equipos en la nube…</item>
+        <item>Comprobando entornos guardados en este dispositivo.</item>
+        <item>Comprobaciones</item>
+        <item>Comprobaciones con errores</item>
+        <item>Comprobaciones superadas</item>
+        <item>Comprobaciones pendientes</item>
+        <item>Elige una rama base antes de crear un worktree.</item>
+        <item>Elige una fecha y hora futuras.</item>
+        <item>Elige primero una carpeta superior.</item>
+        <item>Elegir rama</item>
+        <item>Elegir entorno, {0}, conectado</item>
+        <item>Elegir entorno, {0}, sin conexión</item>
+        <item>Elige los entornos en los que confías para compartir datos de PR y usar el acceso al control de versiones entre sí. Habilita ambos entornos. Esto solo se aplica a este cliente.</item>
+        <item>Elige cómo añadir un proyecto en tu ordenador conectado.</item>
+        <item>Elegir proyecto</item>
+        <item>Elegir entorno de pull request</item>
+        <item>Elegir cuándo posponer {0}</item>
+        <item>Borrar</item>
+        <item>Borrar vistas guardadas</item>
+        <item>¿Borrar las vistas guardadas?</item>
+        <item>Cliente no compatible</item>
+        <item>El portapapeles está vacío. Copia primero un enlace de emparejamiento desde GOAT Desktop.</item>
+        <item>Clonar</item>
+        <item>Clonar repositorio Git (escritorio)</item>
+        <item>Clonar repositorio</item>
+        <item>Los repositorios Git se clonan desde GOAT en tu ordenador. En el teléfono, añade una carpeta existente o crea una nueva.</item>
+        <item>Cerrar</item>
+        <item>Contraer los detalles de {0}</item>
+        <item>Contraer archivo</item>
+        <item>Contrae los {0} hilos.</item>
+        <item>Comando</item>
+        <item>Comandos</item>
+        <item>Comentar</item>
+        <item>Faltan los datos del comentario.</item>
+        <item>Comentar {0*}</item>
+        <item>Confirmar cambios</item>
+        <item>Computadora</item>
+        <item>Computadora aprobada</item>
+        <item>Uso del ordenador</item>
+        <item>Aprobación de uso del ordenador</item>
+        <item>Uso del ordenador en pausa</item>
+        <item>Permiso de uso del ordenador</item>
+        <item>Confirma la solicitud de vinculación de la clave en {0}</item>
+        <item>Confirma primero la clave de aprobación biométrica de este teléfono en tu computadora.</item>
+        <item>Confirma tu clave de aprobación biométrica para GOAT2</item>
+        <item>Confirmando…</item>
+        <item>Conectar</item>
+        <item>Conecta un host activo para añadir proyectos.</item>
+        <item>Conecta un host activo para explorar carpetas.</item>
+        <item>Conecta un host activo para crear carpetas.</item>
+        <item>Conecta primero una computadora GOAT2 vinculada.</item>
+        <item>Conecta un entorno</item>
+        <item>Conecta un entorno para ver el uso.</item>
+        <item>Conectar hub</item>
+        <item>Conectar con Google</item>
+        <item>Conecta tu hub</item>
+        <item>Conecta tu hub antes de crear una tarea.</item>
+        <item>Conectado</item>
+        <item>Máquinas conectadas</item>
+        <item>Conectado al nuevo hub, pero no se pudo quitar {0}. Quítalo desde Entornos.</item>
+        <item>Conectando</item>
+        <item>Conectando con el entorno</item>
+        <item>Conectando…</item>
+        <item>Error de conexión</item>
+        <item>Error de conexión</item>
+        <item>Continuar</item>
+        <item>Continúa solo si esperabas esta invitación. Comprueba el código en ese equipo antes de aprobar.</item>
+        <item>Continuar la vinculación</item>
+        <item>Continuar el inicio de sesión</item>
+        <item>Continuar con Google</item>
+        <item>Texto de la nota copiado.</item>
+        <item>Solicitud para GOAT Bot copiada.</item>
+        <item>Copiado · se borra en 60 s</item>
+        <item>Copiar</item>
+        <item>Copiar comando</item>
+        <item>Copiar diagnóstico</item>
+        <item>Copiar línea</item>
+        <item>Copiar hilo</item>
+        <item>Copiar ID del hilo</item>
+        <item>Copiar ID de seguimiento</item>
+        <item>Costo</item>
+        <item>No se pudo responder a la solicitud. Inténtalo de nuevo.</item>
+        <item>No se pudo aplicar la vista de PR</item>
+        <item>No se pudo archivar el hilo</item>
+        <item>No se pudo cambiar el hilo</item>
+        <item>No se pudo completar la aprobación.</item>
+        <item>No se pudo eliminar el hilo</item>
+        <item>No se pudo descartar el borrador</item>
+        <item>No se pudo activar el acceso al llavero de Cursor.</item>
+        <item>No se pudo bifurcar el hilo</item>
+        <item>No se pudo importar el contenido compartido</item>
+        <item>No se pudieron cargar las decisiones. Prueba Actualizar.</item>
+        <item>No se pudieron cargar las opciones de filtro.</item>
+        <item>No se pudo cargar la memoria</item>
+        <item>No se pudieron cargar los equipos vinculados.</item>
+        <item>No se pudo cargar el uso de {0}.</item>
+        <item>No se pudieron cargar los datos de uso.</item>
+        <item>No se pudo marcar el hilo como leído</item>
+        <item>No se pudo mover el hilo</item>
+        <item>No se pudo abrir el enlace</item>
+        <item>No se pudo abrir el chat lateral.</item>
+        <item>No se pudo abrir la página de inicio de sesión.</item>
+        <item>No se pudo abrir esta cesión. Comprueba su estado y tus permisos.</item>
+        <item>No se pudo abrir {0}</item>
+        <item>No se pudo pegar la imagen</item>
+        <item>No se pudo fijar el hilo</item>
+        <item>No se pudo añadir la tarea a la cola</item>
+        <item>No se pudo leer el portapapeles. Pega el enlace manualmente en Avanzado.</item>
+        <item>No se pudo reconectar el entorno</item>
+        <item>No se pudo canjear el crédito de reinicio.</item>
+        <item>No se pudo regenerar el título</item>
+        <item>No se pudo quitar el entorno</item>
+        <item>No se pudo renombrar el hilo</item>
+        <item>No se pudieron guardar las vistas de PR</item>
+        <item>No se pudo guardar el permiso de enrutamiento de pull requests</item>
+        <item>No se pudo guardar la vista</item>
+        <item>No se pudo enviar la respuesta.</item>
+        <item>No se pudo resolver el hilo</item>
+        <item>No se pudo posponer el hilo</item>
+        <item>No se pudo iniciar el hilo en {0}</item>
+        <item>No se pudo detener el hilo</item>
+        <item>No se pudo cambiar de rama</item>
+        <item>No se pudo convertir el hilo en proyecto</item>
+        <item>No se pudo reabrir el hilo</item>
+        <item>No se pudo deshacer la acción del hilo</item>
+        <item>No se pudo desfijar el hilo</item>
+        <item>No se pudo actualizar la resolución automática</item>
+        <item>No se pudo actualizar el entorno</item>
+        <item>No se pudieron actualizar los archivos vistos.</item>
+        <item>No se pudo reactivar el hilo</item>
+        <item>No se pudo avanzar en la lista. Inténtalo de nuevo.</item>
+        <item>No se pudo cambiar el seguimiento</item>
+        <item>No se pudo vincular este {0*}</item>
+        <item>No se pudieron cargar los archivos de GOAT Bot.</item>
+        <item>No se pudieron cargar las etiquetas</item>
+        <item>No se pudieron cargar más pull requests.</item>
+        <item>No se pudieron cargar los pull requests</item>
+        <item>No se pudieron cargar los pull requests.</item>
+        <item>No se pudieron cargar los revisores</item>
+        <item>No se pudo cargar este diff. Toca para reintentar.</item>
+        <item>No se pudo cargar este {0*}.</item>
+        <item>No se pudo cargar {0*}</item>
+        <item>No se pudo conectar con el entorno: {0}</item>
+        <item>No se pudo conectar con los entornos: {0}</item>
+        <item>No se pudo leer el uso de las otras máquinas. Inténtalo de nuevo.</item>
+        <item>No se pudo leer el uso de {0}. Inténtalo de nuevo.</item>
+        <item>No se pudo guardar el nuevo hub.</item>
+        <item>No se pudo buscar en el host</item>
+        <item>No se pudieron buscar usuarios en el host</item>
+        <item>No se pudo desvincular este {0*}</item>
+        <item>No se pudo actualizar esta etiqueta. Inténtalo de nuevo.</item>
+        <item>No se pudo actualizar esta solicitud de revisión. Inténtalo de nuevo.</item>
+        <item>No se pudo actualizar este {0*}</item>
+        <item>Se cuenta una vez en los entornos que comparten el directorio de transcripciones: {0}</item>
+        <item>Crear</item>
+        <item>Crea etiquetas en el proveedor para usarlas aquí.</item>
+        <item>Crear proyecto nuevo</item>
+        <item>Se creó {0}</item>
+        <item>Posponer personalizado</item>
+        <item>Personalizado…</item>
+        <item>El uso diario por modelo aún no está disponible. Esto muestra el total del período.</item>
+        <item>Fecha</item>
+        <item>Fecha y hora</item>
+        <item>Días</item>
+        <item>Decisión</item>
+        <item>Historial de decisiones</item>
+        <item>Bandeja de decisiones</item>
+        <item>Decisiones</item>
+        <item>Las decisiones que soliciten los agentes en este equipo aparecerán aquí.</item>
+        <item>Decisiones que pidieron tus agentes. Responde las abiertas en la pestaña Inbox.</item>
+        <item>Rechazar</item>
+        <item>Reducir duración</item>
+        <item>Eliminar</item>
+        <item>Eliminar borrador</item>
+        <item>Eliminar grupo</item>
+        <item>¿Eliminar el grupo \"{0}\"? Sus hilos se conservan.</item>
+        <item>¿Eliminar este borrador?</item>
+        <item>¿Eliminar hilo?</item>
+        <item>Eliminar vista</item>
+        <item>Hilo eliminado</item>
+        <item>Elimina las {0} entradas de checkout y sus hilos en todos los equipos. Los archivos del disco no se tocan.</item>
+        <item>Elimina la entrada del proyecto y sus hilos. Los archivos en disco se conservan.</item>
+        <item>Elimina las entradas de checkout de la máquina seleccionada y sus hilos. Otras máquinas y los archivos en disco no se tocan.</item>
+        <item>Escritorio</item>
+        <item>Carpeta de destino</item>
+        <item>Dispositivo</item>
+        <item>No respondió: puede estar sin conexión o en reposo</item>
+        <item>Línea del diff</item>
+        <item>Opciones de diff</item>
+        <item>El diff alcanzó el límite de tamaño del servidor. Se muestra el fragmento disponible.</item>
+        <item>La vista previa del diff no está disponible para este formato.</item>
+        <item>El diff es demasiado grande para mostrarlo aquí.</item>
+        <item>El diff es demasiado grande para mostrarlo. Toca para cargarlo.</item>
+        <item>Diff no disponible</item>
+        <item>El diff se truncó antes de poder analizarlo por completo. Se muestra el fragmento sin procesar.</item>
+        <item>La vinculación directa por HTTP/HTTPS requiere un QR de GOAT2 Pen de tu ordenador.</item>
+        <item>Inicio de sesión directo</item>
+        <item>Descartar</item>
+        <item>Descartar borrador, {0}</item>
+        <item>¿Descartar el borrador?</item>
+        <item>Desconectado · mostrando uso guardado</item>
+        <item>Descartar del hilo</item>
+        <item>Borradores</item>
+        <item>Solo borradores</item>
+        <item>Duración</item>
+        <item>Cada máquina a la que se conecta este teléfono</item>
+        <item>Editar comentario de revisión</item>
+        <item>Activar</item>
+        <item>Activa el acceso a la cámara en Ajustes para escanear códigos QR o pega un enlace de emparejamiento.</item>
+        <item>Activar {0}</item>
+        <item>Activando…</item>
+        <item>Introduce el número de 2 dígitos mostrado en el navegador</item>
+        <item>Introduce el código de 6 dígitos de la nueva computadora</item>
+        <item>Introduce un enlace o código QR de vinculación de GOAT2.</item>
+        <item>Introduce una carpeta en {0}. El hilo comenzará allí.</item>
+        <item>Introduce una ruta de carpeta</item>
+        <item>Introduce la ruta completa de la carpeta</item>
+        <item>Introduce un nombre para el equipo.</item>
+        <item>Introduce un nombre para esta vista.</item>
+        <item>Escribe una duración mayor que cero.</item>
+        <item>Introduce un título de proyecto o una ruta de carpeta.</item>
+        <item>Introduce un nombre de carpeta válido.</item>
+        <item>Introduce los 6 dígitos de verificación que aparecen en la nueva computadora.</item>
+        <item>Introducir enlace manualmente</item>
+        <item>Introduce el número de 2 dígitos que aparece en el navegador.</item>
+        <item>Entorno</item>
+        <item>Entorno sin conexión</item>
+        <item>Entorno no disponible</item>
+        <item>Entorno: {0}</item>
+        <item>Entornos</item>
+        <item>Error</item>
+        <item>Todas las máquinas que alcanza un host conectado</item>
+        <item>Finalizada</item>
+        <item>Expandir los detalles de {0}</item>
+        <item>Expandir archivo</item>
+        <item>Despliega los {0} hilos.</item>
+        <item>Caducada</item>
+        <item>Caduca</item>
+        <item>Caduca el {0}</item>
+        <item>Debe activarse Face ID o la biometría del dispositivo para aprobar.</item>
+        <item>No se pudo vincular con el entorno.</item>
+        <item>No se pudo vincular con este equipo.</item>
+        <item>No se pudo quitar el proyecto</item>
+        <item>Fallando</item>
+        <item>Comprobaciones fallidas</item>
+        <item>Rápido</item>
+        <item>Comentario de archivo</item>
+        <item>Archivos</item>
+        <item>Filtrar por autor</item>
+        <item>Filtrar por participación</item>
+        <item>Filtrar por etiqueta</item>
+        <item>Filtrar por estado</item>
+        <item>Filtros</item>
+        <item>Filtros, {0} activos</item>
+        <item>Buscar una rama</item>
+        <item>Encuentra tus máquinas con sesión iniciada automáticamente</item>
+        <item>Huella digital</item>
+        <item>Completa el inicio de sesión en tu navegador</item>
+        <item>Finalizado</item>
+        <item>Finalizando configuración del equipo…</item>
+        <item>Flota</item>
+        <item>Flota muestra los hilos en ejecución en los equipos conectados a este teléfono. Comprueba tu red o vuelve a conectarte en Conexiones.</item>
+        <item>Enfoque</item>
+        <item>Ruta de la carpeta</item>
+        <item>Carpetas</item>
+        <item>Carpetas en {0}</item>
+        <item>Según los ajustes</item>
+        <item>Forzar detención</item>
+        <item>¿Forzar la detención del hilo?</item>
+        <item>Olvida {0} y sus hilos en caché en este dispositivo.</item>
+        <item>Bifurcar hilo</item>
+        <item>Bifurcar hilo en un worktree nuevo</item>
+        <item>Bifurcar hilo en el mismo worktree</item>
+        <item>Vie</item>
+        <item>Viernes</item>
+        <item>Desde PR #{0}</item>
+        <item>Desde {0}</item>
+        <item>Desde {0} (remota)</item>
+        <item>El acceso completo omite las aprobaciones, pero una regla de confirmación en los ajustes del propio agente coincide con esta acción, por eso sigue preguntando. Elimina o limita esa regla para dejar de ver estos avisos.</item>
+        <item>El acceso completo omite las aprobaciones, pero el agente aún se detiene en algunas comprobaciones de seguridad propias que ningún ajuste puede omitir, como un borrado cuya ruta no puede verificar. GOAT no puede desactivarlas: revisa la solicitud y apruébala si es lo que esperas.</item>
+        <item>GOAT Bot usa las notas a partir de su próxima sesión de conversación. Las notas se comparten con Slack e iMessage.</item>
+        <item>GOAT2 se vincula con un código QR o un enlace goat2://pair (el código de 6 dígitos confirma una vinculación en curso).</item>
+        <item>GitHub</item>
+        <item>Conceder acceso a la computadora</item>
+        <item>Acciones del grupo</item>
+        <item>Nombre del grupo</item>
+        <item>Agrupado</item>
+        <item>Mapa de calor</item>
+        <item>Ocultar</item>
+        <item>Ocultar los detalles de conexión de {0}</item>
+        <item>Ocultar borradores</item>
+        <item>Hora</item>
+        <item>Horas</item>
+        <item>Hub</item>
+        <item>Hub inaccesible</item>
+        <item>Inactivo</item>
+        <item>Si tu proveedor de servidores muestra una clave de host, comprueba que coincida.</item>
+        <item>Las imágenes pueden ser PNG, JPEG, GIF, WebP, HEIC, AVIF, BMP, TIFF o SVG, de hasta 10 MB.</item>
+        <item>¿Detener \"{0}\" de inmediato y retener su cola?</item>
+        <item>En 1 día</item>
+        <item>En 1 hora</item>
+        <item>En 1 minuto</item>
+        <item>En GOAT Desktop, abre Ajustes › Equipos › Dispositivos que pueden conectarse › Vincular un dispositivo y escanea el código QR.</item>
+        <item>En {0} días</item>
+        <item>En {0} horas</item>
+        <item>En {0} minutos</item>
+        <item>Incluir repositorios upstream</item>
+        <item>Aumentar duración</item>
+        <item>Comentario de revisión en línea</item>
+        <item>Entrada</item>
+        <item>Insertar @{0}</item>
+        <item>Formato de enlace no válido. Escanea un QR de vinculación de GOAT2 nuevo.</item>
+        <item>Enlace de vinculación no válido. Vuelve a escanear el código QR.</item>
+        <item>Participación</item>
+        <item>Conservar la mía</item>
+        <item>Mantener en pausa</item>
+        <item>Mantener las solicitudes de control de versiones en este entorno.</item>
+        <item>Seguir esperando</item>
+        <item>Conservar {0}</item>
+        <item>Etiqueta</item>
+        <item>Etiquetas</item>
+        <item>Etiquetas {0}</item>
+        <item>Diff grande</item>
+        <item>Los diffs grandes no se muestran de forma predeterminada.</item>
+        <item>Salir ahora cancelará este intento de emparejamiento.</item>
+        <item>Salir ahora cancelará este código de verificación. Necesitarás un nuevo código QR de GOAT Desktop para emparejar.</item>
+        <item>Menos</item>
+        <item>Límite alcanzado, elimina una vista primero</item>
+        <item>Línea</item>
+        <item>Línea {0}</item>
+        <item>Líneas {0}-{1}</item>
+        <item>Vincular</item>
+        <item>Vincular {0*}</item>
+        <item>El prompt del enlace está listo. ¿Reemplazar el borrador?</item>
+        <item>Vinculados: {0*}</item>
+        <item>En vivo</item>
+        <item>Instantáneas de hilos en vivo</item>
+        <item>Cargar diff</item>
+        <item>Error al cargar · Reintentar</item>
+        <item>Cargar más pull requests</item>
+        <item>Cargando</item>
+        <item>Cargando cambios</item>
+        <item>Cargando entornos</item>
+        <item>Cargando memoria del host...</item>
+        <item>Cargando más archivos…</item>
+        <item>Cargando más pull requests</item>
+        <item>Cargando equipos emparejados…</item>
+        <item>Cargando proyectos del entorno guardado.</item>
+        <item>Cargando uso…</item>
+        <item>Local</item>
+        <item>El equipo rechazó esta clave. Escanea el código QR de nuevo.</item>
+        <item>Equipo inaccesible</item>
+        <item>Máquinas no consultadas: {0}</item>
+        <item>Responsable</item>
+        <item>Gestionar uso</item>
+        <item>Gestionar {0}</item>
+        <item>Marcar como leído</item>
+        <item>Marcar como no leído</item>
+        <item>Marcar como no visto</item>
+        <item>Marcar como visto</item>
+        <item>Marcar {0} como leído</item>
+        <item>Comprueba que este código de 6 dígitos coincida en tu computadora y haz clic en Aprobar.</item>
+        <item>Yo</item>
+        <item>Miembro</item>
+        <item>Mencionar a un usuario</item>
+        <item>Merge request</item>
+        <item>Minuto</item>
+        <item>Minutos</item>
+        <item>Modelo no disponible</item>
+        <item>Modelo desactivado en este proyecto</item>
+        <item>Lun</item>
+        <item>Lunes</item>
+        <item>Más filtros</item>
+        <item>Más información</item>
+        <item>Coinciden más revisores de los que devolvió el proveedor. Sigue escribiendo para acotar la búsqueda.</item>
+        <item>Mover abajo</item>
+        <item>Mover borrador a esta línea</item>
+        <item>Mover al nivel superior</item>
+        <item>Mover bajo un hilo</item>
+        <item>Mover bajo un hilo…</item>
+        <item>Mover arriba</item>
+        <item>Mi MacBook</item>
+        <item>Atrás</item>
+        <item>Requieren atención</item>
+        <item>Requiere tu atención</item>
+        <item>Red</item>
+        <item>Red cambiada. Comprobando la conexión con GOAT Desktop…</item>
+        <item>Nunca</item>
+        <item>Nunca apruebes un código que alguien te haya enviado por chat, correo electrónico o captura de pantalla.</item>
+        <item>Detalles de la nueva computadora</item>
+        <item>Nombre de la carpeta nueva</item>
+        <item>Nuevo proyecto</item>
+        <item>Nuevo hilo</item>
+        <item>Nuevo hilo en la rama</item>
+        <item>Nueva redacción</item>
+        <item>Nuevo worktree</item>
+        <item>Más recientes</item>
+        <item>Próxima reconexión: {0}</item>
+        <item>La próxima semana</item>
+        <item>{0*} de la próxima semana</item>
+        <item>Sin actividad en este período.</item>
+        <item>No hay ramas disponibles</item>
+        <item>Ningún navegador puede abrir el inicio de sesión. Activa o instala un navegador como Chrome y vuelve a intentarlo.</item>
+        <item>Aún no hay decisiones.</item>
+        <item>Aún no hay entornos conectados.\nToca + para vincular un equipo.</item>
+        <item>No hay uso registrado de los equipos en este periodo.</item>
+        <item>No hay {0*} vinculados.</item>
+        <item>Ningún equipo conectado</item>
+        <item>No hay autores que coincidan</item>
+        <item>No hay ramas que coincidan</item>
+        <item>No hay etiquetas que coincidan</item>
+        <item>No hay pull requests que coincidan</item>
+        <item>No hay revisores que coincidan</item>
+        <item>No hay usuarios que coincidan</item>
+        <item>Aún no se encontraron máquinas en línea en esta cuenta. Inicia sesión en GOAT Desktop con la misma cuenta o escanea un código QR abajo.</item>
+        <item>No hay decisiones abiertas.</item>
+        <item>No se detectó ningún QR de vinculación.</item>
+        <item>Sin proyecto</item>
+        <item>No se encontraron proyectos</item>
+        <item>No hay proyectos en {0}</item>
+        <item>Aún no hay proyectos</item>
+        <item>Ningún proveedor en los entornos seleccionados informa límites de suscripción.</item>
+        <item>Sin lectura</item>
+        <item>No se encontraron repositorios</item>
+        <item>No quedan créditos de restablecimiento.</item>
+        <item>Sin resultados</item>
+        <item>No hay revisores disponibles</item>
+        <item>Sin revisiones</item>
+        <item>Sin selección</item>
+        <item>No se encontró un remoto de Git compatible para este proyecto.</item>
+        <item>No hay diff de texto para este archivo.</item>
+        <item>No hay hilos en ejecución en tu {0} equipo.</item>
+        <item>No hay hilos en ejecución en tus {0} equipos.</item>
+        <item>No hay hilos en este grupo.</item>
+        <item>No hay hilos bajo los que moverlo.</item>
+        <item>No hay hilos para añadir.</item>
+        <item>No hay uso registrado en este periodo.</item>
+        <item>No hay uso registrado para {0}.</item>
+        <item>Archivo no de texto</item>
+        <item>Ningún proyecto de los entornos seleccionados tiene un repositorio Git compatible.</item>
+        <item>No es un código de emparejamiento de GOAT. Abre Configuración › Equipos › Dispositivos que pueden conectarse › Emparejar un dispositivo en GOAT Desktop.</item>
+        <item>No se pudieron subir todos los adjuntos. Revísalos e inténtalo de nuevo.</item>
+        <item>Sin conexión</item>
+        <item>Ahora no</item>
+        <item>No seleccionado</item>
+        <item>No enviado</item>
+        <item>Nada en ejecución</item>
+        <item>No hay nada que restablecer ahora mismo.</item>
+        <item>Desactivado</item>
+        <item>Sin conexión</item>
+        <item>Línea anterior {0}</item>
+        <item>Anteriores</item>
+        <item>Más antiguos</item>
+        <item>Un código incorrecto cancela este desafío QR de inmediato.</item>
+        <item>En línea en tu cuenta</item>
+        <item>Aprueba solo si acabas de escanear este código QR en tu propia computadora frente a ti.</item>
+        <item>Solo se filtran los revisores listados: falló la búsqueda del proveedor.</item>
+        <item>Solo se filtran los revisores listados: falló la búsqueda del proveedor. {0}</item>
+        <item>Solo tú ves estos detalles. El agente nunca los ve.</item>
+        <item>Abrir Conexiones</item>
+        <item>Abrir en el navegador</item>
+        <item>Abrir solicitud de fusión</item>
+        <item>Abrir pull request</item>
+        <item>Abrir página de inicio de sesión</item>
+        <item>Vuelve a abrir el enlace tras la clonación para obtener el prompt.</item>
+        <item>Abre este {0*} en su proveedor para ver los cambios.</item>
+        <item>Abrir {0*}</item>
+        <item>Abriendo navegador…</item>
+        <item>Abriendo {0}</item>
+        <item>Abre un inicio de sesión seguro en el navegador y vuelve a GOAT al terminar. Los teléfonos nuevos requieren una aprobación de un clic en el escritorio. La vinculación por QR de abajo siempre funciona sin cuenta.</item>
+        <item>Abre la cámara para escanear un código QR de emparejamiento de GOAT Desktop.</item>
+        <item>Abre el selector de proyectos</item>
+        <item>Operador</item>
+        <item>O pega un enlace de vinculación Pen</item>
+        <item>Otros</item>
+        <item>Las demás entradas de este proyecto agrupado no se ven afectadas.</item>
+        <item>Otros equipos</item>
+        <item>Resultado desconocido</item>
+        <item>Salida</item>
+        <item>Propietario</item>
+        <item>Emparejar un equipo</item>
+        <item>Vincular otra máquina</item>
+        <item>Emparejar con enlace</item>
+        <item>¿Vincular con este equipo?</item>
+        <item>Equipos emparejados</item>
+        <item>Vinculado · Tailscale o la misma red</item>
+        <item>Emparejado. Se completará el nombre en la próxima conexión.</item>
+        <item>Falta el token de vinculación o no es válido. Vuelve a generar el QR en tu host.</item>
+        <item>El emparejamiento fue rechazado en el equipo.</item>
+        <item>Correctas</item>
+        <item>Comprobaciones correctas</item>
+        <item>Últimos 30 días</item>
+        <item>Últimos 7 días</item>
+        <item>Pega un enlace goat2://pair?pen=… desde GOAT Desktop para verificar un código de 6 dígitos sin usar la cámara.</item>
+        <item>Pega un enlace de emparejamiento copiado de GOAT Desktop o introdúcelo manualmente abajo.</item>
+        <item>Pega la URL de un {0*} o introduce 123 / #123 para el repositorio de este hilo.</item>
+        <item>Pegar enlace de emparejamiento</item>
+        <item>Ruta: {0}</item>
+        <item>En pausa</item>
+        <item>Pen 2 E2EE</item>
+        <item>Enlace Pen</item>
+        <item>a. m./p. m.</item>
+        <item>Teléfono</item>
+        <item>Fijar</item>
+        <item>Apunta la cámara al código QR en GOAT Desktop</item>
+        <item>Publicar comentario</item>
+        <item>Vista previa no disponible. Toca para recargar.</item>
+        <item>Tokens procesados</item>
+        <item>Proyecto</item>
+        <item>El proyecto ya existe</item>
+        <item>Título del proyecto</item>
+        <item>Los proyectos de tus ordenadores conectados aparecerán aquí cuando se sincronicen.</item>
+        <item>Proyectos en {0}</item>
+        <item>Prompt de un enlace</item>
+        <item>Proxy</item>
+        <item>Pull request</item>
+        <item>Pull request listo</item>
+        <item>Solicitudes de incorporación</item>
+        <item>Los pull requests no están disponibles para este proyecto.</item>
+        <item>Aquí aparecen los pull requests de los proyectos de los entornos seleccionados.</item>
+        <item>Escáner de código QR activo. Apunta la cámara a GOAT Desktop.</item>
+        <item>El QR es demasiado grande para ser un enlace de vinculación de GOAT2.</item>
+        <item>Pregunta</item>
+        <item>Preguntas</item>
+        <item>Poner mensaje en cola</item>
+        <item>En cola</item>
+        <item>Acciones rápidas</item>
+        <item>Costo bruto de tokens</item>
+        <item>Leído</item>
+        <item>Leer PRs</item>
+        <item>Leer un archivo</item>
+        <item>Leer y actuar</item>
+        <item>Leído a través de {0}</item>
+        <item>Solo lectura</item>
+        <item>El acceso temporal de solo lectura está activo hasta por 2 horas. Puedes revocarlo en cualquier momento en Ajustes &gt; Cuenta.</item>
+        <item>Acceso temporal de solo lectura · 2 horas máx.</item>
+        <item>Leyendo portapapeles…</item>
+        <item>Leyendo todas las máquinas…</item>
+        <item>Leyendo hilos…</item>
+        <item>Leyendo {0}…</item>
+        <item>Listo</item>
+        <item>Listo para conectar</item>
+        <item>Actualizados recientemente</item>
+        <item>Reconectar entorno</item>
+        <item>Reconectar ahora</item>
+        <item>Vuelve a conectarte para cambiar las etiquetas.</item>
+        <item>Vuelve a conectarte para cargar los pull requests que no están guardados en este dispositivo.</item>
+        <item>Vuelve a conectarte para guardar los cambios.</item>
+        <item>Vuelve a conectarte para iniciar un hilo en {0}.</item>
+        <item>Reconectando</item>
+        <item>Reconectando el hub…</item>
+        <item>Reconectando con {0}</item>
+        <item>Reconectando…</item>
+        <item>Regenerar título</item>
+        <item>Regenerando…</item>
+        <item>Relay</item>
+        <item>Recargar cambios</item>
+        <item>Restante</item>
+        <item>Quitar</item>
+        <item>Elimina adjuntos hasta que queden como máximo {0}.</item>
+        <item>Quitar checkout</item>
+        <item>¿Quitar el checkout \"{0}\" y eliminar su hilo?</item>
+        <item>¿Quitar el checkout \"{0}\" y eliminar sus hilos?</item>
+        <item>¿Quitar el checkout \"{0}\" y eliminar sus {1} hilos?</item>
+        <item>¿Quitar el checkout \"{0}\"?</item>
+        <item>Eliminar entorno</item>
+        <item>¿Eliminar de este dispositivo?</item>
+        <item>Quitar proyecto</item>
+        <item>¿Quitar el proyecto \"{0}\" y eliminar su hilo?</item>
+        <item>¿Quitar el proyecto \"{0}\" y eliminar sus hilos?</item>
+        <item>¿Quitar el proyecto \"{0}\" y eliminar sus {1} hilos?</item>
+        <item>¿Quitar el proyecto \"{0}\"?</item>
+        <item>Quitar solicitud de revisión</item>
+        <item>Quitar solicitud de revisión al equipo {0}</item>
+        <item>Quitar solicitud de revisión a {0}</item>
+        <item>Elimina algo de contexto del borrador e inténtalo de nuevo.</item>
+        <item>Quitar este proyecto en todas partes</item>
+        <item>Quitar hilo del grupo</item>
+        <item>Quitar hilo…</item>
+        <item>¿Quitar {0}?</item>
+        <item>Eliminado de la máquina</item>
+        <item>Renombrar</item>
+        <item>Cambiar nombre de la vista de PR</item>
+        <item>Renombrar grupo</item>
+        <item>Renombrar hilo</item>
+        <item>Cambiar el título del hilo</item>
+        <item>Cambiar nombre de la vista…</item>
+        <item>Reemplazar</item>
+        <item>Reportado</item>
+        <item>Solicitar vinculación de clave</item>
+        <item>Solicitar cambios</item>
+        <item>Solicitar revisión al equipo {0}</item>
+        <item>Solicitar revisión a {0}</item>
+        <item>Solicitado</item>
+        <item>Solicitar revisiones requiere acceso de escritura y un {0*} abierto.</item>
+        <item>Solicitando…</item>
+        <item>Restablecimiento aplicado. Tus ventanas de uso se despejaron.</item>
+        <item>Restablecer filtros</item>
+        <item>La restauración no está disponible en esta conexión.</item>
+        <item>Los resultados pueden estar incompletos</item>
+        <item>Reanudar</item>
+        <item>Reanudar el uso del ordenador</item>
+        <item>Reintentar</item>
+        <item>Reintentar aprobación</item>
+        <item>Reintentar cargar más pull requests</item>
+        <item>Reintentar cargar archivos restantes</item>
+        <item>Reintentando · intento {0}</item>
+        <item>Reintentando…</item>
+        <item>Mostrar</item>
+        <item>Revisión</item>
+        <item>Comentario de revisión</item>
+        <item>No se puede solicitar revisión para este {0*}.</item>
+        <item>Revisión requerida</item>
+        <item>Resumen de la revisión</item>
+        <item>Revisor</item>
+        <item>ID del revisor</item>
+        <item>Usuario o ID del revisor</item>
+        <item>Ejecutar un comando</item>
+        <item>Ejecuta esto en tu propio terminal en el equipo que ejecuta GOAT. Si el servidor pide una contraseña, introdúcela allí; GOAT nunca la ve.</item>
+        <item>En ejecución</item>
+        <item>Usa una versión anterior que no comparte su uso</item>
+        <item>Permisos de ejecución</item>
+        <item>Sábado</item>
+        <item>Guardar</item>
+        <item>Guardar vista de PR</item>
+        <item>Guardar vista actual…</item>
+        <item>Guardar borrador</item>
+        <item>Los comentarios guardados son privados hasta que envíes tu revisión.</item>
+        <item>Entorno guardado</item>
+        <item>Vistas guardadas de solicitudes de extracción</item>
+        <item>No se pudieron leer las vistas guardadas.</item>
+        <item>Escanear nuevo QR</item>
+        <item>Escanea el código de goat pair o abre Ajustes › Equipos › Dispositivos que pueden conectarse › Vincular un dispositivo en GOAT Desktop y escanea el QR.</item>
+        <item>Analizando registros de proveedores…</item>
+        <item>Buscar autores</item>
+        <item>Buscar autores…</item>
+        <item>Buscar etiquetas</item>
+        <item>Buscar etiquetas…</item>
+        <item>Busca personas y equipos con acceso a este repositorio.</item>
+        <item>Busca personas por nombre o usuario en los hosts de los repositorios.</item>
+        <item>Buscar solicitudes de incorporación</item>
+        <item>Buscar revisores</item>
+        <item>Busca las etiquetas de los repositorios de esta lista.</item>
+        <item>Buscar hilos</item>
+        <item>Buscando usuarios…</item>
+        <item>Selecciona una línea actual y luego elige «Mover borrador a esta línea» en su menú.</item>
+        <item>Selecciona un entorno para ver los límites.</item>
+        <item>Selecciona un entorno para ver el uso.</item>
+        <item>Seleccionado</item>
+        <item>Enviar mensaje</item>
+        <item>Servidor</item>
+        <item>Configura Antigravity en la web o el escritorio, o elige otro modelo.</item>
+        <item>Completar</item>
+        <item>Completar {0}</item>
+        <item>Resuelto</item>
+        <item>Compartir datos de PR con otros entornos habilitados.</item>
+        <item>Grupo compartido</item>
+        <item>Mostrar respondidas y caducadas</item>
+        <item>Mostrar los detalles de conexión de {0}</item>
+        <item>Mostrar más ({0})</item>
+        <item>Mostrar solo abiertas</item>
+        <item>Mostrar el uso de: {0}</item>
+        <item>Mostrar {0} más</item>
+        <item>Mostrar {0} más de {1} hilos iniciados</item>
+        <item>Mostrando {0}</item>
+        <item>Iniciar sesión</item>
+        <item>Iniciar sesión de nuevo</item>
+        <item>Inicia sesión en {0} en el ordenador o elige otro modelo.</item>
+        <item>Cerrar sesión</item>
+        <item>No se pudo completar el inicio de sesión.</item>
+        <item>El inicio de sesión no ha terminado</item>
+        <item>Habilidades</item>
+        <item>Posponer</item>
+        <item>Posponer hasta</item>
+        <item>Pospuesto</item>
+        <item>Hilo pospuesto</item>
+        <item>Parte del contenido no está disponible. Abre el {0*} en su proveedor para ver todos los cambios.</item>
+        <item>Algunas vistas guardadas no se muestran.</item>
+        <item>Estándar</item>
+        <item>Empezar desde el remoto</item>
+        <item>Empezar aquí</item>
+        <item>Empieza en un worktree nuevo desde esta rama o cambia antes de rama en {0}.</item>
+        <item>Empezar en cualquier carpeta de {0}</item>
+        <item>Empezar en la carpeta predeterminada de {0}</item>
+        <item>Empieza en otro equipo o inténtalo cuando vuelva.</item>
+        <item>Inicia el hilo del worktree antes de cambiar Git.</item>
+        <item>Empieza con /, ~ o una letra de unidad como C:\\.</item>
+        <item>Empieza sin proyecto o con una ruta de carpeta, o añade un proyecto.</item>
+        <item>Iniciado por {0}</item>
+        <item>Iniciando hilo…</item>
+        <item>Estado</item>
+        <item>Detener</item>
+        <item>Dejar de seguir</item>
+        <item>Detenido con un error</item>
+        <item>Deteniendo…</item>
+        <item>Enviando…</item>
+        <item>Resume tu revisión…</item>
+        <item>Resumen</item>
+        <item>Se necesita un resumen para solicitar cambios…</item>
+        <item>Domingo</item>
+        <item>Si quieres conservarlo, desactívalo.</item>
+        <item>Sincronizando…</item>
+        <item>Toca a alguien para solicitar una revisión. Toca un revisor solicitado para quitar la solicitud.</item>
+        <item>Toca para editar</item>
+        <item>Toca para escanear</item>
+        <item>Es posible que la tarea haya empezado</item>
+        <item>Inicio de sesión web temporal aprobado</item>
+        <item>Esa computadora ya pertenece a otra malla o tiene dispositivos vinculados.</item>
+        <item>Ese crédito ya fue canjeado.</item>
+        <item>Eso parece un código de verificación de 6 dígitos. Escanea primero el código QR o pega el enlace de emparejamiento. El código aparece tras conectar.</item>
+        <item>Esa hora ya ha pasado. Elige otra.</item>
+        <item>El código de 6 dígitos no coincide. Muestra un nuevo código QR e inténtalo de nuevo.</item>
+        <item>La pestaña del navegador del agente</item>
+        <item>El espacio de trabajo del agente</item>
+        <item>La rama cambió desde que escribiste un comentario. Elige su línea actual antes de enviarlo.</item>
+        <item>La rama cambió. Recarga antes de añadir comentarios de línea.</item>
+        <item>La rama cambió. Vuelve al diff actual y selecciona la línea de nuevo.</item>
+        <item>No se pudo hacer checkout de la rama.</item>
+        <item>No se pudo crear la rama.</item>
+        <item>El modelo elegido ya no está disponible. Elige otro y vuelve a enviar.</item>
+        <item>El ordenador que ejecuta GOAT</item>
+        <item>El dispositivo conectado</item>
+        <item>El entorno conectado no informó de ningún proyecto.</item>
+        <item>El host conectado</item>
+        <item>El dispositivo no pudo guardar los filtros. Vuelve a intentarlo.</item>
+        <item>El dispositivo no pudo guardar las vistas. Vuelve a intentarlo.</item>
+        <item>Las claves del dispositivo del servidor no coinciden con el código QR escaneado.</item>
+        <item>No se pudo reconectar el entorno.</item>
+        <item>No se pudo quitar el entorno.</item>
+        <item>No se pudo actualizar el entorno.</item>
+        <item>La ruta de la carpeta no puede estar vacía.</item>
+        <item>El host no respondió. Inténtalo de nuevo en un momento.</item>
+        <item>La nueva computadora ya puede unirse a tu malla de GOAT2. Puedes revocar su acceso en cualquier momento en Ajustes &gt; Cuenta.</item>
+        <item>El nuevo hub está conectado. {0*}</item>
+        <item>El prompt se abre en una tarea nueva cuando empieza la clonación.</item>
+        <item>El proveedor no pudo completar esta acción. Inténtalo de nuevo.</item>
+        <item>El proveedor tiene más revisores de los listados aquí. Busca para encontrarlos.</item>
+        <item>El proveedor tiene más revisores de los devueltos. Busca revisores adicionales en el proveedor.</item>
+        <item>El proveedor rechazó el cambio.</item>
+        <item>El modelo solicitado no está disponible, así que se usa el predeterminado.</item>
+        <item>El entorno guardado está sin conexión. Comprueba la URL o inicia el entorno y vuelve a intentarlo.</item>
+        <item>No se pudo guardar el contenido compartido.</item>
+        <item>No se pudo guardar la tarea en la bandeja de salida.</item>
+        <item>No se pudo abrir el {0*}.</item>
+        <item>Este enlace de emparejamiento de GOAT está incompleto. Copia el enlace completo o muestra un nuevo código QR en GOAT Desktop.</item>
+        <item>Este código QR ha caducado. Muestra un código QR nuevo y vuelve a escanear.</item>
+        <item>Este código QR se canceló tras introducir un código incorrecto. Muestra un nuevo código QR e inténtalo de nuevo.</item>
+        <item>Esta acción no se puede deshacer.</item>
+        <item>Esta acción no está disponible para este {0*}.</item>
+        <item>Esta acción requiere un hilo guardado.</item>
+        <item>Esta tarde</item>
+        <item>Este código QR de aprobación no es válido o fue rechazado por motivos de seguridad. Muestra un código QR nuevo y vuelve a escanear.</item>
+        <item>Este cliente es anterior al servidor de {0}; su uso se excluye de los totales.</item>
+        <item>Esta conexión no puede cambiar hilos.</item>
+        <item>Ya no se puede responder a esta decisión. Abre su hilo para continuar.</item>
+        <item>Este dispositivo</item>
+        <item>Este código QR de aprobación de dispositivo ha caducado. Actualiza el código QR en la nueva computadora y vuelve a escanear.</item>
+        <item>Este dispositivo no puede cambiar el control de código en este entorno.</item>
+        <item>Esta noche</item>
+        <item>Este enlace no tiene ningún prompt.</item>
+        <item>Este enlace no es de emparejamiento de GOAT. Abre Configuración › Equipos › Dispositivos que pueden conectarse › Emparejar un dispositivo en GOAT Desktop.</item>
+        <item>Este enlace indica un pull request que GOAT no puede leer.</item>
+        <item>Este enlace indica un repositorio que GOAT no puede leer.</item>
+        <item>Este equipo ya tiene el número máximo de teléfonos emparejados.</item>
+        <item>Esta mañana</item>
+        <item>Este código de emparejamiento ha caducado. Muestra un nuevo QR en tu equipo.</item>
+        <item>Este código de emparejamiento es para GOAT 2 Dev, no para GOAT2. Abre GOAT2 en tu ordenador o escanea con GOAT 2 Dev en este teléfono.</item>
+        <item>Este código de emparejamiento es para GOAT2, no para GOAT 2 Dev. Abre GOAT 2 Dev en tu ordenador o escanea con GOAT2 en este teléfono.</item>
+        <item>Este teléfono solo añade proyectos en equipos vinculados. Añádelo en {0} desde GOAT en un ordenador o vincula este teléfono con {1}.</item>
+        <item>Este teléfono está sin conexión. Vuelve a conectarte a Wi-Fi o datos móviles para completar el emparejamiento.</item>
+        <item>Este prompt procede de un enlace. Léelo antes de enviarlo.</item>
+        <item>Este prompt tenía caracteres ocultos y puede ser malicioso. Se eliminaron. Léelo antes de enviarlo.</item>
+        <item>Este prompt solo tenía caracteres ocultos y puede ser malicioso. GOAT no lo abrió.</item>
+        <item>Este prompt supera los 8000 caracteres, así que GOAT no lo abrió.</item>
+        <item>Este proveedor acepta un ID de revisor, pero no puede listar candidatos.</item>
+        <item>Este proveedor no permite cambiar etiquetas.</item>
+        <item>Solo se quitan las entradas del proyecto, no los archivos del disco.</item>
+        <item>Esto elimina las vistas guardadas que no se pueden leer.</item>
+        <item>Se quitan {0} entradas de proyecto agrupadas.</item>
+        <item>Este repositorio tiene más etiquetas de las que aparecen aquí. Aplica el resto en el proveedor.</item>
+        <item>Este repositorio no tiene etiquetas</item>
+        <item>Puede que esta tarea ya haya empezado. Revisa Hilos antes de volver a enviarla.</item>
+        <item>Hay que revisar esta tarea. Ábrela y vuelve a enviarla.</item>
+        <item>Este código QR de inicio de sesión web temporal ha caducado. Solicita un nuevo código QR en el navegador y vuelve a escanear.</item>
+        <item>Este hilo aún está iniciando un turno. Inténtalo cuando esté en marcha.</item>
+        <item>Este hilo te está esperando. Responde a la solicitud pendiente antes de posponerlo.</item>
+        <item>Este origen de sitio web no está permitido para el inicio de sesión web temporal.</item>
+        <item>Esta semana</item>
+        <item>Esos hilos y los archivados se eliminan de GOAT. Las sesiones del proveedor se conservan.</item>
+        <item>Hilo</item>
+        <item>Grupo de hilos</item>
+        <item>Grupo de hilos ({0})</item>
+        <item>Grupos de hilos</item>
+        <item>Título del hilo</item>
+        <item>El título del hilo no puede estar vacío.</item>
+        <item>Hilos</item>
+        <item>Jueves</item>
+        <item>Título</item>
+        <item>Para vincular por Tailscale, activa Tailscale en este teléfono y en la máquina, con sesión iniciada en la misma tailnet.</item>
+        <item>Hoy</item>
+        <item>Hoy, por horas</item>
+        <item>Tokens</item>
+        <item>Tokens y costo</item>
+        <item>Mañana</item>
+        <item>Demasiados intentos de aprobación por QR. Espera unos minutos e inténtalo de nuevo.</item>
+        <item>Demasiados archivos adjuntos</item>
+        <item>Demasiados elementos de contexto</item>
+        <item>Totales</item>
+        <item>ID de seguimiento:</item>
+        <item>Prueba con un nombre de proyecto, carpeta o equipo.</item>
+        <item>Vuelve a intentarlo antes de salir de esta pantalla.</item>
+        <item>Prueba con otro nombre.</item>
+        <item>Martes</item>
+        <item>Convertir en proyecto</item>
+        <item>Actívalo de nuevo desde la web o el escritorio, o elige otro modelo.</item>
+        <item>Apagar linterna</item>
+        <item>Encender linterna</item>
+        <item>Ultrarrápido</item>
+        <item>Marcar pendiente</item>
+        <item>Marcar {0} como pendiente</item>
+        <item>No se pudo marcar todo como leído.</item>
+        <item>No se puede abrir {0*}</item>
+        <item>No se pudo actualizar la bandeja de entrada.</item>
+        <item>No se pudieron actualizar los hilos.</item>
+        <item>No disponible. Por ahora, conéctate con Tailscale.</item>
+        <item>Entrada sin caché</item>
+        <item>Sin fecha</item>
+        <item>Desvincular del hilo</item>
+        <item>Desfijar</item>
+        <item>Hilo desfijado</item>
+        <item>Sin tarifa</item>
+        <item>Código QR no reconocido. Escanea el QR de vinculación de GOAT2 en la app de escritorio.</item>
+        <item>Sin enviar</item>
+        <item>Sin enviar ({0})</item>
+        <item>Tipo de enlace QR no compatible. Solo se aceptan enlaces de vinculación de GOAT2 y HTTPS de confianza.</item>
+        <item>Formato de diff no compatible. Se muestra el parche sin procesar.</item>
+        <item>Ruta de vinculación no compatible. Escanea un QR de vinculación de GOAT2 nuevo.</item>
+        <item>Hilo sin título</item>
+        <item>Host de vinculación no fiable. Escanea un QR generado por tu host de escritorio GOAT2.</item>
+        <item>Equipo sin verificar · {0}</item>
+        <item>Actualizar</item>
+        <item>Actualizar vista guardada</item>
+        <item>Actualizando uso…</item>
+        <item>Actualizando {0} proveedores…</item>
+        <item>Actualizando {0}…</item>
+        <item>Gráfico de uso, {0} intervalos, máximo {1}</item>
+        <item>Uso actualizado</item>
+        <item>Usa la URL de un {0*}, 123 o #123.</item>
+        <item>Usar sin proyecto</item>
+        <item>Usa {0} caracteres o menos.</item>
+        <item>Código de verificación</item>
+        <item>Los códigos de verificación no coincidieron.</item>
+        <item>Origen del sitio web verificado</item>
+        <item>Verificando detalles de la solicitud QR…</item>
+        <item>Nombre de la vista</item>
+        <item>Vistas</item>
+        <item>Esperando conexión…</item>
+        <item>Esperando el estado del host</item>
+        <item>Activar</item>
+        <item>Reactivar hilo</item>
+        <item>Activar {0} ahora</item>
+        <item>Seguir los cambios</item>
+        <item>Los detalles del QR de inicio de sesión web aún no se han cargado.</item>
+        <item>Mié</item>
+        <item>Miércoles</item>
+        <item>¿Qué vamos a construir</item>
+        <item>¿En qué trabajamos?</item>
+        <item>Qué intentar</item>
+        <item>Cuando un agente necesite una decisión o aprobación, aparecerá aquí y en la pestaña Bandeja de entrada.</item>
+        <item>Retirada</item>
+        <item>Sin una cuenta, este teléfono recibe avisos solo mientras GOAT está abierto en él.</item>
+        <item>Trabajar en local</item>
+        <item>Trabajar en {0}</item>
+        <item>Trabajador</item>
+        <item>Trabajando</item>
+        <item>Worktree</item>
+        <item>Escribe un comentario…</item>
+        <item>Escribe comentarios sobre esta línea…</item>
+        <item>Escribe en Markdown…</item>
+        <item>Volviste a GOAT antes de terminar el inicio de sesión. Continúa donde lo dejaste o cancela.</item>
+        <item>Ya no puedes enviar comentarios de línea en este {0*}. Tus borradores se conservan aquí.</item>
+        <item>No puedes editar este comentario.</item>
+        <item>No puedes editar este {0*}.</item>
+        <item>No tienes {0}</item>
+        <item>Tu equipo predeterminado {0} no está disponible</item>
+        <item>Tu borrador está guardado en este dispositivo. Conéctate a un entorno para elegir su primer modelo.</item>
+        <item>Tu borrador está guardado en este dispositivo. {0} no tiene ningún modelo disponible. Instala un proveedor allí o inicia sesión para elegir uno.</item>
+        <item>Tus otros comentarios de revisión se conservarán.</item>
+        <item>Tu revisión</item>
+        <item>Se ha solicitado tu revisión</item>
+        <item>solicitud de cambio</item>
+        <item>solicitudes de cambio</item>
+        <item>incl. {0} de razonamiento</item>
+        <item>su equipo</item>
+        <item>memory.md supera los 64 KB, así que solo se muestran las notas completas de los últimos 64 KB. El resto del archivo no cambia.</item>
+        <item>merge requests</item>
+        <item>sin tarifas conocidas · {0} tokens</item>
+        <item>de registros, excluidos del costo</item>
+        <item>pull request</item>
+        <item>pull requests</item>
+        <item>este entorno</item>
+        <item>autor desconocido</item>
+        <item>frente a tarifas completas de entrada</item>
+        <item>esperando el estado del host</item>
+        <item>{0*} Se muestran los totales guardados.</item>
+        <item>{0*} El equipo actual se quita de este teléfono cuando se conecta el nuevo.</item>
+        <item>{0} día activo</item>
+        <item>{0} días activos</item>
+        <item>{0} añadidas, 1 eliminada</item>
+        <item>{0} adiciones, {1} eliminaciones</item>
+        <item>{0} escrituras de caché</item>
+        <item>Diagnóstico de conexión de {0}</item>
+        <item>{0} no respondió.</item>
+        <item>{0} no respondió. Inténtalo de nuevo.</item>
+        <item>{0} no respondió. Puede estar sin conexión o en reposo.</item>
+        <item>{0} errores al cargar los pull requests</item>
+        <item>{0} no está disponible en el ordenador. Elige otro modelo.</item>
+        <item>{0} no está instalado en el ordenador. Instálalo allí o elige otro modelo.</item>
+        <item>{0} está sin conexión</item>
+        <item>{0} sigue archivado. Inténtalo más tarde.</item>
+        <item>{0} inicio en hosts SSH según el último informe</item>
+        <item>{0} inicios en hosts SSH según el último informe</item>
+        <item>{0} líneas seleccionadas</item>
+        <item>{0} te necesitan</item>
+        <item>{0} sin conexión</item>
+        <item>{0} del costo · {1} tokens</item>
+        <item>{0} de la entrada observada</item>
+        <item>{0} de tokens · sin tarifas conocidas</item>
+        <item>{0} de tokens · {1}</item>
+        <item>{0} comentario de línea pendiente</item>
+        <item>{0} comentarios de línea pendientes</item>
+        <item>{0} por día activo</item>
+        <item>{0} por hora activa</item>
+        <item>{0} de recargo</item>
+        <item>Enrutamiento de pull requests de {0}</item>
+        <item>{0} en ejecución</item>
+        <item>{0} usa una versión anterior que no puede leer el uso de otras máquinas. Actualiza GOAT allí para verlo.</item>
+        <item>{0} usa una versión anterior que no comparte su uso. Actualiza GOAT allí para verlo.</item>
+        <item>{0} ejecuta una versión anterior del servidor y se excluye de los totales.</item>
+        <item>{0} se queda en su rama</item>
+        <item>{0} subagente</item>
+        <item>{0} subagentes</item>
+        <item>{0} pruebas ocultas</item>
+        <item>{0} del coste bruto</item>
+        <item>{0} hilo</item>
+        <item>{0} hilos</item>
+        <item>{0}. Copiar ID de seguimiento {1}. Mantén pulsado para copiarlo</item>
+        <item>{0}. Abre ChatGPT con la cuenta que conectaste.</item>
+        <item>“{0}” y su historial de conversación se eliminan de forma permanente.</item>
+        <item>“{0}” ya no se puede leer. Quítalo y vuelve a añadirlo.</item>
+        <item>“{0}” puede eliminarse de forma permanente: el host vinculado no ha indicado si conserva los hilos eliminados durante 7 días.</item>
+        <item>“{0}” pasa a Eliminados recientemente. Puedes restaurarlo durante 7 días desde Ajustes › Hilos archivados en este teléfono.</item>
+        <item>Se quitará «{0}».</item>
+        <item>En {0} hilo</item>
+        <item>En {0} hilos</item>
+        <item>{0} aún no admite los registros de uso de la flota.</item>
+        <item>Se necesita acceso a los diagnósticos para leer el uso del entorno seleccionado.</item>
+        <item>“{0}” se elimina en {1}. Solo {2} puede restaurarlo, desde su lista de eliminados recientemente si conserva una.</item>
+        <item>“{0}” se elimina en su máquina. Solo esa máquina puede restaurarlo, desde su lista de eliminados recientemente si conserva una.</item>
+        <item>Solo se llega a {0} a través de {1}, así que también se quita, con sus borradores y mensajes sin enviar.</item>
+        <item>Solo se llega a {0} a través de {1}, así que también se quitan, con sus borradores y mensajes sin enviar.</item>
+    </string-array>
+</resources>

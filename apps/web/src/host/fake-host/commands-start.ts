@@ -23,7 +23,7 @@ export type StartCommandType =
   | "search_acp_registry" | "prepare_acp_registry_agent" | "list_acp_registry_sessions" | "set_provider_instance" | "delete_provider_instance"
   | "patch_provider_accounts"
   | "update_settings" | "upsert_mcp_server" | "remove_mcp_server" | "patch_mcp_server" | "rescan_global_skills"
-  | "remove_global_skill" | "answer_secret_request" | "answer_secret_envelope" | "open_secret_intake" | "machine_check" | "secret_providers" | "get_machine_new_thread_options" | "retry_thread"
+  | "remove_global_skill" | "answer_secret_request" | "answer_secret_envelope" | "open_secret_intake" | "remote_vault" | "machine_check" | "secret_providers" | "get_machine_new_thread_options" | "retry_thread"
   | "approve_worktree_script" | "change_thread_workspace" | "handoff_worktree" | "create_asset_url"
   | "native_app_icon_url" | "surface_icon_url" | "mcp_app_request" | "handoff_take_over" | "mark_read" | "list_bot_notes"
   | "write_bot_notes" | "work_stall_wait" | "work_stall_stop" | "list_bot_work" | "stop_computer_use"
@@ -611,6 +611,7 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         return "reply" in answer ? this.ok({ secretProviders: answer.reply }) : this.unavailable(answer.reason, "unavailable", answer.message);
       }
       case "open_secret_intake":
+      case "remote_vault":
         return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
       case "get_machine_new_thread_options": {
         const options = this.world.machineOptions?.[frame.machine.nodeId];

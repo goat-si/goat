@@ -117,7 +117,7 @@ pub use requests::{
     AppLoginSecret, Clock, FillTarget, LedgerError, LedgerRequest, LoginDelivery, LoginItem,
     ReferenceReader, SECRET_FILE_TTL_MS, SECRET_REF_TTL_MS, SecretRef, SecretRequestError,
     SecretRequestLedger, SecretRequests, SecretValue, UseError, ZeroizingString,
-    normalize_secret_origin, read_reference, system_clock,
+    normalize_secret_origin, other_vault_scope, read_reference, system_clock,
 };
 pub use saved_items::{Offer, SavedItems, ThreadMayUseVault};
 pub use secret_fetch::{

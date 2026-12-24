@@ -44,6 +44,7 @@ import si.goat.mobile.designsystem.theme.GoatTheme
 import java.net.URI
 import si.goat.mobile.features.bots.RoutedMarkdown
 import si.goat.mobile.features.richcontent.markdown.isWebLinkNeverFromAMessage
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /**
  * `S3-05` Two-Step Human Handoff Completion (`HumanHandoffCard.tsx:266-428` & iOS
@@ -205,6 +206,7 @@ internal fun InboxHandoffBody(
     openedHuman: InboxHandoffHuman?,
     actions: InboxQueueViewModel,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
@@ -239,12 +241,12 @@ internal fun InboxHandoffBody(
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(human.location, style = MaterialTheme.typography.bodyMedium, color = colors.foreground)
+            Text(tr.phrase(human.location), style = MaterialTheme.typography.bodyMedium, color = colors.foreground)
 
             human.fingerprint?.let { fingerprint ->
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        "If your server provider shows a host key, check that it matches.",
+                        tr("If your server provider shows a host key, check that it matches."),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                     )
@@ -260,18 +262,18 @@ internal fun InboxHandoffBody(
 
             human.url?.let { rawUrl ->
                 GoatInboxActionPill(
-                    label = "Open sign-in page",
+                    label = tr("Open sign-in page"),
                     primary = true,
                     enabled = enabled,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     val safeUrl = validatedHandoffSignInUrl(rawUrl)
                     if (safeUrl == null) {
-                        urlError = "Could not open the sign-in page."
+                        urlError = tr("Could not open the sign-in page.")
                     } else {
                         urlError = null
                         runCatching { uriHandler.openUri(safeUrl) }
-                            .onFailure { urlError = "Could not open the sign-in page." }
+                            .onFailure { urlError = tr("Could not open the sign-in page.") }
                     }
                 }
             }
@@ -284,7 +286,7 @@ internal fun InboxHandoffBody(
                         .padding(10.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text("Verification code", style = MaterialTheme.typography.labelMedium, color = colors.foregroundMuted)
+                    Text(tr("Verification code"), style = MaterialTheme.typography.labelMedium, color = colors.foregroundMuted)
                     Text(
                         text = if (userCodeRevealed) userCode else maskHandoffUserCode(userCode),
                         style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Monospace),
@@ -295,7 +297,7 @@ internal fun InboxHandoffBody(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         TextButton(onClick = { userCodeRevealed = !userCodeRevealed }, enabled = enabled) {
-                            Text(if (userCodeRevealed) "Hide" else "Reveal", color = colors.foreground)
+                            Text(if (userCodeRevealed) tr("Hide") else tr("Reveal"), color = colors.foreground)
                         }
                         TextButton(
                             onClick = {
@@ -309,7 +311,7 @@ internal fun InboxHandoffBody(
                             enabled = enabled,
                         ) {
                             Text(
-                                if (copiedField == "userCode") "Copied \u00b7 clears in 60s" else "Copy",
+                                if (copiedField == "userCode") tr("Copied \u00b7 clears in 60s") else tr("Copy"),
                                 color = colors.foreground,
                             )
                         }
@@ -320,7 +322,7 @@ internal fun InboxHandoffBody(
             human.command?.let { command ->
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        "Run this in your own terminal on the computer that runs GOAT. If the server asks for a password, enter it there; GOAT never sees it.",
+                        tr("Run this in your own terminal on the computer that runs GOAT. If the server asks for a password, enter it there; GOAT never sees it."),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                     )
@@ -343,7 +345,7 @@ internal fun InboxHandoffBody(
                         enabled = enabled,
                     ) {
                         Text(
-                            if (copiedField == "command") "Copied \u00b7 clears in 60s" else "Copy command",
+                            if (copiedField == "command") tr("Copied \u00b7 clears in 60s") else tr("Copy command"),
                             color = colors.foreground,
                         )
                     }
@@ -351,7 +353,7 @@ internal fun InboxHandoffBody(
             }
 
             Text(
-                "Only you see these details. The agent never does.",
+                tr("Only you see these details. The agent never does."),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.foregroundMuted,
             )
@@ -364,7 +366,7 @@ internal fun InboxHandoffBody(
         )
     }
 
-    urlError?.let { GoatInboxError(it) }
+    urlError?.let { GoatInboxError(tr.phrase(it)) }
 
     val effectiveItem = if (effectiveOpened && !item.handoffOpened) item.copy(handoffOpened = true, handoffHuman = human) else item
     InboxHandoffAction.entries.filter(effectiveItem::showsHandoff).forEach { action ->

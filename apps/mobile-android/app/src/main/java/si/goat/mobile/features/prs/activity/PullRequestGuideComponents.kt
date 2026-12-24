@@ -234,12 +234,12 @@ internal fun GuideOutlineSection(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = tr(if (guide.stops.size == 1) "1 stop" else "${guide.stops.size} stops"),
+                    text = tr(if (guide.stops.size == 1) tr("1 stop") else tr("${guide.stops.size} stops")),
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.foreground,
                 )
                 Text(
-                    text = tr(if (uniqueFiles.size == 1) "through 1 file" else "through ${uniqueFiles.size} files"),
+                    text = tr(if (uniqueFiles.size == 1) tr("through 1 file") else tr("through ${uniqueFiles.size} files")),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foregroundMuted,
                 )

@@ -9,6 +9,7 @@ use goat2_contracts::{
     SecretReceiptOutcome, SecretRequestAnswer, SecretRouteTrust, ThreadId,
 };
 use goat2_host_peer::rpc::EnvelopeDevice;
+use goat2_host_secrets::SecretRequestError;
 
 use super::{Ingress, IntakeError, IntakeRequest, SecretIntake, Submission};
 
@@ -26,6 +27,11 @@ pub enum Sender {
 }
 
 impl Sender {
+    /// The linked machine sent this itself, from its Vault, and not for one of its phones.
+    pub fn is_machine_itself(&self) -> bool {
+        matches!(self, Self::Peer { node_id, device } if device.id == *node_id)
+    }
+
     pub fn ingress(&self) -> Ingress<'_> {
         match self {
             Self::Phone { id, noise_pub } => Ingress::PairedDevice { id, noise_pub },
@@ -222,4 +228,42 @@ pub fn require_request_key(frame: &ClientFrame) -> Result<(), CommandError> {
         ));
     }
     Ok(())
+}
+
+/// Maps [SecretRequestError] to a value-free [CommandError] whose `reason` is the canonical
+/// [SecretRequestFailureReason] literal and whose `message` is v1's fixed copy.
+pub fn secret_request_command_error(error: SecretRequestError) -> CommandError {
+    use goat2_contracts::SecretRequestFailureReason as R;
+    let code = match &error.reason {
+        R::AnswerMismatch
+        | R::LoginRef
+        | R::CardRef
+        | R::InvalidCard
+        | R::InvalidAuthenticatorSetupKey
+        | R::InvalidRef
+        | R::TooShortForSignIn => AgentSurfaceErrorCode::InvalidRequest,
+        R::NotFound | R::RefUnavailable => AgentSurfaceErrorCode::NotFound,
+        R::AlreadyAnswered => AgentSurfaceErrorCode::Conflict,
+        R::AgentStopped => AgentSurfaceErrorCode::Cancelled,
+        R::RefExpired => AgentSurfaceErrorCode::Expired,
+        R::ReferenceUnreadable
+        | R::NotAFileRequest
+        | R::OriginRequired
+        | R::OriginMismatch
+        | R::OriginBound => AgentSurfaceErrorCode::FailedPrecondition,
+        R::LoadFailed
+        | R::StoreFailed
+        | R::RecordFailed
+        | R::ReadFailed
+        | R::ConsumeFailed
+        | R::Unknown(_) => AgentSurfaceErrorCode::Internal,
+    };
+    let retryable = matches!(error.reason, R::ReferenceUnreadable | R::ConsumeFailed);
+    CommandError {
+        code,
+        reason: error.reason.as_str().to_owned(),
+        message: error.to_string(),
+        retryable,
+        details: None,
+    }
 }

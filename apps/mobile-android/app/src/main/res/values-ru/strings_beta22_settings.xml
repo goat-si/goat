@@ -51,12 +51,12 @@
     <string name="b22_update_check_error">Не удалось проверить обновления.</string>
     <string name="b22_update_runtimes">Доступны обновления сред выполнения: %1$s</string>
     <string name="b22_update_runtime_failed">Не удалось проверить: %1$s</string>
-    <string name="b22_update_host_too_old">На %1$s старая версия GOAT 2, которая не может сообщить сюда о своих обновлениях. Обновите GOAT 2 прямо на %1$s, затем проверьте снова.</string>
+    <string name="b22_update_host_too_old">На %1$s старая версия GOAT2, которая не может сообщить сюда о своих обновлениях. Обновите GOAT2 прямо на %1$s, затем проверьте снова.</string>
     <string name="b22_update_relay_slow">%1$s подключена через ретранслятор Pen и не ответила вовремя на проверку обновлений. Возможно, ретранслятор работает медленно; проверьте снова.</string>
-    <string name="b22_update_no_answer">%1$s не ответила вовремя на проверку обновлений. Возможно, GOAT 2 там занят или перезапускается; проверьте снова.</string>
+    <string name="b22_update_no_answer">%1$s не ответила вовремя на проверку обновлений. Возможно, GOAT2 там занят или перезапускается; проверьте снова.</string>
     <string name="b22_update_still_checking">%1$s ещё проверяет свои среды выполнения. Они появятся здесь, когда проверка закончится.</string>
     <string name="b22_update_unreachable">Сейчас до %1$s не достучаться через Pen. Убедитесь, что машина включена и подключена, затем проверьте снова.</string>
-    <string name="b22_update_on_machine">Обновите %1$s на самой этой машине: откройте там GOAT 2 и выберите «Обновить» или оставьте автообновления включёнными.</string>
+    <string name="b22_update_on_machine">Обновите %1$s на самой этой машине: откройте там GOAT2 и выберите «Обновить» или оставьте автообновления включёнными.</string>
     <!-- Settings a phone may only read -->
     <string name="b22_host_only_note">Измените это на компьютере. На телефоне это можно только посмотреть.</string>
     <!-- Pairing, failure messages and the diagnosis card -->

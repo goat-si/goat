@@ -69,6 +69,9 @@ pub fn validate(path: &str, args: &Value) -> Option<Result<(), serde_json::Error
         "skill.set_enabled" => Some(check_decode::<SkillSetEnabledArgs>(args)),
         "secret.list" => Some(check_decode::<SecretListArgs>(args)),
         "secret.fetch" => Some(check_decode::<SecretFetchArgs>(args)),
+        "secret.locate_peer_vault" => Some(check_decode::<
+            goat2_host_ports::mcp::remote_vault::LocatePeerVaultArgs,
+        >(args)),
         "channel.list" => Some(check_decode::<ChannelListArgs>(args)),
         "channel.status" => Some(check_decode::<ChannelStatusArgs>(args)),
         _ => None,

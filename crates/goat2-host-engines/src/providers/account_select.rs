@@ -18,7 +18,7 @@ use super::*;
 /// Under the data dir, readable by this user only: instance ids, reasons and times.
 const HEALTH_FILE: &str = "account-health.json";
 
-fn now_ms() -> i64 {
+pub(super) fn now_ms() -> i64 {
     goat2_engine_api::now_ms()
 }
 
@@ -424,23 +424,21 @@ impl Providers {
         cut_id: &str,
     ) -> AccountSelectionDecision {
         let among = |i: &ProviderInstance| is_of(selector, i);
-        self.resolve_account_among(&selector.driver, model, cut_id, false, &among)
+        self.resolve_account_among(&selector.driver, model, cut_id, &among)
     }
 
-    /// [Self::resolve_driver_account] for the instances of driver that among names. keys_only: the provider takes API
-    /// keys alone, so the setting that keeps them out of the automatic choice does not apply.
+    /// [Self::resolve_driver_account] for the instances of driver that among names.
     pub(super) fn resolve_account_among(
         &self,
         driver: &str,
         model: Option<&str>,
         cut_id: &str,
-        keys_only: bool,
         among: &dyn Fn(&ProviderInstance) -> bool,
     ) -> AccountSelectionDecision {
         let settings = self.account_settings();
         let model = model.filter(|m| *m != "default");
         let chosen_default = settings.driver_default_accounts.get(driver);
-        let exclude_api_keys = settings.exclude_api_keys_from_auto_switch && !keys_only;
+        let exclude_api_keys = settings.exclude_api_keys_from_auto_switch;
         let mut candidates = self.account_candidates(&settings, among, model);
         // When no account lists the model, the start reports that as it always has.
         if !candidates.iter().any(|c| c.offers_model) {

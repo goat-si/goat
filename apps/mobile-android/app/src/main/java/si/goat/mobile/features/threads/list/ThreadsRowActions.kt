@@ -248,6 +248,7 @@ internal object ThreadRowActionResolver {
                 title = group.title.orEmpty(),
                 action = ThreadRowAction.MoveToGroup(group.environmentId, group.groupId),
                 titleRes = R.string.b22_list_untitled_group.takeIf { group.title.isNullOrBlank() },
+                titleIsName = true,
             )
         }
         val create = ctx.groups.creationEnvironmentId?.let {
