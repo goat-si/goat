@@ -7,7 +7,8 @@ themes, and their own arrangement of the sidebar rows. An agent can read a compl
 Keep or Revert review and Safe Mode work as before.
 
 Class C4 (untrusted CSS, archives and images, persisted settings, tool contract). Base: goat2 at 5e107bed94.
-The Web, Mobile and inline-mark lanes run in parallel. This lane does not touch their files.
+The Web, Mobile and inline-mark lanes run in parallel. This lane does not touch their files,
+except one type cast in apps/web/src/appearanceHostRecords.ts that the coordinator approved.
 
 ## Baseline & Audit Evidence
 
@@ -79,21 +80,41 @@ relative colors from transparent. All were fixed with tests, except the last one
     fallback of var() and refuses a length in a custom property, which closes an older way around the shadow limit.
     See crates/goat2-host-kit/src/appearance_sanitizer/visible.rs.
 14. **Tool listing.** appearance.theme_set must fit 4,000 bytes, so its schema points to the theme_read guide for the
-    row items instead of listing them for each line.
+    row items instead of listing them for each line. The guide also explains the marks of Track 1.
 
 ## Active Branches/SHAs
 
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
-| feat/t3plus-track2-rust-appearance-engine | Track 2 (Rust) | everything above | in progress (2026-12-24) |
+| feat/t3plus-track2-rust-appearance-engine | Track 2 (Rust) | everything above | PR #7270, code at dab342bd47 (2026-12-25) |
 
 ## Verification Proofs
 
-In progress.
+At dab342bd47, merged with goat2 at 16b09f6fee (Track 1, #7281, included), on Linux:
+
+- cargo test: 4,263 passed, 0 failed, 1 ignored
+
+| Suite | Passed |
+|---|---|
+| goat2-contracts | 1,044 |
+| goat2-client-core | 921 |
+| goat2-host-mcp-catalog, goat2-host-ports, goat2-host-api | 729 |
+| goat2-host-ws | 715 |
+| goat2-host-kit (lib) | 443 |
+| goat2-host-assets (lib) | 358 |
+| goat2-host: theme_studio, admission, ws_host | 44 |
+| goat2-host-mcp-dispatch (appearance) | 9 |
+
+- cargo clippy --workspace --all-targets -- -D warnings, and cargo fmt --all --check: clean
+- pnpm -r typecheck: pass. Web appearance and theme CSS tests: 382 passed
+- check:ratchets, check:parity, check:frontend, check:regex-linear, check-layers and check-discipline: pass
+- tests/theme_studio.rs saves a theme with marks, also inside one mode, through the running host. Its picture stays
+
+NOT RUN: ci:* jobs, the rest of the workspace tests, a real browser against this host, a live download from open-vsx.org
+(tests use a local registry), macOS and Windows.
 
 ## Open Gaps
 
-- The web client on goat2 still has its own 20,000 character limit. #7254 raises it.
 - The web still refuses some CSS the host accepts: selectors without a documented hook, data: urls that are not images,
   other custom properties than the --app-theme colors, words that are no color, and backslashes in selectors. A theme
   that uses them is saved, and the web shows its notice instead of the CSS.
