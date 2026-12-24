@@ -4,7 +4,8 @@ use std::panic::catch_unwind;
 
 use goat2_client_core::domains::cloud_agents::{
     CLOUD_AGENTS_SCHEMA_VERSION, CloudAgentsError, cloud_agent_request, cloud_agents_available,
-    project_cloud_agents, project_cloud_preflight,
+    cloud_cost_limit_cents, cloud_refusal_is_definite, project_cloud_agents,
+    project_cloud_preflight,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -68,6 +69,18 @@ pub fn cloud_agent_request_json(step_json: String) -> String {
     })
 }
 
+/// Whether the computer said that a step did not happen, from the `code` of its error. Only then does a new try get a new request id.
+#[uniffi::export]
+pub fn cloud_agents_refusal_is_definite(code: Option<String>) -> bool {
+    catch_unwind(|| cloud_refusal_is_definite(code.as_deref())).unwrap_or(false)
+}
+
+/// The cents of a cost limit a person typed in US dollars. Nothing when it is not an amount above `current_cents`.
+#[uniffi::export]
+pub fn cloud_agents_cost_limit_cents(typed: String, current_cents: Option<u32>) -> Option<u32> {
+    catch_unwind(|| cloud_cost_limit_cents(&typed, current_cents)).unwrap_or(None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -111,6 +124,19 @@ mod tests {
         for case in fixture["available"].as_array().expect("cases") {
             let runs = cloud_agents_available_json(case["status"].to_string());
             assert_eq!(json!(runs), case["expect"]);
+        }
+        for case in fixture["refusals"].as_array().expect("cases") {
+            let code = case["code"].as_str().map(str::to_owned);
+            assert_eq!(
+                json!(cloud_agents_refusal_is_definite(code)),
+                case["expect"]
+            );
+        }
+        for case in fixture["limits"].as_array().expect("cases") {
+            let typed = case["typed"].as_str().expect("typed").to_owned();
+            let current = case["current"].as_u64().map(|cents| cents as u32);
+            let cents = cloud_agents_cost_limit_cents(typed, current);
+            assert_eq!(json!(cents), case["expect"]);
         }
     }
 

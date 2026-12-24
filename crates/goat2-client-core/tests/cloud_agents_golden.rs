@@ -1,7 +1,8 @@
 //! The shared cases of the cloud agents rules, replayed here, through the FFI, in Swift and in Kotlin.
 
 use goat2_client_core::domains::cloud_agents::{
-    cloud_agent_request, cloud_agents_available, project_cloud_agents, project_cloud_preflight,
+    cloud_agent_request, cloud_agents_available, cloud_cost_limit_cents, cloud_refusal_is_definite,
+    project_cloud_agents, project_cloud_preflight,
 };
 use serde_json::{Value, json};
 
@@ -53,5 +54,14 @@ fn every_shared_case_holds() {
             case["expect"],
             "{status}"
         );
+    }
+    for case in cases(&fixture, "refusals") {
+        let is_definite = cloud_refusal_is_definite(case["code"].as_str());
+        assert_eq!(json!(is_definite), case["expect"], "{}", case["code"]);
+    }
+    for case in cases(&fixture, "limits") {
+        let current = case["current"].as_u64().map(|cents| cents as u32);
+        let cents = cloud_cost_limit_cents(case["typed"].as_str().expect("typed"), current);
+        assert_eq!(json!(cents), case["expect"], "{}", case["typed"]);
     }
 }

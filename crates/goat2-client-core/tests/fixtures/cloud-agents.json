@@ -1770,5 +1770,43 @@
         "kind": "open"
       }
     }
+  ],
+  "refusals": [
+    {"code": null, "expect": false},
+    {"code": "", "expect": false},
+    {"code": "unknown_outcome", "expect": false},
+    {"code": "outcome_unknown", "expect": false},
+    {"code": "rpc_outcome_unknown", "expect": false},
+    {"code": "internal", "expect": false},
+    {"code": "timeout", "expect": false},
+    {"code": "cancelled", "expect": false},
+    {"code": "unavailable", "expect": true},
+    {"code": "failed_precondition", "expect": true},
+    {"code": "resource_exhausted", "expect": true},
+    {"code": "not_found", "expect": true},
+    {"code": "permission_denied", "expect": true},
+    {"code": "invalid_request", "expect": true},
+    {"code": "conflict", "expect": true}
+  ],
+  "limits": [
+    {"typed": "5", "current": 500, "expect": null},
+    {"typed": "5.01", "current": 500, "expect": 501},
+    {"typed": "9", "current": 500, "expect": 900},
+    {"typed": "12,5", "current": 500, "expect": 1250},
+    {"typed": "6", "current": null, "expect": 600},
+    {"typed": " 7.5 ", "current": null, "expect": 750},
+    {"typed": "0", "current": null, "expect": null},
+    {"typed": "12.345", "current": 500, "expect": null},
+    {"typed": "1,234.50", "current": 500, "expect": null},
+    {"typed": "-9", "current": 500, "expect": null},
+    {"typed": "+9", "current": 500, "expect": null},
+    {"typed": "", "current": 500, "expect": null},
+    {"typed": "9.", "current": 500, "expect": null},
+    {"typed": ".5", "current": null, "expect": null},
+    {"typed": "x", "current": 500, "expect": null},
+    {"typed": "\u0669", "current": null, "expect": null},
+    {"typed": "1000000", "current": null, "expect": 100000000},
+    {"typed": "1000000.01", "current": null, "expect": null},
+    {"typed": "99999999999", "current": null, "expect": null}
   ]
 }

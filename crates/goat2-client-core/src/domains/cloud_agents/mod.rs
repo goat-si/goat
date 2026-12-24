@@ -4,6 +4,7 @@
 //! (`goat2-host-cloud`, `control_refusal`). `tests/fixtures/cloud-agents.json` holds the cases that Rust, Swift and Kotlin share.
 
 mod actions;
+mod answer;
 mod badge;
 mod preflight;
 mod request;
@@ -15,6 +16,7 @@ mod tests;
 pub use actions::{
     CloudActionConfirm, CloudActionReason, CloudActionView, CloudSessionAction, CloudSessionNotice,
 };
+pub use answer::{cloud_cost_limit_cents, cloud_refusal_is_definite};
 pub use badge::{CloudBadge, CloudBadgeTone};
 pub use preflight::{CloudPreflightState, CloudPreflightView, CloudRepoView};
 pub use request::cloud_agent_request;

@@ -13,11 +13,11 @@ const LIST_MESSAGE_CHARS: usize = 200;
 const NEW_KEY: &str = "Nothing more was sent. To try again, use a new clientRequestId.";
 const LOOK_FIRST: &str = "The step may have happened. Look with cloud.status before anything else, and do not send it again with a new clientRequestId before that.";
 
-fn parse(path: &str, args: &Value) -> Result<CloudStep, SurfaceResult> {
+fn parse(path: &str, args: &Value) -> Result<CloudStep, Box<SurfaceResult>> {
     match step(path, args) {
         Some(Ok(step)) => Ok(step),
-        Some(Err(error)) => Err(invalid_params(error.to_string())),
-        None => Err(invalid_params("Unknown cloud tool.")),
+        Some(Err(error)) => Err(Box::new(invalid_params(error.to_string()))),
+        None => Err(Box::new(invalid_params("Unknown cloud tool."))),
     }
 }
 
@@ -28,7 +28,7 @@ pub(super) async fn handle(host: &Host, caller: &Caller, path: &str, args: Value
         lacks_allow_wake,
     } = match parse(path, &args) {
         Ok(step) => step,
-        Err(refused) => return refused,
+        Err(refused) => return *refused,
     };
     if lacks_allow_wake {
         return would_wake();
@@ -126,7 +126,7 @@ pub(super) async fn authorize(
     path: &str,
     args: &Value,
 ) -> Result<(), SurfaceResult> {
-    let step = parse(path, args)?;
+    let step = parse(path, args).map_err(|refused| *refused)?;
     if step.lacks_allow_wake {
         return Err(would_wake());
     }
