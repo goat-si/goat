@@ -68,8 +68,8 @@ into the build.
 5. A rule with an absolute path also asks when a script uses the file's plain name, because only the running shell knows which
    file that is.
 6. Names are compared as file systems of Macs do, without letter case. A redirection target is compared as written and with
-   the links that exist when the script is judged. Links, copies and renames the script makes itself, and hard links, stay out
-   of sight. Following a path can wait for a network drive that does not answer.
+   the links that exist when the script is judged. Links, copies and renames the script makes itself, hard links and a second
+   mount of the same folder stay out of sight. Following a path can wait for a network drive that does not answer.
 7. Programs that hand text to another shell or read commands from their input (`ssh`, `su`, `watch`, `expect`) always ask.
 8. The operating system's sandbox stays the boundary. The rules cannot see what a program starts by itself: `python -c`, `make`,
    a git alias, an editor, a script file, or a wrapper that is not in the list.
