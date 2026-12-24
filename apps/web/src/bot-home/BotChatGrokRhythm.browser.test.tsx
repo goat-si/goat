@@ -1,6 +1,6 @@
 // Owner report 2026-12-07 (Grok Bot reference): in the Bot chat every follow-up carried a "Steer" chip, consecutive
 // bubbles sat 40-90px apart, a short conversation hung from the top with an empty band above the composer, and on the
-// OLED canvas the user bubble, the bot bubble and the page were all near-black. These tests measure what a person sees
+// OLED canvas the user bubble and the page were both near-black. Since 2026-12-24 the bot's answer is prose without a bubble. These tests measure what a person sees
 // in the real Bot chat in Chromium; the coding-thread case shows the Steer marker stays where it means something.
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
@@ -119,7 +119,7 @@ it("shows no Steer chip in a bot chat, while a coding thread keeps it on the sam
   }, { timeout: 15000 });
 });
 
-it("keeps Grok's rhythm: 4px inside one speaker's run of bubbles, 16px between speakers", async () => {
+it("keeps the rhythm: 4px inside the person's run of bubbles, 28px between speakers", async () => {
   const host = await mountBotChat(steeredConversation());
   await vi.waitFor(() => expect(userBubble(host, "4")).toBeInstanceOf(HTMLElement), { timeout: 15000 });
   await frames();
@@ -131,8 +131,8 @@ it("keeps Grok's rhythm: 4px inside one speaker's run of bubbles, 16px between s
   const toBot = box(botBubble(host, "m-2")!).top - box(userBubble(host, "2")!).bottom;
   const toUser = box(userBubble(host, "3")!).top - box(botBubble(host, "m-2")!).bottom;
   for (const gap of [toBot, toUser]) {
-    expect(gap).toBeGreaterThanOrEqual(12);
-    expect(gap).toBeLessThanOrEqual(20);
+    expect(gap).toBeGreaterThanOrEqual(26);
+    expect(gap).toBeLessThanOrEqual(32);
   }
   // A finished answer's actions (Copy · Reply · time) attach cleanly to the right of its bubble and stay hidden at rest
   // (no vertical bloat below the bubble); v1's duplicate bottom meta container is hidden.
@@ -209,13 +209,12 @@ for (const [theme, min] of [
   // Dark: on the slate canvas #171B22 (owner 2026-12-12 lifted it from #0D1117 of #5285; Grok on pure black: user
   // 1.7:1, bot surface 1.14:1 with a visible edge).
   // The WCAG ratio adds 0.05 of flare to both sides, so lifting the canvas off black compresses every ratio: the
-  // #2F3540 user bubble measures 1.40:1 on the canvas and 1.25:1 on the #1F252F bot bubble. The *Lift floors hold the
-  // perceived CIE L* steps (measured: dark 12.4 / 7.5, on #0D1117 it was 12.9 / 8.3; light 6.9 / 4.2)
-  // so the user bubble stays a clear shape against both the canvas and the bot bubble.
-  ["dark", { user: 1.3, userLift: 11, bot: 1.08, botEdge: 1.35, userVsBot: 1.2, userVsBotLift: 7 }],
-  ["light", { user: 1.15, userLift: 6, bot: 1.04, botEdge: 1.28, userVsBot: 1.08, userVsBotLift: 3.5 }],
+  // #2F3540 user bubble measures 1.40:1 on the canvas. The userLift floor holds the perceived CIE L* step (measured: dark
+  // 12.4, light 6.9), so the user bubble stays a clear shape on the canvas the bot's prose stands on.
+  ["dark", { user: 1.3, userLift: 11 }],
+  ["light", { user: 1.15, userLift: 6 }],
 ] as const) {
-  it("draws both bubbles as distinct neutral shapes on the " + theme + " canvas, with AA text", async () => {
+  it("draws the person's bubble as a distinct neutral shape and the bot's answer as bare prose on the " + theme + " canvas, with AA text", async () => {
     const host = await mountBotChat(steeredConversation(), theme);
     await vi.waitFor(() => expect(userBubble(host, "4")).toBeInstanceOf(HTMLElement), { timeout: 15000 });
     await frames();
@@ -223,28 +222,24 @@ for (const [theme, min] of [
     const userStyle = getComputedStyle(userBubble(host, "1")!);
     const botStyle = getComputedStyle(botBubble(host, "m-1")!);
     const userBg = over(parse(userStyle.backgroundColor), canvas);
-    const botBg = over(parse(botStyle.backgroundColor), canvas);
-    const botEdge = over(parse(botStyle.borderTopColor), botBg);
     expect(canvas[3]).toBe(1);
     // A dark canvas stays dark (#16171A is 0.0086) and the light one stays near-white (#FBFCFD is 0.9722, 1-Y = 0.0278).
     expect(theme === "dark" ? luminance(canvas) : 1 - luminance(canvas)).toBeLessThan(theme === "dark" ? 0.02 : 0.035);
     expect(contrast(userBg, canvas)).toBeGreaterThanOrEqual(min.user);
     expect(Math.abs(lightness(userBg) - lightness(canvas))).toBeGreaterThanOrEqual(min.userLift);
-    expect(contrast(botBg, canvas)).toBeGreaterThanOrEqual(min.bot);
-    expect(contrast(botEdge, canvas)).toBeGreaterThanOrEqual(min.botEdge);
-    expect(parseFloat(botStyle.borderTopWidth)).toBeGreaterThanOrEqual(1);
-    expect(contrast(userBg, botBg)).toBeGreaterThanOrEqual(min.userVsBot);
-    expect(Math.abs(lightness(userBg) - lightness(botBg))).toBeGreaterThanOrEqual(min.userVsBotLift);
+    expect(parse(botStyle.backgroundColor)[3]).toBe(0);
+    expect(parseFloat(botStyle.borderTopWidth)).toBe(0);
+    expect(botStyle.boxShadow).toBe("none");
     // Neutral only (FE-COLOR-RESTRAINT-01): the canvas is a low-chroma neutral (dark is the cool slate of #5285, spread
-    // 10), and each bubble is that canvas lifted evenly, with no hue of its own: its per-channel lift stays within 6.
+    // 10), and the bubble is that canvas lifted evenly, with no hue of its own: its per-channel lift stays within 6.
     const spread = (c: readonly number[]) => Math.max(c[0]!, c[1]!, c[2]!) - Math.min(c[0]!, c[1]!, c[2]!);
     expect(spread(canvas)).toBeLessThanOrEqual(12);
-    for (const c of [userBg, botBg]) expect(spread([c[0] - canvas[0], c[1] - canvas[1], c[2] - canvas[2]])).toBeLessThanOrEqual(6);
-    // WCAG 2.2 AA body text in both bubbles.
+    expect(spread([userBg[0] - canvas[0], userBg[1] - canvas[1], userBg[2] - canvas[2]])).toBeLessThanOrEqual(6);
+    // WCAG 2.2 AA body text for both speakers.
     const userText = getComputedStyle(userBubble(host, "1")!.querySelector("[data-user-message-body]") ?? userBubble(host, "1")!).color;
     const botText = getComputedStyle(botBubble(host, "m-1")!.querySelector("p") ?? botBubble(host, "m-1")!).color;
     expect(contrast(over(parse(userText), userBg), userBg)).toBeGreaterThanOrEqual(4.5);
-    expect(contrast(over(parse(botText), botBg), botBg)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(over(parse(botText), canvas), canvas)).toBeGreaterThanOrEqual(4.5);
   });
 }
 
@@ -267,11 +262,15 @@ it("keeps a run of bot bubbles stable: hidden meta rows stay hidden and gaps sta
   const first = snapshot();
   const shown = ["m-a", "m-b", "m-c"].filter((id) => botBubble(host, id) !== null);
   expect(shown.length).toBeGreaterThanOrEqual(2);
-  // Consecutive bot bubbles sit 4px apart.
+  // Consecutive answers sit 24px apart, more than two paragraphs of one answer: without bubbles, less reads as one text.
+  const probe = botBubble(host, shown[0]!)!.querySelector<HTMLElement>(".chat-markdown")!.appendChild(document.createElement("p"));
+  const paragraphGap = parseFloat(getComputedStyle(probe.insertAdjacentElement("afterend", document.createElement("p"))!).marginTop);
+  for (const p of [probe.nextElementSibling!, probe]) p.remove();
+  expect(paragraphGap).toBeGreaterThan(8);
   for (let i = 1; i < shown.length; i++) {
     const gap = box(botBubble(host, shown[i]!)!).top - box(botBubble(host, shown[i - 1]!)!).bottom;
-    expect(gap).toBeGreaterThanOrEqual(2);
-    expect(gap).toBeLessThanOrEqual(6);
+    expect(gap).toBeGreaterThan(paragraphGap + 4);
+    expect(gap).toBeLessThanOrEqual(28);
   }
   // Every rescan (each DOM change re-runs it) gives the same stamps and the same visible rows.
   for (let i = 0; i < 8; i++) {

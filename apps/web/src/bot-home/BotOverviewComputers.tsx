@@ -219,7 +219,8 @@ export function BotOverviewComputers({ snapshot, unavailable, connection, onMana
           <h3 id={titleId} className="bh-section-label">
             {copy.computersTitle}
           </h3>
-          {live && rows.length > 0 ? (
+          {/* One computer says its state on its own row; the count is for two or more. */}
+          {live && rows.length > 1 ? (
             <span className="bh-chip" data-tone="compact" data-chrome-chip="count" data-computers-count="">
               {fillCopy(copy.computersOnlineCount, { online, total: rows.length })}
             </span>

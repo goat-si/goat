@@ -150,10 +150,8 @@
 }
 
 .bh-pinned-frame {
-  border-bottom: 1px solid var(--goat2-border, #ECECEC);
   flex-shrink: 0;
-  margin-bottom: 4px;
-  padding-bottom: 8px;
+  padding-bottom: 12px;
 }
 .bh-tile { position: relative; }
 /* A quarter of the row (four per row in the default sidebar), but never narrower than --bh-tile-min (the grid sets it
@@ -190,15 +188,18 @@
   border-radius: 12px;
 }
 .bh-tile-face { height: 44px; position: relative; width: 44px; }
+/* Two lines before a name is cut: most names are two words. */
 .bh-tile-name {
   color: var(--goat2-muted, #5D5D5D);
+  display: -webkit-box;
   font-size: 12px;
   line-height: 1.5;
   max-width: 100%;
   overflow: hidden;
-  padding: 0 2px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: break-word;
+  text-align: center;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 .bh-tile-main[data-selected="true"] .bh-tile-name { color: var(--goat2-ink, #0D0D0D); font-weight: 600; }
 
@@ -327,12 +328,14 @@
 }
 
 /* Connect Hub ------------------------------------------------------------------------------------------------ */
-.bh-hub { display: flex; flex-direction: column; overflow: hidden; }
+/* The sidebar's foot: plain rows, no frame. */
+.bh-card.bh-hub { background: transparent; border-color: transparent; display: flex; flex-direction: column; overflow: hidden; }
 .bh-hub-row {
   align-items: center;
   appearance: none;
   background: transparent;
   border: none;
+  border-radius: 8px;
   box-sizing: border-box;
   color: var(--goat2-ink, #0D0D0D);
   cursor: pointer;
@@ -348,7 +351,6 @@
   transition: background-color 120ms ease;
   width: 100%;
 }
-.bh-hub-row + .bh-hub-row { border-top: 1px solid var(--goat2-line, #F0F0F0); }
 .bh-hub-row:hover { background: var(--goat2-surface-muted, #F3F3F3); }
 .bh-hub-row:focus-visible { outline: 2px solid var(--goat2-focus-ring, #0169CC); outline-offset: -2px; }
 .bh-hub-icon {
@@ -1235,7 +1237,7 @@ button.bh-group-row:focus-visible,
   .bh-section-action, .bh-section-icon-btn, .bh-group-row, .bh-group-footer, .bh-inline-link, .bh-row-chevron, .bh-icon-dismiss,
   .bh-worker-open, .bh-worker-fold-btn, .bh-worker-fold-chevron { transition: none; }
 }
-/* Activity at a glance (BotActivityBuckets): four quiet counts above the bot's lists. */
+/* Activity at a glance (BotActivityBuckets): quiet counts above the bot's lists, none for zero. */
 .bh-activity-buckets {
   display: flex;
   flex-wrap: wrap;
@@ -1245,6 +1247,15 @@ button.bh-group-row:focus-visible,
   padding: 0;
 }
 .bh-activity-buckets > li { display: inline-flex; }
+/* What this host cannot do, said once and quietly after everything it can (order: the panel body is a flex column). */
+.bh-inspector-footnote {
+  color: var(--fg-faint);
+  font-size: 12px;
+  line-height: 16px;
+  margin: 0;
+  order: 1;
+  padding-inline: 4px;
+}
 /* A toggle: pressing a count filters the lists to it (#7221). */
 .bh-activity-bucket {
   align-items: center;

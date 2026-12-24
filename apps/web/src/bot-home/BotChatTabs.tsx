@@ -18,9 +18,11 @@ type Action =
   | { readonly op: "close"; readonly threadId: string }
   | { readonly op: "reopen" };
 
-export function BotChatTabs({ bot, activeThreadId, target }: {
+export function BotChatTabs({ bot, activeThreadId, target, split = false }: {
   bot: BotProfile;
   activeThreadId: string;
+  /** A thread is open beside the chat: the strip is this side's header, so it stays (splitThread.css). */
+  split?: boolean | undefined;
   target?: { machine: MachineRef; expectedPoolOwner: ExpectedPoolOwner } | undefined;
 }) {
   const client = useClient();
@@ -76,6 +78,7 @@ export function BotChatTabs({ bot, activeThreadId, target }: {
         activeThreadId={activeThreadId}
         canReopen={hasClosedBotChat(bot)}
         busy={busy}
+        shownTitle={split ? undefined : bot.name}
         labels={{
           tabs: webT("app.botChatTabs.tabs"),
           newChat: webT("app.botChatTabs.newChat"),
@@ -104,7 +107,7 @@ function PendingHubChat({ id, machine }: { id: string; machine: MachineRef }) {
   return <div role="status">{view?.subscriptionError ?? webT("app.loading")}</div>;
 }
 
-export function useBotChatSelection(selected: BotRowData | null, localBots: Readonly<Record<string, BotProfile>>) {
+export function useBotChatSelection(selected: BotRowData | null, localBots: Readonly<Record<string, BotProfile>>, split = false) {
   const client = useClient();
   const servesTabs = useHostStatusFlag(client, (c) => c.botChatTabs()) === true;
   const machine = selected?.card?.machine;
@@ -121,7 +124,7 @@ export function useBotChatSelection(selected: BotRowData | null, localBots: Read
     : selected && card ? { ...selected, threadId: card.id, card, tabThreadId: card.id } : selected;
   const show = profile && (!machine || target) && !profile.archivedAt && (servesTabs || (profile.chatTabs?.length ?? 0) > 0);
   const tabs = show && profile && active
-    ? <BotChatTabs key={JSON.stringify([profile.botId, selected?.poolKey])} bot={profile} target={target} activeThreadId={pending ? active : bot?.threadId ?? profile.sessionThreadId} />
+    ? <BotChatTabs key={JSON.stringify([profile.botId, selected?.poolKey])} bot={profile} split={split} target={target} activeThreadId={pending ? active : bot?.threadId ?? profile.sessionThreadId} />
     : null;
   return { bot, tabs, pending };
 }

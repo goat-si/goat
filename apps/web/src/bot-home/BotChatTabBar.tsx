@@ -3,6 +3,9 @@
 // each tab then keeps its own model through the composer's model chip. Double-click (or F2) renames a tab; closing keeps
 // its thread so Reopen brings the last closed chat back, and so does a middle click. A 36px bar shared with the Terminals
 // tabs and the pane strip: flat tabs, the active one raised (DESIGN.md KEYCAP-DEPTH-01); pure CSS hover.
+// A single chat whose title the top bar already shows draws no strip (PHIL-02): New chat and Reopen stay in the corner, and
+// the strip is back with a second chat, a title of its own, a thread open beside it, or while that title is edited (F2, or
+// Rename chat in the inspector's settings).
 // The botTab.* keybindings (#6310: Cmd/Ctrl+T, Cmd/Ctrl+W, F2, Ctrl+Tab, ...) reach the mounted bar through
 // ui-state/botTabCommands.ts and act on the active tab without clicking it first.
 import { useRef, useState, type KeyboardEvent } from "react";
@@ -20,6 +23,8 @@ export interface BotChatTabBarProps {
   readonly canReopen: boolean;
   readonly busy: boolean;
   readonly labels: { readonly newChat: string; readonly close: string; readonly reopen: string; readonly rename: string; readonly tabs: string };
+  /** The name shown above the chat; a single tab with this title is not drawn. Undefined always draws the strip. */
+  readonly shownTitle?: string | undefined;
   /** The live chords of New chat and Reopen, null when unbound. */
   readonly shortcuts?: { readonly newChat: string | null; readonly reopen: string | null } | undefined;
   readonly onSelect: (threadId: string) => void;
@@ -40,9 +45,10 @@ const PLUS = "M8 3.5v9M3.5 8h9";
 const CLOSE = "M4.5 4.5l7 7M11.5 4.5l-7 7";
 const REOPEN = "M3.5 8a4.5 4.5 0 1 0 1.4-3.3M3.5 3v2.6h2.6";
 
-export function BotChatTabBar({ tabs, activeThreadId, canReopen, busy, labels, shortcuts, onSelect, onNew, onClose, onReopen, onRename }: BotChatTabBarProps) {
+export function BotChatTabBar({ tabs, activeThreadId, canReopen, busy, labels, shownTitle, shortcuts, onSelect, onNew, onClose, onReopen, onRename }: BotChatTabBarProps) {
   const [renaming, setRenaming] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
+  const solo = tabs.length === 1 && tabs[0]?.title === shownTitle && renaming === null;
   // Where a rename started from the keyboard returns focus (the composer) once Enter or Escape ends it.
   const returnFocus = useRef<HTMLElement | null>(null);
   // Set once a rename ends, so the blur that returning focus causes neither saves twice nor saves a cancelled one.
@@ -135,8 +141,8 @@ export function BotChatTabBar({ tabs, activeThreadId, canReopen, busy, labels, s
     }
   };
   return (
-    <div ref={registerCommands} className="bct-bar" role="tablist" aria-label={labels.tabs} data-bot-chat-tabs="">
-      {tabs.map((tab) => {
+    <div ref={registerCommands} className="bct-bar" role={solo ? "group" : "tablist"} aria-label={labels.tabs} data-bot-chat-tabs="" data-solo={solo ? "" : undefined}>
+      {solo ? null : tabs.map((tab) => {
         const active = tab.threadId === activeThreadId;
         return (
           <div
@@ -200,18 +206,20 @@ export function BotChatTabBar({ tabs, activeThreadId, canReopen, busy, labels, s
           </div>
         );
       })}
-      <HintTooltip label={withShortcut(labels.newChat, shortcuts?.newChat)} side="bottom">
-        <button type="button" className="goat2-pane-btn" aria-label={labels.newChat} disabled={busy} onClick={onNew} data-bot-chat-new="">
-          <Icon d={PLUS} />
-        </button>
-      </HintTooltip>
-      {canReopen ? (
-        <HintTooltip label={withShortcut(labels.reopen, shortcuts?.reopen)} side="bottom">
-          <button type="button" className="goat2-pane-btn" aria-label={labels.reopen} disabled={busy} onClick={onReopen} data-bot-chat-reopen="">
-            <Icon d={REOPEN} />
+      <div className="bct-actions">
+        <HintTooltip label={withShortcut(labels.newChat, shortcuts?.newChat)} side="bottom">
+          <button type="button" className="goat2-pane-btn" aria-label={labels.newChat} disabled={busy} onClick={onNew} data-bot-chat-new="">
+            <Icon d={PLUS} />
           </button>
         </HintTooltip>
-      ) : null}
+        {canReopen ? (
+          <HintTooltip label={withShortcut(labels.reopen, shortcuts?.reopen)} side="bottom">
+            <button type="button" className="goat2-pane-btn" aria-label={labels.reopen} disabled={busy} onClick={onReopen} data-bot-chat-reopen="">
+              <Icon d={REOPEN} />
+            </button>
+          </HintTooltip>
+        ) : null}
+      </div>
     </div>
   );
 }

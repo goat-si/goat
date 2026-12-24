@@ -193,7 +193,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     }
   }, [settingsPath, settingsSearch, settingsHash]);
   const { main, selectedBot } = usePoolSelection(rows, ui.botId, poolMain, setUi, useHostSelector((s) => poolMain !== null || s.state.cardsCaughtUp, Object.is));
-  const { bot, tabs: chatTabs, pending: pendingChat } = useBotChatSelection(selectedBot, hostBots);
+  const { bot, tabs: chatTabs, pending: pendingChat } = useBotChatSelection(selectedBot, hostBots, Boolean(ui.splitThreadId));
   const needsCount = rows.filter((r) => railCount(r) > 0).length;
   const [railSearch, setRailSearch] = useState(false);
   const railMoreRef = useRef<HTMLDivElement>(null);

@@ -51,6 +51,8 @@ import { taskListState } from "../../bot-home/taskListState.ts";
 import "../../bot-home/botHome.css";
 import { HintTooltip } from "../../HintTooltip.tsx";
 import { useStableCallback } from "../../hooks/useStableCallback.ts";
+import { useHostStatusFlag } from "../../host/hostStatusFlag.ts";
+import { runBotTabCommand } from "../../ui-state/botTabCommands.ts";
 
 const TAB_ORDER: readonly InspectorTab[] = ["activity", "library", "settings"];
 
@@ -208,6 +210,8 @@ export function BotInspector({
   // goat2_p7_host_events S5: the work ledger's rows name queued, stalled and usage-limited work and deliverables; only
   // from a host that keeps the ledger (host_status.botWorkLedger, GOAT2_BOT_WATCHDOG).
   const ledgerSupport = useHostCapability(client, "botWorkLedger");
+  // The same rule as the chat's tab bar (useBotChatSelection), which carries out the rename.
+  const canRenameChat = useHostStatusFlag(client, (c) => c.botChatTabs()) === true && (!bot.card?.machine || bot.expectedPoolOwner !== undefined);
   const recoveryEnabled = useSyncExternalStore(
     (notify) => client.watchHostStatus(notify),
     () => client.softDeleteReceipts() === true,
@@ -253,7 +257,11 @@ export function BotInspector({
   const activity = filterBotActivity(workers, visibleWork, bucket);
   // oxlint-disable-next-line goat/react-effect-budget -- Drops a spent filter, and scrolls the Tasks section into view once the panel that Open Work asked for has committed (it can mount frames after the click, in a deferred render).
   useEffect(() => {
-    if (spentBucket) dropSpentBucket();
+    if (spentBucket) {
+      dropSpentBucket();
+      // The pressed count left with its focus: the keyboard goes on from the list it had filtered.
+      if (tab === "activity" && document.activeElement === document.body) tasksRef.current?.focus({ preventScroll: true });
+    }
     if (focusWorkRequest === null || tab !== "activity") return;
     tasksRef.current?.scrollIntoView({ block: "nearest" });
     onFocusWorkHandled?.();
@@ -441,10 +449,8 @@ export function BotInspector({
           <div role="tabpanel" id={ids + "panel-activity"} aria-labelledby={ids + "tab-activity"} data-inspector-panel="activity" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0 }}>
             <BotOverviewBody>
               <CacheKeepWarmRow status={bot.card?.cacheKeepWarm} />
-              <div data-inspector-section="buckets" style={{ display: "flex", flexDirection: "column" }}>
-                <BotActivityBuckets counts={counts} selected={bucket} onSelect={selectBucket} />
-              </div>
-              <div ref={tasksRef} data-inspector-section="tasks" style={{ display: "flex", flexDirection: "column" }}>
+              <BotActivityBuckets counts={counts} selected={bucket} onSelect={selectBucket} />
+              <div ref={tasksRef} tabIndex={-1} data-inspector-section="tasks" style={{ display: "flex", flexDirection: "column", outline: "none" }}>
                 {bucket === null || activity.tasks.length > 0 || (activity.work?.length ?? 0) > 0 ? (
                   <BotOverviewTasks client={client} recoveryEnabled={recoveryEnabled} botThreadId={bot.threadId} handoffs={handoffs} key={bot.botId} tasks={activity.tasks} work={activity.work} allDone={bucket === "done"} childTimes={childTimes} now={now()} onOpenTask={onOpenTask} listState={listState} onTaskMenu={onTaskMenu} />
                 ) : null}
@@ -564,6 +570,13 @@ export function BotInspector({
                     <span className="bh-settings-row-label">{copy.settingsEditProfile}</span>
                     <span className="bh-row-chevron" aria-hidden="true"><ChevronRightIcon size={13} /></span>
                   </button>
+                  {/* A lone chat draws no tab to double-click, so its name is edited from here too. */}
+                  {canRenameChat ? (
+                    <button type="button" className="bh-group-row" data-divider="true" data-settings-row="rename-chat" onClick={() => runBotTabCommand("rename")}>
+                      <span className="bh-settings-icon"><EditChromeIcon size={14} /></span>
+                      <span className="bh-settings-row-label">{webT("app.botChatTabs.rename")}</span>
+                    </button>
+                  ) : null}
                 </div>
               </section>
               <section aria-labelledby={ids + "settings-config"} data-inspector-section="configuration" className="bh-inspector-section">

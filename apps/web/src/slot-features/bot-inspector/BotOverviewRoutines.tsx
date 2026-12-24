@@ -256,20 +256,21 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
   const hiddenCount = routines.length - BOT_ROUTINES_ROW_LIMIT;
   const nowDate = now();
 
+  // No routines: only the way to make one, without a section around nothing (DESIGN.md 4.4).
+  if (load.kind === "ready" && open && routines.length === 0) {
+    return (
+      <div data-bot-routines="" data-routines-empty="">
+        <button type="button" className="bh-section-action" data-routines-new="" aria-label={copy.routinesNewLabel} onClick={onOpenRoutines}>
+          <PlusChromeIcon size={12} />
+          {copy.routinesNew}
+        </button>
+      </div>
+    );
+  }
+
   let body;
-  if (load.kind === "ready" && (open || routines.length > 0)) {
-    body =
-      routines.length === 0 ? (
-        <div className="bh-group-card">
-          <div className="bh-group-empty">
-            <span data-routines-empty="">{copy.routinesEmpty}</span>
-            <button type="button" className="bh-inline-link" data-routines-empty-new="" onClick={onOpenRoutines}>
-              <PlusChromeIcon size={12} />
-              {copy.routinesNewShort}
-            </button>
-          </div>
-        </div>
-      ) : (
+  if (load.kind === "ready" && routines.length > 0) {
+    body = (
         <div className="bh-group-card">
           {!open ? <div data-routines-offline="" role="status" className="bh-group-status-bar">{copy.routinesOfflineSaved}</div> : null}
           <ul data-routines-list="" className="bh-group-list">
@@ -350,11 +351,8 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
       </div>
     );
   } else if (load.kind === "unavailable") {
-    body = (
-      <div className="bh-group-card">
-        <div data-routines-unavailable="" role="status" className="bh-group-empty">{copy.routinesUnavailable}</div>
-      </div>
-    );
+    // Nothing to list and nothing to add on this host: one quiet line at the panel's end (botHome.css) instead of a section.
+    return <p data-bot-routines="" data-routines-unavailable="" role="status" className="bh-inspector-footnote">{copy.routinesUnavailable}</p>;
   } else if (load.kind === "error") {
     body = (
       <div className="bh-group-card">

@@ -38,7 +38,7 @@ describe("bot chat tab bar", () => {
   it("pins a cold Hub tab and keeps the session composer out until its card arrives", async () => {
     const hub = { nodeId: "remote", name: "Hub" };
     const { container, host, client } = await mountBotHome({ botId: "reviewer" }, undefined, hub);
-    await waitFor(() => activeTab(container) === "t-reviewer", "the Hub session");
+    await waitFor(() => container.querySelector("[data-bot-chat-tabs][data-solo]"), "the Hub session");
     const id = "cold-tab";
     const index = host.world.bots.findIndex((b) => b.botId === "reviewer");
     host.world.bots[index] = { ...host.world.bots[index]!, chatTabs: [{ threadId: id }] };
@@ -63,11 +63,13 @@ describe("bot chat tab bar", () => {
   it("opens, switches, renames, closes and reopens a bot's chats", async () => {
     const { container, host } = await mountBotHome({ botId: "reviewer" });
     await waitFor(() => container.querySelector("[data-bot-chat-tabs]"), "the tab bar");
-    expect(tabs(container).map((t) => t.dataset.botChatTab)).toEqual(["t-reviewer"]);
-    expect(container.querySelector("[data-bot-chat-tab] [aria-label='Close chat']")).toBeNull();
+    // The top bar names the bot already, so its only chat draws no tab.
+    expect(tabs(container)).toEqual([]);
 
     await click(container.querySelector("[data-bot-chat-new]"), "New chat");
     await waitFor(() => tabs(container).length === 2, "the new tab");
+    expect(tabs(container)[0]!.dataset.botChatTab).toBe("t-reviewer");
+    expect(tabs(container)[0]!.querySelector("[aria-label='Close chat']")).toBeNull();
     const reviewer = () => host.world.bots.find((b) => b.botId === "reviewer")!;
     const tabId = reviewer().chatTabs![0]!.threadId;
     expect(activeTab(container)).toBe(tabId);
@@ -93,8 +95,8 @@ describe("bot chat tab bar", () => {
 
     await click(tabs(container)[1]!, "the second tab");
     await click(tabs(container)[1]!.querySelector("[aria-label='Close chat']"), "Close chat");
-    await waitFor(() => tabs(container).length === 1, "the closed tab gone");
-    expect(activeTab(container)).toBe("t-reviewer");
+    await waitFor(() => tabs(container).length === 0, "the strip gone with the closed tab");
+    expect(rememberedBotChat("reviewer")).toBe("t-reviewer");
     expect(host.world.threads[tabId]).toBeDefined();
 
     await click(container.querySelector("[data-bot-chat-reopen]"), "Reopen");
