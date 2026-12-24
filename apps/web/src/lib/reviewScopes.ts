@@ -11,5 +11,5 @@ export const GIT_REVIEW_SCOPES = {
   staged: { sourceKind: "staged", agentTitle: "Staged", get title() { return webT("appError.scopeStaged"); } },
   unstaged: { sourceKind: "unstaged", agentTitle: "Unstaged", get title() { return webT("appError.scopeUnstaged"); } },
   pr: { sourceKind: "branch-range", agentTitle: "Pull request", get title() { return webT("rightPanel.pullRequest"); } },
-} as const satisfies Record<string, { sourceKind: ReviewDiffPreviewSourceKind; title: string }>;
+} as const satisfies Record<string, { sourceKind: ReviewDiffPreviewSourceKind; agentTitle: string; title: string }>;
 export type GitReviewScope = keyof typeof GIT_REVIEW_SCOPES;

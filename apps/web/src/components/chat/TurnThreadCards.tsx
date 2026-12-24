@@ -180,7 +180,7 @@ function TurnThreadCard(props: {
   const detail =
     shell === null
       ? place.ambiguous
-        ? t("threadView.onAmbiguous", { machine: elsewhere })
+        ? t("threadView.onAmbiguous", { machine: elsewhere ?? "" })
         : machineName !== null
           ? t("threadView.onUnreachable", { machine: machineName })
           : elsewhere !== null
