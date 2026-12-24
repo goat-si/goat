@@ -405,6 +405,8 @@ pub(super) async fn host_status(
                         remote_devices: true,
                         // Fleet > Routing's Remote MCP Connect for another machine.
                         remote_fleet_routing: true,
+                        // Sent only when this build can start at least one provider's cloud agents.
+                        cloud_agents: host.cloud_agents(),
                         // Usage > Tokens & cost for another machine and the whole fleet (query_usage machine/fleet).
                         remote_usage_ledger: true,
                         // Settings > Memory for another machine (its files, history, dreams, maintenance).

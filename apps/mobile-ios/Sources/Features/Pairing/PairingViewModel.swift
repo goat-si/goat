@@ -54,6 +54,14 @@ public final class PairingViewModel: Identifiable {
     var pairedMachinesLoaded = false
     /// No computer was paired when this page opened. It stays so until the page closes, so the first one can be greeted.
     public private(set) var isFirstConnection = false
+    enum Field { case code, link }
+    /// The fields of the page that have the cursor.
+    @ObservationIgnored private var typing: Set<Field> = []
+    var isTyping: Bool { !typing.isEmpty }
+
+    func setTyping(_ isTyping: Bool, in field: Field) {
+        if isTyping { typing.insert(field) } else { typing.remove(field) }
+    }
 
     public private(set) var pairingReady = false
     public private(set) var machines: [MachineSummary] = []
@@ -139,7 +147,8 @@ public final class PairingViewModel: Identifiable {
         openedIntent ?? ConnectHubIntent.resolve(requested: route.intent, routeFor: route.routeFor, savedEnvironmentCount: machines.count)
     }
 
-    public var title: String { PairingCopy.title(for: intent, hasMachines: !machines.isEmpty) }
+    /// With nothing paired when the page opened, it is about the first machine until the page is left, also for a link.
+    public var title: String { PairingCopy.title(for: isFirstConnection ? .hub : intent, hasMachines: !machines.isEmpty || !pairedMachines.isEmpty) }
     public var scanHint: String { PairingCopy.scanHint(for: intent) }
     var selectingHub: Bool { intent == .hub || intent == .changeHub }
     public var cameraAvailable: Bool { services.camera.isCameraAvailable }
@@ -221,7 +230,8 @@ public final class PairingViewModel: Identifiable {
     /// Loads the saved machines and hub; actions stay disabled until both are known (ConnectionsNewRouteScreen.tsx:105-131).
     public func load() async {
         cameraPermission = services.camera.currentStatus()
-        await refreshNotificationPermission()
+        // The card of the link is there before the rest of the page is ready, so nothing moves when the link was read.
+        if route.penDeepLink != nil { incomingLink = .loading }
         machines = (try? await client.loadMachines()) ?? []
         // The greeting face comes with the moment the buttons start to work, so none of them moves under a finger.
         let mayBeFirst = machines.isEmpty && route.routeFor == nil
@@ -239,15 +249,14 @@ public final class PairingViewModel: Identifiable {
         }
         if !mayBeFirst { await refreshPairedMachines(showLoading: true) }
         await inspectIncomingLink()
+        // Last, because iOS can take many seconds to answer after a restart. Pairing does not need it.
+        await refreshNotificationPermission()
     }
 
     /// Called when the page knows its machines, and again when it opens again.
     func noteFirstConnection() {
         isFirstConnection = pairingReady && route.routeFor == nil && machines.isEmpty && pairedMachines.isEmpty && pairedMachinesError == nil
     }
-
-    /// Nothing was started or opened on the page yet.
-    var showsOnlyTheStart: Bool { displayedPenView == nil && penError == nil && !isCameraActive && !advancedExpanded }
 
     /// Leaving the screen ends every attempt; a Pen attempt in progress is cancelled (ConnectionsNewRouteScreen.tsx:247-255).
     public func teardown() {

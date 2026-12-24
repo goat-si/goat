@@ -5,11 +5,13 @@
 //! The oracle is built into the cargo target's `tmp` folder and run as a child with a cleared environment, a scratch
 //! `HOME` and the script's folder (a fresh temporary one); it reads and writes nothing else and exits on its own.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::rc::Rc;
 
 use base64::Engine as _;
-use goat2_pen_proto::control::answers::PendingView;
+use goat2_pen_proto::control::answers::{DeniedView, PendingView};
 use goat2_pen_proto::wire::ChannelTag;
 use goat2_pen_store::dirs::Home;
 use goat2_pen_store::forgets::PendingForget;
@@ -19,7 +21,8 @@ use serde_json::{Value as J, json};
 use super::super::assertion::{JoinApproval, device_pub_key_hash, mesh_join_approve_v1};
 use super::super::forgets::ForgetBook;
 use super::super::pending::{
-    PendingBook, match_pending, pending_json_line, sanitize_device_os, sanitize_ip_region,
+    DenySubject, PendingBook, match_pending, pending_json_line, sanitize_device_os,
+    sanitize_ip_region,
 };
 use super::fixture::*;
 
@@ -94,13 +97,19 @@ func TestP2GOracle(t *testing.T) {
 	}
 	res := map[string]any{}
 	var perr []string
+	var denied [][]DeniedView
 	for _, s := range job.Pending {
 		now := time.UnixMilli(s.Now)
 		switch s.Op {
 		case "add":
-			err = b.addWithQR(s.P, now, s.QR)
+			_, err = b.addWithQR(s.P, now, s.QR)
 		case "deny":
-			err = b.denyKey(s.Key, now)
+			err = b.denyKey(s.Key, denySubject{ID: s.Key[:8], Fingerprint: s.Key[:40], Name: "phone & co", NoisePub: "noise"}, now)
+		case "denied":
+			denied = append(denied, b.deniedViews(now))
+			err = nil
+		case "undeny":
+			_, err = b.undeny(s.Key, now)
 		case "remove":
 			err = b.remove(Pending{SignPub: s.Key}, s.Deny, now)
 		case "clearqr":
@@ -110,7 +119,7 @@ func TestP2GOracle(t *testing.T) {
 		}
 		perr = append(perr, errText(err))
 	}
-	res["pendingErrs"] = perr
+	res["pendingErrs"], res["denied"] = perr, denied
 	f, err := loadForgets(st)
 	if err != nil {
 		t.Fatal(err)
@@ -220,6 +229,16 @@ fn pending_json(p: &Pending) -> J {
     serde_json::from_slice(&goat2_pen_proto::strictjson::encode(&p.to_value())).unwrap()
 }
 
+/// What the oracle's `deny` step says of the denied key.
+fn subject(key: &str) -> DenySubject {
+    DenySubject {
+        id: key[..8].to_owned(),
+        fingerprint: key[..40].to_owned(),
+        name: "phone & co".into(),
+        noise_pub: "noise".into(),
+    }
+}
+
 /// One step of the script on this part's book.
 type Step = Box<dyn Fn(&PendingBook) -> Result<(), String>>;
 
@@ -296,7 +315,9 @@ fn the_books_files_and_helpers_match_go() {
     ] {
         let p = request(n, at, qr);
         psteps.push(json!({"op": "add", "now": 2000, "p": pending_json(&p), "qr": qr}));
-        rs_pending.push(Box::new(move |b| b.add_with_qr(p.clone(), 2000, qr)));
+        rs_pending.push(Box::new(move |b| {
+            b.add_with_qr(p.clone(), 2000, qr).map(drop)
+        }));
     }
     for (op, key, deny, now) in [
         ("deny", ident(7).sign_pub_b64(), false, 2100i64),
@@ -307,11 +328,47 @@ fn the_books_files_and_helpers_match_go() {
         psteps.push(json!({"op": op, "now": now, "key": key, "deny": deny}));
         rs_pending.push(Box::new(move |b| {
             if op == "deny" {
-                b.deny_key(&key, now)
+                b.deny_key(&key, subject(&key), now)
             } else {
                 let mut target = Pending::default();
                 target.sign_pub = key.clone();
                 b.remove(&target, deny, now)
+            }
+        }));
+    }
+    // strikes at 0, 15 minutes, 2 hours later and a day later, an undeny, and the list after each
+    let views: Rc<RefCell<Vec<Vec<DeniedView>>>> = Rc::default();
+    let mut at = 3000i64;
+    for (op, key, after) in [
+        ("deny", 8u8, 0i64),
+        ("denied", 8, 0),
+        ("deny", 8, 15 * 60 * 1000),
+        ("denied", 8, 0),
+        ("deny", 8, 2 * 60 * 60 * 1000),
+        ("denied", 8, 0),
+        ("deny", 8, 24 * 60 * 60 * 1000 - 1),
+        ("deny", 9, 0),
+        ("denied", 8, 0),
+        ("undeny", 9, 0),
+        ("undeny", 0, 0),
+        ("denied", 8, 0),
+        ("deny", 9, 24 * 60 * 60 * 1000),
+        ("denied", 9, 0),
+    ] {
+        at += after;
+        let key = match (op, key) {
+            ("undeny", 9) => ident(9).sign_pub_b64()[..40].to_owned(),
+            (_, 0) => "x\"".to_owned(),
+            _ => ident(key).sign_pub_b64(),
+        };
+        psteps.push(json!({"op": op, "now": at, "key": key}));
+        let views = Rc::clone(&views);
+        rs_pending.push(Box::new(move |b| match op {
+            "deny" => b.deny_key(&key, subject(&key), at),
+            "undeny" => b.undeny(&key, at).map(drop),
+            _ => {
+                views.borrow_mut().push(b.denied_views(at));
+                Ok(())
             }
         }));
     }
@@ -405,6 +462,11 @@ fn the_books_files_and_helpers_match_go() {
         .map(|f| f(&book).err().unwrap_or_default())
         .collect();
     assert_eq!(json!(errs), go["pendingErrs"]);
+    assert_eq!(
+        serde_json::to_value(&*views.borrow()).unwrap(),
+        go["denied"]
+    );
+    assert_eq!(views.borrow().len(), 6);
     let fb = ForgetBook::load(&home).unwrap();
     fb.add(&[f1.clone(), f2.clone(), f1.clone()]).unwrap();
     fb.mark_refused(&f1, true).unwrap();

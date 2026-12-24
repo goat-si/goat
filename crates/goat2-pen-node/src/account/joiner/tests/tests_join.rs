@@ -27,6 +27,7 @@ const TARGET: &str = "mesh-of-the-account";
 fn member(seed: u8, name: &str) -> OfferedMember {
     let sign = [seed; 32];
     OfferedMember {
+        device_kind: String::new(),
         node_id: node_id(&sign),
         sign_pub: b64::encode(&sign),
         noise_pub: b64::encode(&[seed.wrapping_add(1); 32]),
@@ -132,6 +133,7 @@ async fn a_members_refusal_is_reported_and_nothing_registers() {
     *lock(&n.fake.join_outcome) = Some(Err(JoinError::Refused {
         reason: "denied for 24h".into(),
         not_member: false,
+        denied_until_ms: 0,
     }));
     let r = sign_in(&n, offered(vec![member(3, "studio")]))
         .await
@@ -150,6 +152,7 @@ async fn members_that_are_not_members_are_skipped_and_named() {
     *lock(&n.fake.join_outcome) = Some(Err(JoinError::Refused {
         reason: "not a member".into(),
         not_member: true,
+        denied_until_ms: 0,
     }));
     let r = sign_in(&n, offered(vec![member(3, "studio")]))
         .await
@@ -305,6 +308,7 @@ async fn an_already_admitted_node_waits_to_sync_as_a_member() {
     *lock(&n.fake.join_outcome) = Some(Err(JoinError::Refused {
         reason: "already a member".into(),
         not_member: false,
+        denied_until_ms: 0,
     }));
     let r = sign_in(&n, offered(vec![member(3, "studio")]))
         .await

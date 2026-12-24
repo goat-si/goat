@@ -995,6 +995,10 @@ fn join_full() -> answers::AccountMeshJoinStatus {
         can_retry: true,
         requires_sign_in: true,
         registration_pending: true,
+        listed_host_count: Some(0),
+        refusal_code: "denied_by_member".into(),
+        denied_until_ms: 8,
+        fleet_reset_supported: true,
         qr_request_id: "qr".into(),
         qr_challenge: "challenge-secret".into(),
         qr_expires_at: 5,
@@ -1053,6 +1057,10 @@ fn account_full() -> answers::AccountStatus {
             limit_reached: 2,
             pending: 3,
         }),
+        fleet_reset_displaced: Some(answers::FleetDisplaced {
+            displaced_at_ms: 9,
+            actor_node_name: "new<".into(),
+        }),
     }
 }
 
@@ -1067,6 +1075,7 @@ fn login_full() -> answers::AccountLoginResult {
         expires_in: 600,
         expires_at: 7,
         native_required: true,
+        intent: "fleet_reset".into(),
         message: "m".into(),
         account: account_full(),
         early_access: Some(early_full()),
@@ -1198,6 +1207,35 @@ fn answer_replies() -> Vec<(&'static str, Vec<u8>)> {
             line(&DeniedReply {
                 denied: view.clone(),
             }),
+        ),
+        (
+            "account_denied",
+            line(&DeniedReply {
+                denied: vec![
+                    DeniedView {
+                        id: "ABCD EFGH".into(),
+                        fingerprint: "fp".into(),
+                        name: "n<".into(),
+                        denied_until_ms: 7,
+                        strikes: 2,
+                    },
+                    DeniedView {
+                        id: "y".into(),
+                        ..Default::default()
+                    },
+                ],
+            }),
+        ),
+        (
+            "account_denied_empty",
+            line(&DeniedReply {
+                denied: Vec::<DeniedView>::new(),
+            }),
+        ),
+        ("account_undeny", line(&ClearedReply { cleared: true })),
+        (
+            "coded_error",
+            control::coded_error_line("why<", "recovery_code_required"),
         ),
         (
             "pending_watch",

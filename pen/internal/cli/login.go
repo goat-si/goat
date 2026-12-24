@@ -429,7 +429,7 @@ func (l *loginRun) joinLoop(ctx context.Context, offer *login.OfferedMesh) (*mes
 			fmt.Fprintf(l.stdout, "this machine is already a member of mesh %s; fetching the member list\n", offer.MeshID)
 			return l.syncAsMember(dialCtx, by, offer)
 		case err != nil:
-			return nil, err
+			return nil, daemon.AccountJoinError(err)
 		case out.MeshID != offer.MeshID:
 			return nil, fmt.Errorf("member %s offered mesh %s, but the account is registered with %s", by.Name, out.MeshID, offer.MeshID)
 		case out.QueuedID != "":

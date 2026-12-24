@@ -1,0 +1,27 @@
+{
+  "kind": "session",
+  "session": {
+    "id": "s-1",
+    "providerId": "devinCloud",
+    "providerInstanceId": "devin-2",
+    "sessionId": "devin-abc123def456",
+    "lifecycle": "running",
+    "activeRunId": "run-1",
+    "url": "https://app.devin.ai/sessions/devin-abc123def456",
+    "title": "Fix the parser",
+    "repository": "github.com/acme/app",
+    "branch": "main",
+    "pullRequestUrl": "https://github.com/acme/app/pull/7",
+    "keepAwake": false,
+    "spentCents": 120,
+    "maxCostCents": 500,
+    "resources": {
+      "at": "2026-12-24T00:00:00Z",
+      "cpuPercent": 40,
+      "memoryPercent": 55
+    },
+    "message": "Working",
+    "createdAt": "2026-12-24T00:00:00Z",
+    "updatedAt": "2026-12-24T00:05:00Z"
+  }
+}

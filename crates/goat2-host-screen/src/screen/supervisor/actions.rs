@@ -96,7 +96,8 @@ impl CellActions {
             Click | RightClick | Hover | Drag | Scroll | TypeText | FillSecret | FillLogin
             | PressKey | SetValue | SelectText | InvokeMenu | SelectOption => self.input = true,
             ListApps | ListWindows | ListMenuBarExtras | BindApp | BringToFront | EndForeground
-            | GetWindowState | GetAccessibilityTree | VerifyState | Screenshot | WaitFor => {}
+            | GetWindowState | GetAccessibilityTree | VerifyState | Screenshot | FindText
+            | WaitFor => {}
         }
         let verb = match method {
             ListApps => "listApps",
@@ -123,6 +124,7 @@ impl CellActions {
             SelectText => "selectText",
             InvokeMenu => "invokeMenu",
             SelectOption => "selectOption",
+            FindText => "findText",
             WaitFor => "waitFor",
         };
         self.push_step(verb);

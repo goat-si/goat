@@ -4,34 +4,35 @@ import SwiftUI
 /// the camera or the code while the person uses them, waits half-asleep while the phone connects, and hops and spins when
 /// the first computer is paired. No button waits for it.
 struct PairingGuideFace: View {
-    /// The usual size, and the one for smaller screens.
-    nonisolated static let sizes: [CGFloat] = [96, 72]
+    /// The usual size, and the ones for smaller screens. The last is the size of a bot's face in its empty chat.
+    nonisolated static let sizes: [CGFloat] = [96, 72, 56]
 
     /// The space above the face. A jump goes a little higher and ends below the title.
     nonisolated static func top(of size: CGFloat) -> CGFloat { size / 12 }
 
-    /// How large the face can be with the ways to sign in and the whole scan card still on the screen below it. "Paste pairing
-    /// link" may be cut at the edge, which also shows that the page goes on.
-    struct Room {
-        var screen: CGFloat = 0
-        /// Where the scan card ends on the page without the face.
-        private(set) var card: CGFloat = 0
-        private var width: CGFloat = 0
-        private var text: DynamicTypeSize?
+    /// Where the scan card is below the first way to sign in, and the text size it was laid out with.
+    struct Place: Equatable {
+        let end, width: CGFloat
+        let text: DynamicTypeSize
+    }
 
-        /// Once the face is decided, only another page width or text size is news. A sign-in that makes its card taller is not,
-        /// so nothing jumps while the person pairs.
-        mutating func measure(cardEnd: CGFloat, width: CGFloat, text: DynamicTypeSize, isDecided: Bool) {
-            guard !isDecided || width != self.width || text != self.text else { return }
-            card = cardEnd
-            self.width = width
-            self.text = text
+    /// How large the face can be with the ways to sign in and the whole scan card still on the screen below it. "Paste pairing
+    /// link" may be cut at the edge, which also shows that the page goes on. The cards of a running pairing do not count.
+    struct Room: Equatable {
+        var screen: CGFloat = 0
+        private(set) var place: Place?
+
+        /// Once the face is decided, only another page width or text size is news. A sign-in card that shows an error is not, so
+        /// nothing jumps while the person signs in.
+        mutating func measure(_ place: Place, isDecided: Bool) {
+            guard !isDecided || place.width != self.place?.width || place.text != self.place?.text else { return }
+            self.place = place
         }
 
         /// Nil when no size fits.
         var face: CGFloat? {
-            guard card > 0, text?.isAccessibilitySize != true else { return nil }
-            return PairingGuideFace.sizes.first { card + $0 + PairingGuideFace.top(of: $0) <= screen }
+            guard let place, !place.text.isAccessibilitySize else { return nil }
+            return PairingGuideFace.sizes.first { place.end + $0 + PairingGuideFace.top(of: $0) <= screen }
         }
     }
 
@@ -39,7 +40,8 @@ struct PairingGuideFace: View {
     let viewModel: PairingViewModel
     let size: CGFloat
     @State private var isAwake = false
-    @State private var isCelebrating = false
+    @State private var hasCelebrated = false
+    @State private var id = UUID()
     @State private var cues = BotFaceCues()
 
     var body: some View {
@@ -58,15 +60,18 @@ struct PairingGuideFace: View {
         }
         .onChange(of: viewModel.penError) { _, error in if error != nil { cues.send(.nod) } }
         .task(id: Self.isPaired(viewModel)) {
-            guard Self.isPaired(viewModel) else { return }
-            isCelebrating = true
+            guard Self.isPaired(viewModel) else { return hasCelebrated = false }
             try? await Task.sleep(for: .seconds(4))
-            isCelebrating = false
+            if Self.isPaired(viewModel) { hasCelebrated = true }
         }
+        .onChange(of: Self.holdsQuestions(viewModel, hasCelebrated: hasCelebrated, reduceMotion: reduceMotion), initial: true) { _, holds in
+            FirstPairingGreeting.shared.set(holds, for: id)
+        }
+        .onDisappear { FirstPairingGreeting.shared.set(false, for: id) }
     }
 
     private var state: BotFaceMotionState {
-        Self.state(viewModel, isAwake: isAwake || reduceMotion, isCelebrating: isCelebrating)
+        Self.state(viewModel, isAwake: isAwake || reduceMotion, isCelebrating: Self.isPaired(viewModel) && !hasCelebrated)
     }
 
     static func state(_ viewModel: PairingViewModel, isAwake: Bool, isCelebrating: Bool) -> BotFaceMotionState {
@@ -80,6 +85,11 @@ struct PairingGuideFace: View {
         if isPaired(viewModel) { return false }
         if case .code = viewModel.penView { return true }
         return viewModel.isCameraActive || viewModel.advancedExpanded && !viewModel.penPairingActive
+    }
+
+    /// The computer can connect a moment before the page says that it is paired, so this begins with the pairing.
+    static func holdsQuestions(_ viewModel: PairingViewModel, hasCelebrated: Bool, reduceMotion: Bool) -> Bool {
+        !reduceMotion && (viewModel.penPairingActive || isPaired(viewModel) && !hasCelebrated)
     }
 
     static func isPaired(_ viewModel: PairingViewModel) -> Bool {

@@ -206,6 +206,12 @@ go_struct! {
         /// The host's phones check.
         #[serde(skip_serializing_if = "is_false")]
         has_host_phones: bool => "hasHostPhones",
+        /// account.login's intent.
+        #[serde(skip_serializing_if = "String::is_empty")]
+        intent: String => "intent",
+        /// account.fleet.reset.complete's recovery code (a credential).
+        #[serde(skip_serializing_if = "Secret::is_empty")]
+        recovery_code: Secret => "recoveryCode",
         /// account.delete confirmation.
         #[serde(skip_serializing_if = "is_false")]
         confirm: bool => "confirm",

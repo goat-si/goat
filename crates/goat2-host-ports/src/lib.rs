@@ -14,6 +14,7 @@ pub mod bot_channels;
 pub mod brain_deadline;
 pub mod checkpoint;
 pub mod checkpoint_restore;
+pub mod cloud;
 pub mod control;
 pub mod core;
 pub mod dev_import;

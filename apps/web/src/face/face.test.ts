@@ -37,6 +37,35 @@ describe("bot face engine (v1 goatBot)", () => {
     const worker = { ...card(), id: "w", status: "running", updatedAt: at } as Goat2SidebarCard;
     expect(goatBotFace(botFaceInput(null, [worker], 0, false), now).state).toBe("working");
   });
+  describe("a run that ended", () => {
+    const at = Date.parse("2026-12-23T10:00:00.000Z");
+    const ended = (id: string, status: string, outcome: string | null, answer = "Half an answer", endedAt = at) => {
+      const time = new Date(endedAt).toISOString();
+      return {
+        ...card(), id, status, latestRunOutcome: outcome, latestAnswerExcerpt: answer, activeRunId: null, needsYou: null,
+        updatedAt: time, latestRunCompletedAt: time,
+      } as Goat2SidebarCard;
+    };
+    const own = (last: Goat2SidebarCard) => goatBotFace(botFaceInput(last, [], 0, false), at + 1_000).state;
+    const worker = (...workers: Goat2SidebarCard[]) => goatBotFace(botFaceInput(null, workers, 0, false), at + 1_000).state;
+    it.each([
+      ["completed", "idle", "completed", "finished"],
+      ["failed", "failed", "failed", "failed"],
+      ["stopped by the person", "idle", "stopped_by_person", "idle"],
+      ["no outcome", "idle", null, "idle"],
+    ])("%s: the bot's own thread and a worker show the same face", (_, status, outcome, face) => {
+      expect(own(ended("a", status, outcome))).toBe(face);
+      expect(worker(ended("w", status, outcome))).toBe(face);
+    });
+    it("keeps a stopped worker as the newest end, also when it wrote nothing, so an older success is not celebrated", () => {
+      const before = ended("before", "idle", "completed", "Done", at - 1_000);
+      for (const answer of ["Half an answer", ""]) {
+        const workers = [before, ended("w", "idle", "stopped_by_person", answer)];
+        expect(botFaceInput(null, workers, 0, false).tasks?.ended).toEqual({ status: "cancelled", at });
+        expect(worker(...workers)).toBe("idle");
+      }
+    });
+  });
   it("resolves host-stored hex colors and palette names consistently", () => {
     expect(resolveBotColor("#D6A23F").hex).toBe("#D6A23F");
     expect(resolveBotColor("#e9782f").hex).toBe("#E9782F");

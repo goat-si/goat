@@ -109,7 +109,8 @@ func RunApprove(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// RunDeny drops a queued request and refuses that machine for 24 hours.
+// RunDeny drops a queued request and refuses that machine for a while: 15 minutes, then 2 hours, then 24 hours for
+// further denials within a day.
 func RunDeny(args []string, stdout, stderr io.Writer) int {
 	pos, err := parse(newFlags("deny", stderr), args)
 	if err != nil {
@@ -127,7 +128,7 @@ func RunDeny(args []string, stdout, stderr io.Writer) int {
 	if err := daemon.Call(st, daemon.Request{Op: "deny", Subject: strings.Join(pos, " ")}, &r); err != nil {
 		return fail(stderr, err)
 	}
-	fmt.Fprintf(stdout, "denied %s (%s); it is refused for 24 hours\n", r.Denied.Name, r.Denied.Fingerprint)
+	fmt.Fprintf(stdout, "denied %s (%s); it is refused for 15 minutes, longer when it was denied before\n", r.Denied.Name, r.Denied.Fingerprint)
 	return 0
 }
 

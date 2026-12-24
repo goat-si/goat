@@ -427,6 +427,17 @@ final class DriverService {
     return nil
   }
 
+  /// Emits one request's result or its typed error.
+  private static func answer(_ id: String, _ work: () throws -> [String: Any]) {
+    do {
+      emit(["id": id, "result": try work()])
+    } catch let error as HelperError {
+      emit(["id": id, "error": ["code": error.code, "message": error.message]])
+    } catch {
+      emit(["id": id, "error": ["code": "internal", "message": "\(error)"]])
+    }
+  }
+
   func handle(line: Data) {
     guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
       let id = object["id"] as? String, let method = object["method"] as? String
@@ -461,6 +472,16 @@ final class DriverService {
           throw HelperError(code: "unknown_method", message: "This macOS cannot capture windows.")
         }
         result = try frames.captureEphemeralFrame(params)
+      case "findWindowText":
+        guard frameCaptureAvailable else {
+          throw HelperError(code: "unknown_method", message: "This macOS cannot capture windows.")
+        }
+        _ = try admittedAXTarget(params, method: "findWindowText")
+        // Reading takes a while; the privacy watch and stop requests share this queue and go on.
+        DispatchQueue.global(qos: .userInitiated).async { [frames] in
+          Self.answer(id) { try frames.findWindowText(params) }
+        }
+        return
       case "displayLayout":
         result = DisplayLayoutGuard.liveReport(strict: params["strict"] as? Bool == true)
           .toDictionary()
@@ -1099,6 +1120,10 @@ func runService() -> Never {
   guard WindowServer.connected else {
     refuse("window_server", "The helper service started without a window server connection.", 70)
   }
+  // The service works from "/", not from the host's folder: system frameworks open the working
+  // folder (Vision does so while it loads), and macOS holds that open until a person answers when
+  // the folder is on an external or protected volume. Every path it is given is absolute.
+  _ = chdir("/")
   let service = DriverService()
   for signalNumber in [SIGTERM, SIGINT, SIGHUP] {
     signal(signalNumber, SIG_IGN)
@@ -1114,6 +1139,11 @@ func runService() -> Never {
   // advertising it lets unattended turns run.
   // "overlayAck": fd-3 overlay acks carry "ok" (OverlayHideSync.ackLine); the host refuses a
   // helper without it (GOAT2_HELPER_FEATURES in crates/goat2-host-cua/src/cua/helper.rs).
+  var extraFeatures = [
+    "desktopWindows", "displayLayout", "ephemeralFrame", "axReliability", "menubarShortcuts",
+    "dropdownSelect", "closedMenuPress",
+  ]
+  if frameCaptureAvailable { extraFeatures.append("windowText") }
   emit(
     HelperSafety.helloGreeting(
       protocolVersion: protocolVersion,
@@ -1126,8 +1156,7 @@ func runService() -> Never {
       screenRecording: CGPreflightScreenCaptureAccess(),
       inputMonitoring: CGPreflightListenEventAccess(),
       nativeRecordingAvailable: NativeRecordingController.isAvailable,
-      extraFeatures: ["desktopWindows", "displayLayout", "ephemeralFrame", "axReliability", "menubarShortcuts", "dropdownSelect",
-        "closedMenuPress"]))
+      extraFeatures: extraFeatures))
   // The host owns this process through stdin: EOF means the host is gone.
   Thread.detachNewThread {
     var buffer = Data()

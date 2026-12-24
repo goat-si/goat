@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
+use goat2_pen_proto::control::goencode;
 use goat2_pen_proto::wire::ChannelTag;
 use goat2_pen_store::dirs::Home;
 use goat2_pen_store::forgets::PendingForget;
@@ -82,25 +83,138 @@ fn expiry_the_cap_denials_and_the_qr_rate_limit() {
     );
     // requests expire after 24 hours
     assert!(book.all(1003 + PENDING_TTL_MS).iter().all(|p| p.at > 1003));
-    // denials last 24 hours
-    book.deny_key("key", 5000).unwrap();
-    assert!(book.is_denied("key", 5000 + DENY_TTL_MS - 1));
-    assert!(!book.is_denied("key", 5000 + DENY_TTL_MS));
     // five QR challenges per five minutes
     for i in 0..5u8 {
-        book.add_with_qr(request(60 + i, 9000), 9000, true).unwrap();
+        let p = book.add_with_qr(with_qr(60 + i, 9000), 9000, true).unwrap();
+        assert!(!p.qr_challenge.is_empty());
     }
-    assert_eq!(
-        book.add_with_qr(request(70, 9000), 9000, true).unwrap_err(),
-        ERR_QR_RATE_LIMITED
-    );
-    book.add_with_qr(request(70, 9000), 9000 + 5 * 60 * 1000, true)
-        .unwrap();
+    // past the limit the request is queued all the same, without a challenge
+    let p = book.add_with_qr(with_qr(70, 9000), 9000, true).unwrap();
+    assert!(p.qr_challenge.is_empty() && p.request_id.is_empty() && p.qr_used);
+    assert!(book.all(9000).iter().any(|x| x.name == "node-70"));
+    let later = 9000 + 5 * 60 * 1000;
+    let p = book.add_with_qr(with_qr(70, later), later, true).unwrap();
+    assert!(!p.qr_challenge.is_empty() && !p.qr_used);
+    // a repeated request gets its live challenge back, and a new one once too little of it is left
+    let first = p.qr_challenge.clone();
+    let mut again = with_qr(70, later + 1000);
+    again.qr_challenge = "second".into();
+    let p = book.add_with_qr(again.clone(), later + 1000, true).unwrap();
+    assert_eq!(p.qr_challenge, first);
+    let p = book.add_with_qr(again, later + 61_000, true).unwrap();
+    assert_eq!(p.qr_challenge.as_str(), "second");
     // a reload keeps what was saved
     let again = PendingBook::load(&home).unwrap();
     assert_eq!(again.all(9000).len(), book.all(9000).len());
     assert_eq!(again.clear_all().unwrap(), MAX_PENDING);
     assert!(PendingBook::load(&home).unwrap().all(9000).is_empty());
+}
+
+fn with_qr(n: u8, at: i64) -> Pending {
+    let mut p = request(n, at);
+    p.request_id = "req".into();
+    p.replace_qr("first".into(), "123 456".into(), at + 90_000);
+    p
+}
+
+const HOUR: i64 = 60 * 60 * 1000;
+
+#[test]
+fn denials_within_a_day_last_longer_across_restarts() {
+    let (_d, home) = home();
+    let r = request(2, 1000);
+    let (key, noise) = (r.sign_pub.clone(), ident(2).noise_pub_b64());
+    let mut now = 1_000_000;
+    for (strikes, ttl) in [(1, HOUR / 4), (2, 2 * HOUR), (3, 24 * HOUR), (1, HOUR / 4)] {
+        let book = PendingBook::load(&home).unwrap();
+        assert!(!book.is_denied(&key, now));
+        book.add(r.clone(), now).unwrap();
+        book.remove(&r, true, now).unwrap();
+        assert!(book.is_denied(&key, now + ttl - 1), "strike {strikes}");
+        assert!(!book.is_denied(&key, now + ttl), "strike {strikes}");
+        let v = book.denied_views(now);
+        assert_eq!(v.len(), 1);
+        assert_eq!((v[0].strikes, v[0].denied_until_ms), (strikes, now + ttl));
+        assert_eq!(
+            (v[0].id.as_str(), v[0].name.as_str()),
+            (&r.fingerprint[..9], "node-2")
+        );
+        let line = String::from_utf8(goencode::marshal(&v).unwrap()).unwrap();
+        assert!(!line.contains(&key) && !line.contains(&noise), "{line}");
+        now += ttl;
+    }
+}
+
+#[test]
+fn a_day_without_a_denial_starts_over() {
+    let (_d, home) = home();
+    let r = request(2, 1000);
+    let book = PendingBook::load(&home).unwrap();
+    book.remove(&r, true, 1000).unwrap();
+    book.remove(&r, true, 1000 + 24 * HOUR).unwrap();
+    assert_eq!(book.denied_views(1000 + 24 * HOUR)[0].strikes, 1);
+    // one millisecond less counts
+    let (_d, home) = self::home();
+    let book = PendingBook::load(&home).unwrap();
+    book.remove(&r, true, 1000).unwrap();
+    book.remove(&r, true, 999 + 24 * HOUR).unwrap();
+    assert_eq!(book.denied_views(999 + 24 * HOUR)[0].strikes, 2);
+}
+
+#[test]
+fn a_file_of_an_older_pen_still_denies_and_can_be_cleared() {
+    let (_d, home) = home();
+    let key = ident(2).sign_pub_b64();
+    let file = format!("{{\"pending\":null,\"denied\":{{\"{key}\":9000}}}}");
+    std::fs::write(home.path("pending.json"), file).unwrap();
+    let book = PendingBook::load(&home).unwrap();
+    assert!(book.is_denied(&key, 8999) && !book.is_denied(&key, 9000));
+    let v = book.denied_views(1000);
+    let want = goat2_pen_proto::identity::fingerprint(ident(2).sign_pub());
+    assert_eq!(
+        (v[0].fingerprint.as_str(), v[0].strikes),
+        (want.as_str(), 1)
+    );
+    assert_eq!(v[0].id, want[..9]);
+    // a second denial while the old one runs is the second strike
+    book.deny_key(&key, DenySubject::default(), 2000).unwrap();
+    assert_eq!(book.denied_views(2000)[0].strikes, 2);
+    assert_eq!(
+        book.undeny("ZZ", 2000).unwrap_err(),
+        "give the denial's id (8 characters) or the full fingerprint (40)"
+    );
+    assert!(!book.undeny("0000 0000", 2000).unwrap());
+    assert!(book.undeny(&want, 2000).unwrap());
+    let again = PendingBook::load(&home).unwrap();
+    assert!(!again.is_denied(&key, 2000) && again.denied_views(2000).is_empty());
+    // its strikes went with it
+    again.deny_key(&key, DenySubject::default(), 3000).unwrap();
+    assert_eq!(again.denied_views(3000)[0].strikes, 1);
+}
+
+#[test]
+fn a_machine_reads_only_its_own_state() {
+    let (_d, home) = home();
+    let book = PendingBook::load(&home).unwrap();
+    let mut r = with_qr(2, 1000);
+    r.acct_gen = 7;
+    let noise = ident(2).noise_pub_b64();
+    assert_eq!(book.status(&noise, 7, 1000), None);
+    book.add(r.clone(), 1000).unwrap();
+    let queued = |qr_stale| Some(PendingStatus::Queued { qr_stale });
+    assert_eq!(book.status(&noise, 7, 1000), queued(false));
+    assert_eq!(book.status(&noise, 8, 1000), queued(true));
+    assert_eq!(book.status(&ident(3).noise_pub_b64(), 7, 1000), None);
+    assert_eq!(book.status("", 7, 1000), None);
+    book.clear_qr_challenges().unwrap();
+    assert_eq!(book.status(&noise, 7, 1000), queued(true));
+    book.remove(&r, true, 2000).unwrap();
+    let until_ms = 2000 + HOUR / 4;
+    assert_eq!(
+        book.status(&noise, 7, 2000),
+        Some(PendingStatus::Denied { until_ms })
+    );
+    assert_eq!(book.status(&noise, 7, until_ms), None);
 }
 
 #[test]
@@ -136,7 +250,8 @@ fn qr_refresh_rotates_one_queued_machine_and_clearing_burns_every_challenge() {
             .unwrap_err(),
         "no pending join request for this device"
     );
-    book.deny_key(&r.sign_pub, 2000).unwrap();
+    book.deny_key(&r.sign_pub, DenySubject::default(), 2000)
+        .unwrap();
     assert_eq!(
         book.refresh_qr_for_noise(&noise, 0, 2000, 7, "m", "me", |_| Ok(()))
             .unwrap_err(),

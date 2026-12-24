@@ -98,6 +98,7 @@ pub fn screen_call_verb(method: &str) -> Option<&'static str> {
         | "get_accessibility_tree"
         | "verify_state"
         | "screenshot"
+        | "find_text"
         | "list_tabs"
         | "observe"
         | "tab_status"

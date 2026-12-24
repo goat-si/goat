@@ -130,6 +130,7 @@ struct PairingViewCard: View {
             .keyboardType(.numberPad)
             #endif
             .textContentType(.oneTimeCode)
+            .modifier(PairingTypingField { viewModel.setTyping($0, in: .code) })
             .padding(.horizontal, 14)
             .frame(minHeight: GoatTokens.Layout.minTouchTarget)
             .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(inputFill))
