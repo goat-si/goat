@@ -5,7 +5,7 @@
 //! roots is refused. Secret and private-key files are refused even when the path is otherwise
 //! legal, and a hard-blocked handler never receives the path. A file whose content is a program or a
 //! script is refused whatever its name says; launching an application is a separate route
-//! ([refuse_launch_path]) that takes files marked executable.
+//! ([refuse_launch_path]) that takes files marked executable, unless they are named like a document.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -21,6 +21,13 @@ const SECRET_EXTENSIONS: &[&str] = &[
     "pem", "key", "p12", "pfx", "kdbx", "jks", "keystore", "age", "gpg",
 ];
 const BLOCKED_DOCUMENT_EXTENSIONS: &[&str] = &["command", "dmg", "iso", "pkg", "scpt", "terminal"];
+
+/// Names people open as documents or media. A program that carries one is a disguise.
+const DOCUMENT_EXTENSIONS: &[&str] = &[
+    "avi", "bmp", "csv", "doc", "docx", "gif", "heic", "jpeg", "jpg", "m4a", "m4v", "md", "mkv",
+    "mov", "mp3", "mp4", "numbers", "odp", "ods", "odt", "pages", "pdf", "png", "ppt", "pptx",
+    "rtf", "svg", "tif", "tiff", "txt", "wav", "webm", "webp", "xls", "xlsx",
+];
 
 /// First bytes of a script or a native program.
 const EXECUTABLE_MAGIC: &[&[u8]] = &[
@@ -391,8 +398,15 @@ fn refuse_resolved_executable(path: &Path, home: &Path) -> Result<(), OpenFileDe
     if secret_location(&resolved, home) {
         return Err(OpenFileDeny::SecretLocation);
     }
-    if opened_file_is_private_key(path)? {
-        return Err(OpenFileDeny::PrivateKey);
+    if let Some(sample) = read_sample(&resolved)? {
+        if sample_is_private_key(&sample) {
+            return Err(OpenFileDeny::PrivateKey);
+        }
+        if (named_like_a_document(path) || named_like_a_document(&resolved))
+            && sample_is_executable(&sample)
+        {
+            return Err(OpenFileDeny::Executable);
+        }
     }
     Ok(())
 }
@@ -419,23 +433,6 @@ fn file_is_executable(path: &Path, meta: &std::fs::Metadata) -> bool {
             Some("exe" | "com" | "bat" | "cmd")
         )
     }
-}
-
-fn opened_file_is_private_key(path: &Path) -> Result<bool, OpenFileDeny> {
-    use std::io::Read;
-    let mut file = match std::fs::File::open(path) {
-        Ok(file) => file,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(err) if err.kind() == std::io::ErrorKind::IsADirectory => return Ok(false),
-        Err(_) => return Err(OpenFileDeny::Unreadable),
-    };
-    let mut buf = [0_u8; SNIFF_BYTES];
-    let n = match file.read(&mut buf) {
-        Ok(n) => n,
-        Err(err) if err.kind() == std::io::ErrorKind::IsADirectory => return Ok(false),
-        Err(_) => return Err(OpenFileDeny::Unreadable),
-    };
-    Ok(sample_is_private_key(&buf[..n]))
 }
 
 fn sample_is_private_key(sample: &[u8]) -> bool {
@@ -497,6 +494,10 @@ fn secret_extension(path: &Path) -> bool {
 
 fn blocked_document(path: &Path) -> bool {
     file_extension(path).is_some_and(|ext| BLOCKED_DOCUMENT_EXTENSIONS.contains(&ext.as_str()))
+}
+
+fn named_like_a_document(path: &Path) -> bool {
+    file_extension(path).is_some_and(|ext| DOCUMENT_EXTENSIONS.contains(&ext.as_str()))
 }
 
 fn file_extension(path: &Path) -> Option<String> {

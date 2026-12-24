@@ -204,6 +204,9 @@ function isMcpToolError(result: unknown): boolean {
   );
 }
 
+/** The server answered with a redirect, which is never followed: it would move the request's credentials. */
+class McpRedirectError extends Error {}
+
 function createHttpMcpClient(endpoint: string, extraHeaders: Record<string, string> = {}) {
   let nextId = 1;
   let sessionId: string | undefined;
@@ -245,6 +248,9 @@ function createHttpMcpClient(endpoint: string, extraHeaders: Record<string, stri
     const nextSession = response.headers.get("mcp-session-id");
     if (nextSession) sessionId = nextSession;
     const body = await response.text();
+    if (response.status >= 300 && response.status < 400) {
+      throw new McpRedirectError(`MCP ${method} failed (${response.status}): the server redirects requests.`);
+    }
     if (!response.ok) {
       throw new Error(`MCP ${method} failed (${response.status}): ${body.slice(0, 400)}`);
     }
@@ -676,10 +682,12 @@ async function registerExternalMcpServers(pi: ExtensionAPI): Promise<void> {
           },
         });
       }
-    } catch {
+    } catch (error) {
       extClient.close();
+      const reason =
+        error instanceof McpRedirectError ? " It redirects requests: set its final URL in the server's settings." : "";
       pi.on("session_start", async (_event, ctx) => {
-        ctx.ui.notify(`External MCP server "${server.providerName}" unavailable.`, "warning");
+        ctx.ui.notify(`External MCP server "${server.providerName}" unavailable.${reason}`, "warning");
       });
     }
   }

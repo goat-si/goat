@@ -122,4 +122,35 @@ fn a_link_to_a_program_is_refused_and_a_real_program_still_launches() {
     // launch_app starts programs: the mode bit keeps that route open.
     std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert!(refuse_launch_path_in(path, None, &home).is_ok());
+    // Under a document name it is a disguise, whether the name is the file's or a link's.
+    let error = refuse_launch_path_in(link.to_str().unwrap(), None, &home).unwrap_err();
+    assert_eq!(error.detail.as_deref(), Some("open_file_executable"));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_mode_bit_does_not_launch_a_program_named_like_a_document() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, home) = home();
+    let launch = |name: &str, bytes: &[u8]| {
+        let file = home.join(name);
+        std::fs::write(&file, bytes).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        refuse_launch_path_in(file.to_str().unwrap(), None, &home)
+            .map_err(|error| error.detail.clone().unwrap_or_default())
+    };
+    for name in ["invoice.pdf", "photo.JPG", "notes.txt", "movie.mp4."] {
+        for (kind, bytes) in PROGRAMS {
+            assert_eq!(
+                launch(name, bytes),
+                Err("open_file_executable".to_owned()),
+                "{name} {kind}"
+            );
+        }
+    }
+    // Real programs and scripts carry other names, and shared folders set the bit on real documents.
+    for name in ["editor", "Editor.AppImage", "run.sh", "tool-1.2"] {
+        assert_eq!(launch(name, PROGRAMS[1].1), Ok(()), "{name}");
+    }
+    assert_eq!(launch("report.pdf", b"%PDF-1.7\n"), Ok(()));
 }

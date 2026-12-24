@@ -1,6 +1,6 @@
 // The live visual shell in a real Chromium. Chromium does not know the CSP directive webrtc 'block' (it logs it as
-// unrecognized), so the shell's own script lockdown is what keeps a visual off WebRTC there. This runs a final visual
-// inside the served shell and asks it what it can reach.
+// unrecognized), so there the shell's script lockdown takes the RTC constructors away. This runs a final visual inside
+// the served shell and asks its own window what it can reach. It checks that window only.
 import { afterEach, describe, expect, it } from "vitest";
 import { GOAT_VIZ_PATCH_TYPE } from "@goat2/shared/htmlRender";
 
@@ -15,7 +15,7 @@ const PROBE =
   "webkit:typeof window.webkitRTCPeerConnection,made:made}},'*');})();</script>";
 
 describe("live visual shell in Chromium", () => {
-  it("gives a visual no WebRTC", async () => {
+  it("leaves no RTC constructor in the visual's own window", async () => {
     const frame = document.createElement("iframe");
     frame.setAttribute("sandbox", "allow-scripts allow-forms");
     frame.src = "/live-visual-shell.html";

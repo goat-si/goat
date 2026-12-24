@@ -15,6 +15,8 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as http from "node:http";
 import * as module from "node:module";
+import * as os from "node:os";
+import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 
 const extPath = process.env.EXT_PATH;
@@ -31,13 +33,15 @@ module.registerHooks({
   load(url, context, nextLoad) {
     if (url in stubs) return { shortCircuit: true, format: "module", source: stubs[url] };
     if (url === extUrl) {
-      const source = fs.readFileSync(extPath, "utf8") + "\nexport { createHttpMcpClient, createMcpClient };\n";
+      const source =
+        fs.readFileSync(extPath, "utf8") +
+        "\nexport { createHttpMcpClient, createMcpClient, registerExternalMcpServers };\n";
       return { shortCircuit: true, format: "module-typescript", source };
     }
     return nextLoad(url, context);
   },
 });
-const { createHttpMcpClient, createMcpClient } = await import(extUrl);
+const { createHttpMcpClient, createMcpClient, registerExternalMcpServers } = await import(extUrl);
 
 const listen = async (handler) => {
   const server = http.createServer(handler);
@@ -87,6 +91,34 @@ status = 307;
 for (const [name, client] of clients()) {
   await client.connect();
   assert.deepEqual(seen, [], name + " followed a redirected notification");
+}
+
+// The person learns what to change, without the address the server named.
+redirectNotifications = false;
+const serversFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "goat2-pi-redirect-")), "servers.json");
+const noticeFor = async (url) => {
+  fs.writeFileSync(serversFile, JSON.stringify([{ providerName: "moved", transport: "http", url, headers: {} }]));
+  process.env.GOAT_EXTERNAL_MCP_SERVERS_FILE = serversFile;
+  const starts = [];
+  await registerExternalMcpServers({
+    on: (event, handler) => { if (event === "session_start") starts.push(handler); },
+    registerTool: () => assert.fail("no tool from a server that did not answer"),
+  });
+  const notices = [];
+  for (const start of starts) await start({}, { ui: { notify: (text) => notices.push(text) } });
+  assert.equal(notices.length, 1);
+  return notices[0];
+};
+try {
+  const moved = await noticeFor(origin.url);
+  assert.match(moved, /"moved" unavailable/);
+  assert.match(moved, /redirect/);
+  assert.ok(!moved.includes(target.url));
+  const refused = await listen((_req, res) => { res.writeHead(500); res.end("down"); });
+  assert.doesNotMatch(await noticeFor(refused.url), /redirect/);
+  refused.server.close();
+} finally {
+  fs.rmSync(path.dirname(serversFile), { recursive: true, force: true });
 }
 origin.server.close();
 target.server.close();

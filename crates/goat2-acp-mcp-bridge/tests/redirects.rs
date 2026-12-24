@@ -1,13 +1,29 @@
 //! The bridge carries GOAT's bearer, session id and request bodies: a redirect must not move them.
 
 use goat2_acp_mcp_bridge::{ErrorKind, HttpRelay, HttpTimeouts};
-use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 const SECRET: &str = "bridge-secret-7731";
+
+/// Reads one whole request: closing on unread bytes would reset the connection under the reply.
+fn read_request(stream: &TcpStream) -> std::io::Result<()> {
+    let mut reader = BufReader::new(stream);
+    let mut length = 0;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line)? == 0 || line == "\r\n" {
+            break;
+        }
+        if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+            length = value.trim().parse().unwrap_or(0);
+        }
+    }
+    reader.read_exact(&mut vec![0; length])
+}
 
 /// Answers every connection with `reply` and counts them.
 fn serve(reply: String) -> (String, Arc<AtomicUsize>) {
@@ -20,8 +36,7 @@ fn serve(reply: String) -> (String, Arc<AtomicUsize>) {
             let Ok(mut stream) = stream else { return };
             seen.fetch_add(1, Ordering::SeqCst);
             let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-            let mut buf = [0u8; 8192];
-            let _ = stream.read(&mut buf);
+            let _ = read_request(&stream);
             let _ = stream.write_all(reply.as_bytes());
         }
     });
