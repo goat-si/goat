@@ -865,7 +865,7 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
   flex-direction: column;
   flex: 0 1 auto;
   gap: 4px;
-  /* Room for a wide count above the first icon (shell/railFooter.ts). */
+  /* Room for a wide [data-rail-count] above the first icon. */
   margin-top: -7px;
   min-height: 0;
   overflow-y: auto;
@@ -873,6 +873,28 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
   scrollbar-width: none;
   width: 100%;
 }
+/* Every count on the rail, for the bots, the inbox and the updates. One digit sits on the icon's empty corner. A wider count
+   rises above the icon, so it covers nothing at "99+". */
+[data-rail-count] {
+  align-items: center;
+  border-radius: 9999px;
+  box-sizing: border-box;
+  display: flex;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  height: 14px;
+  justify-content: center;
+  line-height: 1;
+  min-width: 14px;
+  padding-inline: 2px;
+  pointer-events: none;
+  position: absolute;
+  right: -4px;
+  top: -4px;
+  white-space: nowrap;
+}
+[data-rail-count="wide"] { top: -7px; }
 [data-rail-icon] { position: relative; flex-shrink: 0; }
 [data-rail-footer] { align-items: center; display: flex; flex-direction: column; gap: 4px; flex-shrink: 0; }
 [data-rail-account-dock] {

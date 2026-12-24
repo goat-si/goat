@@ -5,7 +5,6 @@ import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { afterEach, describe, expect, it } from "vitest";
 import * as P from "../paper/parts.tsx";
-import { railCountLabel, railCountStyle, wideRailCountStyle } from "./railFooter.ts";
 
 let cleanup = () => {};
 afterEach(() => {
@@ -63,9 +62,4 @@ describe("counts on the rail", () => {
       });
     }
   }
-
-  it("shares its shape with the update count in the footer", () => {
-    expect([railCountStyle.fontSize, wideRailCountStyle.fontSize]).toEqual([12, 12]);
-    expect([9, 10, 99, 100].map(railCountLabel)).toEqual(["9", "10", "99", "99+"]);
-  });
 });
