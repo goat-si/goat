@@ -3,6 +3,7 @@ import type { AppEventAttemptOutcome, AppEventAttemptView } from "@goat2/contrac
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import type { HostClient } from "../../host/client.ts";
 import type { WebLocale } from "../../i18n/index.ts";
+import { HostErrorText } from "../../i18n/HostErrorText.tsx";
 import { FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
 import {
   INPUT_STYLE,
@@ -159,7 +160,7 @@ export function AppEventAttemptsDrawer({
               {testing ? copy.appEvent.testEventRunning : copy.appEvent.testEventButton}
             </button>
           </div>
-          {testError ? <div role="alert" style={text(12, "var(--signal-danger)")}>{testError}</div> : null}
+          {testError ? <div role="alert" style={text(12, "var(--signal-danger)")}><HostErrorText message={testError} /></div> : null}
           {notice ? <div role="status" style={text(12, MUTED)}>{notice}</div> : null}
         </form>
 

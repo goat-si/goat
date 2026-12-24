@@ -3,6 +3,7 @@ import { HintTooltip } from "../../HintTooltip.tsx";
 import "../../bot-home/botHome.css";
 import { useHostSelector, useOptionalHostClient, useOptionalHostNow } from "../../host/HostProvider.tsx";
 import { useWebT, type WebTranslationKey, type WebTranslationVars } from "../../i18n/index.ts";
+import { HostErrorText } from "../../i18n/HostErrorText.tsx";
 import { shortTime } from "../../lib/format.ts";
 import { useLatestRef } from "../../lib/useLatest.ts";
 import { visibleInterval } from "../../lib/visibleInterval.ts";
@@ -618,7 +619,7 @@ export function ActiveWaitsPanel({
           </span>
           {load.message ? (
             <span data-waits-error-reason="" style={{ overflowWrap: "anywhere" }}>
-              {load.message}
+              <HostErrorText message={load.message} />
             </span>
           ) : null}
         </span>

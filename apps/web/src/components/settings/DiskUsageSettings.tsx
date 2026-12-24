@@ -39,9 +39,10 @@ import {
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { settingsScopeEnvironmentLabel } from "./settingsScopeAxis";
+import { localizeHostError } from "../../i18n/hostErrors.ts";
 
 const failureText = (failure: unknown) =>
-  failure instanceof Error && failure.message.length > 0 ? failure.message : String(failure);
+  localizeHostError(failure instanceof Error && failure.message.length > 0 ? failure.message : String(failure));
 
 /**
  * Free disk space and what GOAT's own folders hold on each selected machine, with the cleanup a

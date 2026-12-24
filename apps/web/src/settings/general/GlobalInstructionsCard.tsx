@@ -14,6 +14,7 @@ import {
 import { useOptionalHostClient, useHostSelector } from "../../host/HostProvider.tsx";
 import { useHostCapability } from "../../host/hostCapabilityHook.ts";
 import { useWebLocale, useWebT } from "../../i18n/index.ts";
+import { HostErrorText } from "../../i18n/HostErrorText.tsx";
 import type { SettingsPagePath } from "../settingsSearch.ts";
 import { useSettingsMachineScope } from "../settingsScope.tsx";
 
@@ -390,7 +391,7 @@ function GlobalInstructionsCardBody({
                 data-global-instructions-error=""
                 style={{ margin: 0, fontSize: 12.5, color: "var(--signal-danger-text)" }}
               >
-                {saveError}
+                <HostErrorText message={saveError} />
               </p>
             ) : null}
             {savedNotice && !dirty ? (

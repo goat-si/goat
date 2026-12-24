@@ -31,6 +31,7 @@ import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
 import "../../i18n/groups/providerSetup.ts";
 import "../../i18n/groups/providers.ts";
 import { useWebT, webT } from "../../i18n/index.ts";
+import { HostErrorText } from "../../i18n/HostErrorText.tsx";
 import { webRich } from "../../i18n/webRich.tsx";
 
 const ProviderAuthTerminal = lazy(() => import("./ProviderAuthTerminal"));
@@ -487,7 +488,7 @@ export function ProviderAuthenticationSection({
           ) : null}
           {error || query.error ? (
             <p role="alert" className="py-2 text-xs text-destructive">
-              {error ?? query.error}
+              <HostErrorText message={error ?? query.error ?? ""} />
             </p>
           ) : null}
         </>

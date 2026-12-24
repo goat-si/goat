@@ -1325,7 +1325,7 @@ export function KeybindingsSettingsPanel() {
       toastManager.add({
         title: gt("Unable to open keybindings file"),
         description:
-          error instanceof Error ? error.message : gt("The keybindings file was not opened."),
+          error instanceof Error ? localizeFixedMessage(error.message) : gt("The keybindings file was not opened."),
         type: "error",
       });
     })();
