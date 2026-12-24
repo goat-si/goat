@@ -46,11 +46,15 @@ export declare function useV1RequestDock(input: {
   readonly onOpenComputerUseSettings?: () => void;
   /** Optional locale override for Computer Use dock copy. */
   readonly locale?: CuaLocale;
+  /** List every open request in place of the pager; an arrival is marked and never takes the composer. */
+  readonly pendingList?: boolean;
   /** Optional Code Mode (`goat_run`) approval context panel rendered beneath the active approval row. */
   readonly renderCodeCellApproval?: (meta: import("@goat2/contracts-rs").CodeCellApprovalMeta) => import("react").ReactNode;
 }): {
   readonly active: "approval" | "question" | null;
   readonly drawer: import("react").ReactNode;
+  /** The polite region that names an arrival (pendingList); render it outside the drawer, always. */
+  readonly arrival: import("react").ReactNode;
   readonly placeholder: string | null;
   readonly inputDisabled: boolean;
   readonly primary: import("react").ReactNode;
