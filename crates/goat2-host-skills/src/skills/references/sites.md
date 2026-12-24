@@ -136,8 +136,9 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
   gets there: wait for its text or an element instead.
 - `await tab.waitForFunction("window.app?.ready === true", { timeoutMs: 5000 })` polls a read-only expression until
   it is truthy. The browser refuses any side effect (`evaluation_failed`), and some browser versions count
-  `document.getElementById` as one: use `document.querySelector('[id="..."]')` here. Cookie reads are refused before
-  anything runs, and the value is masked. Like `evaluate`, it is refused after a secret fill on the page, and a fill on a page
+  `document.getElementById` as one, so select by id with
+  `tab.waitForFunction('document.querySelector("#total") !== null')`. Cookie reads are refused before anything
+  runs, and the value is masked. Like `evaluate`, it is refused after a secret fill on the page, and a fill on a page
   it read is refused afterwards.
 - `await tab.waitFor({ download: { filename: ".csv" } }, { timeoutMs: 60000 })` after the click that starts a download
   answers that download (`filename`, `path`, `bytes`, `mimeType`, `state`); each download answers one wait. Only

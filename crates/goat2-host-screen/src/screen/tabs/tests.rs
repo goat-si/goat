@@ -5569,7 +5569,7 @@ fn chrome_access_refusal_says_nothing_was_sent() {
 }
 
 /// Some supported browsers (GOAT's pinned headless one among them) refuse document.getElementById in
-/// waitForFunction as a side effect, so the step names the read that every browser accepts.
+/// waitForFunction as a side effect, so the step names a read that they accept.
 #[test]
 fn evaluation_failed_step_names_a_replacement_for_get_element_by_id() {
     let step = super::refusal_step("evaluation_failed");

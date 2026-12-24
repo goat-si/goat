@@ -20,7 +20,8 @@ Baseline `ad85f5ca068263027817f381840c32118c5bf8dd` (`goat2`, 2026-12-24).
   `({v: document.getElementById('pw').value})`, with `EvalError: Possible side-effect in debug-evaluate`.
 - Observed by sending the same `Runtime.evaluate` call (`throwOnSideEffect: true`) to several Chrome releases:
   145, 150, 153, 155, 156, 157 and 158 refuse `document.getElementById`. 159, 160, 161 and 162 accept it. All of them
-  accept `document.querySelector` and reading `.value`. Chrome 159 is the stable release on this date.
+  accept `document.querySelector` and reading `.value`. Chrome 159 is the stable release on this date (Chrome for
+  Testing channel list, read 2026-12-24).
 - So the result depends on the installed Chrome. The host is doing what it documents: the browser decides what is
   a side effect, and a refusal changes nothing.
 - GOAT's own headless browser is pinned to 157.0.8103.78 (`crates/goat2-host-kit/src/chromium.rs:20`), so agents
@@ -29,15 +30,15 @@ Baseline `ad85f5ca068263027817f381840c32118c5bf8dd` (`goat2`, 2026-12-24).
 
 ### 2. The managed worktree cleanup
 
-- Reported by a macOS run at the baseline (macOS 27.0, APFS, git 2.50.1): the cleanup report has no entries, at
-  `host_tests.rs:4455`. It fails the same way with a temp folder that has no symlink in its path.
+- Reported by this lane's macOS task on 2026-12-24, at the baseline (macOS 27.0, APFS, git 2.50.1): the cleanup report
+  has no entries, at `host_tests.rs:4455`. It fails the same way with a temp folder that has no symlink in its path.
 - Observed on Linux: the test passes, also with a temp folder reached through a symlink. The `/var` symlink of macOS
   is therefore not the cause.
 - The test records ownership (`host_tests.rs:4284`) and then sets old modification times on the folder (`:4285`).
   On macOS a modification time earlier than the birth time moves the birth time back too. The recorded birth time no
   longer matches, `managed_record::owns` answers false (`managed_record.rs:31`), and the scan leaves the worktree out
   (`inventory_core.rs:635`). Reported values: recorded `1798129326970400081`, actual `1735689600000000000`.
-- Reported control: with the folder aged before it is recorded, the whole test passes on macOS.
+- Reported by the same task as a control: with the folder aged before it is recorded, the whole test passes on macOS.
 - Every other test in that file that ages a folder has no ownership record for it.
 
 ## Decisions
@@ -48,19 +49,48 @@ Class C2. No contract, stored format or permission changes.
    that the wait was met and that the masked field holds text, so the masking check cannot pass on an empty answer.
 2. Error text and the browser guides (`sites.md`, `errors.md`): name `document.querySelector('[id="..."]')` as the
    replacement, for `waitForFunction` only. The text names no version, because an agent may not know its browser's.
-   The `[id="..."]` form also works for ids such as `:r1:`. The side-effect guard itself stays as it is. Rewriting an agent's expression, or running it again without the guard,
-   would break the promise that a refusal changed nothing.
+   The `[id="..."]` form also works for ids such as `:r1:`. The side-effect guard itself stays as it is. Rewriting an
+   agent's expression, or running it again without the guard, would break the promise that a refusal changed nothing.
 3. Worktree test: age the folder first, then record it, which is also the order in real use (GOAT records a folder
    when it makes it, and does not backdate it). Assert that the record owns the folder before cleanup runs, so a
    broken fixture fails there with its own message.
 4. The birth-time comparison stays strict. It keeps GOAT from deleting a folder that was removed and made again at
-   a recorded path. A mismatch fails safe: the folder is kept.
+   a recorded path. On a mismatch, cleanup and removal do not act on the folder.
 
 ## Plan audit
 
 An independent reviewer (Claude Opus 5.6, high) read the plan against the baseline and approved it with no P0 or P1. Its
 two P2 and three P3 notes are in this text. They are the pinned browser version, the version-free guidance, the masked
 field, the guide files, the Unix-only test and the full effect of a changed birth time below.
+
+## Code review
+
+An independent reviewer (Claude Opus 5.6, high) approved `de51a130e0` with 0 P0 and 0 P1. The follow-up commit takes its one
+P2 and five P3 notes. They change this entry, two guide sentences and two test comments, and no test logic or host code.
+
+## Verification Proofs
+
+Observed on Linux with Chrome 157.0.8103.50, parent `7d4c0c8129`, on the fixed code (`de51a130e0` plus the review notes):
+
+- `cargo test -p goat2-host-screen --no-fail-fast`: 1129 passed, 0 failed, 1 ignored.
+- `cargo test -p goat2-host-skills --no-fail-fast`: 109 passed, 0 failed.
+- `cargo test -p goat2-host-worktree-runtime --no-fail-fast`: 73 passed, 0 failed, 1 ignored.
+- The function-wait test failed before the change on Chrome 157, and passes after it on 157 and on 159.0.8154.112.
+- The new test of the error text failed before the text changed and passes after it.
+- `cargo clippy -p goat2-host-screen -p goat2-host-skills -p goat2-host-worktree-runtime --tests -- -D warnings`,
+  `cargo fmt --all -- --check`, `pnpm check:ratchets` and `node scripts/check-discipline.ts origin/goat2 HEAD`: exit 0.
+
+Reported by this lane's macOS task on 2026-12-24 (macOS 27.0, parent `7d4c0c8129`, patch of `de51a130e0`):
+
+- The cleanup test fails without the patch and passes with it, then passes five more times in a row.
+- `cargo test -p goat2-host-worktree-runtime --no-fail-fast`: 73 passed, 0 failed, 1 ignored.
+
+Also observed: `pixels_of_every_delivered_picture_click_drag_and_scroll_the_right_element` in `goat2-host-screen` went past
+its 60-second cell limit on a busy Linux host in five of five runs on the baseline, once on Chrome 159. It passed in the full
+run above. This change does not touch it.
+
+NOT RUN: `goat2-host-screen` and `goat2-host-skills` on macOS, anything on Windows, the pinned headless shell and the desktop
+app, the whole workspace, CI.
 
 ## Open Gaps
 

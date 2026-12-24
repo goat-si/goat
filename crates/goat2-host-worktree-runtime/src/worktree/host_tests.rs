@@ -4283,6 +4283,7 @@ mod removal_tests {
         let tid = ThreadId::new("thr_managed_sched_cleanup");
         // Age the folder before it is recorded: on macOS an mtime older than the folder's birth time
         // moves the birth time back too, and a recorded folder with another birth time is not GOAT's.
+        // The check below catches the wrong order there; on Linux it holds in either order.
         age_worktree(&wt);
         crate::worktree::managed_record::insert(&data, &wt, &bare, tid.as_str()).unwrap();
         let records = crate::worktree::managed_record::load(&data).unwrap();
