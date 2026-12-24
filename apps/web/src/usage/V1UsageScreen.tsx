@@ -594,19 +594,23 @@ export function V1UsageScreen({
                 aria-busy="true"
                 data-usage-ledger-status={tokenStatus}
                 data-usage-tokens-skeleton=""
-                className="flex flex-col gap-5 py-2"
+                className="flex flex-col"
               >
                 <span className="sr-only">{t("usage.tokens.reading")}</span>
-                <div data-goat-skeleton-delay="" aria-hidden="true" className="flex flex-col gap-5">
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="goat2-skeleton-bar h-7 w-44 rounded-lg" />
-                    <span className="goat2-skeleton-bar h-7 w-28 rounded-lg" />
+                {/* TokensCostView's own order: the two switches on the page floor, the total's card, the chart's card. */}
+                <div data-goat-skeleton-delay="" aria-hidden="true" className="flex flex-col gap-6">
+                  <div className="flex items-center gap-2">
+                    <span className="h-7 w-28 rounded-(--radius-control) bg-(--segment-track)" />
+                    <span className="h-7 w-52 rounded-(--radius-control) bg-(--segment-track)" />
                   </div>
-                  <div className="flex flex-col gap-2">
-                    <span className="goat2-skeleton-bar h-9 w-40" />
-                    <span className="goat2-skeleton-bar h-3.5 w-52" />
+                  <div className="flex h-[142px] flex-col gap-3 rounded-(--radius-card) bg-(--surface-card) p-4">
+                    <span className="goat2-skeleton-bar h-8 w-24" />
+                    <span className="goat2-skeleton-bar h-3 w-36" />
+                    <span className="goat2-skeleton-bar h-3 w-80 max-w-full" />
                   </div>
-                  <span className="goat2-skeleton-bar h-44 w-full rounded-xl" />
+                  <div className="mt-9 flex h-[282px] flex-col rounded-(--radius-card) bg-(--surface-card) p-4">
+                    <span className="goat2-skeleton-bar h-3 w-40" />
+                  </div>
                 </div>
               </div>
             )

@@ -815,53 +815,127 @@ html[data-reduced-motion="true"] .bot-active-work-dot {
   gap: 6px;
 }
 
-/* Bot view placeholders (BotTranscriptSkeleton.tsx): the same slot as the transcript and the inspector, neutral fills
-   only, no perpetual shimmer; the rows fade in after a short delay (motion.css [data-goat-skeleton-delay]). */
-.bot-transcript-skeleton {
-  box-sizing: border-box;
+/* Bot view placeholders (BotTranscriptSkeleton.tsx): the slot, floor and corners of the transcript, the composer and the
+   inspector. Neutral fills only, no shimmer. The shapes fade in after a short delay (microMotion.css
+   [data-goat-skeleton-delay]). */
+.bot-chat-skeleton {
   display: flex;
   flex: 1;
   flex-direction: column;
-  margin-inline: auto;
-  max-width: 700px;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+}
+.bot-transcript-skeleton {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: flex-end;
   min-height: 0;
   min-width: 0;
   overflow: hidden;
-  padding: 24px 24px 0;
+  padding-block: 24px 16px;
   width: 100%;
 }
-.bot-panel-skeleton {
+.bot-skeleton-bubbles {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  gap: 16px;
+  margin-inline: auto;
+  max-width: var(--chat-content-max-width, 52rem);
+  width: 100%;
+}
+.bot-skeleton-bubble {
+  background: var(--goat2-surface-muted);
+  border-radius: var(--radius-bubble);
+  display: block;
+  flex-shrink: 0;
+}
+.bot-skeleton-bubble[data-side="user"] {
+  align-self: flex-end;
+}
+.bot-skeleton-composer-slot {
+  box-sizing: border-box;
+  flex-shrink: 0;
+  margin-inline: auto;
+  max-width: calc(var(--chat-content-max-width, 52rem) + 4px);
+  padding: 0 24px 21px;
+  width: 100%;
+}
+.bot-skeleton-composer {
+  background: var(--surface-bevel-inner);
+  border: 1px solid var(--border-bevel-inner);
+  border-radius: var(--radius-composer);
+  box-sizing: border-box;
+  display: block;
+  height: 76px;
+}
+.bot-thread-panel-skeleton {
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
   height: 100%;
   min-width: 0;
   overflow: hidden;
-  padding: 28px 20px;
+  padding: 16px;
   width: 100%;
 }
 .bot-skeleton-rows {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
+}
+/* The inspector's floor is --surface-page, where the usual bar fill would not show. */
+.bot-skeleton-row,
+.bot-skeleton-face,
+.bot-panel-skeleton-tabs {
+  background: var(--segment-track);
+  display: block;
+  flex-shrink: 0;
 }
 .bot-skeleton-row {
-  background: var(--goat2-surface-subtle);
-  border-radius: calc(var(--radius-control) - 2px);
-  display: block;
-  height: 14px;
-}
-.bot-skeleton-row[data-side="user"] {
-  align-self: flex-end;
-  border-radius: var(--radius-row);
-  height: 30px;
+  border-radius: var(--radius-mark);
+  height: 12px;
 }
 .bot-skeleton-face {
-  align-self: center;
-  background: var(--goat2-surface-subtle);
-  border-radius: 16px;
+  border-radius: var(--radius-card);
   height: 54px;
   width: 54px;
+}
+.bot-panel-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.bot-panel-skeleton-hero {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+  height: 56px;
+  justify-content: center;
+}
+.bot-panel-skeleton-tabs {
+  align-self: center;
+  border-radius: var(--radius-control);
+  height: 34px;
+  width: 181px;
+}
+.bot-panel-skeleton-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 6px;
+}
+.bot-panel-skeleton-card {
+  background: var(--surface-card);
+  border-radius: var(--radius-card);
+  display: block;
+  height: 77px;
+}
+.bot-panel-skeleton-card[data-line] {
+  border-radius: var(--radius-control);
+  height: 42px;
 }
 .bot-visually-hidden {
   border: 0;

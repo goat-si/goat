@@ -1,3 +1,4 @@
+import "../motion/microMotion.css";
 import { useState } from "react";
 import type { LogLine } from "../host/wire.ts";
 import type { ThreadView } from "../host/store.ts";
@@ -31,23 +32,33 @@ export function useSettledLines(view: ThreadView | undefined): SettledLines {
   return { lines: view.lines, replaying: true };
 }
 
+function SkeletonAnswer() {
+  return (
+    <div aria-hidden="true" className="space-y-2.5">
+      <span className="goat2-skeleton-bar h-3.5 w-full" />
+      <span className="goat2-skeleton-bar h-3.5 w-11/12" />
+      <span className="goat2-skeleton-bar h-3.5 w-3/5" />
+    </div>
+  );
+}
+
 /**
  * Stands in for a timeline whose history is still on its way (nothing kept to show yet). Its bars stand in the chat
  * column the rows will fill (CHAT_LANE_PADDING, then v1's `.chat-content-lane`), so the skeleton, the composer and the
- * loaded rows share both edges with the details card open or closed.
+ * loaded rows share both edges with the details card open or closed. An answer, the person's bubble and an answer, as a
+ * conversation ends. The bars rest still and wait a beat, so a fast open never flashes them.
  */
 export function TimelineReplaySkeleton() {
   const t = useWebT();
   return (
-    <div role="status" aria-label={t("thread.loadingAria")} data-timeline-replay-skeleton="" className="flex w-full min-w-0 flex-1 flex-col justify-end pb-6" style={CHAT_LANE_PADDING}>
+    <div role="status" aria-busy="true" aria-label={t("thread.loadingAria")} data-timeline-replay-skeleton="" className="flex w-full min-w-0 flex-1 flex-col justify-end pb-6" style={CHAT_LANE_PADDING}>
       <span className="sr-only">{t("thread.loading")}</span>
-      <div className="chat-content-lane flex flex-col gap-4">
-        {[0, 1, 2].map((index) => (
-          <div key={index} aria-hidden="true" className={index % 2 === 0 ? "ml-auto w-2/5 space-y-2" : "w-4/5 space-y-2"}>
-            <span className="block h-3.5 w-full animate-pulse rounded-sm bg-muted" />
-            <span className="block h-3.5 w-3/4 animate-pulse rounded-sm bg-muted" />
-          </div>
-        ))}
+      <div className="chat-content-lane flex flex-col gap-6" data-goat-skeleton-delay="">
+        <SkeletonAnswer />
+        <div aria-hidden="true" className="ml-auto w-2/5">
+          <span className="goat2-skeleton-bar h-10" style={{ borderRadius: "var(--radius-bubble)" }} />
+        </div>
+        <SkeletonAnswer />
       </div>
     </div>
   );

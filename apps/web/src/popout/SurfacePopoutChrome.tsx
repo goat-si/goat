@@ -268,7 +268,6 @@ function SurfaceLoadingSkeleton({ surface }: { readonly surface: PopoutSurfaceKi
   return (
     <div
       aria-hidden="true"
-      data-goat-skeleton-delay=""
       style={{
         display: "flex",
         flexDirection: "column",
@@ -282,8 +281,6 @@ function SurfaceLoadingSkeleton({ surface }: { readonly surface: PopoutSurfaceKi
           key={index}
           className="goat2-skeleton-bar"
           style={{
-            borderRadius: "var(--radius-mark)",
-            display: "block",
             height: index === 0 ? 14 : 11,
             width,
           }}
@@ -330,8 +327,10 @@ export function SurfacePopoutState({
           padding: 28,
         }}
       >
-        <SurfaceLoadingSkeleton surface={surface} />
-        <p style={{ margin: 0 }}>{label}</p>
+        <div data-goat-skeleton-delay="" style={{ alignItems: "center", display: "flex", flexDirection: "column", gap: 18, width: "100%" }}>
+          <SurfaceLoadingSkeleton surface={surface} />
+          <p style={{ margin: 0 }}>{label}</p>
+        </div>
       </div>
     );
   }

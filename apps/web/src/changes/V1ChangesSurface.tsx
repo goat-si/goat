@@ -41,6 +41,7 @@ import {
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { useWorkspaceMutationRevision } from "../files/hostFiles";
 import { usePullRequestRefreshRevision } from "../state/pullRequests";
+import { DiffPanelChunkSkeleton } from "../components/DiffPanelShell.tsx";
 import { TimelineThreadContext } from "../timeline/threadContext.ts";
 import { useRemoteCheckpointControls } from "../timeline/remoteCheckpointControls.ts";
 import {
@@ -598,25 +599,8 @@ export function V1ChangesSurface({ threadId, cwd, panelCwd, visible }: { threadI
         <TimelineThreadContext.Provider value={threadId}>
           <Suspense
             fallback={
-              <div
-                role="status"
-                aria-busy="true"
-                data-changes-loading-skeleton=""
-                className="flex flex-1 flex-col gap-3 p-3"
-              >
-                <span className="sr-only">{tr("changes.panel.loadingChanges")}</span>
-                <div data-goat-skeleton-delay="" aria-hidden="true" className="flex flex-col gap-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="goat2-skeleton-bar h-6 w-40 rounded-md" />
-                    <span className="goat2-skeleton-bar h-6 w-24 rounded-md" />
-                  </div>
-                  <div className="flex flex-col gap-2 rounded-lg border border-border/60 p-3">
-                    <span className="goat2-skeleton-bar h-3.5 w-48" />
-                    <span className="goat2-skeleton-bar h-3 w-full" />
-                    <span className="goat2-skeleton-bar h-3 w-5/6" />
-                    <span className="goat2-skeleton-bar h-3 w-2/3" />
-                  </div>
-                </div>
+              <div data-changes-loading-skeleton="" className="flex min-h-0 flex-1 flex-col">
+                <DiffPanelChunkSkeleton label={tr("changes.panel.loadingChanges")} />
               </div>
             }
           >

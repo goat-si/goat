@@ -1,6 +1,8 @@
 // Shared single-column (720px) Settings shell, segmented tabs, drill-down rows, and UX-STATE-01 skeletons (IA-RULE-03).
 import { useRef, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { CARD_SURFACE } from "../cardSurface.ts";
 import { useWebT } from "../i18n/index.ts";
+import "../motion/microMotion.css";
 import { FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { SettingsArrowLeftSvg, SettingsChevronRightSvg } from "./settingsNavIcons.tsx";
@@ -70,15 +72,14 @@ export function SettingsSkeleton({
       aria-busy="true"
       aria-live="polite"
       data-settings-skeleton=""
+      data-goat-skeleton-delay=""
       {...dataAttr}
       style={{
         display: "flex",
         flexDirection: "column",
         gap: compact ? 8 : 10,
         padding: compact ? "8px 0" : "12px 14px",
-        borderRadius: compact ? 0 : "var(--radius-control)",
-        backgroundColor: compact ? "transparent" : "var(--surface-well, var(--goat2-surface))",
-        border: compact ? "none" : "1px solid var(--border-subtle, var(--goat2-border))",
+        ...(compact ? {} : CARD_SURFACE),
       }}
     >
       <span style={text(12, MUTED)}>{label}</span>

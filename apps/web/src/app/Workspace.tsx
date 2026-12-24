@@ -1,6 +1,6 @@
 import { useLatestRef, useStableCallback } from "../lib/useLatest.ts";
 // The GOAT 2 workspace: rail, sidebar, top bar, the screen for the open mode, the command palette and the auth gates.
-import { openPaletteProject, startWorkspaceFocus, openArtifactInThreadPanel, useThreadRightPanel, V1ThreadRightPanel, appendArtifactRevisionDraft, closeShortcutsHelp, isDefaultKeybindingCommand, isGoat2RailCustomized, KeyboardShortcutsDialog, openCommandPalette, ProviderUpdatesSidebarAction, RailAccountMenu, RailHostPressureWarning, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, toggleShortcutsHelp, toggleThreadRightPanel, useForgeCapability, usePublishHostProjects, useRailJumpShortcutLabels, useShortcutsHelpOpen, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1InboxSummary, V1Boundary, V1CommandPalette, type RailMoreDestinationEntry } from "../surfaces.shell.ts";
+import { openPaletteProject, startWorkspaceFocus, openArtifactInThreadPanel, useThreadRightPanel, V1ThreadRightPanel, appendArtifactRevisionDraft, closeShortcutsHelp, isDefaultKeybindingCommand, isGoat2RailCustomized, KeyboardShortcutsDialog, openCommandPalette, ProviderUpdatesSidebarAction, RailAccountMenu, RailHostPressureWarning, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, toggleShortcutsHelp, toggleThreadRightPanel, useForgeCapability, usePublishHostProjects, useRailJumpShortcutLabels, useShortcutsHelpOpen, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1InboxSummary, V1Boundary, V1CommandPalette, type RailMoreDestinationEntry } from "../surfaces.shell.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { threadKey } from "../host/threadIdentity.ts";
@@ -58,7 +58,7 @@ import { SETTINGS_ABOUT_PATH, SETTINGS_CHANNELS_PATH, SETTINGS_COMPUTER_USE_PATH
 import { onOpenMediaStudio } from "../media-gen/studio.ts";
 import { useMemoryDreamReview } from "../settings/memory/useMemoryDreamReview.ts";
 import { routineBotOptions } from "../settings/routines/botOptions.ts";
-import { RouteSuspenseFallback } from "../components/RouteSuspenseFallback.tsx";
+import { RouteSidebarPlaceholder, RouteSuspenseFallback } from "../components/RouteSuspenseFallback.tsx";
 import { hasChunkReloadGuard, LazyRouteBoundary, LazyRouteLoaded, workspaceRecoveryRoute } from "../components/LazyRouteBoundary.tsx";
 import { RootErrorBoundary } from "../components/RootErrorBoundary.tsx";
 import { DevImportOfferBanner } from "../onboarding/DevImportOfferBanner.tsx";
@@ -78,7 +78,7 @@ import { MachineCheckDialog } from "../secrets/MachineCheckDialog.tsx";
 import { btn, railTrigger, railCount, useRailDestinationMeta } from "./rail.tsx";
 import { ProactiveDot, useProactiveAttention } from "../bot-home/proactiveAttention.tsx";
 import { HostedFullScreenOverlay, HostedPrimaryHubOfflineBanner, HostedTempSessionCountdown, HostedTopBarActions, hostedAuthGateSnapshot, hostedFullScreenOverlayKind } from "./hostedGate.tsx";
-import { WorkspaceCardSync, WithHostCards, botRowsEqual, Disconnected, DesktopHostDownBanner, WorkspaceStatusBannerFallback } from "./workspaceParts.tsx";
+import { DockedSidebar, WorkspaceCardSync, WithHostCards, botRowsEqual, Disconnected, DesktopHostDownBanner, WorkspaceStatusBannerFallback } from "./workspaceParts.tsx";
 import { BotChatRoute, SplitThreadPaneRoute, TerminalsRoute, ThreadModeRoute, WorkerPanelRoute } from "./workspaceRoutes.tsx";
 import { useModeOverlays } from "./modeOverlays.ts";
 import { HelpDocsDialog, ReportProblemDialog } from "../help/deferredHelpDialogs.ts";
@@ -532,19 +532,11 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       );
     }
     if (!responsiveSidebar.inlineOpen) return null;
-    return (
-      <div data-resizable-sidebar="">
-        {content}
-        <SidebarResizeHandle
-          width={sharedSidebarWidth.width}
-          minWidth={sharedSidebarWidth.minWidth}
-          maxWidth={sharedSidebarWidth.maxWidth}
-          onCommitWidth={sharedSidebarWidth.setWidth}
-          onReset={sharedSidebarWidth.resetWidth}
-        />
-      </div>
-    );
+    return <DockedSidebar size={sharedSidebarWidth}>{content}</DockedSidebar>;
   };
+
+  /** A page whose chunk is on its way keeps the sidebar's column (every page here but Fleet has one). */
+  const pendingSidebar = wrapFrameSidebar(<RouteSidebarPlaceholder />);
 
   // Leaving a bot chat for a connection or settings flow (PRD v3 A4): the chat becomes the return target, so Settings
   // and Routines show a return control back to it while preserving any active ?scopeMachine=.
@@ -752,7 +744,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   let showsDisconnected = false;
   if (ui.mode === "routines") {
     screen = (
-      <LazyRouteBoundary route="routines-content"><Suspense fallback={<P.Frame floor="page" top={renderTopBar(<TopBarTitle>{webT("nav.routines")}</TopBarTitle>, stamp)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><RoutinesMode
+      <LazyRouteBoundary route="routines-content"><Suspense fallback={<P.Frame floor="page" top={renderTopBar(<TopBarTitle>{webT("nav.routines")}</TopBarTitle>, stamp)} rail={rail} sidebar={pendingSidebar} main={<RouteSuspenseFallback />} />}><RoutinesMode
         top={renderTopBar(<TopBarTitle>{webT("nav.routines")}</TopBarTitle>, stamp)}
         rail={rail}
         wrapSidebar={wrapFrameSidebar}
@@ -807,7 +799,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     );
   } else if (ui.mode === "artifacts") {
     screen = (
-      <LazyRouteBoundary route="artifacts-content"><Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("artifacts.nav")}</TopBarTitle>, stamp)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><ArtifactsMode
+      <LazyRouteBoundary route="artifacts-content"><Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("artifacts.nav")}</TopBarTitle>, stamp)} rail={rail} sidebar={pendingSidebar} main={<RouteSuspenseFallback />} />}><ArtifactsMode
         top={renderTopBar(<TopBarTitle>{webT("artifacts.nav")}</TopBarTitle>, stamp)}
         rail={rail}
         wrapSidebar={responsiveSidebar.effectiveOpen ? wrapFrameSidebar : null}
@@ -821,22 +813,22 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   } else if (ui.mode === "media") {
     const mediaTop = renderTopBar(<TopBarTitle>{webT("mediaGen.nav")}</TopBarTitle>, stamp);
     screen = (
-      <LazyRouteBoundary route="media-content"><FeatureSlot slot="thread.stage" context={MEDIA_STAGE_SLOT} failure="throw" pending={<P.Frame top={mediaTop} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}
+      <LazyRouteBoundary route="media-content"><FeatureSlot slot="thread.stage" context={MEDIA_STAGE_SLOT} failure="throw" pending={<P.Frame top={mediaTop} rail={rail} sidebar={pendingSidebar} main={<RouteSuspenseFallback />} />}
         frame={(content) => <P.Frame top={mediaTop} rail={rail} sidebar={null} main={content} />} loaded={<LazyRouteLoaded route="media-content" />}
         props={{ top: mediaTop, rail, wrapSidebar: responsiveSidebar.effectiveOpen ? wrapFrameSidebar : null, layout: stageLayout, openSettings: (path) => setUi((s) => ({ mode: "settings", settingsPath: path, settingsSearch: withPreservedScope(s.settingsSearch) })) }} /></LazyRouteBoundary>
     );
   } else if (ui.mode === "pulls") {
     screen = (
-      <LazyRouteBoundary route="pulls-content"><Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.pullRequests")}</TopBarTitle>, stamp)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><PullsMode rail={rail} top={renderTopBar(<TopBarTitle>{webT("nav.pullRequests")}</TopBarTitle>, stamp)} wrapSidebar={wrapFrameSidebar} projects={projects} projectsUnavailable={projectsUnavailable} onExit={() => setUi({ mode: "threads" })} onOpenSourceControl={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_PROJECTS_GIT_PATH, settingsSearch: withPreservedScope(s.settingsSearch) }))} /><LazyRouteLoaded route="pulls-content" /></Suspense></LazyRouteBoundary>
+      <LazyRouteBoundary route="pulls-content"><Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.pullRequests")}</TopBarTitle>, stamp)} rail={rail} sidebar={pendingSidebar} main={<RouteSuspenseFallback />} />}><PullsMode rail={rail} top={renderTopBar(<TopBarTitle>{webT("nav.pullRequests")}</TopBarTitle>, stamp)} wrapSidebar={wrapFrameSidebar} projects={projects} projectsUnavailable={projectsUnavailable} onExit={() => setUi({ mode: "threads" })} onOpenSourceControl={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_PROJECTS_GIT_PATH, settingsSearch: withPreservedScope(s.settingsSearch) }))} /><LazyRouteLoaded route="pulls-content" /></Suspense></LazyRouteBoundary>
     );
   } else if (ui.mode === "usage") {
     screen = (
-      <LazyRouteBoundary route="usage-content"><Suspense fallback={<P.Frame floor="page" top={renderTopBar(<TopBarTitle>{webT("nav.usage")}</TopBarTitle>)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><WithHostCards render={(cards) => <UsageMode setUi={setUi} rail={rail} wrapSidebar={wrapFrameSidebar} cards={cards} bots={rows}
+      <LazyRouteBoundary route="usage-content"><Suspense fallback={<P.Frame floor="page" top={renderTopBar(<TopBarTitle>{webT("nav.usage")}</TopBarTitle>)} rail={rail} sidebar={pendingSidebar} main={<RouteSuspenseFallback />} />}><WithHostCards render={(cards) => <UsageMode setUi={setUi} rail={rail} wrapSidebar={wrapFrameSidebar} cards={cards} bots={rows}
         top={renderTopBar(<TopBarTitle>{webT("nav.usage")}</TopBarTitle>)} />} /><LazyRouteLoaded route="usage-content" /></Suspense></LazyRouteBoundary>
     );
   } else if (ui.mode === "inbox") {
     screen = (
-      <LazyRouteBoundary route="inbox-content"><Suspense fallback={<P.Frame floor="page" top={renderTopBar(<TopBarTitle>{webT("nav.inbox")}</TopBarTitle>, stamp)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><InboxMode
+      <LazyRouteBoundary route="inbox-content"><Suspense fallback={<P.Frame floor="page" top={renderTopBar(<TopBarTitle>{webT("nav.inbox")}</TopBarTitle>, stamp)} rail={rail} sidebar={pendingSidebar} main={<RouteSuspenseFallback />} />}><InboxMode
         top={renderTopBar(<TopBarTitle>{webT("nav.inbox")}</TopBarTitle>, stamp)}
         rail={rail}
         wrapSidebar={responsiveSidebar.effectiveOpen ? wrapFrameSidebar : null}
@@ -852,7 +844,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       /><LazyRouteLoaded route="inbox-content" /></Suspense></LazyRouteBoundary>
     );
   } else if (ui.mode === "settings") {
-    screen = <Suspense fallback={<P.Frame floor="page" top={renderTopBar(<TopBarTitle>{webT("nav.settings")}</TopBarTitle>)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}>
+    screen = <Suspense fallback={<P.Frame floor="page" top={renderTopBar(<TopBarTitle>{webT("nav.settings")}</TopBarTitle>)} rail={rail} sidebar={pendingSidebar} main={<RouteSuspenseFallback />} />}>
       <WithHostCards render={(cards) => <SettingsRouteContent ui={ui} setUi={setUi} rail={rail} renderTopBar={renderTopBar} responsiveSidebar={responsiveSidebar}
         wrapFrameSidebar={wrapFrameSidebar} settingsHash={settingsHash} setSettingsHash={setSettingsHash} railCustomized={railCustomized}
         rows={rows} cards={cards} memoryReviewPending={dreamReview.proposal !== null} recoveryRoute={recoveryRoute} />} />
