@@ -183,11 +183,15 @@ final class Build32ComposerModelNameTests: XCTestCase {
             same = next == last ? same + 1 : 0
             last = next
         }
+        guard same == 3 else { throw NeverStill() }
         return last
     }
 
+    private struct NeverStill: Error {}
+
     static func picture(_ view: some View, height: CGFloat = 180, scheme: ColorScheme = .light) throws -> Data {
-        let palette = GoatColorPalette.resolved(for: scheme), size = CGSize(width: 402, height: height)
+        // The colours of the running app, not those of the plain light and dark palettes.
+        let palette = SettingsPreferenceDocument().rootPalette(host: nil, scheme: scheme), size = CGSize(width: 402, height: height)
         let root = view.frame(width: size.width, height: size.height, alignment: .bottom).background(palette.screen.color)
             .environment(\.goatPalette, palette).environment(\.colorScheme, scheme).environment(\.locale, Locale(identifier: "en"))
         #if canImport(UIKit)

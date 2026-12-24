@@ -59,6 +59,21 @@ final class Build32GoalSheetTests: XCTestCase {
         XCTAssertNotEqual(plain, other, "the tokens are not there")
     }
 
+    /// Two buttons share the width only when the longer label fits its half.
+    func testTheButtonsStandBelowEachOtherWhenTheLongerLabelDoesNotFitItsHalf() throws {
+        func height(_ first: CGFloat, _ second: CGFloat) -> CGFloat {
+            func button(_ width: CGFloat) -> some View { Color.gray.frame(width: width, height: 44).frame(maxWidth: .infinity) }
+            let row = EqualWidthButtonRow { button(first); button(second) }.frame(width: 208)
+            #if canImport(UIKit)
+            return UIHostingController(rootView: row).sizeThatFits(in: CGSize(width: 208, height: 1_000)).height
+            #else
+            return NSHostingView(rootView: row).fittingSize.height
+            #endif
+        }
+        XCTAssertEqual(height(60, 100), 44, accuracy: 0.5)
+        XCTAssertEqual(height(60, 120), 96, accuracy: 0.5, "both would fit side by side, but not with equal widths")
+    }
+
     /// Opt-in pictures in both palettes. Set GOAT_SNAPSHOT_DIR to write them.
     func testWriteGoalSheetPictures() async throws {
         guard let path = ProcessInfo.processInfo.environment["GOAT_SNAPSHOT_DIR"], !path.isEmpty else {
@@ -88,7 +103,27 @@ final class Build32GoalSheetTests: XCTestCase {
                 XCTAssertLessThanOrEqual(button.maxY, objective.minY, word)
                 XCTAssertLessThan(button.maxY, 426, "\(word) is on the lower half of the screen, which a half open sheet does not show")
             }
-            XCTAssertLessThanOrEqual(try XCTUnwrap(frame { $0.contains("433K") || $0.contains("433k") }).maxY, objective.minY)
+            XCTAssertLessThanOrEqual(try XCTUnwrap(frame { $0.contains("433k") }).maxY, objective.minY)
+            screen.close()
+        }
+    }
+
+    func testLargeTextAndLongWordsPutTheButtonsBelowEachOther() async throws {
+        for (size, language, resume, clear, isRow) in [
+            (DynamicTypeSize.large, "en", "Resume", "Clear goal", true), (.accessibility3, "en", "Resume", "Clear goal", false),
+            (.xxxLarge, "fr", "Reprendre", "Effacer l’objectif", false),
+        ] {
+            let screen = Build23Screen(sheet(try await loaded("paused")).environment(\.dynamicTypeSize, size).environment(\.locale, Locale(identifier: language)))
+            func frame(_ word: String) -> CGRect? { screen.elements.first { $0.accessibilityLabel == word }?.accessibilityFrame }
+            await screen.settle { frame(clear) != nil }
+            let first = try XCTUnwrap(frame(resume), language), second = try XCTUnwrap(frame(clear), language)
+            if isRow {
+                XCTAssertEqual(first.minY, second.minY, accuracy: 0.5)
+                XCTAssertEqual(first.width, second.width, accuracy: 0.5)
+            } else {
+                XCTAssertGreaterThanOrEqual(second.minY, first.maxY, "\(language) \(size)")
+                XCTAssertGreaterThan(second.width, 300)
+            }
             screen.close()
         }
     }

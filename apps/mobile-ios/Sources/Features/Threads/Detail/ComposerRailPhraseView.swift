@@ -58,7 +58,7 @@ struct ComposerRailPhraseView: View {
         case .effort(let word):
             // A long model name gives way first.
             Text(word)
-                .font(.system(size: 12, weight: .medium))
+                .font(.caption.weight(.medium))
                 .foregroundStyle(palette.foregroundMuted.color)
                 .lineLimit(1)
                 .layoutPriority(1)

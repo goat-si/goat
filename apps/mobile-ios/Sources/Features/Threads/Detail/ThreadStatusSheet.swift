@@ -8,6 +8,8 @@ struct ThreadStatusSheet: View {
     let destinations: ThreadChromeDestinations
     @State private var agents: ThreadAgentsViewModel
     @State private var goalControls: ThreadGoalControls
+    /// The last button pressed was the one of Persistence mode, so a failure is shown there.
+    @State private var pressedPersistence = false
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     @Environment(\.dismiss) private var dismiss
@@ -31,8 +33,8 @@ struct ThreadStatusSheet: View {
                     if let persistence = viewModel.persistenceState { persistenceSection(persistence) }
                     agentsSection
                     if !floating.tasks.isEmpty { tasksSection }
-                    // With a goal it stands below the goal's buttons.
-                    if viewModel.turnControl.control.goal == nil, let error = viewModel.turnControl.actionError { errorText(error) }
+                    // Else it stands below the button that failed.
+                    if viewModel.turnControl.control.goal == nil, !showsErrorInPersistence, let error = viewModel.turnControl.actionError { errorText(error) }
                     if let error = floating.backgroundStopFailure { errorText("\(copy.stopFailed): \(error)") }
                     if let error = agents.stopFailure { errorText("\(copy.stopFailed): \(error)") }
                 }
@@ -62,13 +64,15 @@ struct ThreadStatusSheet: View {
 
     // MARK: Goal
 
+    private var showsErrorInPersistence: Bool { pressedPersistence && viewModel.persistenceState != nil }
+
     /// The objective can be pages long, so what the goal used and its buttons come before it.
     private func goalSection(_ goal: ThreadProviderGoalSnapshot) -> some View {
         section(copy.goalTitle) {
             Text(copy.state(of: goal, isWorking: viewModel.isStreamingActive)).font(.subheadline.weight(.semibold)).foregroundStyle(palette.foreground.color)
             goalUsage(goal)
             if goalControls.isAvailable { goalButtons }
-            if let error = viewModel.turnControl.actionError { errorText(error) }
+            if !showsErrorInPersistence, let error = viewModel.turnControl.actionError { errorText(error) }
             Text(goal.objective)
                 .font(.subheadline)
                 .foregroundStyle(palette.foreground.color)
@@ -101,14 +105,13 @@ struct ThreadStatusSheet: View {
     }
 
     private var goalButtons: some View {
-        let buttons = Group {
-            if goalControls.canPause { filledButton(copy.pause) { await viewModel.perform(.pauseGoal) } }
-            if goalControls.canResume { filledButton(copy.resume) { await viewModel.perform(.resumeGoal) } }
-            filledButton(copy.clear, isDanger: true) { goalControls.askToClear() }
-        }
-        return ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) { buttons }.lineLimit(1)
-            VStack(spacing: 8) { buttons }
+        EqualWidthButtonRow {
+            if goalControls.canPause { ThreadStatusFilledButton(title: copy.pause) { await perform(.pauseGoal) } }
+            if goalControls.canResume { ThreadStatusFilledButton(title: copy.resume) { await perform(.resumeGoal) } }
+            ThreadStatusFilledButton(title: copy.clear, isDanger: true) {
+                pressedPersistence = false
+                goalControls.askToClear()
+            }
         }
         .disabled(viewModel.turnControl.busyAction != nil)
         .opacity(viewModel.turnControl.busyAction == nil ? 1 : 0.5)
@@ -120,11 +123,17 @@ struct ThreadStatusSheet: View {
             Text(copy.persistence(state)).font(.subheadline).foregroundStyle(palette.foreground.color)
             if viewModel.canControlPersistence {
                 button(state == .paused ? copy.resume : copy.pause) {
-                    await viewModel.perform(state == .paused ? .resumePersistence : .pausePersistence)
+                    await perform(state == .paused ? .resumePersistence : .pausePersistence, isPersistence: true)
                 }
                 .disabled(viewModel.turnControl.busyAction != nil)
             }
+            if showsErrorInPersistence, let error = viewModel.turnControl.actionError { errorText(error) }
         }
+    }
+
+    private func perform(_ action: ThreadTurnAction, isPersistence: Bool = false) async {
+        pressedPersistence = isPersistence
+        await viewModel.perform(action)
     }
 
     // MARK: Agents and tasks
@@ -216,19 +225,6 @@ struct ThreadStatusSheet: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-    }
-
-    private func filledButton(_ title: String, isDanger: Bool = false, _ action: @escaping @MainActor () async -> Void) -> some View {
-        Button { Task { await action() } } label: {
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(isDanger ? palette.danger.color : palette.foreground.color)
-                .padding(.horizontal, 12)
-                .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
-                .background(palette.groupedCard.color, in: Capsule())
-                .contentShape(Capsule())
-        }
-        .buttonStyle(GoatPlainChromeButtonStyle())
     }
 
     private func note(_ text: String) -> some View { Text(text).font(.footnote).foregroundStyle(palette.foregroundMuted.color) }

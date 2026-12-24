@@ -105,7 +105,7 @@ extension Build30StreamingFeedTests {
             var widths: [CGFloat] = []
             for text in ["", "one\ntwo\nthree"] {
                 let screen = Build23Screen(try await Build32ComposerModelNameTests.view(composer, text: text))
-                try await settle(0.5)
+                await screen.settle { screen.elements.contains { $0.accessibilityLabel?.contains("Gemini Neon") == true } }
                 let button = try XCTUnwrap(screen.elements.first { $0.accessibilityLabel?.contains("Gemini Neon") == true }, "\(composer) \(text.count)")
                 XCTAssertGreaterThanOrEqual(button.accessibilityFrame.height, 44)
                 XCTAssertGreaterThanOrEqual(button.accessibilityFrame.width, 44)
@@ -125,7 +125,7 @@ extension Build30StreamingFeedTests {
         for composer in Build32ComposerModelNameTests.Composer.allCases {
             let view = try await Build32ComposerModelNameTests.view(composer, text: "one\ntwo", words: words)
             let screen = Build23Screen(view.frame(width: 320))
-            try await settle(0.5)
+            await screen.settle { screen.elements.contains { $0.accessibilityLabel?.contains(words.model) == true } }
             let button = try XCTUnwrap(screen.elements.first { $0.accessibilityLabel?.contains(words.model) == true }).accessibilityFrame
             let row = screen.elements.map(\.accessibilityFrame).filter { abs($0.midY - button.midY) < 4 && $0.minX > button.minX + 1 }
             XCTAssertFalse(row.isEmpty, "\(composer): the microphone or Send is missing")
