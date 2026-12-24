@@ -1,9 +1,12 @@
 package si.goat.mobile.features.richcontent.markdown
 
+import si.goat.mobile.designsystem.theme.GoatMarkTheme
+import si.goat.mobile.designsystem.theme.LocalGoatMarks
 import si.goat.mobile.features.richcontent.RichContentWebLinks
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
@@ -23,6 +26,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.withLink
@@ -32,6 +36,9 @@ import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.richcontent.RichContentScope
+import si.goat.mobile.features.richcontent.marks.InlineMark
+import si.goat.mobile.features.richcontent.marks.describeInlineMarks
+import si.goat.mobile.features.richcontent.marks.drawInlineMarks
 import si.goat.mobile.features.richcontent.math.INLINE_MATH_ID_PREFIX
 import si.goat.mobile.features.richcontent.math.NativeMathBlock
 import si.goat.mobile.navigation.GoatDeepLink
@@ -59,6 +66,8 @@ internal fun MarkdownText(
     inline: RustRichMarkdownText? = null,
 ) {
     val colors = GoatTheme.colors
+    val marks = LocalGoatMarks.current
+    val markLook = remember(marks, colors) { { mark: InlineMark -> marks.look(mark, colors) } }
     val context = LocalContext.current
     val navigator = LocalGoatNavigator.current
     val scope = LocalRichContentScope.current
@@ -66,8 +75,8 @@ internal fun MarkdownText(
     val mathEnabled = LocalDocumentMathRendering.current ?: scope?.mathRenderingEnabled ?: true
     var unavailableThread by remember { mutableStateOf<ThreadLinkTarget?>(null) }
     val lookups = rememberCoroutineScope()
-    val annotated = remember(text, inline, colors, allowFileLinks, navigator, scope, mathEnabled, tableCell) {
-        val inlineColors = InlineMarkdownColors(colors.link, colors.foreground, colors.groupedCard)
+    val annotated = remember(text, inline, colors, markLook, allowFileLinks, navigator, scope, mathEnabled, tableCell) {
+        val inlineColors = InlineMarkdownColors(colors.link, colors.foreground, colors.groupedCard, markLook)
         val canOpenThreadLink = { threadId: String -> navigator.canOpenThreadLink(threadId, scope?.environmentId) }
         val parsed = if (inline != null) {
             RustRichMarkdownBridge.richTextToAnnotatedString(
@@ -92,7 +101,7 @@ internal fun MarkdownText(
             openMarkdownLink(context, navigator, scope, href, lookups) { target -> unavailableThread = target }
         }
     }
-    val content: @Composable (Modifier) -> Unit = { contentModifier -> InlineMarkdownText(annotated, style, contentModifier) }
+    val content: @Composable (Modifier) -> Unit = { contentModifier -> InlineMarkdownText(annotated, style, markLook, contentModifier) }
     if (LocalInsideSelectionContainer.current) {
         content(modifier)
     } else {
@@ -119,11 +128,11 @@ internal fun MarkdownText(
 
 /** Styled inline text. A line grows for a tall formula, and a formula wider than the text gets a scrolling line of its own. */
 @Composable
-private fun InlineMarkdownText(annotated: AnnotatedString, style: TextStyle, modifier: Modifier) {
+private fun InlineMarkdownText(annotated: AnnotatedString, style: TextStyle, markLook: (InlineMark) -> GoatMarkTheme.Look?, modifier: Modifier) {
     val inlineContent = rememberRichMarkdownInlineContent(annotated, style, GoatTheme.colors)
     val hasMath = remember(annotated) { annotated.hasStringAnnotations(INLINE_MATH_TAG, 0, annotated.length) }
     if (!hasMath) {
-        Text(annotated, style = style, inlineContent = inlineContent, modifier = modifier)
+        MarkedText(annotated, style, inlineContent, markLook, modifier)
         return
     }
     val density = LocalDensity.current
@@ -139,7 +148,7 @@ private fun InlineMarkdownText(annotated: AnnotatedString, style: TextStyle, mod
         val expanding = remember(text, style, inlineContent, measurer, density) {
             expandLinesForTallFormulas(text, style, inlineContent, measurer, density)
         }
-        Text(expanding.text, style = expanding.style, inlineContent = inlineContent, modifier = textModifier)
+        MarkedText(expanding.text, expanding.style, inlineContent, markLook, textModifier)
     }
     val only = pieces.singleOrNull()
     if (only is MathFlowPiece.Prose) {
@@ -154,6 +163,25 @@ private fun InlineMarkdownText(annotated: AnnotatedString, style: TextStyle, mod
             }
         }
     }
+}
+
+/** Text with its marks drawn behind it. */
+@Composable
+private fun MarkedText(
+    text: AnnotatedString,
+    style: TextStyle,
+    inlineContent: Map<String, InlineTextContent>,
+    markLook: (InlineMark) -> GoatMarkTheme.Look?,
+    modifier: Modifier,
+) {
+    val layout = remember { mutableStateOf<TextLayoutResult?>(null) }
+    Text(
+        text,
+        style = style,
+        inlineContent = inlineContent,
+        onTextLayout = { layout.value = it },
+        modifier = modifier.describeInlineMarks(text).drawInlineMarks(text, markLook) { layout.value },
+    )
 }
 
 internal fun canOpenMarkdownFileLinks(navigator: GoatNavigator, scope: RichContentScope?): Boolean =

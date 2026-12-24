@@ -13,6 +13,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import si.goat.mobile.designsystem.theme.GoatColorTokens
+import si.goat.mobile.designsystem.theme.GoatMarkTheme
+import si.goat.mobile.features.richcontent.marks.InlineMark
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
+import si.goat.mobile.features.richcontent.marks.withInlineMarks
 import si.goat.mobile.features.threads.composer.ComposerInlineTokenPalette
 import si.goat.mobile.features.threads.composer.ComposerInlineTokenType
 import si.goat.mobile.features.threads.composer.ComposerInlineTokens
@@ -301,8 +305,9 @@ internal fun buildInlineMarkdownPresentation(
     allowLeadingSlashCommand: Boolean = false,
     /** Where a web address opens. Without it the system browser does. */
     onOpenUrl: ((String) -> Unit)? = null,
+    markLook: (InlineMark) -> GoatMarkTheme.Look? = { null },
 ): InlineMarkdownPresentation {
-    val tokens = parseInlineMarkdownTokens(raw)
+    val tokens = parseInlineMarkdownTokens(InlineMarkScanner.guardingEscapes(raw))
     val externalLinkStyles = TextLinkStyles(
         style = SpanStyle(color = colors.link, textDecoration = TextDecoration.Underline),
     )
@@ -328,7 +333,7 @@ internal fun buildInlineMarkdownPresentation(
             onOpenUrl = onOpenUrl,
         )
     }
-    return InlineMarkdownPresentation(annotated = annotated, threadChips = chips)
+    return InlineMarkdownPresentation(annotated = annotated.withInlineMarks(markLook, drawsShapes = false), threadChips = chips)
 }
 
 internal fun AnnotatedString.Builder.appendInlineTokens(

@@ -65,6 +65,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 
 private val COLLAPSED_DESCRIPTION_HEIGHT = 240.dp
 
@@ -446,7 +447,7 @@ private fun buildInlineAnnotatedString(
 ): AnnotatedString {
     val colors = GoatTheme.colors
     val spans = remember(text, provider, changeRequestUrl) {
-        PullRequestMarkdownLogic.parseInline(text, provider, changeRequestUrl)
+        PullRequestMarkdownLogic.parseInline(InlineMarkScanner.strip(text), provider, changeRequestUrl)
     }
     return buildAnnotatedString {
         spans.forEach { span ->
