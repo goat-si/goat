@@ -2,6 +2,7 @@
 //! the ones every other client gets.
 
 use goat2_contracts::{ClientFrame, CloudAgentControl, CloudAgentRequest, CommandError};
+use goat2_host_core::projects::repository_identity::repository_key_from_remote;
 use goat2_host_ports::mcp::cloud::{CloudStep, is_write, step};
 use goat2_host_ports::mcp::failure_classes;
 
@@ -140,23 +141,26 @@ fn money(cents: u32) -> String {
     format!("{}.{:02} US dollars", cents / 100, cents % 100)
 }
 
-/// One line of an agent's text for the card.
+/// An agent's value for the card. Only what ids and addresses are made of stays, so a value cannot read as another line of the card.
 fn card_text(text: &str) -> String {
-    let line: String = text.chars().filter(|c| !c.is_control()).collect();
-    clamp_chars(&line, CARD_TEXT_CHARS)
+    let plain = |c: char| {
+        if c.is_alphanumeric() || "-_.:/@+".contains(c) {
+            c
+        } else {
+            '?'
+        }
+    };
+    clamp_chars(
+        &text.chars().map(plain).collect::<String>(),
+        CARD_TEXT_CHARS,
+    )
 }
 
-/// The host and path of a repository, such as `github.com/acme/app`. Nothing else of the address reaches the card.
-fn repo_name(address: Option<&str>) -> String {
-    let Some(address) = address else {
-        return "a folder without a remote".to_owned();
-    };
-    match url::Url::parse(address) {
-        Ok(url) => {
-            let path = url.path().trim_matches('/').trim_end_matches(".git");
-            card_text(&format!("{}/{path}", url.host_str().unwrap_or_default()))
-        }
-        Err(_) => "an address that cannot be read".to_owned(),
+/// The repository as the runtime names it, such as `github.com/acme/app`. No sign-in data of the address reaches the card.
+pub(super) fn repo_name(address: Option<&str>) -> String {
+    match address {
+        Some(address) => card_text(&repository_key_from_remote(address)),
+        None => "a folder without a remote".to_owned(),
     }
 }
 

@@ -30,6 +30,18 @@ impl CloudSessionAction {
         matches!(self, Self::Wake | Self::RaiseBudget)
     }
 
+    /// Doing it twice can cost money twice.
+    pub(super) const fn costs_money(self) -> bool {
+        matches!(self.confirm(), Some(CloudActionConfirm::CostsMoney))
+    }
+
+    /// The action of a code, or nothing for a code this version does not know.
+    pub fn from_code(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|action| {
+            serde_json::to_value(action).is_ok_and(|value| value.as_str() == Some(code))
+        })
+    }
+
     const fn confirm(self) -> Option<CloudActionConfirm> {
         match self {
             Self::Wake | Self::RaiseBudget | Self::KeepAwake => {

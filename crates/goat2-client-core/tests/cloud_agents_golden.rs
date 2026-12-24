@@ -1,8 +1,9 @@
 //! The shared cases of the cloud agents rules, replayed here, through the FFI, in Swift and in Kotlin.
 
 use goat2_client_core::domains::cloud_agents::{
-    CloudStepOutcome, cloud_agent_request, cloud_agents_available, cloud_cost_limit_cents,
-    cloud_refresh_settles, cloud_step_outcome, project_cloud_agents, project_cloud_preflight,
+    CloudSessionAction, CloudStepOutcome, cloud_agent_request, cloud_agents_available,
+    cloud_cost_limit_cents, cloud_refresh_settles, cloud_step_outcome, project_cloud_agents,
+    project_cloud_preflight,
 };
 use serde_json::{Value, json};
 
@@ -56,8 +57,9 @@ fn every_shared_case_holds() {
         );
     }
     for case in cases(&fixture, "outcomes") {
+        let action = CloudSessionAction::from_code(case["action"].as_str().expect("action"));
         let held = case["held"].as_str().map(CloudStepOutcome::from_code);
-        let outcome = cloud_step_outcome(case["code"].as_str(), held);
+        let outcome = cloud_step_outcome(action, case["code"].as_str(), held);
         assert_eq!(json!(outcome), case["expect"], "{case}");
         assert_eq!(json!(outcome.as_str()), case["expect"], "{case}");
     }

@@ -297,3 +297,27 @@ fn every_kind_of_answer_has_a_readable_form() {
         "devinCloud  account d1\n  github.com/acme/app  missing  https://example.com/fix\n  account d2 reaches every repository"
     );
 }
+
+/// A file that cannot be used stops the command before it reaches a host.
+#[tokio::test]
+async fn a_prompt_file_is_checked_before_anything_is_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("prompt.txt");
+    let line = format!(
+        "cloud start --provider devin --prompt-file {}",
+        file.display()
+    );
+    let command = parsed(&line).unwrap();
+    let mut codes = Vec::new();
+    for text in [None, Some(""), Some("Fix the parser")] {
+        if let Some(text) = text {
+            std::fs::write(&file, text).unwrap();
+        }
+        let output = execute_output(dir.path(), &command, true).await;
+        let printed: Value = serde_json::from_str(&output.stdout).unwrap();
+        codes.push(printed["code"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(codes[..2], ["invalid_arguments", "invalid_arguments"]);
+    // The last one is good and only lacks a host.
+    assert_ne!(codes[2], "invalid_arguments");
+}

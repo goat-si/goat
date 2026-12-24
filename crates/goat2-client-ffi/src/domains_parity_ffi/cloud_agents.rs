@@ -3,9 +3,9 @@
 use std::panic::catch_unwind;
 
 use goat2_client_core::domains::cloud_agents::{
-    CLOUD_AGENTS_SCHEMA_VERSION, CloudAgentsError, CloudStepOutcome, cloud_agent_request,
-    cloud_agents_available, cloud_cost_limit_cents, cloud_refresh_settles, cloud_step_outcome,
-    project_cloud_agents, project_cloud_preflight,
+    CLOUD_AGENTS_SCHEMA_VERSION, CloudAgentsError, CloudSessionAction, CloudStepOutcome,
+    cloud_agent_request, cloud_agents_available, cloud_cost_limit_cents, cloud_refresh_settles,
+    cloud_step_outcome, project_cloud_agents, project_cloud_preflight,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -69,12 +69,18 @@ pub fn cloud_agent_request_json(step_json: String) -> String {
     })
 }
 
-/// What a failed step means, from the `code` of its error, as `refused`, `unknown` or `lost`. `held` is the outcome of an earlier try with the
-/// same request id. A refused step gives its id up. The others keep it until [cloud_agents_refresh_settles].
+/// What a failed step means, from the `code` of its error, as `refused`, `repeatable`, `unknown` or `lost`. `held` is the outcome of an
+/// earlier try with the same request id. A refused or repeatable step gives its id up. The others keep it until
+/// [cloud_agents_refresh_settles].
 #[uniffi::export]
-pub fn cloud_agents_step_outcome(code: Option<String>, held: Option<String>) -> String {
+pub fn cloud_agents_step_outcome(
+    action: String,
+    code: Option<String>,
+    held: Option<String>,
+) -> String {
+    let action = CloudSessionAction::from_code(&action);
     let held = held.as_deref().map(CloudStepOutcome::from_code);
-    catch_unwind(|| cloud_step_outcome(code.as_deref(), held))
+    catch_unwind(|| cloud_step_outcome(action, code.as_deref(), held))
         .unwrap_or(CloudStepOutcome::Lost)
         .as_str()
         .to_owned()
@@ -139,7 +145,11 @@ mod tests {
         }
         for case in fixture["outcomes"].as_array().expect("cases") {
             let text = |key: &str| case[key].as_str().map(str::to_owned);
-            let outcome = cloud_agents_step_outcome(text("code"), text("held"));
+            let outcome = cloud_agents_step_outcome(
+                text("action").expect("action"),
+                text("code"),
+                text("held"),
+            );
             assert_eq!(json!(outcome), case["expect"], "{case}");
         }
         for case in fixture["settles"].as_array().expect("cases") {

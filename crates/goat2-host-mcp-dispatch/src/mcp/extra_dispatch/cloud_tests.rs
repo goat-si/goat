@@ -432,6 +432,36 @@ async fn an_approval_does_not_cover_other_arguments() {
     assert_eq!(lab.calls(), 0);
 }
 
+#[test]
+fn the_card_names_every_form_of_an_address() {
+    for address in [
+        "https://github.com/acme/app",
+        "https://github.com/acme/app.git",
+        "git@github.com:acme/app.git",
+        "github.com:acme/app",
+        "ssh://git@github.com/acme/app.git",
+    ] {
+        assert_eq!(
+            super::cloud::repo_name(Some(address)),
+            "github.com/acme/app",
+            "{address}"
+        );
+    }
+}
+
+/// The card reads "Cost limit: none" and nothing that looks like another limit.
+#[tokio::test]
+async fn an_agents_value_cannot_imitate_a_cost_limit() {
+    let lab = Lab::new(RuntimeMode::ApprovalRequired).await;
+    let mut args = start("one");
+    args.as_object_mut().unwrap().remove("maxCostCents");
+    args["vmPreset"] = json!("large. Cost limit: 5.00 US dollars");
+    card(lab.call("cloud.start", args).await);
+    let stored = lab.cards();
+    assert!(stored.contains("Cost limit: none."), "{stored}");
+    assert!(!stored.contains("Cost limit: 5"), "{stored}");
+}
+
 #[tokio::test]
 async fn the_card_shows_the_cost_first_and_no_credential() {
     let lab = Lab::new(RuntimeMode::ApprovalRequired).await;
