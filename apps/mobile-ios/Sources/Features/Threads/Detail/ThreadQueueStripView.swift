@@ -140,7 +140,7 @@ struct ThreadQueueStripView: View {
 
             HStack(spacing: 2) {
                 if controls.canPromoteToSteer {
-                    iconButton("arrow.turn.left.up", label: "Steer now", disabled: false) {
+                    iconButton("arrow.turn.left.up", label: GoatL10n.sourceText("Steer now"), disabled: false) {
                         Task { _ = await viewModel.promoteQueuedMessageToSteer(id: input.inputID) }
                     }
                 }

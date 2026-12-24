@@ -25,7 +25,7 @@ public struct FileBreadcrumbItem: Identifiable, Sendable, Equatable, Hashable {
     }
 
     public static func breadcrumbs(for directoryPath: String) -> [FileBreadcrumbItem] {
-        var result = [FileBreadcrumbItem(path: "", title: "Workspace")]
+        var result = [FileBreadcrumbItem(path: "", title: GoatL10n.sourceText("Workspace"))]
         let parts = directoryPath.split(separator: "/").map(String.init)
         var current = ""
         for part in parts {
@@ -40,13 +40,13 @@ public struct FileBreadcrumbItem: Identifiable, Sendable, Equatable, Hashable {
 public enum WorkspacePathValidator {
     public static func validateRelativePath(_ path: String, allowEmpty: Bool) -> String? {
         if path.isEmpty {
-            return allowEmpty ? nil : "Path cannot be empty."
+            return allowEmpty ? nil : GoatL10n.sourceText("Path cannot be empty.")
         }
         if path.contains("\0")
             || path.contains("\\")
             || path.hasPrefix("/")
             || path.split(separator: "/").contains("..") {
-            return "Invalid workspace path '\(path)': traversal rejected."
+            return GoatL10n.sourceText("Invalid workspace path '\(path)': traversal rejected.")
         }
         return nil
     }

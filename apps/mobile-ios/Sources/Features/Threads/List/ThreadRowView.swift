@@ -380,13 +380,13 @@ struct ThreadRowView: View, Equatable {
                 // RN redraws the label when it next changes (`lib/time.ts:32-44`), paused while row is offscreen, tab hidden, or backgrounded (OPT-19).
                 if shouldTick {
                     TimelineView(ThreadRelativeTimeSchedule(since: thread.updatedAt)) { context in
-                        Text(ThreadRelativeTime.label(since: thread.updatedAt, now: context.date))
+                        Text(ThreadRelativeTime.label(since: thread.updatedAt, now: context.date, locale: effectiveLocale))
                             .font(.footnote)
                             .foregroundStyle(palette.foregroundMuted.color)
                             .goatTabularDigits()
                     }
                 } else {
-                    Text(ThreadRelativeTime.label(since: thread.updatedAt, now: Date()))
+                    Text(ThreadRelativeTime.label(since: thread.updatedAt, now: Date(), locale: effectiveLocale))
                         .font(.footnote)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .goatTabularDigits()
@@ -461,14 +461,14 @@ struct ThreadRowView: View, Equatable {
             return snoozeWakeLabel
         }
         return row.lifecycle.snoozedUntil.map {
-            GoatMobileiOSCore.snoozeWakeLabel(until: $0, now: Date(), calendar: .current)
+            GoatMobileiOSCore.snoozeWakeLabel(until: $0, now: Date(), calendar: .current, locale: effectiveLocale)
         }
     }
 
     private var accessibilityLabel: String {
         ThreadRowTrailing.accessibilityLabel(
             row,
-            timeLabel: ThreadRelativeTime.label(since: thread.updatedAt, now: Date()),
+            timeLabel: ThreadRelativeTime.label(since: thread.updatedAt, now: Date(), locale: effectiveLocale),
             snoozeWakeLabel: resolvedSnoozeWakeLabel,
             locale: effectiveLocale
         )

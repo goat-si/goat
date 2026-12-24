@@ -11,9 +11,9 @@ public enum UsageTab: String, Sendable, Equatable, Hashable, CaseIterable, Ident
     /// `usageTabs.ts:4-10`.
     public var label: String {
         switch self {
-        case .fleet: return "Fleet"
-        case .limits: return "Remaining"
-        case .usage: return "Tokens & cost"
+        case .fleet: return GoatL10n.sourceText("Fleet")
+        case .limits: return GoatL10n.sourceText("Remaining")
+        case .usage: return GoatL10n.sourceText("Tokens & cost")
         }
     }
 }

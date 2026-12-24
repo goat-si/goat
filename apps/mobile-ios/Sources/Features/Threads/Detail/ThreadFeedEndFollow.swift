@@ -17,6 +17,9 @@ struct ThreadFeedEndFollow: Equatable {
     /// A find reveal holds the feed on its match: being near the bottom does not resume following until the user scrolls
     /// or jumps to the end.
     private(set) var isHoldingReveal = false
+    /// The reader scrolled away from the end. Only their own return, Latest or a send takes them back, and never a feed that
+    /// merely came to measure as near its end.
+    private(set) var readerLeft = false
 
     static func landingKey(threadID: String, hasRows: Bool) -> String {
         "\(threadID):\(hasRows ? "filled" : "empty")"
@@ -37,6 +40,7 @@ struct ThreadFeedEndFollow: Equatable {
             isSettling = false
             isFollowing = true
             isHoldingReveal = false
+            readerLeft = false
             return false
         }
         landingKey = key
@@ -48,6 +52,7 @@ struct ThreadFeedEndFollow: Equatable {
         isSettling = true
         isFollowing = true
         isHoldingReveal = false
+        readerLeft = false
         return true
     }
 
@@ -87,9 +92,12 @@ struct ThreadFeedEndFollow: Equatable {
     /// Being at the end means following it; leaving it by the user's own scroll stops following. Growth alone never does.
     mutating func geometryChanged(nearBottom: Bool, userScrolling: Bool) {
         if nearBottom, !isHoldingReveal {
+            guard userScrolling || !readerLeft else { return }
             isFollowing = true
+            readerLeft = false
         } else if userScrolling {
             isFollowing = false
+            readerLeft = true
         }
     }
 
@@ -105,6 +113,7 @@ struct ThreadFeedEndFollow: Equatable {
 
     /// Latest, or the composer's send, went to the end.
     mutating func jumpedToEnd() {
+        readerLeft = false
         isFollowing = true
         isHoldingReveal = false
     }

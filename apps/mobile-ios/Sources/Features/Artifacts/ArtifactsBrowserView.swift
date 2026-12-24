@@ -61,10 +61,10 @@ public struct ArtifactsBrowserView: View {
     private var content: some View {
         switch model.listState {
         case .loading:
-            LibraryLoadingCard(label: "Loading artifacts...")
+            LibraryLoadingCard(label: GoatL10n.sourceText("Loading artifacts..."))
                 .accessibilityIdentifier("artifacts-loading")
         case .error where !connected && connecting:
-            LibraryLoadingCard(label: "Waiting for connection…")
+            LibraryLoadingCard(label: GoatL10n.sourceText("Waiting for connection…"))
                 .accessibilityIdentifier("artifacts-waiting")
         case .error(let message):
             let copy = model.errorCopy(message: message, connected: connected)
@@ -72,7 +72,7 @@ public struct ArtifactsBrowserView: View {
                 if connected, model.canLoad {
                     LibraryCapsuleButton(
                         GoatL10n.string(.actionRetry, locale: effectiveLocale),
-                        accessibilityLabel: "Retry loading artifacts",
+                        accessibilityLabel: GoatL10n.sourceText("Retry loading artifacts"),
                         isPrimary: true
                     ) {
                         Task { await model.loadList(connected: connected) }
@@ -109,7 +109,7 @@ public struct ArtifactsBrowserView: View {
             if let groups, groups.isEmpty {
                 LibraryMessageCard(
                     title: model.emptyTitle(query: searchQuery),
-                    message: "Pages, diagrams and reports your agents save on \(model.machineLabel) show up here.",
+                    message: GoatL10n.sourceText("Pages, diagrams and reports your agents save on \(model.machineLabel) show up here."),
                     spacing: 8
                 )
                 .accessibilityIdentifier("artifacts-empty")
@@ -118,7 +118,7 @@ public struct ArtifactsBrowserView: View {
                 group(title: GoatL10n.string(.threadsPinned, locale: effectiveLocale), records: groups.pinned, source: source)
             }
             if let groups, !groups.recent.isEmpty {
-                group(title: "Recent", records: groups.recent, source: source)
+                group(title: GoatL10n.sourceText("Recent"), records: groups.recent, source: source)
             }
         }
     }
@@ -156,7 +156,7 @@ struct ArtifactRowView: View {
             if let onOpen {
                 Button(action: onOpen) { rowContent(disclosure: true) }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Open \(record.title)")
+                    .accessibilityLabel(GoatL10n.sourceText("Open \(record.title)"))
             } else {
                 rowContent(disclosure: false)
                     .accessibilityElement(children: .combine)
@@ -171,7 +171,7 @@ struct ArtifactRowView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("More options")
+                .accessibilityLabel(GoatL10n.sourceText("More options"))
             }
         }
         .librarySurface(palette, radius: 16)

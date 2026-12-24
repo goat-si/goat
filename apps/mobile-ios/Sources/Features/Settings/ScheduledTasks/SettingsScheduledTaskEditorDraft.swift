@@ -7,9 +7,9 @@ public enum SettingsScheduledTaskScheduleMode: String, CaseIterable, Equatable, 
 
     public var label: String {
         switch self {
-        case .fixedTime: "At a time"
-        case .interval: "Interval"
-        case .webhook: "On webhook"
+        case .fixedTime: GoatL10n.sourceText("At a time")
+        case .interval: GoatL10n.sourceText("Interval")
+        case .webhook: GoatL10n.sourceText("On webhook")
         }
     }
 }
@@ -20,15 +20,15 @@ public enum SettingsScheduledTaskLeaveGuardAlert: Equatable {
 
     public var title: String {
         switch self {
-        case .saving: "Saving task"
-        case .discardChanges: "Discard changes?"
+        case .saving: GoatL10n.sourceText("Saving task")
+        case .discardChanges: GoatL10n.sourceText("Discard changes?")
         }
     }
 
     public var message: String {
         switch self {
-        case .saving: "Wait for the task to finish saving before leaving."
-        case .discardChanges: "Your unsaved changes will be lost."
+        case .saving: GoatL10n.sourceText("Wait for the task to finish saving before leaving.")
+        case .discardChanges: GoatL10n.sourceText("Your unsaved changes will be lost.")
         }
     }
 }
