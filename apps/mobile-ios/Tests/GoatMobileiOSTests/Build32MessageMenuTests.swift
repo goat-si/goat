@@ -143,16 +143,18 @@ extension Build32InlineSelectionTests {
 
     /// Each piece of a reply that is being written evaluates the messages above it. What did not change is not made again.
     func testAnUnchangedMessageKeepsItsMenuAndItsQuote() {
-        func menu(_ text: String?, _ actions: [String] = ["copy"], id: String = "a") -> MessageMoreMenu<EmptyView> {
-            MessageMoreMenu(key: text.map { MessageMenuKey(id: id, text: $0, actions: actions, locale: Locale(identifier: "en")) }) { EmptyView() }
+        let here = NSObject(), there = NSObject()
+        func menu(_ text: String?, _ actions: [String] = ["copy"], id: String = "a", in chat: NSObject? = nil) -> MessageMoreMenu<EmptyView> {
+            let chat = ObjectIdentifier(chat ?? here), locale = Locale(identifier: "en")
+            return MessageMoreMenu(key: text.map { MessageMenuKey(chat: chat, id: id, text: $0, actions: actions, locale: locale) }) { EmptyView() }
         }
         XCTAssertTrue(menu("one") == menu("one"))
         XCTAssertFalse(menu("one") == menu("two"))
         XCTAssertFalse(menu("one") == menu("one", ["copy", "retry"]))
         XCTAssertFalse(menu("one") == menu("one", id: "b"), "the message got its ID from the host")
+        XCTAssertFalse(menu("one") == menu("one", in: there))
         XCTAssertFalse(menu(nil) == menu(nil), "without a key it is always made again")
 
-        let here = NSObject(), there = NSObject()
         func quote(_ message: String, _ chat: NSObject) -> MessageSelectionQuote {
             MessageSelectionQuote(title: "Quote reply", message: message, chat: ObjectIdentifier(chat)) { _, _ in }
         }

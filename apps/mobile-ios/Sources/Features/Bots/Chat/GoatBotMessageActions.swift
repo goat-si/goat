@@ -374,7 +374,7 @@ private struct GoatBotMessageActionsModifier<Caption: View>: ViewModifier {
     }
 
     private var menuKey: MessageMenuKey {
-        .init(id: rowID, text: text, actions: actions.map(\.rawValue), locale: effectiveLocale)
+        .init(chat: chat.map(ObjectIdentifier.init), id: rowID, text: text, actions: actions.map(\.rawValue), locale: effectiveLocale)
     }
 
     @ViewBuilder

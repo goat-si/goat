@@ -66,6 +66,27 @@ Checked by hand on `GOAT Dev iPhone` (iOS 27.3) in the app's demo mode, in Bot C
   same file scrolls the feed in animated steps, which both feeds count as the reader's own scroll, so nothing takes them back to the end.
 - The selection on the dark bubble of Bot Chat was hard to see. It uses the blue of the dark palette in both appearances.
 
+## What the first review and the wide Simulator run found
+
+The review (Opus 5.6, high) of `3801326c27` failed on one point, and the run of 1,193 Simulator tests had three failures.
+
+- **Still press at the edge (P1).** A word held within 44 pt of the edge of the feed scrolled the feed away under the finger. A press
+  without a handle now needs 10 pt of travel first. The feed also stops when the end of the message is on screen, and leaves a feed
+  that is being dragged alone.
+- **Taller rows in a running turn.** `testALongTurnOfShortMessagesKeepsFewRowsMounted` failed. As many rows are mounted as on the base
+  (64), but the menu under a one-line reply took its row from 28 pt to 68 pt, and the bound of the test follows from the height. The
+  menu now sits right below the words (58 pt), and its touch target reaches only down. The test is unchanged and passes.
+- **Work for every piece of a reply.** Each bubble of the person asked `viewModel.rows` whether it can be edited, and each reply read
+  `cardReplies`, which every piece wrote. So all messages were evaluated with every piece. A long-press menu made that cheap. A text view
+  and a menu do not. The bubble now asks about its own row, an unchanged `cardReplies` is not written, and menu and quote compare equal
+  when nothing changed. `testAMessageAboveAGrowingReplyIsNotEvaluatedAgain` failed before.
+- **Not from this change.** `S8P11ColumnKeyboardIOSTests` fails on the base with the same numbers.
+
+`Build30StreamingFeedTests.testTheChatStaysAtTheEndOfAFastReply` stays open. While a reply grows by 600 pt per piece, the chat is
+sometimes thousands of points from its end for single frames. It depends on the load of the machine and fails on the base too. In eight
+alternating rounds on one Simulator the base passed four times and this branch, before the work per piece was taken out, never. Lane 4
+replaces the lazy stack of Bot Chat in Build 32, so the test has to be run again on the two lanes together.
+
 ## Tests first
 
 `Build32InlineSelectionTests` (Simulator) asks every view around a message whether it would open a menu for a press on the words.

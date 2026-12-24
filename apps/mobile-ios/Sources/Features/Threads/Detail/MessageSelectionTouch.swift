@@ -90,6 +90,8 @@ final class MessageSelectionTouch: UIGestureRecognizer {
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
         guard link == nil, isSelecting, direction != 0 else { return }
+        // Not at once: a handle near the edge can also be moved by one letter.
+        nextStep = CACurrentMediaTime() + Self.stepSeconds
         let link = CADisplayLink(target: self, selector: #selector(tick))
         link.add(to: .main, forMode: .common)
         self.link = link

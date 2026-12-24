@@ -2,6 +2,7 @@ import SwiftUI
 
 /// What the actions of a message depend on. A menu with an equal key is not made again when a reply below it grows.
 struct MessageMenuKey: Equatable {
+    let chat: ObjectIdentifier?
     let id: String
     let text: String
     let actions: [String]
