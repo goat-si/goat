@@ -192,6 +192,10 @@ export interface ManagedPopupTabRecord {
   readonly url: string;
   readonly openerOrigin: string | undefined;
   readonly hidden: boolean;
+  /** Hidden from the start: the agent, not a person at the window, opened it. */
+  readonly openedHidden?: boolean;
+  /** The page that opened it. */
+  readonly sourceWebContentsId?: number;
   readonly adopted: boolean;
   readonly reveal: () => void;
   readonly close: () => void;
@@ -244,8 +248,8 @@ export interface PreviewPopupLifecycleOptions {
   readonly openerTabId?: string;
   /** Returns true when the opener tab is agent-owned or backgrounded (never steal OS focus). */
   readonly isAgentOrBackground?: () => boolean;
-  /** Returns true when the opener tab is agent-owned (enforces full egress guard on popup open/nav/subresources). */
-  readonly isAgent?: () => boolean;
+  /** Returns true when the opener tab is agent-owned (enforces full egress guard on popup open/nav/subresources), and the popup is not the person's own. */
+  readonly isAgent?: (popupOrSourceTabId: string) => boolean;
   /** Authorized canonical loopback origin for same-origin loopback gating on agent popups. */
   readonly getAllowedLoopbackOrigin?: () => string | null;
   readonly egress?: Pick<AgentEgressOptions, "lookup" | "failClosedOnDnsError">;
@@ -431,7 +435,7 @@ export const createPreviewPopupLifecycle = (
       if (!isBlankPopupUrl(url) && !popupWebOrigin(url)) event.preventDefault();
     };
     const disposeEgress = attachAgentEgressGuard(contents as never, {
-      isAgent: () => options?.isAgent?.() === true,
+      isAgent: () => options?.isAgent?.(tabId) === true,
       ...(options?.getAllowedLoopbackOrigin ? { getAllowedLoopbackOrigin: options.getAllowedLoopbackOrigin } : {}),
       fallbackOriginUrl: inheritedOrigin,
       ...(options?.egress?.lookup ? { lookup: options.egress.lookup } : {}),
@@ -516,6 +520,8 @@ export const createPreviewPopupLifecycle = (
         url: currentUrl,
         openerOrigin: lastOwnerOrigin,
         hidden: entry.hidden,
+        openedHidden: request.hidden,
+        sourceWebContentsId: source.id,
         adopted: entry.adopted,
         reveal: () => {
           if (entry.host.isDestroyed()) return;
@@ -576,7 +582,7 @@ export const createPreviewPopupLifecycle = (
       if (agentDriven) options?.onLimitRefused?.(sourceTabId, limit);
       return { action: "deny" };
     }
-    if (options?.isAgent?.() === true && !isBlankPopupUrl(details.url)) {
+    if (options?.isAgent?.(sourceTabId) === true && !isBlankPopupUrl(details.url)) {
       const sourceUrl = isBlankPopupUrl(source.getURL()) ? (inheritedOrigin ?? "") : source.getURL();
       const verdict = checkAgentPopupOpenUrl(details.url, {
         sourceUrl,

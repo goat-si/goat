@@ -552,10 +552,12 @@ final class Build19OmittedOutputsTurnCardsTests: XCTestCase {
         XCTAssertEqual(second.title, "Android Parity")
         XCTAssertEqual(second.pendingSourceItemID, "dt-launch-omitted")
         let keptJSON = #"{"turnItem":{"body":{"type":"dynamic_tool","output":{"status":"ok","value":{"threadId":"child-99","peerNodeId":"peer-linux-2","host":"pen-cc"}}}}}"#
-        let resolved = try XCTUnwrap(TurnThreadCardsProjector.resolvePendingTarget(second, fromRawJSON: keptJSON))
-        XCTAssertEqual(resolved.machineNodeID, "peer-linux-2")
-        XCTAssertEqual(resolved.machineName, "pen-cc")
-        XCTAssertTrue(resolved.placed)
+        let place = try XCTUnwrap(TurnThreadCardsExtractor.keptResultPlace(
+            threadID: second.threadID, keptOutputRaw: XCTUnwrap(TurnThreadCardsExtractor.keptOutput(ofTurnItem: keptJSON))
+        ))
+        XCTAssertEqual(place.nodeID, "peer-linux-2")
+        XCTAssertEqual(place.hostLabel, "pen-cc")
+        let resolved = ThreadFeedTurnThreadTarget(threadID: second.threadID, machineNodeID: place.nodeID, machineName: place.hostLabel, placed: true)
         XCTAssertEqual(
             TurnThreadCardsProjector.destinationThreadID(for: resolved, currentThreadID: "hub::thr-parent", currentEnvironmentID: "hub"),
             "goat2-remote:peer-linux-2:child-99"
@@ -703,14 +705,15 @@ final class Build19OmittedOutputsTurnCardsTests: XCTestCase {
         // Local launch result naming this machine in `host` without `peerNodeId` must NOT set machineName.
         let localTarget = try XCTUnwrap(targets.first(where: { $0.threadID == "local-child-1" }))
         let localKept = #"{"turnItem":{"body":{"type":"dynamic_tool","output":{"status":"ok","value":{"threadId":"local-child-1","host":"juns-macbook-pro"}}}}}"#
-        let resolvedLocal = try XCTUnwrap(TurnThreadCardsProjector.resolvePendingTarget(localTarget, fromRawJSON: localKept))
-        XCTAssertNil(resolvedLocal.machineNodeID)
-        XCTAssertNil(resolvedLocal.machineName, "Local launch without peerNodeId must not label this machine as a remote host")
-        XCTAssertTrue(resolvedLocal.placed)
+        let localPlace = try XCTUnwrap(TurnThreadCardsExtractor.keptResultPlace(
+            threadID: localTarget.threadID, keptOutputRaw: XCTUnwrap(TurnThreadCardsExtractor.keptOutput(ofTurnItem: localKept))
+        ))
+        XCTAssertNil(localPlace.nodeID)
+        XCTAssertNil(localPlace.hostLabel, "Local launch without peerNodeId must not label this machine as a remote host")
 
         // Kept payload that still has outputOmitted: true must fail closed (nil).
         let stillOmitted = #"{"turnItem":{"body":{"type":"dynamic_tool","outputOmitted":true,"output":{"threadId":"local-child-1"}}}}"#
-        XCTAssertNil(TurnThreadCardsProjector.resolvePendingTarget(localTarget, fromRawJSON: stillOmitted))
+        XCTAssertNil(TurnThreadCardsExtractor.keptOutput(ofTurnItem: stillOmitted))
     }
 
     // MARK: - C-Gate R2 Regressions (P1-1..P1-6 + P2s)

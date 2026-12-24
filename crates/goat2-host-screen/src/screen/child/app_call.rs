@@ -280,7 +280,9 @@ impl CellState<'_> {
                         if formatted.halts_cell {
                             *cell_halted_by = Some(call_id);
                             *halt_lift = target_id.clone().map(|target| (call_id, target));
-                        } else if fresh_read {
+                        } else if fresh_read
+                            && !screen::app_basis::answered_from_notifications(&reply.value)
+                        {
                             fresh_read_of = target_id.clone();
                         }
                         // Host backstop (owner ruling): a reply larger than

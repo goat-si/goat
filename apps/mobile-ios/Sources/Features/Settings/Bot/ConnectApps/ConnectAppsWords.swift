@@ -59,7 +59,7 @@ enum ConnectAppsWords {
     static func button(_ app: ConnectApp) -> ConnectAppsText {
         switch app.state {
         case .connecting: return .actionConnecting
-        case .connected: return .actionConnected
+        case .connected where app.action != .signInAgain: return .actionConnected
         case .cancelled: return .actionRetry
         case .failed where app.action == .install || app.action == .retry: return .actionRetry
         default: break

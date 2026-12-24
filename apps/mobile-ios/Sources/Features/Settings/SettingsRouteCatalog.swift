@@ -110,7 +110,7 @@ public enum SettingsRouteName: String, CaseIterable, Sendable, Hashable {
         case .settingsEnvironmentSourceControl: return isKo ? "소스 제어" : "Source control"
         case .settingsEnvironmentAgentBehavior: return isKo ? "에이전트 동작" : "Agent behavior"
         case .settingsEnvironmentMaintenance: return isKo ? "유지 관리" : "Maintenance"
-        case .settingsAbout: return isKo ? "GOAT 2 정보" : "About GOAT 2"
+        case .settingsAbout: return isKo ? "GOAT2 정보" : "About GOAT2"
         case .settingsClientStorage: return isKo ? "이 기기의 저장 공간" : "Storage on this device"
         case .settingsDiagnostics: return l10n(.diagnosticsTitle)
         case .settingsOpenSourceLicenses: return isKo ? "오픈소스 라이선스" : "Open source licenses"

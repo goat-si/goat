@@ -58,6 +58,12 @@ pub struct BoundWindow {
     /// The last whole tree returned to the cell, which a later diff read is compared with.
     pub shown_tree: Option<super::observe::host_diff::ShownTree>,
     pub last_tree: Option<KeptTree>,
+    /// The rows of the last whole read, which a delta read is compared with.
+    pub delta_base: Option<super::observe::delta::DeltaBase>,
+    /// The helper's notification count at the last whole read, while nothing has retired it.
+    pub ax_revision: Option<String>,
+    /// ObserveCall::person_inputs at the last tree read.
+    pub read_person_inputs: Option<u64>,
     pub within_pages: Option<(String, HashSet<String>)>,
     pub bound_windows: Option<Vec<WindowEntry>>,
     pub bound_in_cell_id: Option<String>,
@@ -141,6 +147,9 @@ impl BoundWindow {
             full_rows: None,
             shown_tree: None,
             last_tree: None,
+            delta_base: None,
+            ax_revision: None,
+            read_person_inputs: None,
             within_pages: None,
             bound_windows: None,
             bound_in_cell_id: None,

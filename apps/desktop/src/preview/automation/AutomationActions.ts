@@ -32,6 +32,7 @@ const MAX_KEEP_REASON_CHARS = 256;
 
 export interface ActionTabRecord {
   readonly threadKey: string;
+  readonly origin?: "agent" | "person";
   readonly asleep?: { readonly state: DesktopPreviewTabState } | undefined;
   readonly tabId: string;
   generation: number;
@@ -253,6 +254,7 @@ export function createAutomationActions(ctx: ActionContext): Omit<Pick<Automatio
           surfaceGeneration: entry.tab.surfaceGeneration,
           kept: entry.tab.kept,
           ...(entry.tab.keptReason !== undefined ? { keptReason: entry.tab.keptReason } : {}),
+          ...(entry.tab.origin === "person" ? { openedBy: "person" as const } : {}),
           ...popupSummaryMeta(entry.tab, ctx.tabs.getPopup?.(entry.runtimeTabId)),
         };
       });

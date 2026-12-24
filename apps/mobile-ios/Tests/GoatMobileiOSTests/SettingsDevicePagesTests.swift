@@ -42,15 +42,10 @@ private final class ScriptedHostNotifications: HostNotificationSettingsServing {
 final class Opened {
     var routes: [SettingsRouteRequest] = []
     var urls: [URL] = []
-    var urlSucceeds = true
     var systemSettings = 0
     var closed = 0
     func route(_ route: SettingsRouteRequest) { routes.append(route) }
     func url(_ url: URL) { urls.append(url) }
-    func urlResult(_ url: URL) async -> Bool {
-        urls.append(url)
-        return urlSucceeds
-    }
     func system() { systemSettings += 1 }
     func close() { closed += 1 }
 }
@@ -414,12 +409,11 @@ struct SettingsDevicePagesTests {
         #expect(row(model.sections, "phone-away")?.kind == .toggle(isOn: true))
     }
 
-    @Test func aboutRowsMatchTheAppSectionAndHideUpdateChecks() async {
+    @Test func aboutRowsMatchTheAppSectionAndHideUpdateChecks() {
         let opened = Opened()
         let dev = SettingsAboutViewModel(
             build: SettingsAboutBuildInfo(version: "1.2.3", build: "45", bundleIdentifier: "si.goat.goat2.mobile.dev", penChannel: .dev),
-            onOpen: { opened.route($0) },
-            onOpenURL: { await opened.urlResult($0) }
+            onOpen: { opened.route($0) }
         )
         #expect(section(dev.sections, "app")?.title == "App")
         #expect(dev.sections.flatMap(\.rows).map(\.title) == [
@@ -434,10 +428,10 @@ struct SettingsDevicePagesTests {
         #expect(row(dev.sections, "version")?.kind == .value)
         #expect(dev.sections.flatMap(\.rows).contains { $0.title == "Check for app updates" } == false)
         #expect(dev.sections.flatMap(\.rows).contains { $0.title == "Install app update" } == false)
-        await dev.perform("storage")
-        await dev.perform("diagnostics")
-        await dev.perform("licenses")
-        await dev.perform("legal")
+        dev.perform("storage")
+        dev.perform("diagnostics")
+        dev.perform("licenses")
+        dev.perform("legal")
         #expect(opened.routes == [
             SettingsRouteRequest(.settingsClientStorage),
             SettingsRouteRequest(.settingsDiagnostics),
@@ -450,40 +444,30 @@ struct SettingsDevicePagesTests {
         let opened = Opened()
         let stable = SettingsAboutViewModel(
             build: SettingsAboutBuildInfo(version: "1.2.3", build: "45", bundleIdentifier: "si.goat.goat2.native", penChannel: .release),
-            onOpen: { opened.route($0) },
-            onOpenURL: { await opened.urlResult($0) }
+            onOpen: { opened.route($0) }
         )
         #expect(row(stable.sections, "version")?.trailing == "1.2.3 (45)")
         let noBuild = SettingsAboutViewModel(
             build: SettingsAboutBuildInfo(version: "1.2.3", build: nil, bundleIdentifier: "si.goat.goat2.native", penChannel: .release),
-            onOpen: { opened.route($0) },
-            onOpenURL: { await opened.urlResult($0) }
+            onOpen: { opened.route($0) }
         )
         #expect(row(noBuild.sections, "version")?.trailing == "1.2.3")
         #expect(row(noBuild.sections, "beta") == nil)
     }
 
-    @Test func betaBuildsRowExistsOnlyForTheProductionBundle() async {
-        let opened = Opened()
-        let model = SettingsAboutViewModel(
-            build: SettingsAboutBuildInfo(
-                version: "2.0.0", build: "8",
-                bundleIdentifier: GoatAppIdentity.productionCutover.bundleIdentifier,
-                penChannel: .release
-            ),
-            onOpen: { opened.route($0) },
-            onOpenURL: { await opened.urlResult($0) }
-        )
-        #expect(row(model.sections, "beta")?.title == "Check beta builds")
-        #expect(row(model.sections, "beta")?.trailing == "TestFlight")
-        #expect(row(model.sections, "beta")?.symbol == "arrow.up.right")
-        await model.perform("beta")
-        #expect(opened.urls.map(\.absoluteString) == ["https://testflight.apple.com/join/zJ5YWq8h"])
-        #expect(model.alert == nil)
-        opened.urlSucceeds = false
-        await model.perform("beta")
-        #expect(model.alert?.title == "Could not open beta builds")
-        #expect(model.alert?.message == "https://testflight.apple.com/join/zJ5YWq8h")
+    /// App Store Guideline 2.2: a build people get from the store does not link to a beta.
+    @Test func shippingBuildsShowNoBetaBuildsRow() {
+        for identity in [GoatAppIdentity.productionCutover, .preview] {
+            let opened = Opened()
+            let model = SettingsAboutViewModel(
+                build: SettingsAboutBuildInfo(
+                    version: "2.0.0", build: "8", bundleIdentifier: identity.bundleIdentifier, penChannel: identity.penChannel
+                ),
+                onOpen: { opened.route($0) }
+            )
+            #expect(model.sections.flatMap(\.rows).map(\.id) == ["storage", "diagnostics", "licenses", "legal", "version"])
+            #expect(!model.sections.flatMap(\.rows).contains { $0.trailing == "TestFlight" })
+        }
     }
 
     @Test func crashLogUnavailableWhenNothingIsAttached() {

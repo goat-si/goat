@@ -25,9 +25,9 @@ struct InboxHandoffOpenedDetailsView: View {
     static func completionButtonTitle(for handoff: InboxHandoffRequest?) -> String {
         let kind = (handoff?.kindLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if kind == "approval" {
-            return "Approve"
+            return GoatL10n.sourceText("Approve")
         }
-        return "I've completed this step"
+        return GoatL10n.sourceText("I've completed this step")
     }
 
     /// Accepts only `http`/`https` URLs with a non-empty host (matching RN sign-in link guard).
@@ -52,7 +52,7 @@ struct InboxHandoffOpenedDetailsView: View {
 
             if let fingerprint = human.fingerprint {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("If your server provider shows a host key, check that it matches.")
+                    Text(GoatL10n.sourceText("If your server provider shows a host key, check that it matches."))
                         .goatScaledFont(size: 13)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .fixedSize(horizontal: false, vertical: true)
@@ -68,15 +68,15 @@ struct InboxHandoffOpenedDetailsView: View {
             }
 
             if let rawURL = human.url {
-                InboxSubmitPill(title: "Open sign-in page", isEnabled: !isDisabled) {
+                InboxSubmitPill(title: GoatL10n.sourceText("Open sign-in page"), isEnabled: !isDisabled) {
                     guard let url = Self.validatedSignInURL(from: rawURL) else {
-                        onOpenURLFailed("Could not open the sign-in page.")
+                        onOpenURLFailed(GoatL10n.sourceText("Could not open the sign-in page."))
                         return
                     }
                     #if os(iOS)
                     openURL(url) { accepted in
                         if !accepted {
-                            onOpenURLFailed("Could not open the sign-in page.")
+                            onOpenURLFailed(GoatL10n.sourceText("Could not open the sign-in page."))
                         }
                     }
                     #else
@@ -91,26 +91,26 @@ struct InboxHandoffOpenedDetailsView: View {
 
             if let command = human.command {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Run this in your own terminal on the computer that runs GOAT. If the server asks for a password, enter it there; GOAT never sees it.")
+                    Text(GoatL10n.sourceText("Run this in your own terminal on the computer that runs GOAT. If the server asks for a password, enter it there; GOAT never sees it."))
                         .goatScaledFont(size: 13)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .fixedSize(horizontal: false, vertical: true)
                     copyableMonospaceCard(
                         fieldKey: "command",
-                        label: "Command",
+                        label: GoatL10n.sourceText("Command"),
                         value: command,
                         isSensitive: true
                     )
                 }
             }
 
-            Text("Only you see these details. The agent never does.")
+            Text(GoatL10n.sourceText("Only you see these details. The agent never does."))
                 .goatScaledFont(size: 12)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .fixedSize(horizontal: false, vertical: true)
 
             InboxSubmitPill(
-                title: isBusy ? "Waiting for thread update…" : Self.completionButtonTitle(for: handoff),
+                title: isBusy ? InboxRequestCopy.waiting(GoatL10n.activeLocale) : Self.completionButtonTitle(for: handoff),
                 isEnabled: !isDisabled,
                 action: onComplete
             )
@@ -122,7 +122,7 @@ struct InboxHandoffOpenedDetailsView: View {
     private func protectedUserCodeCard(value: String) -> some View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Verification code")
+                Text(GoatL10n.sourceText("Verification code"))
                     .goatScaledFont(size: 12, weight: .medium)
                     .foregroundStyle(palette.foregroundMuted.color)
                 if isUserCodeRevealed {
@@ -131,14 +131,14 @@ struct InboxHandoffOpenedDetailsView: View {
                         .foregroundStyle(palette.foreground.color)
                         .privacySensitive()
                         .textSelection(.enabled)
-                        .accessibilityLabel("Verification code")
+                        .accessibilityLabel(GoatL10n.sourceText("Verification code"))
                         .accessibilityValue(value)
                 } else {
                     Text("••••••••")
                         .goatScaledFont(size: 14, design: .monospaced)
                         .foregroundStyle(palette.foreground.color)
-                        .accessibilityLabel("Verification code")
-                        .accessibilityValue("Hidden")
+                        .accessibilityLabel(GoatL10n.sourceText("Verification code"))
+                        .accessibilityValue(GoatL10n.sourceText("Hidden"))
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -146,7 +146,7 @@ struct InboxHandoffOpenedDetailsView: View {
             Button {
                 isUserCodeRevealed.toggle()
             } label: {
-                Text(isUserCodeRevealed ? "Hide" : "Reveal")
+                Text(isUserCodeRevealed ? GoatL10n.sourceText("Hide") : GoatL10n.sourceText("Reveal"))
                     .goatScaledFont(size: 12, weight: .semibold)
                     .foregroundStyle(palette.foreground.color)
                     .padding(.horizontal, 12)
@@ -155,13 +155,13 @@ struct InboxHandoffOpenedDetailsView: View {
             }
             .buttonStyle(.plain)
             .disabled(isDisabled)
-            .accessibilityLabel(isUserCodeRevealed ? "Hide verification code" : "Reveal verification code")
+            .accessibilityLabel(isUserCodeRevealed ? GoatL10n.sourceText("Hide verification code") : GoatL10n.sourceText("Reveal verification code"))
 
             Button {
                 Self.copyToPasteboard(value, isSensitive: true)
                 copiedField = "code"
             } label: {
-                Text(copiedField == "code" ? "Copied" : "Copy")
+                Text(copiedField == "code" ? GoatL10n.sourceText("Copied") : GoatL10n.sourceText("Copy"))
                     .goatScaledFont(size: 12, weight: .semibold)
                     .foregroundStyle(palette.foreground.color)
                     .padding(.horizontal, 12)
@@ -170,7 +170,7 @@ struct InboxHandoffOpenedDetailsView: View {
             }
             .buttonStyle(.plain)
             .disabled(isDisabled)
-            .accessibilityLabel("Copy verification code")
+            .accessibilityLabel(GoatL10n.sourceText("Copy verification code"))
         }
         .padding(12)
         .background(palette.screen.color)
@@ -203,7 +203,7 @@ struct InboxHandoffOpenedDetailsView: View {
                 Self.copyToPasteboard(value, isSensitive: isSensitive)
                 copiedField = fieldKey
             } label: {
-                Text(copiedField == fieldKey ? "Copied" : "Copy")
+                Text(copiedField == fieldKey ? GoatL10n.sourceText("Copied") : GoatL10n.sourceText("Copy"))
                     .goatScaledFont(size: 12, weight: .semibold)
                     .foregroundStyle(palette.foreground.color)
                     .padding(.horizontal, 12)
@@ -212,7 +212,7 @@ struct InboxHandoffOpenedDetailsView: View {
             }
             .buttonStyle(.plain)
             .disabled(isDisabled)
-            .accessibilityLabel("Copy \(label.lowercased())")
+            .accessibilityLabel(GoatL10n.sourceText("Copy command"))
         }
         .padding(12)
         .background(palette.screen.color)

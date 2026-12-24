@@ -34,7 +34,7 @@ struct SettingsHubModelTests {
             ["Interface", "Appearance", "Language", "Keyboard", "Microphone"],
             ["Automations", "Decision inbox"],
             ["Projects & threads", "Project grouping", "Thread behavior", "Follow-ups", "Archived threads"],
-            ["App", "About GOAT 2"],
+            ["App", "About GOAT2"],
         ])
     }
 

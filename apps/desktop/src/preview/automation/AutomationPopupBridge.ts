@@ -19,6 +19,7 @@ import {
 export interface PopupBridgeTabRecord {
   readonly threadKey: string;
   readonly tabId: string;
+  readonly origin: "agent" | "person";
   generation: number;
   controller: AutomationController;
   surfaceGeneration: number;
@@ -50,6 +51,10 @@ export interface PopupBridgeContext {
   readonly listPopups?: (openerTabId?: string) => ReadonlyArray<ManagedPopupTabRecord>;
   readonly getPopup?: (popupTabId: string) => ManagedPopupTabRecord | undefined;
   readonly adoptPopup?: (popupTabId: string) => boolean;
+  /** A popup the person had open before the agent claimed its tab. */
+  readonly isPrivatePopup?: (popupTabId: string) => boolean;
+  /** The first generation of a popup under a tab the person opened: its id may have been used by an earlier claim. */
+  readonly nextGeneration?: () => number;
   readonly onPopupAdopted?: (popup: ManagedPopupTabRecord, record: PopupBridgeTabRecord) => void;
   readonly onPopupClosed?: (popup: ManagedPopupTabRecord, record: PopupBridgeTabRecord) => void;
 }
@@ -130,7 +135,8 @@ function threadOwnedPopups(ctx: PopupBridgeContext): ReadonlyArray<ManagedPopupT
       popup.openerTabId !== undefined &&
       ownedOpeners.has(popup.openerTabId) &&
       popup.webContents !== undefined &&
-      !popup.webContents.isDestroyed(),
+      !popup.webContents.isDestroyed() &&
+      ctx.isPrivatePopup?.(popup.tabId) !== true,
   );
 }
 
@@ -235,7 +241,9 @@ export function createAutomationPopupActions(
     const record: PopupBridgeTabRecord = {
       threadKey: ctx.threadKey,
       tabId: popup.tabId,
-      generation: 1,
+      // One the person could see from the start was opened by the person, whoever else uses the tab.
+      origin: openerTab?.origin === "person" && popup.openedHidden !== true ? "person" : "agent",
+      generation: (openerTab?.origin === "person" ? ctx.nextGeneration?.() : undefined) ?? 1,
       controller: "agent",
       surfaceGeneration: 1,
       humanInputActive: false,
@@ -313,7 +321,7 @@ export function createAutomationPopupActions(
       const extraPopups = threadOwnedPopups(ctx).filter((popup) => !existingIds.has(popup.tabId));
       const popupSummaries = toPopupSummaries(extraPopups);
       if ("kind" in popupSummaries) return popupSummaries;
-      return { tabs: [...baseRes.tabs, ...popupSummaries] };
+      return { ...baseRes, tabs: [...baseRes.tabs, ...popupSummaries] };
     },
 
     async selectTab(query) {

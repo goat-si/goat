@@ -345,6 +345,7 @@ export function parseCondition(raw: unknown): ScreenTabCondition | null {
 }
 
 import { findByRoleSelector, parseRoleSelector } from "./ScreenTabRoleMatch.ts";
+import { NETWORK_RECORD_INCOMPLETE, networkIdleOf } from "./ScreenTabNetworkIdle.ts";
 import { toLayoutCssPoint } from "./ScreenTabShotScale.ts";
 export { findByRoleSelector, parseRoleSelector };
 
@@ -438,8 +439,8 @@ export function findElementForTarget(
   );
 }
 
-// Note: Playwright's "load", "domContentLoaded", and "networkIdle" currently map to navPhase === "loaded"
-// on AutomationNavState (which exposes coarse idle/loading/loaded/failed phases).
+// "load" and "domContentLoaded" both mean navPhase === "loaded" (AutomationNavState has coarse phases). For "networkIdle" that
+// is only the first half: networkIdleOf (ScreenTabNetworkIdle.ts) answers the rest.
 export function loadStateMet(navPhase: string, expected: ScreenTabLoadState): boolean {
   if (expected === "load" || expected === "domContentLoaded" || expected === "networkIdle") {
     return navPhase === "loaded";
@@ -451,10 +452,12 @@ export async function checkCondition(
   port: AutomationPort,
   tabRef: AgentTabRef,
   condition: ScreenTabCondition,
-): Promise<{ readonly met: boolean; readonly url: string; readonly title: string; readonly navPhase: string } | ScreenTabOutcome> {
+): Promise<{ readonly met: boolean; readonly url: string; readonly title: string; readonly navPhase: string; readonly reason?: string } | ScreenTabOutcome> {
   const status = await port.tabStatus(tabRef);
   if (isRefusal(status)) return refused(status.reason);
-  let met = true;
+  const idle = await networkIdleOf(port, tabRef, condition.loadState);
+  if (isRefusal(idle)) return refused(idle.reason);
+  let met = idle === "quiet";
   if (condition.loadState !== undefined && !loadStateMet(status.navPhase, condition.loadState)) met = false;
   if (met && condition.urlIncludes !== undefined && !status.url.includes(condition.urlIncludes)) met = false;
   if (met && condition.urlGlob !== undefined && !globMatches(condition.urlGlob, status.url)) met = false;
@@ -466,13 +469,21 @@ export async function checkCondition(
     if (condition.text !== undefined) {
       const needle = condition.text;
       // Match visible, non-omitted page elements only (never obs.title).
-      const hasText = obs.elements.some(
+      const found = obs.elements.filter(
         (el) =>
           el.omitted === undefined &&
           !(el.states?.includes("offscreen") || el.states?.includes("occluded")) &&
           ((el.text?.includes(needle) ?? false) || (el.name?.includes(needle) ?? false)),
       );
-      if (!hasText) met = false;
+      // The page knows exactly which words are in view, also of a text the observation cut short or shows only in part. It
+      // is never asked about text that overlaps a secret (waitInPage refuses), and it does not read frames, closed shadow
+      // roots and most names: what it did not find, and an out-of-view text a name or frame shows too, stay as observed.
+      const read = port.waitInPage ? await port.waitInPage(tabRef, { text: needle, timeoutMs: 0 }) : null;
+      const page = read === null || isRefusal(read) ? null : read;
+      const mainFrameId = obs.frames[0]?.frameId;
+      const ownTextOnly = found.every((el) => el.role === "text" && el.frameId === mainFrameId);
+      const inView = page?.met === true || (found.length > 0 && !(page?.reason === "text_offscreen" && ownTextOnly));
+      if (!inView) met = false;
     }
     if (met && condition.target !== undefined) {
       let element: ObservedElement | null = null;
@@ -541,7 +552,7 @@ export async function checkCondition(
       if (!anyMatch) met = false;
     }
   }
-  return { met, url: status.url, title: status.title, navPhase: status.navPhase };
+  return { met, url: status.url, title: status.title, navPhase: status.navPhase, ...(idle === "incomplete" ? { reason: NETWORK_RECORD_INCOMPLETE } : {}) };
 }
 
 function sameStringList(a: ReadonlyArray<string> | undefined, b: ReadonlyArray<string> | undefined): boolean {

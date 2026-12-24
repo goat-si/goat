@@ -14,6 +14,9 @@ protocol SettleWatch: AnyObject {
 func makeWindowSettleWatch(pid: Int32, windowID: UInt32, permitted: @escaping () -> Bool) -> SettleWatch {
   fatalError("The injected fixture must never construct a live AX observer.")
 }
+func makeAXRevisionSource(pid: Int32) -> AXRevisionSource? {
+  fatalError("The injected fixture must never construct a live AX observer.")
+}
 
 private struct ContractFailure: Error, CustomStringConvertible {
   let description: String
@@ -757,6 +760,447 @@ private func discovery() throws -> [String: Any] {
   return try plain.result()
 }
 
+private final class FakeRevision: AXRevisionSource {
+  let id: String
+  var count: UInt64 = 0
+  var focus = 1
+  var refuses = false
+  var holds = false
+  private(set) var stopped = false
+  private(set) var started = false
+  private(set) var probes = 0
+  private var ended: (() -> Void)?
+  private var waiting: [(AXRevisionProbe?) -> Void] = []
+  init(_ id: String) { self.id = id }
+  private var now: AXRevisionProbe? { refuses || stopped ? nil : AXRevisionProbe(count: count, focus: focus) }
+  func start(ended: @escaping () -> Void) { started = true; self.ended = ended }
+  func probe(window: UInt32, _ done: @escaping (AXRevisionProbe?) -> Void) {
+    probes += 1
+    if holds { waiting.append(done) } else { done(now) }
+  }
+  func release() { let all = waiting; waiting = []; for done in all { done(now) } }
+  func stop() { stopped = true }
+  func exit() { ended?() }
+}
+
+/// Lets a test stop a driver write halfway, with the pump and the timer on their own threads.
+private final class GatedWriter: McpWriting {
+  private let lock = NSLock()
+  private var stored: [Data] = []
+  var gate: DispatchSemaphore?
+  let entered = DispatchSemaphore(value: 0)
+  var frames: [Data] { lock.lock(); defer { lock.unlock() }; return stored }
+  @discardableResult
+  func write(_ frame: Data, live: () -> Bool) throws -> Bool {
+    if let gate { entered.signal(); gate.wait() }
+    guard live() else { return false }
+    lock.lock(); stored.append(frame); lock.unlock()
+    return true
+  }
+  func enqueue(_ frame: Data, live: @escaping () -> Bool, done: @escaping (Bool) -> Void) {
+    done((try? write(frame, live: live)) == true)
+  }
+  func closeNative() {}
+}
+
+private final class DeltaHarness {
+  let clock = ManualClock()
+  let driver: McpWriting
+  let provider = FakeWriter()
+  var sources: [FakeRevision] = []
+  var watches: [FakeWatch] = []
+  var manifestText: String? = allowedManifest
+  var bundle: String? = "si.goat.fixture"
+  var admits = true
+  var failures: [String] = []
+  private var serial = 0
+  var session: McpNativeSession!
+  init(driver: McpWriting = FakeWriter()) {
+    self.driver = driver
+    session = McpNativeSession(driver: driver, provider: provider, manifest: NativeManifest(text: allowedManifest),
+      readManifest: { [unowned self] in manifestText.flatMap { NativeManifest(text: $0) } },
+      runtime: SettleRuntime(
+        now: { [clock] in clock.now },
+        schedule: { [clock] at, action in clock.schedule(at, action) },
+        bundleID: { [unowned self] _ in bundle },
+        watch: { [unowned self] _, _, _ in
+          let watch = FakeWatch()
+          watches.append(watch)
+          return watch
+        },
+        revisions: { [unowned self] _ in
+          let source = FakeRevision("obs\(sources.count + 1)")
+          sources.append(source)
+          return source
+        }), fail: { [unowned self] code, message in failures.append("\(code): \(message)") })
+  }
+  var source: FakeRevision { sources[sources.count - 1] }
+  var sent: [Data] { (driver as? FakeWriter)?.frames ?? (driver as! GatedWriter).frames }
+  func input(_ frame: Data) throws {
+    try validateMcpObjectSyntax(frame)
+    try session.fromProvider(frame)
+    try require(failures.isEmpty, "Transport failed: \(failures)")
+  }
+  func call(_ id: String, _ tool: String, _ args: [String: Any]) throws {
+    try input(mcpJSON(["jsonrpc": "2.0", "id": id, "method": "tools/call", "params": ["name": tool, "arguments": args]]))
+  }
+  func readArgs(_ revision: String?, since: String? = nil, window: Int = 73, pid: Int = 41, extra: [String: Any] = [:]) -> [String: Any] {
+    var args: [String: Any] = ["pid": pid, "window_id": window, "include_accessibility_tree": true,
+      "include_screenshot": false, "session": "s"]
+    if let revision { args["if_ax_revision"] = revision }
+    if let since { args["since"] = since }
+    return args.merging(extra) { $1 }
+  }
+  @discardableResult
+  func read(_ revision: String?, since: String? = nil, window: Int = 73, pid: Int = 41, extra: [String: Any] = [:]) throws -> String {
+    serial += 1
+    try call("r\(serial)", "get_window_state", readArgs(revision, since: since, window: window, pid: pid, extra: extra))
+    return "r\(serial)"
+  }
+  func reply(_ id: String, snapshot: String, window: Int = 73, pid: Int = 41, extra: [String: Any] = [:]) throws {
+    let state: [String: Any] = ["snapshot_id": snapshot, "pid": pid, "window_id": window].merging(extra) { $1 }
+    let frame = try mcpJSON(["jsonrpc": "2.0", "id": id, "result": ["structuredContent": state, "content": []]])
+    try validateMcpObjectSyntax(frame)
+    try session.fromDriver(frame)
+    try require(failures.isEmpty, "Transport failed: \(failures)")
+  }
+  func detail(_ id: String) throws -> [String: Any]? {
+    for frame in provider.frames {
+      let value = try dictionary(frame)
+      if value["id"] as? String == id { return object(object(value["result"])["structuredContent"]) }
+    }
+    return nil
+  }
+  func admit() { for watch in watches where watch.started { watch.send(.ready([])) } }
+  /// A first read starts the observer and the window's check. A second one gives the base.
+  func based(window: Int = 73, pid: Int = 41, snapshot: String = "snap") throws -> String {
+    let first = try read("none", window: window, pid: pid)
+    if admits { admit() }
+    try reply(first, snapshot: snapshot + "-0", window: window, pid: pid)
+    let second = try read("none", window: window, pid: pid)
+    try reply(second, snapshot: snapshot, window: window, pid: pid)
+    guard let revision = try detail(second)?["ax_revision"] as? String else {
+      throw ContractFailure(description: "A quiet whole read must carry a revision")
+    }
+    return revision
+  }
+  /// True when the read was answered without the driver.
+  func isFast(_ revision: String, since: String = "snap", window: Int = 73, pid: Int = 41, extra: [String: Any] = [:]) throws -> Bool {
+    let before = sent.count
+    let id = try read(revision, since: since, window: window, pid: pid, extra: extra)
+    let answered = try detail(id)?["ax_unchanged"] != nil
+    try require(answered == (sent.count == before), "A read is answered once: by the helper or by the driver")
+    if !answered { try reply(id, snapshot: "snap-late", window: window, pid: pid) }
+    return answered
+  }
+}
+
+private func deltaFast() throws {
+  let h = DeltaHarness()
+  let first = try h.read("none")
+  let sent = object(object(try dictionary(h.sent[0])["params"])["arguments"])
+  try require(sent["if_ax_revision"] == nil && sent["session"] as? String == "s", "The driver never sees the parameter")
+  try require(h.source.started && h.watches.count == 1, "The first read starts one observer and one window check")
+  try h.reply(first, snapshot: "early")
+  try require(try h.detail(first)?["ax_revision"] == nil, "No revision before the window's privacy check passed")
+  h.admit()
+  try require(h.watches[0].cancelled, "The window check ends once it has answered")
+  let second = try h.read("none")
+  try h.clock.advance(100)
+  try h.reply(second, snapshot: "snap")
+  let revision = try h.detail(second)?["ax_revision"] as? String ?? ""
+  try require(revision == "obs1.0", "The revision names the observer and its count, got \(revision)")
+  try h.clock.advance(400)
+  let third = try h.read(revision, since: "snap")
+  try require(h.sent.count == 2, "An unchanged read must not reach the driver")
+  let detail = try h.detail(third) ?? [:]
+  let basis = object(detail["ax_unchanged"])
+  try require(detail["since_status"] as? String == "no_change" && detail["snapshot_id"] as? String == "snap"
+    && detail["ax_revision"] as? String == revision && detail["elements"] == nil, "Unexpected fast answer \(detail)")
+  try require(basis["basis"] as? String == "notifications" && basis["tree_age_ms"] as? Int == 400,
+    "The answer names its basis and counts age from when the tree read was sent: \(basis)")
+  try require(try h.isFast(revision), "A fast answer keeps the base")
+  try h.clock.advance(1_000)
+  try require(try h.isFast(revision), "1,000 ms is still inside the limit")
+  let late = DeltaHarness()
+  let old = try late.based()
+  try late.clock.advance(700)
+  try require(try late.isFast(old), "Inside the limit")
+  try late.clock.advance(1_001)
+  try require(try !late.isFast(old), "A fast answer never renews the age")
+}
+
+private func deltaRefusals() throws {
+  func expectForward(_ why: String, _ change: (DeltaHarness) throws -> Void, extra: [String: Any] = [:]) throws {
+    let h = DeltaHarness()
+    let revision = try h.based()
+    try change(h)
+    try require(try !h.isFast(revision, extra: extra), why + " must reach the driver")
+  }
+  try expectForward("A notification") { $0.source.count += 1 }
+  try expectForward("A moved focus") { $0.source.focus = 2 }
+  try expectForward("A probe in doubt") { $0.source.refuses = true }
+  try expectForward("Another session", { _ in }, extra: ["session": "other"])
+  try expectForward("A query", { _ in }, extra: ["query": "Save"])
+  try expectForward("A screenshot", { _ in }, extra: ["include_screenshot": true])
+  try expectForward("A removed app") { $0.manifestText = allowedManifest.replacingOccurrences(of: "si.goat.fixture", with: "si.goat.other") }
+  try expectForward("An unreadable manifest") { $0.manifestText = nil }
+  try expectForward("A process with another identity") { $0.bundle = "si.goat.other" }
+  try expectForward("Input") { h in
+    try h.call("click", "click", ["pid": 41]); try h.reply("click", snapshot: "x")
+  }
+  try expectForward("An unknown tool") { h in try h.call("odd", "brand_new_tool", [:]) }
+  try expectForward("An input notification") { h in
+    try h.input(mcpJSON(["jsonrpc": "2.0", "method": "tools/call", "params": ["name": "click", "arguments": [:]]]))
+  }
+  try expectForward("A read without the parameter") { h in
+    let id = try h.read(nil); try h.reply(id, snapshot: "other")
+  }
+  try expectForward("A retired snapshot") { h in
+    let id = try h.read(nil, window: 74); try h.reply(id, snapshot: "w74", window: 74, extra: ["invalidated_snapshot_ids": ["snap"]])
+  }
+  try expectForward("A settle wait") { h in
+    try h.call("settle", "wait_for_window_settle", ["pid": 41, "window_id": 73, "quiet_ms": 200, "timeout_ms": 1000])
+    h.watches.last?.send(.unsupported("fixture"))
+    try require(object(try h.detail("settle")?["settle"])["outcome"] as? String == "unsupported", "The settle wait must really run")
+  }
+  let h = DeltaHarness()
+  let revision = try h.based()
+  try h.call("apps", "list_apps", [:])
+  try require(try h.isFast(revision), "Listing apps changes nothing")
+  try require(try !h.isFast(revision, since: "older"), "Another snapshot must reach the driver")
+  try require(try !h.isFast("obs9.0"), "A revision of another observer must reach the driver")
+  // Removed app at first contact: no observer at all.
+  let denied = DeltaHarness()
+  denied.manifestText = nil
+  let id = try denied.read("none")
+  try require(denied.sources.isEmpty && denied.sent.count == 1, "An app outside the manifest is never observed")
+  try denied.reply(id, snapshot: "snap")
+  try require(try denied.detail(id)?["ax_revision"] == nil, "No revision without an observer")
+  // A refused privacy check is retried later, and never yields a base before it passes.
+  let private_ = DeltaHarness()
+  let first = try private_.read("none")
+  private_.watches[0].send(.unsupported("private_or_unknown_focus"))
+  try private_.reply(first, snapshot: "a")
+  let again = try private_.read("none")
+  try private_.reply(again, snapshot: "b")
+  try require(try private_.detail(again)?["ax_revision"] == nil && private_.watches.count == 1, "A refused window gets no revision")
+  try private_.clock.advance(5_000)
+  try private_.read("none")
+  try require(private_.watches.count == 2, "The check runs again after a while")
+}
+
+private func deltaOverlap() throws {
+  // A change or an input during a driver read: the tree may be from before it.
+  let changed = DeltaHarness()
+  _ = try changed.based()
+  let during = try changed.read("none")
+  changed.source.count += 1
+  try changed.reply(during, snapshot: "snap")
+  let stale = try changed.detail(during)?["ax_revision"] as? String ?? ""
+  try require(stale == "obs1.0", "The revision is the one from before the read was sent, got \(stale)")
+  try require(try !changed.isFast(stale), "A notification during the read makes the next check miss")
+  let input = DeltaHarness()
+  _ = try input.based()
+  let read = try input.read("none")
+  try input.call("click", "click", ["pid": 41])
+  try input.reply(read, snapshot: "snap")
+  try require(try input.detail(read)?["ax_revision"] == nil, "Input during a read denies it a revision")
+  let before = DeltaHarness()
+  let revision = try before.based()
+  try before.call("click", "click", ["pid": 41])
+  let after = try before.read(revision, since: "snap")
+  try before.reply("click", snapshot: "x")
+  try before.reply(after, snapshot: "snap")
+  try require(try before.detail(after)?["ax_revision"] == nil, "A read sent while input is pending gets no revision")
+  let two = DeltaHarness()
+  let base = try two.based()
+  let a = try two.read(nil)
+  let b = try two.read(base, since: "snap")
+  try require(try two.detail(b) == nil, "No fast answer while another read is outstanding")
+  try two.reply(a, snapshot: "a"); try two.reply(b, snapshot: "b")
+  try require(try two.detail(a)?["ax_revision"] == nil && two.detail(b)?["ax_revision"] == nil, "Overlapping reads give no base")
+  // Partial, degraded and failed answers are no base.
+  for extra in [["truncated": true], ["degraded": true], ["degraded_reason": "warmup"], ["window_id": 99]] as [[String: Any]] {
+    let h = DeltaHarness()
+    _ = try h.based()
+    let id = try h.read("none")
+    try h.reply(id, snapshot: "snap", extra: extra)
+    try require(try h.detail(id)?["ax_revision"] == nil, "\(extra) is no base")
+    try require(try !h.isFast("obs1.0"), "\(extra) clears the base before it")
+  }
+}
+
+private func deltaSilent() throws {
+  let h = DeltaHarness()
+  let revision = try h.based()
+  try h.clock.advance(1_500)
+  let id = try h.read(revision, since: "snap")
+  try h.reply(id, snapshot: "next", extra: ["since_status": "diff"])
+  let next = try h.detail(id)?["ax_revision"] as? String ?? ""
+  try require(!next.isEmpty, "The read itself is still good")
+  try require(try !h.isFast(next, since: "next"), "A window that changed without a notification is always read")
+}
+
+private func deltaWindows() throws {
+  let h = DeltaHarness()
+  let one = try h.based(window: 73, snapshot: "snap")
+  let two = try h.based(window: 74, snapshot: "other")
+  try require(h.sources.count == 1 && h.watches.count == 2, "One observer per process, one privacy check per window")
+  try require(try h.isFast(one) && h.isFast(two, since: "other", window: 74), "Both windows keep a base")
+  h.source.count += 1
+  try require(try !h.isFast(one) && !h.isFast(two, since: "other", window: 74), "A change in the app makes both miss")
+  // The least recently used observer makes room for a fifth process.
+  let many = DeltaHarness()
+  for pid in 41...45 { try many.clock.advance(Int64(pid)); try many.read("none", pid: pid) }
+  try require(many.sources.count == 5 && many.sources[0].stopped && !many.sources[1].stopped, "At most four observers live")
+}
+
+private func deltaHeld() throws {
+  // The timer forwards a slow probe once; its late answer changes nothing.
+  let slow = DeltaHarness()
+  let revision = try slow.based()
+  slow.source.holds = true
+  let id = try slow.read(revision, since: "snap")
+  try slow.clock.advance(7)
+  try require(slow.sent.count == 2, "The read waits for its probe")
+  try slow.clock.advance(8)
+  try require(slow.sent.count == 3, "After 8 ms the driver reads")
+  slow.source.release()
+  try require(slow.sent.count == 3 && slow.provider.frames.count == 2, "A late probe is ignored")
+  try slow.reply(id, snapshot: "snap")
+  try require(try slow.detail(id)?["ax_revision"] == nil, "A read without a probe gets no revision")
+  // Approval that ends while the probe is out is noticed before the answer.
+  for change in ["app removed", "file unreadable", "identity changed"] {
+    let h = DeltaHarness()
+    let known = try h.based()
+    h.source.holds = true
+    try h.read(known, since: "snap")
+    switch change {
+    case "app removed": h.manifestText = allowedManifest.replacingOccurrences(of: "si.goat.fixture", with: "si.goat.other")
+    case "file unreadable": h.manifestText = nil
+    default: h.bundle = "si.goat.other"
+    }
+    h.source.release()
+    try require(h.sent.count == 3 && h.provider.frames.count == 2, "\(change) during the probe must reach the driver")
+  }
+  // Any later frame sends the held read first.
+  let next = DeltaHarness()
+  let known = try next.based()
+  next.source.holds = true
+  let held = try next.read(known, since: "snap")
+  try next.call("click", "click", ["pid": 41])
+  let ids = try next.sent.suffix(2).map { try dictionary($0)["id"] as? String }
+  try require(ids == [held, "click"], "The held read goes first, got \(ids)")
+  next.source.release()
+  try require(next.sent.count == 4 && next.provider.frames.count == 2, "The held read is resolved once")
+  let cancel = DeltaHarness()
+  let base = try cancel.based()
+  cancel.source.holds = true
+  let gone = try cancel.read(base, since: "snap")
+  try cancel.input(mcpJSON(["jsonrpc": "2.0", "method": "notifications/cancelled", "params": ["requestId": gone]]))
+  try require(try dictionary(cancel.sent[2])["id"] as? String == gone
+    && dictionary(cancel.sent[3])["method"] as? String == "notifications/cancelled", "A cancellation follows its read")
+  // Settle starts only after the held read left, and is then busy.
+  let settle = DeltaHarness()
+  let s = try settle.based()
+  settle.source.holds = true
+  try settle.read(s, since: "snap")
+  try settle.call("settle", "wait_for_window_settle", ["pid": 41, "window_id": 73])
+  try require(try settle.detail("settle")?["code"] as? String == "busy", "A held read counts as outstanding")
+}
+
+private func deltaOrder() throws {
+  // The timer's write is stopped halfway. A click arriving then must not overtake it.
+  let writer = GatedWriter()
+  let h = DeltaHarness(driver: writer)
+  let revision = try h.based()
+  h.source.holds = true
+  let held = try h.read(revision, since: "snap")
+  let gate = DispatchSemaphore(value: 0)
+  writer.gate = gate
+  let timer = DispatchGroup(), pump = DispatchGroup()
+  DispatchQueue.global().async(group: timer) { try? h.clock.advance(8) }
+  try require(writer.entered.wait(timeout: .now() + 5) == .success, "The timer writes the held read")
+  DispatchQueue.global().async(group: pump) { try? h.call("click", "click", ["pid": 41]) }
+  try require(pump.wait(timeout: .now() + 0.2) == .timedOut, "The pump waits for that write")
+  try require(writer.frames.count == 2, "Nothing overtakes the held read")
+  gate.signal(); gate.signal()
+  try require(timer.wait(timeout: .now() + 5) == .success && pump.wait(timeout: .now() + 5) == .success, "Both writes finish")
+  let ids = try writer.frames.suffix(2).map { try dictionary($0)["id"] as? String }
+  try require(ids == [held, "click"], "The read reaches the driver before the click, got \(ids)")
+  // End of input during such a write waits for it as well.
+  let eofWriter = GatedWriter()
+  let eof = DeltaHarness(driver: eofWriter)
+  let base = try eof.based()
+  eof.source.holds = true
+  let last = try eof.read(base, since: "snap")
+  let hold = DispatchSemaphore(value: 0)
+  eofWriter.gate = hold
+  let writing = DispatchGroup(), closing = DispatchGroup()
+  DispatchQueue.global().async(group: writing) { try? eof.clock.advance(8) }
+  try require(eofWriter.entered.wait(timeout: .now() + 5) == .success, "The timer writes the held read")
+  DispatchQueue.global().async(group: closing) { eof.session.finishInput() }
+  try require(closing.wait(timeout: .now() + 0.2) == .timedOut, "End of input waits for that write")
+  hold.signal()
+  try require(closing.wait(timeout: .now() + 5) == .success && writing.wait(timeout: .now() + 5) == .success, "End of input completes")
+  try require(try dictionary(eofWriter.frames.last!)["id"] as? String == last, "The read being written is not lost")
+}
+
+private func deltaTeardown() throws {
+  func held() throws -> (DeltaHarness, String) {
+    let h = DeltaHarness()
+    let revision = try h.based()
+    h.source.holds = true
+    return (h, try h.read(revision, since: "snap"))
+  }
+  let (eof, id) = try held()
+  eof.session.finishInput()
+  try require(try dictionary(eof.sent.last!)["id"] as? String == id, "End of input sends the held read")
+  try require(eof.source.stopped, "End of input stops the observer")
+  for end in ["interrupt", "driver exit"] {
+    let (h, _) = try held()
+    if end == "interrupt" { h.session.interrupt() } else { h.session.endInput() }
+    let count = h.sent.count
+    h.source.release()
+    try h.clock.advance(60_000)
+    try require(count == 2 && h.sent.count == 2 && h.provider.frames.count == 2, "\(end) drops the held read")
+    try require(h.source.stopped, "\(end) stops the observer")
+  }
+  let idle = DeltaHarness()
+  let revision = try idle.based()
+  try idle.clock.advance(20_000)
+  try idle.read(revision, since: "snap")
+  try idle.clock.advance(49_999)
+  try require(!idle.source.stopped, "A delta read keeps the observer for another 30 s")
+  try idle.clock.advance(50_000)
+  try require(idle.source.stopped, "An idle observer is stopped")
+  let exit = DeltaHarness()
+  let last = try exit.based()
+  exit.source.exit()
+  try require(exit.source.stopped, "Process exit detaches the observer")
+  try require(try !exit.isFast(last) && exit.sources.count == 2, "The next read starts a new observer and reaches the driver")
+  let pending = DeltaHarness()
+  try pending.read("none")
+  pending.session.endInput()
+  try require(pending.watches[0].cancelled, "An unfinished window check is cancelled")
+}
+
+private func deltaDiscovery() throws -> [String: Any] {
+  let h = DeltaHarness()
+  let request = Data(#"{"jsonrpc":"2.0","id":"list","method":"tools/list"}"#.utf8)
+  try h.input(request)
+  try h.session.fromDriver(Data(#"{"jsonrpc":"2.0","id":"list","result":{"tools":[{"name":"a","x":"\ud800"},{"name":"get_window_state","inputSchema":{"type":"object","properties":{"pid":{"type":"integer"},"since":{"type":"string"},"huge":1e400}}}]}}"#.utf8))
+  let text = String(decoding: h.provider.frames[0], as: UTF8.self)
+  try require(text.contains(#""properties":{"if_ax_revision":{"type":"string","minLength":1,"maxLength":64},"pid""#), "The parameter is listed: \(text)")
+  try require(text.contains(#"{"name":"a","x":"\ud800"}"#) && text.contains("1e400"), "Every other byte is kept")
+  let old = DeltaHarness()
+  try old.input(request)
+  try old.session.fromDriver(Data(#"{"jsonrpc":"2.0","id":"list","result":{"tools":[{"name":"get_window_state","inputSchema":{"properties":{"pid":{}}}}]}}"#.utf8))
+  try require(!String(decoding: old.provider.frames[0], as: UTF8.self).contains("if_ax_revision"), "A driver without since gets no parameter")
+  return ["listed": true]
+}
+
 @main
 private struct McpNativeFixture {
   static func main() {
@@ -786,6 +1230,15 @@ private struct McpNativeFixture {
       case "opaque": try opaqueTraffic()
       case "numeric-identity": try numericIdentity()
       case "discovery": output["result"] = try discovery()
+      case "delta-fast": try deltaFast()
+      case "delta-refusals": try deltaRefusals()
+      case "delta-overlap": try deltaOverlap()
+      case "delta-silent": try deltaSilent()
+      case "delta-windows": try deltaWindows()
+      case "delta-held": try deltaHeld()
+      case "delta-order": try deltaOrder()
+      case "delta-teardown": try deltaTeardown()
+      case "delta-discovery": output["result"] = try deltaDiscovery()
       default: throw ContractFailure(description: "Unknown fixture case \(name)")
       }
       FileHandle.standardOutput.write(try mcpJSON(output)); FileHandle.standardOutput.write(Data([10]))

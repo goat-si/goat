@@ -241,6 +241,11 @@ internal object DirectWave20ComposerSubagentMappers {
         outputOmitted = v.outputOmitted,
         targetThreadId = v.targetThreadId,
         title = v.title,
+        targetModel = v.targetModel,
+        targetProviderInstanceId = v.targetProviderInstanceId,
+        targetMachineName = v.targetMachineName,
+        targetMachineNodeId = v.targetMachineNodeId,
+        launchedVia = v.launchedVia,
     )
 
     fun mapTurnThreadTarget(v: FfiTurnThreadTarget): RustTurnThreadTarget = RustTurnThreadTarget(
@@ -258,6 +263,8 @@ internal object DirectWave20ComposerSubagentMappers {
         targetBotName = v.targetBotName,
         targetIsBot = v.targetIsBot,
         messagePreview = v.messagePreview,
+        modelLabel = v.modelLabel,
+        providerLabel = v.providerLabel,
     )
 
     fun toFfiKnownMachineEntry(v: RustKnownMachineEntry): FfiKnownMachineEntry = FfiKnownMachineEntry(

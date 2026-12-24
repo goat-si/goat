@@ -331,11 +331,11 @@ extension LiveGoatCoreClient {
             return envID
         }()
 
-        var choices: [SettingsHostExecutionChoice] = [SettingsHostExecutionChoice(id: SettingsMachineCopy.lastUsedID, label: "Last used")]
+        var choices: [SettingsHostExecutionChoice] = [SettingsHostExecutionChoice(id: SettingsMachineCopy.lastUsedID, label: SettingsMachineCopy.lastUsed)]
         if snap.fleetHomeNodeID != nil || !snap.fleetPeers.isEmpty {
-            choices.append(SettingsHostExecutionChoice(id: "hub", label: "Hub"))
+            choices.append(SettingsHostExecutionChoice(id: "hub", label: SettingsMachineCopy.hubBadge))
         }
-        choices.append(SettingsHostExecutionChoice(id: localChoiceID, label: "\(localName) (This computer)"))
+        choices.append(SettingsHostExecutionChoice(id: localChoiceID, label: SettingsMachineCopy.thisComputer(localName)))
 
         var localAliases: Set<String> = [localChoiceID, envID]
         if let catalogNode, !catalogNode.isEmpty { localAliases.insert(catalogNode) }

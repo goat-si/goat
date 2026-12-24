@@ -208,7 +208,7 @@ public struct PullRequestDiffStatsView: View {
                 }
             }
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("\(additions) additions, \(deletions) deletions")
+            .accessibilityLabel(GoatL10n.sourceText("\(additions) additions, \(deletions) deletions"))
         }
     }
 }

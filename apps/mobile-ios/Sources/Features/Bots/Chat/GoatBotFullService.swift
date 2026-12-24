@@ -162,9 +162,7 @@ public actor PreviewGoatBotFullService: GoatBotFullServicing {
     public func listBots() async throws -> [GoatBotFullBot] {
         guard let workspaceClient else { return GoatBotFullFixtures.bots }
         let snapshot = try await workspaceClient.loadWorkspaceSnapshot()
-        let members = BotRosterEntry.entries(from: snapshot.bots)
-            .filter { $0.kind == .member }
-            .compactMap { entry in snapshot.bots.first { entry.matches($0) } }
+        let members = BotRosterLayout(snapshot.bots).members
             .map { bot in
                 let machine = snapshot.machines.first { $0.id == bot.machineID }
                 return GoatBotFullBot(

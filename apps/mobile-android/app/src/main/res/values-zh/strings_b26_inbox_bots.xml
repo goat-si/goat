@@ -2,6 +2,7 @@
 <resources>
     <string name="b26_inbox_loading">正在从 %1$s 加载请求…</string>
     <string name="b26_inbox_failed">无法从 %1$s 加载请求。</string>
+    <string name="b28_inbox_closed">此请求已关闭。</string>
     <string name="b26_inbox_owner_only">请在 %1$s 上的 GOAT 中回复。</string>
     <string name="b26_inbox_open_thread">无法在此处回复该请求。请打开对应的对话继续。</string>
     <string name="b26_work_count">%1$d 个任务</string>

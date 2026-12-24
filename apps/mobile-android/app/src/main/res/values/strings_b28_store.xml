@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Reporting what an AI wrote (Google Play, AI-Generated Content). -->
+<resources>
+    <string name="b28_report_action">Report AI output</string>
+    <string name="b28_report_body">If a response is harmful, offensive or wrong, email us at the address on our contact page and include the text of the response. Nothing from this chat is sent automatically.</string>
+    <string name="b28_report_open">Open contact page</string>
+</resources>

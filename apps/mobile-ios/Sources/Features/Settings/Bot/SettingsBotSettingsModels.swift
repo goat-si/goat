@@ -544,7 +544,7 @@ final class SettingsBotConnectorsModel {
             refuseGoogleApp()
             return false
         }
-        if case let .startOAuth(server, scheme) = action {
+        if case let .startOAuth(server, scheme, _) = action {
             guard canSignIn(server), scheme == callbackScheme, googleConsentAllows(server), await googleConsentIsRecorded(server) else { return false }
             if signIn.authorize != nil { return await runSignIn(server) }
         }
@@ -560,7 +560,7 @@ final class SettingsBotConnectorsModel {
                 await withdrawGoogleConsent(server)
                 guard revision == actionRevision else { return false }
             }
-            if case let .startOAuth(server, _) = action {
+            if case let .startOAuth(server, _, _) = action {
                 let address = try SettingsConnectorSignInAddress(url)
                 if !offersGoogleApps, sendsGoogleData(server, address) {
                     refuseGoogleApp()
@@ -589,7 +589,7 @@ final class SettingsBotConnectorsModel {
     /// Signing out, turning off and taking access away always work.
     private func opensClosedGoogleApp(_ action: SettingsConnectorAction) -> Bool {
         switch action {
-        case .startOAuth(let id, _), .install(let id), .reconsent(let id, _): isClosedGoogleApp(id)
+        case .startOAuth(let id, _, _), .install(let id), .reconsent(let id, _): isClosedGoogleApp(id)
         case .decideApproval(let id, _, true): installsClosedGoogleApp(approvalID: id)
         default: false
         }
@@ -600,7 +600,7 @@ final class SettingsBotConnectorsModel {
     }
     /// Asks the computer on screen for a sign-in address, and opens nothing.
     func requestSignInAddress(_ connectorID: String) async -> Result<SettingsConnectorSignInAddress, SettingsConnectorRequestFailure> {
-        switch await sendStep(.startOAuth(server: connectorID, mobileScheme: callbackScheme)) {
+        switch await sendStep(startOAuth(connectorID)) {
         case .success(let url):
             do { return .success(try SettingsConnectorSignInAddress(url)) } catch { return .failure(.init(message: Self.hostRefusal(error))) }
         case .failure(let failure): return .failure(failure)

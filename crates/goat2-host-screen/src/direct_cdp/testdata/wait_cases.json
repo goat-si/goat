@@ -1,0 +1,272 @@
+{
+  "$comment": "What a tab's wait_for and verify_state answer, for both browsers: ops_wait_contract_tests.rs (Core CDP) and ScreenTabWaitContract.test.ts (Desktop) run every case on real Chrome.",
+  "pages": {
+    "/form": "<!doctype html><html><head><title>Only In Title</title></head><body><p>Visible text</p><div style=\"position:absolute;top:5000px\">Far below</div><div style=\"position:absolute;left:-9999px\">Off to the left</div><div style=\"display:none\">Not rendered</div><input id=\"city\" aria-label=\"City\" value=\"Seoul\"><input id=\"pw\" type=\"password\" value=\"hunter2pass\"><input id=\"key\" name=\"api_key\" value=\"plain-looking-value\"><select id=\"size\" aria-label=\"Size\"><option value=\"s\">Small</option><option value=\"m\" selected>Medium</option></select><textarea id=\"note\">two words</textarea><button id=\"save\" disabled>Save</button></body></html>",
+    "/busy": "<!doctype html><html><head><title>Busy</title></head><body><p>Busy page</p><script>fetch('/slow')</script></body></html>",
+    "/quiet": "<!doctype html><html><head><title>Quiet</title></head><body><p>Quiet page</p></body></html>",
+    "/ended": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Ended</title></head><body style=\"margin:0\"><pre id=\"log\" style=\"margin:0\"></pre><script>document.getElementById('log').textContent = 'one two three four\\n'.repeat(5000) + 'Build finished'; scrollTo(0, 1e9)</script></body></html>",
+    "/scrolls": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Scrolls</title></head><body style=\"margin:0\"><pre id=\"log\" style=\"margin:0\"></pre><script>document.getElementById('log').textContent = 'one two three four\\n'.repeat(400) + 'Build finished'; setTimeout(function () { scrollTo(0, 1e9); }, 900)</script></body></html>",
+    "/unspaced": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Unspaced</title></head><body style=\"margin:0\"><p id=\"text\" style=\"margin:0;width:400px;line-break:anywhere\"></p><script>document.getElementById('text').textContent = '最初の文' + 'あいうえお'.repeat(3000) + '最後の文'</script></body></html>",
+    "/log": "<!doctype html><html><head><title>Log</title></head><body style=\"margin:0\"><pre id=\"log\" style=\"margin:0\"></pre><script>document.getElementById('log').textContent = 'first line of the log\\n' + 'line\\n'.repeat(400) + 'the last entry'</script></body></html>"
+  },
+  "slowPath": "/slow",
+  "slowMs": 6000,
+  "cases": [
+    { "name": "the visible end of a very long text", "page": "/ended", "fresh": true, "condition": { "text": "Build finished" }, "met": true },
+    { "name": "a common word above and in the viewport", "page": "/ended", "fresh": true, "condition": { "text": "three four" }, "met": true },
+    { "name": "text that scrolls into view during the wait", "page": "/scrolls", "fresh": true, "waitOnly": true, "timeoutMs": 8000, "condition": { "text": "Build finished" }, "met": true },
+    { "name": "words in view of a text without spaces", "page": "/unspaced", "fresh": true, "condition": { "text": "最初の文" }, "met": true },
+    { "name": "words out of view of a text without spaces", "page": "/unspaced", "fresh": true, "condition": { "text": "最後の文" }, "met": false, "reason": "text_offscreen" },
+    { "name": "words in view of a long text", "page": "/log", "fresh": true, "condition": { "text": "first line of the log" }, "met": true },
+    { "name": "words out of view of a long text", "page": "/log", "fresh": true, "condition": { "text": "the last entry" }, "met": false, "reason": "text_offscreen" },
+    {
+      "name": "text in view",
+      "page": "/form",
+      "condition": {
+        "text": "Visible text"
+      },
+      "met": true
+    },
+    {
+      "name": "text only in the page title",
+      "page": "/form",
+      "condition": {
+        "text": "Only In Title"
+      },
+      "met": false,
+      "reason": "text_not_found"
+    },
+    {
+      "name": "text below the viewport",
+      "page": "/form",
+      "condition": {
+        "text": "Far below"
+      },
+      "met": false,
+      "reason": "text_offscreen"
+    },
+    {
+      "name": "text moved out to the left",
+      "page": "/form",
+      "condition": {
+        "text": "Off to the left"
+      },
+      "met": false,
+      "reason": "text_offscreen"
+    },
+    {
+      "name": "text that is not rendered",
+      "page": "/form",
+      "condition": {
+        "text": "Not rendered"
+      },
+      "met": false,
+      "reason": "text_not_found"
+    },
+    {
+      "name": "field value",
+      "page": "/form",
+      "condition": {
+        "target": {
+          "kind": "selector",
+          "selector": "#city"
+        },
+        "value": "Seoul"
+      },
+      "met": true
+    },
+    {
+      "name": "another field value",
+      "page": "/form",
+      "condition": {
+        "target": {
+          "kind": "selector",
+          "selector": "#city"
+        },
+        "value": "Busan"
+      },
+      "met": false
+    },
+    {
+      "name": "part of a field value",
+      "page": "/form",
+      "condition": {
+        "target": {
+          "kind": "selector",
+          "selector": "#city"
+        },
+        "value": "Seo"
+      },
+      "met": false
+    },
+    {
+      "name": "textarea value",
+      "page": "/form",
+      "condition": {
+        "target": {
+          "kind": "selector",
+          "selector": "#note"
+        },
+        "value": "two words"
+      },
+      "met": true
+    },
+    {
+      "name": "chosen option by label",
+      "page": "/form",
+      "condition": {
+        "target": {
+          "kind": "selector",
+          "selector": "#size"
+        },
+        "value": "Medium"
+      },
+      "met": true
+    },
+    {
+      "name": "chosen option by value",
+      "page": "/form",
+      "condition": {
+        "target": {
+          "kind": "selector",
+          "selector": "#size"
+        },
+        "value": "m"
+      },
+      "met": true
+    },
+    {
+      "name": "an option that is not chosen",
+      "page": "/form",
+      "condition": {
+        "target": {
+          "kind": "selector",
+          "selector": "#size"
+        },
+        "value": "Small"
+      },
+      "met": false
+    },
+    {
+      "name": "value of a role target",
+      "page": "/form",
+      "condition": {
+        "target": {
+          "kind": "selector",
+          "selector": "role=textbox[name=\"City\"]"
+        },
+        "value": "Seoul"
+      },
+      "met": true
+    },
+    {
+      "name": "value with another condition that fails",
+      "page": "/form",
+      "condition": {
+        "target": {
+          "kind": "selector",
+          "selector": "#city"
+        },
+        "value": "Seoul",
+        "enabled": false
+      },
+      "met": false
+    },
+    {
+      "name": "value shown anywhere",
+      "page": "/form",
+      "condition": {
+        "value": "Medium"
+      },
+      "met": true
+    },
+    {
+      "name": "value shown nowhere",
+      "page": "/form",
+      "condition": {
+        "value": "Large"
+      },
+      "met": false
+    },
+    {
+      "name": "a password never answers",
+      "page": "/form",
+      "condition": {
+        "target": {
+          "kind": "selector",
+          "selector": "#pw"
+        },
+        "value": "hunter2pass"
+      },
+      "met": false,
+      "sensitive": true
+    },
+    {
+      "name": "a credential field never answers",
+      "page": "/form",
+      "condition": {
+        "target": {
+          "kind": "selector",
+          "selector": "#key"
+        },
+        "value": "plain-looking-value"
+      },
+      "met": false,
+      "sensitive": true
+    },
+    {
+      "name": "a disabled button",
+      "page": "/form",
+      "condition": {
+        "target": {
+          "kind": "selector",
+          "selector": "#save"
+        },
+        "enabled": false
+      },
+      "met": true
+    },
+    {
+      "name": "loaded while a request is open",
+      "page": "/busy",
+      "condition": {
+        "loadState": "load"
+      },
+      "met": true,
+      "fresh": true
+    },
+    {
+      "name": "network idle while a request is open",
+      "page": "/busy",
+      "condition": {
+        "loadState": "networkIdle"
+      },
+      "timeoutMs": 900,
+      "met": false,
+      "fresh": true,
+      "waitOnly": true
+    },
+    {
+      "name": "network idle once the request ended",
+      "page": "/busy",
+      "condition": {
+        "loadState": "networkIdle"
+      },
+      "timeoutMs": 20000,
+      "met": true,
+      "fresh": true,
+      "waitOnly": true
+    },
+    {
+      "name": "network idle on a quiet page",
+      "page": "/quiet",
+      "condition": {
+        "loadState": "networkIdle"
+      },
+      "timeoutMs": 8000,
+      "met": true,
+      "fresh": true,
+      "waitOnly": true
+    }
+  ]
+}
