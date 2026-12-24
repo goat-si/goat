@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+use goat2_engine_api::spawn_guard::ProcessTree;
 use goat2_host_kit::coalesce::BlockingCoalescer;
 use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
@@ -181,7 +182,6 @@ pub(super) fn run_read_within(
         return Err(ReadFailure::TimedOut);
     }
     let failed = || ReadFailure::Failed;
-    use std::io::{Read, Write};
     use std::process::Stdio;
     command
         .stdin(if stdin.is_some() {
@@ -195,8 +195,23 @@ pub(super) fn run_read_within(
     super::git_probe::starting(command);
     // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard); the stdin
     // writer and the reads run outside it.
-    let mut child =
-        goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()).map_err(|_| failed())?;
+    let (child, tree) = ProcessTree::spawn_std(command, |command| {
+        goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
+    })
+    .map_err(|_| failed())?;
+    finish_read(child, &tree, stdin, limit)
+}
+
+/// Feeds and reads a started git, and stops it at `limit`. Whatever git started ends with it: a
+/// read leaves nothing running on purpose, and a process holding the output would hold the reader.
+pub(super) fn finish_read(
+    mut child: std::process::Child,
+    tree: &ProcessTree,
+    stdin: Option<Vec<u8>>,
+    limit: Duration,
+) -> Result<(i32, Vec<u8>), ReadFailure> {
+    use std::io::{Read, Write};
+    let failed = || ReadFailure::Failed;
     let writer = match (stdin, child.stdin.take()) {
         (Some(input), Some(mut pipe)) => Some(std::thread::spawn(move || {
             let _ = pipe.write_all(&input);
@@ -229,6 +244,7 @@ pub(super) fn run_read_within(
                 if started.elapsed() >= limit {
                     timed_out = true;
                     let _ = child.kill();
+                    let _ = child.wait();
                     break None;
                 }
             }
@@ -240,6 +256,7 @@ pub(super) fn run_read_within(
             }
         }
     };
+    tree.close();
     if let Some(writer) = writer {
         let _ = writer.join();
     }

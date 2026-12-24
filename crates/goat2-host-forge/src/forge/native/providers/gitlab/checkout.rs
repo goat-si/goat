@@ -197,8 +197,11 @@ async fn remotes(cwd: &Path) -> Result<String, ForgeError> {
             cmd.env(name, value);
         }
     }
-    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
-        .map_err(|_| ForgeError::Unavailable)?;
+    // Windows: git on PATH is a wrapper, so the real git below it ends with this call through its job.
+    let (mut child, _tree) = goat2_engine_api::spawn_guard::ProcessTree::spawn(&mut cmd, |cmd| {
+        goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+    })
+    .map_err(|_| ForgeError::Unavailable)?;
     let stdout = child.stdout.take().ok_or(ForgeError::Unavailable)?;
     let read = async {
         let mut bytes = Vec::new();

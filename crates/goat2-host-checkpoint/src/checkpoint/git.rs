@@ -307,13 +307,12 @@ impl Git {
             // Own process group so timeout/truncation/cancellation reaps helper descendants too.
             cmd.process_group(0);
         }
-        #[cfg(windows)]
-        {
-            // CREATE_NO_WINDOW: no console window per git call.
-            cmd.creation_flags(0x0800_0000);
-        }
         goat2_engine_api::node_inspector::remove_inspector_node_options(cmd.as_std_mut(), true);
-        let mut child = cmd.spawn().map_err(GitError::Spawn)?;
+        // Windows: git and all it starts share a job, which ends with this call unless git exits
+        // by itself (git on PATH there is a wrapper around the real one). No console window either.
+        let (mut child, tree) =
+            goat2_engine_api::spawn_guard::ProcessTree::spawn(&mut cmd, |cmd| cmd.spawn())
+                .map_err(GitError::Spawn)?;
         let mut group = goat2_engine_api::GroupGuard::new(child.id());
         let stdin = child.stdin.take();
         let not_piped =
@@ -381,12 +380,14 @@ impl Git {
             Ok(result) => result?,
             Err(_) => {
                 group.kill_now();
+                tree.close();
                 let _ = child.kill().await;
                 return Err(GitError::Timeout { command });
             }
         };
         if truncated {
             group.kill_now();
+            tree.close();
             let _ = child.kill().await;
             if self.overflow == Overflow::Error {
                 return Err(GitError::OutputTooLarge {
@@ -399,10 +400,12 @@ impl Git {
             Ok(status) => {
                 let status = status?;
                 group.disarm();
+                tree.release();
                 status
             }
             Err(_) => {
                 group.kill_now();
+                tree.close();
                 let _ = child.kill().await;
                 return Err(GitError::Timeout { command });
             }
@@ -472,6 +475,28 @@ impl Git {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Dropping a call ends the git the wrapper on PATH started, and everything below it.
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_dropped_call_leaves_no_git_running() {
+        let held = goat2_host_testkit::held_git::HeldGit::waiting();
+        let call = tokio::spawn(Git::new(held.dir(), held.args()).run());
+        let pid = held.started();
+        call.abort();
+        let _ = call.await;
+        assert!(held.ends(pid), "git's process outlived the dropped call");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_git_leaves_running_goes_on_after_a_normal_exit() {
+        let held = goat2_host_testkit::held_git::HeldGit::leaving(false);
+        let out = Git::new(held.dir(), held.args()).run().await.unwrap();
+        assert_eq!(out.code, 0);
+        let pid = held.started();
+        assert!(!held.ends(pid), "a normal exit ended what git left running");
+    }
 
     #[test]
     fn server_git_config_contains_hook_and_fsmonitor_hardening() {

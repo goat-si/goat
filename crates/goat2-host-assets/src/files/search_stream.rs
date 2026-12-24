@@ -126,7 +126,9 @@ fn normalize_windows_path(path: &Path) -> String {
 }
 
 #[cfg(windows)]
-fn windows_file_info(file: &File) -> io::Result<(u32, FileIdentity)> {
+pub(crate) fn windows_handle_info(
+    file: &File,
+) -> io::Result<windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::HANDLE;
     use windows_sys::Win32::Storage::FileSystem::{
@@ -139,6 +141,12 @@ fn windows_file_info(file: &File) -> io::Result<(u32, FileIdentity)> {
     if ok == 0 {
         return Err(io::Error::last_os_error());
     }
+    Ok(info)
+}
+
+#[cfg(windows)]
+fn windows_file_info(file: &File) -> io::Result<(u32, FileIdentity)> {
+    let info = windows_handle_info(file)?;
     let index = ((info.nFileIndexHigh as u64) << 32) | (info.nFileIndexLow as u64);
     Ok((
         info.dwFileAttributes,

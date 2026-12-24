@@ -14,7 +14,7 @@ pub mod list;
 pub mod paths;
 pub mod policy;
 pub mod search;
-mod search_stream;
+pub(crate) mod search_stream;
 pub mod thread_refs;
 pub mod watch;
 
@@ -24,6 +24,8 @@ mod git_probe;
 mod shared_reads_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(all(test, windows))]
+mod windows_tests;
 
 use std::collections::HashMap;
 use std::path::PathBuf;

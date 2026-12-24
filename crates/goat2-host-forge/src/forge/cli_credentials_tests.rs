@@ -2,6 +2,34 @@
 
 use super::*;
 
+/// Dropping a call ends what the program on PATH started too: a package manager's shim starts the real one.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dropped_call_leaves_nothing_running() {
+    let held = std::sync::Arc::new(goat2_host_testkit::held_git::HeldGit::waiting());
+    let git = goat2_engine_api::path_env::executable_folders(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join("git.exe"))
+        .find(|git| git.is_file())
+        .unwrap();
+    let env = std::env::vars_os()
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value)))
+        .collect();
+    let call = tokio::spawn({
+        let held = std::sync::Arc::clone(&held);
+        async move {
+            // The call runs in the program's own folder, so git is told where to work.
+            let dir = held.dir().to_str().unwrap().to_owned();
+            let mut args = vec!["-C", dir.as_str()];
+            args.extend(held.args());
+            run(&git, &args, env, Duration::from_secs(60)).await
+        }
+    });
+    let pid = held.started();
+    call.abort();
+    let _ = call.await;
+    assert!(held.ends(pid), "a process outlived the dropped call");
+}
+
 #[cfg(unix)]
 const FAKE_GH: &str = r#"#!/bin/sh
 # The fake finds its own tools; the PATH it was given may hold none (and never a real gh).

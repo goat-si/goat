@@ -3423,6 +3423,7 @@ dependencies = [
 name = "goat2-host-testkit"
 version = "0.0.0"
 dependencies = [
+ "goat2-engine-api",
  "tempfile",
  "tracing",
 ]

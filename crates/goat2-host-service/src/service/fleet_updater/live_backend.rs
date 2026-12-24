@@ -284,7 +284,7 @@ impl LiveFleetBackend {
             .kill_on_drop(true);
         let output = tokio::time::timeout(
             timeout,
-            goat2_engine_api::spawn_guard::tokio_output(&mut cmd),
+            goat2_engine_api::spawn_guard::tokio_output_in_tree(&mut cmd),
         )
         .await
         .map_err(|_| format!("command `{name}` timed out after {}s", timeout.as_secs()))?
@@ -464,7 +464,7 @@ impl LiveFleetBackend {
         .kill_on_drop(true);
         let output = tokio::time::timeout(
             timeout,
-            goat2_engine_api::spawn_guard::tokio_output(&mut cmd),
+            goat2_engine_api::spawn_guard::tokio_output_in_tree(&mut cmd),
         )
         .await
         .map_err(|_| {
@@ -546,7 +546,7 @@ impl LiveFleetBackend {
         // Spawned under the spawn lock (macOS close-on-exec race, docs/lanes/goat2_spawn_cloexec.md).
         let output = tokio::time::timeout(
             timeout,
-            goat2_engine_api::spawn_guard::tokio_output(&mut cmd),
+            goat2_engine_api::spawn_guard::tokio_output_in_tree(&mut cmd),
         )
         .await
         .map_err(|_| format!("the command timed out after {}s", timeout.as_secs()))?
@@ -648,7 +648,7 @@ impl LiveFleetBackend {
             cmd.kill_on_drop(true);
             let output = tokio::time::timeout(
                 Duration::from_secs(60),
-                goat2_engine_api::spawn_guard::tokio_output(&mut cmd),
+                goat2_engine_api::spawn_guard::tokio_output_in_tree(&mut cmd),
             )
             .await
             .map_err(|_| {

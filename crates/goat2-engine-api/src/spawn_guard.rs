@@ -135,6 +135,23 @@ pub fn tokio_output(
     async move { child?.wait_with_output().await }
 }
 
+/// [tokio_output] for a command that must leave nothing behind when it is stopped: dropping the
+/// future (a timeout does) ends everything the command started, on Windows too, where
+/// `kill_on_drop` alone ends one process. What it leaves running after its own exit goes on.
+pub fn tokio_output_in_tree(
+    cmd: &mut tokio::process::Command,
+) -> impl Future<Output = std::io::Result<std::process::Output>> + use<> {
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::piped());
+    let spawned = ProcessTree::spawn(cmd, |cmd| spawn_locked(|| cmd.spawn()));
+    async move {
+        let (child, tree) = spawned?;
+        let output = child.wait_with_output().await;
+        tree.release();
+        output
+    }
+}
+
 /// tokio's `Command::status()` with the spawn under the lock: the stdio the caller set, the child
 /// spawned now; the returned future closes the child's stdio handles and waits, outside the lock.
 pub fn tokio_status(
@@ -223,6 +240,34 @@ impl ProcessTree {
         ))
     }
 
+    /// [Self::spawn] for a std command. std has no `kill_on_drop`, so a failure here ends the child
+    /// itself, and a caller that stops early kills and waits for it.
+    pub fn spawn_std(
+        command: &mut std::process::Command,
+        spawn: impl FnOnce(&mut std::process::Command) -> std::io::Result<std::process::Child>,
+    ) -> std::io::Result<(std::process::Child, Self)> {
+        #[cfg(windows)]
+        {
+            command.no_console_window_with(windows_sys::Win32::System::Threading::CREATE_SUSPENDED);
+            let mut child = spawn(command)?;
+            match crate::windows_job::own_std_before_resume(&child) {
+                Ok(job) => Ok((
+                    child,
+                    Self {
+                        job: std::sync::Arc::new(Mutex::new(Some(job))),
+                    },
+                )),
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    Err(error)
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        Ok((spawn(command)?, Self::default()))
+    }
+
     /// End every process in the tree now: on Windows close the job's only handle (kill on close);
     /// elsewhere nothing (the caller's process group does it).
     pub fn close(&self) {
@@ -231,6 +276,35 @@ impl ProcessTree {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
+    }
+
+    /// Give the tree up without ending it, once its leader exited by itself: what it left running
+    /// on purpose (a git daemon) goes on, as after `GroupGuard::disarm` on Unix.
+    pub fn release(&self) {
+        #[cfg(windows)]
+        if let Some(job) = self
+            .job
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            crate::windows_job::release(job);
+        }
+    }
+
+    /// End every process in the tree and keep the job, so [Self::alive] tells when the last one is
+    /// gone (Windows; elsewhere nothing, as [Self::close]).
+    pub fn terminate(&self) {
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+            let job = self.job.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(job) = job.as_ref() {
+                // SAFETY: the job handle is open while the lock is held.
+                unsafe { TerminateJobObject(job.as_raw_handle(), 1) };
+            }
+        }
     }
 
     /// Kill `child` now and close the tree.
@@ -343,6 +417,63 @@ mod tests {
         let error = tokio_output(&mut missing).await.unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
         assert!(tokio_status(&mut missing).await.is_err());
+    }
+
+    /// Native Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) proof: a child spawned
+    /// A std child in a tree that starts a long-lived ping, exits and names it.
+    #[cfg(windows)]
+    fn left_running() -> (super::ProcessTree, u32) {
+        let mut cmd = std::process::Command::new("powershell.exe");
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "(Start-Process ping.exe -ArgumentList '-n','60','127.0.0.1' -WindowStyle Hidden -PassThru).Id",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped());
+        let (child, tree) =
+            super::ProcessTree::spawn_std(&mut cmd, |c| spawn_locked(|| c.spawn())).expect("spawn");
+        let out = child.wait_with_output().expect("output");
+        let pid = String::from_utf8_lossy(&out.stdout);
+        (tree, pid.trim().parse().expect("ping's process id"))
+    }
+
+    #[cfg(windows)]
+    fn ends(pid: u32) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while crate::windows_process::is_alive(pid) {
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        true
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_released_tree_goes_on_and_a_closed_one_ends() {
+        let (tree, pid) = left_running();
+        assert_eq!(tree.alive(), Some(true));
+        tree.release();
+        assert_eq!(tree.alive(), None);
+        drop(tree);
+        assert!(!ends(pid), "release ended what the child left running");
+        assert!(crate::windows_process::terminate_if(pid, |_| true));
+
+        let (tree, pid) = left_running();
+        tree.close();
+        assert!(ends(pid), "close left a process running");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_terminated_tree_tells_when_it_is_empty() {
+        let (tree, pid) = left_running();
+        tree.terminate();
+        assert!(ends(pid));
+        assert_eq!(tree.alive(), Some(false));
     }
 
     /// Native Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) proof: a child spawned
