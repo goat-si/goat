@@ -43665,7 +43665,7 @@
           "type": "boolean"
         },
         "appearanceSync": {
-          "description": "This host keeps this machine's appearance settings for its local windows\n(`read_appearance`, `update_appearance`, `appearance_updated`; Settings > Appearance\nsaves to `<dataDir>/settings/client.json`). Clients send those frames only when this is\ntrue. Sent to local UI connections only; omitted when false, as a host before this field\nsends.",
+          "description": "This host keeps this machine's appearance settings for its local windows (`read_appearance`,\n`update_appearance`, `appearance_updated`; Settings > Appearance saves to\n`<dataDir>/settings/client.json`). Clients send those frames only when this is true. Sent to local\nUI connections only; omitted when false, as a host before this field sends.",
           "type": "boolean"
         },
         "artifacts": {
@@ -43835,7 +43835,7 @@
           "type": "boolean"
         },
         "keybindings": {
-          "description": "This host keeps this machine's custom keyboard shortcuts (`keybindings_get`,\n`keybindings_save`, `keybindings_updated`; Settings > Shortcuts saves to\n`<dataDir>/keybindings.json`). Clients send those frames only when this is true. Omitted\nwhen false, as a host before this field sends.",
+          "description": "This host keeps this machine's custom keyboard shortcuts (`keybindings_get`, `keybindings_save`,\n`keybindings_updated`; Settings > Shortcuts saves to `<dataDir>/keybindings.json`). Clients send\nthose frames only when this is true. Omitted when false, as a host before this field sends.",
           "type": "boolean"
         },
         "lanConnections": {
@@ -43936,7 +43936,7 @@
           "type": "boolean"
         },
         "remoteBoard": {
-          "description": "This host also routes the board frames (`subscribe_board`, `unsubscribe_board`,\n`board_action`) with `machine` to the named Pen peer, so a thread on another machine shows\nits board here, and relays that peer's `board_update` frames with the same `machine`.\nClients send `machine` on them only when this is true. Omitted when false, which is also\nwhat a host before this field sends.",
+          "description": "This host also routes the board frames (`subscribe_board`, `unsubscribe_board`, `board_action`)\nwith `machine` to the named Pen peer, so a thread on another machine shows its board here, and\nrelays that peer's `board_update` frames with the same `machine`. Clients send `machine` on them\nonly when this is true. Omitted when false, which is also what a host before this field sends.",
           "type": "boolean"
         },
         "remoteBotRevision": {
@@ -44002,7 +44002,7 @@
           "type": "boolean"
         },
         "remoteProjects": {
-          "description": "This host reads another machine's project list, scripts included\n(`subscribe_projects` with `machine`, peer capability `ui_remote_panels.projects/1`), for the\nproject scripts of a thread on that machine. Clients send `machine` on it only when this is\ntrue: an older host refuses the unknown field as `bad_frame`, so the client says to update\nit instead. Omitted when false.",
+          "description": "This host reads another machine's project list, scripts included (`subscribe_projects` with\n`machine`, peer capability `ui_remote_panels.projects/1`), for the project scripts of a thread on\nthat machine. Clients send `machine` on it only when this is true: an older host refuses the\nunknown field as `bad_frame`, so the client says to update it instead. Omitted when false.",
           "type": "boolean"
         },
         "remoteProviderFlows": {
@@ -44038,7 +44038,7 @@
           "type": "boolean"
         },
         "remoteSkillsMcp": {
-          "description": "This host also routes machine-targeted Skills & MCP frames (`rescan_global_skills`\nwithout `threadId`, `remove_global_skill`, `patch_mcp_server`, `remove_mcp_server`) to\nthe named Pen peer. Clients send those frames with `machine` only\nwhen this is true: an older host drops the unknown `machine` and would act on itself.\nOmitted when false.",
+          "description": "This host also routes machine-targeted Skills & MCP frames (`rescan_global_skills` without\n`threadId`, `remove_global_skill`, `patch_mcp_server`, `remove_mcp_server`) to the named Pen peer.\nClients send those frames with `machine` only when this is true: an older host drops the unknown\n`machine` and would act on itself. Omitted when false.",
           "type": "boolean"
         },
         "remoteSourceControl": {
@@ -44114,7 +44114,7 @@
           "type": "boolean"
         },
         "storageCleanupBackground": {
-          "description": "This host accepts `background` on `run_storage_cleanup` and\n`respond_worktree_cleanup_preview` and sends `storage_cleanup_run` frames (lane WC).\nOmitted when false; older hosts refuse the field.",
+          "description": "This host accepts `background` on `run_storage_cleanup` and `respond_worktree_cleanup_preview` and\nsends `storage_cleanup_run` frames (lane WC). Omitted when false; older hosts refuse the field.",
           "type": "boolean"
         },
         "storageCompact": {
