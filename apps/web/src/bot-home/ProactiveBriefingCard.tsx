@@ -245,13 +245,8 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
   return (
     <div
       data-proactive-briefing-card={briefing.id}
-      style={{
-        boxSizing: "border-box",
-        margin: "0 auto",
-        maxWidth: 700,
-        padding: "0 24px 8px",
-        width: "100%",
-      }}
+      data-composer-lane=""
+      style={{ paddingBottom: 8 }}
     >
       <section
         aria-label={briefing.title}

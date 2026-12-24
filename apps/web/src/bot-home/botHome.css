@@ -237,14 +237,43 @@
 /* A running bot steps back in weight and ink, never in opacity (DESIGN.md §8.1). */
 .bh-row-main[data-bot-state="working"] .bh-row-name { font-weight: 400; }
 .bh-row-main[data-bot-state="working"][data-selected="false"] .bh-row-name { color: var(--fg-muted); }
+/* Name over line, and the time or state at the end of both. */
+.bh-row-body {
+  align-items: center;
+  column-gap: 10px;
+  display: grid;
+  flex: 1 1 0%;
+  grid-template-columns: minmax(0, 1fr) auto;
+  min-width: 0;
+  row-gap: 2px;
+}
+.bh-row-body > :first-child { grid-column: 1; grid-row: 1; }
+.bh-row-body > .bh-row-meta { grid-column: 2; grid-row: 1 / 3; }
 .bh-row-line {
   color: var(--fg-faint);
+  display: flex;
   font-size: 12px;
+  grid-column: 1;
+  grid-row: 2;
   line-height: 16px;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  min-width: 0;
+}
+.bh-row-line-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* While Pin shows, the line runs to the row's end and keeps the button's own width free there: its label in any language,
+   its icon (12px), gap (4px), padding and border (18px), and 6px of air. The name keeps its place, and the time lies under Pin. */
+.bh-row-line::after {
+  content: attr(data-pin-label);
+  display: none;
+  flex-shrink: 0;
+  height: 16px;
+  margin-inline-start: auto;
+  padding-inline-start: calc(12px + 4px + 18px + 6px);
+  visibility: hidden;
   white-space: nowrap;
 }
+.bh-row:is(:hover, :focus-within) .bh-row-line { grid-column: 1 / -1; }
+.bh-row:is(:hover, :focus-within) .bh-row-line::after { display: block; }
+.bh-row:is(:hover, :focus-within) .bh-row-meta { visibility: hidden; }
 .bh-row-meta {
   align-items: center;
   color: var(--goat2-muted, #5D5D5D);
@@ -276,6 +305,9 @@
 .bh-row:is(:hover, :focus-within) :is(.bh-row-meta .bh-dot, .bh-row-title [data-proactive-attention-dot]) { visibility: hidden; }
 @media (hover: none) {
   .bh-row .bh-row-face-marks { display: flex; }
+  .bh-row .bh-row-line { grid-column: 1 / -1; }
+  .bh-row .bh-row-line::after { display: block; }
+  .bh-row .bh-row-meta { visibility: hidden; }
   .bh-row :is(.bh-row-meta .bh-dot, .bh-row-title [data-proactive-attention-dot]) { visibility: hidden; }
 }
 /* UX audit R5: in a narrow row the bot's name wins; its Needs you / Working state keeps only its dot or icon, with the

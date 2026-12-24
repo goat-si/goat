@@ -5,6 +5,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  RECESSED_PRECISION_PAPER_ALLOWLIST,
   RECESSED_PRECISION_RATCHET_ID,
   analyzeRecessedPrecisionFile,
   isPositiveOptInGlassPrelude,
@@ -98,6 +99,13 @@ test("recessed-precision ratchet rejects negated, false, comma-mixed, and :is/:w
   // Even inside a positive opt-in selector, non-glass files cannot add blur.
   const otherCss = 'html[data-appearance-preset="liquid-glass"] { .x { backdrop-filter: blur(10px); } }';
   assert.equal(analyzeRecessedPrecisionFile("apps/web/src/other.css", otherCss).length, 1);
+});
+
+test("recessed-precision ratchet reads the text size of the rail and the bot rows, which have no allowance", () => {
+  const rail = "apps/web/src/paper/parts/2R-1.tsx";
+  assert.equal(RECESSED_PRECISION_PAPER_ALLOWLIST[rail], undefined);
+  assert.equal(analyzeRecessedPrecisionFile(rail, "const count = { fontSize: '8.5px', fontWeight: 500 };").length, 1);
+  assert.equal(analyzeRecessedPrecisionFile(rail, NodeFS.readFileSync(NodePath.join(repoRoot, rail), "utf8")).length, 0);
 });
 
 test("recessed-precision ratchet flags INV-07 <12px numeric, string, Tailwind, and embedded CSS literals while allowing fontSize: 0", () => {
