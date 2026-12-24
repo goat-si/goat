@@ -105,7 +105,19 @@ sudo apt install libglib2.0-0t64 libgtk-3-0t64 libnss3 libnspr4 libdbus-1-3 liba
   libxfixes3 libxrandr2 libgbm1 libdrm2 libxkbcommon0 libatomic1 libasound2t64
 ```
 
-The launcher uses Electron’s normal sandbox when the bundled helper is configured or the user can create namespaces. If the helper is unavailable and the user namespace probe fails, the launcher prints a warning and starts Electron with `--no-sandbox`. Chromium renderer processes then run without sandbox isolation. If the system lacks the util-linux `unshare` command, the launcher lets Electron attempt normal sandboxed startup.
+The launcher uses Electron’s normal sandbox when the bundled helper is configured or the user can create namespaces. If the helper is unavailable (also on a `nosuid` mount, where it cannot run as root) and the user namespace probe fails, the launcher prints a warning and starts Electron with `--no-sandbox`. Chromium renderer processes then run without sandbox isolation. If the system lacks the util-linux `unshare` command, the launcher lets Electron attempt normal sandboxed startup.
+
+While the app runs without the sandbox, Settings › Security & System shows it with the command that sets up the helper:
+
+```bash
+sudo chown root:root '<app folder>/chrome-sandbox' && sudo chmod 4755 '<app folder>/chrome-sandbox'
+```
+
+Quit GOAT and open it again afterwards. An in-place update replaces the helper with the copy from the archive, because the updater does not run as root. Run the command again when Settings says an update replaced it.
+
+The built-in browser asks once before it opens pages from other computers without the sandbox, for people and for agents. Until someone at that computer answers, those pages wait. After Cancel they are refused until the person opens an address in the browser or reloads the refused page. Pages on this computer (loopback addresses) never ask. The answer is kept until the app starts with a sandbox.
+
+The launcher saves `NODE_EXTRA_CA_CERTS` as `GOAT2_PRESERVED_NODE_EXTRA_CA_CERTS`, because Electron removes the variable before the app runs. The app gives the path to the host and to agents, and an in-place update passes it on to the restarted launcher.
 
 ### Headless Server Installer Commands & Runtime Inventory
 

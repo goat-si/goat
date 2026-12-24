@@ -39,7 +39,9 @@ describe("Chromium sandbox status on Linux", () => {
     assert.equal(lost.lostInUpdate, true);
     assert.match(chromiumSandboxLogLine(lost), /update replaced/u);
     assert.equal(chromiumSandboxStatus(facts({ helperReadyIn: "2.0.1" })).lostInUpdate, false);
-    assert.equal(chromiumSandboxStatus(facts({ helperReadyIn: "2.0.0", helper: "ready" })).lostInUpdate, false);
+    for (const helper of ["ready", "blocked", "missing"] as const) {
+      assert.equal(chromiumSandboxStatus(facts({ helperReadyIn: "2.0.0", helper })).lostInUpdate, false, helper);
+    }
   });
 
   it("offers no command when it would not help", () => {

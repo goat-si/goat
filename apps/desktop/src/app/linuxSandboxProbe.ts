@@ -42,7 +42,7 @@ export function chromiumSandboxStatus(facts: ChromiumSandboxFacts): ChromiumSand
   return {
     sandboxed,
     helper: facts.helper,
-    lostInUpdate: facts.helper !== "ready" && facts.helperReadyIn !== null && facts.helperReadyIn !== facts.appVersion,
+    lostInUpdate: facts.helper === "not_set_up" && facts.helperReadyIn !== null && facts.helperReadyIn !== facts.appVersion,
     fixCommand: !sandboxed && facts.helper === "not_set_up" ? chromiumSandboxFixCommand(facts.helperPath) : null,
   };
 }
