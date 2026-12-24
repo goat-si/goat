@@ -234,7 +234,10 @@ fn validate(entries: &[Value]) -> Result<(), String> {
                     "thread.merge_back" => Some("merge_back"),
                     "handoff.create" => Some("card"),
                     "operation.cancel" => Some("operation_cancel"),
-                    "project.delete" | "worktree.remove" | "thread.delete" => Some("approval"),
+                    "project.delete"
+                    | "worktree.remove"
+                    | "thread.delete"
+                    | "thread.delete_finished" => Some("approval"),
                     // C5-36: the calling thread's uploads.json keeps each key and its answer.
                     "attachment.prepare_upload" => Some("upload record"),
                     "origin.report" => Some("origin_report"),

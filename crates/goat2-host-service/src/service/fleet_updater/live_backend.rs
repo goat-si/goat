@@ -403,7 +403,7 @@ impl LiveFleetBackend {
                 &data_dir.join("server-update.log"),
                 not_after_ms,
                 Some(crate::service::auto_update::DialogRelease {
-                    go_file: &go_arg,
+                    go_file: Some(&go_arg),
                     interrupt_running,
                 }),
             )

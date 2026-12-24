@@ -149,11 +149,11 @@ impl Host {
         id: &ThreadId,
     ) -> Result<Option<ThreadDeleteReceipt>, Refusal> {
         if self.soft_delete_receipts_enabled() {
-            Box::pin(self.delete_thread_with_receipt_inner(id, false))
+            Box::pin(self.delete_thread_with_receipt_inner(id, None))
                 .await
                 .map(Some)
         } else {
-            Box::pin(self.delete_thread_hard_inner(id, false))
+            Box::pin(self.delete_thread_hard_inner(id, None))
                 .await
                 .map(|()| None)
         }
@@ -164,12 +164,13 @@ impl Host {
     pub async fn delete_idle_thread_maybe_receipt(
         &self,
         id: &ThreadId,
+        idle: IdleDelete,
     ) -> Result<Option<ThreadDeleteReceipt>, Refusal> {
         // A disconnected caller must not release the reservation while its mailbox deletion
         // continues. The owned task keeps the guard through the store operation.
         let host = self.clone();
         let id = id.clone();
-        tokio::spawn(async move { host.delete_idle_thread_inner(&id).await })
+        tokio::spawn(async move { host.delete_idle_thread_inner(&id, idle).await })
             .await
             .map_err(|_| Refusal::new(Reason::Internal, "the deletion task stopped"))?
     }
@@ -177,6 +178,7 @@ impl Host {
     async fn delete_idle_thread_inner(
         &self,
         id: &ThreadId,
+        idle: IdleDelete,
     ) -> Result<Option<ThreadDeleteReceipt>, Refusal> {
         {
             let mut reservations = self.child_reservations().lock().map_err(|_| {
@@ -192,11 +194,11 @@ impl Host {
         }
         let _guard = DeleteChildGuard { host: self, id };
         if self.soft_delete_receipts_enabled() {
-            Box::pin(self.delete_thread_with_receipt_inner(id, true))
+            Box::pin(self.delete_thread_with_receipt_inner(id, Some(idle)))
                 .await
                 .map(Some)
         } else {
-            Box::pin(self.delete_thread_hard_inner(id, true))
+            Box::pin(self.delete_thread_hard_inner(id, Some(idle)))
                 .await
                 .map(|()| None)
         }
@@ -205,13 +207,13 @@ impl Host {
     /// Hard-deletes a thread immediately without creating a 7-day soft-delete recovery receipt.
     /// Used when soft-delete receipts are disabled and when rolling back a failed internal create.
     pub async fn delete_thread_hard(&self, id: &ThreadId) -> Result<(), Refusal> {
-        Box::pin(self.delete_thread_hard_inner(id, false)).await
+        Box::pin(self.delete_thread_hard_inner(id, None)).await
     }
 
     async fn delete_thread_hard_inner(
         &self,
         id: &ThreadId,
-        idle_only: bool,
+        idle: Option<IdleDelete>,
     ) -> Result<(), Refusal> {
         if self.inner.store.card(id).is_none() {
             return Err(Refusal::new(
@@ -223,10 +225,9 @@ impl Host {
         let actor = self.actor(id).ok_or_else(not_found)?;
         let (reply, answer) = tokio::sync::oneshot::channel();
         actor
-            .send(if idle_only {
-                Msg::DeleteIdle(reply)
-            } else {
-                Msg::Delete(reply)
+            .send(match idle {
+                Some(idle) => Msg::DeleteIdle(idle, reply),
+                None => Msg::Delete(reply),
             })
             .map_err(|_| not_found())?;
         answer.await.unwrap_or_else(|_| {
@@ -327,13 +328,13 @@ impl Host {
         &self,
         id: &ThreadId,
     ) -> Result<ThreadDeleteReceipt, Refusal> {
-        Box::pin(self.delete_thread_with_receipt_inner(id, false)).await
+        Box::pin(self.delete_thread_with_receipt_inner(id, None)).await
     }
 
     async fn delete_thread_with_receipt_inner(
         &self,
         id: &ThreadId,
-        idle_only: bool,
+        idle: Option<IdleDelete>,
     ) -> Result<ThreadDeleteReceipt, Refusal> {
         if self.inner.store.card(id).is_none() {
             return Err(Refusal::new(
@@ -346,10 +347,9 @@ impl Host {
         let actor = self.actor(id).ok_or_else(not_found)?;
         let (reply, answer) = tokio::sync::oneshot::channel();
         actor
-            .send(if idle_only {
-                Msg::DeleteIdle(reply)
-            } else {
-                Msg::Delete(reply)
+            .send(match idle {
+                Some(idle) => Msg::DeleteIdle(idle, reply),
+                None => Msg::Delete(reply),
             })
             .map_err(|_| not_found())?;
         answer.await.unwrap_or_else(|_| {

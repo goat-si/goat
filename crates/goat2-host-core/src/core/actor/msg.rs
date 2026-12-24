@@ -316,8 +316,8 @@ pub enum Msg {
     /// The thread is being deleted (v1 ThreadDeletion.ts:57-88): its run ends, its engine stops,
     /// and from here the actor refuses everything (the store delete follows, [Host::delete_thread]).
     Delete(Reply<()>),
-    /// Person or MCP deletion: refuse while work is live.
-    DeleteIdle(Reply<()>),
+    /// Person or MCP deletion: refuse while work is live, or once the thread changed.
+    DeleteIdle(crate::thread_actions::IdleDelete, Reply<()>),
     /// A confirmed connector disconnect rewrites this thread next: end its run and its engine
     /// session. With `clear` the thread no longer names that session.
     StopForPurge {
@@ -496,7 +496,7 @@ impl std::fmt::Debug for Msg {
             Msg::ChangeThread(..) => "change_thread",
             Msg::Promote(..) => "promote",
             Msg::ArmSettleAfter { .. } => "arm_settle_after",
-            Msg::Delete(_) | Msg::DeleteIdle(_) => "delete",
+            Msg::Delete(_) | Msg::DeleteIdle(..) => "delete",
             Msg::Forget => "forget",
             Msg::ChildResult { .. } => "child_result",
             Msg::Permit(_) => "permit",

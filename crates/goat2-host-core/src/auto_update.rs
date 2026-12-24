@@ -72,20 +72,32 @@ impl AutoUpdateHost for HostAdapter {
     fn start_server_replacement(
         &self,
         version: &str,
+        stop_work_until: Option<u64>,
     ) -> Result<crate::service::auto_update::UpdaterWatch, String> {
         let exe = std::env::current_exe().map_err(|e| format!("cannot find this binary: {e}"))?;
         let log = self.data_dir.join("auto-update.log");
         let deadline = crate::service::auto_update::UPDATER_DEADLINE;
         let not_after_ms = self
             .now_ms()
-            .saturating_add(u64::try_from(deadline.as_millis()).unwrap_or(u64::MAX));
+            .saturating_add(u64::try_from(deadline.as_millis()).unwrap_or(u64::MAX))
+            .min(stop_work_until.unwrap_or(u64::MAX));
         crate::service::auto_update::start_detached_server_update(
             &exe,
             &self.data_dir,
             version,
             &log,
             not_after_ms,
+            stop_work_until.is_some(),
         )
+    }
+
+    fn update_window_end(&self) -> Option<u64> {
+        let window = self.host()?.inner.settings.get().automatic_update_window;
+        crate::service::auto_update::window_end(window, self.now_ms())
+    }
+
+    fn hold_new_work_now(&self) -> Option<Box<dyn Send + Sync>> {
+        Some(hold_new_work_now(&self.host()?))
     }
 
     fn hold_new_work(&self) -> Option<Box<dyn Send + Sync>> {

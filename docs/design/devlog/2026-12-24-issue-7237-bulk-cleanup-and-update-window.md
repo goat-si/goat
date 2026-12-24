@@ -28,27 +28,34 @@ C4: deletes user data, adds a wire frame, an MCP path and a host setting. Full p
 code review, negative cases.
 
 ## Decisions: bulk cleanup
-- **A1 One frame, `delete_finished_threads`** `{reqId, clientRequestId, threadId, machine?, threadIds?, includeUnsaved?}`.
-  `threadId` is the parent and is never deleted. Without `threadIds` it only reads: every descendant with what would
-  happen. With `threadIds` (1 to 50) it deletes exactly those. A caller can therefore never delete a thread it did not name.
-- **A2 Descendants** follow the relation the delete guard uses (`is_owned_child_or_launch`), so nothing that would block the parent
-  is missed. Depth first, children before parents, iterative, safe on cycles. Remote children are not listed.
-- **A3 Kept, always:** running, queued, starting, live subagents or background work, open questions or resends, queued input,
-  no finished run yet, pinned, bots, and a thread with a kept descendant. Each has a reason code.
-- **A4 Unsaved work.** For each worktree folder used only by descendants: uncommitted files and commits on no remote, with
-  `unsaved_work` deciding. Unreadable counts as unsaved. Such threads are kept unless `includeUnsaved` is set. The
-  folder itself is never removed by this command. A folder that a thread outside the group also uses is not at risk.
-- **A5 Checked again at delete time.** State and worktree are read again for each thread right before its delete, then
-  `delete_idle_thread_maybe_receipt` decides under the actor. 7-day recovery is unchanged.
-- **A6 One failure never ends the batch.** Each thread answers `deleted`, `kept` or `failed` with the host's message. A
-  failed thread keeps its ancestors (`has_kept_child`), siblings go on.
-- **A7 Time.** Preview reads folders 8 at a time, each with a 10 s limit; a folder past its limit is "could not be read". At most
-  500 rows, leaves first, with `more`. Clients delete in batches of 50, which gives progress and a Stop button.
+- **A1 One frame, `delete_finished_threads`** `{reqId, clientRequestId, threadId, machine?, cursor?, threads?, includeUnsaved?}`.
+  `threadId` is the parent and is never deleted. Without `threads` it only reads. With `threads` (1 to 50 of `{threadId, seq}` from
+  the preview) it deletes exactly those, and only while each is still at that `seq`.
+- **A2 Descendants** are workers and launched threads that the sidebar still shows below the parent. One a person moved away is listed
+  as kept (`moved_elsewhere`) and not followed, because it still blocks deleting the parent. Children before parents,
+  iterative, safe on cycles. Remote children are not listed.
+- **A3 Kept, always:** running, queued, starting, live subagents or background work, open questions or resends, queued or held
+  input, no finished run yet, pinned, bots, and a thread with a kept descendant. Each has a reason code.
+- **A4 Unsaved work.** For each worktree folder: local files, ignored ones included unless they are build output
+  (`local_changes` with `any-local-files`), and commits on no remote and no other branch. A folder that exists and cannot be read
+  counts as unsaved. A folder that is gone has nothing left to lose. Such threads are kept unless `includeUnsaved`
+  is set. A folder counts as shared only with a thread outside the group that is not archived.
+- **A4a The folder afterwards.** Storage cleanup removes a folder no thread uses, and its snapshot has no ignored files. A folder with
+  local files whose deleted thread can still be restored is therefore kept by cleanup for those 7 days. Without
+  recovery (`GOAT2_SOFT_DELETE_RECEIPTS=0`) `includeUnsaved` is refused, and every surface says the delete is permanent.
+- **A5 Checked at the moment of deletion.** The thread's `last_seq` is read before its state and folder, and the actor refuses the
+  delete when it moved. A run, message, pin or question in between changes it.
+- **A6 One failure never ends the batch.** Each thread answers `deleted`, `kept`, `failed` or `not_reached`. A failed thread keeps its
+  ancestors (`has_kept_child`), siblings go on.
+- **A7 Time.** One request works for at most 8 s and then answers what it has: a preview with a cursor, a delete with
+  `not_reached` rows the client sends again. That is below the client's 15 s and the peer limit of 30 s. A thread that is already gone and has a
+  recovery receipt answers `deleted`, so a repeated request gives the same result without a stored one.
 - **A8 Where.** Pure planning in `goat2-host-ports/src/thread_actions/cleanup.rs`, host part in
   `goat2-host-mcp-dispatch/src/mcp/thread_cleanup.rs`. Host-core only routes the frame in the branch `offload_thread` already uses.
-- **A9 MCP `thread.delete_finished`** `{confirm?, threadIds?, clientRequestId}`: the caller's own descendants only, any thread
-  kind. Without `confirm` it reads. With it, one human approval names the count and titles and is bound to the exact
-  ids. Unsaved work is never deletable here; the answer says to push it or to ask the person. Outside clients are refused.
+- **A9 MCP `thread.delete_finished`** `{confirm?, threads?, cursor?, clientRequestId}`: the caller's own descendants only, any thread
+  kind. Without `confirm` it reads. With it, one human approval names the count and shortened titles and is bound to the exact
+  ids and their `seq`. Unsaved work is never deletable here. Outside clients are refused. The caller's fence is held for one
+  delete at a time.
 - **A10 CLI** `goat2 thread delete-finished <thread_id> [--include-unsaved] [--yes] [--json]`. Without `--yes` it only prints the
   list. Exit 1 when a thread failed.
 - **A11 Web.** Row menu and palette item "Delete finished threads below…" on a thread with children. A lazily loaded dialog:
@@ -61,28 +68,39 @@ code review, negative cases.
 - **B1 Setting `automaticUpdateWindow: {startMinute, endMinute} | null`** in host settings, local time, default null. 30 minutes or
   longer, may cross midnight. A person's setting: only the local UI's `update_settings` changes it, not agents or phones.
 - **B2 Host rounds.** Inside the window `plan_round` no longer waits for running threads: admission closes at once
-  (`hold_new_work_now`, the "Force update now" hold) and the server updater gets `--interrupt-running`. Unknown activity
-  still waits. OpenCodex ordering between Home and Children is unchanged.
-- **B3 One interruption per version.** A target that failed once waits for idle again, so a bad release cannot stop work repeatedly.
-- **B4 Desktop** reads the same setting from `<dataDir>/settings.json` each minute (`updates/updateWindow.ts`), so it works
-  with every window closed. Inside the window a ready update installs with `{automatic, force}` for the policies
-  `restart-when-idle` and `install-on-quit`, never `paused`. It still waits until the person has been away for 5 minutes, and never
-  overrides an explicit "when work finishes". One attempt per version and window.
+  (`hold_new_work_now`, the "Force update now" hold) and the server updater gets `--interrupt-running`. The window is read again right
+  before the server update starts, and the updater's `--not-after-ms` is at most the window's end. Unknown activity still waits.
+  OpenCodex keeps its order between Home and Children, so it is not covered, and the control says so.
+- **B3 One interruption per version.** Recorded when a server update that may stop work starts. If it did not take, that version waits for
+  idle. Other failures keep today's limit of three attempts. Runtime installs do not stop threads.
+- **B4 Desktop** reads the window and `automaticServerUpdates` from `<dataDir>/settings.json` each minute (`updates/updateWindow.ts`), so it
+  works with every window closed. Switch off, no file or an invalid file means no window. Inside it a ready update installs with
+  `{automatic, force}` for `restart-when-idle` and `install-on-quit`, never `paused`. It still waits until the person has been away
+  for 5 minutes, and never overrides an explicit "when work finishes". Window and switch are read again right before the hand-off.
+  One attempt per version and local start date, which also covers midnight and a repeated hour.
+- **B4a Both updaters at once.** An unattended forced stop is refused by the host while it installs a runtime, so no installer is cut off. The
+  desktop tries again a minute later.
 - **B5 What stops.** The control says that running threads are stopped and not continued by themselves. Workers already report
   `interrupted_by_restart` to their parent, which wakes it. Automatic continuation is left out: it would send
   prompts in a person's name.
-- **B6 Bounded quit.** An automatic install arms a 60 s limit when it asks the app to quit. Past it the app exits. The
-  helper of an automatic install waits 180 s, not 900. Cancelling the hand-off disarms it.
-- **B7 UI.** One select under the two automatic-update switches: "Wait until idle" or an hour, for example "04:00 to 05:00".
+- **B6 Bounded quit.** An automatic install arms a 60 s limit when it asks the app to quit. Past it the app exits and the helper goes
+  on. The helper keeps its 900 s, so an app that is stuck for longer is still reopened. Cancelling the hand-off disarms the limit.
+- **B7 UI.** The time is the machine's own, and the control names that machine. One select under the two automatic-update switches: "Wait until idle" or an hour, for example "04:00 to 05:00".
 
 ## Budgets
 Host-core: about +25 lines (routing, settings, adapter), paid by moving `fleet_states` row logic to `goat2-host-service`. Net 0
 or less. `DesktopUpdates.ts`: the scheduler lives in its own file; lines are freed by moving the wait helper out.
 
+## Plan audit
+Independent Opus 5.6 (high), 2026-12-24: 0 P0, 8 P1, 11 P2, all accepted. The P1 changed A2, A4, A4a, A5, A7, B2, B4 and B4a. Not done here:
+- Finding 10: on macOS and Linux an app attached to a busy background service that it does not own still waits. That service
+  updates itself in the window.
+- Finding 19: selecting several rows in the sidebar, as GOAT 1 could. Here the choice is made in the dialog, under one parent.
+
 ## Tests written first
 - Ports: order, cycles, each keep reason, kept ancestors, shared folders, 500-row cap.
 - Dispatch with a real store and git: preview deletes nothing; dirty, unpushed and unreadable folders are kept; `includeUnsaved`;
-  work that starts after the preview; an injected failure in the middle; ids outside the group refused; MCP authorization and approval binding.
+  work that starts after the preview; an injected failure in the middle; ids outside the group refused; delete, cleanup sweep, then restore; a repeated request; MCP authorization and approval binding.
 - Fleet and service: outside, inside and across midnight; first attempt only; unknown activity; no setting means today's behaviour.
 - Desktop: window on and off, paused, person present, explicit wait, one attempt; quit limit fires, and is disarmed on cancel.
 - Web: menu, dialog states, batches, stop, failure list; select saves and clears. Playwright in Light and Dark.

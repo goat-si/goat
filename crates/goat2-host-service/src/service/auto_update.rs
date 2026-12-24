@@ -42,8 +42,23 @@ pub trait AutoUpdateHost: Send + Sync + 'static {
     /// desktop app's host is updated by the app.
     fn replaces_own_server(&self) -> bool;
     /// Starts replacing this machine's server with `version`, detached from this process, with
-    /// [UPDATER_DEADLINE] as its deadline, and returns how to watch and end that updater.
-    fn start_server_replacement(&self, version: &str) -> Result<UpdaterWatch, String>;
+    /// [UPDATER_DEADLINE] as its deadline, and returns how to watch and end that updater. With
+    /// `stop_work_until` (unix ms, the update window's end) it stops running threads, and never
+    /// starts to after that time.
+    fn start_server_replacement(
+        &self,
+        version: &str,
+        stop_work_until: Option<u64>,
+    ) -> Result<UpdaterWatch, String>;
+    /// When the update window this machine's owner opted into ends (unix ms), while it is open
+    /// (#7237). None: updates wait until no thread works.
+    fn update_window_end(&self) -> Option<u64> {
+        None
+    }
+    /// Closes admission of new runs whatever runs now ([AutoUpdateHost::update_window_end]).
+    fn hold_new_work_now(&self) -> Option<Box<dyn Send + Sync>> {
+        None
+    }
     /// True once this host is stopping (a stop was accepted): it refuses new runs and will exit.
     fn stopping(&self) -> bool;
     fn now_ms(&self) -> u64;
@@ -125,6 +140,27 @@ struct Record {
     /// retry can fix (runtime_update_failure). Kept while that target stays given up.
     #[serde(default)]
     gave_up_reasons: BTreeMap<String, String>,
+    /// The server target whose update may have stopped running threads: it never does so again.
+    #[serde(default)]
+    interrupted: Option<String>,
+    /// This process started the pending server update. While it still runs nothing was stopped.
+    #[serde(skip)]
+    started_here: bool,
+}
+
+/// When `window` ends (unix ms) if `now_ms` is inside it, in this machine's local time.
+#[must_use]
+pub fn window_end(
+    window: Option<goat2_contracts::AutomaticUpdateWindow>,
+    now_ms: u64,
+) -> Option<u64> {
+    use chrono::{TimeZone, Timelike};
+    let now = chrono::Local
+        .timestamp_millis_opt(i64::try_from(now_ms).ok()?)
+        .single()?;
+    let left = window?.minutes_left(u16::try_from(now.hour() * 60 + now.minute()).ok()?)?;
+    let into_minute = u64::from(now.second()) * 1000 + now_ms % 1000;
+    Some(now_ms + u64::from(left) * 60_000 - into_minute)
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -38,7 +38,7 @@ mod worktree;
 use worktree::{handle_worktree_handoff, handle_worktree_restore, handle_worktree_status};
 mod project_clone;
 use project_clone::handle_project_clone;
-mod project_delete_approval;
+pub(crate) mod project_delete_approval;
 use project_delete_approval::{
     caller_live_for_approval, ensure_delete_human_approval, ensure_project_delete_human_approval,
 };
@@ -185,6 +185,7 @@ pub(crate) async fn authorize_host(
     args: &Value,
 ) -> Result<(), SurfaceError> {
     match path {
+        "thread.delete_finished" => super::thread_cleanup::authorize(host, caller).map_err(|e| *e),
         "thread.delete" => {
             let decoded: ThreadDeleteArgs = serde_json::from_value(args.clone()).map_err(|e| {
                 SurfaceError::new(
@@ -401,6 +402,7 @@ pub(crate) async fn handle_host(
         "project.clone" => Some(handle_project_clone(host, caller, args).await),
         "project.delete" => Some(handle_project_delete(host, caller, args).await),
         "thread.delete" => Some(handle_thread_delete(host, caller, args).await),
+        "thread.delete_finished" => Some(super::thread_cleanup::mcp(host, caller, args).await),
         "thread.diff" => Some(handle_thread_diff(host, caller, args).await),
         "queue.promote_to_steer" => Some(handle_queue_promote_to_steer(host, caller, args).await),
         _ => None,
@@ -545,7 +547,10 @@ async fn handle_thread_delete(host: &Host, caller: &Caller, args: Value) -> Surf
     if let Err(e) = authorize_thread_delete(host, caller, &args.thread_id) {
         return SurfaceResult::Error { error: *e };
     }
-    match host.delete_idle_thread_maybe_receipt(&args.thread_id).await {
+    match host
+        .delete_idle_thread_maybe_receipt(&args.thread_id, Default::default())
+        .await
+    {
         Ok(_) => SurfaceResult::ok(json!({"deleted": true, "threadId": args.thread_id})),
         Err(e) => SurfaceResult::err(e.code.code(), e.code.as_str(), e.message, false),
     }

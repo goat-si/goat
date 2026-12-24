@@ -512,15 +512,16 @@ fn inside_the_update_window_running_work_no_longer_holds_updates() {
     assert!(unknown.apply.is_empty());
 }
 
-/// A bad release must not stop work again and again: a target that failed waits for idle.
+/// A bad release must not stop work again and again. A failure that stopped nothing (an npm timeout) is retried.
 #[test]
-fn a_target_that_failed_once_never_interrupts_work_again() {
+fn a_target_that_stopped_work_once_never_does_it_again() {
     let rows = [
         candidate("local:codex", ItemKind::ProviderCli, "0.172.0", "0.174.0"),
         candidate("local:server", ItemKind::Server, "0.4.0", "0.5.0"),
     ];
     let mut memory = Memory::default();
-    memory.failures.insert(target_key(&rows[1]), 1);
+    memory.failures.insert(target_key(&rows[0]), 1);
+    memory.interrupted.insert(target_key(&rows[1]));
     let mut context = Context {
         busy_threads: Some(1),
         children_busy: Some(0),
@@ -531,33 +532,11 @@ fn a_target_that_failed_once_never_interrupts_work_again() {
     assert_eq!(plan.wait, None);
     assert_eq!(ids(&plan), ["local:codex"]);
 
-    let only_failed = super::plan_round(ON, &context, &rows[1..], &memory, 0);
-    assert_eq!(only_failed.wait, Some(Wait::Busy { threads: 1 }));
-    assert!(only_failed.apply.is_empty());
+    let only_again = super::plan_round(ON, &context, &rows[1..], &memory, 0);
+    assert_eq!(only_again.wait, Some(Wait::Busy { threads: 1 }));
+    assert!(only_again.apply.is_empty());
 
     context.busy_threads = Some(0);
     let idle = super::plan_round(ON, &context, &rows[1..], &memory, 0);
     assert_eq!(ids(&idle), ["local:server"]);
-}
-
-#[test]
-fn the_update_window_covers_its_start_but_not_its_end_and_may_cross_midnight() {
-    let night = UpdateWindow {
-        start_minute: 4 * 60,
-        end_minute: 5 * 60,
-    };
-    assert!(!night.contains(4 * 60 - 1));
-    assert!(night.contains(4 * 60));
-    assert!(night.contains(5 * 60 - 1));
-    assert!(!night.contains(5 * 60));
-
-    let midnight = UpdateWindow {
-        start_minute: 23 * 60 + 30,
-        end_minute: 30,
-    };
-    assert!(midnight.contains(23 * 60 + 30));
-    assert!(midnight.contains(0));
-    assert!(midnight.contains(29));
-    assert!(!midnight.contains(30));
-    assert!(!midnight.contains(12 * 60));
 }

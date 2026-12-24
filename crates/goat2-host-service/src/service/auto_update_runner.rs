@@ -322,6 +322,7 @@ impl AutoUpdateRunner {
             Memory {
                 failures: record.failures.clone(),
                 not_before_ms: record.not_before_ms,
+                interrupted: record.interrupted.iter().cloned().collect(),
             }
         };
         let context = policy::Context {
@@ -329,6 +330,7 @@ impl AutoUpdateRunner {
             role,
             home: home_view.as_ref(),
             children_busy,
+            interrupt: self.host.update_window_end().is_some(),
         };
         let plan = policy::plan_round(switches, &context, &candidates, &memory, now);
         if let Some(wait) = plan.wait {
@@ -412,7 +414,13 @@ impl AutoUpdateRunner {
 
         // Close admission, then look again: a run that started after the plan keeps everything
         // for the next round. The hold lasts through every replacement of this round.
-        let Some(hold) = self.host.hold_new_work() else {
+        let idle = self.host.hold_new_work();
+        let stops_work = idle.is_none() && self.host.update_window_end().is_some();
+        let hold = match idle {
+            None if stops_work => self.host.hold_new_work_now(),
+            hold => hold,
+        };
+        let Some(hold) = hold else {
             let threads = self.host.busy_threads().unwrap_or(1);
             return self.finish(state(
                 switches,
@@ -503,7 +511,23 @@ impl AutoUpdateRunner {
         // the restart, or until the updater has ended ([hold_until_updater_ends]). A runtime
         // that failed this round never holds it back (GOAT 1 updates its server on its own loop,
         // autoUpdate.ts:104-216); that failure stays in the record and the state's detail.
-        if let Some(server) = servers.into_iter().next() {
+        let mut server = servers.into_iter().next();
+        let mut stop_work_until = None;
+        if stops_work && let Some(candidate) = &server {
+            // Read again: the installs above may have outlasted the window, and a run may have
+            // begun after a plan that allowed a second try only on an idle machine.
+            let key = policy::target_key(candidate);
+            stop_work_until = self
+                .host
+                .update_window_end()
+                .filter(|_| self.lock().interrupted.as_ref() != Some(&key));
+            if stop_work_until.is_some() {
+                self.lock().interrupted = Some(key);
+            } else {
+                server = None;
+            }
+        }
+        if let Some(server) = server {
             let pending = PendingServer {
                 id: server.id.clone(),
                 from: server.from_version.clone(),
@@ -514,6 +538,7 @@ impl AutoUpdateRunner {
             {
                 let mut record = self.lock();
                 record.pending_server = Some(pending);
+                record.started_here = true;
                 let mut summary = done.clone();
                 summary.push(delta(&server));
                 let mut summary = summary.join(", ");
@@ -544,14 +569,19 @@ impl AutoUpdateRunner {
             let started = {
                 let host = Arc::clone(&self.host);
                 let version = server.to_version.clone();
-                tokio::task::spawn_blocking(move || host.start_server_replacement(&version))
-                    .await
-                    .unwrap_or_else(|e| Err(format!("could not start the server update: {e}")))
+                tokio::task::spawn_blocking(move || {
+                    host.start_server_replacement(&version, stop_work_until)
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("could not start the server update: {e}")))
             };
             match started {
                 Err(error) => {
                     let mut record = self.lock();
                     record.pending_server = None;
+                    if stop_work_until.is_some() {
+                        record.interrupted = None;
+                    }
                     drop(record);
                     failed.push(format!("{SERVER_LABEL}: {error}"));
                     outcomes.push((server, false));
@@ -689,6 +719,7 @@ impl AutoUpdateRunner {
         let mut memory = Memory {
             failures: std::mem::take(&mut record.failures),
             not_before_ms: record.not_before_ms,
+            ..Memory::default()
         };
         policy::record_round(&mut memory, outcomes, now);
         for (candidate, reason) in gave_up {
@@ -756,7 +787,15 @@ impl AutoUpdateRunner {
                 Some(pending.started_ms + SERVER_CONFIRM_MS),
             ));
         }
-        self.lock().pending_server = None;
+        {
+            let mut record = self.lock();
+            record.pending_server = None;
+            // Confirmed, or the updater ended without stopping this process: no thread was stopped
+            // for nothing, so a later window may try again.
+            if came_back || record.started_here {
+                record.interrupted = None;
+            }
+        }
         let next = self.record(&[(candidate.clone(), came_back)], &[], now);
         let last = if came_back {
             state(

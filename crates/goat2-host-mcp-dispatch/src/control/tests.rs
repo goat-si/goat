@@ -2419,6 +2419,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             pen_impl,
             automatic_runtime_updates,
             automatic_server_updates,
+            automatic_update_window,
             computer_use_enabled,
             show_agent_cursor,
             cursor_name_label,
@@ -2525,6 +2526,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             assert_eq!(default_execution_machine.as_deref(), Some("hub"));
             assert_eq!(automatic_runtime_updates, None);
             assert_eq!(automatic_server_updates, None);
+            assert_eq!(automatic_update_window, None);
             assert_eq!(computer_use_enabled, Some(false));
             assert_eq!(show_agent_cursor, Some(false));
             assert_eq!(cursor_name_label, Some(CursorNameLabel::Always));

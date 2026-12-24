@@ -152,6 +152,10 @@ pub async fn run_args(argv: Vec<String>) -> CliOutput {
         return domains::wait_cmd::execute_output(&data_dir, wait_args, parsed.json).await;
     }
 
+    if let args::CliCommand::ThreadDeleteFinished(cleanup) = &parsed.command {
+        return domains::thread_cleanup_cmd::execute_output(&data_dir, cleanup, parsed.json).await;
+    }
+
     if let args::CliCommand::Board(board_cmd) = &parsed.command {
         return domains::board_cmd::execute_output(&data_dir, board_cmd, parsed.json).await;
     }
