@@ -56,42 +56,28 @@ pub trait FinalizeEffects {
 /// The store lock file a host holds on its data folder.
 pub const STORE_LOCK: &str = "store.lock";
 
+/// How long the finalizer waits for an update that is running: it stops the host and starts one itself.
+const UPDATE_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
+
 /// The real effects: the service manager's uninstall, or a plain stop when no service runs the host.
-pub struct SystemEffects;
+#[derive(Default)]
+pub struct SystemEffects {
+    /// Taken before the host is stopped and held until the data folder is dealt with, so no update starts a host.
+    update_lock: std::cell::RefCell<Option<crate::update::activation::UpdateLock>>,
+}
 
 impl FinalizeEffects for SystemEffects {
-    /// Uninstalls the managed service (which stops the host), or stops a host no service manager runs (a cloud VM's
-    /// keepalive loop or a plain serve). Succeeds only once the data folder's store lock is free, which proves no
-    /// host still runs on it; any failure keeps its reason.
     fn uninstall_host(&self, data_dir: &Path) -> Result<Value, String> {
-        let report =
-            crate::service::dispatch(crate::service::systemd::ServiceCommand::Uninstall, data_dir)
-                .map_err(|(_, e)| e);
-        let managed = report.as_ref().is_ok_and(|r| r["installed"] != false);
-        let stopped = (!managed && data_dir.join("host.json").exists())
-            .then(|| crate::host_process::request_stop(data_dir));
-        let mut out = json!({});
-        match &report {
-            Ok(r) => out["service"] = r.clone(),
-            Err(e) => out["serviceError"] = json!(e),
+        let home = crate::config::home_dir().ok_or("no HOME, so the service cannot be found")?;
+        let prefixes = crate::keepalive::candidate_prefixes();
+        // The lock covers the launchers too, so one install's lock is enough.
+        if let Some(prefix) = prefixes.iter().find(|p| p.is_dir()) {
+            *self.update_lock.borrow_mut() = Some(
+                crate::update::activation::lock_update_within(prefix, UPDATE_WAIT)
+                    .map_err(|e| format!("nothing was stopped: {e}"))?,
+            );
         }
-        match &stopped {
-            Some(Ok(s)) => out["stopped"] = s.clone(),
-            Some(Err(e)) => out["stopError"] = json!(e),
-            None => {}
-        }
-        match crate::host_process::ensure_host_absent(data_dir) {
-            Ok(()) => Ok(out),
-            Err(e) => Err(format!(
-                "the host on this data folder may still run ({e}); service: {}; stop: {}",
-                report.as_ref().err().map_or("ok", String::as_str),
-                match &stopped {
-                    None => "not tried",
-                    Some(Ok(_)) => "ok",
-                    Some(Err(e)) => e.as_str(),
-                }
-            )),
-        }
+        retire_host(data_dir, &home, &prefixes)
     }
 
     fn lock_store(&self, data_dir: &Path) -> Result<Box<dyn std::any::Any>, String> {
@@ -110,7 +96,14 @@ impl FinalizeEffects for SystemEffects {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             match file.try_lock() {
-                Ok(()) => return Ok(Box::new(file)),
+                Ok(()) => {
+                    // Windows cannot delete the update lock (~/.goat2/update-locks) while it is open; from here on
+                    // the store lock keeps a host out.
+                    if cfg!(windows) {
+                        self.update_lock.borrow_mut().take();
+                    }
+                    return Ok(Box::new(file));
+                }
                 Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
                     std::thread::sleep(std::time::Duration::from_millis(100));
                 }
@@ -146,6 +139,164 @@ fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// How long a host the keepalive had just started may take to come up and stop again.
+const STARTED_HOST_WAIT: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// Ends everything that runs or restarts `data_dir`'s host, in the order that keeps it from coming back: first the
+/// keepalive loop of every prefix in `prefixes` that keeps this data folder ([crate::keepalive::stop]; it starts a
+/// missing host again within 30 s), then the managed service (which stops the host), or the host itself when no service
+/// manager runs it. Succeeds only once no start of a host on this data folder is left and its store lock is free, which
+/// proves no host still runs on it; any failure keeps its reason. A keepalive that cannot be proven to be this data
+/// folder's, or a service that stays registered, is a failure: either would start the host again.
+///
+/// The caller holds the update lock ([crate::update::activation::lock_update]): an update in progress stops the host
+/// and starts one itself.
+pub fn retire_host(data_dir: &Path, home: &Path, prefixes: &[PathBuf]) -> Result<Value, String> {
+    use crate::keepalive::{self, StopOutcome};
+    let mut loops = Vec::new();
+    let mut keepalives = Vec::new();
+    for prefix in prefixes {
+        match keepalive::stop(prefix, data_dir)
+            .map_err(|e| format!("the keepalive was not stopped, so nothing else was: {e}"))?
+        {
+            StopOutcome::None => {}
+            StopOutcome::Other(other) => {
+                keepalives.push(json!({"prefix": prefix, "outcome": "kept", "dataDir": other}));
+            }
+            StopOutcome::Stopped(stopped) => {
+                keepalives.push(
+                    json!({"prefix": stopped.prefix, "outcome": "stopped", "pid": stopped.pid}),
+                );
+                loops.push(stopped);
+            }
+        }
+    }
+    let service = uninstall_service(data_dir, home)?;
+    let host_json = data_dir.join("host.json");
+    if let Some(unit) = crate::host_process::read_host_json(&host_json)
+        .filter(|record| !crate::host_process::record_gone(record))
+        .and_then(|record| systemd_unit_of(record.pid))
+    {
+        return Err(format!(
+            "the host still runs in the systemd unit {unit}, which would start it again; remove that unit first"
+        ));
+    }
+    let mut stopped = host_json
+        .exists()
+        .then(|| crate::host_process::request_stop(data_dir));
+    // A host that is coming up has no host.json and no store lock at first: only its command line shows it.
+    let deadline = std::time::Instant::now() + STARTED_HOST_WAIT;
+    loop {
+        // In this order: a start the loop had forked turns into a host between the two looks, never the other way.
+        let mut starting: Vec<u32> = loops.iter().flat_map(|l| l.pending_starts()).collect();
+        starting.extend(keepalive::starting_hosts(data_dir));
+        if starting.is_empty() {
+            break;
+        }
+        if host_json.exists() {
+            stopped = Some(crate::host_process::request_stop(data_dir));
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(format!(
+                "a host for this data folder still runs or starts (pid {starting:?}); stop: {}",
+                match &stopped {
+                    Some(Err(e)) => e.as_str(),
+                    _ => "it never answered",
+                }
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    let mut out = json!({"service": service});
+    if !keepalives.is_empty() {
+        out["keepalive"] = Value::Array(keepalives);
+    }
+    match &stopped {
+        Some(Ok(s)) => out["stopped"] = s.clone(),
+        Some(Err(e)) => out["stopError"] = json!(e),
+        None => {}
+    }
+    if !data_dir.is_dir() {
+        return Ok(out);
+    }
+    match crate::host_process::ensure_host_absent(data_dir) {
+        Ok(()) => Ok(out),
+        Err(e) => Err(format!(
+            "the host on this data folder may still run ({e}); stop: {}",
+            match &stopped {
+                None => "not tried",
+                Some(Ok(_)) => "ok",
+                Some(Err(e)) => e.as_str(),
+            }
+        )),
+    }
+}
+
+/// Removes every service registered for this data folder, each with the spelling of the folder it was registered with.
+/// An error the service manager gave counts only while such a service is registered; without one there is nothing that
+/// would start the host again.
+fn uninstall_service(data_dir: &Path, home: &Path) -> Result<Value, String> {
+    use crate::service::{definitions, dispatch, systemd};
+    let uninstall =
+        |dir: &Path| dispatch(systemd::ServiceCommand::Uninstall, dir).map_err(|(_, e)| e);
+    let services = match definitions::own(data_dir, home) {
+        definitions::Own::Ours(services) => services,
+        // Nothing on disk: the service manager may still hold a job of this name.
+        definitions::Own::None => {
+            return Ok(
+                uninstall(data_dir).unwrap_or_else(|e| json!({"installed": false, "note": e}))
+            );
+        }
+        definitions::Own::Foreign(path) => {
+            return Ok(json!({"installed": false, "foreign": path}));
+        }
+        definitions::Own::Unknown(why) => {
+            return Err(format!("the service was not uninstalled: {why}"));
+        }
+    };
+    let mut removed = Vec::new();
+    for service in services {
+        let no_manager =
+            || cfg!(target_os = "linux") && matches!(systemd::manager_unit_dirs(), Ok(None));
+        match (uninstall(&service.data_dir), &service.path) {
+            (Ok(_), _) => {}
+            (Err(_), Some(path)) if no_manager() => {
+                systemd::remove_unloaded(path, &service.data_dir)
+                    .map_err(|e| format!("the service was not uninstalled: {e}"))?;
+            }
+            (Err(e), _) => return Err(format!("the service was not uninstalled: {e}")),
+        }
+        removed.push(json!({"path": service.path, "dataDir": service.data_dir}));
+    }
+    // Asked again: a manager's "done" for a unit in one folder says nothing about the same unit in another.
+    match definitions::own(data_dir, home) {
+        definitions::Own::Ours(_) => {
+            Err("the service was not uninstalled: it is still registered".into())
+        }
+        definitions::Own::Unknown(why) => Err(format!("the service was not uninstalled: {why}")),
+        _ => Ok(json!({"installed": false, "removed": removed})),
+    }
+}
+
+/// The GOAT host unit whose main process is `pid`: systemd would start the host again a few seconds after a stop. Being in
+/// the unit's group is not enough, a host started from a terminal of another GOAT host is in that host's group.
+fn systemd_unit_of(pid: u32) -> Option<String> {
+    use crate::service::systemd::{ManagerRunner, ProcessRunner};
+    let groups = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
+    let (group, unit) = groups
+        .lines()
+        .filter_map(|line| line.rsplit_once('/'))
+        .find(|(_, unit)| unit.starts_with("goat2-host") && unit.ends_with(".service"))?;
+    let mut args = vec!["show", "--property=MainPID", "--value", unit];
+    if group.contains("/user@") {
+        args.insert(0, "--user");
+    }
+    let shown = ProcessRunner
+        .run("systemctl", &args, std::time::Duration::from_secs(10))
+        .ok()?;
+    (shown.stdout.trim() == pid.to_string()).then(|| unit.to_owned())
 }
 
 /// Runs `plan`: uninstall (when asked), then the wipe. Every step gets a receipt entry; a failed uninstall still
@@ -201,7 +352,7 @@ pub fn run_finalizer(plan: &FinalizePlan, effects: &dyn FinalizeEffects) -> Valu
     }
     // The data folder goes last, under its store lock.
     if let Some(item) = data_item {
-        wiped.push(wipe_data_folder(plan, &roots, item, effects));
+        wiped.push(wipe_data_folder(&roots, item, effects, &[]));
     }
     receipt["wipe"] = Value::Array(wiped);
     receipt["finishedAtMs"] = json!(now_ms());
@@ -209,12 +360,12 @@ pub fn run_finalizer(plan: &FinalizePlan, effects: &dyn FinalizeEffects) -> Valu
 }
 
 /// Removes the data folder while holding its store lock (no host can start on it meanwhile), then the lock and the
-/// folder itself.
-fn wipe_data_folder(
-    plan: &FinalizePlan,
+/// folder itself. Names in `keep` stay, and so does the folder that holds them.
+pub(crate) fn wipe_data_folder(
     roots: &WipeRoots,
     item: &FinalizeWipeItem,
     effects: &dyn FinalizeEffects,
+    keep: &[&str],
 ) -> Value {
     let target = WipeTarget {
         category: WipeCategory::GoatData,
@@ -228,15 +379,16 @@ fn wipe_data_folder(
                 target,
                 goat2_fleet::decommission::WipeOutcome::Failed("no outcome".into()),
             ));
-        return json!({"category": item.category, "path": item.path, "outcome": outcome.as_str()});
+        return json!({"category": item.category, "path": item.path, "outcome": outcome.as_str(), "message": "only the link was removed; the folder it leads to keeps its data"});
     }
-    let held = match effects.lock_store(&plan.data_dir) {
+    let held = match effects.lock_store(&roots.data_dir) {
         Ok(guard) => guard,
         Err(e) => {
             return json!({"category": item.category, "path": item.path, "outcome": "kept", "message": e});
         }
     };
-    let contents = goat2_fleet::decommission::execute_wipe_contents(&target, roots, &[STORE_LOCK]);
+    let spared: Vec<&str> = keep.iter().copied().chain([STORE_LOCK]).collect();
+    let contents = goat2_fleet::decommission::execute_wipe_contents(&target, roots, &spared);
     if let Err(outcome) = contents {
         drop(held);
         let message = match &outcome {
@@ -254,6 +406,9 @@ fn wipe_data_folder(
     drop(held);
     if !unlinked_held {
         let _ = std::fs::remove_file(&lock_path);
+    }
+    if !keep.is_empty() {
+        return json!({"category": item.category, "path": item.path, "outcome": "removed", "message": format!("{} stay: other GOAT data folders use them", keep.join(" and "))});
     }
     let (outcome, message) = match std::fs::remove_dir(&item.path) {
         Ok(()) => ("removed", None),
@@ -336,7 +491,7 @@ pub fn run_from_args(args: &[String]) -> i32 {
             return 2;
         }
     };
-    let receipt = run_finalizer(&plan, &SystemEffects);
+    let receipt = run_finalizer(&plan, &SystemEffects::default());
     let text = serde_json::to_string_pretty(&receipt).unwrap_or_default();
     if let Err(e) = std::fs::write(&plan.receipt_path, &text) {
         eprintln!(

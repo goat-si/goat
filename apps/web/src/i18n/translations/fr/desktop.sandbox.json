@@ -1,0 +1,13 @@
+{
+  "desktop.sandbox.blocked": "GOAT se trouve sur un disque qui n’autorise pas l’exécution du composant du bac à sable. Déplacez le dossier de GOAT sur un autre disque, par exemple dans votre dossier personnel, puis ouvrez-le à cet endroit.",
+  "desktop.sandbox.description": "GOAT fonctionne sans le bac à sable de Chromium. Une page web malveillante pourrait accéder à vos fichiers et à d’autres applications.",
+  "desktop.sandbox.lostInUpdate": "La dernière mise à jour a remplacé le composant du bac à sable que vous aviez configuré. Exécutez cette commande dans un terminal. Quittez ensuite GOAT, puis rouvrez-le.",
+  "desktop.sandbox.missing": "Le composant du bac à sable est absent du dossier de GOAT. Téléchargez de nouveau GOAT pour le restaurer.",
+  "desktop.sandbox.notSetUp": "Pour l’activer, exécutez cette commande dans un terminal. Quittez ensuite GOAT, puis rouvrez-le.",
+  "desktop.sandbox.openPages": "Ouvrir les pages web",
+  "desktop.sandbox.pageRefused": "Page non ouverte, car le bac à sable du navigateur est désactivé. Rechargez pour que GOAT repose la question ou activez le bac à sable dans Paramètres › Sécurité et système",
+  "desktop.sandbox.question": "Ouvrir des pages web sans la protection du bac à sable ?",
+  "desktop.sandbox.questionDetail": "GOAT fonctionne sans le bac à sable de Chromium. Une page web malveillante pourrait accéder à vos fichiers et à d’autres applications. Paramètres › Sécurité et système explique comment l’activer. GOAT ne pose la question qu’une fois.",
+  "desktop.sandbox.ready": "Le composant du bac à sable est configuré. Quittez GOAT, puis rouvrez-le pour activer le bac à sable.",
+  "desktop.sandbox.title": "Le bac à sable du navigateur est désactivé"
+}

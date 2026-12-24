@@ -14,7 +14,7 @@ import { TimelineReplaySkeleton, useSettledLines } from "../settledLines.tsx";
 import { QueuedMessages } from "../QueuedMessages.tsx";
 import { PressureHoldBanner } from "../PressureHoldBanner.tsx";
 import { useClient, useHostSelector, useThread, useThreadView } from "../../host/HostProvider.tsx";
-import { threadKey } from "../../host/threadIdentity.ts"; import { PanelThreadContext } from "../../rightPanel/panelThreadContext.ts";
+import { threadKey } from "../../host/threadIdentity.ts"; import { PanelThreadContext } from "../../rightPanel/panelThreadContext.ts"; import { openPanelTab } from "../../rightPanel/openPanelTab.ts"; import { rightPanelThreadRef } from "../../rightPanel/rightPanelControls.ts";
 import { splitPaneOwnsFind, useThreadFindShortcut } from "../threadFindShortcut.ts";
 import { useBotChatRowsFilter } from "../../bot-home/useBotChatRowsFilter.ts";
 import { threadSendTarget } from "../../bot-home/poolMainBot.ts";
@@ -335,7 +335,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
       inputRef.current?.focusAtEnd();
     });
   });
-  const openAgentsPanel = useStableCallback((key?: string) => agentPanel.openAgents(key, sideChatOf ? viewId ?? undefined : undefined));
+  const openAgentsPanel = useStableCallback((key?: string) => { if (panelThreadId === null) return; const ref = rightPanelThreadRef(panelThreadId); openPanelTab(ref, (store) => store.openAgents(ref, key, sideChatOf ? viewId ?? undefined : undefined)); });
   const cancelSetup = useStableCallback(async () => { onDeleteThread?.(); });
   const loadOlder = useStableCallback(() => { if (viewId !== null) client.readOlder(viewId); });
   const expandFoldedTurn = useStableCallback((runId: string) => { if (viewId !== null) client.expandFoldedTurn(viewId, runId); });

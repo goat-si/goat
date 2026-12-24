@@ -77,6 +77,18 @@ async fn issue_6793_clear_ephemeral_pause_clears_sidecar_transition_only_and_pre
                 }
                 _ => json!({ "id": id, "ok": true, "result": {} }),
             },
+            "refresh_devices" => json!({ "id": id, "ok": true, "result": { "devices": [{
+                "deviceId": "emulator-5554", "platform": "android_emulator", "name": "goat-dev",
+                "osVersion": "15", "transport": "adb", "locked": false,
+                "orientation": "portrait", "scaleFactor": 1.0, "hostId": "local"
+            }] } }),
+            "observe" => {
+                let mut seen = crate::test_sidecar::observed(json!({
+                    "secureScreenDetected": false, "elements": []
+                }));
+                seen["id"] = id.clone();
+                seen
+            }
             _ => json!({ "id": id, "ok": true, "result": {} }),
         };
         Some(resp)
@@ -91,7 +103,11 @@ async fn issue_6793_clear_ephemeral_pause_clears_sidecar_transition_only_and_pre
         adapter.pause_source("emulator-5554"),
         Some(PauseSource::SidecarTransition)
     );
-    assert!(adapter.clear_ephemeral_pause("emulator-5554").await);
+    assert!(
+        adapter
+            .clear_ephemeral_pause("emulator-5554", &|| false)
+            .await
+    );
     assert!(!adapter.is_device_stopped("emulator-5554"));
     assert_eq!(adapter.pause_source("emulator-5554"), None);
     assert_eq!(resume_calls.load(Ordering::SeqCst), 1);
@@ -108,14 +124,22 @@ async fn issue_6793_clear_ephemeral_pause_clears_sidecar_transition_only_and_pre
         adapter.pause_source("emulator-5554"),
         Some(PauseSource::Operator)
     );
-    assert!(!adapter.clear_ephemeral_pause("emulator-5554").await);
+    assert!(
+        !adapter
+            .clear_ephemeral_pause("emulator-5554", &|| false)
+            .await
+    );
     assert!(adapter.is_device_stopped("emulator-5554"));
     assert_eq!(resume_calls.load(Ordering::SeqCst), 1);
 
     // 3) HumanTakeover pause is also NEVER cleared by clear_ephemeral_pause.
     adapter.resume("emulator-5554").await.unwrap();
     adapter.latch_sidecar_paused_with_source("emulator-5554", PauseSource::HumanTakeover);
-    assert!(!adapter.clear_ephemeral_pause("emulator-5554").await);
+    assert!(
+        !adapter
+            .clear_ephemeral_pause("emulator-5554", &|| false)
+            .await
+    );
     assert!(adapter.is_device_stopped("emulator-5554"));
 
     // 4) EmergencyStop is NEVER cleared by clear_ephemeral_pause.
@@ -124,7 +148,11 @@ async fn issue_6793_clear_ephemeral_pause_clears_sidecar_transition_only_and_pre
         adapter.pause_source("emulator-5554"),
         Some(PauseSource::EmergencyStop)
     );
-    assert!(!adapter.clear_ephemeral_pause("emulator-5554").await);
+    assert!(
+        !adapter
+            .clear_ephemeral_pause("emulator-5554", &|| false)
+            .await
+    );
     assert!(adapter.is_device_stopped("emulator-5554"));
 
     server.abort();

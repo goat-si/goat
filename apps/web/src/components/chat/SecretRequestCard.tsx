@@ -29,6 +29,7 @@ import {
 import type { SecretRequestDraft } from "@goat2/client/secret-request-drafts";
 import { isValidPendingKeyName } from "@goat2/client/secret-pending-keys";
 import { openUrlInPreview } from "../../browser/openFileInPreview.ts";
+import { openEnvironmentUrlExternally } from "../../browser/openEnvironmentUrl.ts";
 import { usePanelThreadRef } from "../../rightPanel/panelThreadContext.ts";
 import { usePreviewAvailable } from "../../browser/previewRuntime.ts";
 import {
@@ -376,7 +377,15 @@ function SecretRequestCardContent({
 
   const takeOver = async () => {
     if (origin === null) return;
-    await openUrlInPreview({ threadRef: panelRef, url: origin });
+    const opened = await openUrlInPreview({ threadRef: panelRef, url: origin });
+    if (opened._tag === "Failure") {
+      try {
+        await openEnvironmentUrlExternally(environmentId, origin);
+      } catch {
+        toastManager.add({ type: "error", title: t("pullRequestPanel.openLinkFailedTitle") });
+        return;
+      }
+    }
     setTakenOver(true);
   };
 

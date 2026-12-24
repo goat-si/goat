@@ -40,27 +40,30 @@ const NONE: CloudSteps = { steps: [], message: null };
 export function cloudSteps(session: Pick<CloudAgentSessionState, "lifecycle" | "sessionId" | "keepAwake">, can: CloudAgentCapabilities | null): CloudSteps {
   // The host refuses every step on a session the provider has not confirmed.
   if (!can || session.sessionId === undefined) return NONE;
+  // Absent means yes: hosts before the two fields took messages and stops everywhere.
+  const stop: ReadonlyArray<CloudStep> = can.stop === false ? [] : ["stop"];
+  const message = (mode: CloudMessageMode): CloudMessageMode => (can.send === false ? null : mode);
   const steps: CloudStep[] = [];
   const awake = () => {
     if (can.keepAwake) steps.push(session.keepAwake === true ? "cancelKeepAwake" : "keepAwake");
     if (can.sleep) steps.push("sleep");
-    steps.push("stop");
+    steps.push(...stop);
   };
   switch (session.lifecycle) {
     case "booting":
-      return { steps: ["stop"], message: null };
+      return { steps: stop, message: null };
     case "running":
       awake();
-      return { steps, message: can.steer ? "message" : null };
+      return { steps, message: can.steer ? message("message") : null };
     case "waiting_input":
     case "pr_ready":
       awake();
-      return { steps, message: "message" };
+      return { steps, message: message("message") };
     case "budget_paused":
-      return { steps: can.spendingLimit ? ["raiseBudgetAndResume", "stop"] : ["stop"], message: null };
+      return { steps: can.spendingLimit ? ["raiseBudgetAndResume", ...stop] : stop, message: null };
     case "sleeping":
       // Some providers wake a machine only through a message.
-      return { steps: can.sleep ? ["wake", "stop"] : ["stop"], message: "wake" };
+      return { steps: can.sleep ? ["wake", ...stop] : stop, message: message("wake") };
     default:
       return NONE;
   }

@@ -127,6 +127,8 @@ const domains = import.meta.glob<Readonly<Record<string, string>>>(
     "!./translations/en/computerSteps.json",
     // groups/workerSteps.ts
     "!./translations/en/workerSteps.json",
+    // groups/desktopSandbox.ts
+    "!./translations/en/desktop.sandbox.json",
   ],
   { eager: true, import: "default" },
 );

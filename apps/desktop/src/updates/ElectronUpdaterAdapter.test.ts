@@ -213,6 +213,7 @@ describe("ElectronUpdaterAdapter", () => {
       currentVersion: "1.0.0",
       cacheDir,
       feedBaseUrl: null,
+      fetch: () => assert.fail("a build without a feed asks no server"),
     });
     await assert.rejects(() => unconfigured.checkForUpdates(), /not configured/i);
 

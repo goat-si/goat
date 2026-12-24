@@ -9,7 +9,8 @@ import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { localizeHostError } from "../i18n/hostErrors.ts";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
-import { useRightPanelStore } from "../rightPanelStore";
+import { canShowRightPanel } from "../rightPanel/panelHost";
+import { openPanelTab } from "../rightPanel/openPanelTab";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { usePanelThreadRef } from "../rightPanel/panelThreadContext";
 import { useOpenLink } from "../browser/useOpenLink";
@@ -59,7 +60,8 @@ export function useOpenChangeRequestLink(
   return (event, targetUrl, targetThreadRef, _targetEnvironmentId) => {
     if (!openInApp || !forgeEnabled || shouldOpenPullRequestExternally(event)) return false;
     const resolvedPanelRef = panelRef ?? targetThreadRef ?? mountedPanelRef;
-    if (resolvedPanelRef === undefined) return false;
+    // Where the panel cannot be shown the link opens in the browser, as any other web link there.
+    if (resolvedPanelRef === undefined || !canShowRightPanel(resolvedPanelRef)) return false;
     const parsed = sourceControlClients.parseChangeRequestUrl(targetUrl)?.link;
     if (parsed === undefined) return false;
 
@@ -67,14 +69,16 @@ export function useOpenChangeRequestLink(
     const revealUrl = hasPullRequestAnchor(targetUrl) ? targetUrl : undefined;
     event.preventDefault();
     event.stopPropagation();
-    useRightPanelStore.getState().openPullRequest(resolvedPanelRef, {
-      projectId: "forge",
-      ...(host === undefined ? {} : { host }),
-      repository: parsed.repository,
-      number: parsed.number,
-      url: targetUrl,
-      ...(revealUrl === undefined ? {} : { revealUrl }),
-    });
+    openPanelTab(resolvedPanelRef, (store) =>
+      store.openPullRequest(resolvedPanelRef, {
+        projectId: "forge",
+        ...(host === undefined ? {} : { host }),
+        repository: parsed.repository,
+        number: parsed.number,
+        url: targetUrl,
+        ...(revealUrl === undefined ? {} : { revealUrl }),
+      }),
+    );
     return true;
   };
 }

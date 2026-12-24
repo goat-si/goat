@@ -38,6 +38,7 @@ import ns_context from "./ru/context.json";
 import ns_contextUsage from "./ru/contextUsage.json";
 import ns_cua from "./ru/cua.json";
 import ns_desktop from "./ru/desktop.json";
+import ns_desktop_sandbox from "./ru/desktop.sandbox.json";
 import ns_details from "./ru/details.json";
 import ns_devImport from "./ru/devImport.json";
 import ns_deviceAuth from "./ru/deviceAuth.json";
@@ -224,6 +225,7 @@ const catalog = {
   ...ns_contextUsage,
   ...ns_cua,
   ...ns_desktop,
+  ...ns_desktop_sandbox,
   ...ns_details,
   ...ns_devImport,
   ...ns_deviceAuth,

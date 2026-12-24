@@ -17,6 +17,8 @@ import { openGoat2BrowserTab } from "../previewStateStore";
 import { isPreviewAvailableFor } from "./previewRuntime";
 import "../i18n/groups/drawerView.ts";
 import { webT } from "../i18n/index.ts";
+import { canShowRightPanel } from "../rightPanel/panelHost";
+import { openPanelTab } from "../rightPanel/openPanelTab";
 
 export const isBrowserPreviewFile = (path: string): boolean =>
   /\.(?:html?|pdf)$/i.test(path.split(/[?#]/, 1)[0] ?? "");
@@ -83,8 +85,12 @@ const openBrowserTabInPanel = (
   openGoat2BrowserTab(threadRef, newTabId, url);
   const store = useRightPanelStore.getState();
   const before = selectThreadRightPanelState(store.byThreadKey, threadRef).activeSurfaceId;
+  if (!background) {
+    openPanelTab(threadRef, (panels) => panels.openBrowser(threadRef, newTabId));
+    return;
+  }
   store.openBrowser(threadRef, newTabId);
-  if (background && before !== null) {
+  if (before !== null) {
     const after = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, threadRef);
     if (after.surfaces.some((surface) => surface.id === before)) store.activateSurface(threadRef, before);
   }
@@ -95,7 +101,7 @@ export async function openFileInPreview(
 ): Promise<AtomCommandResult<void, BrowserPreviewUnavailableError>> {
   const { threadRef, filePath, workspaceRoot, background } = input;
   const trimmedPath = typeof filePath === "string" ? filePath.trim() : "";
-  if (!threadRef || trimmedPath.length === 0 || !isPreviewAvailableFor(threadRef.environmentId)) {
+  if (!threadRef || trimmedPath.length === 0 || !isPreviewAvailableFor(threadRef.environmentId) || !canShowRightPanel(threadRef)) {
     return unavailable(webT("drawerView.localPreviewDesktopOnly"));
   }
   const bridge = readGoat2PreviewBridge();
@@ -131,7 +137,7 @@ export async function openUrlInPreview(input: {
   readonly profileId?: unknown;
 }): Promise<AtomCommandResult<void, BrowserPreviewUnavailableError>> {
   const { threadRef, url, background } = input;
-  if (!threadRef || !url || !isWebUrl(url) || !isPreviewAvailableFor(threadRef.environmentId)) {
+  if (!threadRef || !url || !isWebUrl(url) || !isPreviewAvailableFor(threadRef.environmentId) || !canShowRightPanel(threadRef)) {
     return unavailable();
   }
   openBrowserTabInPanel(threadRef, url, background);
