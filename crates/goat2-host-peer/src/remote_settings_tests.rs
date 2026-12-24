@@ -320,7 +320,7 @@ fn provider_steps_need_control_threads_and_are_denied_to_workers_voters_and_phon
 fn moving_threads_to_an_account_needs_control_threads() {
     let needed = |edit: serde_json::Value| {
         let body: crate::rpc::PeerRpcBody = serde_json::from_value(json!({
-            "op": "ui_patch_provider_accounts", "client_request_id": "c", "driver": "codex", "edit": edit,
+            "op": "ui_patch_provider_accounts", "clientRequestId": "c", "driver": "codex", "edit": edit,
         }))
         .unwrap();
         crate::access::required_peer_rpc_capability(&body)
