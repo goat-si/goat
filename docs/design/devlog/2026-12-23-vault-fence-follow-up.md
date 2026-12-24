@@ -175,6 +175,12 @@ Open:
   given twice the last one counts, so GOAT puts its own last and refuses a person's. The home of the account becomes read-only
   for fenced agents. If something in a project cannot be turned off, the session is refused.
 
+- [ ] **Other access modes read the same home.** A fenced Codex agent can write to its account's home. A later session of the
+  same account in another access mode runs without the fence and reads it, also files that name commands. The files that name
+  commands have to be read-only for the fenced session, or such a session has to be refused. This has to be settled before
+  activation.
+- [ ] Programs that a fenced agent leaves running in the background are not known to GOAT. They cannot change what was
+  recorded before, and they can change what is installed or recorded later.
 - [ ] **Providers without a fence.** Decided on 2026-12-24: while the setting is on, full-access sessions of every provider
   except Codex (behind the fence) and Claude (without project settings) are refused with a reason, because a fenced agent could
   leave settings or commands for them in the work folder. Running the others behind the fence comes in later PRs. Each needs

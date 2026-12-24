@@ -108,14 +108,39 @@ impl Fixed {
             || (is_changeable(&real) && (!self.keeps_content(&real) || has_second_name(&real)))
     }
 
+    /// The same for something that need not be there yet. Then it stays away only in a hidden folder.
+    pub(super) fn lets_make(&self, path: &Path) -> bool {
+        let is_missing = |path: &Path| {
+            let error = path.symlink_metadata().err();
+            error.is_some_and(|error| error.kind() == io::ErrorKind::NotFound)
+        };
+        if !is_missing(path) {
+            return self.lets_change(path);
+        }
+        let plain = !path.components().any(|part| part == Component::ParentDir);
+        let above = path.ancestors().find(|above| !is_missing(above));
+        let Some(above) = above.filter(|_| plain) else {
+            return true;
+        };
+        let Ok(Lookup { real, .. }) = look_up(above) else {
+            return true;
+        };
+        let later = real.join(path.strip_prefix(above).unwrap_or(path));
+        !real.is_dir()
+            || self.lets_change(above)
+            || !self.is_hidden(&later, |open| is_in(&later, open))
+    }
+
     fn stays(&self, step: &Path) -> bool {
         self.is_whole(step)
             || self.in_place.contains(step)
-            || self.is_hidden(step, |open| step != open && step.starts_with(open))
+            || self.is_hidden(step, |open| {
+                step.parent().is_some_and(|above| is_in(above, open))
+            })
     }
 
     fn keeps_content(&self, real: &Path) -> bool {
-        self.is_whole(real) || self.is_hidden(real, |open| real.starts_with(open))
+        self.is_whole(real) || self.is_hidden(real, |open| is_in(real, open))
     }
 
     fn is_whole(&self, path: &Path) -> bool {
@@ -128,8 +153,30 @@ impl Fixed {
     }
 }
 
+/// Whether `path` is `folder` or lies in it, also when the two are spelled differently, as macOS allows. Both must be
+/// resolved.
+pub(super) fn is_in(path: &Path, folder: &Path) -> bool {
+    path.starts_with(folder)
+        || file_id(folder)
+            .is_some_and(|id| path.ancestors().any(|above| file_id(above) == Some(id)))
+}
+
+fn file_id(path: &Path) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = path.symlink_metadata().ok()?;
+        Some((meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
 /// The real path, also of something that does not exist yet.
-fn resolved(path: &Path) -> PathBuf {
+pub(super) fn resolved(path: &Path) -> PathBuf {
     let existing = path.ancestors().find_map(|above| {
         let real = look_up(above).ok()?.real;
         Some(real.join(path.strip_prefix(above).ok()?))

@@ -32,7 +32,8 @@ pub use command::{
 pub use error::{FenceFailure, FenceStartError};
 pub use registry::{
     FenceDecision, FenceScope, FolderList, HostFence, agent_writable, clear, decide, denied_ports,
-    folders, install, installed, is_fenced, program_updated, sign_in_check, unfenced_start,
+    folders, install, installed, is_fenced, program_installed, program_updated, sign_in_check,
+    unfenced_start,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use registry::{ThreadFence, fence_for_this_thread};

@@ -1,7 +1,7 @@
 //! The process-wide registry of the Vault fence. This is one test in a program of its own, because the registry answers
 //! every thread.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use goat2_engine_api::vault_fence::{
@@ -24,13 +24,24 @@ impl HostFence for Fence {
     fn agent_writable(&self, _program: &Path) -> bool {
         true
     }
-    fn unfenced_start(&self, _program: &Path) -> Result<Option<UnfencedStart>, ProgramRefusal> {
+    fn unfenced_start(
+        &self,
+        _program: &Path,
+        _arguments: &[PathBuf],
+    ) -> Result<Option<UnfencedStart>, ProgramRefusal> {
         Ok(None)
     }
-    fn sign_in_check(&self, _program: &Path) -> Result<Option<SignInCheck>, ProgramRefusal> {
+    fn sign_in_check(
+        &self,
+        _program: &Path,
+        _arguments: &[PathBuf],
+    ) -> Result<Option<SignInCheck>, ProgramRefusal> {
         Ok(None)
     }
     fn program_updated(&self, _name: &str, _written: &Path) {}
+    fn program_installed(&self, _name: &str, _written: &Path) -> Result<(), ProgramRefusal> {
+        Ok(())
+    }
     fn is_fenced(&self, _thread: &str) -> bool {
         true
     }

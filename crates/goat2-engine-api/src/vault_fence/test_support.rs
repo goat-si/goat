@@ -52,24 +52,38 @@ impl HostFence for FixedFence {
         program.starts_with(&self.writable)
     }
 
-    fn unfenced_start(&self, program: &Path) -> Result<Option<UnfencedStart>, ProgramRefusal> {
-        let program = program.to_path_buf();
-        if self.agent_writable(&program) {
+    fn unfenced_start(
+        &self,
+        program: &Path,
+        arguments: &[PathBuf],
+    ) -> Result<Option<UnfencedStart>, ProgramRefusal> {
+        let mut all = arguments.iter().map(PathBuf::as_path).chain([program]);
+        if let Some(program) = all.find(|path| self.agent_writable(path)) {
+            let program = program.to_path_buf();
             return Err(ProgramRefusal::AgentsRunning { program });
         }
+        let program = program.to_path_buf();
         let args = Vec::new();
         Ok(Some(UnfencedStart { program, args }))
     }
 
-    fn sign_in_check(&self, program: &Path) -> Result<Option<SignInCheck>, ProgramRefusal> {
+    fn sign_in_check(
+        &self,
+        program: &Path,
+        arguments: &[PathBuf],
+    ) -> Result<Option<SignInCheck>, ProgramRefusal> {
         let folder = PathBuf::from("/nonexistent/check");
-        let start = self.unfenced_start(program)?;
+        let start = self.unfenced_start(program, arguments)?;
         Ok(start.map(|start| SignInCheck::new(start, "/usr/bin".into(), folder)))
     }
 
     fn program_updated(&self, name: &str, written: &Path) {
         let mut updated = self.updated.lock().unwrap();
         updated.push((name.to_owned(), written.to_path_buf()));
+    }
+
+    fn program_installed(&self, _name: &str, written: &Path) -> Result<(), ProgramRefusal> {
+        self.unfenced_start(written, &[]).map(drop)
     }
 
     fn is_fenced(&self, thread: &str) -> bool {

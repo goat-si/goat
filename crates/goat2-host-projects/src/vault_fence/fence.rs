@@ -86,7 +86,11 @@ impl VaultFence {
             machine: Machine::new(launcher, config.probe.clone()),
             records: Mutex::default(),
             ports: RwLock::default(),
-            programs: Programs::load(&config.data_dir, config.env.home.as_deref()),
+            programs: Programs::load(
+                &config.data_dir,
+                config.env.home.as_deref(),
+                config.running.clone(),
+            ),
             running: config.running.clone(),
             retired: Arc::default(),
             config,
@@ -180,36 +184,48 @@ impl VaultFence {
     /// How to start `program`, a name or a full path, without the fence. None = as without the setting, because no agent is
     /// held back on this machine. `path` is the `PATH` to search, None for this process's own.
     ///
-    /// From this call on every new session finds the program read-only. Refused while a running one could still change it.
+    /// `arguments` are the caller's own arguments that name a script or program, by full path.
+    ///
+    /// Every new session finds all of it read-only. Refused while a running one could still change it.
     pub fn unfenced_start(
         &self,
         program: &Path,
+        arguments: &[PathBuf],
         path: Option<&std::ffi::OsStr>,
     ) -> Result<Option<UnfencedStart>, ProgramRefusal> {
         // Without records nothing starts behind this fence, so no agent is held back from the program either, unless one
         // still runs behind an earlier fence.
-        if !matches!(self.able_before(), Able::Ready { .. }) && self.running.is_empty() {
+        let is_ready = matches!(self.able_before(), Able::Ready { .. });
+        if !is_ready && self.running.is_empty() {
             return Ok(None);
         }
+        let running = || ProgramRefusal::AgentsRunning {
+            program: program.to_path_buf(),
+        };
         let own = own_path();
-        let inspected = self.programs.claim(program, path.unwrap_or(&own))?;
+        let claimed = (self.programs).claim(program, arguments, path.unwrap_or(&own));
+        // Then only what still runs is in the way.
+        let inspected = claimed.map_err(|refusal| if is_ready { refusal } else { running() })?;
         if self.running.let_change(&inspected.keep) {
-            return Err(ProgramRefusal::AgentsRunning {
-                program: program.to_path_buf(),
-            });
+            return Err(running());
         }
         Ok(Some(inspected.start))
     }
 
-    /// [Self::unfenced_start], and wait up to `limit` for sessions and other starts that could still change the program.
+    /// [Self::unfenced_start], and wait up to `limit` when it says that sessions or other starts are in the way. What one
+    /// of them could change since it was written down is refused at once, because waiting does not make it safe.
     pub async fn unfenced_start_within(
         self: &Arc<Self>,
         program: &Path,
+        arguments: &[PathBuf],
         limit: Duration,
     ) -> Result<Option<UnfencedStart>, ProgramRefusal> {
         let ask = || {
             let (fence, program) = (self.clone(), program.to_path_buf());
-            let asked = tokio::task::spawn_blocking(move || fence.unfenced_start(&program, None));
+            let arguments = arguments.to_vec();
+            let asked = tokio::task::spawn_blocking(move || {
+                fence.unfenced_start(&program, &arguments, None)
+            });
             async move {
                 asked.await.unwrap_or_else(|error| {
                     Err(ProgramRefusal::Unusable {
@@ -247,7 +263,12 @@ impl VaultFence {
         mut start: impl FnMut(&[PathBuf]) -> Result<Option<T>, FenceStartError>,
     ) -> Result<T, FenceStartError> {
         for _ in 0..TRIES {
-            let keep = self.programs.let_go_of_unprotected();
+            let keep = self.programs.let_go_of_unprotected().map_err(|error| {
+                FenceStartError::refused(
+                    "programs_not_saved",
+                    format!("the list of the providers' programs was not saved: {error}"),
+                )
+            })?;
             if let Some(started) = start(&keep)?
                 && self.programs.keep() == keep
             {
@@ -272,7 +293,7 @@ impl VaultFence {
             let policy = self.policy_for(records, scope, keep)?;
             let bytes = policy::to_bytes(&policy)?;
             let (request, watch) = FenceRequest::new(records.launcher.clone(), bytes).watched();
-            (self.running).enter_start(policy::fixed(&policy), watch);
+            (self.running).enter_start(policy::fixed(&policy, &[]), watch);
             Ok(Some(request))
         })
     }
@@ -296,8 +317,7 @@ impl VaultFence {
                     .extend(private_repository.map(Path::to_path_buf));
             }
             FenceScope::Provider { home, folder } => {
-                let home = home.filter(|home| records.is_in_data_folder(home));
-                places.writable.extend(home.map(Path::to_path_buf));
+                places.homes = self.programs.note_homes(home)?;
                 places.workspaces.extend(folder.map(Path::to_path_buf));
             }
             FenceScope::Startup => {}
@@ -363,17 +383,26 @@ impl HostFence for VaultFence {
             return self.running.let_change(&[program.to_path_buf()]);
         }
         // Without a policy nothing counts as protected.
-        let fixed = self.common_policy().map(|policy| policy::fixed(&policy));
+        let fixed =
+            (self.common_policy()).map(|policy| policy::fixed(&policy, &self.programs.opened()));
         fixed.unwrap_or_default().lets_change(program)
             || self.running.let_change(&[program.to_path_buf()])
     }
 
-    fn unfenced_start(&self, program: &Path) -> Result<Option<UnfencedStart>, ProgramRefusal> {
-        VaultFence::unfenced_start(self, program, None)
+    fn unfenced_start(
+        &self,
+        program: &Path,
+        arguments: &[PathBuf],
+    ) -> Result<Option<UnfencedStart>, ProgramRefusal> {
+        VaultFence::unfenced_start(self, program, arguments, None)
     }
 
-    fn sign_in_check(&self, program: &Path) -> Result<Option<SignInCheck>, ProgramRefusal> {
-        let Some(start) = VaultFence::unfenced_start(self, program, None)? else {
+    fn sign_in_check(
+        &self,
+        program: &Path,
+        arguments: &[PathBuf],
+    ) -> Result<Option<SignInCheck>, ProgramRefusal> {
+        let Some(start) = VaultFence::unfenced_start(self, program, arguments, None)? else {
             return Ok(None);
         };
         let checks = self.config.data_dir.join("cache/sign-in-checks");
@@ -387,9 +416,13 @@ impl HostFence for VaultFence {
     }
 
     fn program_updated(&self, name: &str, written: &Path) {
-        if let Err(error) = self.programs.updated(name, written) {
-            tracing::warn!(%error, "the list of the providers' programs was not saved");
+        if let Err(refusal) = self.programs.updated(name, written) {
+            tracing::warn!(%refusal, "an updated program does not count");
         }
+    }
+
+    fn program_installed(&self, name: &str, written: &Path) -> Result<(), ProgramRefusal> {
+        self.programs.installed(name, written)
     }
 
     fn is_fenced(&self, thread: &str) -> bool {

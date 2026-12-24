@@ -162,10 +162,6 @@ impl Records {
             .map_or(Path::new(""), |dir| &dir.path)
     }
 
-    pub(super) fn is_in_data_folder(&self, path: &Path) -> bool {
-        self.data_dirs.iter().any(|dir| path.starts_with(&dir.path))
-    }
-
     /// Everything that decides which host and launcher start next. Looked up anew for each start, because an update can
     /// add links.
     pub(super) fn install_paths(&self) -> Result<Vec<PathBuf>, FenceStartError> {

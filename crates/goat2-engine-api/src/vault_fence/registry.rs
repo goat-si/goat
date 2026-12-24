@@ -77,15 +77,33 @@ pub trait HostFence: Send + Sync {
     /// How to start `program`, a name or a full path, without the fence. None = as without the setting, because no agent
     /// is held back on this machine. Refused when an agent could have changed the program, or when something that runs
     /// behind the fence still could. Reads files, so call it off the runtime.
-    fn unfenced_start(&self, program: &Path) -> Result<Option<UnfencedStart>, ProgramRefusal>;
+    ///
+    /// `arguments` are those of the caller's own arguments that name a script or program, by full path. They are checked like
+    /// the program and are not part of the answer.
+    fn unfenced_start(
+        &self,
+        program: &Path,
+        arguments: &[PathBuf],
+    ) -> Result<Option<UnfencedStart>, ProgramRefusal>;
 
     /// How to check the sign-in of an account in the system's store, which only works without the fence. The answers are
     /// those of [Self::unfenced_start].
-    fn sign_in_check(&self, program: &Path) -> Result<Option<SignInCheck>, ProgramRefusal>;
+    fn sign_in_check(
+        &self,
+        program: &Path,
+        arguments: &[PathBuf],
+    ) -> Result<Option<SignInCheck>, ProgramRefusal>;
 
     /// GOAT itself updated the provider's program `name` and wrote it to `written`. Without this call, a program that was
     /// away for a moment is not used again, because an agent could have put another one there.
+    ///
+    /// While something runs that could change the program, it does not count. GOAT has to write it again after that.
     fn program_updated(&self, name: &str, written: &Path);
+
+    /// A person installed the provider's program `name`, and it is at `written`. From now on the name stands for it. Only for
+    /// what a person asked for, never for what an agent did. Refused while something runs that could change the program, and
+    /// when GOAT cannot protect it. Then the name does not count at all until it is installed again.
+    fn program_installed(&self, name: &str, written: &Path) -> Result<(), ProgramRefusal>;
 
     /// Whether a session of `thread` runs behind the fence, from the moment its request exists until the host lets go of
     /// the session. That includes a session from before the setting went off and on again.
@@ -156,13 +174,19 @@ pub fn agent_writable(program: &Path) -> bool {
 }
 
 /// [HostFence::unfenced_start], and None without a fence.
-pub fn unfenced_start(program: &Path) -> Result<Option<UnfencedStart>, ProgramRefusal> {
-    installed().map_or(Ok(None), |fence| fence.unfenced_start(program))
+pub fn unfenced_start(
+    program: &Path,
+    arguments: &[PathBuf],
+) -> Result<Option<UnfencedStart>, ProgramRefusal> {
+    installed().map_or(Ok(None), |fence| fence.unfenced_start(program, arguments))
 }
 
 /// [HostFence::sign_in_check], and None without a fence.
-pub fn sign_in_check(program: &Path) -> Result<Option<SignInCheck>, ProgramRefusal> {
-    installed().map_or(Ok(None), |fence| fence.sign_in_check(program))
+pub fn sign_in_check(
+    program: &Path,
+    arguments: &[PathBuf],
+) -> Result<Option<SignInCheck>, ProgramRefusal> {
+    installed().map_or(Ok(None), |fence| fence.sign_in_check(program, arguments))
 }
 
 /// [HostFence::program_updated]. Without a fence there is no list of programs to keep.
@@ -170,6 +194,11 @@ pub fn program_updated(name: &str, written: &Path) {
     if let Some(fence) = installed() {
         fence.program_updated(name, written);
     }
+}
+
+/// [HostFence::program_installed]. Without a fence there is no list of programs to add it to.
+pub fn program_installed(name: &str, written: &Path) -> Result<(), ProgramRefusal> {
+    installed().map_or(Ok(()), |fence| fence.program_installed(name, written))
 }
 
 /// [HostFence::is_fenced], and false without a fence.

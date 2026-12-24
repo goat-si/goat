@@ -173,8 +173,8 @@ fn a_machine_that_cannot_fence_answers_like_a_host_without_the_setting() {
     assert_eq!(fence.folders(), FolderList::default());
     assert!(fence.denied_ports().is_empty());
     assert!(!fence.agent_writable(&program));
-    assert_eq!(fence.unfenced_start(&program, None), Ok(None));
-    assert!(fence.sign_in_check(&program).unwrap().is_none());
+    assert_eq!(fence.unfenced_start(&program, &[], None), Ok(None));
+    assert!(fence.sign_in_check(&program, &[]).unwrap().is_none());
     assert_eq!(
         host.asked(),
         1,

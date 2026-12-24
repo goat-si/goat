@@ -8,7 +8,7 @@
 //! - `records` holds what this host found and made when the fence was turned on.
 //! - `policy` turns that into the policy of one start.
 //! - `programs` and `reach` say which programs a fenced agent could change, and keep it from changing those that GOAT
-//!   starts without the fence.
+//!   starts without the fence. `homes` does the same for the homes of accounts, and `list` is the file for both.
 //! - `eligibility` answers for one session, and later says whether its fence holds.
 //! - `running` lists what runs behind the fence, for as long as this process lives.
 //!
@@ -17,6 +17,8 @@
 
 mod eligibility;
 mod fence;
+mod homes;
+mod list;
 mod machine;
 mod policy;
 mod programs;
@@ -34,7 +36,7 @@ pub use eligibility::{
 pub use fence::VaultFence;
 pub use goat2_engine_api::vault_fence::{ProgramRefusal, SignInCheck, UnfencedStart};
 pub use policy::mcp_cache_folder;
-pub use programs::Chosen;
+pub use programs::{Choice, Chosen};
 pub use switch::{current, serve, start_early};
 #[cfg(any(test, feature = "test-support"))]
 pub use {

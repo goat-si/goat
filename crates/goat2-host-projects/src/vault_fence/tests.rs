@@ -12,9 +12,11 @@ use super::records::HostEnv;
 use super::{FenceConfig, Running, SessionFence, SessionInput, VaultFence};
 
 mod decisions;
+mod homes;
 mod program_starts;
 mod running;
 mod sessions;
+mod trusted;
 
 /// Takes the policy, says that the fence is up and ends.
 const LAUNCHER: &str = "#!/bin/sh\nread -r length\nhead -c \"$length\" >/dev/null\necho exec\n";
@@ -125,6 +127,15 @@ pub(super) fn link(path: &Path, target: &Path) {
     symlink(target, path).unwrap();
 }
 
+/// What a person chose in a setting that has the name of the file or folder.
+pub(super) fn chosen(path: &Path) -> super::Choice {
+    let name = path.file_name().unwrap().to_string_lossy();
+    super::Choice {
+        path: path.to_path_buf(),
+        source: format!("the setting for {name}"),
+    }
+}
+
 /// A full-access session of a driver that can be fenced.
 pub(super) fn session(thread: &str) -> SessionInput<'_> {
     static FULL: std::sync::OnceLock<goat2_contracts::RuntimeMode> = std::sync::OnceLock::new();
@@ -133,7 +144,8 @@ pub(super) fn session(thread: &str) -> SessionInput<'_> {
         mode: FULL.get_or_init(|| goat2_contracts::RuntimeModeKnown::FullAccess.into()),
         support: VaultFenceSupport::Supported,
         program: None,
-        provider_home: None,
+        arguments: &[],
+        provider_homes: &[],
         workspaces: &[],
         delivered: &[],
     }

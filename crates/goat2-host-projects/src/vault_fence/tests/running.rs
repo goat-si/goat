@@ -72,11 +72,14 @@ fn waits_for_input(request: FenceRequest) -> FencedCommand {
         .keep_stdin()
 }
 
+fn counts(host: &Host) -> bool {
+    host.running.let_change(&[claude(host)])
+}
+
 /// Ask until nothing could change the program any more.
-fn can_start(host: &Host, fence: &VaultFence) -> bool {
+fn has_ended(host: &Host) -> bool {
     let deadline = Instant::now() + Duration::from_secs(10);
-    while let Err(refused) = fence.unfenced_start(&claude(host), None) {
-        assert_eq!(refused, agents_running(host));
+    while counts(host) {
         if Instant::now() > deadline {
             return false;
         }
@@ -102,17 +105,21 @@ fn a_fence_that_was_turned_on_again_knows_what_runs_from_before() {
     assert_eq!(ended_by(&old), Some(FenceUnavailable::ModeChanged));
     assert_eq!(ended_by(&new), None, "the mark is on the first fence alone");
     assert!(second.is_fenced("t1") && second.is_fenced("t2"));
-    let ask = || second.unfenced_start(&claude(&host), None);
-    assert_eq!(ask(), Err(agents_running(&host)));
+    let install = || second.program_installed("claude", &claude(&host));
+    assert!(counts(&host) && install().is_err());
     assert!(second.agent_writable(&claude(&host)));
 
     drop(old);
     assert!(!second.is_fenced("t1") && second.is_fenced("t2"));
-    assert_eq!(ask(), Err(agents_running(&host)), "the script still runs");
-    drop(script);
+    assert!(counts(&host) && install().is_err(), "the script still runs");
+    assert_eq!(ended_by(&new), None);
+    drop((script, new));
+    assert!(!counts(&host));
+    let ask = || second.unfenced_start(&claude(&host), &[], None);
+    assert!(ask().is_err(), "each of them could have changed it");
+    install().unwrap();
     assert_eq!(ask().unwrap().unwrap().program, claude(&host));
     assert!(!second.agent_writable(&claude(&host)));
-    assert_eq!(ended_by(&new), None);
 }
 
 #[test]
@@ -151,7 +158,7 @@ fn a_fence_that_cannot_be_put_up_still_refuses_what_an_old_session_could_change(
         file(&claude(&host), "native");
         host.answers(Err(answer));
         let second = on(&host);
-        let ask = || second.unfenced_start(&claude(&host), None);
+        let ask = || second.unfenced_start(&claude(&host), &[], None);
         assert_eq!(ask(), Err(agents_running(&host)), "{answer}");
         assert!(second.agent_writable(&claude(&host)), "{answer}");
         drop(old);
@@ -203,40 +210,42 @@ fn a_start_outside_a_session_counts_until_its_program_has_ended() {
         file(&host.install.join("goat2-sandbox-exec"), LAUNCHER);
         let fence = on_without_claude(&host);
         let request = request(&fence);
-        update(&host, &fence);
-        let ask = || fence.unfenced_start(&claude(&host), None);
-        let running = Err(agents_running(&host));
-        assert_eq!(ask(), running, "{how:?}: it can still start");
-        assert!(fence.agent_writable(&claude(&host)));
+        assert!(counts(&host), "{how:?}: it can still start");
         if how == OfTheRequest {
             drop(request);
-            assert!(ask().is_ok(), "{how:?}");
+            assert!(!counts(&host), "{how:?}");
             continue;
         }
         let starting = waits_for_input(request).spawn_std().unwrap();
-        assert_eq!(ask(), running, "{how:?}: the launcher runs");
+        assert!(counts(&host), "{how:?}: the launcher runs");
         if how == OfTheLauncher {
             drop(starting);
-            assert!(can_start(&host, &fence), "{how:?}");
+            assert!(has_ended(&host), "{how:?}");
             continue;
         }
         let mut child = starting.confirm_blocking().unwrap();
         let input = child.stdin.take();
-        assert_eq!(ask(), running, "{how:?}: the program runs");
+        update(&host, &fence);
+        let ask = || fence.unfenced_start(&claude(&host), &[], None);
+        assert!(counts(&host) && ask().is_err(), "{how:?}: the program runs");
+        assert!(fence.agent_writable(&claude(&host)));
         if how == OfTheChild {
             // This ends nothing.
             drop(child);
-            assert_eq!(ask(), running, "{how:?}: the program still runs");
+            assert!(counts(&host), "{how:?}: the program still runs");
             drop(input);
         } else {
             drop(input);
             child.wait().unwrap();
-            assert!(ask().is_ok(), "{how:?}: at once");
+            assert!(!counts(&host), "{how:?}: at once");
         }
-        assert!(can_start(&host, &fence), "{how:?}");
+        assert!(has_ended(&host), "{how:?}");
+        update(&host, &fence);
+        assert!(ask().is_ok(), "{how:?}");
     }
 }
 
+/// The machine cannot fence any more, so only what still runs behind the fence before is in the way.
 #[tokio::test]
 async fn an_unfenced_start_waits_for_a_script_that_nobody_waits_for() {
     let host = Host::new();
@@ -246,9 +255,13 @@ async fn an_unfenced_start_waits_for_a_script_that_nobody_waits_for() {
     let mut child = starting.confirm_blocking().unwrap();
     let input = child.stdin.take();
     drop(child);
-    update(&host, &fence);
+    host.answers(Err("user_namespace_blocked"));
+    let next = host.fence();
     let program = claude(&host);
-    let at_once = fence.unfenced_start_within(&program, Duration::ZERO).await;
+    file(&program, "native");
+    let at_once = next
+        .unfenced_start_within(&program, &[], Duration::ZERO)
+        .await;
     let refused = at_once.unwrap_err();
     assert_eq!(refused, agents_running(&host));
     assert!(
@@ -266,19 +279,17 @@ async fn an_unfenced_start_waits_for_a_script_that_nobody_waits_for() {
     left.expect("nobody noticed that the script ended");
 
     // The same through the whole question, with another script.
-    std::fs::remove_file(&program).unwrap();
     let starting = waits_for_input(request(&fence)).spawn_std().unwrap();
     let mut child = starting.confirm_blocking().unwrap();
     let input = child.stdin.take();
     drop(child);
-    update(&host, &fence);
-    let waiting = fence.unfenced_start_within(&program, Duration::from_secs(60));
+    let waiting = next.unfenced_start_within(&program, &[], Duration::from_secs(60));
     let ends = async {
         tokio::task::yield_now().await;
         drop(input);
     };
     let (started, ()) = tokio::join!(waiting, ends);
-    assert_eq!(started.unwrap().unwrap().program, program);
+    assert_eq!(started, Ok(None));
 }
 
 /// GOAT updates a program and starts it without the fence, just after a policy without that program was made.
@@ -292,7 +303,7 @@ fn a_program_claimed_while_a_start_is_decided_is_protected_from_it() {
         *host.running.before_next.lock().unwrap() = Some(Box::new(move || {
             file(&program, "native");
             other.program_updated("claude", &program);
-            let _ = claimed.send(other.unfenced_start(&program, None).is_ok());
+            let _ = claimed.send(other.unfenced_start(&program, &[], None).is_ok());
         }));
         let (mut started, mut decided) = (None, None);
         if is_session {

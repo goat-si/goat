@@ -224,7 +224,8 @@ fn a_server_behind_the_fence_answers_and_reads_no_other_sessions_folder() {
             mode: &RuntimeModeKnown::FullAccess.into(),
             support: VaultFenceSupport::Supported,
             program: None,
-            provider_home: None,
+            arguments: &[],
+            provider_homes: &[],
             workspaces: std::slice::from_ref(&work),
             delivered: &[],
         });

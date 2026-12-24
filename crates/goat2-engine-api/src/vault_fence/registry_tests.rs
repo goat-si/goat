@@ -17,9 +17,13 @@ fn without_a_fence_every_answer_is_the_one_from_before() {
     assert_eq!(folders(), None);
     assert!(denied_ports().is_empty());
     assert!(!agent_writable(Path::new("/tmp/planted")));
-    assert_eq!(unfenced_start(Path::new("claude")), Ok(None));
-    assert!(sign_in_check(Path::new("claude")).unwrap().is_none());
-    program_updated("claude", Path::new("/tmp/planted"));
+    let planted = Path::new("/tmp/planted");
+    let arguments = [planted.to_path_buf()];
+    assert_eq!(unfenced_start(Path::new("claude"), &arguments), Ok(None));
+    let check = sign_in_check(Path::new("claude"), &arguments);
+    assert!(check.unwrap().is_none());
+    program_updated("claude", planted);
+    assert_eq!(program_installed("claude", planted), Ok(()));
     assert!(!is_fenced("fenced"));
 }
 
@@ -29,16 +33,21 @@ fn an_installed_fence_answers_about_programs_and_threads() {
     let updated = fence.updated.clone();
     let _fence = fence_for_this_thread(fence.shared());
     let program = Path::new("/usr/bin/claude");
-    let start = unfenced_start(program).unwrap().unwrap();
+    let start = unfenced_start(program, &[]).unwrap().unwrap();
     assert_eq!(start.program, program);
-    let check = sign_in_check(program).unwrap().unwrap();
+    let check = sign_in_check(program, &[]).unwrap().unwrap();
     assert_eq!(
         (check.start.clone(), &*check.path),
         (start, "/usr/bin".as_ref())
     );
     let planted = Path::new("/nonexistent/claude");
-    let refused = unfenced_start(planted).unwrap_err();
-    assert!(sign_in_check(planted).is_err());
+    let refused = unfenced_start(planted, &[]).unwrap_err();
+    assert!(sign_in_check(planted, &[]).is_err());
+    let arguments = [planted.to_path_buf()];
+    assert_eq!(unfenced_start(program, &arguments), Err(refused.clone()));
+    assert!(sign_in_check(program, &arguments).is_err());
+    assert_eq!(program_installed("claude", planted), Err(refused.clone()));
+    assert_eq!(program_installed("claude", program), Ok(()));
     for word in ["sessions", "scripts", "/nonexistent/claude"] {
         assert!(refused.to_string().contains(word), "{refused}");
     }
@@ -46,6 +55,23 @@ fn an_installed_fence_answers_about_programs_and_threads() {
     let expected = ("claude".to_owned(), program.to_path_buf());
     assert_eq!(*updated.lock().unwrap(), [expected]);
     assert!(is_fenced("fenced") && !is_fenced("other"));
+}
+
+/// A person looks for the setting, not for the path.
+#[test]
+fn a_refusal_says_which_setting_the_path_comes_from() {
+    let home = PathBuf::from("/home/me/.goat2/claude-home");
+    let refused = ProgramRefusal::WrittenByAgents { home };
+    let setting = "the home folder of the account Work".to_owned();
+    let named = ProgramRefusal::FromSetting {
+        setting: setting.clone(),
+        refusal: Box::new(refused.clone()),
+    };
+    assert_eq!(named.cause(), &refused);
+    let text = named.to_string();
+    for part in [&*setting, "/home/me/.goat2/claude-home", "another home"] {
+        assert!(text.contains(part), "{text}");
+    }
 }
 
 /// The folder may hold what the check wrote.

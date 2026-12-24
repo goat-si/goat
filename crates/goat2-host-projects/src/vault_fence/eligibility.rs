@@ -15,6 +15,7 @@ use goat2_sandbox::{FenceStatus, FenceUnavailable};
 use super::fence::{Able, VaultFence};
 use super::machine::reason_named;
 use super::policy::{self, Places};
+use super::programs::Programs;
 use super::records::{HiddenPlaces, Installation, Records};
 use super::running::SessionEntry;
 
@@ -31,8 +32,11 @@ pub struct SessionInput<'a> {
     pub support: VaultFenceSupport,
     /// The provider's program, a name or a full path. Only asked for when the session runs without the fence.
     pub program: Option<&'a Path>,
-    /// The account's own home folder, when it has one.
-    pub provider_home: Option<&'a Path>,
+    /// The arguments from the settings that name a script or program, by full path. Asked for together with the program.
+    pub arguments: &'a [PathBuf],
+    /// The account's own home and files with settings beside it, when it has some. A fenced session writes to those in the
+    /// data folder. One that is missing there is made as a folder, and a file must lie in another one of these folders.
+    pub provider_homes: &'a [PathBuf],
     /// The working folder and every additional one.
     pub workspaces: &'a [PathBuf],
     /// Folders in the data folder that hold files delivered to this session. It only reads them.
@@ -205,18 +209,13 @@ impl VaultFence {
 
     /// Keep what a session without the fence runs and reads from fenced agents.
     fn claim_for(&self, input: &SessionInput<'_>) -> Result<(), ProgramRefusal> {
-        if let Some(home) = input.provider_home {
+        for home in input.provider_homes {
             self.programs.claim_home(home)?;
-            if self.programs.keep().iter().any(|kept| kept == home)
-                && self.running.let_change(&[home.to_path_buf()])
-            {
-                return Err(ProgramRefusal::AgentsRunning {
-                    program: home.to_path_buf(),
-                });
-            }
         }
         match input.program {
-            Some(program) => self.unfenced_start(program, None).map(drop),
+            Some(program) => self
+                .unfenced_start(program, input.arguments, None)
+                .map(drop),
             None => Ok(()),
         }
     }
@@ -230,9 +229,9 @@ impl VaultFence {
         let installation = records.installation();
         records.prepare_start()?;
         self.while_programs_stay(|keep| {
-            let (places, cache) = make_folders(input, records)?;
+            let (places, cache) = make_folders(input, records, &self.programs)?;
             let policy = policy::build(records, &self.ports(), keep, &places)?;
-            let fixed = policy::fixed(&policy);
+            let fixed = policy::fixed(&policy, &[]);
             let lease = SessionLease {
                 entry: (self.running).enter_session(input.thread, fixed, cache.clone()),
                 retired: self.retired.clone(),
@@ -258,6 +257,7 @@ impl VaultFence {
 fn make_folders(
     input: &SessionInput<'_>,
     records: &Records,
+    programs: &Programs,
 ) -> Result<(Places, PathBuf), FenceStartError> {
     let data_dir = records.data_dir();
     let refused = |detail: String| FenceStartError::refused("session_folder_unusable", detail);
@@ -267,7 +267,9 @@ fn make_folders(
     };
     let cache = policy::mcp_cache_folder(data_dir, input.thread)
         .ok_or_else(|| refused("the thread's id cannot name a folder".into()))?;
-    let thread_dir = data_dir.join("threads").join(input.thread);
+    // Before anything is made for them.
+    let homes = programs.note_homes(input.provider_homes.iter().map(PathBuf::as_path))?;
+    let thread_dir = data_dir.join(policy::THREADS).join(input.thread);
     // Never the thread's folder itself: a thread that was deleted would come back without its log.
     make_own_folder(&thread_dir.join("artifacts")).map_err(unusable(&thread_dir))?;
     for folder in cache
@@ -281,19 +283,28 @@ fn make_folders(
     }
     // A person may have moved these two to another disk with a link.
     let downloads = data_dir.join("agent-downloads");
-    let home = (input.provider_home).filter(|home| records.is_in_data_folder(home));
-    for folder in std::iter::once(&*downloads).chain(home) {
+    let (files, folders): (Vec<_>, Vec<_>) = homes
+        .paths()
+        .iter()
+        .cloned()
+        .partition(|home| home.is_file());
+    for folder in std::iter::once(&downloads).chain(&folders) {
         if !folder.is_dir() {
             create_private_dir_all(folder).map_err(unusable(folder))?;
         }
     }
+    // A policy opens only folders.
+    if let Some(file) =
+        (files.iter()).find(|file| !folders.iter().any(|home| file.starts_with(home)))
+    {
+        return Err(refused(format!(
+            "{file:?} is a file in GOAT's data folder and in none of the account's home folders"
+        )));
+    }
     let places = Places {
         thread_dir: Some(thread_dir),
-        writable: home
-            .map(Path::to_path_buf)
-            .into_iter()
-            .chain([cache.clone()])
-            .collect(),
+        writable: vec![cache.clone()],
+        homes: homes.folders(),
         readable: input.delivered.to_vec(),
         workspaces: input.workspaces.to_vec(),
     };

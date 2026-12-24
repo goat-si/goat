@@ -2,6 +2,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+#[cfg(target_os = "linux")]
 use std::time::Duration;
 
 use goat2_engine_api::vault_fence::{
@@ -10,8 +11,8 @@ use goat2_engine_api::vault_fence::{
 use goat2_sandbox::{FenceStatus, FenceUnavailable};
 
 use super::super::{
-    ProgramRefusal, SessionFence, SessionFenceState, SessionInput, VaultFence, ended_by,
-    mcp_cache_folder, needs_restart, session_status, vault_fence_for_this_thread,
+    SessionFence, SessionFenceState, SessionInput, VaultFence, ended_by, mcp_cache_folder,
+    needs_restart, session_status, vault_fence_for_this_thread,
 };
 use super::{Host, file, link, policy_of, session};
 
@@ -383,7 +384,7 @@ fn a_session_gets_its_own_folders_and_no_other_session_sees_them() {
     let policy = policy_of(
         &fence,
         &SessionInput {
-            provider_home: Some(&account),
+            provider_homes: std::slice::from_ref(&account),
             workspaces: &work,
             ..session("t1")
         },
@@ -450,49 +451,6 @@ fn the_folder_for_mcp_servers_goes_with_the_last_session_of_the_thread() {
     );
     drop(new);
     assert!(!folder.exists());
-}
-
-/// GOAT itself updates a program while a session runs that began when it was away.
-#[tokio::test]
-async fn an_unfenced_start_waits_for_sessions_that_could_change_the_program() {
-    let host = Host::new();
-    let fence = host.fence();
-    let _installed = vault_fence_for_this_thread(Some(fence.clone()));
-    let program = host.home.join("own/claude");
-    file(&program, "native");
-    (fence.programs)
-        .record(&host.path(&["own"]), host.chosen.clone())
-        .unwrap();
-    std::fs::remove_file(&program).unwrap();
-    let (_, state) = start(&fence, "t1");
-    assert!(!needs_restart(&state));
-    file(&program, "native");
-    fence.program_updated("claude", &program);
-    let running = ProgramRefusal::AgentsRunning {
-        program: program.clone(),
-    };
-    assert_eq!(fence.unfenced_start(&program, None), Err(running.clone()));
-    assert!(needs_restart(&state));
-    assert!(
-        fence.agent_writable(&program),
-        "the running session could still change it"
-    );
-
-    // A session that starts now finds it read-only and is in nobody's way.
-    let (_, later) = start(&fence, "t2");
-    assert!(!needs_restart(&later));
-    let at_once = fence.unfenced_start_within(&program, Duration::ZERO).await;
-    assert_eq!(at_once, Err(running));
-
-    let limit = Duration::from_secs(60);
-    let waiting = fence.unfenced_start_within(&program, limit);
-    let ended = async {
-        tokio::task::yield_now().await;
-        drop(state);
-    };
-    let (started, ()) = tokio::join!(waiting, ended);
-    assert_eq!(started.unwrap().unwrap().program, program);
-    assert!(!fence.agent_writable(&program));
 }
 
 #[test]

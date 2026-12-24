@@ -25,6 +25,27 @@ pub enum ProgramRefusal {
         .program.display()
     )]
     AgentsRunning { program: PathBuf },
+    #[error(
+        "An agent behind the Vault fence could have written to {}, so GOAT does not use it for an account that runs without the fence. Choose another home folder for this account and sign in there again. If that folder is outside GOAT's data folder, then turn the Vault fence off and on again.",
+        .home.display()
+    )]
+    WrittenByAgents { home: PathBuf },
+    /// `setting` says in words where a person chose the path.
+    #[error("{refusal} GOAT takes this path from {setting}.")]
+    FromSetting {
+        setting: String,
+        refusal: Box<ProgramRefusal>,
+    },
+}
+
+impl ProgramRefusal {
+    /// The refusal itself, without the setting that the path comes from.
+    pub fn cause(&self) -> &Self {
+        match self {
+            Self::FromSetting { refusal, .. } => refusal.cause(),
+            other => other,
+        }
+    }
 }
 
 /// How to start a program without the fence: `program`, then `args`, then the caller's own arguments.

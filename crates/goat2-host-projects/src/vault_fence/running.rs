@@ -145,6 +145,13 @@ impl Running {
         (all.iter()).any(|fixed| paths.iter().any(|path| fixed.lets_change(path)))
     }
 
+    /// The same for paths that something new was put at while it ran. On Linux the kernel takes the cover away with the
+    /// name it lies on, so there every one could.
+    pub(super) fn could_change_new(&self, paths: &[PathBuf]) -> bool {
+        let loses_covers = cfg!(target_os = "linux") && !paths.is_empty();
+        (loses_covers && !self.is_empty()) || self.let_change(paths)
+    }
+
     /// Whether a session of `thread` runs.
     pub(super) fn has_session(&self, thread: &str) -> bool {
         (self.entries().all.values()).any(
