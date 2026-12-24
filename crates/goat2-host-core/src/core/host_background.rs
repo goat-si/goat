@@ -531,9 +531,14 @@ impl Host {
                 let Some(changed) = inner.mesh.with_fleet_work(|guard| {
                     let counter = guard.as_mut()?;
                     Some(match msg {
-                        Ok(update) if !update.cards().is_empty() => served
-                            .iter()
-                            .fold(false, |any, card| counter.update(card) || any),
+                        Ok(update) if !update.cards().is_empty() => {
+                            // Every card is counted, so this does not stop at the first change.
+                            let mut any = false;
+                            for card in &served {
+                                any |= counter.update(card);
+                            }
+                            any
+                        }
                         Ok(CardUpdate::Removed {
                             thread_id,
                             card_seq,
