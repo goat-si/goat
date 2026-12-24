@@ -241,3 +241,116 @@ async fn watch_target_is_zero_hz_without_spool_and_wakes_on_late_attach() {
         "expected adaptive spool backoff (<= 16 syncs in 20s vs 80 fixed), got {delta}"
     );
 }
+
+#[cfg(unix)]
+mod fenced_sessions {
+    use super::*;
+
+    fn write(folder: &Path, server: &str) {
+        use std::io::Write as _;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(folder.join("mcp-events.jsonl"))
+            .unwrap();
+        writeln!(
+            file,
+            "{{\"serverName\":\"{server}\",\"kind\":\"notification\"}}"
+        )
+        .unwrap();
+    }
+
+    /// The servers of all events so far.
+    fn servers(bus: &McpEventBus) -> Vec<String> {
+        let events = bus.poll(&McpEventsQuery::default()).events;
+        events.into_iter().map(|event| event.server_name).collect()
+    }
+
+    /// A data folder with the shared folder and those of two sessions.
+    fn folders() -> (tempfile::TempDir, [PathBuf; 3]) {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = dir.path().join("cache/mcp-lazy");
+        let own = ["t1", "t2"].map(|thread| shared.join(thread));
+        for folder in &own {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let [t1, t2] = own;
+        (dir, [shared, t1, t2])
+    }
+
+    #[test]
+    fn events_come_from_the_shared_folder_and_from_each_session() {
+        let (dir, [shared, t1, t2]) = folders();
+        let bus = McpEventBus::new();
+        bus.attach_data_dir(dir.path());
+        write(&t1, "early");
+        bus.attach_session_folder(&t1);
+        bus.attach_session_folder(&t2);
+        assert_eq!(servers(&bus), ["early"]);
+        write(&shared, "shared");
+        write(&t2, "second");
+        // The next process of a thread attaches the folder again.
+        bus.attach_session_folder(&t1);
+        bus.attach_data_dir(dir.path());
+        assert_eq!(servers(&bus), ["early", "shared", "second"]);
+    }
+
+    #[test]
+    fn a_folder_that_was_made_again_is_read_from_its_start() {
+        let (_dir, [_, t1, t2]) = folders();
+        let bus = McpEventBus::new();
+        bus.attach_session_folder(&t1);
+        bus.attach_session_folder(&t2);
+        write(&t1, "first");
+        assert_eq!(servers(&bus), ["first"]);
+        std::fs::remove_dir_all(&t1).unwrap();
+        std::fs::create_dir(&t1).unwrap();
+        // Longer than before, as a later session may write more before the host looks.
+        write(&t1, "again");
+        write(&t1, "again-2");
+        bus.attach_session_folder(&t1);
+        assert_eq!(servers(&bus), ["first", "again", "again-2"]);
+        std::fs::remove_dir_all(&t1).unwrap();
+        assert_eq!(bus.sync_spool_now(), 0);
+        assert_eq!(bus.spools.lock().unwrap().sessions.len(), 1);
+    }
+
+    /// The agent of the session can put anything there.
+    #[test]
+    fn a_session_cannot_hold_up_the_host_or_lead_it_elsewhere() {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::ffi::OsStrExt;
+        let (dir, [shared, t1, t2]) = folders();
+        let bus = Arc::new(McpEventBus::new());
+        bus.attach_data_dir(dir.path());
+        for folder in [&t1, &t2] {
+            bus.attach_session_folder(folder);
+        }
+        let pipe = t1.join("mcp-events.jsonl");
+        let name = std::ffi::CString::new(pipe.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `name` is NUL-terminated.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        write(&t2, "locked");
+        let locked = File::open(t2.join("mcp-events.jsonl")).unwrap();
+        // SAFETY: the descriptor is open.
+        assert_eq!(unsafe { libc::flock(locked.as_raw_fd(), libc::LOCK_EX) }, 0);
+        write(&shared, "shared");
+        let answer = |bus: &Arc<McpEventBus>| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let bus = bus.clone();
+            std::thread::spawn(move || tx.send(servers(&bus)));
+            rx.recv_timeout(Duration::from_secs(10))
+                .expect("the host still answers")
+        };
+        assert_eq!(answer(&bus), ["shared"]);
+        drop(locked);
+        assert_eq!(answer(&bus), ["shared", "locked"]);
+
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        write(&elsewhere, "elsewhere");
+        std::fs::remove_file(&pipe).unwrap();
+        std::os::unix::fs::symlink(elsewhere.join("mcp-events.jsonl"), &pipe).unwrap();
+        assert_eq!(answer(&bus), ["shared", "locked"]);
+    }
+}

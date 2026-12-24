@@ -900,13 +900,11 @@ impl Actor {
                     ));
                     // PERF-P0-09: after telemetry took the real launches, opted-in stdio servers go
                     // through the lazy proxy (started on the first call, stopped when idle).
-                    goat2_host_engines::mcp_lazy::apply(
+                    crate::core::mcp_lazy::apply(
                         &host.inner.opts.data_dir,
                         &settings,
                         &driver,
-                        &spec.engine,
-                        &mut spec.external_mcp_servers,
-                        crate::core::mcp_lazy::locate_bridge,
+                        &mut spec,
                     );
                     let current = host.inner.store.card(&spec.thread_id);
                     let refusal = if let Some(card) = current.as_ref() {
@@ -1051,13 +1049,11 @@ impl Actor {
                                             .await;
                                         spec.external_mcp_servers = resolved.servers;
                                         approval_guards = resolved.approval_guards;
-                                        goat2_host_engines::mcp_lazy::apply(
+                                        crate::core::mcp_lazy::apply(
                                             &host.inner.opts.data_dir,
                                             &host.inner.settings.get(),
                                             &driver,
-                                            &spec.engine,
-                                            &mut spec.external_mcp_servers,
-                                            crate::core::mcp_lazy::locate_bridge,
+                                            &mut spec,
                                         );
                                     }
                                     if host.new_run_pressure_held() {

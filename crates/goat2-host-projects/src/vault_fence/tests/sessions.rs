@@ -196,6 +196,9 @@ fn a_session_gets_its_own_folders_and_no_other_session_sees_them() {
     }
     assert!(plan.protects(&host.data.join("threads/t1/goat.jsonl")));
     assert!(plan.protects(&host.data.join("cache/other")));
+    // What the MCP servers of sessions without a fence use, and the key behind the names of all lists.
+    assert!(plan.protects(&host.data.join("cache/mcp-lazy/mcp-events.jsonl")));
+    assert!(plan.protects(&host.data.join("keys/mcp-lazy.key")));
 }
 
 #[test]
