@@ -60,6 +60,12 @@ describe("poolMainRows", () => {
   });
 
   it("replaces even a live local main and retains each missing session as unavailable", () => {
+    const dated = travelState();
+    const tab = remoteCard("tab-open", HOME, { lastActivityAt: "2026-12-24T13:34:00Z" });
+    dated.cards[threadKey(tab.id, HOME)] = tab;
+    dated.cards[tab.id] = makeBotCard(tab.id, { botId: "goat", lastActivityAt: "2026-12-24T20:00:00Z" });
+    const tabbed = { ...HOME_MAIN, profile: profile({ chatTabs: [{ threadId: "tab-open" }] }) };
+    expect(poolMainRows(dated.cards, tabbed)[0]?.updatedAt, "the Hub's chat, never a local one with its id").toBe("2026-12-24T13:34:00Z");
     const state = travelState();
     state.bots.goat = profile({ sessionThreadId: "thr-local" });
     expect(botRows(state)[0]?.card?.id).toBe("thr-local");

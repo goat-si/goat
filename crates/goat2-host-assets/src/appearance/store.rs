@@ -627,6 +627,7 @@ mod tests {
             ]),
             variants: None,
             css: Some(".panel { color: #111111; }".into()),
+            marks: None,
             updated_at: "2026-12-01T00:00:00Z".into(),
         };
         store.set_environment_theme(theme.clone()).unwrap();

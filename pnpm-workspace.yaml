@@ -44,7 +44,7 @@ catalog:
   "jose": "6.3.1"
   "pele": "^1.8.0"
   "tailwindcss": "4.3.5"
-  "vite-plus": "1.4.0"
+  "vite-plus": "1.11.1"
   "ws": "8.23.3"
   "yaml": "^2.9.0"
   "mdast-util-directive": "3.2.1"
@@ -94,7 +94,7 @@ patchedDependencies:
 packageExtensions:
   "@effect/vitest@*":
     dependencies:
-      vite-plus: 1.4.0
+      vite-plus: 1.11.1
 
 allowBuilds:
   '@tsc-rs/typescript': true

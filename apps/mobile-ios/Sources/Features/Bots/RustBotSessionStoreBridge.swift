@@ -63,6 +63,7 @@ public final class RustBotSessionStoreBridge: @unchecked Sendable {
                 "isMain": bot.isMain == true,
                 "sessionThreadId": bot.activeThreadID ?? "",
             ]
+            obj["lastActivityAtMs"] = bot.lastActivityAt.map(BotRosterLayout.milliseconds)
             if let face = bot.face {
                 var f: [String: Any] = ["shape": face.shape, "goat": face.isGoat]
                 if !face.color.isEmpty { f["color"] = face.color }

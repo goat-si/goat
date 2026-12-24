@@ -14,6 +14,8 @@ import {
   WINDOWS_HELD_FILE_TRIES,
   windowsHeldFileAccess,
 } from "./windows-nsis-functions.ts";
+import { WINDOWS_CLI_DIR } from "./windows-cli-launcher.ts";
+import { pathAddFunctions, pathRemoveFunctions } from "./windows-nsis-path.ts";
 
 export { buildWindowsUninstallCloseScript } from "./windows-uninstall-close-script.ts";
 
@@ -506,7 +508,26 @@ export function buildWindowsNsisScript(params: {
     ...failLines("recover_failed", 7, strandedMessage, []),
     "goat2_registry:",
     '  SetOutPath "$INSTDIR"',
+    `  ReadRegStr $R9 HKCU "${uninstallKey}" "InstallLocation"`,
     ...registryLines(version),
+    // Only a finished install gets its goat2 command onto the user PATH. It comes before the one of a folder GOAT was
+    // installed in before and, for Release, before Nightly's (the order macOS and Linux have, apps/desktop/src/cliShim.ts).
+    '  StrCpy $R1 ""',
+    '  StrCmp $R9 "" goat2_path_no_other',
+    '  StrCmp $R9 "$INSTDIR" goat2_path_no_other',
+    `  StrCpy $R1 "$R9\\${WINDOWS_CLI_DIR}"`,
+    "goat2_path_no_other:",
+    '  StrCpy $R2 ""',
+    ...(params.channel === "stable"
+      ? [
+          '  ReadRegStr $R9 HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\GOAT2Nightly" "InstallLocation"',
+          '  StrCmp $R9 "" goat2_path_ready',
+          `  StrCpy $R2 "$R9\\${WINDOWS_CLI_DIR}"`,
+          "goat2_path_ready:",
+        ]
+      : []),
+    `  StrCpy $R0 "$INSTDIR\\${WINDOWS_CLI_DIR}"`,
+    "  Call goat2_path_add",
     "SectionEnd",
     "",
     // Removes what is inside the folder $R0, then the folder; the marker directly in the top folder ($R3) stays for the
@@ -584,12 +605,14 @@ export function buildWindowsNsisScript(params: {
     ...shortcutTargetFunction(""),
     ...waitFreeFunction(""),
     ...setupLockFunction("", aumid),
+    ...pathAddFunctions(),
     ...shortcutTargetFunction("un."),
     ...waitFreeFunction("un."),
     ...setupLockFunction("un.", aumid),
     ...deleteFunction("goat2_delete"),
     ...deleteFunction("goat2_remove_dir"),
     ...namesOwnProgramFunction(),
+    ...pathRemoveFunctions(),
     'Section "Uninstall"',
     "  SetRegView 64",
     "  StrCpy $R2 0",
@@ -647,6 +670,15 @@ export function buildWindowsNsisScript(params: {
     "  Call un.goat2_wait_free",
     '  StrCmp $R4 "" 0 goat2_un_process_failed',
     "goat2_un_all_free:",
+    // Every file is free now, so the uninstall goes through, and the folder still exists to compare its short name.
+    `  StrCpy $R0 "$INSTDIR\\${WINDOWS_CLI_DIR}"`,
+    "  Call un.goat2_path_remove",
+    // Exit 7 left the install in its update folder: the entry still names the folder it could not go back to.
+    `  StrCmp "$INSTDIR" "${defaultInstallDir}.update-old" 0 goat2_un_path_done`,
+    `  IfFileExists "${defaultInstallDir}\\*.*" goat2_un_path_done`,
+    `  StrCpy $R0 "${defaultInstallDir}\\${WINDOWS_CLI_DIR}"`,
+    "  Call un.goat2_path_remove",
+    "goat2_un_path_done:",
     ...judgeEntryLines,
     `  IfFileExists "$INSTDIR\\${WINDOWS_UPDATE_FOLDER_MARKER}" 0 goat2_un_marker_done`,
     "  ClearErrors",

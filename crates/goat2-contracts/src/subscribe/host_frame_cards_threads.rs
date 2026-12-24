@@ -205,6 +205,12 @@ macro_rules! host_frame_cards_threads {
             CardPage {
                 sub_id: String,
                 pages: Vec<crate::ProjectCardPage>,
+                /// Merge `pages` into the ones held, each by its scope, and keep the others. A page with
+                /// nothing remaining ends its scope. Sent at any time after a `foldDescendants`
+                /// subscription's first answer ([crate::DESCENDANT_PAGES_CAPABILITY]). Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                update: bool,
                 /// When present, replace metadata only for this remote machine.
                 #[serde(
                     default,

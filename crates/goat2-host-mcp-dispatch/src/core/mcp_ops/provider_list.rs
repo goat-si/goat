@@ -58,9 +58,33 @@ impl McpSurface {
                 "calling thread not found",
             );
         };
-        if all_hosts {
-            return self.everywhere(caller, &card, &search).await;
+        let compact = args.compact == Some(true);
+        let answer = if all_hosts {
+            self.everywhere(caller, &card, &search, compact).await
+        } else {
+            self.one_machine(caller, &card, &search, remote_target)
+                .await
+        };
+        match answer {
+            SurfaceResult::Ok { value, .. } if compact => {
+                let worker = caller.kind == ThreadKind::Worker;
+                SurfaceResult::ok(super::provider_list_compact::compact(
+                    &value,
+                    !search.is_empty(),
+                    worker,
+                ))
+            }
+            answer => answer,
         }
+    }
+
+    async fn one_machine(
+        &self,
+        caller: &Caller,
+        card: &ThreadCard,
+        search: &str,
+        remote_target: Option<MachineRef>,
+    ) -> SurfaceResult {
         let (reading, machine) = match remote_target {
             Some(remote) => match self.read_machine(&remote).await {
                 Ok((reading, machine)) => (reading, Some(machine)),
@@ -71,7 +95,7 @@ impl McpSurface {
                 Err(res) => return res,
             },
         };
-        SurfaceResult::ok(self.project(caller, &card, &search, &reading, machine.as_ref(), false))
+        SurfaceResult::ok(self.project(caller, card, search, &reading, machine.as_ref(), false))
     }
 
     fn project(
@@ -138,8 +162,15 @@ impl McpSurface {
         Ok((reading, actual))
     }
 
-    /// Every bound machine, this one first. A machine that fails is a row that says why.
-    async fn everywhere(&self, caller: &Caller, card: &ThreadCard, search: &str) -> SurfaceResult {
+    /// Every bound machine, this one first. A machine that fails is a row that says why. The rows of other
+    /// machines count their models, and name them when `name_models`.
+    async fn everywhere(
+        &self,
+        caller: &Caller,
+        card: &ThreadCard,
+        search: &str,
+        name_models: bool,
+    ) -> SurfaceResult {
         let own = <Host as crate::api::WsHost>::this_machine(self).unwrap_or_else(|| MachineRef {
             node_id: "local".to_owned(),
             name: "This machine".to_owned(),
@@ -199,7 +230,7 @@ impl McpSurface {
         let mut rows = vec![machine_row(&own, mine.map(|_| listed))];
         rows.extend(peers.into_iter().map(|(machine, reading)| {
             let providers = reading.map(|reading| {
-                self.project(caller, card, search, &reading, Some(&machine), true)["providers"]
+                self.project(caller, card, search, &reading, Some(&machine), !name_models)["providers"]
                     .take()
             });
             machine_row(&machine, providers)

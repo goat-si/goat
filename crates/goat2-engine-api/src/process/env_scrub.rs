@@ -1,7 +1,7 @@
 //! Credential and host-identity environment scrubbing helpers shared across all spawned provider
 //! engines and child tool/shell processes (Part 9 §3.1).
 
-use super::{HOST_RUNTIME_ENV_KEYS, is_host_runtime_env_key};
+use super::{APP_IMAGE_NAMES, HOST_RUNTIME_ENV_KEYS, app_image_env_edits, is_host_runtime_env_key};
 
 /// Returns `true` when `name` is an internal GOAT/Pen host token or secret variable that must
 /// never leak into spawned provider engines or child tool/shell processes (Part 9 §3.1):
@@ -145,7 +145,9 @@ pub fn env_name_matches(name: &str, target: &str) -> bool {
 
 /// Removes [HOST_RUNTIME_ENV_KEYS], host internal secret variables (`GOAT2_*_TOKEN`,
 /// `GOAT2_*_SECRET`, `GOAT2_GATEWAY_*`, `PEN_*_SECRET`), and `ELECTRON_RUN_AS_NODE` from
-/// `command` (including any case-variant keys currently present in this process's environment).
+/// `command` (including any case-variant keys currently present in this process's environment),
+/// and what an AppImage's launcher added to it ([app_image_env_edits]). A search variable the
+/// caller set on `command` stays as it is.
 pub fn scrub_host_runtime_env(command: &mut std::process::Command) {
     for key in HOST_RUNTIME_ENV_KEYS {
         command.env_remove(key);
@@ -158,6 +160,27 @@ pub fn scrub_host_runtime_env(command: &mut std::process::Command) {
             || text.eq_ignore_ascii_case("ELECTRON_RUN_AS_NODE")
         {
             command.env_remove(&name);
+        }
+    }
+    let edits = app_image_env_edits(|name| std::env::var_os(name));
+    let set: Vec<std::ffi::OsString> = command
+        .get_envs()
+        .map(|(name, _)| name.to_owned())
+        .collect();
+    for (name, value) in edits {
+        match value {
+            _ if set.iter().any(|own| own == name) => {}
+            Some(value) => {
+                command.env(name, value);
+            }
+            None => {
+                command.env_remove(name);
+            }
+        }
+    }
+    if std::env::var_os("APPIMAGE").is_some() {
+        for name in APP_IMAGE_NAMES {
+            command.env_remove(name);
         }
     }
 }
@@ -281,6 +304,42 @@ mod tests {
         assert!(codex_unrelated.contains(&"XAI_API_KEY"));
         assert!(codex_unrelated.contains(&"CURSOR_API_KEY"));
         assert!(codex_unrelated.contains(&"OPENCODE_SERVER_PASSWORD"));
+    }
+
+    /// A host started from an AppImage hands its children the system's libraries, never the image's.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_child_does_not_inherit_what_an_app_image_launcher_added() {
+        const INNER: &str = "GOAT2_TEST_APP_IMAGE_CHILD";
+        const NAME: &str =
+            "process::env_scrub::tests::a_child_does_not_inherit_what_an_app_image_launcher_added";
+        if std::env::var_os(INNER).is_none() {
+            let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+            cmd.args(["--exact", NAME, "--nocapture"])
+                .env(INNER, "1")
+                .env("APPIMAGE", "/home/a/GOAT.AppImage")
+                .env("APPDIR", "/tmp/.mount_GOATab")
+                .env("ARGV0", "GOAT")
+                .env("LD_LIBRARY_PATH", "/tmp/.mount_GOATab/usr/lib:")
+                .env("PYTHONHOME", "/tmp/.mount_GOATab/usr")
+                .env("XDG_DATA_DIRS", "/tmp/.mount_GOATab/usr/share:/usr/share");
+            let out = crate::spawn_guard::spawn_locked(|| cmd.output()).unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success(), "{text}");
+            return;
+        }
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args([
+            "-c",
+            r#"printf '[%s]' "${APPIMAGE-}" "${APPDIR-}" "${ARGV0-}" "${LD_LIBRARY_PATH-unset}" "${PYTHONHOME-}" "${XDG_DATA_DIRS-}""#,
+        ])
+        .env("PYTHONHOME", "/opt/mine");
+        scrub_host_runtime_env(&mut cmd);
+        let out = crate::spawn_guard::spawn_locked(|| cmd.output()).unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "[][][][unset][/opt/mine][/usr/share]"
+        );
     }
 
     #[cfg(windows)]

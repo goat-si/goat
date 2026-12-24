@@ -938,3 +938,69 @@ fn listens_have_their_own_bound_close_on_cancel_and_do_not_hold_eof() {
     .unwrap();
     server.join().unwrap();
 }
+
+/// The files a bridge keeps in its ready folder while the agent holds GOAT's tools.
+fn ready_files(dir: &std::path::Path) -> usize {
+    std::fs::read_dir(dir).unwrap().count()
+}
+
+#[test]
+fn the_ready_file_follows_a_delivered_tool_list_until_stdin_closes() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        for result in [
+            json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}),
+            json!({"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"not yet"}}),
+            json!({"jsonrpc":"2.0","id":3,"result":{"tools":[{"name":"goat_call"}]}}),
+        ] {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request(&mut stream);
+            reply(
+                &mut stream,
+                "200 OK",
+                "Content-Type: application/json\r\n",
+                &result.to_string(),
+            );
+        }
+    });
+    let ready = tempfile::tempdir().unwrap();
+    let mut child = command()
+        .env("GOAT_ACP_MCP_ENDPOINT", &endpoint)
+        .env("GOAT_ACP_MCP_AUTHORIZATION", "Bearer test-secret")
+        .env("GOAT_ACP_MCP_READY_DIR", ready.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut ask = |id: u64, method: &str| {
+        writeln!(
+            stdin,
+            "{}",
+            json!({"jsonrpc":"2.0","id":id,"method":method})
+        )
+        .unwrap();
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["id"], id);
+    };
+    ask(1, "initialize");
+    ask(2, "tools/list");
+    assert_eq!(ready_files(ready.path()), 0, "no tools were delivered yet");
+    ask(3, "tools/list");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while ready_files(ready.path()) == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the delivered tool list never became visible"
+        );
+        // discipline-allow: test-fixed-sleep polls another process's file, bounded by 10 s
+        thread::sleep(std::time::Duration::from_millis(5));
+    }
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+    assert_eq!(ready_files(ready.path()), 0, "the agent closed the bridge");
+    server.join().unwrap();
+}

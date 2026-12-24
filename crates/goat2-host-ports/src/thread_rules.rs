@@ -359,7 +359,7 @@ pub fn is_automatic(input: &QueuedInput, continuations: &[InputId]) -> bool {
 
 /// A wake the host owes a thread for a board ([is_board_wake] once queued), and a child result a
 /// board may take instead of waking the parent.
-pub use goat2_board::{BoardWake, ChildResult};
+pub use goat2_board::{BoardWake, ChildResult, wake::BOARD_WAKE_TEXT_PREFIX};
 
 /// A board wake the host queued (`Msg::BoardWake`), told from what the queued entry keeps across a
 /// restart: written by the host itself (source `system`, no author or sender, created by the server)
@@ -370,6 +370,15 @@ pub fn is_board_wake(input: &QueuedInput) -> bool {
         && input.sender_thread_id.is_none()
         && input.creation_source == Some(goat2_contracts::CreationSource::Server)
         && (input.text).starts_with(goat2_board::wake::BOARD_WAKE_TEXT_PREFIX)
+}
+
+/// Starts the request id of a host overload alert (goat2-host-mcp-dispatch `overload_alerts`).
+pub const OVERLOAD_ALERT_REQUEST_PREFIX: &str = "host-overload:";
+
+/// Whether a wake with this request id is only worth something to the turn that runs now: one that cannot be
+/// steered is refused, since a queued one would start a run on a machine that is already full.
+pub fn steers_or_drops(client_request_id: &str) -> bool {
+    client_request_id.starts_with(OVERLOAD_ALERT_REQUEST_PREFIX)
 }
 
 /// The first accepted input in a thread's log that `wanted` picks, such as the one a repeated client

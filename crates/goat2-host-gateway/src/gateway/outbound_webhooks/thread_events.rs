@@ -6,6 +6,7 @@
 use goat2_contracts::{
     InputAccepted, InputSource, LogEvent, LogLine, RequestKind, RunOutcome, ThreadCard, ThreadId,
 };
+use goat2_host_kit::inline_marks::strip_inline_marks;
 use serde_json::{Map, Value};
 
 use super::{OutboundEvent, OutboundEventKind, bounded_text};
@@ -102,10 +103,12 @@ pub fn thread_events_for_line(
             if let Some(run) = &opened.run_id {
                 data.insert("runId".into(), run.as_str().into());
             }
-            data.insert(
-                "summary".into(),
-                bounded_text(&opened.summary, redact).into(),
-            );
+            // An approval keeps its text: it shows a command, exactly as it would run.
+            let summary = match opened.kind {
+                RequestKind::Approval => std::borrow::Cow::Borrowed(opened.summary.as_str()),
+                _ => strip_inline_marks(&opened.summary),
+            };
+            data.insert("summary".into(), bounded_text(&summary, redact).into());
             (
                 OutboundEventKind::ThreadNeedsInput,
                 opened.request_id.as_str().to_owned(),

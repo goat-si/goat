@@ -15,7 +15,7 @@ internal object BotRosterCore {
     /** What a bot is doing, from its session and its open chats. */
     data class Row(
         val botId: String, val waiting: Boolean, val working: Boolean, val ownedAsks: Int, val unreadCount: Int, val sessionArchived: Boolean,
-        val startedAtMs: Long?, val latestAnswer: String?,
+        val startedAtMs: Long?, val latestAnswer: String?, val lastActivityAtMs: Long?,
     )
 
     /** One row for each bot, in the order every client shows them: the main bot, then by name. */
@@ -29,14 +29,17 @@ internal object BotRosterCore {
             Row(
                 botId = entry.getString("botId"), waiting = entry.getBoolean("waiting"), working = entry.getBoolean("working"), ownedAsks = entry.getInt("ownedAsks"),
                 unreadCount = entry.getInt("unreadCount"), sessionArchived = entry.getBoolean("sessionArchived"),
-                startedAtMs = if (entry.isNull("startedAtMs")) null else entry.getLong("startedAtMs"), latestAnswer = entry.string("latestAnswer"),
+                startedAtMs = entry.time("startedAtMs"), latestAnswer = entry.string("latestAnswer"), lastActivityAtMs = entry.time("lastActivityAtMs"),
             )
         }
     }
 
     fun sections(entries: List<BotRosterEntry>, pinnedIds: List<String>?, showAll: Boolean): RosterSections {
         val request = layoutRequest(entries, pinnedIds).put("showAll", showAll)
-        val sections = withStore(LAYOUT, entries.map(::botJson)) { JSONObject(it.projectRosterView(request.toString(), 0L).payloadJson) }.getJSONObject("sections")
+        // The core reads a bot's time from its chats, so each bot goes in with one. A card without a bot id is not forwarded.
+        val bots = entries.mapIndexed { index, bot -> botJson(bot).put("sessionThreadId", "chat-$index") }
+        val cards = entries.mapIndexed { index, bot -> JSONObject().put("threadId", "chat-$index").put("botId", bot.id).put("lastActivityAtMs", bot.lastActivityAtMs) }
+        val sections = withStore(LAYOUT, bots, cards) { JSONObject(it.projectRosterView(request.toString(), 0L).payloadJson) }.getJSONObject("sections")
         val byId = entries.associateBy { it.id }
         fun bots(key: String) = sections.strings(key).mapNotNull(byId::get)
         return RosterSections(
@@ -75,10 +78,13 @@ internal object BotRosterCore {
         return JSONObject().put("threadId", card.id.substringAfterLast("::")).put("botId", card.botId.orEmpty()).put("isArchived", card.isArchived)
             .put("isRunning", card.isRunning && !failed).put("needsAttention", card.needsAttention).put("openAsks", card.unreadCount)
             .put("activeRunStartedAtMs", card.activeRunStartedAtMs).put("lastMessagePreview", card.lastMessagePreview)
+            .put("lastActivityAtMs", card.lastActivityAtMs).put("createdAtMs", card.createdAtMs)
             .apply { if (card.needsAttention && card.threadStatus == ThreadListStatus.LIMITED) put("needsYou", JSONObject().put("kind", "usage_limit")) }
     }
 
     private fun JSONObject.strings(key: String): List<String> = getJSONArray(key).let { all -> List(all.length(), all::getString) }
+
+    private fun JSONObject.time(key: String): Long? = if (isNull(key)) null else getLong(key)
 
     /** The layout reads one roster at a time, so its computer needs no name. */
     private const val LAYOUT = "roster"

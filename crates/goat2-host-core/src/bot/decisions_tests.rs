@@ -17,17 +17,11 @@ fn line(seq: u64, event: LogEvent) -> goat2_contracts::LogLine {
 }
 
 fn done(run: &str, item: &str, text: &str) -> LogEvent {
-    LogEvent::ItemCompleted(Box::new(goat2_contracts::ItemCompleted {
-        run_id: run.into(),
-        item: crate::engine::fake::assistant_item(
-            &ThreadId::new("thr"),
-            &item.into(),
-            "turn",
-            text,
-        ),
-        engine_locator: None,
-        blob: None,
-    }))
+    LogEvent::ItemCompleted(Box::new(goat2_contracts::ItemCompleted::new(
+        run.into(),
+        crate::engine::fake::assistant_item(&ThreadId::new("thr"), &item.into(), "turn", text),
+        None,
+    )))
 }
 
 fn opened(request: &str, run: Option<&str>, item: &str) -> RequestOpened {

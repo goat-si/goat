@@ -506,6 +506,8 @@ export function ActiveWaitsPanel({
   const pending = ready ? scopedItems(ready.pendingWakes, botId) : [];
   const hasRows = waits.length > 0 || pending.length > 0;
   if (collapseEmpty && ready !== null && !hasRows && open) return null;
+  // A host without waits has none to show either; the panel variant still says why.
+  if (collapseEmpty && load.kind === "unavailable" && open) return null;
 
   const nowDate = now();
   const cancel = (waitId: string) => {

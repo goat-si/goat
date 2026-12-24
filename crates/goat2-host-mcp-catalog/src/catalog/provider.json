@@ -7,7 +7,7 @@
     ],
     "summary": "Get orchestration capabilities",
     "description": "List provider instances, a model shortlist, inherited runtime settings, and orchestration features. A missing model may only be omitted from the shortlist; search before treating it as unavailable. Each instance is one account: alias, slotNumber, accountType, isDriverDefault, paused, accountHealth, credits and resetCredits. allHosts reads every bound machine.",
-    "guide": "Each instance also describes its account. slotNumber counts the accounts of one driver from 1. accountType is oauth, apikey or other. isDriverDefault marks the account new work of the driver uses when it names none. isDriverDefault and paused are null when the machine did not give its settings. accountHealth is null while there is nothing to say about the account, and otherwise has status, closedReason, cooldownUntil, cooldownBucket, duplicateOfInstanceId, appealUrl and diagnosticReason. credits and resetCredits are null when the provider reports none. Email addresses are masked. With allHosts true, machines replaces providers: one row for this machine and each bound one, with machine, status (ok or error) and providers, or reason and message when it failed. At most 8 machines are asked at once, for 10 seconds each. Rows of other machines count their models in omittedModels unless search is given. The models come from the provider registry also streamed to clients. Without a search, the shortlist includes custom and caller-selected models, including the caller's legacy model. It includes all current Codex, Claude, Muse, and Grok models, and the first eight current models of other drivers in provider catalog order. Other legacy models are omitted. omittedModels counts models excluded from the current response; with a search, it counts unlisted matches. Search matches terms against provider information and model slug, name, and subprovider, keeps exact slug matches above the limit, and otherwise lists up to eight matches. custom:true marks a model added to that instance. A model's options include their ids and permitted values.",
+    "guide": "Each instance also describes its account. slotNumber counts the accounts of one driver from 1. accountType is oauth, apikey or other. isDriverDefault marks the account new work of the driver uses when it names none. isDriverDefault and paused are null when the machine did not give its settings. accountHealth is null while there is nothing to say about the account, and otherwise has status, closedReason, cooldownUntil, cooldownBucket, duplicateOfInstanceId, appealUrl and diagnosticReason. credits and resetCredits are null when the provider reports none. Email addresses are masked. With allHosts true, machines replaces providers: one row for this machine and each bound one, with machine, status (ok or error) and providers, or reason and message when it failed. At most 8 machines are asked at once, for 10 seconds each. Rows of other machines count their models in omittedModels unless search is given. The models come from the provider registry also streamed to clients. Without a search, the shortlist includes custom and caller-selected models, including the caller's legacy model. It includes all current Codex, Claude, Muse, and Grok models, and the first eight current models of other drivers in provider catalog order. Other legacy models are omitted. omittedModels counts models excluded from the current response; with a search, it counts unlisted matches. Search matches terms against provider information and model slug, name, and subprovider, keeps exact slug matches above the limit, and otherwise lists up to eight matches. custom:true marks a model added to that instance. A model's options include their ids and permitted values. With compact true the answer is {answeredHosts, providers, notReady, errors}: each of providers has providerInstanceId, driver, hosts ([\"*\"] for every answered host), models (ids that share effort options, which go into modelSelection.options) and moreModels, the count of models left out. closedOn names hosts where the account takes no new work now unless it is named. notReady maps the other instances to their hosts.",
     "effect": "read",
     "requires": "either",
     "hostRoutable": true,
@@ -30,6 +30,10 @@
         "allHosts": {
           "type": "boolean",
           "description": "true lists this machine and every machine bound to it. Not together with host."
+        },
+        "compact": {
+          "type": "boolean",
+          "description": "true: a few KB for the whole fleet. Usable providers with their hosts, model ids and effort options only."
         }
       }
     },
@@ -48,6 +52,13 @@
         "title": "List the provider accounts of every machine",
         "args": {
           "allHosts": true
+        }
+      },
+      {
+        "title": "Pick a provider, model and effort across the fleet",
+        "args": {
+          "allHosts": true,
+          "compact": true
         }
       }
     ],

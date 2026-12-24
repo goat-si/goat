@@ -282,6 +282,8 @@ public enum InlineMarkdownParser {
                             : (isBold ? .boldLink(label: label, urlString: urlStr) : .link(label: label, urlString: urlStr)))
                     } else if case .thread(let threadID) = RustRichMarkdownBridge.classifyMarkdownLink(urlStr) {
                         emit(.threadReference(label: label, urlString: RustRichMarkdownBridge.threadReferenceURL(threadID)))
+                    } else if GoatArtifactLink(urlStr) != nil {
+                        emit(.threadReference(label: GoatArtifactLink.chipLabel(label, href: urlStr), urlString: urlStr))
                     } else if let url = URL(string: urlStr), GoatAppLink.destination(of: url) != nil {
                         emit(isBold ? .boldLink(label: label, urlString: urlStr) : .link(label: label, urlString: urlStr))
                     } else if case .file = ThreadFeedLink.classify(urlStr) {

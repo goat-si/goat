@@ -43,7 +43,7 @@ pub const SERVER_NAME: &str = "goat";
 
 /// The shipped stdio bridge's loop, for the fake agent's `--mcp-bridge` mode (built in this
 /// package and in goat2-host, which does not depend on the bridge crate itself).
-pub use goat2_acp_mcp_bridge::run_stdio_bridge;
+pub use goat2_acp_mcp_bridge::{ready::ToolsReady, run_stdio_bridge};
 
 /// The command an agent runs to reach GOAT's MCP endpoint over stdio.
 #[derive(Debug, Clone, PartialEq, Eq)]

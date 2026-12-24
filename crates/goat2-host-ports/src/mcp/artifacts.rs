@@ -189,3 +189,63 @@ pub fn validate(path: &str, args: &serde_json::Value) -> Option<Result<(), Strin
     };
     Some(checked)
 }
+
+/// The Markdown link an agent writes to mention an artifact (`packages/shared/src/artifactLinks.ts`
+/// `formatArtifactLink`, same vectors). `host`: the mesh node id of the machine that keeps it.
+pub fn artifact_link(title: &str, artifact_id: &str, host: Option<&str>) -> String {
+    let label = link_label(title);
+    let label = if label.is_empty() {
+        artifact_id
+    } else {
+        &label
+    };
+    let query = host.map(|h| format!("?host={h}")).unwrap_or_default();
+    format!("[{label}](goat-artifact://v1/{artifact_id}{query})")
+}
+
+/// A title as plain words: nothing in it can end the label, start code, markup or another link, or
+/// turn the text's direction.
+fn link_label(title: &str) -> String {
+    let markup = |c: char| {
+        c.is_control()
+            || matches!(
+                c,
+                '[' | ']' | '\\' | '`' | '<' | '>' | '*' | '_' | '~' | '$' | '&' | '@' | '|' | '^'
+                    | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}'
+                    | '\u{2066}'..='\u{2069}' | '\u{feff}'
+            )
+    };
+    let mut plain: String = title
+        .chars()
+        .map(|c| if markup(c) { ' ' } else { c })
+        .collect::<String>()
+        .replace("://", " ");
+    // ASCII case only, so byte offsets stay the text's own.
+    while let Some(at) = plain.to_ascii_lowercase().find("www.") {
+        plain.replace_range(at + 3..at + 4, " ");
+    }
+    plain
+        .split(' ')
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(test)]
+mod link_tests {
+    #[test]
+    fn a_title_stays_inside_its_label() {
+        let vectors: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../packages/shared/src/artifactLinks.vectors.json"
+        ))
+        .unwrap();
+        for case in vectors["labels"].as_array().unwrap() {
+            let title = case["title"].as_str().unwrap();
+            assert_eq!(super::link_label(title), case["label"].as_str().unwrap());
+        }
+        assert_eq!(
+            super::artifact_link("[]", "art_1", Some("peer-b")),
+            "[art_1](goat-artifact://v1/art_1?host=peer-b)"
+        );
+    }
+}
