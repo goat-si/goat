@@ -469,7 +469,7 @@ pub fn allow_event_routine(
 /// The refusal an agent gets, and where the person does it instead.
 pub const EVENT_ROUTINES_ARE_THE_PERSONS: &str = "Routines started by a webhook or an app event are set up by the person: in Settings > Scheduled Tasks, or by asking the main bot in its own chat.";
 
-/// A task of one project never posts into a thread of another, at creation or by a change.
+/// A task of one project never posts into the calling thread of another, at creation or by a change.
 pub fn bind_across_projects_refusal() -> SurfaceResult {
     err(
         ErrorCode::InvalidRequest,

@@ -173,7 +173,7 @@ pub fn new_task_record(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned),
-        creator_project_id: (req.creator_project_id).filter(|id| id.as_str() != project_id),
+        creator_project_id: req.creator_project_id,
         gate_script,
         gate_timeout_ms,
         timing,
@@ -227,6 +227,12 @@ pub fn updated_task_record(
         .notification_policy
         .unwrap_or(existing.notification_policy);
 
+    // A task bound to a thread of its project is that project's own from then on ([super::scope]).
+    // The thread a freshSession task makes for itself does not come through here.
+    let next_creator_project_id = match &req.bound_thread_id {
+        Some(Some(_)) => Some(existing.project_id.clone()),
+        _ => existing.creator_project_id.clone(),
+    };
     let explicit_unbind = matches!(req.bound_thread_id, Some(None));
     let next_bound_thread_id = match req.bound_thread_id {
         None => existing.bound_thread_id.clone(),
@@ -451,6 +457,7 @@ pub fn updated_task_record(
         webhook_secret_digest: next_webhook_secret_digest,
         webhook_signature_secret_ref: next_webhook_secret_ref,
         creator_runtime_mode: next_creator_runtime_mode,
+        creator_project_id: next_creator_project_id,
         gate_script: next_gate_script,
         gate_timeout_ms: next_gate_timeout_ms,
         expires_at_ms: req.expires_at_ms.unwrap_or(existing.expires_at_ms),

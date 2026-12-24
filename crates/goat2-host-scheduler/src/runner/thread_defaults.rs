@@ -5,28 +5,44 @@
 use super::*;
 
 /// The task's registered project, and the folder its unbound runs and its gate start in: the stored
-/// folder, else the project's own, else this host's default. A stored folder that another project
-/// holds is that of the thread that made the task (stored before #7236): the project's own wins.
+/// folder, else the project's own, else this host's default. A task stored before #7236 may hold the
+/// folder of a thread of another project: when another project holds it, the project's own wins.
+/// Refused when the project's folder cannot be known, so nothing runs in the host's default instead.
 fn task_project_and_folder(
     host: &Host,
     task: &TaskRecord,
-) -> (Option<goat2_contracts::Project>, String) {
+) -> Result<(Option<goat2_contracts::Project>, String), ScheduleError> {
     let named = !task.project_id.trim().is_empty() && task.project_id != "default";
-    let projects = host.forge_state().projects().as_ref().ok();
-    let project = projects
-        .filter(|_| named)
-        .and_then(|all| all.get(&ProjectId::new(task.project_id.clone()), false));
+    let projects = match host.forge_state().projects() {
+        Ok(projects) => Some(projects).filter(|_| named),
+        Err(why) if named => {
+            return Err(ScheduleError::Internal(format!(
+                "projects unavailable: {why}"
+            )));
+        }
+        Err(_) => None,
+    };
+    let known = projects.and_then(|all| all.get(&ProjectId::new(task.project_id.clone()), true));
+    let deleted = known.as_ref().is_some_and(|p| p.deleted_at.is_some());
+    let project = known.filter(|_| !deleted);
     let stored = task.creator_cwd.as_deref().filter(|cwd| {
-        !cwd.trim().is_empty()
-            && projects.zip(project.as_ref()).is_none_or(|(all, own)| {
-                all.containing(cwd).is_none_or(|holder| holder.id == own.id)
-            })
+        let elsewhere = || {
+            let holder = projects.and_then(|all| all.containing(cwd));
+            (project.as_ref().zip(holder)).is_some_and(|(own, holder)| own.id != holder.id)
+        };
+        !cwd.trim().is_empty() && (task.creator_project_id.is_some() || !elsewhere())
     });
-    let cwd = stored
-        .or_else(|| project.as_ref().map(|p| p.workspace_root.as_str()))
-        .unwrap_or(&host.options().default_cwd)
-        .to_owned();
-    (project, cwd)
+    let cwd = match (stored, &project) {
+        (Some(cwd), _) => cwd.to_owned(),
+        (None, Some(project)) => project.workspace_root.as_str().to_owned(),
+        (None, None) if deleted => {
+            return Err(ScheduleError::InvalidRequest(
+                "the project of this scheduled task was deleted".to_owned(),
+            ));
+        }
+        (None, None) => host.options().default_cwd.clone(),
+    };
+    Ok((project, cwd))
 }
 
 pub(crate) fn resolve_new_thread_defaults(
@@ -47,7 +63,7 @@ pub(crate) fn resolve_new_thread_defaults(
         None
     };
 
-    let (project, cwd) = task_project_and_folder(host, task);
+    let (project, cwd) = task_project_and_folder(host, task)?;
 
     let catalog = host.provider_registry().current();
     let provider_ok = |id: &str, reject_disabled: bool| -> bool {
@@ -109,7 +125,7 @@ pub(crate) fn resolve_new_thread_defaults(
 pub(crate) fn resolve_gate_context(
     host: &Host,
     task: &TaskRecord,
-) -> (String, goat2_contracts::RuntimeMode) {
+) -> Result<(String, goat2_contracts::RuntimeMode), ScheduleError> {
     let bound_card = task
         .bound_thread_id
         .as_deref()
@@ -117,12 +133,15 @@ pub(crate) fn resolve_gate_context(
     let cwd = bound_card
         .as_ref()
         .map(|c| c.resolved_cwd().to_owned())
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| task_project_and_folder(host, task).1);
+        .filter(|s| !s.trim().is_empty());
+    let cwd = match cwd {
+        Some(cwd) => cwd,
+        None => task_project_and_folder(host, task)?.1,
+    };
     let mode = bound_card
         .as_ref()
         .map(|c| c.engine.runtime_mode.clone())
         .or_else(|| task.creator_runtime_mode.clone())
         .unwrap_or(goat2_contracts::RuntimeMode::ApprovalRequired);
-    (cwd, mode)
+    Ok((cwd, mode))
 }

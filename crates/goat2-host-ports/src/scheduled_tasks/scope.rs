@@ -5,7 +5,8 @@ use super::{ScheduleError, TaskRecord};
 
 impl TaskRecord {
     /// Whether a thread of `project_id` may change, run and delete this task: it is the task's
-    /// project, or the one the task was made from. Who may create a task may therefore manage it.
+    /// project, or the one the task was made from. Who may create a task may therefore manage it,
+    /// until its own project binds it to a thread of its own.
     pub fn manageable_from(&self, project_id: &str) -> bool {
         self.project_id == project_id || self.creator_project_id.as_deref() == Some(project_id)
     }

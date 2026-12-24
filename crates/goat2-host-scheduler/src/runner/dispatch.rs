@@ -424,9 +424,35 @@ impl Runner {
         let mut effective_prompt = task.prompt.clone();
         let mut outer_gate_output: Option<String> = None;
 
+        let mk_failed = |thread_id: Option<String>, err: &str| LastRunRecord {
+            firing_id: firing_id.clone(),
+            run_id: None,
+            thread_id,
+            status: "failed".to_owned(),
+            dispatch_status: "failed".to_owned(),
+            requested_at: requested_at.clone(),
+            dispatched_at: None,
+            completed_at: Some(format_rfc3339_ms(self.now_ms())),
+            error: Some(err.to_owned()),
+            notification_suppressed: None,
+            nothing_to_do: None,
+        };
+        // Before anything runs: a task whose folder cannot be known fails, on its record.
+        if let Err(err) = resolve_gate_context(host, &task) {
+            let err_msg = err.to_string();
+            self.record_failed_firing(
+                &task,
+                now_ms,
+                mk_failed(None, &err_msg),
+                &err_msg,
+                automatic,
+            );
+            return Err(err);
+        }
+
         // 0-token `gate_script` pre-check: runs BEFORE thread creation or LLM turn admission.
         if let Some(script) = task.gate_script.as_deref() {
-            let (gate_cwd, effective_mode) = resolve_gate_context(host, &task);
+            let (gate_cwd, effective_mode) = resolve_gate_context(host, &task)?;
             let decision =
                 crate::gate_script::run_gate_script(crate::gate_script::GateExecutionRequest {
                     task_id: &task.id,
@@ -507,7 +533,7 @@ impl Runner {
             &host.options().data_dir,
             &task.prompt,
         )? {
-            let (team_cwd, effective_mode) = resolve_gate_context(host, &task);
+            let (team_cwd, effective_mode) = resolve_gate_context(host, &task)?;
             let record = crate::team_routines::TeamRoutineExecutor::execute_with_gate_output(
                 self,
                 host,
@@ -627,19 +653,6 @@ impl Runner {
 
         let is_fresh_thread = task.bound_thread_id.is_none();
 
-        let mk_failed = |thread_id: Option<String>, err: &str| LastRunRecord {
-            firing_id: firing_id.clone(),
-            run_id: None,
-            thread_id,
-            status: "failed".to_owned(),
-            dispatch_status: "failed".to_owned(),
-            requested_at: requested_at.clone(),
-            dispatched_at: None,
-            completed_at: Some(format_rfc3339_ms(self.now_ms())),
-            error: Some(err.to_owned()),
-            notification_suppressed: None,
-            nothing_to_do: None,
-        };
         // Resolve target thread (either existing bound thread or create a new top-level User thread).
         let (target_tid, bound_thread_id_update) = match &task.bound_thread_id {
             Some(bound_id) => {

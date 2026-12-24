@@ -332,3 +332,84 @@ async fn a_stored_folder_of_another_project_gives_way_to_the_projects_own() {
     assert!(!p.base.join("a/gate-ran.txt").exists());
     p.env.shutdown().await;
 }
+
+/// The folder a thread itself worked in is kept even inside another registered project, as a linked
+/// worktree under a registered home folder is.
+#[tokio::test]
+async fn a_schedule_without_a_project_id_keeps_a_folder_inside_another_project() {
+    let p = Projects::start().await;
+    project(&p.env.host, "home", &p.base).await;
+    let token = p.caller("in-a", &p.a, "worktrees/a-1").await;
+    let id = p.create(&token, json!({})).await;
+    let card = p.run_in_app("run-worktree", &id).await;
+    p.assert_runs_in(&card, &p.a, "worktrees/a-1");
+    p.env.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_maker_keeps_a_fresh_session_schedule_until_the_project_binds_it_to_a_thread() {
+    let p = Projects::start().await;
+    let in_a = p.caller("in-a", &p.a, "a").await;
+    let in_b = p.caller("in-b", &p.b, "b").await;
+    let id = p
+        .create(
+            &in_a,
+            json!({ "projectId": p.b.as_str(), "freshSession": true }),
+        )
+        .await;
+    // Its first run binds it to the thread it makes; that is no change of hands.
+    let ran = p.call(&in_a, "schedule.run", json!({ "taskId": id })).await;
+    assert_eq!(ran["status"], "ok", "{ran}");
+    let prompt = |text: &str| json!({ "scheduledTaskId": id, "prompt": text });
+    let mine = p.call(&in_a, "schedule.update", prompt("one")).await;
+    assert_eq!(mine["value"]["prompt"], "one", "{mine}");
+    assert!(mine["value"]["boundThreadId"].is_string(), "{mine}");
+
+    let bound = p
+        .call(
+            &in_b,
+            "schedule.update",
+            json!({ "scheduledTaskId": id, "bindToCurrentThread": true }),
+        )
+        .await;
+    assert_eq!(bound["status"], "ok", "{bound}");
+    let refused = p.call(&in_a, "schedule.update", prompt("two")).await;
+    assert_eq!(refused["error"]["reason"], "not_allowed", "{refused}");
+    p.env.shutdown().await;
+}
+
+/// Neither the gate nor the agent of a deleted project's schedule runs in the host's default folder.
+#[tokio::test]
+async fn a_schedule_of_a_deleted_project_fails_instead_of_running_elsewhere() {
+    let p = Projects::start().await;
+    let token = p.caller("in-a", &p.a, "a").await;
+    let id = p
+        .create(
+            &token,
+            json!({ "projectId": p.b.as_str(), "gateScript": "echo here> gate-ran.txt" }),
+        )
+        .await;
+    p.env
+        .host
+        .command(ClientFrame::DeleteProject {
+            req_id: "del-b".into(),
+            client_request_id: "del-b".into(),
+            project_id: p.b.clone(),
+            force: Some(true),
+        })
+        .await
+        .unwrap();
+    let failed = p
+        .call(&token, "schedule.run", json!({ "taskId": id }))
+        .await;
+    assert_eq!(failed["error"]["reason"], "invalid_params", "{failed}");
+    assert!(!p.base.join("gate-ran.txt").exists());
+    let task = p.env.host.scheduled_tasks().get_task(&id).unwrap().unwrap();
+    assert!(
+        task.last_run_error
+            .as_deref()
+            .is_some_and(|e| e.contains("deleted")),
+        "{task:?}"
+    );
+    p.env.shutdown().await;
+}

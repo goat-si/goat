@@ -697,7 +697,8 @@ impl ScheduleStore {
                     timing_json = ?24,
                     gate_script = ?25,
                     gate_timeout_ms = ?26,
-                    expires_at_ms = ?27
+                    expires_at_ms = ?27,
+                    creator_project_id = ?28
                  WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM webhook_transfer_locks WHERE task_id = ?1)",
                 params![
                     task.id,
@@ -727,6 +728,7 @@ impl ScheduleStore {
                     task.gate_script,
                     task.gate_timeout_ms.and_then(|v| i64::try_from(v).ok()),
                     task.expires_at_ms,
+                    task.creator_project_id,
                 ],
             )
             .map_err(db_err)?;

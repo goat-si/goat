@@ -473,7 +473,7 @@ pub struct TaskRecord {
     pub creator_model_selection: Option<ModelSelection>,
     pub creator_runtime_mode: Option<RuntimeMode>,
     pub creator_cwd: Option<String>,
-    /// The project the task was made from, when that is not `project_id` ([scope]).
+    /// The project the task was made from ([scope]); none on a task stored before #7236.
     pub creator_project_id: Option<String>,
     /// Optional 0-token shell pre-check command; no-op exit skips LLM turn.
     pub gate_script: Option<String>,
