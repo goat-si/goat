@@ -111,7 +111,16 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for OtlpLayer {
             && let Some(open) = span.extensions_mut().get_mut::<Open>()
         {
             values.record(&mut open.record);
+            // The response is out. Work the request leaves behind can hold the span for as long as the host runs.
+            let answered = |(key, _): &(&str, Value)| *key == super::http::STATUS;
+            if open.record.name != super::http::SPAN || !open.record.attributes.iter().any(answered)
+            {
+                return;
+            }
+        } else {
+            return;
         }
+        self.finish(id, &ctx);
     }
 
     fn on_event(&self, event: &tracing::Event<'_>, ctx: Context<'_, S>) {
@@ -142,8 +151,15 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for OtlpLayer {
     }
 
     fn on_close(&self, id: span::Id, ctx: Context<'_, S>) {
+        self.finish(&id, &ctx);
+    }
+}
+
+impl OtlpLayer {
+    /// Queues the span's record, once.
+    fn finish<S: Subscriber + for<'a> LookupSpan<'a>>(&self, id: &span::Id, ctx: &Context<'_, S>) {
         let open = ctx
-            .span(&id)
+            .span(id)
             .and_then(|span| span.extensions_mut().remove::<Open>());
         let Some(Open { mut record, since }) = open else {
             return;

@@ -93,7 +93,8 @@ async fn export(endpoint: &str, headers: &str, act: impl AsyncFnOnce()) {
             tracing::subscriber::set_default(tracing_subscriber::registry().with(layer.filtered()));
         act().await;
     }
-    running.shutdown().await;
+    // Long: a loaded machine must not cut the last requests off.
+    running.shutdown_within(Duration::from_secs(60)).await;
 }
 
 #[test]
@@ -321,52 +322,69 @@ async fn metrics_count_what_the_host_did() {
     }
 }
 
-/// Only answers that may pass later are tried again, and a redirect is never followed.
+/// Only answers that may pass later are tried again, a redirect is never followed, and a shutdown waits for no retry.
 #[tokio::test]
 async fn retries_follow_the_protocol() {
-    let answer = |status: StatusCode, header: &'static str, value: String| {
+    let answer = |status: StatusCode, header: &'static str, value: &'static str| {
         (status, [(header, value)]).into_response()
     };
-    let soon = |status| answer(status, "retry-after", "0".to_owned());
-    for (answers, requests) in [
+    let busy = |wait| answer(StatusCode::SERVICE_UNAVAILABLE, "retry-after", wait);
+    let limited = || answer(StatusCode::TOO_MANY_REQUESTS, "retry-after", "0");
+    let moved = || answer(StatusCode::TEMPORARY_REDIRECT, "location", "/elsewhere");
+    for (stopping, answers, requests, took) in [
+        (false, vec![busy("0"), limited()], 3, true),
+        (false, vec![busy("0"), limited(), busy("0")], 3, false),
         (
-            vec![
-                soon(StatusCode::SERVICE_UNAVAILABLE),
-                soon(StatusCode::TOO_MANY_REQUESTS),
-            ],
-            3,
-        ),
-        (vec![soon(StatusCode::BAD_REQUEST)], 1),
-        (
-            vec![answer(
-                StatusCode::TEMPORARY_REDIRECT,
-                "location",
-                "/elsewhere".to_owned(),
-            )],
+            false,
+            vec![StatusCode::BAD_REQUEST.into_response()],
             1,
+            false,
         ),
+        (false, vec![moved()], 1, false),
+        (true, vec![busy("30")], 1, false),
     ] {
         let (collector, address) = Collector::start(answers).await;
-        export(&address, "", async || {
-            drop(tracing::info_span!(target: "goat2_host::test", "one"));
-        })
-        .await;
-        let paths = collector.paths();
-        let traces = paths.iter().filter(|path| *path == "/v1/traces").count();
-        assert_eq!(traces, requests, "{paths:?}");
-        assert_eq!(paths.len(), requests + 1, "then the metrics: {paths:?}");
+        let (_stop, stopping) = tokio::sync::watch::channel(stopping);
+        let mut sender = worker::Sender::new(config(&address, ""), stopping).unwrap();
+        assert_eq!(sender.send("traces", &json!({})).await, took);
+        assert_eq!(collector.paths(), vec!["/v1/traces"; requests]);
     }
+}
+
+/// Something the request started can keep its span for as long as the host runs.
+#[test]
+fn a_request_ends_with_its_response() {
+    let (sender, mut queue) = tokio::sync::mpsc::channel(3);
+    let layer = OtlpLayer::new(sender, Arc::new(Counters::default()));
+    tracing::subscriber::with_default(
+        tracing_subscriber::registry().with(layer.filtered()),
+        || {
+            let span = tracing::info_span!(
+                target: "goat2_host::http",
+                "http.server.request",
+                "http.response.status_code" = tracing::field::Empty,
+            );
+            assert!(queue.try_recv().is_err());
+            span.record(http::STATUS, 200u16);
+            assert_eq!(queue.try_recv().unwrap().name, http::SPAN);
+            drop(span);
+            assert!(queue.try_recv().is_err(), "sent once");
+        },
+    );
 }
 
 #[tokio::test]
 async fn a_collector_that_hangs_does_not_hold_up_the_shutdown() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
+    let (layer, worker) = exporter(config(&address, ""));
+    let running = worker.spawn().unwrap();
+    tracing::subscriber::with_default(
+        tracing_subscriber::registry().with(layer.filtered()),
+        || drop(tracing::info_span!(target: "goat2_host::test", "one")),
+    );
     let began = Instant::now();
-    export(&address, "", async || {
-        drop(tracing::info_span!(target: "goat2_host::test", "one"));
-    })
-    .await;
+    running.shutdown().await;
     assert!(
         began.elapsed() < Duration::from_secs(5),
         "{:?}",

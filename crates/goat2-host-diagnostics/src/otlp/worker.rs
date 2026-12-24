@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 use reqwest::StatusCode;
 use reqwest::header::{CONTENT_TYPE, RETRY_AFTER};
 use serde_json::Value as Json;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use super::layer::SpanRecord;
@@ -33,18 +33,19 @@ pub struct Worker {
 
 /// A running export.
 pub struct Running {
-    stop: oneshot::Sender<()>,
+    stop: watch::Sender<bool>,
     task: JoinHandle<()>,
 }
 
 impl Running {
     /// Sends what is left, for at most two seconds.
-    pub async fn shutdown(mut self) {
-        let _ = self.stop.send(());
-        if tokio::time::timeout(FLUSH_LIMIT, &mut self.task)
-            .await
-            .is_err()
-        {
+    pub async fn shutdown(self) {
+        self.shutdown_within(FLUSH_LIMIT).await;
+    }
+
+    pub(super) async fn shutdown_within(mut self, limit: Duration) {
+        self.stop.send_replace(true);
+        if tokio::time::timeout(limit, &mut self.task).await.is_err() {
             self.task.abort();
         }
     }
@@ -66,30 +67,12 @@ impl Worker {
 
     /// Starts sending on the current runtime. None when no HTTP client can be made, which is logged.
     pub fn spawn(self) -> Option<Running> {
-        let mut client = reqwest::Client::builder()
-            .timeout(REQUEST_LIMIT)
-            // A redirect would hand the headers to an address nobody checked.
-            .redirect(reqwest::redirect::Policy::none());
-        if self.config.loopback {
-            client = client.no_proxy();
-        }
-        let client = match client.build() {
-            Ok(client) => client,
-            Err(_) => {
-                tracing::warn!("telemetry export is off: no HTTP client could be made");
-                return None;
-            }
-        };
-        let sender = Sender {
-            client,
-            config: self.config,
-            failing: false,
-        };
+        let (stop, stopping) = watch::channel(false);
+        let sender = Sender::new(self.config, stopping.clone())?;
         let resource = encode::resource(
             &goat2_host_kit::build_info::version(),
             &uuid::Uuid::new_v4().to_string(),
         );
-        let (stop, stopped) = oneshot::channel();
         let export = Export {
             sender,
             resource,
@@ -99,7 +82,7 @@ impl Worker {
         };
         Some(Running {
             stop,
-            task: tokio::spawn(export.run(self.queue, stopped)),
+            task: tokio::spawn(export.run(self.queue, stopping)),
         })
     }
 }
@@ -116,7 +99,7 @@ impl Export {
     async fn run(
         mut self,
         mut queue: mpsc::Receiver<SpanRecord>,
-        mut stopped: oneshot::Receiver<()>,
+        mut stopping: watch::Receiver<bool>,
     ) {
         let first = tokio::time::Instant::now() + METRICS_EVERY;
         let mut metrics = tokio::time::interval_at(first, METRICS_EVERY);
@@ -131,7 +114,7 @@ impl Export {
                 }
             };
             tokio::select! {
-                _ = &mut stopped => break,
+                () = asked_to_stop(&mut stopping) => break,
                 received = queue.recv_many(&mut self.batch, room) => {
                     if received == 0 {
                         break;
@@ -185,16 +168,38 @@ impl Export {
     }
 }
 
-struct Sender {
+pub(super) struct Sender {
     client: reqwest::Client,
     config: Config,
     /// The last request did not get through. One warning per outage.
     failing: bool,
+    /// At shutdown a request is tried once.
+    stopping: watch::Receiver<bool>,
 }
 
 impl Sender {
+    pub(super) fn new(config: Config, stopping: watch::Receiver<bool>) -> Option<Self> {
+        let mut client = reqwest::Client::builder()
+            .timeout(REQUEST_LIMIT)
+            // A redirect would hand the headers to an address nobody checked.
+            .redirect(reqwest::redirect::Policy::none());
+        if config.loopback {
+            client = client.no_proxy();
+        }
+        let Ok(client) = client.build() else {
+            tracing::warn!("telemetry export is off: no HTTP client could be made");
+            return None;
+        };
+        Some(Self {
+            client,
+            config,
+            failing: false,
+            stopping,
+        })
+    }
+
     /// Whether the collector took `body`.
-    async fn send(&mut self, signal: &str, body: &Json) -> bool {
+    pub(super) async fn send(&mut self, signal: &str, body: &Json) -> bool {
         let body = body.to_string();
         let mut problem = String::new();
         for attempt in 1..=TRIES {
@@ -232,8 +237,12 @@ impl Sender {
                 }
                 Err(_) => "the collector cannot be reached".clone_into(&mut problem),
             }
-            if attempt < TRIES {
-                tokio::time::sleep(wait).await;
+            if attempt == TRIES {
+                break;
+            }
+            let stop = asked_to_stop(&mut self.stopping);
+            if tokio::time::timeout(wait, stop).await.is_ok() {
+                break;
             }
         }
         if !std::mem::replace(&mut self.failing, true) {
@@ -241,6 +250,11 @@ impl Sender {
         }
         false
     }
+}
+
+/// Returns at the shutdown, or when nobody is left to ask for one.
+async fn asked_to_stop(stopping: &mut watch::Receiver<bool>) {
+    let _ = stopping.wait_for(|stop| *stop).await;
 }
 
 /// The answers OTLP/HTTP lets a client retry.

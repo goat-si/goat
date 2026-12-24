@@ -74,6 +74,7 @@ fn instruction_files_follow_each_provider_from_home_to_the_folder() {
     machine.write("work/.claude/CLAUDE.md", "xxxxx");
     machine.write("work/sub/AGENTS.md", "xxxxxx");
     machine.write("AGENTS.md", "above the project");
+    machine.write("CLAUDE.md", "above  ");
     std::fs::create_dir(machine.path("work/sub/CLAUDE.md")).unwrap();
     let files: Vec<_> = instruction_files(&machine.places("work/sub"))
         .into_iter()
@@ -86,12 +87,26 @@ fn instruction_files_follow_each_provider_from_home_to_the_folder() {
             (Provider::Codex, true, 40_000),
             (Provider::Codex, true, 6),
             (Provider::Claude, false, 3),
+            (Provider::Claude, true, 7),
             (Provider::Claude, true, 5),
             (Provider::Antigravity, false, 4),
             (Provider::Antigravity, true, 40_000),
             (Provider::Antigravity, true, 6),
         ]
     );
+}
+
+/// The home folder as the project: its files are read once.
+#[test]
+fn a_file_is_counted_once_per_provider() {
+    let machine = Machine::new();
+    machine.write("home/.git/HEAD", "x");
+    machine.write("home/.claude/CLAUDE.md", "xxx");
+    machine.write("home/notes/a", "x");
+    for cwd in ["home", "home/notes"] {
+        let files = instruction_files(&machine.places(cwd));
+        assert_eq!((files.len(), files[0].bytes), (1, 3), "{cwd}: {files:?}");
+    }
 }
 
 #[test]
@@ -209,8 +224,10 @@ fn codex_hooks_run_only_once_trusted() {
         .to_string(),
     );
     let key = |at: usize| hooks::codex_key(&hooks.to_string_lossy(), "Stop", 0, at);
+    let plugin_file = Path::new("hooks").join("hooks.json");
+    let plugin_key = format!("tool@market:{}:session_start:0:0", plugin_file.display());
     let config = format!(
-        "[plugins.\"tool@market\"]\nenabled = true\n[hooks.state.'{}']\ntrusted_hash = \"x\"\n[hooks.state.'{}']\nenabled = false\n[[hooks.SessionStart]]\nhooks = [{{ type = \"command\", command = \"sh d\" }}]\n",
+        "[plugins.\"tool@market\"]\nenabled = true\n[plugins.\"new@market\"]\nenabled = true\n[hooks.state.'{}']\ntrusted_hash = \"x\"\n[hooks.state.'{plugin_key}']\ntrusted_hash = \"x\"\n[hooks.state.'{}']\nenabled = false\n[[hooks.SessionStart]]\nhooks = [{{ type = \"command\", command = \"sh d\" }}]\n",
         key(0),
         key(1),
     );
@@ -219,6 +236,10 @@ fn codex_hooks_run_only_once_trusted() {
         let file = format!("home/.codex/plugins/cache/market/tool/{version}/hooks/hooks.json");
         machine.write(&file, hooks_file(command));
     }
+    machine.write(
+        "home/.codex/plugins/cache/market/new/1.0.0/hooks/hooks.json",
+        hooks_file("sh e"),
+    );
     let sources = machine.sources("work");
     let states = |at: usize| {
         sources[at]
@@ -229,12 +250,21 @@ fn codex_hooks_run_only_once_trusted() {
     };
     assert_eq!(states(0), [State::On, State::Off, State::Untrusted]);
     assert_eq!(states(1), [State::Untrusted], "config.toml");
-    assert_eq!(
-        sources[2].hooks[0].program.as_deref(),
-        Some("bash"),
-        "the newest version"
+    let programs: Vec<_> = sources[2..]
+        .iter()
+        .map(|s| s.hooks[0].program.as_deref())
+        .collect();
+    assert!(
+        programs.contains(&Some("bash")),
+        "the newest version: {programs:?}"
     );
-    assert_eq!(states(2), [State::On]);
+    let mut plugins = [states(2), states(3)].concat();
+    plugins.sort_by_key(|state| *state == State::Untrusted);
+    assert_eq!(
+        plugins,
+        [State::On, State::Untrusted],
+        "one plugin is trusted"
+    );
 }
 
 #[test]
@@ -299,6 +329,11 @@ fn hook_footprint_times_interpreters_and_runs_no_hook() {
     assert_eq!(timed, ["bash", "sh"]);
     assert_eq!(footprint.missing, ["~/gone/hook"]);
     assert!(!marker.exists(), "a hook ran");
+    let sent = serde_json::to_string(&audit.hooks).unwrap();
+    assert!(
+        !sent.contains("gone"),
+        "a missing program's folder stays here: {sent}"
+    );
 
     let (json, text) = printed(DoctorAudit::Hooks, &audit);
     assert_eq!(json["status"], "ok", "warnings do not fail the command");
@@ -321,10 +356,64 @@ fn hook_footprint_times_interpreters_and_runs_no_hook() {
 
 #[cfg(unix)]
 #[test]
-fn an_interpreter_inside_the_workspace_is_not_started() {
-    let sh = machine::on_path("sh").unwrap().canonicalize().unwrap();
-    assert!(time_interpreter("sh", Path::new("/nowhere")).is_some());
-    assert!(time_interpreter("sh", sh.parent().unwrap()).is_none());
+fn an_interpreter_inside_the_project_is_not_started() {
+    let sh = machine::on_path("sh").unwrap();
+    assert!(time_interpreter("sh", None).is_some());
+    assert!(time_interpreter("sh", Some(Path::new("/nowhere"))).is_some());
+    // Its folder on PATH, and the folder a link there leads to.
+    for file in [sh.parent().unwrap().canonicalize(), sh.canonicalize()] {
+        let project = file.unwrap();
+        assert!(
+            time_interpreter("sh", Some(&project)).is_none(),
+            "{project:?}"
+        );
+    }
+
+    let machine = Machine::new();
+    let untrusted = |cwd: &str| machine.places(cwd).untrusted().map(Path::to_path_buf);
+    assert_eq!(
+        untrusted("work/sub"),
+        Some(machine.path("work")),
+        "the whole project"
+    );
+    assert_eq!(untrusted("home"), None);
+    machine.write("home/.git/HEAD", "x");
+    machine.write("home/a/b/c", "x");
+    assert_eq!(untrusted("home/a/b"), Some(machine.path("home/a")));
+}
+
+#[test]
+fn a_project_switches_claude_plugins() {
+    let machine = Machine::new();
+    let plugin = |name: &str| {
+        machine.write(&format!("{name}/hooks/hooks.json"), hooks_file("sh a"));
+        json!([{"scope": "user", "installPath": machine.path(name)}])
+    };
+    let installed = json!({"plugins": {"off@m": plugin("off"), "on@m": plugin("on"), "unset@m": plugin("unset")}});
+    machine.write(
+        "home/.claude/plugins/installed_plugins.json",
+        installed.to_string(),
+    );
+    let switch = |file: &str, off: bool, on: bool| {
+        machine.write(
+            file,
+            json!({"enabledPlugins": {"off@m": off, "on@m": on}}).to_string(),
+        );
+    };
+    let found = |cwd: &str| {
+        let sources = machine.sources(cwd);
+        sources.iter().map(|s| s.path.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        found("work").len(),
+        3,
+        "without a switch every plugin is on"
+    );
+    switch("home/.claude/settings.json", true, false);
+    switch("work/.claude/settings.local.json", false, true);
+    let path = |name: &str| shown(&machine.path(name).join("hooks/hooks.json"));
+    assert_eq!(found("work"), [path("on")]);
+    assert_eq!(found("home"), [path("off")]);
 }
 
 #[test]

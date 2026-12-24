@@ -26,7 +26,7 @@ folder. For a host the desktop app starts it is the environment the app starts w
 OTLP/HTTP with JSON bodies. A redirect is not followed. A collector on this machine is reached without a proxy.
 
 - **Traces.** One span per HTTP request to the host, which includes the MCP calls of agents, and GOAT's own internal
-  spans. A span has its name, times, parent, and whether it failed. Warnings and errors inside a span are listed with
+  spans. A request's span ends when its response starts. A span has its name, times, parent, and whether it failed. Warnings and errors inside a span are listed with
   their level and code module.
 - **Metrics**, every 60 seconds:
 
@@ -34,7 +34,7 @@ OTLP/HTTP with JSON bodies. A redirect is not followed. A collector on this mach
 |---|---|
 | `goat2.host.uptime` | Seconds since the host started |
 | `goat2.host.memory.resident` | Resident memory of the host process (Linux and macOS) |
-| `goat2.host.log_events` | Warnings and errors, by `severity` |
+| `goat2.host.log_events` | Warnings and errors, by `severity`. It includes repeated warnings the host log leaves out |
 | `goat2.mcp.tool_calls` | Finished MCP tool calls, by `transport` (`builtin`, `stdio`, `http`) |
 | `goat2.otlp.spans_dropped` | Spans that could not be sent |
 
@@ -54,5 +54,5 @@ the test beside it.
 
 At most 2,048 finished spans wait. More are dropped and counted. A request takes at most 10 seconds and is tried three
 times when the collector answers 429, 502, 503 or 504, or cannot be reached. When a collector stops answering, the host
-log has one warning, and one more when it works again. At shutdown the host spends at most two seconds sending what is
-left.
+log has one warning, and one more when it works again. Metrics wait while a request is tried again. At shutdown the host
+tries once more, for at most two seconds.

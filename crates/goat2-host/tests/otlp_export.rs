@@ -5,12 +5,13 @@
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
 
+use std::io::{BufRead as _, BufReader};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use axum::extract::Request;
 use tracing_subscriber::util::SubscriberInitExt as _;
@@ -78,21 +79,26 @@ fn serve(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Child {
         .env_remove("GOAT2_SHELL_PROBE")
         .envs(env.iter().copied())
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(std::fs::File::create(dir.join("stderr.log")).unwrap());
     cmd.spawn().unwrap()
 }
 
-/// Waits for the host, asks /health twice and stops it.
+/// Waits for the host's ready line, asks /health twice and stops it.
 async fn use_and_stop(dir: &Path, mut host: Child) {
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while goat2_host::server::status(dir)["running"] != true {
-        assert!(Instant::now() < deadline, "the server never answered");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    let port = goat2_host::server::read_host_json(&dir.join("host.json"))
-        .unwrap()
-        .port;
+    let mut output = BufReader::new(host.stdout.take().unwrap());
+    let ready = tokio::task::spawn_blocking(move || {
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        // The pipe stays open: the host may print again.
+        (line, output)
+    });
+    let (line, _output) = tokio::time::timeout(Duration::from_secs(60), ready)
+        .await
+        .expect("the host never got ready")
+        .unwrap();
+    let ready: serde_json::Value = serde_json::from_str(&line).unwrap();
+    let port = &ready["port"];
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     for _ in 0..2 {
         let url = format!("http://127.0.0.1:{port}/health");
@@ -193,6 +199,12 @@ async fn the_agents_listener_is_traced_once_and_the_log_stays_quiet() {
     let config = otlp::Config::parse(Some(&address), None).unwrap().unwrap();
     let (layer, worker) = otlp::exporter(config);
     goat2_host::logging::subscriber_with_export("warn".into(), writer, false, None, layer).init();
+    let level = tracing::level_filters::LevelFilter::current();
+    assert_eq!(
+        level,
+        tracing::Level::INFO,
+        "nothing prepares debug or trace lines"
+    );
     let export = worker.spawn().unwrap();
 
     let config = goat2_host::config::HostConfig {

@@ -82,6 +82,8 @@ impl When {
         match event.as_str() {
             "sessionstart" => Self::Start,
             "userpromptsubmit" | "beforesubmitprompt" | "beforeagent" => Self::Message,
+            // At the end of an answer.
+            "afteragent" | "afteragentresponse" | "afteragentthought" => Self::Other,
             "precompact" | "postcompact" => Self::Other,
             _ if ["pre", "post", "before", "after"]
                 .iter()
@@ -156,7 +158,10 @@ pub fn hooks_of(
                     event: event.clone(),
                     when: When::of(event),
                     kind: kind.unwrap_or("command").to_owned(),
-                    program: word.as_deref().map(|word| base_name(word).to_owned()),
+                    program: word.as_deref().map(|word| {
+                        let name = base_name(word);
+                        name.strip_suffix(".exe").unwrap_or(name).to_owned()
+                    }),
                     limit_ms: limit_ms(tool, handler),
                     state: if tool == Tool::Codex {
                         codex_state(event, group_at, at)
@@ -183,7 +188,8 @@ fn limit_ms(tool: Tool, handler: &Value) -> Option<u64> {
     (ms > 0.0).then_some(ms as u64)
 }
 
-/// The key Codex keeps a hook's trust under: file, event in snake case, group and handler.
+/// The key Codex keeps a hook's trust under: file, event in snake case, group and handler. A plugin's file is
+/// `<plugin>@<market>:<path in the plugin>`.
 pub fn codex_key(file: &str, event: &str, group: usize, handler: usize) -> String {
     let mut snake = String::new();
     for c in event.chars() {
@@ -203,7 +209,15 @@ fn program_word(command: &str) -> Option<String> {
         let assignment = word.split_once('=').is_some_and(|(name, _)| {
             !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         });
-        if assignment || matches!(word.as_str(), "env" | "exec" | "command" | "nohup") {
+        if assignment {
+            // Its value ends somewhere only a shell knows, and the next word could be a part of it.
+            if word.contains(|c| "`(){};|&<>".contains(c)) {
+                return None;
+            }
+            rest = after.trim_start();
+            continue;
+        }
+        if matches!(base_name(&word), "env" | "exec" | "command" | "nohup") {
             rest = after.trim_start();
             continue;
         }
@@ -219,13 +233,15 @@ fn program_word(command: &str) -> Option<String> {
 fn first_word(text: &str) -> Option<(String, &str)> {
     let mut word = String::new();
     let mut quote = None;
-    let mut chars = text.char_indices();
+    let mut chars = text.char_indices().peekable();
     while let Some((at, c)) = chars.next() {
         match (quote, c) {
             (Some(open), _) if c == open => quote = None,
             (Some('\''), _) => word.push(c),
             // On Windows a backslash separates folders.
             (_, '\\') if !cfg!(windows) => word.push(chars.next()?.1),
+            // $'...' has escapes of its own.
+            (None, '$') if chars.peek().is_some_and(|(_, next)| *next == '\'') => return None,
             (None, '"' | '\'') => quote = Some(c),
             (None, _) if c.is_whitespace() => return Some((word, &text[at..])),
             _ => word.push(c),
@@ -254,7 +270,8 @@ pub struct HookFootprint {
     pub sources: Vec<Source>,
     /// The interpreters start hooks run in.
     pub interpreters: Vec<InterpreterStart>,
-    /// Programs of start hooks that are not where the command says.
+    /// Programs of start hooks that are not where the command says, as [Hook::word].
+    #[serde(skip)]
     pub missing: Vec<String>,
 }
 
@@ -562,7 +579,15 @@ mod tests {
             ("env API_KEY=hunter2 bash -c 'echo hunter2'", Some("bash")),
             ("exec \"$HOME/bin/my hook\" x", Some("my hook")),
             ("~/bin/hook", Some("hook")),
+            ("/usr/bin/env node x", Some("node")),
             ("API_KEY=hunter2", None),
+            ("KEY=$(echo hunter2 | base64 -d) node x.js", None),
+            ("KEY=\"$(echo hunter2)\" node x.js", None),
+            ("X=`echo hunter2 | base64 -d` node x.js", None),
+            ("A=1;notify hunter2", None),
+            ("A=(x hunter2) node", None),
+            ("A=${B:-x hunter2 y} node", None),
+            ("A=$'x\\' hunter2 \\'y' node", None),
             ("$(cat hunter2)", None),
             ("if true; then x; fi", Some("if")),
             ("[ -f x ] && y", None),

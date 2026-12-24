@@ -66,11 +66,16 @@ pub(super) fn on_path(name: &str) -> Option<PathBuf> {
 /// The first line `program` prints, None when it fails or takes too long. npm writes a log file for every run and
 /// looks for its own updates unless told not to.
 fn answer(program: &Path, args: &[&str]) -> Option<String> {
-    answer_from(program, args, None)
+    timed_answer(program, args, None).map(|(said, _)| said)
 }
 
-/// [answer] of a program started in `dir`.
-pub(super) fn answer_from(program: &Path, args: &[&str], dir: Option<&Path>) -> Option<String> {
+/// [answer] of a program started in `dir`, and the least time it can have run.
+pub(super) fn timed_answer(
+    program: &Path,
+    args: &[&str],
+    dir: Option<&Path>,
+) -> Option<(String, Duration)> {
+    let began = Instant::now();
     let mut cmd = std::process::Command::new(program);
     if let Some(dir) = dir {
         cmd.current_dir(dir);
@@ -101,10 +106,17 @@ pub(super) fn answer_from(program: &Path, args: &[&str], dir: Option<&Path>) -> 
         lines.map_while(Result::ok).for_each(drop);
     });
     let until = Instant::now() + ANSWER_WITHIN;
+    let mut pause = Duration::from_millis(1);
+    let mut ran = Duration::ZERO;
     loop {
+        let asked = Instant::now();
         match child.try_wait() {
             Ok(Some(status)) if status.success() => break,
-            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) if asked < until => {
+                ran = asked - began;
+                std::thread::sleep(pause);
+                pause = (pause * 2).min(Duration::from_millis(20));
+            }
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -113,7 +125,7 @@ pub(super) fn answer_from(program: &Path, args: &[&str], dir: Option<&Path>) -> 
         }
     }
     let left = until.saturating_duration_since(Instant::now());
-    first.recv_timeout(left).ok()
+    Some((first.recv_timeout(left).ok()?, ran))
 }
 
 fn node_and_npm(found: &[Cli]) -> Vec<Check> {

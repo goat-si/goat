@@ -4,7 +4,7 @@
 //! (tungstenite, through axum) logs every received message whole at trace level. Its debug and
 //! trace lines are dropped here whatever GOAT2_LOG asks for; its warnings and errors stay.
 
-use tracing_subscriber::filter::{EnvFilter, FilterExt, filter_fn};
+use tracing_subscriber::filter::{EnvFilter, FilterExt, LevelFilter, filter_fn};
 use tracing_subscriber::layer::{Context, Filter, SubscriberExt};
 use tracing_subscriber::{Layer, fmt::MakeWriter};
 
@@ -61,6 +61,10 @@ impl<S> Filter<S> for RaftCallWarnings {
 
     fn event_enabled(&self, event: &tracing::Event<'_>, _: &Context<'_, S>) -> bool {
         self.passes(event)
+    }
+
+    fn max_level_hint(&self) -> Option<LevelFilter> {
+        Some(LevelFilter::TRACE)
     }
 }
 
@@ -146,7 +150,9 @@ where
     W: for<'w> MakeWriter<'w> + Send + Sync + 'static,
 {
     let raft_calls = RaftCallWarnings::new(&filter);
-    let shown = filter.and(filter_fn(allowed)).and(raft_calls);
+    // A filter without a level hint would make every crate prepare its trace lines.
+    let allowed = filter_fn(allowed).with_max_level_hint(LevelFilter::TRACE);
+    let shown = filter.and(allowed).and(raft_calls);
     let fmt_layer = tracing_subscriber::fmt::layer()
         .with_writer(writer)
         .with_ansi(ansi);

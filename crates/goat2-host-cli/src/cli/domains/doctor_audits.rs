@@ -2,10 +2,9 @@
 //! that sessions in a folder load, and hands their sizes to goat2-host-diagnostics (`doctor::{prompt_audit,
 //! hook_footprint}`). Both work without a running host, change nothing and never run a hook.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 
 use goat2_contracts::{GlobalSkillEntry, SkillSource};
 use goat2_host_diagnostics::doctor::hook_footprint::{
@@ -87,6 +86,13 @@ impl Places {
     fn workspace(&self) -> Option<&Path> {
         let home = self.home.canonicalize();
         (home.ok().as_deref() != Some(&*self.cwd)).then_some(&*self.cwd)
+    }
+
+    /// The broadest folder of the project that is not the home folder or above it: where a program can be anyone's.
+    fn untrusted(&self) -> Option<&Path> {
+        let home = self.home.canonicalize().unwrap_or(self.home.clone());
+        let mut project = self.project().into_iter();
+        project.find(|dir| !home.starts_with(dir))
     }
 }
 
@@ -176,12 +182,35 @@ fn instruction_files(places: &Places) -> Vec<InstructionFile> {
     const CLAUDE: &[&[&str]] = &[&["CLAUDE.md"], &[".claude/CLAUDE.md"], &["CLAUDE.local.md"]];
     const ANTIGRAVITY: &[&[&str]] = &[&["GEMINI.md"], &["AGENTS.md"]];
     let gemini = places.home.join(".gemini");
+    // Claude Code goes on above the project, up to but without the root of the disk.
+    let mut above: Vec<&Path> = places.cwd.ancestors().collect();
+    above.retain(|dir| dir.parent().is_some());
+    above.reverse();
     let mut files = Vec::new();
-    for (provider, user, in_user, in_project) in [
-        (Provider::Codex, &places.codex, CODEX, CODEX),
-        (Provider::Claude, &places.claude, &CLAUDE[..1], CLAUDE),
-        (Provider::Antigravity, &gemini, ANTIGRAVITY, ANTIGRAVITY),
+    for (provider, user, in_user, folders, in_folder) in [
+        (
+            Provider::Codex,
+            &places.codex,
+            CODEX,
+            places.project(),
+            CODEX,
+        ),
+        (
+            Provider::Claude,
+            &places.claude,
+            &CLAUDE[..1],
+            above,
+            CLAUDE,
+        ),
+        (
+            Provider::Antigravity,
+            &gemini,
+            ANTIGRAVITY,
+            places.project(),
+            ANTIGRAVITY,
+        ),
     ] {
+        let mut seen = HashSet::new();
         let mut add = |dir: &Path, forms: &[&[&str]], workspace| {
             for names in forms {
                 let found = names.iter().find_map(|name| {
@@ -189,6 +218,8 @@ fn instruction_files(places: &Places) -> Vec<InstructionFile> {
                     let meta = std::fs::metadata(&path).ok().filter(|m| m.is_file())?;
                     Some((path, meta.len()))
                 });
+                // The home folder can also be the project, and one file a link to another.
+                let found = found.filter(|(path, _)| seen.insert(path.canonicalize().ok()));
                 files.extend(found.map(|(path, bytes)| InstructionFile {
                     provider,
                     workspace,
@@ -198,8 +229,8 @@ fn instruction_files(places: &Places) -> Vec<InstructionFile> {
             }
         };
         add(user, in_user, false);
-        for dir in places.project() {
-            add(dir, in_project, true);
+        for dir in folders {
+            add(dir, in_folder, true);
         }
     }
     files
@@ -273,7 +304,7 @@ fn hook(places: &Places, managed: &[(Tool, PathBuf)]) -> Audit {
     let interpreters = names
         .into_iter()
         .filter(|name| INTERPRETERS.contains(name))
-        .filter_map(|name| time_interpreter(name, &places.cwd))
+        .filter_map(|name| time_interpreter(name, places.untrusted()))
         .collect();
     let mut missing: Vec<String> = started
         .iter()
@@ -304,10 +335,14 @@ fn in_home(word: &str, home: &Path) -> Option<PathBuf> {
     (path.is_absolute() && !path.to_string_lossy().contains('$')).then_some(path)
 }
 
-/// Starts `name` from PATH once. Never a program from the workspace, which could be anything.
-fn time_interpreter(name: &str, workspace: &Path) -> Option<InterpreterStart> {
-    let program = machine::on_path(name)?.canonicalize().ok()?;
-    if program.starts_with(workspace) {
+/// Starts `name` from PATH once. Never a program from the `untrusted` folder, or linked from there.
+fn time_interpreter(name: &str, untrusted: Option<&Path>) -> Option<InterpreterStart> {
+    let program = machine::on_path(name)?;
+    let real = [
+        program.canonicalize().ok()?,
+        program.parent()?.canonicalize().ok()?,
+    ];
+    if untrusted.is_some_and(|folder| real.iter().any(|path| path.starts_with(folder))) {
         return None;
     }
     // dash has no --version.
@@ -316,11 +351,11 @@ fn time_interpreter(name: &str, workspace: &Path) -> Option<InterpreterStart> {
     } else {
         &["--version"]
     };
-    let began = Instant::now();
-    machine::answer_from(&program, args, Some(&std::env::temp_dir()))?;
+    // By the name PATH has: a version manager's link picks the program by it.
+    let (_, ran) = machine::timed_answer(&program, args, Some(&std::env::temp_dir()))?;
     Some(InterpreterStart {
         name: name.to_owned(),
-        ms: began.elapsed().as_millis() as u64,
+        ms: ran.as_millis() as u64,
     })
 }
 
@@ -362,10 +397,14 @@ fn hook_sources(places: &Places, managed: &[(Tool, PathBuf)]) -> Vec<Source> {
             }
         }
     }
-    files.extend(claude_plugins(places).map(|path| (Tool::Claude, Scope::Plugin, path)));
+    let plugins = claude_plugins(places, managed);
+    files.extend(plugins.map(|path| (Tool::Claude, Scope::Plugin, path)));
+    let mut plugin_keys = HashMap::new();
     if let Some(Ok(value)) = &codex_config {
-        let plugins = codex_plugins(places, value);
-        files.extend(plugins.map(|path| (Tool::Codex, Scope::Plugin, path)));
+        for (key, path) in codex_plugins(places, value) {
+            plugin_keys.insert(path.clone(), key);
+            files.push((Tool::Codex, Scope::Plugin, path));
+        }
     }
 
     let mut switches = Switches::default();
@@ -378,8 +417,12 @@ fn hook_sources(places: &Places, managed: &[(Tool, PathBuf)]) -> Vec<Source> {
         let (hooks, problem) = match read {
             Ok(value) => {
                 switches.note(tool, scope, &value);
-                let state = |event: &str, group, handler| {
-                    codex_state.of(scope, &path, event, group, handler)
+                let file = plugin_keys.get(&path).cloned();
+                let file = file.unwrap_or_else(|| path.to_string_lossy().into_owned());
+                let state = |event: &str, group, handler| match scope {
+                    // An administrator's hooks need no trust.
+                    Scope::Managed => State::On,
+                    _ => codex_state.of(&hooks::codex_key(&file, event, group, handler)),
                 };
                 (hooks::hooks_of(tool, &value, &state), None)
             }
@@ -442,13 +485,8 @@ impl Switches {
 struct CodexState(Value);
 
 impl CodexState {
-    fn of(&self, scope: Scope, file: &Path, event: &str, group: usize, handler: usize) -> State {
-        // An administrator's hooks need no trust. Plugin hooks have keys of their own.
-        if matches!(scope, Scope::Managed | Scope::Plugin) {
-            return State::On;
-        }
-        let key = hooks::codex_key(&file.to_string_lossy(), event, group, handler);
-        match self.0.get(&key) {
+    fn of(&self, key: &str) -> State {
+        match self.0.get(key) {
             None => State::Untrusted,
             Some(entry) if entry["enabled"] == false => State::Off,
             Some(entry) if entry["trusted_hash"].is_string() => State::On,
@@ -457,14 +495,31 @@ impl CodexState {
     }
 }
 
-/// `hooks/hooks.json` of the Claude Code plugins that are on.
-fn claude_plugins(places: &Places) -> impl Iterator<Item = PathBuf> + use<> {
-    let read = |name: &str| match config(&places.claude.join(name)) {
+/// `hooks/hooks.json` of the Claude Code plugins that are on. Later settings win: the person's, the project's, the
+/// person's for this project, the administrator's.
+fn claude_plugins(
+    places: &Places,
+    managed: &[(Tool, PathBuf)],
+) -> impl Iterator<Item = PathBuf> + use<> {
+    let read = |path: &Path| match config(path) {
         Some(Ok(value)) => value,
         _ => Value::Null,
     };
-    let enabled = read("settings.json")["enabledPlugins"].clone();
-    let installed = read("plugins/installed_plugins.json");
+    let mut settings = vec![places.claude.join("settings.json")];
+    if let Some(workspace) = places.workspace() {
+        settings.push(workspace.join(".claude/settings.json"));
+        settings.push(workspace.join(".claude/settings.local.json"));
+    }
+    let managed = managed.iter().filter(|(tool, _)| *tool == Tool::Claude);
+    settings.extend(managed.map(|(_, path)| path.clone()));
+    let mut enabled: Option<HashMap<String, bool>> = None;
+    for path in settings {
+        if let Some(plugins) = read(&path)["enabledPlugins"].as_object() {
+            let switches = plugins.iter().map(|(key, on)| (key.clone(), *on == true));
+            enabled.get_or_insert_default().extend(switches);
+        }
+    }
+    let installed = read(&places.claude.join("plugins/installed_plugins.json"));
     // Version 1 of the file has the plugins at its top.
     let installed = installed["plugins"]
         .as_object()
@@ -472,7 +527,10 @@ fn claude_plugins(places: &Places) -> impl Iterator<Item = PathBuf> + use<> {
         .cloned()
         .unwrap_or_default();
     let cwd = places.cwd.clone();
-    let on = move |key: &str| enabled.is_null() || enabled[key] == true;
+    let on = move |key: &str| {
+        let set = |switches: &HashMap<String, bool>| switches.get(key) == Some(&true);
+        enabled.as_ref().is_none_or(set)
+    };
     installed
         .into_iter()
         .filter(move |(key, _)| on(key))
@@ -493,8 +551,12 @@ fn claude_plugins(places: &Places) -> impl Iterator<Item = PathBuf> + use<> {
         })
 }
 
-/// `hooks/hooks.json` of the Codex plugins that are on, from the newest version Codex keeps of each.
-fn codex_plugins(places: &Places, config: &Value) -> impl Iterator<Item = PathBuf> + use<> {
+/// `hooks/hooks.json` of the Codex plugins that are on, from the newest version Codex keeps of each, with the name
+/// Codex keeps its trust under.
+fn codex_plugins(
+    places: &Places,
+    config: &Value,
+) -> impl Iterator<Item = (String, PathBuf)> + use<> {
     let cache = places.codex.join("plugins/cache");
     let plugins = config["plugins"].as_object().cloned().unwrap_or_default();
     plugins.into_iter().filter_map(move |(key, plugin)| {
@@ -507,7 +569,9 @@ fn codex_plugins(places: &Places, config: &Value) -> impl Iterator<Item = PathBu
             .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
             .collect();
         found.sort_by(|a, b| plugins::compare_versions(a, b));
-        Some(versions.join(found.pop()?).join("hooks/hooks.json"))
+        let file = Path::new("hooks").join("hooks.json");
+        let trusted_as = format!("{key}:{}", file.display());
+        Some((trusted_as, versions.join(found.pop()?).join(file)))
     })
 }
 
