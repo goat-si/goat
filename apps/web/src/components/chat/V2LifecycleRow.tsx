@@ -1,4 +1,5 @@
 import { previewPrefix } from "@goat2/client/goat-bot-preview-text";
+import "../../i18n/groups/threadView.ts";
 import { useWebT } from "../../i18n/index.ts";
 // Seam (lane F / Wave 6-W5): replaces v1 apps/web/src/components/chat/V2LifecycleRow.tsx @916b5ccc1b2.
 // Restores v1-faithful lifecycle timeline rows (run_interrupt_request, run_interrupt_result, compaction,
