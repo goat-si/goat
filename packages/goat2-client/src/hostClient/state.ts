@@ -281,7 +281,7 @@ export abstract class HostClientState {
   // Implemented by the layers above; the field initializers above call them lazily.
   protected abstract send(frame: ClientFrame): void;
   protected abstract resumeRemoteThreadView(threadId: string): void;
-  protected abstract loadWatchedDescendants(): void;
+  protected abstract loadWatchedDescendants(opened?: string): void;
   abstract command<T extends CommandBody>(body: T, clientRequestId?: string, options?: CommandOptions): Promise<CommandResult>;
   abstract openMachine(machine: MachineRef, clientRequestId?: string): Promise<CommandResult>;
   abstract setMachineInterest(machine: MachineRef, level: MachineInterest, clientRequestId?: string): Promise<CommandResult>;

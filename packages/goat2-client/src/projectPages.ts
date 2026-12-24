@@ -315,7 +315,7 @@ export class ProjectCardPager {
     }
   }
 
-  /** Loads the unread threads held anywhere under one launcher and returns them; null when a read failed. */
+  /** Loads every unread thread held anywhere under one launcher and returns them; null when a read failed. */
   async loadUnread(parentThreadId: string, nodeId?: string): Promise<readonly ThreadCard[] | null> {
     const cards: ThreadCard[] = [];
     while (this.launchPage(parentThreadId, nodeId)?.unreadCount) {

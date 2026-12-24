@@ -42,10 +42,10 @@ A card is held when all of these are true.
    red dot is always counted from a real card.
 3. It has a place to be found again.
    - A subagent has its parent card on the same machine, and that parent is not a bot.
-   - A launched thread folds under a live row by the client's own rule. A launcher that is itself a subagent resolves to
-     the row that owns it, as `resolveRow` does in `launchFold.ts`. The row is filed under the same project (on another
-     machine, the same repository), because a view of one project filters before it folds. Unread work is not held under
-     a snoozed launcher, however deep.
+   - A launched thread folds under a live row by the client's own rule. The row is its launcher itself: a launch of a
+     subagent stays a card, because the sidebar files it under the subagent's owner and the subagent's own details list
+     it too. The row is filed under the same project (on another machine, the same repository), because a view of one
+     project filters before it folds. Unread work is not held under a snoozed launcher, however deep.
 4. No visible card names it as parent, launcher, fork source, side chat owner or organized parent. A visible card keeps
    everything it names visible, all the way up, so an active descendant always shows its ancestor chain.
 5. Its chain of owners ends at a visible card. A loop in copied records stays visible.
@@ -75,7 +75,7 @@ changes after restart recovery and the delta of another machine all go through t
 - Every card that goes out by any path (live, page read, lookup, search, list) brings the held cards it names.
 - A launcher that is archived or moves to another project releases its held launched threads. A settled one releases the
   unsettled, a snoozed one the unread.
-- A removed card releases what is held under it, and every launched thread whose path to a row went through it.
+- A removed card releases what is held under it.
 - Each change marks its group. One `card_page` with `update` follows within 100 ms, after any coalesced cards. Until then
   a released card can be counted twice.
 - After an overflow the feed sends again the cards it released and every page, because their `cardSeq` did not move.
@@ -90,7 +90,8 @@ changes after restart recovery and the delta of another machine all go through t
 - It asks for `foldDescendants` only after this connection's `host_status` offers it, and steps down one level at a time on
   `bad_frame`.
 - An answer to a page read counts at once, even when the view that asked is gone or another machine started over
-  meanwhile, because the host sends those cards once. A read that times out starts the subscription over.
+  meanwhile, because the host sends those cards once. A read that times out starts the subscription over. After a
+  second timeout the connection falls back to `launch_pages/2`.
 - `ProjectCardPager` keeps subagent pages apart from launch pages. A watched thread with held subagents loads all of them,
   and a first page of launched threads when none was sent.
 - The sidebar adds held threads to the count, dots and legend, passes held unread counts into the fold and its cache key,
@@ -129,6 +130,18 @@ more capability, which both ignore. `goat2-client-core` parses the new optional 
 | P1 "Launched" and the Board missing | both read what is held |
 | P1 reads must deliver named cards | done for every kind of read, tested |
 | P2 wording, settled held launcher, new cards naming held ones | in the rules above and in the host's model test |
+
+## Code review (Opus 5.6, high) of the first commit: PASS, 0 P0, 0 P1, 7 P2
+
+| Finding | Outcome |
+|---|---|
+| P2 cards held again after a peer restart are sent by an overflow resend | `resend()` leaves out held cards, and the model test resends |
+| P2 a held owner is lost when a peer restarts before the first `cards_caught_up` | that machine's changes are not applied before its reset |
+| P2 a full reset cancels reads the host already answered | reads stay open, and their cards and pages join the full answer |
+| P2 repeated read timeouts resubscribe without limit | second timeout falls back to `launch_pages/2` |
+| P2 "Launched" counts a subagent's launches it cannot list | a subagent's launches are never held |
+| P2 the virtual list can keep an old count | launch pages are part of `extraData` |
+| P2 "Mark all as read" can leave nested threads | an unread read returns every held unread thread |
 
 ## Test plan (red first)
 

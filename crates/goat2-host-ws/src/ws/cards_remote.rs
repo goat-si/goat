@@ -233,7 +233,10 @@ impl RemoteSide {
                     pages.remote(&m.cursor.node_id, &mut m.changes);
                 }
             }
-            if let Some(pages) = pages.as_ref() {
+            // A machine whose reset waits for the first caught_up is projected again after it.
+            if let Some(pages) = pages.as_ref()
+                && (m.reset.is_none() || self.may_reset)
+            {
                 extra_children.extend(pages.keep_folded(&m.cursor.node_id, &mut m.changes));
             }
             match m.reset {

@@ -16,7 +16,7 @@ type FleetCards<'a> = [(Option<&'a str>, &'a ThreadCard)];
 /// Page updates are sent at most this often (one frame for a burst of read-state refreshes).
 pub(in crate::ws) const PAGE_UPDATE_EVERY: std::time::Duration =
     std::time::Duration::from_millis(100);
-/// Longest owner chain followed; a longer one (or a loop in copied records) is never held.
+/// Longest owner chain followed: held cards form no loop, so this only bounds a broken one.
 const MAX_CHAIN: usize = 64;
 
 struct Held {
@@ -25,8 +25,6 @@ struct Held {
     unread: bool,
     settled: bool,
     names: Vec<LauncherKey>,
-    /// The launcher's subagent owners up to its row: without one of them the thread has no group.
-    path: Vec<LauncherKey>,
     place: Place,
 }
 
@@ -163,27 +161,6 @@ fn names(node: Option<&str>, card: &ThreadCard, local_node: Option<&str>) -> Vec
     .collect()
 }
 
-/// A launcher and its owners up to the row that stands for it: itself, or the thread that owns it
-/// when it is a subagent (packages/goat2-client/runtime/state/launchFold.ts `resolveRow`).
-fn path_to_row(
-    mut at: LauncherKey,
-    cards: &HashMap<LauncherKey, &ThreadCard>,
-) -> Option<Vec<LauncherKey>> {
-    let mut path = Vec::new();
-    while path.len() < MAX_CHAIN {
-        let parent = &cards.get(&at)?.parent;
-        let next = parent
-            .as_ref()
-            .map(|p| (at.0.clone(), p.thread_id.0.clone()));
-        path.push(at);
-        match next {
-            Some(next) => at = next,
-            None => return Some(path),
-        }
-    }
-    None
-}
-
 /// The group a client shows this card in when it is at rest, or None: the card has a place of its own.
 fn group_of(
     node: Option<&str>,
@@ -207,9 +184,11 @@ fn group_of(
     {
         return None;
     }
-    let owner = path_to_row(resolve_launcher_target(node, launch, local_node), cards)?.pop()?;
+    let owner = resolve_launcher_target(node, launch, local_node);
     let row = cards.get(&owner)?;
+    // A subagent's launches show under its owner's row, but its own details list them too: they stay cards.
     (row.archived_at.is_none()
+        && row.parent.is_none()
         && row.kind != ThreadKind::Bot
         && row.side_chat_of.is_none()
         && owner != key_of(node, &card.id)
@@ -294,12 +273,6 @@ impl Fold {
                     unread: card.unread,
                     settled: card.settled_override == Some(SettledOverride::Settled),
                     names: names(node, card, local_node),
-                    path: card
-                        .launched_by
-                        .as_ref()
-                        .map(|launch| resolve_launcher_target(node, launch, local_node))
-                        .and_then(|launcher| path_to_row(launcher, &by_key))
-                        .unwrap_or_default(),
                     place: Place::of(card),
                 };
                 self.held.insert(key, held);
@@ -571,7 +544,7 @@ impl Fold {
         let mut gone: Vec<LauncherKey> = self
             .held
             .iter()
-            .filter(|(_, held)| held.group.0 == key || held.path.contains(&key))
+            .filter(|(_, held)| held.group.0 == key)
             .map(|(key, _)| key.clone())
             .collect();
         gone.sort_unstable();
@@ -595,9 +568,7 @@ impl Fold {
     ) -> Result<FoldRead, &'static str> {
         let group = (owner, subagents);
         let rows: Vec<LauncherKey> = if unread_only {
-            let mut rows = self.unread_under(&group.0);
-            rows.truncate(DESCENDANT_PAGE_STEP);
-            rows
+            self.unread_under(&group.0)
         } else {
             let after = before
                 .map(|token| self.decode(token, &group))
@@ -754,7 +725,9 @@ impl Fold {
             page.total_count = u32::MAX;
             self.changed.insert(group.clone());
         }
-        self.released.clone()
+        // A machine that started over can hold a card again that was sent before.
+        let gone = |(node, id): &&ChildKey| !self.is_held(node.as_deref(), id);
+        self.released.iter().filter(gone).cloned().collect()
     }
 }
 

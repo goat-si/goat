@@ -903,7 +903,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
             renderThreadRow={renderRow}
             launchAnchor={launchAnchor}
             onShowMore={more}
-            extraData={{ rowLayout, detailLine, rowSlots, launchSummaryByParentKey, activeKey, openedChildKey: openedChild ? threadKey(openedChild.child.id, openedChild.child.machine) : null, stoppingDelegatedChildKey, renaming, pinDrop, pinContextDrag, canMarkAllRead, canClearRead, providerEntries, timestampFormat, remoteHueKey: remoteHues.key }}
+            extraData={{ rowLayout, detailLine, rowSlots, launchSummaryByParentKey, launchPages, activeKey, openedChildKey: openedChild ? threadKey(openedChild.child.id, openedChild.child.machine) : null, stoppingDelegatedChildKey, renaming, pinDrop, pinContextDrag, canMarkAllRead, canClearRead, providerEntries, timestampFormat, remoteHueKey: remoteHues.key }}
           />
         ) : (
         <ul ref={attachList} role="presentation" data-goat2-thread-list="" data-sidebar-view="activity" className="relative flex min-w-0 flex-1 flex-col gap-px px-1">

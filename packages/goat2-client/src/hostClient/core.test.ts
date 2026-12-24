@@ -266,12 +266,48 @@ describe("held descendants (launch_pages/3)", () => {
     expect(client.projectPages.launchPage("root")).toMatchObject({ remaining: 5, before: "l-35", loading: false });
   });
 
-  it("starts the subscription over when a read is never answered", async () => {
-    const { client, sent, timers } = started();
+  it("keeps a read across a full reset: its cards and count join the new answer", async () => {
+    const { client, sent, deliver } = started();
     const read = client.projectPages.nextChildren("root");
-    timers.findLast((timer) => timer.ms === client.commandTimeoutMs && !timer.cleared)!.run();
-    expect(await read).toBe(false);
-    expect(cards(sent).at(-1)).toMatchObject({ after: null, projectPage: { kind: "initial", foldDescendants: true } });
+    const subId = cards(sent).at(-1)!.subId;
+    deliver({ type: "cards_reset", subId: "cards-1", reason: "epoch_changed", epoch: "e2" });
+    deliver({ type: "card_changed", subId: "cards-1", card: card("root") });
+    deliver({ type: "card_page", subId: "cards-1", pages: [launches] });
+    deliver({ type: "card_changed", subId, card: card("late") });
+    deliver({ type: "card_page", subId, pages: [{ ...launches, remaining: 29 }] });
+    await read;
+    deliver({ type: "cards_caught_up", subId: "cards-1", cursor: { epoch: "e2", cardSeq: 1 } });
+    expect(Object.keys(client.getSnapshot().state.cards).sort()).toEqual(["late", "root"]);
+    expect(client.projectPages.launchPage("root")?.remaining).toBe(29);
+  });
+
+  it("starts the subscription over when a read is never answered, and stops holding back after the second", async () => {
+    const { client, sent, timers, deliver } = started();
+    const lose = async () => {
+      const read = client.projectPages.nextChildren("root");
+      timers.findLast((timer) => timer.ms === client.commandTimeoutMs && !timer.cleared)!.run();
+      expect(await read).toBe(false);
+    };
+    await lose();
+    const again = cards(sent).at(-1)!;
+    expect(again).toMatchObject({ after: null, projectPage: { kind: "initial", foldDescendants: true } });
+    deliver({ type: "card_page", subId: again.subId, pages: [launches] });
+    deliver({ type: "cards_caught_up", subId: again.subId, cursor });
+    await lose();
+    expect(cards(sent).at(-1)!.projectPage).toEqual({ kind: "initial", launchChildren: true, crossMachineLaunchChildren: true });
+  });
+
+  it("tries a refused subagent read again when the thread is opened again", async () => {
+    const { client, sent, deliver } = started([subagents]);
+    const close = client.watchThread("root");
+    deliver({ type: "error", subId: cards(sent).at(-1)!.subId, code: "busy", message: "Try again" });
+    await vi.waitFor(() => expect(client.projectPages.subagentPage("root")?.failed).toBe(true));
+    const count = cards(sent).length;
+    deliver({ type: "card_page", subId: "cards-1", update: true, pages: [{ ...subagents, remaining: 2 }] });
+    expect(cards(sent)).toHaveLength(count);
+    close();
+    client.watchThread("root");
+    expect(cards(sent).at(-1)!.projectPage).toMatchObject({ kind: "children", subagents: true });
   });
 
   it("loads the unread threads held under a launcher until none is left", async () => {

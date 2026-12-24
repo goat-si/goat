@@ -6847,7 +6847,7 @@
               "type": "boolean"
             },
             "unreadOnly": {
-              "description": "Read only the unread threads held anywhere under this launcher, up to\n[DESCENDANT_PAGE_STEP] ([DESCENDANT_PAGES_CAPABILITY]). Repeat until the page's\n`unreadCount` is zero. `before` is ignored. Omitted when false.",
+              "description": "Read every unread thread held anywhere under this launcher\n([DESCENDANT_PAGES_CAPABILITY]). `before` is ignored. Omitted when false.",
               "type": "boolean"
             }
           },

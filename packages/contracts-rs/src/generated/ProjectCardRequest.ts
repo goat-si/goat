@@ -49,9 +49,8 @@ before: string | null,
  */
 subagents?: boolean,
 /**
- * Read only the unread threads held anywhere under this launcher, up to
- * [DESCENDANT_PAGE_STEP] ([DESCENDANT_PAGES_CAPABILITY]). Repeat until the page's
- * `unreadCount` is zero. `before` is ignored. Omitted when false.
+ * Read every unread thread held anywhere under this launcher
+ * ([DESCENDANT_PAGES_CAPABILITY]). `before` is ignored. Omitted when false.
  */
 unreadOnly?: boolean, } | { "kind": "list",
 /**

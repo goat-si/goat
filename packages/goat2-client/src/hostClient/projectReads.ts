@@ -71,9 +71,9 @@ export class ProjectReads {
     }
   }
 
-  /** A machine starts over: the cards received so far belong to its old copy. */
-  dropMachine(nodeId: string) {
-    for (const read of this.reads.values()) read.cards = read.cards.filter(card => card.machine?.nodeId !== nodeId);
+  /** A machine, or without one every machine, starts over: the cards received so far belong to its old copy. */
+  dropMachine(nodeId?: string) {
+    for (const read of this.reads.values()) read.cards = nodeId === undefined ? [] : read.cards.filter(card => card.machine?.nodeId !== nodeId);
   }
 
   cancel(unsubscribe: boolean) {

@@ -27,6 +27,7 @@ export abstract class HostClientConnection extends HostClientForge {
   private subscribedPaging: CardsPaging = PAGING.projects;
   /** The most this connection's host takes: one step less after each refusal (bad_frame). */
   private pagingLimit: CardsPaging = PAGING.descendants;
+  private pageReadTimedOut = false;
   private pushEnabled = false;
   /** The cards subscription sent with more than project pages, until it is answered or replaced. */
   private pagedSubId: string | null = null;
@@ -103,22 +104,31 @@ export abstract class HostClientConnection extends HostClientForge {
   }
 
   /** One page read. On a foldDescendants subscription the answer counts at once, whatever became of the view that
-   * asked: the host sends those cards only once. An answer that never came starts the subscription over. */
+   * asked: the host sends those cards only once. An answer that never came starts the subscription over, and a second
+   * one ends holding descendants back for this connection. */
   private async readPage(request: ProjectCardRequest): Promise<ProjectPageAnswer> {
     const subId = this.snapshot.state.cardsSubId;
     try {
       const answer = await this.pageReads.request(request, this.commandTimeoutMs);
       if (this.foldsDescendants) {
         this.acceptPageCards(answer.cards, request);
-        if (request.kind === "children") this.projectPages.merge(answer.pages, true);
+        if (request.kind === "children" && subId) this.mergePages({ type: "card_page", subId, update: true, pages: [...answer.pages] }, true);
       }
       return answer;
     } catch (error) {
       if (error instanceof ProjectReadTimeout && this.foldsDescendants && this.snapshot.connection === "open" && this.snapshot.state.cardsSubId === subId) {
-        this.resubscribeCards(this.subscribedPaging);
+        if (this.pageReadTimedOut) this.pagingLimit = PAGING.fleetLaunches;
+        this.pageReadTimedOut = true;
+        this.resubscribeCards(Math.min(this.subscribedPaging, this.pagingLimit) as CardsPaging);
       }
       throw error;
     }
+  }
+
+  /** Merges pages now, or in their order once the full answer they follow is complete. */
+  protected mergePages(frame: Extract<HostFrame, { type: "card_page" }>, answered = false) {
+    if (this.fullSync || this.pageAnswers.length) this.pageAnswers.push(frame);
+    else this.projectPages.merge(frame.pages, answered);
   }
 
   private acceptPageCards(cards: readonly ThreadCard[], request: ProjectCardRequest) {
@@ -130,7 +140,9 @@ export abstract class HostClientConnection extends HostClientForge {
       if (request.kind === "next" || request.kind === "children" || request.kind === "list") this.transientPageCards.delete(key);
       else if (!current[key]) this.transientPageCards.add(key);
       if (current[key] && current[key].cardSeq >= card.cardSeq) continue;
-      const step = cardFrameStep({ type: "card_changed", card, subId }, current, null);
+      // During a full answer the card counts as part of it, or the end of the answer would drop it.
+      const full = this.foldsDescendants && this.fullSync?.subId === subId ? this.fullSync.cards : null;
+      const step = cardFrameStep({ type: "card_changed", card, subId }, current, full);
       if (step) this.writeCard(step.key, step.card);
     }
     this.publishCards();
@@ -138,16 +150,17 @@ export abstract class HostClientConnection extends HostClientForge {
   }
 
   /** An open thread shows its subagents and launched threads from the cards: loads the ones the host holds back. All
-   * subagents (the Agents panel lists every one), and a first page of launched threads when none was sent. */
-  protected loadWatchedDescendants() {
+   * subagents (the Agents panel lists every one), and a first page of launched threads when none was sent. A failed read
+   * is tried again when the thread is opened again. */
+  protected loadWatchedDescendants(opened?: string) {
     if (!this.foldsDescendants || !this.projectPages.supported) return;
     for (const id of this.watched.keys()) {
       const remote = threadKeyParts(id);
       const [threadId, nodeId] = [remote?.threadId ?? id, remote?.nodeId];
       const subagents = this.projectPages.subagentPage(threadId, nodeId);
-      if (subagents && !subagents.loading && !subagents.failed) void this.projectPages.loadSubagents(threadId, nodeId);
+      if (subagents && !subagents.loading && (!subagents.failed || id === opened)) void this.projectPages.loadSubagents(threadId, nodeId);
       const launches = this.projectPages.launchPage(threadId, nodeId);
-      if (launches && launches.remaining === launches.totalCount && !launches.loading && !launches.failed) void this.projectPages.nextChildren(threadId, nodeId);
+      if (launches && launches.remaining === launches.totalCount && !launches.loading && (!launches.failed || id === opened)) void this.projectPages.nextChildren(threadId, nodeId);
     }
   }
 
@@ -249,6 +262,7 @@ export abstract class HostClientConnection extends HostClientForge {
     this.pushEnabled = false;
     this.subscribedPaging = PAGING.projects;
     this.pagingLimit = PAGING.descendants;
+    this.pageReadTimedOut = false;
     this.pagedSubId = null;
     const { after, fullSync } = startCardsSubscription(cardsSubId, this.snapshot.fromCache || this.projectPages.partial, state.cardCursor);
     this.fullSync = fullSync;

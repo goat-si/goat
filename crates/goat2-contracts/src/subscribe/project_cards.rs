@@ -25,7 +25,7 @@ pub const DESCENDANT_PAGES_CAPABILITY: &str = "launch_pages/3";
 pub const LAUNCH_PAGE_INITIAL: usize = 10;
 /// Most launched threads one [ProjectCardRequest::Children] read answers.
 pub const LAUNCH_PAGE_STEP: usize = 25;
-/// Most cards one [ProjectCardRequest::Children] read with `subagents` or `unreadOnly` answers.
+/// Most cards one [ProjectCardRequest::Children] read with `subagents` answers.
 pub const DESCENDANT_PAGE_STEP: usize = 100;
 
 /// The host serves cursor-paged all-threads / per-machine / status / title-filtered listing
@@ -187,9 +187,8 @@ pub enum ProjectCardRequest {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         subagents: bool,
-        /// Read only the unread threads held anywhere under this launcher, up to
-        /// [DESCENDANT_PAGE_STEP] ([DESCENDANT_PAGES_CAPABILITY]). Repeat until the page's
-        /// `unreadCount` is zero. `before` is ignored. Omitted when false.
+        /// Read every unread thread held anywhere under this launcher
+        /// ([DESCENDANT_PAGES_CAPABILITY]). `before` is ignored. Omitted when false.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         unread_only: bool,

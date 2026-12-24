@@ -97,7 +97,16 @@ impl<'a> View<'a> {
         let scope = scope.map(|p| format!("repo{p}"));
         let refs: HashMap<LauncherKey, &ThreadCard> =
             cards.iter().map(|(k, c)| (k.clone(), c)).collect();
-        let row = |key: LauncherKey| path_to_row(key, &refs).and_then(|mut path| path.pop());
+        // launchFold.ts resolveRow: a subagent's owner stands in for it.
+        let row = |mut key: LauncherKey| {
+            for _ in 0..MAX_CHAIN {
+                match &refs.get(&key)?.parent {
+                    None => return Some(key),
+                    Some(parent) => key.1.clone_from(&parent.thread_id.0),
+                }
+            }
+            None
+        };
         let visible: HashSet<LauncherKey> = cards
             .iter()
             .filter(|(_, c)| {
@@ -383,7 +392,7 @@ impl World {
 
     fn step(&mut self) {
         let mut changed = Vec::new();
-        match self.rng.next(12) {
+        match self.rng.next(13) {
             0 => {
                 let key = self.pick();
                 self.truth.remove(&key);
@@ -404,6 +413,11 @@ impl World {
                 let group = groups[self.rng.next(groups.len())].clone();
                 let unread_only = !group.1 && self.rng.chance(30);
                 self.read(group, unread_only);
+            }
+            7 => {
+                // Frames were dropped: what had been sent comes again, and nothing that is still held.
+                let again = self.fold.resend();
+                self.receive(again);
             }
             6 => {
                 // One machine answers again: the client drops it and takes the new answer.
@@ -557,8 +571,8 @@ fn a_finished_family_is_held_and_one_running_descendant_shows_its_whole_chain() 
         add(&format!("a{i}"), Some(("root", false)));
     }
     add("quiet", Some(("root", false)));
-    add("quiet-child", Some(("quiet", true)));
-    add("child-launch", Some(("quiet-child", false)));
+    add("nested", Some(("quiet", false)));
+    add("nested-child", Some(("nested", true)));
     world.count_children();
     for i in 0..10 {
         let card = world.truth.get_mut(&(None, format!("a{i}"))).unwrap();
@@ -566,19 +580,48 @@ fn a_finished_family_is_held_and_one_running_descendant_shows_its_whole_chain() 
     }
     world.bootstrap();
     let held: BTreeSet<&str> = world.fold.held.keys().map(|k| k.1.as_str()).collect();
-    assert_eq!(
-        held,
-        BTreeSet::from(["child-launch", "quiet", "quiet-child"])
-    );
+    assert_eq!(held, BTreeSet::from(["nested", "nested-child", "quiet"]));
     world.check("quiet");
-    let key = (None, "child-launch".to_owned());
+    let key = (None, "nested-child".to_owned());
     let card = world.truth.get_mut(&key).unwrap();
     card.status = ThreadStatus::Running;
     card.active_run_id = Some("run".into());
     let named = world.fold.card(None, &world.truth[&key].clone()).unwrap();
     let named: Vec<&str> = named.iter().map(|(_, id)| id.as_str()).collect();
-    assert_eq!(named, ["quiet", "quiet-child"], "owners go out first");
+    assert_eq!(named, ["quiet", "nested"], "owners go out first");
     assert!(world.fold.held.is_empty());
+}
+
+#[test]
+fn every_unread_thread_under_a_launcher_comes_in_one_read() {
+    let mut world = World::new(1, 0);
+    let mut add = |id: String, owner: Option<&str>, unread: bool| {
+        let mut card = blank(None, &id, 0);
+        card.launched_by = owner.map(|owner| launch(owner, None, None));
+        card.unread = unread;
+        world.truth.insert((None, id), card);
+    };
+    add("root".into(), None, false);
+    for i in 0..10 {
+        add(format!("a{i}"), Some("root"), false);
+    }
+    add("middle".into(), Some("root"), false);
+    for i in 0..150 {
+        add(format!("u{i}"), Some("middle"), true);
+    }
+    for i in 0..10 {
+        world
+            .truth
+            .get_mut(&(None, format!("a{i}")))
+            .unwrap()
+            .updated_at = "2027-01-01T00:00:00Z".into();
+    }
+    world.bootstrap();
+    let root = ((None, "root".to_owned()), false);
+    assert_eq!(world.pages[&root].unread_count, 150);
+    world.read(root, true);
+    assert!(world.pages.values().all(|page| page.unread_count == 0));
+    assert_eq!(world.client, world.truth);
 }
 
 #[test]

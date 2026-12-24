@@ -25,8 +25,8 @@ export abstract class HostClientFrames extends HostClientConnection {
     if (this.pageReads.receive(frame)) return;
     if (frame.type === "card_page") {
       if (frame.subId !== this.snapshot.state.cardsSubId) return;
-      if (frame.update && !this.pageAnswers.length && !this.fullSync) {
-        this.projectPages.merge(frame.pages);
+      if (frame.update) {
+        this.mergePages(frame);
         this.loadWatchedDescendants();
       } else this.pageAnswers.push(frame);
       return;
@@ -531,7 +531,7 @@ export abstract class HostClientFrames extends HostClientConnection {
     }
     if (frame.type === "cards_reset" && frame.subId === this.snapshot.state.cardsSubId) {
       this.cardsDropped = true;
-      if (frame.machine && this.foldsDescendants) this.pageReads.dropMachine(frame.machine.nodeId);
+      if (this.foldsDescendants) this.pageReads.dropMachine(frame.machine?.nodeId);
       else this.pageReads.cancel(true);
       this.projectPages.reset(frame.machine?.nodeId);
       if (!frame.machine) this.pageAnswers.length = 0;
