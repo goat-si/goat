@@ -1,6 +1,7 @@
 // Computers this one declined and still blocks (GET /api/account/denied) as an external store: read when a screen
 // subscribes and every 30 s while it stays. A host without the route, or one that keeps the list to itself, shows nothing.
 import { useSyncExternalStore } from "react";
+import { visibleInterval } from "../lib/visibleInterval.ts";
 import { AccountHttpError } from "./cloudAccountApi.ts";
 import { getCloudAccountHttpBridge } from "./cloudAccountClient.ts";
 import { clearDeniedJoin, fetchDeniedJoins, sameDeniedComputer, type DeniedJoin } from "./cloudAccountRecoveryApi.ts";
@@ -16,7 +17,7 @@ const EMPTY: DeniedJoinsSnapshot = { denied: [], clearing: new Set(), failedId: 
 
 let state: DeniedJoinsSnapshot = EMPTY;
 const listeners = new Set<() => void>();
-let timer: ReturnType<typeof setInterval> | null = null;
+let stopRefresh: (() => void) | null = null;
 let reads = 0;
 let hostKey: string | null = null;
 
@@ -26,8 +27,8 @@ function emit(next: DeniedJoinsSnapshot): void {
 }
 
 function stop(): void {
-  if (timer !== null) clearInterval(timer);
-  timer = null;
+  stopRefresh?.();
+  stopRefresh = null;
 }
 
 export async function refreshDeniedJoins(): Promise<void> {
@@ -79,7 +80,7 @@ export async function unblockDeniedJoin(target: { readonly id: string; readonly 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   if (listeners.size === 1) {
-    timer = setInterval(() => void refreshDeniedJoins(), REFRESH_MS);
+    stopRefresh = visibleInterval(() => void refreshDeniedJoins(), REFRESH_MS);
     void refreshDeniedJoins();
   }
   return () => {
