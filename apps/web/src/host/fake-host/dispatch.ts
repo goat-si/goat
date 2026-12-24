@@ -461,6 +461,12 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
       this.emit({ ...this.run(frame), reqId: frame.reqId });
       return;
     }
+    const cloud = this.cloudAgents?.answer(frame);
+    if (cloud) {
+      const send = () => this.emit({ ...cloud, reqId: frame.reqId } as CommandResult);
+      if (!this.cloudAgents?.holds(frame.type, send)) send();
+      return;
+    }
     // Host files outside every workspace (scene "bot-file-links"): absolute paths read, list and download as the real
     // host serves a thread-referenced folder.
     const hostFiles = this.world.hostFiles;

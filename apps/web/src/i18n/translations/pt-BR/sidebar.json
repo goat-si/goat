@@ -11,6 +11,8 @@
   "sidebar.childMenu.deleteFailed": "Não foi possível excluir a thread: {reason}",
   "sidebar.childMenu.open": "Abrir",
   "sidebar.childMenu.stop": "Parar",
+  "sidebar.cloud.busy": "Espere a thread parar de trabalhar.",
+  "sidebar.cloud.continue": "Continuar na nuvem…",
   "sidebar.copied.branch": "Branch copiado",
   "sidebar.copied.other": "Copiado",
   "sidebar.copied.path": "Caminho copiado",
