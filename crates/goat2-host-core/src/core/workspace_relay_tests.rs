@@ -293,6 +293,16 @@ async fn a_tool_an_engine_reports_marks_a_new_thread() {
     r.host
         .note_workspace_item(&id, &item("mcp__golang-docs__search"));
     assert_eq!(r.host.workspace_data_of(&id), Ok(set(&[])));
+    // The gateway answers for GOAT's own mounts, refused calls included.
+    for refused in [
+        "mcp__gmail_goat__search_threads",
+        "gmail_goat.search_threads",
+        "mcp_gmail_goat_search_threads",
+        "mcp__goat__goat_call",
+    ] {
+        r.host.note_workspace_item(&id, &item(refused));
+        assert_eq!(r.host.workspace_data_of(&id), Ok(set(&[])), "{refused}");
+    }
     r.host
         .note_workspace_item(&id, &item("mcp__gmail__search_threads"));
     assert_eq!(r.host.workspace_data_of(&id), Ok(set(&["gmail"])));

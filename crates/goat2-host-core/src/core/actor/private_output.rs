@@ -103,7 +103,8 @@ impl Host {
 }
 
 impl Actor {
-    /// Marks the thread when an engine reports a Google Workspace tool, GOAT's or the engine's own.
+    /// Marks the thread's output private when an engine reports a Google Workspace tool, GOAT's or its
+    /// own. The AI-transfer mark covers only the engine's own: the gateway sets it for GOAT's.
     pub(super) fn note_private_tool(&self, item: &TurnItem) {
         self.host.note_workspace_item(&self.id, item);
         let TurnItemBody::DynamicTool {

@@ -387,55 +387,56 @@ pub(super) async fn search_connection(
 
         let response = match serde_json::from_str::<PeerSearchRequest>(&req_text) {
             Ok(wire_req) => {
- let for_person = wire_req.for_person;
- match wire_req.into_local_request() {
-                Ok(local_req) => {
-                    // Anti-loop invariant: peer search ALWAYS queries the local index only,
-                    // never fanning out to other peers, and is bounded by the shared search
-                    // concurrency gate (`SEARCHES_IN_FLIGHT`) so peers cannot flood blocking threads.
-                    match app.search_gate.admit() {
-                        Some(admitted) => match admitted.slot().await {
-                            Some(_permit) => match resolve_peer_scope(&app, local_req).await {
-                                Err(reason) => {
-                                    PeerSearchResponse::err(Some(machine.clone()), reason)
-                                }
-                                Ok((local_req, subtree_cut)) => {
-                                    match crate::search::run_search(index, local_req).await {
-                                        // A subtree cut at its thread cap may miss older matches.
-                                        Ok(mut results) => {
-                                            results.truncated |= subtree_cut;
-                                            if !for_person {
-                                                leave_out_workspace_chats(&app, &mut results);
+                let for_person = wire_req.for_person;
+                match wire_req.into_local_request() {
+                    Ok(local_req) => {
+                        // Anti-loop invariant: peer search ALWAYS queries the local index only,
+                        // never fanning out to other peers, and is bounded by the shared search
+                        // concurrency gate (`SEARCHES_IN_FLIGHT`) so peers cannot flood blocking threads.
+                        match app.search_gate.admit() {
+                            Some(admitted) => match admitted.slot().await {
+                                Some(_permit) => match resolve_peer_scope(&app, local_req).await {
+                                    Err(reason) => {
+                                        PeerSearchResponse::err(Some(machine.clone()), reason)
+                                    }
+                                    Ok((local_req, subtree_cut)) => {
+                                        match crate::search::run_search(index, local_req).await {
+                                            // A subtree cut at its thread cap may miss older matches.
+                                            Ok(mut results) => {
+                                                results.truncated |= subtree_cut;
+                                                if !for_person {
+                                                    leave_out_workspace_chats(&app, &mut results);
+                                                }
+                                                PeerSearchResponse::ok(machine.clone(), results)
                                             }
-                                            PeerSearchResponse::ok(machine.clone(), results)
-                                        }
-                                        Err(err) => {
-                                            tracing::warn!(target: "goat2_host_ws::ws::peer",
-                                                node = %peer.node_id,
-                                                %err,
-                                                "peer local search failed"
-                                            );
-                                            PeerSearchResponse::err(
-                                                Some(machine.clone()),
-                                                "local thread search failed",
-                                            )
+                                            Err(err) => {
+                                                tracing::warn!(target: "goat2_host_ws::ws::peer",
+                                                    node = %peer.node_id,
+                                                    %err,
+                                                    "peer local search failed"
+                                                );
+                                                PeerSearchResponse::err(
+                                                    Some(machine.clone()),
+                                                    "local thread search failed",
+                                                )
+                                            }
                                         }
                                     }
-                                }
+                                },
+                                None => PeerSearchResponse::err(
+                                    Some(machine.clone()),
+                                    "peer search unavailable",
+                                ),
                             },
                             None => PeerSearchResponse::err(
                                 Some(machine.clone()),
-                                "peer search unavailable",
+                                "too many peer searches in flight; try again",
                             ),
-                        },
-                        None => PeerSearchResponse::err(
-                            Some(machine.clone()),
-                            "too many peer searches in flight; try again",
-                        ),
+                        }
                     }
+                    Err(reason) => PeerSearchResponse::err(Some(machine.clone()), reason),
                 }
-                Err(reason) => PeerSearchResponse::err(Some(machine.clone()), reason),
-            },
+            }
             Err(_) => PeerSearchResponse::err(Some(machine.clone()), "invalid search request"),
         };
 

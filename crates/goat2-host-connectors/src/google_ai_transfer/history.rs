@@ -31,7 +31,7 @@ pub fn connectors_in_line(line: &LogLine, known: &KnownServers) -> BTreeSet<Stri
 }
 
 /// The connectors one tool item names.
-pub fn connectors_in_item(item: &TurnItem, known: &KnownServers) -> BTreeSet<String> {
+fn connectors_in_item(item: &TurnItem, known: &KnownServers) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
     let TurnItemBody::DynamicTool {
         tool_name, input, ..
@@ -58,6 +58,26 @@ pub fn connectors_in_item(item: &TurnItem, known: &KnownServers) -> BTreeSet<Str
         found.extend(connectors_of_label(label, known));
     }
     found
+}
+
+/// The connectors a tool item names on a server the engine brought itself. GOAT mounts a server as
+/// `<name>_goat` and the gateway marks the thread for a call it lets through. A call it refused is
+/// reported by the engine all the same, and must not mark an ordinary chat.
+pub fn unchecked_connectors_in_item(item: &TurnItem, known: &KnownServers) -> BTreeSet<String> {
+    let through_goat = |label: &str| {
+        label
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| word.eq_ignore_ascii_case("goat"))
+    };
+    if let TurnItemBody::DynamicTool { tool_name, .. } = &item.body
+        && tool_name
+            .as_deref()
+            .or(item.title.as_deref())
+            .is_some_and(through_goat)
+    {
+        return BTreeSet::new();
+    }
+    connectors_in_item(item, known)
 }
 
 fn connectors_of_label(label: &str, known: &KnownServers) -> BTreeSet<String> {

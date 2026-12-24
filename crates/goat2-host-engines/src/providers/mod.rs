@@ -187,13 +187,12 @@ use refresh::{is_timed_out_marker, row_skills, unknown_auth};
 use usage::{forget_usage, wire_usage_in};
 use workspace::{WorkspaceInventory, merge_workspace};
 
+use crate::skills::provider::merge_provider_skills;
 pub(crate) use instances::secret_config_storage_key;
 pub use instances::valid_instance_id;
 pub use launch::{is_plan_mode_key, launch_args_is_plan_mode};
 pub use refresh::{invalidate_probes, list_settled, status_only};
 pub use usage::UsageProducer;
-
-use crate::skills::provider::merge_provider_skills;
 
 /// Known input price (USD per million tokens) and context window (tokens) of a model id, from the
 /// pinned offline pricing table and the documented context limits; `None` where unknown. Memory
