@@ -116,15 +116,18 @@ pub fn owner(prefix: &Path, data_dir: &Path) -> Result<Owner, String> {
     })
 }
 
-/// The install prefixes whose keepalive may keep this machine's host: the one this binary is installed in, then the
-/// default one.
+/// The install prefixes whose keepalive may keep this machine's host: the one this binary is installed in, the one the
+/// launcher every loop starts leads to, then the default one.
 #[must_use]
 pub fn candidate_prefixes() -> Vec<PathBuf> {
     let own = std::env::current_exe()
         .ok()
         .and_then(|exe| crate::update::prefix_of(&exe));
     let mut out: Vec<PathBuf> = Vec::new();
-    for prefix in own.into_iter().chain(crate::update::default_prefix().ok()) {
+    let launcher = crate::config::home_dir()
+        .and_then(|home| crate::update::prefix_of(&home.join(".local/bin/goat2-host")));
+    let default = crate::update::default_prefix().ok();
+    for prefix in own.into_iter().chain(launcher).chain(default) {
         if !out.iter().any(|p| same_folder(p, &prefix)) {
             out.push(prefix);
         }

@@ -26,7 +26,9 @@ struct Machine {
 fn wait_for(what: &str, within: Duration, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + within;
     while !done() {
+        // discipline-allow: test-wall-clock bounded poll for a real child process, whose time cannot be faked
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        // discipline-allow: test-fixed-sleep bounded poll for a real child process, whose time cannot be faked
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -50,6 +52,23 @@ impl Machine {
             }
             std::os::unix::fs::symlink(&to, m.bin().join(name)).unwrap();
         }
+        // No service manager, on a machine that has one too: a host without XDG_RUNTIME_DIR looks up /run/user/<uid>
+        // itself, and would then reach the units of the account that runs this test.
+        std::fs::create_dir_all(m.stubs()).unwrap();
+        for name in ["systemctl", "busctl", "loginctl", "systemd-run"] {
+            use std::os::unix::fs::PermissionsExt;
+            let stub = m.stubs().join(name);
+            std::fs::write(&stub, "#!/bin/sh\nexit 1\n").unwrap();
+            std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let out = m
+            .command(&m.bin().join("goat2-host"))
+            .args(["service", "status", "--data-dir"])
+            .arg(m.data())
+            .output()
+            .unwrap();
+        let status = String::from_utf8_lossy(&out.stdout);
+        assert!(status.contains("user-manager-unavailable"), "{status}");
         m
     }
     fn home(&self) -> &Path {
@@ -61,6 +80,9 @@ impl Machine {
     fn bin(&self) -> PathBuf {
         self.home().join(".local/bin")
     }
+    fn stubs(&self) -> PathBuf {
+        self.home().join("no-service-manager")
+    }
     fn data(&self) -> PathBuf {
         self.home().join(".goat2")
     }
@@ -70,13 +92,13 @@ impl Machine {
         let mut cmd = Command::new(program);
         cmd.env_clear()
             .env("HOME", self.home())
-            .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+            .env(
+                "PATH",
+                format!("{}:/usr/local/bin:/usr/bin:/bin", self.stubs().display()),
+            )
             .env("TMPDIR", std::env::temp_dir())
             .env("GOAT2_ENGINE", "fake")
             .env("GOAT2_MANAGED_PEN", "off")
-            // No user manager answers here, as in a container.
-            .env("XDG_RUNTIME_DIR", self.home().join("no-runtime-dir"))
-            .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
             .current_dir(self.home())
             .stdin(Stdio::null());
         cmd
@@ -126,6 +148,7 @@ impl Machine {
                 Vec::<u32>::new(),
                 "something starts a host on the retired data folder"
             );
+            // discipline-allow: test-fixed-sleep the absence of a restart by a real loop can only be watched for several of its intervals
             std::thread::sleep(Duration::from_millis(100));
         }
     }
@@ -144,6 +167,7 @@ impl Drop for Machine {
             if keepalive::starting_hosts(&self.data()).is_empty() {
                 break;
             }
+            // discipline-allow: test-fixed-sleep bounded poll while the real host ends
             std::thread::sleep(Duration::from_millis(200));
         }
     }

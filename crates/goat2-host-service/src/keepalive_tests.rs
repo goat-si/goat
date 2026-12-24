@@ -58,7 +58,9 @@ done
     fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(20);
         while !done() {
+            // discipline-allow: test-wall-clock bounded poll for a real child process, whose time cannot be faked
             assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            // discipline-allow: test-fixed-sleep bounded poll for a real child process, whose time cannot be faked
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -118,6 +120,7 @@ done
         /// The loop starts a host every second; three seconds without one mean it is gone.
         fn assert_nothing_starts(&self) {
             let before = self.starts();
+            // discipline-allow: test-fixed-sleep the absence of a restart by a real loop can only be watched for several of its intervals
             std::thread::sleep(Duration::from_secs(3));
             assert_eq!(self.starts(), before, "the keepalive started a host again");
         }

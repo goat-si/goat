@@ -175,14 +175,23 @@ pub fn retire_host(data_dir: &Path, home: &Path, prefixes: &[PathBuf]) -> Result
     }
     let service = uninstall_service(data_dir, home)?;
     let host_json = data_dir.join("host.json");
+    if let Some(unit) = crate::host_process::read_host_json(&host_json)
+        .filter(|record| !crate::host_process::record_gone(record))
+        .and_then(|record| systemd_unit_of(record.pid))
+    {
+        return Err(format!(
+            "the host still runs in the systemd unit {unit}, which would start it again; remove that unit first"
+        ));
+    }
     let mut stopped = host_json
         .exists()
         .then(|| crate::host_process::request_stop(data_dir));
     // A host that is coming up has no host.json and no store lock at first: only its command line shows it.
     let deadline = std::time::Instant::now() + STARTED_HOST_WAIT;
     loop {
-        let mut starting = keepalive::starting_hosts(data_dir);
-        starting.extend(loops.iter().flat_map(|l| l.pending_starts()));
+        // In this order: a start the loop had forked turns into a host between the two looks, never the other way.
+        let mut starting: Vec<u32> = loops.iter().flat_map(|l| l.pending_starts()).collect();
+        starting.extend(keepalive::starting_hosts(data_dir));
         if starting.is_empty() {
             break;
         }
@@ -225,31 +234,62 @@ pub fn retire_host(data_dir: &Path, home: &Path, prefixes: &[PathBuf]) -> Result
     }
 }
 
-/// Removes the service registered for this data folder. An error the service manager gave counts only while a service of
-/// this data folder is still registered; without one there is nothing that would start the host again.
+/// Removes every service registered for this data folder, each with the spelling of the folder it was registered with.
+/// An error the service manager gave counts only while such a service is registered; without one there is nothing that
+/// would start the host again.
 fn uninstall_service(data_dir: &Path, home: &Path) -> Result<Value, String> {
     use crate::service::{definitions, dispatch, systemd};
-    let error = match dispatch(systemd::ServiceCommand::Uninstall, data_dir) {
-        Ok(report) => return Ok(report),
-        Err((_, e)) => e,
-    };
-    match definitions::own(data_dir, home) {
-        definitions::Own::None => Ok(json!({"installed": false, "note": error})),
+    let uninstall =
+        |dir: &Path| dispatch(systemd::ServiceCommand::Uninstall, dir).map_err(|(_, e)| e);
+    let services = match definitions::own(data_dir, home) {
+        definitions::Own::Ours(services) => services,
+        // Nothing on disk: the service manager may still hold a job of this name.
+        definitions::Own::None => {
+            return Ok(
+                uninstall(data_dir).unwrap_or_else(|e| json!({"installed": false, "note": e}))
+            );
+        }
         definitions::Own::Foreign(path) => {
-            Ok(json!({"installed": false, "foreign": path, "note": error}))
+            return Ok(json!({"installed": false, "foreign": path}));
         }
-        definitions::Own::Ours(Some(path))
-            if cfg!(target_os = "linux") && matches!(systemd::manager_unit_dirs(), Ok(None)) =>
-        {
-            systemd::remove_unloaded(&path, data_dir)
-                .map_err(|e| format!("the service was not uninstalled: {e}"))?;
-            Ok(json!({"installed": false, "removedUnit": path}))
-        }
-        definitions::Own::Ours(_) => Err(format!("the service was not uninstalled: {error}")),
         definitions::Own::Unknown(why) => {
-            Err(format!("the service was not uninstalled: {error} ({why})"))
+            return Err(format!("the service was not uninstalled: {why}"));
         }
+    };
+    let mut removed = Vec::new();
+    for service in services {
+        let no_manager =
+            || cfg!(target_os = "linux") && matches!(systemd::manager_unit_dirs(), Ok(None));
+        match (uninstall(&service.data_dir), &service.path) {
+            (Ok(_), _) => {}
+            (Err(_), Some(path)) if no_manager() => {
+                systemd::remove_unloaded(path, &service.data_dir)
+                    .map_err(|e| format!("the service was not uninstalled: {e}"))?;
+            }
+            (Err(e), _) => return Err(format!("the service was not uninstalled: {e}")),
+        }
+        removed.push(json!({"path": service.path, "dataDir": service.data_dir}));
     }
+    Ok(json!({"installed": false, "removed": removed}))
+}
+
+/// The GOAT host unit whose main process is `pid`: systemd would start the host again a few seconds after a stop. Being in
+/// the unit's group is not enough, a host started from a terminal of another GOAT host is in that host's group.
+fn systemd_unit_of(pid: u32) -> Option<String> {
+    use crate::service::systemd::{ManagerRunner, ProcessRunner};
+    let groups = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
+    let (group, unit) = groups
+        .lines()
+        .filter_map(|line| line.rsplit_once('/'))
+        .find(|(_, unit)| unit.starts_with("goat2-host") && unit.ends_with(".service"))?;
+    let mut args = vec!["show", "--property=MainPID", "--value", unit];
+    if group.contains("/user@") {
+        args.insert(0, "--user");
+    }
+    let shown = ProcessRunner
+        .run("systemctl", &args, std::time::Duration::from_secs(10))
+        .ok()?;
+    (shown.stdout.trim() == pid.to_string()).then(|| unit.to_owned())
 }
 
 /// Runs `plan`: uninstall (when asked), then the wipe. Every step gets a receipt entry; a failed uninstall still

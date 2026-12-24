@@ -240,12 +240,12 @@ fn other_data_folders(request: &Request) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Whether a server of any data folder holds a workspace lease registration (its lock is held for its life).
-fn lease_holder_alive(leases: &Path) -> bool {
+/// How many servers hold a workspace lease registration (each holds the lock of its file for its life).
+fn lease_holders(leases: &Path) -> usize {
     names_in(leases)
         .iter()
         .filter(|name| name.ends_with(".holder"))
-        .any(|name| match std::fs::File::open(leases.join(name)) {
+        .filter(|name| match std::fs::File::open(leases.join(name)) {
             Err(e) => e.kind() != std::io::ErrorKind::NotFound,
             Ok(file) => match file.try_lock_shared() {
                 Ok(()) => {
@@ -255,9 +255,10 @@ fn lease_holder_alive(leases: &Path) -> bool {
                 Err(_) => true,
             },
         })
+        .count()
 }
 
-/// The shared folders that must stay when this data folder is purged. Asked once this folder's own host has stopped.
+/// The shared folders that must stay when this data folder is purged. Its own host, while it runs, is one holder.
 fn shared_to_keep(request: &Request) -> Vec<&'static str> {
     let dir = &request.data_dir;
     if !same_folder(dir, &request.home.join(".goat2")) {
@@ -268,7 +269,7 @@ fn shared_to_keep(request: &Request) -> Vec<&'static str> {
         .filter(|name| dir.join(name).is_dir())
         .collect();
     let used = !other_data_folders(request).is_empty()
-        || (users::live_host(dir).is_none() && lease_holder_alive(&dir.join(SHARED[0])));
+        || lease_holders(&dir.join(SHARED[0])) > usize::from(users::live_host(dir).is_some());
     if used { present } else { Vec::new() }
 }
 

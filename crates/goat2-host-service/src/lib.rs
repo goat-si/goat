@@ -23,7 +23,6 @@ pub mod keepalive;
 pub(crate) mod lock_retry;
 pub mod offload;
 pub mod offload_fleet;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod process_identity;
 pub mod service;
 pub mod ssh;

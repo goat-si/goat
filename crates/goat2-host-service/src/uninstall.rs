@@ -16,6 +16,8 @@ use crate::service::definitions;
 mod data;
 mod install;
 mod pen;
+#[cfg(windows)]
+mod tasks;
 mod users;
 
 pub use users::processes_in;
@@ -77,6 +79,8 @@ impl Request {
     pub fn for_this_machine(data_dir: PathBuf, purge_data: bool) -> Result<Self, String> {
         let home = crate::config::home_dir().ok_or("no HOME, so nothing can be looked up")?;
         let keepalive_prefixes = keepalive::candidate_prefixes();
+        // The plain spelling: a trailing slash would make a link look like the folder it leads to.
+        let data_dir: PathBuf = data_dir.components().collect();
         let prefix = keepalive_prefixes
             .first()
             .cloned()
@@ -172,15 +176,19 @@ fn plan_running(request: &Request, plan: &mut Plan) {
     }
     match definitions::own(&request.data_dir, &request.home) {
         definitions::Own::None => {}
-        definitions::Own::Ours(path) => plan.remove.push(Entry::new(
-            Kind::Service,
-            path,
-            "stop and remove the goat2-host service",
-        )),
+        definitions::Own::Ours(list) => {
+            plan.remove.extend(list.into_iter().map(|service| {
+                Entry::new(
+                    Kind::Service,
+                    service.path,
+                    "stop and remove the goat2-host service",
+                )
+            }));
+        }
         definitions::Own::Foreign(path) => plan.skipped.push(Entry::new(
             Kind::Service,
             path,
-            "it has this service's name but GOAT did not write it",
+            "it has this service's name but GOAT did not write it for this data folder",
         )),
         definitions::Own::Unknown(why) => plan.blockers.push(why),
     }
@@ -288,7 +296,20 @@ pub fn apply(request: &Request, extra: &dyn Extra) -> Result<Report, Box<Plan>> 
     report.kept.extend(left_running);
     // Windows cannot delete the update locks in ~/.goat2 while this one is open.
     let lock = if cfg!(windows) { None } else { lock };
-    data::apply(request, &used_by, &mut report);
+    // A purge never pulls the files from under a Pen node that did not stop.
+    let pen_left = report
+        .failed
+        .iter()
+        .any(|e| matches!(e.kind, Kind::PenNode | Kind::PenService));
+    if request.purge_data && pen_left {
+        report.kept.push(Entry::new(
+            Kind::Data,
+            request.data_dir.clone(),
+            "not deleted, because the Pen 2 node in it could not be stopped",
+        ));
+    } else {
+        data::apply(request, &used_by, &mut report);
+    }
     drop(lock);
     if !had_shared_home {
         remove_own_locks(&shared_home);

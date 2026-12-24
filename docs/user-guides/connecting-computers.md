@@ -53,7 +53,7 @@ Run `goat2 uninstall` on a machine that runs the GOAT 2 server (installed with t
 
 It removes the background service (or, in containers without a service manager, the keepalive loop that restarts the server), the `goat2` commands in `~/.local/bin`, the installed server versions, the Pen 2 service, and the Chrome bridge registration.
 
-- **Your data stays.** Conversations, settings and sign-ins are in the data folder (`~/.goat2` unless you chose another), and a new install uses them again. `goat2 uninstall --purge-data` deletes them too, including the git worktrees GOAT manages and any uncommitted work in them. This cannot be undone.
+- **Your data stays.** Conversations, settings and sign-ins are in the data folder (`~/.goat2` unless you chose another), and a new install uses them again. `goat2 uninstall --purge-data` deletes them too, including the git worktrees GOAT manages and any uncommitted work in them. This cannot be undone. It refuses a data folder that also holds files GOAT did not create, and keeps the folder when the Pen 2 service in it could not be stopped.
 - **Other installs stay.** Anything that belongs to another data folder or channel (for example Nightly beside Stable), to the desktop app or to another program is skipped and listed with the reason. If another data folder still uses the same installed versions, those versions and the commands stay.
 - **The machine stays in its mesh.** To remove it from your other computers, run `goat2-pen leave` before you uninstall, or run `goat2 machines decommission` from another computer, which drains, uninstalls and forgets it in one go.
 - **The desktop app** has its own uninstaller. Quit it before you run `goat2 uninstall` for its data folder.

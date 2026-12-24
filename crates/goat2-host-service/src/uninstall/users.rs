@@ -1,6 +1,8 @@
 //! Who else uses an install: other data folders' services, keepalives and running hosts.
 use std::path::{Path, PathBuf};
 
+#[cfg(windows)]
+use super::tasks;
 use super::{Entry, Kind, Request, install, pen};
 use crate::host_process::HostJson;
 use crate::keepalive;
@@ -16,7 +18,8 @@ pub struct Process {
 impl Process {
     fn name(&self) -> String {
         let name = self.exe.file_name().unwrap_or_default().to_string_lossy();
-        name.trim_end_matches(" (deleted)").to_owned()
+        let name = name.trim_end_matches(" (deleted)");
+        name.strip_suffix(".exe").unwrap_or(name).to_owned()
     }
 
     /// A Pen 2 node, or a host that serves: what loses its files when the install goes.
@@ -27,8 +30,7 @@ impl Process {
     }
 }
 
-/// Every process of this user that runs from `prefix`, except this one (Linux and macOS; empty on Windows, which
-/// refuses to delete a running program itself).
+/// Every process of this user that runs from `prefix`, except this one.
 #[must_use]
 pub fn processes_in(prefix: &Path) -> Vec<Process> {
     let Ok(root) = std::fs::canonicalize(prefix) else {
@@ -36,6 +38,7 @@ pub fn processes_in(prefix: &Path) -> Vec<Process> {
     };
     crate::process_identity::executables()
         .into_iter()
+        .map(|(pid, exe)| (pid, std::fs::canonicalize(&exe).unwrap_or(exe)))
         .filter(|(pid, exe)| *pid != std::process::id() && exe.starts_with(&root))
         .map(|(pid, exe)| Process { pid, exe })
         .collect()
@@ -62,7 +65,17 @@ pub(super) fn names_install(text: &str, request: &Request) -> bool {
         needles.push(request.bin.join("goat2").to_string_lossy().into_owned());
         needles.push("%h/.local/bin/goat2".to_owned());
     }
+    // Windows paths ignore case.
+    let fold = |s: &str| {
+        if cfg!(windows) {
+            s.to_lowercase()
+        } else {
+            s.to_owned()
+        }
+    };
+    let text = fold(text);
     needles.iter().any(|needle| {
+        let needle = fold(needle);
         let systemd = needle
             .replace('\\', "\\\\")
             .replace('"', "\\\"")
@@ -82,21 +95,24 @@ pub(super) fn other_users(request: &Request) -> Vec<String> {
     match crate::update::activation::service_definitions(Some(&request.home)) {
         None => found.push("a service definition that cannot be read".to_owned()),
         Some(all) => {
-            let own = definitions::own_names(&request.data_dir);
-            let pen = pen::own_names(request);
+            let mut own = match definitions::own(&request.data_dir, &request.home) {
+                definitions::Own::Ours(list) => list.into_iter().filter_map(|r| r.path).collect(),
+                _ => Vec::new(),
+            };
+            own.extend(pen::definition_files(request));
             for (path, text) in all {
-                let ours = own
-                    .iter()
-                    .map(String::as_str)
-                    .chain(pen.into_iter().flatten())
-                    .any(|name| definitions::is_named(&path, name));
+                let ours = own.iter().any(|file| definitions::belongs_to(&path, file));
                 if !ours && names_install(&text, request) {
                     found.push(format!("the service {}", path.display()));
                 }
             }
         }
     }
-    found.extend(windows_tasks(&request.data_dir));
+    #[cfg(windows)]
+    match tasks::other_users(request) {
+        Ok(tasks) => found.extend(tasks),
+        Err(e) => found.push(format!("a scheduled task that cannot be read ({e})")),
+    }
     match keepalive::owner(&request.prefix, &request.data_dir) {
         Ok(keepalive::Owner::Other(script)) => {
             found.push(format!("the keepalive of {}", script.data_dir.display()))
@@ -122,35 +138,6 @@ pub(super) fn other_users(request: &Request) -> Vec<String> {
     found
 }
 
-/// Other GOAT tasks of this user in Task Scheduler. Their commands are not read: any of them may start this install.
-#[cfg(windows)]
-fn windows_tasks(data_dir: &Path) -> Vec<String> {
-    use crate::service::systemd::{ManagerRunner, ProcessRunner};
-    let own = crate::service::windows_task_name(data_dir).to_lowercase();
-    match ProcessRunner.run(
-        "schtasks.exe",
-        &["/Query", "/FO", "CSV", "/NH"],
-        std::time::Duration::from_secs(30),
-    ) {
-        Err(_) => vec!["Task Scheduler, which did not answer".to_owned()],
-        Ok(out) => out
-            .stdout
-            .lines()
-            .filter_map(|line| line.strip_prefix('"')?.split('"').next())
-            .filter(|name| {
-                let name = name.to_lowercase();
-                name.contains("goat2-") && name != own
-            })
-            .map(|name| format!("the scheduled task {name}"))
-            .collect(),
-    }
-}
-
-#[cfg(not(windows))]
-fn windows_tasks(_: &Path) -> Vec<String> {
-    Vec::new()
-}
-
 /// Hosts and Pen 2 nodes that still run from the install once this data folder's host has stopped. Its own helpers
 /// get ten seconds to follow it.
 pub(super) fn still_running(request: &Request) -> Vec<String> {
@@ -173,7 +160,10 @@ pub(super) fn still_running(request: &Request) -> Vec<String> {
 pub(super) fn left_running(request: &Request) -> Vec<Entry> {
     processes_in(&request.prefix)
         .iter()
-        .filter(|p| !p.needs_install())
+        // The goat2 that started this command ends with it.
+        .filter(|p| {
+            !p.needs_install() && !crate::process_identity::descends_from(std::process::id(), p.pid)
+        })
         .map(|p| {
             Entry::new(
                 Kind::Process,

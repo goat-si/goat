@@ -82,13 +82,41 @@ Windows cannot delete the running executable: that version is reported as left, 
 - Uninstall plan units: ownership of launchers, versions, shared prefix, unsafe purge paths, blockers.
 - Chrome bridge: foreign and unreadable manifests stay. CLI parser and output.
 
+## Changes after the plan audit and the code review (these win over the sections above)
+- The update lock is held from before the loop stops until the data step ends, so an update cannot start a host meanwhile.
+- A service error fails the retire step while a service of this data folder is registered. Without a user manager its
+  unit file is removed directly.
+- A service is found by the data folder it records, however that folder was typed at its install (trailing slash, link),
+  and is uninstalled with that spelling. A host that is still the main process of a systemd unit fails the step.
+- The first shipped loop has no trap and its `sleep` keeps the lock: 45 s are allowed for the lock once the loop ended.
+- The prefix that `~/.local/bin/goat2-host` leads to is searched for a loop as well.
+- `--purge-data` refuses a folder with entries GOAT does not create, keeps `workspace-leases` and `update-locks` while
+  another server uses them, and does not run when the Pen 2 node could not be stopped.
+- Stopping the Pen 2 node leaves no `down` marker, unless one was there before.
+- Windows: this account's Pen logon task is previewed, ended and deleted; other tasks count as users only when their
+  definition starts this install; processes are listed with ToolHelp; the service step runs in the sibling `goat2-host`.
+- Chrome on Windows: ownership is decided once per manifest file, then the registry keys go, then the file.
+
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| goat/08f909c5 | uninstall lane | this entry | see PR |
+| goat/08f909c5 | uninstall lane | this entry | `011aa3b947` plus the review fixes on top (2026-12-24) |
 
 ## Verification Proofs
-Pending.
+On Linux x86_64, on the review fixes:
+- `cargo test -p goat2-host-service -p goat2-host-cli`: 833 and 161 passed, 0 failed, 1 ignored.
+- `cargo test -p goat2-host --test uninstall_keepalive` (real binaries, the installer's real loop): 6 passed.
+- Red first: without the keepalive step and the wait for a starting host, both "never comes back" tests fail.
+- `cargo clippy -p goat2-host-service -p goat2-host-cli -p goat2-host-screen --all-targets -- -D warnings`: exit 0.
+- `cargo fmt --all -- --check`, layers, discipline, surface parity, client parity pairs, ratchets: exit 0.
+- `cargo check --target x86_64-pc-windows-msvc` for the three crates: exit 0, with C dependencies replaced by an empty
+  compiler. It proves that the Rust code type-checks and nothing about linking or behavior.
+- Plan audit: 8 P1, all answered above. Code review of `011aa3b947`: 5 P1, all answered above.
 
 ## Open Gaps
-Pending.
+- NOT RUN: any run on Windows or macOS, and any build for macOS.
+- NOT RUN: a retire step against a live systemd user manager with a second spelling of the data folder. The lookup by
+  spelling has unit tests.
+- `direct_cdp::ops_wait::function::tests::a_function_wait_is_read_only_bounded_and_masked` (goat2-host-screen) fails on
+  the baseline as well on the machine used here.
+- Windows cannot delete the running executable: its version folder is reported and stays.

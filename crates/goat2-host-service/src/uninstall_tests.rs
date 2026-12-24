@@ -227,8 +227,8 @@ fn the_folders_own_services_are_its_own_and_a_foreign_unit_is_skipped() {
     assert!(paths(&other.remove, Kind::Version).is_empty());
 
     std::fs::remove_file(&pen).unwrap();
-    let name = &crate::service::definitions::own_names(&a.home().join("d"))[0];
-    a.data("d");
+    let data = a.data("d");
+    let name = &format!("{}.service", crate::service::unit_base(&data));
     let unit = a.unit(name, "ExecStart=/opt/mine");
     let found = plan(&a.request("d", false), &NoExtra);
     assert_eq!(paths(&found.skipped, Kind::Service), [unit]);

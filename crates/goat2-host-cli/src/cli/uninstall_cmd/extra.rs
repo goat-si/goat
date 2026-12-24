@@ -1,6 +1,7 @@
 //! What `goat2 uninstall` removes that the service crate does not know: the Chrome bridge registration and a Pen 2
 //! node that still runs from the install once its host has stopped.
 
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use goat2_host_screen::chrome_bridge::installer::InstallEnv;
@@ -40,6 +41,25 @@ fn node_pid(request: &Request) -> Option<u32> {
     let status = call_pen(request, "status")?;
     let pid = u32::try_from(status["pid"].as_u64()?).ok()?;
     runs_from_install(request, pid).then_some(pid)
+}
+
+/// Asks a node to stop and waits until it is gone; false when it still runs after the wait. Pen records an explicit stop in
+/// the down file, and a host never starts a node with that record: a reinstall on the kept data folder would stay offline.
+/// A record that was there before is the person's and stays.
+fn stop_node(down: &Path, ask: impl FnOnce(), gone: impl Fn() -> bool, wait: Duration) -> bool {
+    let was_down = down.exists();
+    ask();
+    let deadline = Instant::now() + wait;
+    while !gone() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if !was_down {
+        let _ = std::fs::remove_file(down);
+    }
+    true
 }
 
 impl HostExtra {
@@ -98,12 +118,15 @@ impl Extra for HostExtra {
 
     fn apply(&self, request: &Request, report: &mut Report) {
         if let Some(pid) = node_pid(request) {
-            let _ = call_pen(request, "stop");
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while runs_from_install(request, pid) && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            if runs_from_install(request, pid) {
+            let stopped = stop_node(
+                &request.data_dir.join("pen/down"),
+                || {
+                    let _ = call_pen(request, "stop");
+                },
+                || !runs_from_install(request, pid),
+                Duration::from_secs(10),
+            );
+            if !stopped {
                 report.failed.push(Entry::new(
                     Kind::PenNode,
                     None,
@@ -128,5 +151,29 @@ impl Extra for HostExtra {
                 .into_iter()
                 .map(|r| entry(Kind::ChromeBridge, r)),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stopping_a_node_leaves_no_down_record_that_would_keep_a_reinstall_offline() {
+        let dir = tempfile::tempdir().unwrap();
+        let down = dir.path().join("down");
+        let ask = || std::fs::write(&down, "").unwrap();
+        assert!(stop_node(&down, ask, || down.exists(), Duration::ZERO));
+        assert!(!down.exists());
+
+        // Taken down by the person before: still down afterwards.
+        ask();
+        assert!(stop_node(&down, ask, || true, Duration::ZERO));
+        assert!(down.exists());
+
+        // A node that did not stop keeps the record of the stop it was asked for.
+        std::fs::remove_file(&down).unwrap();
+        assert!(!stop_node(&down, ask, || false, Duration::ZERO));
+        assert!(down.exists());
     }
 }

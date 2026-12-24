@@ -207,7 +207,7 @@ fn home() -> Option<PathBuf> {
 
 /// Every definition file this module writes carries this text; a file at our path without it is
 /// someone else's and is never overwritten or removed.
-const MARKER: &str = "GOAT 2 server (goat2-host service)";
+pub(crate) const MARKER: &str = "GOAT 2 server (goat2-host service)";
 
 /// `None` for the default data dir (`~/.goat2`), else 8 hex of its path's SHA-256.
 pub fn suffix(data_dir: &Path) -> Option<String> {
@@ -551,6 +551,11 @@ pub fn win_quote(arg: &str) -> String {
 
 /// Windows task name: `<base>-<short account>-<hash>` (v1 `taskName`: task names are machine-wide).
 pub fn task_name(data_dir: &Path, account: &str) -> String {
+    format!("{}-{}", unit_base(data_dir), account_suffix(account))
+}
+
+/// `<short account>-<hash>`, which keeps two accounts' tasks apart (Pen's logon task ends the same way).
+pub(crate) fn account_suffix(account: &str) -> String {
     let short = account
         .rsplit('\\')
         .next()
@@ -569,7 +574,7 @@ pub fn task_name(data_dir: &Path, account: &str) -> String {
     }
     let digest = Sha256::digest(account.to_lowercase().as_bytes());
     let hash: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
-    format!("{}-{name}-{hash}", unit_base(data_dir))
+    format!("{name}-{hash}")
 }
 
 #[cfg(test)]
