@@ -1,20 +1,25 @@
-//! A fence and a launcher for this module's tests.
+//! A fence and a launcher for tests, here and in the crates that ask the fence.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use super::{
-    FenceDecision, FenceScope, FolderList, HostFence, ProgramRefusal, SignInCheck, UnfencedStart,
+    AccountChange, FenceDecision, FenceScope, FolderList, HostFence, InstallHold, ProgramRefusal,
+    SignInCheck, UnfencedStart,
 };
 
 /// Gives the same answers every time and treats `writable` as the only folder agents can change. Only the thread
 /// `fenced` has a session.
-pub(super) struct FixedFence {
+pub struct FixedFence {
     pub decision: FenceDecision,
     pub ports: Vec<u16>,
     pub writable: PathBuf,
     /// The programs GOAT said it updated.
     pub updated: Arc<Mutex<Vec<(String, PathBuf)>>>,
+    /// Something runs behind it, so no install begins.
+    pub is_busy: bool,
+    /// Counted twice for as long as an install holds agents back.
+    pub held: Arc<()>,
 }
 
 impl FixedFence {
@@ -24,6 +29,8 @@ impl FixedFence {
             ports: vec![4949],
             writable: "/nonexistent".into(),
             updated: Arc::default(),
+            is_busy: false,
+            held: Arc::default(),
         }
     }
 
@@ -84,9 +91,18 @@ impl HostFence for FixedFence {
         })
     }
 
-    fn program_updated(&self, name: &str, written: &Path) {
-        let mut updated = self.updated.lock().unwrap();
+    fn accounts_changed(&self, _change: &AccountChange) -> Vec<ProgramRefusal> {
+        Vec::new()
+    }
+
+    fn hold_for_install(&self) -> Option<InstallHold> {
+        (!self.is_busy).then(|| InstallHold::new(self.held.clone()))
+    }
+
+    fn program_updated(&self, name: &str, written: &Path) -> Result<(), ProgramRefusal> {
+        let mut updated = (self.updated.lock()).unwrap_or_else(PoisonError::into_inner);
         updated.push((name.to_owned(), written.to_path_buf()));
+        Ok(())
     }
 
     fn program_installed(&self, _name: &str, written: &Path) -> Result<(), ProgramRefusal> {
@@ -100,7 +116,7 @@ impl HostFence for FixedFence {
 
 /// Writes a shell script that can be started. Under the spawn lock, because a child started at the same moment would
 /// hold the file open for writing, and Linux then refuses to run it.
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 pub(super) fn write_script(path: &Path, body: &str) {
     use std::os::unix::fs::PermissionsExt;
     crate::spawn_guard::create_locked(|| {

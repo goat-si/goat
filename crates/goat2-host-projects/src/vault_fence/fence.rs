@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use goat2_engine_api::private_fs::create_private_dir_all;
 use goat2_engine_api::vault_fence::{
-    FenceDecision, FenceRequest, FenceScope, FenceStartError, FolderList, HostFence,
-    ProgramRefusal, SignInCheck, UnfencedStart,
+    AccountChange, FenceDecision, FenceRequest, FenceScope, FenceStartError, FolderList, HostFence,
+    InstallHold, ProgramRefusal, SignInCheck, UnfencedStart,
 };
 use goat2_sandbox::{FenceUnavailable, VaultFencePolicy};
 
@@ -158,6 +158,23 @@ impl VaultFence {
         }
     }
 
+    /// Whether the list still belongs to this fence. After the setting went off, whoever turns it on makes a new one, and
+    /// nothing from before may be in it.
+    fn keeps_list(&self) -> bool {
+        !self.retired.load(Ordering::SeqCst)
+    }
+
+    /// Reasons are for a person whose agents are held back.
+    fn if_it_matters(&self, answer: Result<(), ProgramRefusal>) -> Result<(), ProgramRefusal> {
+        answer.or_else(|refusal| {
+            if self.holds_nobody_back() {
+                Ok(())
+            } else {
+                Err(refusal)
+            }
+        })
+    }
+
     /// For a start.
     pub(super) fn able(&self) -> Able {
         self.able_on(self.machine.answer())
@@ -276,6 +293,7 @@ impl VaultFence {
         work: &[PathBuf],
         mut start: impl FnMut(&[PathBuf]) -> Result<Option<T>, FenceStartError>,
     ) -> Result<T, FenceStartError> {
+        self.running.check_no_install()?;
         for _ in 0..TRIES {
             let keep = self.programs.let_go_of_unprotected(work).map_err(|error| {
                 FenceStartError::refused(
@@ -313,7 +331,7 @@ impl VaultFence {
             let policy = self.policy_for(records, scope, keep)?;
             let bytes = policy::to_bytes(&policy)?;
             let (request, watch) = FenceRequest::new(records.launcher.clone(), bytes).watched();
-            (self.running).enter_start(policy::fixed(&policy, &[]), watch);
+            (self.running).enter_start(policy::fixed(&policy, &[]), watch)?;
             Ok(Some(request))
         })
     }
@@ -446,14 +464,34 @@ impl HostFence for VaultFence {
         self.programs.account_refusal(account)
     }
 
-    fn program_updated(&self, name: &str, written: &Path) {
-        if let Err(refusal) = self.programs.updated(name, written) {
-            tracing::warn!(%refusal, "an updated program does not count");
+    fn accounts_changed(&self, change: &AccountChange) -> Vec<ProgramRefusal> {
+        if !self.keeps_list() {
+            return Vec::new();
         }
+        let now = (self.config.chosen)();
+        let refusals = self.programs.accounts_changed(&own_path(), change, now);
+        if self.holds_nobody_back() {
+            return Vec::new();
+        }
+        refusals
+    }
+
+    fn hold_for_install(&self) -> Option<InstallHold> {
+        self.running.hold_for_install().map(InstallHold::new)
+    }
+
+    fn program_updated(&self, name: &str, written: &Path) -> Result<(), ProgramRefusal> {
+        if !self.keeps_list() {
+            return Ok(());
+        }
+        self.if_it_matters(self.programs.updated(name, written))
     }
 
     fn program_installed(&self, name: &str, written: &Path) -> Result<(), ProgramRefusal> {
-        self.programs.installed(name, written)
+        if !self.keeps_list() {
+            return Ok(());
+        }
+        self.if_it_matters(self.programs.installed(name, written))
     }
 
     fn is_fenced(&self, thread: &str) -> bool {

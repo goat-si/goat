@@ -15,6 +15,10 @@ use crate::service::runtime_install::{
 };
 
 #[cfg(unix)]
+#[path = "fleet_updater_fence_tests.rs"]
+mod fence_tests;
+
+#[cfg(unix)]
 fn exe(path: &Path, body: &str) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();

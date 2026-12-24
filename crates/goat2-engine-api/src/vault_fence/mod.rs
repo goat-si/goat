@@ -14,6 +14,9 @@
 //!   it does not start one.
 //! - [probe_machine] asks the launcher whether this machine can put up a fence at all.
 //! - [VaultFenceSupport] is a driver's answer for one account.
+//! - [is_from_own_device] says whether a command came from the person's own device, and [Sender] takes that to another
+//!   thread. [AccountChange] is a change of the accounts that GOAT saved.
+//! - [hold_for_install] keeps everything from starting behind the fence while GOAT installs a program.
 //! - [Chosen] is what the settings of all accounts lead to, and [AccountFiles] what one account reads. [leads_to] follows the
 //!   links in its home.
 
@@ -21,30 +24,34 @@ mod account;
 mod command;
 mod error;
 mod links;
+mod own_device;
 pub mod program;
 mod registry;
 mod request;
 mod support;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod test_support;
 mod unfenced;
 mod watch;
 
-pub use account::{AccountFiles, Choice, Chosen, FILES_UNKNOWN, RefusedAccount};
+pub use account::{AccountChange, AccountFiles, Choice, Chosen, FILES_UNKNOWN, RefusedAccount};
 pub use command::{
     FENCE_START_TIMEOUT, FencedCommand, StartingChild, StartingStdChild, is_loader_variable,
     probe_machine,
 };
 pub use error::{FenceFailure, FenceStartError};
 pub use links::leads_to;
+pub use own_device::{Sender, is_from_own_device, run_as_own_device};
 pub use registry::{
-    FenceDecision, FenceScope, FolderList, HostFence, account_refusal, agent_writable, clear,
-    decide, denied_ports, folders, install, installed, is_fenced, program_installed,
-    program_updated, sign_in_check, unfenced_start,
+    FenceDecision, FenceScope, FolderList, HostFence, InstallHold, account_refusal, agent_writable,
+    begin_install, clear, decide, denied_ports, folders, hold_for_install, install, installed,
+    is_fenced, program_installed, program_updated, sign_in_check, unfenced_start,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use registry::{ThreadFence, fence_for_this_thread};
 pub use request::{FenceOutcome, FenceRequest};
 pub use support::VaultFenceSupport;
+#[cfg(any(test, feature = "test-support"))]
+pub use test_support::FixedFence;
 pub use unfenced::{ProgramRefusal, SignInCheck, UnfencedStart};
 pub use watch::StartWatch;

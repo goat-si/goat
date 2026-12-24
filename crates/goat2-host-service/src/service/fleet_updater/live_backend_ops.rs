@@ -1,5 +1,6 @@
 //! `FleetBackend` for the live backend: discovery, probes and applies.
 
+use super::live_backend_fence::FencedUpdate;
 use super::*;
 
 #[async_trait]
@@ -497,6 +498,9 @@ impl FleetBackend for LiveFleetBackend {
         } else {
             None
         };
+        let fenced = FencedUpdate::begin(target, &install).await?;
+        let held =
+            || -> Option<Box<dyn std::any::Any + Send>> { Some(Box::new(fenced.as_ref()?.hold())) };
         let (label, mut out) = if windows {
             // Windows: a native program (node.exe with npm-cli.js, or the CLI's own updater),
             // never a shell (runtime_install_windows).
@@ -510,11 +514,12 @@ impl FleetBackend for LiveFleetBackend {
             // long as another installer may still be waited for.
             let hold: Option<Box<dyn std::any::Any + Send>> = if uses_npm(&install.kind) {
                 let lock_wait = budget.installer_wait(self.update_wait)?;
-                Some(Box::new(self.local_npm_lock(lock_wait).await.map_err(
-                    |e| format!("{} on {} {e}", native.label, where_label(target)),
-                )?))
+                let lock = self.local_npm_lock(lock_wait).await;
+                let lock =
+                    lock.map_err(|e| format!("{} on {} {e}", native.label, where_label(target)))?;
+                Some(Box::new((lock, held())))
             } else {
-                None
+                held()
             };
             let wait = budget.installer_wait(self.update_wait)?;
             let out = self
@@ -539,7 +544,7 @@ impl FleetBackend for LiveFleetBackend {
                 command.script.clone()
             };
             let out = self
-                .run_update_script(target, &entry.runtime, &script, wait)
+                .run_update_script(target, &entry.runtime, &script, wait, held())
                 .await
                 .map_err(|e| format!("{} on {} {e}", command.label, where_label(target)))?;
             (command.label, out)
@@ -555,6 +560,7 @@ impl FleetBackend for LiveFleetBackend {
                     &login_path,
                     windows,
                     budget.installer_wait(self.update_wait),
+                    held(),
                 )
                 .await
         {
@@ -670,6 +676,10 @@ impl FleetBackend for LiveFleetBackend {
         // least on it (#4769).
         moved_forward(&from, &after, version, pinned(&install.kind))
             .map_err(|why| format!("{label} finished, but {} {why}", install.command))?;
+        if let Some(fenced) = fenced {
+            (fenced.finish(&install).await)
+                .map_err(|why| format!("{} is on {after} now. {why}", install.command))?;
+        }
         Ok(ApplyStepOutcome {
             status: FleetApplyItemStatus::Updated,
             from_version: Some(from),

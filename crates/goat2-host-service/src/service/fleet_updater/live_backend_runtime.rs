@@ -112,6 +112,7 @@ impl LiveFleetBackend {
         login_path: &str,
         windows: bool,
         wait: Result<Duration, String>,
+        hold: Option<Box<dyn std::any::Any + Send>>,
     ) -> Option<Result<ScriptOutput, String>> {
         if !windows {
             let retry = runtime_install::claude_direct_retry(install, login_path)?;
@@ -120,7 +121,7 @@ impl LiveFleetBackend {
                 Err(why) => return Some(Err(why)),
             };
             return Some(
-                self.run_update_script(target, &install.row, &retry.script, wait)
+                self.run_update_script(target, &install.row, &retry.script, wait, hold)
                     .await,
             );
         }
@@ -148,7 +149,7 @@ impl LiveFleetBackend {
             install, login_path, &config,
         )?;
         let result = self
-            .run_update_child(target, &install.row, Ok(native.command()), wait, None)
+            .run_update_child(target, &install.row, Ok(native.command()), wait, hold)
             .await;
         // Still running after the wait: the folder stays (in the system temp) for the update using it.
         if result.is_ok() {

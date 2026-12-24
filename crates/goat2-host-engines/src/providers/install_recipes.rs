@@ -380,7 +380,7 @@ pub fn find_installed(recipe: &Recipe, dirs: &[PathBuf]) -> Option<PathBuf> {
 
 // Ownership uses presence before installation, even if every shim is broken.
 // A successful repair must never make a pre-existing install removable.
-fn installed_files<'a>(
+pub(super) fn installed_files<'a>(
     recipe: &'a Recipe,
     dirs: &'a [PathBuf],
 ) -> impl Iterator<Item = PathBuf> + 'a {

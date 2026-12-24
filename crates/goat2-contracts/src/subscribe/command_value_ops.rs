@@ -788,6 +788,16 @@ macro_rules! command_value_ops {
             #[ts(optional)]
             #[schemars(with = "crate::ProviderAccounts")]
             pub provider_accounts: Option<Box<crate::ProviderAccounts>>,
+            /// set_provider_instance: the change is saved, and this is why GOAT does not use something of it while the Vault
+            /// fence is on. A sentence for the person. Absent when everything counts.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "String")]
+            pub provider_notice: Option<String>,
             /// Result of `offload_thread`.
             #[serde(
                 default,

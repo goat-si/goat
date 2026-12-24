@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use goat2_engine_api::vault_fence::{
-    FenceDecision, FenceRequest, FenceScope, FolderList, HostFence, ProgramRefusal, SignInCheck,
-    UnfencedStart, clear, decide, denied_ports, folders, install, installed, is_fenced,
+    AccountChange, FenceDecision, FenceRequest, FenceScope, FolderList, HostFence, InstallHold,
+    ProgramRefusal, SignInCheck, UnfencedStart, clear, decide, denied_ports, folders, install,
+    installed, is_fenced,
 };
 
 struct Fence(FenceRequest);
@@ -41,7 +42,15 @@ impl HostFence for Fence {
     fn account_refusal(&self, _account: &str) -> Option<ProgramRefusal> {
         None
     }
-    fn program_updated(&self, _name: &str, _written: &Path) {}
+    fn accounts_changed(&self, _change: &AccountChange) -> Vec<ProgramRefusal> {
+        Vec::new()
+    }
+    fn hold_for_install(&self) -> Option<InstallHold> {
+        Some(InstallHold::new(()))
+    }
+    fn program_updated(&self, _name: &str, _written: &Path) -> Result<(), ProgramRefusal> {
+        Ok(())
+    }
     fn program_installed(&self, _name: &str, _written: &Path) -> Result<(), ProgramRefusal> {
         Ok(())
     }

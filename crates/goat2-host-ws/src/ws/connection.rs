@@ -3,6 +3,7 @@
 use super::flow_marks::FlowMarks;
 use super::writer::{Written, count_written, wire_len, write_queued};
 use super::*;
+use goat2_engine_api::vault_fence::run_as_own_device;
 
 mod dispatch;
 mod dispatch_rest;
@@ -675,7 +676,14 @@ pub(super) async fn connection(
                         // Codex lifecycle hook discovery and trust updates: served directly through WsHost,
                         // outside the command lock (remote-addressed frames were already forwarded above).
                         let frame = match codex_hooks::take_frame(frame) {
-                            Ok(taken) => { let (tx, host) = (tx.clone(), app.host.clone()); tokio::spawn(async move { send(&tx, codex_hooks::serve(&*host, taken).await) }); continue; }
+                            Ok(taken) => {
+                                let (tx, host) = (tx.clone(), app.host.clone());
+                                tokio::spawn(async move {
+                                    let served = codex_hooks::serve(&*host, taken);
+                                    send(&tx, if own_device { run_as_own_device(served).await } else { served.await })
+                                });
+                                continue;
+                            }
                             Err(frame) => frame,
                         };
                         // Forge & Git status reads (P3-G): answered outside the command lock.
@@ -720,6 +728,7 @@ pub(super) async fn connection(
                             let machine_check_sender = matches!(frame, ClientFrame::MachineCheck { .. }).then(|| sealed_sender.clone());
                             let sealed_sender = matches!(frame, ClientFrame::OpenSecretIntake { .. } | ClientFrame::AnswerSecretEnvelope { .. } | ClientFrame::RemoteVault { .. })
                                 .then(|| sealed_sender.clone());
+                            let marked = own_device && remote_settings::needs_own_device(&frame);
                             let refused_pick = !own_device && matches!(&frame, ClientFrame::AnswerSecretRequest { answer, .. } if answer.picks_saved_item());
                             tokio::spawn(async move {
                                 let run_cmd = async {
@@ -740,6 +749,10 @@ pub(super) async fn connection(
                                     } else {
                                         Box::pin(execute).await
                                     }
+                                };
+                                // This is the only place that knows it, and nothing that the command spawns has the mark.
+                                let run_cmd = async move {
+                                    if marked { run_as_own_device(Box::pin(run_cmd)).await } else { run_cmd.await }
                                 };
                                 // A phone's command carries the phone's live authority (GOAT 1 #3148): a message to
                                 // another machine reads it again right before it leaves this host.

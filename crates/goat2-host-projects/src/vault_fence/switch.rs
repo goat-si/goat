@@ -213,6 +213,10 @@ impl Switch {
     /// Whether a new fence was installed.
     fn set(&mut self, is_on: bool) -> bool {
         if !is_on {
+            // First, so that nobody writes to the list any more.
+            if let Some(fence) = &self.fence {
+                fence.retire();
+            }
             // Whoever turns it on again gets a new list, except for the homes that agents could write to.
             Programs::forget(&self.config.data_dir);
             self.clear();

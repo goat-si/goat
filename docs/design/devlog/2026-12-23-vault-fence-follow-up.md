@@ -202,6 +202,21 @@ Open:
   settings name by a full path are written down before the login shell runs, names after it, on the `PATH` it gives. An
   account that leads to something agents can change is refused by name, and so is one whose driver does not say which files
   it reads (all but Codex and Claude) and a Codex account in the Keychain that shares its home with one that runs fenced.
+- [x] **Only the person changes what an account runs or reads.** While the setting is on, a new program, home, argument,
+  variable or address of an account is saved only when it came from the window of this computer
+  (`crates/goat2-host-engines/src/providers/fence_change.rs`). The socket marks such a command
+  (`crates/goat2-engine-api/src/vault_fence/own_device.rs`). Linked machines, browsers behind a proxy and agent tools are
+  refused with a reason. The change counts at once, and the answer says why when it does not. A phone could not change
+  accounts before either.
+- [x] **Installs and updates by GOAT.** Nothing fenced runs or starts meanwhile, and afterwards the program counts again. A new one
+  counts when the person started the install on this computer. This covers the installers of the providers page and the
+  update of the command line tools in the fleet updater.
+- [ ] **The command line tool counts as the window of this computer**, because it reads the host's token from `host.json`. A
+  fenced agent can read neither that file nor reach the port. An agent without the fence can do both.
+- [ ] An MCP server that a linked machine adds to this one's settings names a command, and nothing checks it. A session of Claude
+  on macOS would start it without the fence.
+- [ ] What GOAT installs for an ACP agent from the registry is not written down. Those agents do not run without the fence
+  once sessions of other providers are refused.
 - [ ] **What the settings files of Codex and Claude name themselves** is not followed: a hook, an MCP server, `notify` or a
   `-c` launch argument can start a script that lies where agents work. The files are protected, that script is not.
 - [ ] **Git in a start without the fence.** `~/.gitconfig`, `~/.config/git` and `.git/config` in the work folder can name

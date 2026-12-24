@@ -233,7 +233,7 @@ impl VaultFence {
             let policy = policy::build(records, &self.ports(), keep, &places)?;
             let fixed = policy::fixed(&policy, &[]);
             let lease = SessionLease {
-                entry: (self.running).enter_session(input.thread, fixed, cache.clone()),
+                entry: (self.running).enter_session(input.thread, fixed, cache.clone())?,
                 retired: self.retired.clone(),
                 records: records.clone(),
                 installation: installation.clone(),

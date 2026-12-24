@@ -38,7 +38,7 @@ pub enum ProgramRefusal {
     },
     /// `reason` is a clause that names the setting and holds none of its values.
     #[error(
-        "GOAT does not start the account {account} without the Vault fence, because {reason}. Once that is no longer so, turn the Vault fence off and on again."
+        "GOAT does not start the account {account} without the Vault fence, because {reason}. Change that setting, or turn the Vault fence off and on again once that is no longer so."
     )]
     Account { account: String, reason: String },
 }

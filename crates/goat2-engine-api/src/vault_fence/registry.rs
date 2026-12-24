@@ -1,9 +1,13 @@
 //! What the host knows about the fence, for every part of GOAT that starts or opens something.
 
+use std::any::Any;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock};
+use std::time::Duration;
 
-use super::{FenceRequest, FenceStartError, ProgramRefusal, SignInCheck, UnfencedStart};
+use super::{
+    AccountChange, FenceRequest, FenceStartError, ProgramRefusal, SignInCheck, UnfencedStart,
+};
 
 /// What a start outside an agent session is for. The files that run decide, whoever asked for the start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,11 +107,25 @@ pub trait HostFence: Send + Sync {
     /// [Self::sign_in_check], which know nothing about accounts.
     fn account_refusal(&self, account: &str) -> Option<ProgramRefusal>;
 
+    /// The settings of accounts changed and are saved. What a person chose is written down now, with the rules for what was
+    /// there when the fence was turned on, and the refusals of accounts are worked out again.
+    ///
+    /// Gives the reasons why something of the changed accounts does not count. Reads files and looks at programs.
+    fn accounts_changed(&self, change: &AccountChange) -> Vec<ProgramRefusal>;
+
+    /// Keep everything from starting behind the fence for as long as the result, or a copy of it, is held. None when
+    /// something runs there now.
+    ///
+    /// GOAT holds this while it installs, updates or removes a provider's program. Otherwise a session could change the file
+    /// and end before [Self::program_installed] or [Self::program_updated] is called, and nobody would know.
+    fn hold_for_install(&self) -> Option<InstallHold>;
+
     /// GOAT itself updated the provider's program `name` and wrote it to `written`. Without this call, a program that was
     /// away for a moment is not used again, because an agent could have put another one there.
     ///
-    /// While something runs that could change the program, it does not count. GOAT has to write it again after that.
-    fn program_updated(&self, name: &str, written: &Path);
+    /// It counts only when the name stood for this place before. While something runs that could change the program, it does
+    /// not count. GOAT has to write it again after that.
+    fn program_updated(&self, name: &str, written: &Path) -> Result<(), ProgramRefusal>;
 
     /// A person installed the provider's program `name`, and it is at `written`. From now on the name stands for it. Only for
     /// what a person asked for, never for what an agent did. Refused while something runs that could change the program, and
@@ -117,6 +135,22 @@ pub trait HostFence: Send + Sync {
     /// Whether a session of `thread` runs behind the fence, from the moment its request exists until the host lets go of
     /// the session. That includes a session from before the setting went off and on again.
     fn is_fenced(&self, thread: &str) -> bool;
+}
+
+/// See [HostFence::hold_for_install]. The last copy that is dropped lets agents start again, also when a task panics.
+#[derive(Clone)]
+pub struct InstallHold(#[allow(dead_code, reason = "it is only held")] Arc<dyn Any + Send + Sync>);
+
+impl InstallHold {
+    pub fn new(held: impl Any + Send + Sync) -> Self {
+        Self(Arc::new(held))
+    }
+}
+
+impl std::fmt::Debug for InstallHold {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InstallHold").finish_non_exhaustive()
+    }
 }
 
 type Installed = Option<Arc<dyn HostFence>>;
@@ -203,11 +237,47 @@ pub fn account_refusal(account: &str) -> Option<ProgramRefusal> {
     installed().and_then(|fence| fence.account_refusal(account))
 }
 
-/// [HostFence::program_updated]. Without a fence there is no list of programs to keep.
-pub fn program_updated(name: &str, written: &Path) {
-    if let Some(fence) = installed() {
-        fence.program_updated(name, written);
+/// How often [hold_for_install] looks again.
+const PAUSE: Duration = Duration::from_millis(50);
+
+/// [HostFence::hold_for_install] of `fence`. What runs there now gets until `limit` to end, because GOAT's own checks of
+/// versions and sign-ins are over in a moment. None when something still runs after that.
+pub async fn hold_for_install(fence: &dyn HostFence, limit: Duration) -> Option<InstallHold> {
+    let deadline = tokio::time::Instant::now() + limit;
+    loop {
+        if let Some(hold) = fence.hold_for_install() {
+            return Some(hold);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return None;
+        }
+        tokio::time::sleep(PAUSE).await;
     }
+}
+
+/// How long an install waits for GOAT's own checks of versions and sign-ins. A session takes longer, and a command waits
+/// here, so the person hears soon that one is in the way.
+const INSTALL_WAIT: Duration = Duration::from_secs(2);
+
+/// Keep agents from starting while GOAT changes the program of `name`, or say why it cannot be changed now. Ok(None)
+/// without a fence.
+pub async fn begin_install(
+    name: &str,
+) -> Result<Option<(Arc<dyn HostFence>, InstallHold)>, String> {
+    let Some(fence) = installed() else {
+        return Ok(None);
+    };
+    match hold_for_install(&*fence, INSTALL_WAIT).await {
+        Some(hold) => Ok(Some((fence, hold))),
+        None => Err(format!(
+            "Agent sessions or scripts are still running behind the Vault fence, and they could change {name} while GOAT installs, updates or removes it. Stop them or wait until they are done, then try again."
+        )),
+    }
+}
+
+/// [HostFence::program_updated]. Without a fence there is no list of programs to keep.
+pub fn program_updated(name: &str, written: &Path) -> Result<(), ProgramRefusal> {
+    installed().map_or(Ok(()), |fence| fence.program_updated(name, written))
 }
 
 /// [HostFence::program_installed]. Without a fence there is no list of programs to add it to.

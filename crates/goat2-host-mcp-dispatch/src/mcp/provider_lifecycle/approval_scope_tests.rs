@@ -56,7 +56,7 @@ fn ready_probe() -> ProviderProbeResult {
     }
 }
 
-async fn make_test_host() -> (Host, FakeEngine, tempfile::TempDir) {
+pub(super) async fn make_test_host() -> (Host, FakeEngine, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
     let opts = HostOptions {

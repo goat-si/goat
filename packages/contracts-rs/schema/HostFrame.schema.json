@@ -9031,6 +9031,10 @@
           "$ref": "#/$defs/ProviderAccounts",
           "description": "Result of patch_provider_accounts: the driver's account settings right after the edit."
         },
+        "providerNotice": {
+          "description": "set_provider_instance: the change is saved, and this is why GOAT does not use something of it while the Vault\nfence is on. A sentence for the person. Absent when everything counts.",
+          "type": "string"
+        },
         "publishRepository": {
           "$ref": "#/$defs/PublishRepositoryResult",
           "description": "Result of `publish_repository`. Absent-only; null is invalid."

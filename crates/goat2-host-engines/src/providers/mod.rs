@@ -163,7 +163,11 @@ pub mod cloud_accounts;
 pub mod codex_hooks;
 mod entries;
 mod fence_arguments;
+mod fence_change;
 pub mod fence_choices;
+mod fence_install;
+#[cfg(all(test, unix))]
+mod fence_support_tests;
 pub mod install_recipes;
 mod instances;
 mod launch;
@@ -372,6 +376,8 @@ pub enum ProviderRefusal {
     DriverUnavailable(String),
     /// The driver does not offer this (EngineError::Unsupported).
     NotAvailable(String),
+    /// Whoever sent it may not do this, or not now.
+    NotAllowed(String),
     Invalid(String),
     Internal(String),
 }

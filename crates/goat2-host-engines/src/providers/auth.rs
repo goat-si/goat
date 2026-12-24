@@ -1,6 +1,7 @@
 //! Provider sign-in and install: starting, answering, cancelling and signing out of a driver's
 //! sign-in, running its install recipe, and recording the states the drivers report.
 
+use super::fence_install::FencedInstall;
 use super::*;
 
 impl Providers {
@@ -182,6 +183,7 @@ impl Providers {
                 secrets.insert(instance_id.to_owned(), config_secrets);
                 (instances, previous_secrets, secrets, state.settings_version)
             };
+            self.check_sign_in_values(&instances, &secrets)?;
             self.commit_secrets_and_instances_wal(
                 &previous_secrets,
                 &secrets,
@@ -329,14 +331,15 @@ impl Providers {
     }
 
     /// Apply a provider instance update, wrapping Antigravity auth/storage changes in an
-    /// auth-transition barrier so active sessions are stopped before config mutates.
+    /// auth-transition barrier so active sessions are stopped before config mutates. The answer is the one of
+    /// [Self::set_instance].
     pub async fn set_instance_with_auth_barrier(
         &self,
         host: &dyn ProvidersHost,
         instance: ProviderInstance,
         config: &goat2_contracts::ProviderConfigPatch,
         environment: &[goat2_contracts::ProviderEnvironmentPatch],
-    ) -> Result<(), ProviderRefusal> {
+    ) -> Result<Option<String>, ProviderRefusal> {
         let id = instance.instance_id.clone();
         let needs_barrier =
             crate::providers::settings::is_antigravity_auth_patch(&instance.driver, config);
@@ -806,6 +809,7 @@ impl Providers {
             return Ok(running);
         }
         let (tx, rx) = mpsc::unbounded_channel();
+        let fenced;
         let state = match self.install_recipe(&instance, factory.as_ref()) {
             Some(recipe) => {
                 // A repair goes into the npm install the check found, when it is provably one.
@@ -819,22 +823,29 @@ impl Providers {
                 if let Some(why) = install_recipes::reinstall_refusal(recipe, known.is_some()) {
                     return Err(ProviderRefusal::Invalid(why));
                 }
-                install_recipes::start_for_host(
-                    &self.recipe_installs,
-                    recipe,
-                    install_recipes::repair_prefix(recipe, found.as_deref()),
-                    tx,
-                )
-                .map_err(ProviderRefusal::Internal)?
+                let prefix = install_recipes::repair_prefix(recipe, found.as_deref());
+                fenced = FencedInstall::begin(recipe.display_name, Some(recipe), prefix.as_deref())
+                    .await?;
+                install_recipes::start_for_host(&self.recipe_installs, recipe, prefix, tx)
+                    .map_err(ProviderRefusal::Internal)?
             }
-            None => bounded(factory.install_start(None, tx)).await?,
+            None => {
+                fenced = FencedInstall::begin(&instance.driver, None, None).await?;
+                bounded(factory.install_start(None, tx)).await?
+            }
+        };
+        let (state, rx) = match &fenced {
+            Some(fenced) => (FencedInstall::warn(state), fenced.until_done(rx)),
+            None => (state, rx),
         };
         self.record_install(host, &instance.driver, state.clone())?;
         let watching = host.clone_host();
         let driver = instance.driver.clone();
         let operation = state.operation_id.clone();
         let task =
-            tokio::spawn(async move { watch_install(watching, driver, operation, rx).await });
+            tokio::spawn(
+                async move { watch_install(watching, driver, operation, rx, fenced).await },
+            );
         host.track(&task);
         Ok(state)
     }
@@ -1085,10 +1096,18 @@ pub(super) async fn watch_install(
     driver: String,
     operation_id: Option<String>,
     mut rx: mpsc::UnboundedReceiver<ProviderInstallState>,
+    mut fenced: Option<FencedInstall>,
 ) {
-    while let Some(state) = rx.recv().await {
+    while let Some(mut state) = rx.recv().await {
         let providers = host.providers();
         let succeeded = state.phase == ProviderInstallPhase::Succeeded;
+        // Before the check below starts the program.
+        if install_terminal(&state.phase)
+            && let Some(fenced) = fenced.take()
+            && let Some(note) = fenced.finish(&state).await
+        {
+            state.message = Some(note);
+        }
         let finished = succeeded.then(|| state.clone());
         // Same rule as sign-in: a terminal install state is never replaced by a running phase
         // queued before it.

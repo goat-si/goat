@@ -49,7 +49,8 @@ fn on_without_claude(host: &Host) -> Arc<VaultFence> {
 /// GOAT writes the program again.
 fn update(host: &Host, fence: &VaultFence) {
     file(&claude(host), "native");
-    fence.program_updated("claude", &claude(host));
+    // Whether it counts is what the tests ask.
+    let _ = fence.program_updated("claude", &claude(host));
 }
 
 fn agents_running(host: &Host) -> ProgramRefusal {
@@ -302,7 +303,7 @@ fn a_program_claimed_while_a_start_is_decided_is_protected_from_it() {
         let (claimed, was_claimed) = std::sync::mpsc::channel();
         *host.running.before_next.lock().unwrap() = Some(Box::new(move || {
             file(&program, "native");
-            other.program_updated("claude", &program);
+            other.program_updated("claude", &program).unwrap();
             let _ = claimed.send(other.unfenced_start(&program, &[], None).is_ok());
         }));
         let (mut started, mut decided) = (None, None);

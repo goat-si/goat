@@ -45,6 +45,7 @@ mod entries;
 mod fleet_hub;
 mod live_backend;
 mod live_backend_feed;
+mod live_backend_fence;
 mod live_backend_guard;
 mod live_backend_home;
 mod live_backend_ops;

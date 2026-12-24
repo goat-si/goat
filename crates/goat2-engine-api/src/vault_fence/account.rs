@@ -12,12 +12,14 @@ pub struct Choice {
     pub path: PathBuf,
     /// The setting it comes from, in words for a person, for example “the program path of the account Work”.
     pub source: String,
+    /// The id of the provider instance whose setting it is. None for a variable that GOAT was started with.
+    pub account: Option<String>,
 }
 
 /// What a person chose in the settings, and what GOAT knows about its providers.
 ///
 /// It is made from files that also hold secrets. Nothing in it is a value from them, except a path that a setting names.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Chosen {
     /// The programs that GOAT looks for by name on `PATH`.
     pub names: Vec<String>,
@@ -42,6 +44,16 @@ impl RefusedAccount {
     pub fn is_about(&self, account: &str) -> bool {
         self.account.as_deref().is_none_or(|own| own == account)
     }
+}
+
+/// A change of the provider accounts that GOAT just saved.
+#[derive(Debug, Clone, Default)]
+pub struct AccountChange {
+    /// The accounts that are new, gone or have other settings now. What was said about them before no longer counts.
+    pub accounts: Vec<String>,
+    /// What a person on their own device chose with this change: only what the settings did not name before. None when the
+    /// change came from somewhere else. Then nothing is trusted because of it.
+    pub chosen: Option<Chosen>,
 }
 
 /// The answer for a driver that nobody has looked at yet.

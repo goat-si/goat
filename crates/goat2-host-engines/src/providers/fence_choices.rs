@@ -29,6 +29,7 @@ use goat2_engine_sdk::PiProfile;
 use super::fence_arguments::{Named, of_command, of_node_options};
 use super::install_recipes::RECIPES;
 use super::launch::planned_target;
+use super::saved::Secrets;
 use super::{ACP_REGISTRY, FILE, HOMES, ProviderInstance, saved, settings, valid_instance_id};
 
 /// A program that the environment of this host names for a driver, such as `GOAT2_CODEX_BIN`.
@@ -71,6 +72,7 @@ pub fn chosen(data_dir: &Path, host_programs: &[HostProgram]) -> Chosen {
             chosen.programs.push(Choice {
                 path: program.clone(),
                 source: format!("the variable {variable} that GOAT was started with"),
+                account: None,
             });
         }
     }
@@ -88,20 +90,45 @@ pub fn chosen(data_dir: &Path, host_programs: &[HostProgram]) -> Chosen {
         }
     };
     saved::add_default_slots(&mut saved.instances, built_in_drivers());
-    let values = |instance: &ProviderInstance| match &saved.secrets {
+    for account in accounts(data_dir, host_programs, &saved.instances, &saved.secrets) {
+        account.add_to(&mut chosen);
+    }
+    chosen
+}
+
+fn accounts(
+    data_dir: &Path,
+    host_programs: &[HostProgram],
+    instances: &[ProviderInstance],
+    secrets: &Result<Secrets, &'static str>,
+) -> Vec<Account> {
+    let values = |instance: &ProviderInstance| match secrets {
         Ok(secrets) => Ok(secrets.get(&instance.instance_id)),
         Err(reason) => Err(*reason),
     };
-    let mut accounts: Vec<Account> = (saved.instances.iter())
+    let mut accounts: Vec<Account> = (instances.iter())
         // No start uses another id.
         .filter(|instance| valid_instance_id(&instance.instance_id))
         .map(|instance| Account::read(data_dir, host_programs, instance, values(instance)))
         .collect();
     refuse_shared_homes(&mut accounts);
-    for account in accounts {
+    accounts
+}
+
+/// What each of `instances` leads to, by its id. The variables that this host was started with are not looked at, because no
+/// change of a setting touches them. For comparing two states of the settings at one moment.
+pub(super) fn by_account(
+    data_dir: &Path,
+    instances: &[ProviderInstance],
+    secrets: Secrets,
+) -> BTreeMap<String, Chosen> {
+    let accounts = accounts(data_dir, &[], instances, &Ok(secrets));
+    let each = accounts.into_iter().map(|account| {
+        let (id, mut chosen) = (account.id.clone(), Chosen::default());
         account.add_to(&mut chosen);
-    }
-    chosen
+        (id, chosen)
+    });
+    each.collect()
 }
 
 /// The drivers this host is built with, which all have a default account.
@@ -352,6 +379,7 @@ impl Account {
             let choice = |(path, words)| Choice {
                 path,
                 source: format!("{words} of the account {name}"),
+                account: Some(id.clone()),
             };
             list.into_iter().map(choice).collect::<Vec<_>>()
         };

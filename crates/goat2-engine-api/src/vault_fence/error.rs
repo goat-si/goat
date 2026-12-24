@@ -26,6 +26,10 @@ pub enum FenceFailure {
     )]
     AlreadyUsed,
     #[error(
+        "GOAT is installing, updating or removing a provider's program, and nothing starts behind the Vault fence until that is done. Try again then."
+    )]
+    InstallRuns,
+    #[error(
         "Agents can change {}, so GOAT does not start it while the Vault fence is on.",
         .program.display()
     )]
@@ -43,6 +47,7 @@ impl FenceFailure {
             Self::UnexpectedAnswer => "launcher_unexpected_answer",
             Self::NotConfirmed => "not_confirmed",
             Self::AlreadyUsed => "request_already_used",
+            Self::InstallRuns => "provider_install_runs",
             Self::AgentWritable { .. } => "program_agent_writable",
         }
     }

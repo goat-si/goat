@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use goat2_engine_api::vault_fence::StartWatch;
+use goat2_engine_api::vault_fence::{FenceFailure, FenceStartError, StartWatch};
 use tokio::sync::watch;
 
 use super::reach::Fixed;
@@ -28,6 +28,8 @@ pub struct Running {
 struct Entries {
     next: u64,
     all: BTreeMap<u64, Entry>,
+    /// How many installs by GOAT hold everything else back ([Running::hold_for_install]).
+    installs: usize,
 }
 
 struct Entry {
@@ -71,7 +73,9 @@ impl Running {
         self.entries.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn enter(&self, fixed: Fixed, kind: Kind) -> (u64, Arc<Fixed>) {
+    /// Refused while GOAT installs something. That is asked under the same lock as in [Self::hold_for_install], so either
+    /// the install sees this entry or this sees the install.
+    fn enter(&self, fixed: Fixed, kind: Kind) -> Result<(u64, Arc<Fixed>), FenceStartError> {
         #[cfg(all(test, unix))]
         {
             let run = self.before_next.lock().unwrap().take();
@@ -79,6 +83,9 @@ impl Running {
         }
         let fixed = Arc::new(fixed);
         let mut entries = self.entries();
+        if entries.installs > 0 {
+            return Err(FenceFailure::InstallRuns.into());
+        }
         let id = entries.next;
         entries.next += 1;
         let entry = Entry {
@@ -86,7 +93,27 @@ impl Running {
             kind,
         };
         entries.all.insert(id, entry);
-        (id, fixed)
+        Ok((id, fixed))
+    }
+
+    /// Whether something may start now, before anything is made for it. [Self::enter] has the last word.
+    pub(super) fn check_no_install(&self) -> Result<(), FenceStartError> {
+        if self.entries().installs > 0 {
+            return Err(FenceFailure::InstallRuns.into());
+        }
+        Ok(())
+    }
+
+    /// Keep everything out until the result is dropped. None when something runs. It belongs to the process like the list, so
+    /// it also holds back a fence that is made meanwhile.
+    pub(super) fn hold_for_install(self: &Arc<Self>) -> Option<RunningInstall> {
+        self.let_go_of_ended();
+        let mut entries = self.entries();
+        if !entries.all.is_empty() {
+            return None;
+        }
+        entries.installs += 1;
+        Some(RunningInstall(self.clone()))
     }
 
     /// A session of `thread`, for as long as the result is held.
@@ -95,25 +122,29 @@ impl Running {
         thread: &str,
         fixed: Fixed,
         cache: PathBuf,
-    ) -> SessionEntry {
+    ) -> Result<SessionEntry, FenceStartError> {
         let kind = Kind::Session {
             thread: thread.to_owned(),
             cache: cache.clone(),
         };
-        let (id, fixed) = self.enter(fixed, kind);
-        SessionEntry {
+        let (id, fixed) = self.enter(fixed, kind)?;
+        Ok(SessionEntry {
             running: self.clone(),
             id,
             fixed,
             cache,
-        }
+        })
     }
 
     /// A start outside a session, until `watch` is over.
-    pub(super) fn enter_start(&self, fixed: Fixed, watch: StartWatch) {
+    pub(super) fn enter_start(
+        &self,
+        fixed: Fixed,
+        watch: StartWatch,
+    ) -> Result<(), FenceStartError> {
         // So that the list does not grow while nobody asks.
         self.let_go_of_ended();
-        self.enter(fixed, Kind::Start(watch));
+        self.enter(fixed, Kind::Start(watch)).map(drop)
     }
 
     /// Take the starts from the list whose program has ended.
@@ -169,6 +200,16 @@ impl Running {
         while let Err(_elapsed) = tokio::time::timeout(PAUSE, seen.changed()).await {
             self.let_go_of_ended();
         }
+    }
+}
+
+/// An install by GOAT. Dropping it lets agents start again, whatever became of the install.
+#[derive(Debug)]
+pub(super) struct RunningInstall(Arc<Running>);
+
+impl Drop for RunningInstall {
+    fn drop(&mut self) {
+        self.0.entries().installs -= 1;
     }
 }
 

@@ -22,7 +22,7 @@ fn without_a_fence_every_answer_is_the_one_from_before() {
     assert_eq!(unfenced_start(Path::new("claude"), &arguments), Ok(None));
     let check = sign_in_check(Path::new("claude"), &arguments);
     assert!(check.unwrap().is_none());
-    program_updated("claude", planted);
+    assert_eq!(program_updated("claude", planted), Ok(()));
     assert_eq!(program_installed("claude", planted), Ok(()));
     assert!(!is_fenced("fenced"));
     assert_eq!(account_refusal("refused"), None);
@@ -52,7 +52,7 @@ fn an_installed_fence_answers_about_programs_and_threads() {
     for word in ["sessions", "scripts", "/nonexistent/claude"] {
         assert!(refused.to_string().contains(word), "{refused}");
     }
-    program_updated("claude", program);
+    assert_eq!(program_updated("claude", program), Ok(()));
     let expected = ("claude".to_owned(), program.to_path_buf());
     assert_eq!(*updated.lock().unwrap(), [expected]);
     assert!(is_fenced("fenced") && !is_fenced("other"));

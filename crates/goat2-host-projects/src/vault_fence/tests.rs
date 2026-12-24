@@ -12,8 +12,10 @@ use super::records::HostEnv;
 use super::{FenceConfig, Running, SessionFence, SessionInput, VaultFence};
 
 pub(super) mod binaries;
+mod changes;
 mod decisions;
 mod homes;
+mod installs;
 mod program_starts;
 mod repositories;
 mod running;
@@ -154,6 +156,7 @@ pub(super) fn chosen(path: &Path) -> super::Choice {
     super::Choice {
         path: path.to_path_buf(),
         source: format!("the setting for {name}"),
+        account: None,
     }
 }
 

@@ -278,12 +278,15 @@ fn an_update_by_goat_itself_keeps_the_program() {
     let start = || fence.unfenced_start(Path::new("claude"), &[], Some(&path));
     assert!(start().is_err());
     // At another place GOAT wrote, and here somebody else may have.
-    fence.program_updated("claude", &host.home.join("npm/bin/claude"));
+    let elsewhere = host.home.join("npm/bin/claude");
+    assert!(fence.program_updated("claude", &elsewhere).is_err());
     assert!(start().is_err());
-    fence.program_updated("claude", &found);
+    fence.program_updated("claude", &found).unwrap();
     assert_eq!(start().unwrap().unwrap().program, found);
     // A name that was never written down does not come in this way.
-    fence.program_updated("grok", &host.home.join(".local/bin/grok"));
+    let grok = host.home.join(".local/bin/grok");
+    let refused = fence.program_updated("grok", &grok).unwrap_err();
+    assert!(matches!(refused, ProgramRefusal::NotRecorded { .. }));
     fence
         .unfenced_start(Path::new("grok"), &[], Some(&path))
         .unwrap_err();

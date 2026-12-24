@@ -151,6 +151,11 @@ impl State {
         Some(&self.recorded.as_ref()?.names.get(name)?.path)
     }
 
+    /// Whether an account names this file by its full path.
+    fn is_program(&self, path: &Path) -> bool {
+        (self.recorded.as_ref()).is_some_and(|all| all.programs.contains_key(path))
+    }
+
     /// Everything on the list. The interpreters come first, because a script needs its own to be protected.
     fn entries(&self) -> Vec<(Kind, PathBuf)> {
         let Some(all) = &self.recorded else {
@@ -479,10 +484,11 @@ impl Programs {
     pub(super) fn updated(&self, name: &str, written: &Path) -> Result<(), ProgramRefusal> {
         let mut state = self.state();
         let is_there = |path: Option<&PathBuf>| path.is_some_and(|path| path == written);
-        if !is_there(state.name(name)) && !is_there(state.lost.get(name)) {
-            return Ok(());
+        let is_named = is_there(state.name(name)) || is_there(state.lost.get(name));
+        if !is_named && !state.is_program(written) {
+            return Err(ProgramRefusal::NotRecorded { name: name.into() });
         }
-        self.written(&mut state, name, written)
+        self.written(&mut state, is_named.then_some(name), written)
     }
 
     /// A person installed the program `name`, and it is at `written`.
@@ -493,14 +499,25 @@ impl Programs {
                 reason: "it is not the name of a program".into(),
             });
         }
-        self.written(&mut self.state(), name, written)
+        self.written(&mut self.state(), Some(name), written)
     }
 
-    fn written(&self, state: &mut State, name: &str, path: &Path) -> Result<(), ProgramRefusal> {
-        let kind = Kind::Name(name.to_owned());
-        let refusal = self.write_down(state, kind, path.to_path_buf());
+    /// An account can name the same file by its full path. That entry follows the new file as well.
+    fn written(
+        &self,
+        state: &mut State,
+        name: Option<&str>,
+        path: &Path,
+    ) -> Result<(), ProgramRefusal> {
+        let by_path = state.is_program(path).then_some(Kind::Program);
+        let mut answer = Ok(());
+        for kind in (name.map(|name| Kind::Name(name.to_owned())).into_iter()).chain(by_path) {
+            if let Some(refusal) = self.write_down(state, kind, path.to_path_buf()) {
+                answer = Err(refusal);
+            }
+        }
         self.save_or_warn(state);
-        refusal.map_or(Ok(()), Err)
+        answer
     }
 
     /// Find `program`, a name or a full path, and those of its arguments that name a script or program. What agents could
@@ -523,7 +540,7 @@ impl Programs {
         Ok(found)
     }
 
-    fn claim_one(
+    pub(super) fn claim_one(
         &self,
         look: &Look,
         state: &State,

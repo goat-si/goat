@@ -77,7 +77,7 @@ impl Programs {
             .map_err(|refusal| state.name_the_setting(home, refusal))
     }
 
-    fn home_counts(&self, state: &State, home: &Path) -> Result<(), ProgramRefusal> {
+    pub(super) fn home_counts(&self, state: &State, home: &Path) -> Result<(), ProgramRefusal> {
         self.check_unwritten(state, home)?;
         if self.is_closed_to_agents(home) {
             return Ok(());

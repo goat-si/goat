@@ -105,6 +105,7 @@ fn a_bare_name_from_a_setting_stands_for_the_program_that_was_found_first() {
     let of = |name: &str, setting: &str| Choice {
         path: name.into(),
         source: setting.to_owned(),
+        account: None,
     };
     host.chosen.programs = vec![
         of("my-agent", "the command of Work"),
@@ -135,6 +136,7 @@ fn a_setting_is_named_once() {
     let of = |setting: &str| Choice {
         path: program.clone(),
         source: setting.to_owned(),
+        account: None,
     };
     host.chosen.programs = vec![of("the path of Work"), of("the path of Home")];
     let fence = first_step(&host);

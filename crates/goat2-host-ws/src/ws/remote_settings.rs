@@ -300,6 +300,19 @@ pub(in crate::ws) fn vault_fence_refusal(
     Some(HostFrame::command_err(req_id.clone(), error))
 }
 
+/// Whether a command from the person's own device carries the mark that says so. Only those do whose answer depends on it.
+/// Others can run code that an agent wrote in the same task, such as the tool call of an app view, which must not have it.
+pub(in crate::ws) fn needs_own_device(frame: &ClientFrame) -> bool {
+    matches!(
+        frame,
+        ClientFrame::SetProviderInstance { .. }
+            | ClientFrame::DeleteProviderInstance { .. }
+            | ClientFrame::ProviderInstallStart { .. }
+            | ClientFrame::UpdateProvider { .. }
+            | ClientFrame::ImportFromDev { .. }
+    )
+}
+
 /// Ready remote Fleet Hub owner for auto-forwarding an unaddressed local UI `CreateBot` (#6827).
 fn remote_hub_for_create_bot(host: &dyn WsHost) -> Option<MachineRef> {
     let status = host.host_status()?;

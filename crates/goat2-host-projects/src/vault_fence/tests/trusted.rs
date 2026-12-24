@@ -129,6 +129,7 @@ fn a_refusal_names_the_setting() {
     let of = |path: &Path, setting: &str| Choice {
         path: path.to_path_buf(),
         source: setting.to_owned(),
+        account: None,
     };
     // None of them is there when the setting is turned on.
     host.chosen.programs = vec![
@@ -296,9 +297,9 @@ fn a_protected_program_that_is_replaced_while_something_runs_does_not_count() {
             let new = host.home.join("own/claude.new");
             file(&new, "native, and newer");
             std::fs::rename(&new, &program).unwrap();
-            fence.program_updated("claude", &program);
+            fence.program_updated("claude", &program)
         };
-        update();
+        assert!(update().is_err());
         // Its policy still names the path, so only the rule for new files can refuse.
         assert!(!host.running.let_change(std::slice::from_ref(&program)));
         let refused = ask().unwrap_err();
@@ -306,7 +307,7 @@ fn a_protected_program_that_is_replaced_while_something_runs_does_not_count() {
         drop((session.take(), script.take()));
         assert!(host.running.is_empty(), "session {is_session}");
         assert_eq!(ask().unwrap_err(), refused, "it could have changed it");
-        update();
+        update().unwrap();
         assert_eq!(ask().unwrap().unwrap().program, program);
     }
 }
@@ -332,7 +333,8 @@ async fn a_program_that_a_session_swaps_while_the_start_waits_does_not_start() {
         } else {
             file(&program, "native");
         }
-        fence.program_updated("claude", &program);
+        // Refused only where the session could change it, which the start below finds out as well.
+        let _ = fence.program_updated("claude", &program);
         let limit = Duration::from_secs(60);
         let waiting = fence.unfenced_start_within(&program, &[], limit);
         let swaps = async {
@@ -354,7 +356,7 @@ async fn a_program_that_a_session_swaps_while_the_start_waits_does_not_start() {
         }
         // GOAT writes it once more, and nothing runs.
         file(&std::fs::canonicalize(&program).unwrap(), "native");
-        fence.program_updated("claude", &program);
+        fence.program_updated("claude", &program).unwrap();
         let started = fence.unfenced_start(&program, &[], None).unwrap();
         assert_eq!(started.unwrap().program, program);
     }

@@ -564,14 +564,15 @@ impl LiveFleetBackend {
         row: &str,
         script: &str,
         wait: Duration,
+        hold: Option<Box<dyn std::any::Any + Send>>,
     ) -> Result<ScriptOutput, String> {
         let command = self.runtime_command(target, script);
-        self.run_update_child(target, row, command, wait, None)
+        self.run_update_child(target, row, command, wait, hold)
             .await
     }
 
     /// [Self::run_update_script] for a command already built (a Windows native update). `hold` (the
-    /// machine's npm lock) is kept until the command ends, also after GOAT stops waiting (#4769).
+    /// machine's npm lock, what keeps agents from starting) is kept until the command ends, also after GOAT stops waiting (#4769).
     pub(super) async fn run_update_child(
         &self,
         target: &FleetTarget,
