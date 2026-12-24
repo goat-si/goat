@@ -134,6 +134,7 @@ import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadTarget
+import si.goat.mobile.navigation.GoatWorkspaceApp
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.features.bots.chat.GoatBotOnScreenTracker
 
@@ -1228,19 +1229,32 @@ class Beta25BotsConnectorsInboxTest {
     }
 
     @Test
-    fun connectAppsOpensFromTheHeaderAndFromUnderTheBots() = runTest {
+    fun connectAppsOpensFromTheHeaderAndHasNoCardUnderTheBots() = runTest {
         val live = attachLive()
-        live.snapshot.put("connectors", JSONArray().put(connector("linear", "connected"))).put("catalog", JSONArray())
-        val ui = renderBots(live)
+        live.snapshot.put("connectors", JSONArray().put(connector("linear", "connected")).put(connector("notion", "connected"))).put("catalog", JSONArray())
+        val ui = renderShell(live)
         ui.await("the roster") { ui.has("Scout") }
+        assertFalse("A card under the bots: ${ui.texts()}", ui.has("Let your bots work with mail, calendars and documents."))
+        assertEquals("One way in: ${ui.texts()}", 1, ui.texts().count { it.startsWith("Connect apps") })
+        assertFalse("The sheet is closed: ${ui.texts()}", ui.has("2 connected"))
         ui.click("Connect apps")
-        ui.await("the sheet") { ui.has("1 connected") }
+        ui.await("the sheet") { ui.has("2 connected") }
         ui.click("Close")
-        assertFalse(ui.has("1 connected"))
-        val entry = "Connect apps, Let your bots work with mail, calendars and documents."
-        ui.scrollTo(entry)
-        ui.click(entry)
-        ui.await("the same sheet") { ui.has("1 connected") }
+        assertFalse(ui.has("2 connected"))
+    }
+
+    @Test
+    fun anAppThatNeedsASignInMarksTheHeaderAndAddsNoCard() = runTest {
+        val live = attachLive()
+        val signedOut = JSONObject().put("id", "work").put("label", "Work").put("isDefault", true).put("needsSignIn", true)
+        live.snapshot.put("machineId", ENV)
+        live.snapshot.put("connectors", JSONArray().put(connector("linear", "connected").put("accounts", JSONArray().put(signedOut)))).put("catalog", JSONArray())
+        val ui = renderShell(live)
+        ui.await("the mark on the plug") { ui.isEnabled("Connect apps, sign-in needed") }
+        assertTrue("${ui.texts()}", ui.has("Scout"))
+        assertEquals("One way in: ${ui.texts()}", 1, ui.texts().count { it.startsWith("Connect apps") })
+        ui.click("Connect apps, sign-in needed")
+        ui.await("the sheet") { ui.has("0 connected") }
     }
 
     // ---- GP-08: a command card with text in the composer ----
@@ -1372,7 +1386,7 @@ class Beta25BotsConnectorsInboxTest {
         }
     }
 
-    private fun TestScope.renderBots(live: Live): Ui {
+    private fun emitBots(live: Live) {
         live.emit("""{"type":"cards_reset","subId":"sub-cards"}""")
         for ((id, name) in listOf("goat" to "GOAT", "scout" to "Scout", "arch" to "Archivist")) {
             val bot = JSONObject().put("botId", id).put("role", if (id == "goat") "main" else "member").put("name", name)
@@ -1381,6 +1395,16 @@ class Beta25BotsConnectorsInboxTest {
             live.emit(JSONObject().put("type", "bot_changed").put("subId", "sub-cards").put("bot", bot).toString())
         }
         live.emit("""{"type":"cards_caught_up","subId":"sub-cards"}""")
+    }
+
+    /** The whole app, so the header, its dot and the sheet are wired as on a phone. */
+    private fun renderShell(live: Live): Ui {
+        emitBots(live)
+        return render { GoatWorkspaceApp(coreClient = live.client) }
+    }
+
+    private fun TestScope.renderBots(live: Live): Ui {
+        emitBots(live)
         val state = BotsTabState(live.client, InMemoryFleetKeyValueStore(), CoroutineScope(backgroundScope.coroutineContext + UnconfinedTestDispatcher(testScheduler)), {}, { _, _ -> }, { true })
         // The shell puts the buttons and the field into the header of the tab.
         return render {

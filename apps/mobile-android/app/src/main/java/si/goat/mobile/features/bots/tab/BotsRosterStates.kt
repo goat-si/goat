@@ -70,7 +70,7 @@ internal fun BotsRefreshNoticeText(failure: String?, modifier: Modifier = Modifi
 /** RN features/workspace/BotsTabScreen.tsx:874-917. */
 @Composable
 internal fun BotsConnectionStrip(title: String, detail: String, offline: Boolean, recoveryLabel: String, onRecover: (() -> Unit)?) {
-    GoatRosterInsetCard(Modifier.padding(horizontal = 16.dp, vertical = 4.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
+    GoatRosterInsetCard(Modifier.padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 4.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Icon(if (offline) Icons.Outlined.WifiOff else Icons.Outlined.Bolt, null, Modifier.size(18.dp), tint = GoatTheme.colors.foregroundMuted)
