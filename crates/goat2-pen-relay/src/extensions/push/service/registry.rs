@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
+use std::sync::atomic::Ordering;
 
 use super::store::JournalEntry;
 use super::{
@@ -205,6 +206,7 @@ impl State {
 }
 
 /// A register request after its checks (`pushRegistration`). No `Debug`: it holds the device token.
+#[derive(Clone)]
 pub(crate) struct Registration {
     pub(crate) account: String,
     pub(crate) device: String,
@@ -213,6 +215,8 @@ pub(crate) struct Registration {
     pub(crate) token: String,
     pub(crate) owner: [u8; 32],
     pub(crate) ts_ms: i64,
+    /// `PushService::erasures` before the entitlement was checked.
+    pub(crate) erasures: u64,
 }
 
 /// Why a register or unregister was refused (`errPush*`, with Go's texts).
@@ -232,6 +236,8 @@ pub(crate) enum RegistryError {
     Closed,
     #[error("push store write failed")]
     Store,
+    #[error("an account was erased since the entitlement check")]
+    Erased,
 }
 
 impl Shared {
@@ -240,6 +246,9 @@ impl Shared {
     pub(super) fn register(&self, r: Registration) -> Result<i64, RegistryError> {
         let now = self.now();
         let mut journal = lock(&self.journal);
+        if self.erasures.load(Ordering::Acquire) != r.erasures {
+            return Err(RegistryError::Erased);
+        }
         {
             let st = self.state();
             if st.closed {

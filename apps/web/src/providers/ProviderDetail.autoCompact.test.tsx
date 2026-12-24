@@ -176,4 +176,20 @@ describe("ProviderDetail autoCompactWindow", () => {
     });
     expect(dom.textContent).toContain("config key autoCompactWindow: invalid");
   });
+
+  it("saves a preset, shows a custom value without pressing a preset, and clears with Auto", async () => {
+    const call = vi.fn().mockResolvedValue(undefined);
+    const entry = { ...entryFor("claudeAgent", ["autoCompactWindow"]), displayName: "Work", autoCompactWindow: 300_000 };
+    const dom = mountDetail(entry, makePort(call));
+    const preset = (id: string) => dom.querySelector<HTMLButtonElement>('[data-auto-compact-preset="' + id + '"]')!;
+    expect(dom.textContent).toContain("Configured · 300k");
+    expect(dom.querySelectorAll('[data-auto-compact-preset][aria-pressed="true"]')).toHaveLength(0);
+    await act(async () => preset("400000").click());
+    expect(call).toHaveBeenLastCalledWith("goat2.setProviderInstance", {
+      instanceId: "claudeAgent", driver: "claudeAgent", enabled: entry.enabled, displayName: "Work",
+      config: { autoCompactWindow: "400000" },
+    });
+    await act(async () => preset("auto").click());
+    expect(call).toHaveBeenLastCalledWith("goat2.setProviderInstance", expect.objectContaining({ config: { autoCompactWindow: null } }));
+  });
 });

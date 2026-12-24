@@ -21,6 +21,8 @@ vi.mock("../surfaces.ts", () => ({ confirmDialog: async () => true }));
 
 const AT = "2026-11-30T11:55:00.000Z";
 const BUILT_IN = ["codex", "codex-2", "claudeAgent", "cursor", "opencode", "antigravity", "pi", "omo", "acp-kimi-code", "acp-kilo"];
+/** The rows for an order of accounts: Codex has two, and one row. */
+const rowsOf = (order: readonly string[]) => order.filter((id) => id !== "codex-2");
 
 let root: Root | null = null;
 let host: HTMLDivElement | null = null;
@@ -112,7 +114,7 @@ const press = (target: HTMLElement, key: string) =>
 describe("Settings > Providers order", () => {
   it("moves a provider with the arrow keys on its reorder grip, saves the order on the host and announces it", async () => {
     const { container, updateSettings, pushSettings } = mountProviders();
-    expect(rowIds(container)).toEqual(BUILT_IN);
+    expect(rowIds(container)).toEqual(rowsOf(BUILT_IN));
     const omo = grip(container, "omo");
     expect(omo).not.toBeNull();
     expect(omo?.getAttribute("aria-keyshortcuts")).toBe("ArrowUp ArrowDown");
@@ -121,13 +123,13 @@ describe("Settings > Providers order", () => {
       omo?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
     });
     const moved = ["codex", "codex-2", "claudeAgent", "cursor", "opencode", "antigravity", "omo", "pi", "acp-kimi-code", "acp-kilo"];
-    expect(rowIds(container)).toEqual(moved);
+    expect(rowIds(container)).toEqual(rowsOf(moved));
     expect(updateSettings).toHaveBeenCalledWith({ providerOrder: moved });
-    expect(container.querySelector("[data-providers-order-status]")?.textContent).toBe("OmO moved to position 7 of 10.");
+    expect(container.querySelector("[data-providers-order-status]")?.textContent).toBe("OmO moved to position 6 of 9.");
     expect(document.activeElement).toBe(grip(container, "omo"));
     // The host's frame carries the saved order: the rows stay put.
     pushSettings({ providerOrder: moved });
-    expect(rowIds(container)).toEqual(moved);
+    expect(rowIds(container)).toEqual(rowsOf(moved));
     // Down from the last row does nothing; Down moves it back.
     const kilo = grip(container, "acp-kilo")!;
     press(kilo, "ArrowDown");
@@ -135,25 +137,25 @@ describe("Settings > Providers order", () => {
     await act(async () => {
       grip(container, "omo")!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
     });
-    expect(rowIds(container)).toEqual(BUILT_IN);
+    expect(rowIds(container)).toEqual(rowsOf(BUILT_IN));
   });
 
   it("lists providers in the saved order, a new provider last and a removed one gone", () => {
     const saved = ["omo", "pi", "codex", "codex-2", "claudeAgent", "cursor", "opencode", "antigravity", "acp-kimi-code", "acp-kilo"];
     const { container, emit } = mountProviders({ order: saved });
-    expect(rowIds(container)).toEqual(saved);
+    expect(rowIds(container)).toEqual(rowsOf(saved));
     const entries = demoProviderEntries(AT);
     emit(entries.filter((e) => e.instanceId !== "pi").map((e) => (e.instanceId === "grok" ? { ...e, enabled: true } : e)));
-    expect(rowIds(container)).toEqual(["omo", "codex", "codex-2", "claudeAgent", "cursor", "opencode", "antigravity", "acp-kimi-code", "acp-kilo", "grok"]);
+    expect(rowIds(container)).toEqual(["omo", "codex", "claudeAgent", "cursor", "opencode", "antigravity", "acp-kimi-code", "acp-kilo", "grok"]);
   });
 
   it("puts the rows back and says so when the host refuses the new order", async () => {
     const { container, updateSettings } = mountProviders({ save: async () => ({ ok: false, error: { message: "The host is busy." } }) });
     await act(async () => {
-      grip(container, "codex-2")!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
+      grip(container, "claudeAgent")!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
     });
     expect(updateSettings).toHaveBeenCalledTimes(1);
-    expect(rowIds(container)).toEqual(BUILT_IN);
+    expect(rowIds(container)).toEqual(rowsOf(BUILT_IN));
     expect(container.querySelector("[data-providers-order-error]")?.textContent).toContain("The host is busy.");
   });
 
@@ -180,12 +182,12 @@ describe("Settings > Providers order", () => {
     expect(updateSettings).toHaveBeenNthCalledWith(1, { providerOrder: first });
     expect(updateSettings).toHaveBeenNthCalledWith(2, { providerOrder: second });
     pushSettings({ providerOrder: first });
-    expect(rowIds(container)).toEqual(second);
+    expect(rowIds(container)).toEqual(rowsOf(second));
     pushSettings({ providerOrder: second });
-    expect(rowIds(container)).toEqual(second);
+    expect(rowIds(container)).toEqual(rowsOf(second));
     // Another window puts the built-in order back: it wins.
     pushSettings({ providerOrder: BUILT_IN });
-    expect(rowIds(container)).toEqual(BUILT_IN);
+    expect(rowIds(container)).toEqual(rowsOf(BUILT_IN));
   });
 
   it("shows no error for an older move refused after a newer move was saved", async () => {
@@ -209,12 +211,12 @@ describe("Settings > Providers order", () => {
       refuseFirst?.({ ok: false, error: { message: "The host is busy." } });
     });
     expect(container.querySelector("[data-providers-order-error]")).toBeNull();
-    expect(rowIds(container)).toEqual(["codex", "codex-2", "claudeAgent", "cursor", "opencode", "omo", "antigravity", "pi", "acp-kimi-code", "acp-kilo"]);
+    expect(rowIds(container)).toEqual(["codex", "claudeAgent", "cursor", "opencode", "omo", "antigravity", "pi", "acp-kimi-code", "acp-kilo"]);
   });
 
   it("offers no reorder grip on a host without the setting or while this machine is disconnected", () => {
     const old = mountProviders({ order: null });
-    expect(rowIds(old.container)).toEqual(BUILT_IN);
+    expect(rowIds(old.container)).toEqual(rowsOf(BUILT_IN));
     expect(old.container.querySelectorAll("[data-provider-grip]").length).toBe(0);
     act(() => root?.unmount());
     root = null;
