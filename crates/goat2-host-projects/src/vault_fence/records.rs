@@ -217,15 +217,28 @@ impl Records {
         )
     }
 
-    /// The sockets of display servers that exist now. None when they could not be listed.
-    pub(super) fn display_sockets(&self) -> Option<Vec<PathBuf>> {
-        goat2_sandbox::display_sockets(
+    /// The sockets of display servers that exist now, and which files they are. None when they could not be listed.
+    pub(super) fn display_sockets(&self) -> Option<Vec<DisplaySocket>> {
+        let sockets = goat2_sandbox::display_sockets(
             self.env.runtime_dir.as_deref(),
             self.env.display.as_deref(),
             self.env.wayland_display.as_deref(),
         )
-        .ok()
+        .ok()?;
+        let stamped = sockets.into_iter().map(|path| {
+            let stamp = FileStamp::of(&path);
+            DisplaySocket { path, stamp }
+        });
+        Some(stamped.collect())
     }
+}
+
+/// A display server that starts again makes a new file under the old name. The kernel takes the cover away with the old
+/// file, so the name alone does not tell whether the fence hides it.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct DisplaySocket {
+    path: PathBuf,
+    stamp: Option<FileStamp>,
 }
 
 /// What an update or a reinstallation changes: which files the host, the launcher and the links to them are.

@@ -161,6 +161,31 @@ fn a_display_that_appears_later_ends_the_session() {
     assert_eq!(session_status(&state, 7), unavailable(reason));
 }
 
+/// The kernel takes the cover away with the name it lies on, so the new socket is open to the session.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_display_that_starts_again_under_its_old_name_ends_the_session() {
+    let mut host = Host::new();
+    let runtime = host.home.join("run");
+    let socket = runtime.join("wayland-0");
+    file(&socket, "socket");
+    host.env.runtime_dir = Some(runtime.clone());
+    let (request, state) = start(&host.fence(), "t1");
+    confirm(&request);
+    assert_eq!(session_status(&state, 7), FenceStatus::Enforced);
+    // Kept under another name, so that the new one cannot get its inode number.
+    std::fs::rename(&socket, runtime.join("old")).unwrap();
+    assert_eq!(
+        ended_by(&state),
+        None,
+        "a display that is gone opens nothing"
+    );
+    file(&socket, "socket");
+    let reason = FenceUnavailable::AbstractSocketsReachable;
+    assert_eq!(ended_by(&state), Some(reason));
+    assert_eq!(session_status(&state, 7), unavailable(reason));
+}
+
 #[test]
 fn a_session_gets_its_own_folders_and_no_other_session_sees_them() {
     let host = Host::new();

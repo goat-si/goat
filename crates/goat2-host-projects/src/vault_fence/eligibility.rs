@@ -18,7 +18,7 @@ use super::machine::reason_named;
 use super::policy::{self, Places};
 use super::programs::ProgramRefusal;
 use super::reach::Fixed;
-use super::records::{Installation, Records};
+use super::records::{DisplaySocket, Installation, Records};
 
 /// How often a policy is built again because the programs to protect changed meanwhile.
 const TRIES: usize = 5;
@@ -222,12 +222,14 @@ impl VaultFence {
             self.programs.let_go_of_missing();
             let (places, cache) = make_folders(input, records)?;
             let keep = self.programs.keep();
+            // Before the policy lists them, so that one that appears in between counts as new.
+            let displays = records.display_sockets();
             let policy = policy::build(records, &self.ports(), &keep, &places)?;
             let lease = SessionLease {
                 entry: (self.sessions).enter(input.thread, policy::fixed(&policy), cache.clone()),
                 records: records.clone(),
                 installation: installation.clone(),
-                displays: records.display_sockets(),
+                displays,
                 fence: Arc::downgrade(self),
                 #[cfg(all(test, unix))]
                 policy: policy.clone(),
@@ -312,7 +314,7 @@ pub struct SessionLease {
     entry: Entry,
     records: Arc<Records>,
     installation: Installation,
-    displays: Option<Vec<PathBuf>>,
+    displays: Option<Vec<DisplaySocket>>,
     fence: Weak<VaultFence>,
     #[cfg(all(test, unix))]
     pub(super) policy: goat2_sandbox::VaultFencePolicy,
