@@ -108,8 +108,8 @@ final class Build31PolishTests: XCTestCase {
         XCTAssertEqual(WorkspaceTabRowLayout.widths(labels: [20, 33, 33, 55], available: 360), [90, 90, 90, 90], "the iPhone dock stays as it was")
     }
 
-    /// The strip draws a label at 70% of its size before it cuts it off.
-    func testNoLanguageCutsATabLabelOff() {
+    /// In the narrowest list a label keeps most of its size. The strip shrinks it to 60% before it cuts it off.
+    func testEveryLanguageKeepsMostOfATabLabel() {
         for language in ["de", "en", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh"] {
             let locale = Locale(identifier: language)
             let titles = WorkspaceTab.allCases.map { $0.localizedTitle(locale: locale) } + [GoatL10n.string(.settingsTitle, locale: locale)]

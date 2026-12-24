@@ -129,7 +129,10 @@ struct WorkspaceTabStrip: View {
                 .foregroundStyle(isSelected ? palette.foreground.color : palette.foregroundMuted.color)
                 .lineLimit(1)
                 // Five German or French tabs in the narrowest list.
-                .minimumScaleFactor(0.7)
+                .minimumScaleFactor(0.6)
+                // A smaller label is less high, and its icon must not leave the line of the others.
+                .frame(height: 15)
+                .padding(.horizontal, 1)
         }
     }
 
