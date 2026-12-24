@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { artifactLinkHref, artifactLinkLabel, formatArtifactLink, parseArtifactLinkHref } from "./artifactLinks.ts";
 import vectors from "./artifactLinks.vectors.json" with { type: "json" };
