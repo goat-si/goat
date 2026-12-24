@@ -1,6 +1,7 @@
 //! report_result and the schedule writes: the [McpHost] effects behind the one-line delegates in `mcp_ops.rs` (PART_HOT W3 slice 8).
 
 use super::*;
+use crate::scheduled_tasks::scope::creator_folder;
 
 impl McpSurface {
     /// The [McpHost::report_result] effect.
@@ -292,27 +293,15 @@ impl McpSurface {
             .map(str::to_owned)
             .unwrap_or_else(|| caller_project_id.clone());
 
-        if let Some(explicit_pid) = args.project_id.as_deref().map(str::trim)
-            && explicit_pid != caller_project_id
-            && let Ok(projects) = self.forge_state().projects()
-        {
-            let listed = projects.list(false);
-            if !listed.is_empty() && !listed.iter().any(|p| p.id.as_str() == explicit_pid) {
-                return err(
-                    ErrorCode::NotFound,
-                    "project_not_found",
-                    format!("project '{explicit_pid}' not found"),
-                );
-            }
-        }
-
         let same_project = target_project_id == caller_project_id;
+        // "default" is a thread without a project naming its own scope: there is no project folder.
+        let project_named =
+            args.project_id.is_some() && !(same_project && caller_project_id == "default");
+        if project_named && let Err(refused) = self.schedule_project(&target_project_id) {
+            return *refused;
+        }
         if !same_project && args.bind_to_current_thread == Some(true) {
-            return err(
-                ErrorCode::InvalidRequest,
-                "invalid_params",
-                "bindToCurrentThread cannot be true when targeting another project",
-            );
+            return bind_across_projects_refusal();
         }
         let bind = args.bind_to_current_thread.unwrap_or(same_project);
         let bound_thread_id = if bind {
@@ -321,17 +310,17 @@ impl McpSurface {
             None
         };
 
-        let creator = match card.as_ref() {
-            Some(c) => (
-                Some(c.engine.model_selection.clone()),
-                Some(normalize_runtime_mode(&c.engine.runtime_mode)),
-                Some(c.resolved_cwd().to_owned()),
+        let thread_cwd = card.as_ref().map(|c| c.resolved_cwd().to_owned());
+        let creator = ScheduleCreator {
+            model_selection: card.as_ref().map(|c| c.engine.model_selection.clone()),
+            runtime_mode: Some(
+                card.as_ref()
+                    .map_or(goat2_contracts::RuntimeMode::ApprovalRequired, |c| {
+                        normalize_runtime_mode(&c.engine.runtime_mode)
+                    }),
             ),
-            None => (
-                None,
-                Some(goat2_contracts::RuntimeMode::ApprovalRequired),
-                None,
-            ),
+            cwd: creator_folder(project_named, bind, thread_cwd),
+            project_id: Some(caller_project_id),
         };
         if let Err(refused) = self
             .spend_schedule_secret_ref(caller, Some(&mut args.schedule))

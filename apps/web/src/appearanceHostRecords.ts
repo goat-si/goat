@@ -8,6 +8,7 @@ import type {
   MachineColorRecord,
 } from "@goat2/contracts-rs";
 import type { ThemeAppearance } from "@goat2/client/theme-palettes";
+import { readThemeExtras } from "./appearance/themeExtras.ts";
 import {
   MIN_IMPORT_CONTRAST,
   computeCompositedContrast,
@@ -73,14 +74,22 @@ export function recordToImportedTheme(
     colors: safeColors,
     ...(variants ? { variants } : {}),
     ...(css ? { css } : {}),
+    ...readThemeExtras(record),
     source,
   };
 }
 
 export function importedThemeToRecord(theme: ImportedThemePalette): EnvironmentThemeRecord {
+  const { marks, backgroundImage, variantMarks } = theme;
   const colors: Record<string, string> = { ...theme.colors };
-  const lightVariant = theme.variants?.light ? { ...theme.variants.light } : undefined;
-  const darkVariant = theme.variants?.dark ? { ...theme.variants.dark } : undefined;
+  const variant = (mode: "light" | "dark"): Record<string, string> | undefined => {
+    const own = theme.variants?.[mode];
+    const modeMarks = variantMarks?.[mode];
+    // The generated contract types a mode as colors only. A host that knows marks reads them from the same object.
+    return own ? { ...own, ...(modeMarks ? { marks: modeMarks as string } : {}) } : undefined;
+  };
+  const lightVariant = variant("light");
+  const darkVariant = variant("dark");
   return {
     id: theme.id,
     label: theme.label,
@@ -95,6 +104,8 @@ export function importedThemeToRecord(theme: ImportedThemePalette): EnvironmentT
         }
       : {}),
     ...(theme.css ? { css: theme.css } : {}),
+    ...(marks ? { marks } : {}),
+    ...(backgroundImage ? { backgroundImage } : {}),
     updatedAt: new Date().toISOString(),
   };
 }
@@ -160,6 +171,7 @@ export function themeKey(theme: ImportedThemePalette | null): string {
     normalized.colors,
     normalized.variants ?? null,
     normalized.css ?? null,
+    readThemeExtras(normalized),
   ]);
 }
 

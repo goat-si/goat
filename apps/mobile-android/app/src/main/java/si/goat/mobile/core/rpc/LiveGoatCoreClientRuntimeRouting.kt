@@ -604,6 +604,8 @@ internal object LiveGoatCoreClientRuntimeRouting {
         }
     }
 
+    private fun nodeIds(id: String, vararg others: String?): Set<String> = others.filterNotNull().filterTo(LinkedHashSet()) { it.isNotBlank() && it != id }
+
     fun rebuildHostList(rt: LiveGoatCoreClientRuntime) {
         val activeId = rt.activeEnvironmentId
         val localHosts = rt.allHostsProvider()
@@ -627,6 +629,7 @@ internal object LiveGoatCoreClientRuntimeRouting {
                     isOnline = online,
                     authExpired = rt.reconnect.isRevoked(host.environmentId),
                     activeThreadCount = localFleet?.activeThreadCount ?: 0,
+                    nodeIds = nodeIds(host.environmentId, host.nodeId, localFleet?.nodeId, localFleet?.penNodeId),
                 ),
             )
             newTaskEnvs.add(
@@ -651,6 +654,7 @@ internal object LiveGoatCoreClientRuntimeRouting {
                     isActive = peer.nodeId == activeId,
                     isOnline = peer.isOnline,
                     activeThreadCount = peer.activeThreadCount,
+                    nodeIds = nodeIds(peer.nodeId, peer.penNodeId),
                 ),
             )
             newTaskEnvs.add(
@@ -683,6 +687,7 @@ internal object LiveGoatCoreClientRuntimeRouting {
                     isActive = envId == activeId,
                     isOnline = true,
                     activeThreadCount = localFleet?.activeThreadCount ?: 0,
+                    nodeIds = nodeIds(envId, localFleet?.nodeId, localFleet?.penNodeId),
                 ),
             )
         }

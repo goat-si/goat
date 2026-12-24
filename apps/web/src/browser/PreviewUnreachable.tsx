@@ -2,6 +2,7 @@
 // errorCodeMessages.ts + previewConstants.ts @ 916b5ccc1b2).
 import { useState } from "react";
 import { useWebT, webT, type WebTranslationKey } from "../i18n/index";
+import "../i18n/groups/desktopSandbox.ts";
 import { useLatestRef, useStableCallback } from "../lib/useLatest.ts";
 import {
   classifyPreviewAutoRetry,
@@ -12,7 +13,11 @@ import {
 
 import { Button } from "../components/ui/button";
 
+/** A page the person did not allow while the app runs without a sandbox (apps/desktop/src/preview/unsandboxedPageGate.ts). */
+export const SANDBOX_OFF_ERROR = "ERR_GOAT_SANDBOX_OFF";
+
 const PREVIEW_ERROR_CODE_MESSAGES: Readonly<Record<string, WebTranslationKey>> = Object.freeze({
+  [SANDBOX_OFF_ERROR]: "desktop.sandbox.pageRefused",
   ERR_NAME_NOT_RESOLVED: "browser.unreachable.dns",
   ERR_NAME_RESOLUTION_FAILED: "browser.unreachable.dns",
   ERR_CONNECTION_REFUSED: "browser.unreachable.refused",

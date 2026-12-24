@@ -63,6 +63,18 @@ pub type Reply<T> = oneshot::Sender<Result<T, Refusal>>;
 pub struct InputAck {
     pub input_id: InputId,
     pub run_id: Option<RunId>,
+    /// The thread already had this input: a redelivery, answered from its log.
+    pub repeated: bool,
+}
+
+impl InputAck {
+    pub(super) fn prior(input_id: InputId) -> Self {
+        Self {
+            input_id,
+            run_id: None,
+            repeated: true,
+        }
+    }
 }
 
 /// Queue edits (`input.changed`).
@@ -305,8 +317,11 @@ pub enum Msg {
     /// actor so it cannot race with an in-flight `InterruptWithCeiling` / `InputWithCeiling` /
     /// `OrganizeWithCeiling`.
     ChangeThread(Box<goat2_contracts::ThreadChanged>, Reply<()>),
-    /// Promote a child thread by detaching it from its parent into a top-level thread.
-    Promote(Reply<goat2_contracts::ThreadCard>),
+    /// Cut the thread off its parent or launcher, never above the ceiling ([Host::detach_thread]).
+    Detach(
+        Option<goat2_contracts::RuntimeMode>,
+        Reply<goat2_contracts::ThreadCard>,
+    ),
     /// The thread's own agent settles it during its turn: arm a settle for when `run_id` ends
     /// (v1 ThreadManagementService.ts:1661-1673). Answers false when that run is not active.
     ArmSettleAfter {
@@ -494,7 +509,7 @@ impl std::fmt::Debug for Msg {
             Msg::Queue(..) => "queue",
             Msg::Organize(..) | Msg::OrganizeWithCeiling(..) => "organize",
             Msg::ChangeThread(..) => "change_thread",
-            Msg::Promote(..) => "promote",
+            Msg::Detach(..) => "detach",
             Msg::ArmSettleAfter { .. } => "arm_settle_after",
             Msg::Delete(_) | Msg::DeleteIdle(_) => "delete",
             Msg::Forget => "forget",

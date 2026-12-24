@@ -10,7 +10,24 @@ export type MediaLibraryItem = {
 /**
  * Stable library id (`ml_<hex>`).
  */
-id: string, kind: MediaKind, operation: MediaOperation, origin: MediaLibraryOrigin, provider: string, model: string, prompt: string, revisedPrompt?: string, aspectRatio?: string, width?: number, height?: number, durationMs?: number, hasAudio?: boolean, mimeType: string, sizeBytes: number, sha256: string,
+id: string, kind: MediaKind, operation: MediaOperation, origin: MediaLibraryOrigin, provider: string, model: string, prompt: string, revisedPrompt?: string, aspectRatio?: string, width?: number, height?: number, durationMs?: number, hasAudio?: boolean,
+/**
+ * Output tier the item was generated at (`1K`, `2K`, `720p`, or a pixel size), when known.
+ */
+resolution?: string,
+/**
+ * Rendering effort the item was generated with, when known.
+ */
+quality?: string,
+/**
+ * Actual file format of the output, read from its bytes, when known.
+ */
+outputFormat?: string,
+/**
+ * Set when a transparent background was requested: true when the output has alpha, false when
+ * it came back opaque. Absent when none was requested.
+ */
+transparentBackground?: boolean, mimeType: string, sizeBytes: number, sha256: string,
 /**
  * Unix time in milliseconds when the item was recorded.
  */

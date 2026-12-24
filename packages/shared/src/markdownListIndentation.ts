@@ -28,7 +28,8 @@ interface RecoveredMarkdown {
   readonly source: string;
 }
 
-const INLINE_PARSE_PREFIX = "goat-markdown-inline-prefix:";
+// Ends in a space, as a line start would: after a colon, `:mark[` and other directives are plain text.
+const INLINE_PARSE_PREFIX = "goat-markdown-inline-prefix ";
 
 function isSameLineOverIndentedCode(
   node: MarkdownAstNode,

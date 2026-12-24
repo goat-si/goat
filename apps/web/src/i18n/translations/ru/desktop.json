@@ -369,6 +369,8 @@
   "desktop.updateNestedCause": "{error}; причина: {cause}",
   "desktop.updateNewest": "{name} {version} — последняя доступная версия.",
   "desktop.updateNoTrustedKeys": "Не настроены доверенные открытые ключи для проверки подписи обновления.",
+  "desktop.updateProxyUnreachable": "Не удалось подключиться к серверу обновлений через прокси. Проверьте настройки прокси и повторите попытку.",
+  "desktop.updateProxyVariableUnreachable": "Не удалось подключиться к серверу обновлений через прокси, заданный в {variable}. Исправьте {variable} и перезапустите GOAT.",
   "desktop.updateReadOnly": "Программа установки обнаружила файловую систему, доступную только для чтения. Прежде чем повторить попытку, убедитесь, что папка установки доступна для записи.",
   "desktop.updateReady": "Обновление готово",
   "desktop.updateReadyGeneric": "Новая версия {name} готова к установке.",

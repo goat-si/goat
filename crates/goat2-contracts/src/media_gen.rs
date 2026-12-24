@@ -106,6 +106,9 @@ pub struct MediaGenerateImageArgs {
     pub resolution: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
+    pub quality: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub transparent_background: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -140,6 +143,9 @@ pub struct MediaEditImageArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub resolution: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub quality: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub transparent_background: Option<bool>,
@@ -249,6 +255,18 @@ pub struct MediaGenerationResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub transparent_background: Option<bool>,
+    /// Output tier the request asked for or the model used (`1K`, `2K`, `720p`, or a pixel size).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub resolution: Option<String>,
+    /// Rendering effort the request asked for (`low`, `medium`, `high`), when the model offers one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub quality: Option<String>,
+    /// Actual file format of the output, read from its bytes (`png`, `jpeg`, `webp`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub output_format: Option<String>,
     /// Compact metadata payload mirrored for timeline card promotion.
     pub media_gen: CompactMediaGenRef,
     /// Media library item recorded for this output (absent when recording failed).
@@ -295,6 +313,23 @@ pub struct MediaLibraryItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub has_audio: Option<bool>,
+    /// Output tier the item was generated at (`1K`, `2K`, `720p`, or a pixel size), when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub resolution: Option<String>,
+    /// Rendering effort the item was generated with, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub quality: Option<String>,
+    /// Actual file format of the output, read from its bytes, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub output_format: Option<String>,
+    /// Set when a transparent background was requested: true when the output has alpha, false when
+    /// it came back opaque. Absent when none was requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub transparent_background: Option<bool>,
     pub mime_type: String,
     #[ts(as = "u64")]
     pub size_bytes: u64,
@@ -373,6 +408,19 @@ pub struct MediaInputUploadResult {
     pub height: Option<u32>,
 }
 
+/// One documented output pixel size of a model for an aspect ratio and, optionally, an output tier.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaOutputSize {
+    pub aspect_ratio: String,
+    /// Output tier this size belongs to (`1K`, `2K`); absent when the model has a single tier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub resolution: Option<String>,
+    pub width: u32,
+    pub height: u32,
+}
+
 /// Per-model capability declaration returned by `GET /api/media-gen/capabilities`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -403,11 +451,28 @@ pub struct MediaModelCapability {
     pub supports_video_edit: bool,
     pub supports_video_extend: bool,
     pub aspect_ratios: Vec<String>,
+    /// Output tiers (`1K`, `2K`, `720p`) or documented pixel sizes; empty means no choice.
     pub resolutions: Vec<String>,
     pub durations_seconds: Vec<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub r2v_max_resolution: Option<String>,
+    /// Output file formats the caller may pick (`png`, `jpeg`, `webp`). Absent or empty means
+    /// the model offers no choice; older hosts omit the field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output_formats: Vec<String>,
+    /// Rendering effort levels the caller may pick (`low`, `medium`, `high`). Absent or empty
+    /// means the model offers no choice.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub qualities: Vec<String>,
+    /// Pixel sizes per aspect ratio and output tier. Absent or empty when the route cannot name one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output_sizes: Vec<MediaOutputSize>,
+    /// True when `outputSizes` are targets the route asks for (for example in the prompt) and the
+    /// result may miss them. Absent or false when they are sizes the provider API documents.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub output_sizes_approximate: bool,
 }
 
 /// Runtime circuit breaker state for a BYOK media provider.

@@ -427,6 +427,7 @@ mod tests {
             .send(Ok(InputAck {
                 input_id: InputId::new("accepted"),
                 run_id: None,
+                repeated: false,
             }))
             .unwrap();
         let result = timeout(Duration::from_secs(125), send)

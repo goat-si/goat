@@ -118,6 +118,7 @@ async fn launch_here(host: &Host, coord: &Caller, key: &str) -> ThreadId {
                     workspace_strategy: None,
                     message: Some("Work until stopped".into()),
                     notify_on_completion: Some(false),
+                    linked: None,
                     report_delivery: None,
                     client_request_id: Some(key.into()),
                     bot_work_kind: None,

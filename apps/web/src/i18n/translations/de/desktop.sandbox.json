@@ -1,0 +1,13 @@
+{
+  "desktop.sandbox.blocked": "GOAT liegt auf einem Laufwerk, auf dem das Sandbox-Hilfsprogramm nicht laufen darf. Verschiebe den GOAT-Ordner auf ein anderes Laufwerk, zum Beispiel in deinen Benutzerordner, und öffne ihn dort.",
+  "desktop.sandbox.description": "GOAT läuft ohne die Sandbox von Chromium. Eine bösartige Webseite könnte auf deine Dateien und andere Apps zugreifen.",
+  "desktop.sandbox.lostInUpdate": "Das letzte Update hat das eingerichtete Sandbox-Hilfsprogramm ersetzt. Führe diesen Befehl in einem Terminal aus. Beende GOAT danach und öffne es erneut.",
+  "desktop.sandbox.missing": "Im GOAT-Ordner fehlt das Sandbox-Hilfsprogramm. Lade GOAT erneut herunter, um es wiederherzustellen.",
+  "desktop.sandbox.notSetUp": "Führe diesen Befehl in einem Terminal aus, um sie einzuschalten. Beende GOAT danach und öffne es erneut.",
+  "desktop.sandbox.openPages": "Webseiten öffnen",
+  "desktop.sandbox.pageRefused": "Nicht geöffnet, weil die Browser-Sandbox aus ist. Lade neu, um erneut gefragt zu werden, oder schalte die Sandbox unter „Einstellungen › Sicherheit & System“ ein",
+  "desktop.sandbox.question": "Webseiten ohne Sandbox-Schutz öffnen?",
+  "desktop.sandbox.questionDetail": "GOAT läuft ohne die Sandbox von Chromium. Eine bösartige Webseite könnte auf deine Dateien und andere Apps zugreifen. Unter „Einstellungen › Sicherheit & System“ steht, wie du sie einschaltest. GOAT fragt nur einmal.",
+  "desktop.sandbox.ready": "Das Sandbox-Hilfsprogramm ist eingerichtet. Beende GOAT und öffne es erneut, um die Sandbox einzuschalten.",
+  "desktop.sandbox.title": "Die Browser-Sandbox ist aus"
+}

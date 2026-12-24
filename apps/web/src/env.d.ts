@@ -22,6 +22,8 @@ export interface DesktopThreadDeepLink {
   readonly threadId: string;
   /** The machine (mesh node id) the linked thread lives on; absent for this machine's thread (#5665). */
   readonly machineId?: string;
+  /** A right panel tab a popout handed over with its thread (rightPanel/panelHandoff.ts). */
+  readonly panelTab?: string;
   readonly url: string;
 }
 
@@ -48,8 +50,9 @@ export interface DesktopThreadPopoutsBridge {
   /** Opens the thread in its own window, or focuses the window it already has. */
   open(request: DesktopThreadPopoutRef & { readonly bounds?: { readonly x?: number; readonly y?: number; readonly width: number; readonly height: number } }): Promise<DesktopThreadPopoutOpenResult>;
   close(ref: DesktopThreadPopoutRef): Promise<{ readonly closed: boolean }>;
-  /** Closes the thread's popout, if any, and shows the thread in the main window. */
-  dock(ref: DesktopThreadPopoutRef): Promise<{ readonly closed: boolean }>;
+  /** Closes the thread's popout, if any, and shows the thread in the main window. keepOpen leaves the popout as it is, and
+   * panelTab is the right panel tab the main window opens with the thread. */
+  dock(ref: DesktopThreadPopoutRef & { readonly keepOpen?: true; readonly panelTab?: string }): Promise<{ readonly closed: boolean }>;
   list(): Promise<DesktopThreadPopoutRef[]>;
   /** A popout closed (docked back, closed, or gone with its window); the main window takes over its outbox. */
   onClosed?(listener: (ref: DesktopThreadPopoutRef) => void): () => void;
@@ -453,6 +456,8 @@ export interface Goat2DesktopBridge {
   /** Discussion #2667: read/write packaged desktop "Open at login" OS registration. */
   getLoginItemState?(): Promise<unknown>;
   setLoginItemEnabled?(enabled: boolean): Promise<unknown>;
+  /** Linux: whether this run has Chromium's sandbox (parse with settings/chromiumSandboxStatus.ts); null elsewhere. */
+  getChromiumSandboxStatus?(): Promise<unknown>;
   openExternal?(url: string): Promise<boolean>;
   getPrimaryPasteEnabled?(): boolean;
   getSystemLocale?(): string | null;

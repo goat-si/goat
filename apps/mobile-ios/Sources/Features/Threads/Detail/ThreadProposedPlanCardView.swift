@@ -53,7 +53,7 @@ struct ThreadProposedPlanCardView: View {
                 }
 
                 Button {
-                    ThreadFeedClipboard.copy(ThreadProposedPlanText.trimTrailingWhitespaceAndNewlines(plan.markdown) + "\n")
+                    ThreadFeedClipboard.copy(InlineMarkScanner.strip(ThreadProposedPlanText.trimTrailingWhitespaceAndNewlines(plan.markdown)) + "\n")
                     haptics?.selectionTick()
                     didCopy = true
                 } label: {

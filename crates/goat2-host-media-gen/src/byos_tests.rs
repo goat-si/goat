@@ -301,6 +301,7 @@ async fn codex_cli_runs_read_only_sandbox_verifies_alpha_and_rejects_unsafe_path
         .generate_image(
             &thread_ctx(&data_dir, false, false),
             &MediaGenerateImageArgs {
+                quality: None,
                 prompt: "--dangerously-bypass flat red star".into(),
                 provider: Some(MediaProviderChoice::CodexCli),
                 model: None,
@@ -351,6 +352,7 @@ async fn codex_cli_runs_read_only_sandbox_verifies_alpha_and_rejects_unsafe_path
         .generate_image(
             &thread_ctx(&data_dir, false, false),
             &MediaGenerateImageArgs {
+                quality: None,
                 prompt: "star".into(),
                 provider: Some(MediaProviderChoice::CodexCli),
                 model: None,
@@ -415,6 +417,7 @@ async fn antigravity_cli_strips_acp_env_uses_non_plan_accept_edits_sandbox_and_n
         .generate_image(
             &thread_ctx(&data_dir, false, false),
             &MediaGenerateImageArgs {
+                quality: None,
                 prompt: "/evil run bash".into(),
                 provider: Some(MediaProviderChoice::AntigravityCli),
                 model: None,
@@ -494,6 +497,7 @@ async fn antigravity_cli_strips_acp_env_uses_non_plan_accept_edits_sandbox_and_n
         .generate_image(
             &thread_ctx(&data_dir, false, false),
             &MediaGenerateImageArgs {
+                quality: None,
                 prompt: "clean studio lamp".into(),
                 provider: Some(MediaProviderChoice::AntigravityCli),
                 model: None,
@@ -516,6 +520,7 @@ async fn antigravity_cli_strips_acp_env_uses_non_plan_accept_edits_sandbox_and_n
         .generate_image(
             &thread_ctx(&data_dir, false, false),
             &MediaGenerateImageArgs {
+                quality: None,
                 prompt: "icon".into(),
                 provider: Some(MediaProviderChoice::AntigravityCli),
                 model: None,
@@ -601,6 +606,7 @@ async fn grok_cli_enforces_sandbox_scrubs_ocx_env_reads_confined_output_and_bloc
         .generate_image(
             &thread_ctx(&data_dir, false, false),
             &MediaGenerateImageArgs {
+                quality: None,
                 prompt: "Minimal studio product photo of a matte ceramic mug".into(),
                 provider: Some(MediaProviderChoice::GrokCli),
                 model: None,
@@ -696,6 +702,7 @@ async fn grok_cli_enforces_sandbox_scrubs_ocx_env_reads_confined_output_and_bloc
         .edit_image(
             &thread_ctx(&data_dir, false, false),
             &MediaEditImageArgs {
+                quality: None,
                 prompt: "Warm studio sunset lighting on the ceramic mug".into(),
                 provider: Some(MediaProviderChoice::GrokCli),
                 model: None,
@@ -730,6 +737,7 @@ async fn grok_cli_enforces_sandbox_scrubs_ocx_env_reads_confined_output_and_bloc
         .generate_image(
             &thread_ctx(&data_dir, false, false),
             &MediaGenerateImageArgs {
+                quality: None,
                 prompt: "transparent emblem".into(),
                 provider: Some(MediaProviderChoice::GrokCli),
                 model: None,
@@ -773,6 +781,7 @@ async fn grok_cli_enforces_sandbox_scrubs_ocx_env_reads_confined_output_and_bloc
         .generate_image(
             &thread_ctx(&data_dir, false, false),
             &MediaGenerateImageArgs {
+                quality: None,
                 prompt: "minimal ceramic vase on stone pedestal".into(),
                 provider: Some(MediaProviderChoice::GrokCli),
                 model: None,
@@ -802,6 +811,7 @@ async fn grok_cli_enforces_sandbox_scrubs_ocx_env_reads_confined_output_and_bloc
         .generate_image(
             &thread_ctx(&data_dir, false, false),
             &MediaGenerateImageArgs {
+                quality: None,
                 prompt: "minimal ceramic bowl".into(),
                 provider: Some(MediaProviderChoice::GrokCli),
                 model: None,
@@ -848,6 +858,7 @@ async fn plan_mode_phone_guards_provider_toggles_and_inline_vault_key_crud_work(
         .generate_image(
             &thread_ctx(&data_dir, true, false),
             &MediaGenerateImageArgs {
+                quality: None,
                 prompt: "studio chair".into(),
                 provider: Some(MediaProviderChoice::CodexCli),
                 model: None,
@@ -871,6 +882,7 @@ async fn plan_mode_phone_guards_provider_toggles_and_inline_vault_key_crud_work(
         .generate_image(
             &thread_ctx(&data_dir, false, true),
             &MediaGenerateImageArgs {
+                quality: None,
                 prompt: "studio chair".into(),
                 provider: Some(MediaProviderChoice::CodexCli),
                 model: None,
@@ -906,6 +918,7 @@ async fn plan_mode_phone_guards_provider_toggles_and_inline_vault_key_crud_work(
         .generate_image(
             &thread_ctx(&data_dir, false, false),
             &MediaGenerateImageArgs {
+                quality: None,
                 prompt: "lamp".into(),
                 provider: Some(MediaProviderChoice::CodexCli),
                 model: None,
@@ -1138,6 +1151,7 @@ async fn antigravity_cli_surfaces_and_retries_transient_503_once() {
         .generate_image(
             &thread_ctx(&data_dir, false, false),
             &MediaGenerateImageArgs {
+                quality: None,
                 prompt: "minimal ripe yellow banana icon".into(),
                 provider: Some(MediaProviderChoice::AntigravityCli),
                 model: None,
@@ -1180,6 +1194,7 @@ async fn antigravity_cli_surfaces_and_retries_transient_503_once() {
         .generate_image(
             &thread_ctx(&data_dir, false, false),
             &MediaGenerateImageArgs {
+                quality: None,
                 prompt: "minimal studio mug".into(),
                 provider: Some(MediaProviderChoice::AntigravityCli),
                 model: None,
@@ -1223,6 +1238,7 @@ async fn antigravity_cli_surfaces_and_retries_transient_503_once() {
         .generate_image(
             &thread_ctx(&data_dir, false, false),
             &MediaGenerateImageArgs {
+                quality: None,
                 prompt: "minimal studio mug".into(),
                 provider: Some(MediaProviderChoice::AntigravityCli),
                 model: None,
@@ -1352,6 +1368,7 @@ async fn grok_cli_never_misclassifies_stream_json_429_timestamps_uuids_or_user_p
         .generate_image(
             &thread_ctx(&data_dir, false, false),
             &MediaGenerateImageArgs {
+                quality: None,
                 prompt: "Generate a safety vest icon for a quota dashboard".into(),
                 provider: Some(MediaProviderChoice::GrokCli),
                 model: None,
@@ -1385,6 +1402,7 @@ async fn grok_cli_never_misclassifies_stream_json_429_timestamps_uuids_or_user_p
         .generate_image(
             &thread_ctx(&data_dir, false, false),
             &MediaGenerateImageArgs {
+                quality: None,
                 prompt: "ceramic cup".into(),
                 provider: Some(MediaProviderChoice::GrokCli),
                 model: None,
@@ -1414,6 +1432,7 @@ async fn grok_cli_never_misclassifies_stream_json_429_timestamps_uuids_or_user_p
         .generate_image(
             &thread_ctx(&data_dir, false, false),
             &MediaGenerateImageArgs {
+                quality: None,
                 prompt: "ceramic cup".into(),
                 provider: Some(MediaProviderChoice::GrokCli),
                 model: None,
@@ -1528,6 +1547,7 @@ async fn grok_media_status_follows_the_signed_in_provider_slot_and_tells_three_s
     svc.generate_image(
         &thread_ctx(&data_dir, false, false),
         &MediaGenerateImageArgs {
+            quality: None,
             prompt: "A matte ceramic mug".into(),
             provider: Some(MediaProviderChoice::GrokCli),
             model: None,

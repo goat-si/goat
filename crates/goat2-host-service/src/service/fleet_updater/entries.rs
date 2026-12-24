@@ -12,7 +12,7 @@ pub(super) async fn execute_runtime_apply_with_timeout(
     // The apply's own steps share a budget inside `apply_timeout`, so it answers with what
     // happened before this timeout fires (#4769).
     let apply = within(apply_timeout, backend.apply_runtime_update(target, entry));
-    match tokio::time::timeout(apply_timeout, apply).await {
+    let result = match tokio::time::timeout(apply_timeout, apply).await {
         Ok(Ok(outcome)) => runtime_outcome_to_result(entry, outcome),
         // A failure the person must fix first says what to do before the raw output.
         Ok(Err(err)) => {
@@ -25,7 +25,17 @@ pub(super) async fn execute_runtime_apply_with_timeout(
                 apply_timeout.as_secs()
             ),
         ),
+    };
+    if result.status == FleetApplyItemStatus::Failed {
+        // Its error is redacted and bounded where it is made ([failure_detail]).
+        tracing::warn!(
+            runtime = %entry.runtime,
+            machine = %target.id,
+            error = result.error.as_deref().unwrap_or("-"),
+            "runtime update failed"
+        );
     }
+    result
 }
 
 /// One machine's check: a Pen member through its own report when this host can ask it (#4264),

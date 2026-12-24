@@ -34,6 +34,7 @@ import {
   CODEX_ARTIFACT_TEMPLATE_HAST_PROPERTIES,
   remarkCodexDirectives,
 } from "./codexMarkdownDirectives.ts";
+import { MARK_RANKS, MARK_TONES } from "./inlineMarks.ts";
 import { absoluteFilePathMatches, isWindowsDrivePathHref } from "./markdownLinks.ts";
 import { isWindowsAbsolutePath } from "./path.ts";
 import { trimEndChars } from "@goat2/client/linear-text";
@@ -239,6 +240,7 @@ function rehypeNormalizeLocalEditorLinks() {
 
 const CHAT_MARKDOWN_SANITIZE_SCHEMA = {
   ...defaultSchema,
+  tagNames: [...(defaultSchema.tagNames ?? []), "mark"],
   attributes: {
     ...defaultSchema.attributes,
     "*": (defaultSchema.attributes?.["*"] ?? []).filter((attribute) => attribute !== "title"),
@@ -251,6 +253,10 @@ const CHAT_MARKDOWN_SANITIZE_SCHEMA = {
     blockquote: [...(defaultSchema.attributes?.blockquote ?? []), "dataAlert"],
     div: [...(defaultSchema.attributes?.div ?? []), ...CODEX_ARTIFACT_TEMPLATE_HAST_PROPERTIES],
     a: [...(defaultSchema.attributes?.a ?? []), "dataPullRequestAutolink"],
+    mark: [
+      ["dataMarkRank", ...MARK_RANKS.map(String)],
+      ["dataMarkTone", ...MARK_TONES],
+    ],
     img: [
       ...(defaultSchema.attributes?.img ?? []),
       "dataDarkSrc",

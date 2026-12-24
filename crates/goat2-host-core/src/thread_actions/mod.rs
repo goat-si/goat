@@ -58,7 +58,7 @@ impl Host {
         Ok(card)
     }
 
-    fn is_thread_running(&self, id: &ThreadId) -> bool {
+    pub(crate) fn is_thread_running(&self, id: &ThreadId) -> bool {
         self.runtime_of(id).and_then(|rt| rt.active_run).is_some()
             || self
                 .inner
@@ -102,14 +102,45 @@ impl Host {
         false
     }
 
-    /// Promotes a child thread by detaching it from its parent into a top-level thread.
+    /// Cuts a thread off its parent or launcher for good (#7242): the link on its card, the launch
+    /// binding and the completion wakes. Nothing is owed to the old owner after this answers, so
+    /// it can be deleted. Refused where the link carries limits ([detach::decide]).
     ///
-    /// Runs inside the thread's actor so the detach is ordered with runs and queue edits, writes a
-    /// `thread.changed` clearing `parent` (and promoting `kind` from `worker` to `user`), updates
-    /// the host runtime so the detached thread no longer counts against the former parent's child
-    /// budget or wakes/reports to it, and stops any idle worker session.
-    pub async fn promote_thread(&self, id: &ThreadId) -> Result<ThreadCard, Refusal> {
-        crate::core::commands::ask(self, id, Msg::Promote).await
+    /// Lock order as `thread.unwatch`: the owner's wake admission lock (no wake is on its way to
+    /// its mailbox), then its caller fence (no call of its run is acting on this thread as its
+    /// own). The caller holds no thread's fence.
+    pub async fn detach_thread(
+        &self,
+        id: &ThreadId,
+        ceiling: Option<goat2_contracts::RuntimeMode>,
+    ) -> Result<ThreadCard, Refusal> {
+        let missing = || Refusal::new(Reason::ThreadNotFound, "thread not found");
+        let card = self.inner.store.card(id).ok_or_else(missing)?;
+        // Refused before any lock: without a link there is no owner to order against.
+        detach::decide(&card, false, ceiling.as_ref())?;
+        let owner = detach::link_owner(&card).ok_or_else(missing)?;
+        let fence = self.fence_lock(&owner);
+        let card = {
+            let admission = self.inner.mesh.remote_dispatch().wake_admission(&owner);
+            let _admitted = admission.lock().await;
+            // The fence only orders the send. Held for the answer, it could wait on this thread's
+            // actor while that waits on a call that needs the owner's actor.
+            let fenced = fence.lock().await;
+            let sent =
+                crate::core::commands::ask_send(self, id, |tx| Msg::Detach(ceiling, tx), |_| {})?;
+            drop(fenced);
+            sent.await?
+        };
+        // A round the old parent still counts as running ends there, also one a call of its run
+        // registered meanwhile (it held the fence). Recorded only: it wakes nobody.
+        let _fenced = fence.lock().await;
+        let counted = |f: goat2_contracts::Fold| f.running_child_ids.contains(id);
+        if self.inner.store.fold(&owner).is_some_and(counted) {
+            let ended = LogEvent::ChildReported(detach::ended_round(&card));
+            (self.append(&owner, vec![ended]))
+                .map_err(|e| Refusal::new(Reason::Internal, e.to_string()))?;
+        }
+        Ok(card)
     }
 
     /// Promotes a thread's worktree branch into a target branch without switching the project
@@ -432,13 +463,17 @@ impl Host {
             });
 
         // Run blocking filesystem snapshot copy and fail-closed receipt persistence off the async runtime.
+        // The thread's board is closed for the copy and stays closed until the delete is done.
         let persist_result = {
             let data_dir = data_dir.clone();
             let snapshot_dir = snapshot_dir.clone();
             let (store, thread_id) = (self.inner.store.clone(), id.clone());
+            let board = self.board().clone();
             let card_clone = card.clone();
             let receipt_clone = receipt.clone();
-            tokio::task::spawn_blocking(move || -> Result<(), String> {
+            tokio::task::spawn_blocking(move || {
+                let closed = (board.close_for_delete(&thread_id))
+                    .map_err(|err| format!("the thread could not be deleted: {err}"))?;
                 persist_delete_snapshot(
                     &*store,
                     &thread_id,
@@ -450,15 +485,19 @@ impl Host {
                     receipt_clone,
                     deleted_ms,
                 )
+                .map(|()| closed)
             })
             .await
             .map_err(|err| format!("soft-delete persistence task failed: {err}"))
             .and_then(|res| res)
         };
-        if let Err(message) = persist_result {
-            self.retire_actor(id, &actor);
-            return Err(Refusal::new(Reason::Internal, message));
-        }
+        let board_closed = match persist_result {
+            Ok(closed) => closed,
+            Err(message) => {
+                self.retire_actor(id, &actor);
+                return Err(Refusal::new(Reason::Internal, message));
+            }
+        };
 
         let delete_pause = DELETE_AFTER_RECEIPT_PAUSE
             .lock()
@@ -489,6 +528,7 @@ impl Host {
             ));
         }
         let (seq, result) = self.delete_published(id);
+        drop(board_closed);
         self.retire_actor(id, &actor);
         let cleanup = if self.inner.store.card(id).is_some() {
             self.inner
@@ -730,7 +770,10 @@ impl Host {
             None => None,
         };
         tokio::task::spawn_blocking(move || {
-            host.restore_deleted_thread_blocking(&receipt_id, bot_id.as_ref(), max_bot_tabs)
+            let card =
+                host.restore_deleted_thread_blocking(&receipt_id, bot_id.as_ref(), max_bot_tabs)?;
+            host.board().thread_restored(&card.id);
+            Ok(card)
         })
         .await
         .map_err(|err| {

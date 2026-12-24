@@ -25,7 +25,7 @@ import { bindUiHistory } from "../ui-state/history.ts";
 import { dispatchDailyShortcut, dispatchForwardedCommand, liveDailyShortcutLookup } from "../ui-state/v1ShortcutsDispatch.ts";
 import { mayMatchDailyShortcutEvent, modShortcutLabel } from "../ui-state/shortcuts.ts";
 import { resolveV1Navigation } from "../ui-state/v1Navigation.ts";
-import { subscribeBotPanelFileOpens } from "../bot-home/botPanelFileOpens.ts";
+import { useWorkspacePanelHost } from "./useWorkspacePanelHost.tsx";
 import { Face } from "../bot-home/Face.tsx";
 import { BOT_HOME_MACHINES_SETTINGS_PATH } from "../bot-home/BotOverviewComputers.tsx";
 import { BotSidebar } from "../bot-home/BotSidebar.tsx";
@@ -57,7 +57,7 @@ import { t as webTForLocale, useWebLocale, useWebT } from "../i18n/index.ts";
 import { SETTINGS_ABOUT_PATH, SETTINGS_CHANNELS_PATH, SETTINGS_COMPUTER_USE_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_KEYBINDINGS_PATH, SETTINGS_MACHINES_PATH, SETTINGS_MEMORY_PATH, SETTINGS_PROJECTS_GIT_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_SECRETS_PATH, withPreservedScope } from "../settings/SettingsMode.tsx";
 import { onOpenMediaStudio } from "../media-gen/studio.ts";
 import { useMemoryDreamReview } from "../settings/memory/useMemoryDreamReview.ts";
-import { routineBotOptions } from "../settings/routines/types.ts";
+import { routineBotOptions } from "../settings/routines/botOptions.ts";
 import { RouteSuspenseFallback } from "../components/RouteSuspenseFallback.tsx";
 import { hasChunkReloadGuard, LazyRouteBoundary, LazyRouteLoaded, workspaceRecoveryRoute } from "../components/LazyRouteBoundary.tsx";
 import { RootErrorBoundary } from "../components/RootErrorBoundary.tsx";
@@ -235,20 +235,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const responsiveRightPanel = useResponsiveSidebar(ui.panelOpen, toggleDesktopRightPanel, () => setUi({ panelOpen: true }), { query: botPanelQuery, sheetSelector: BOT_PANEL_SHEET_SELECTOR });
   const toggleBotRightPanel = responsiveRightPanel.toggle;
   const closeRightPanelOverlay = responsiveRightPanel.closeOverlay;
-  // Shows the bot thread's own right panel in place of the inspector (its Back control returns to the inspector).
-  const showBotThreadPanel = useStableCallback(() => {
-    if (!bot?.threadId) return;
-    setBotDiffThreadId(bot.threadId);
-    setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true });
-    responsiveRightPanel.openOverlay();
-  });
-  // A file or folder link in the bot's chat opens that thread's Files surface (ChatMarkdown -> rightPanelStore.openFile);
-  // the bot layout shows it, as the thread view's own panel does.
-  // oxlint-disable-next-line goat/react-effect-budget -- Subscribes to the right-panel store for the shown bot thread's file opens.
-  useEffect(
-    () => (botPanelThreadId === null ? undefined : subscribeBotPanelFileOpens(botPanelThreadId, showBotThreadPanel)),
-    [botPanelThreadId, showBotThreadPanel],
-  );
+  const { showBotThreadPanel, installPanelHost, botAgentsSurface } = useWorkspacePanelHost({ ui, setUi, rows, bot, botPanelThreadId, client, botDiffThreadId, setBotDiffThreadId, openOverlay: responsiveRightPanel.openOverlay });
   const splitThreadId = ui.splitThreadId;
   // Switching the thread of an open split keeps the message the split was first opened from: Close returns there.
   const openSplitDialog = useStableCallback(() => {
@@ -620,6 +607,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
                 container={botPanelRow}
                 siblingMinWidth={BOT_CHAT_MIN_WIDTH}
                 ownsDesktopTitleBar={false}
+                agentsSurface={botAgentsSurface}
                 back={{ label: webTForLocale("botHome.peekBack", undefined, locale), onClick: () => setBotDiffThreadId(null) }}
               />
             </V1Boundary>
@@ -942,6 +930,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     <div
       data-desktop={desktop ? "" : undefined}
       data-shell-root=""
+      ref={installPanelHost}
       data-shell-sidebar-open={expandedWithSidebar ? "true" : "false"}
       data-sidebar-state={expandedWithSidebar ? "expanded" : "collapsed"}
       data-shell-narrow={responsiveSidebar.isNarrow ? "true" : "false"}

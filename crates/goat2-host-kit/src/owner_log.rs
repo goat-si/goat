@@ -37,7 +37,7 @@ pub fn append_owner_generation(data_dir: &Path, entry: &OwnerGeneration) -> std:
     let too_big = std::fs::metadata(&path)
         .map(|m| m.len() > 64 * 1024)
         .unwrap_or(false);
-    let not_private = match private_fs::is_private(&path) {
+    let not_private = match private_fs::is_private_as_made(&path) {
         Ok(private) => !private,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
         Err(e) => return Err(e),
@@ -173,5 +173,43 @@ mod tests {
         append_owner_generation(dir.path(), &entry).unwrap();
         assert!(is_private(&dir.path().join(OWNER_LOG)).unwrap());
         assert_eq!(last_owner_generation(dir.path()).unwrap(), entry);
+    }
+
+    /// #7004's rule for the owner log: a log with the one entry its private folder gives reads as
+    /// private, but appending refused it on every start. It moves into a new private file: a handle
+    /// another account opened on the old one before must not see new lines.
+    #[cfg(windows)]
+    #[test]
+    fn an_owner_log_with_an_inherited_entry_is_rewritten() {
+        use crate::owner_acl::{Kind, Pinned, Verdict, current_user_sid};
+        let entry = |generation| OwnerGeneration {
+            generation,
+            owner: "app:install-a".into(),
+            instance: "i".repeat(32),
+            pid: 1,
+            started_at_ms: 0,
+        };
+        let pin = |path: &std::path::Path| Pinned::open_readonly(path, Kind::File).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("data");
+        goat2_engine_api::private_fs::create_private_dir_all(&dir).unwrap();
+        append_owner_generation(&dir, &entry(1)).unwrap();
+        let path = dir.join(OWNER_LOG);
+        let old = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, old).unwrap();
+        // An elevated test process would make Administrators the owner.
+        let out = std::process::Command::new("icacls")
+            .arg(&path)
+            .args(["/setowner", &format!("*{}", current_user_sid().unwrap())])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "icacls failed");
+        assert_eq!(pin(&path).verdict().unwrap(), Verdict::Inherited);
+        let before = std::fs::File::open(&path).unwrap();
+        append_owner_generation(&dir, &entry(2)).unwrap();
+        assert_eq!(pin(&path).verdict().unwrap(), Verdict::Exact);
+        assert!(!pin(&path).same_file(&before).unwrap(), "appended in place");
+        assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 2);
     }
 }

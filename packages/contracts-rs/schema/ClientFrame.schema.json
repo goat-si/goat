@@ -21222,6 +21222,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "detach": {
+          "description": "True, with a null parentThreadId, also cuts the thread off its parent or\nlauncher: it reports there no more and no longer keeps it from being deleted.",
+          "type": "boolean"
+        },
         "machine": {
           "$ref": "#/$defs/ClosedMachineRef"
         },

@@ -56,6 +56,10 @@ pub(crate) const GROK_STRIPPED_ENV_PREFIXES: &[&str] = &["OCX_", "OPENCODEX_"];
 /// Static capability record for the `grok` CLI BYOS image model.
 pub fn capability(configured: bool) -> MediaModelCapability {
     MediaModelCapability {
+        output_formats: Vec::new(),
+        qualities: Vec::new(),
+        output_sizes: Vec::new(),
+        output_sizes_approximate: false,
         provider: GROK_CLI_PROVIDER.to_owned(),
         model_id: GROK_CLI_MODEL_ID.to_owned(),
         display_name: GROK_CLI_DISPLAY_NAME.to_owned(),

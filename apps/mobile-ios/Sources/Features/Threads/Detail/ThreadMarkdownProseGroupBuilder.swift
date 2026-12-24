@@ -50,6 +50,7 @@ struct ThreadMarkdownPaletteKey: Hashable, Sendable {
     let card: GoatHexColor
     let groupedCard: GoatHexColor
     let inlineCodeBg: GoatHexColor
+    let marks: GoatMarkKey
 
     init(palette: GoatColorPalette, insideBorderedSurface: Bool) {
         self.foreground = palette.foreground
@@ -58,6 +59,7 @@ struct ThreadMarkdownPaletteKey: Hashable, Sendable {
         self.iconMuted = palette.iconMuted
         self.card = palette.card
         self.groupedCard = palette.groupedCard
+        self.marks = GoatMarkKey(palette)
         self.inlineCodeBg = insideBorderedSurface
             ? ThreadRNFeedStyle.userBubbleInlineCodeBg(for: palette)
             : ThreadRNFeedStyle.mdCodeBg(for: palette)

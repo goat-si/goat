@@ -7,8 +7,8 @@ use goat2_contracts::{
     BoardErrorCode, BoardId, BoardWakeInput, BoardWakeResult, CreationSource, InputMode,
 };
 use goat2_host_ports::board::{
-    BoardEffects, BoardService, BoardServiceError, BoardServiceResult, BoardStore, PostOutcome,
-    StallDecision, TombstoneOutcome,
+    BoardEffects, BoardService, BoardServiceError, BoardServiceResult, PostOutcome,
+    TombstoneOutcome,
 };
 use goat2_host_ports::thread_rules::{self, BoardWake, ChildResult};
 
@@ -43,33 +43,10 @@ pub(crate) fn start(h: &Host) {
     (h.board().effects()).register_wake_listener(Arc::new(Listener(h.downgrade())));
     let (host, weak, effects) = (h.clone(), h.downgrade(), h.board().effects().clone());
     spawn(h.clone(), async move {
-        let recovery = host
-            .board()
-            .with_store(|st| {
-                let owners = st.board_owners()?;
-                let mut active = Vec::new();
-                for owner in owners {
-                    let bid = BoardId::for_owner(&owner);
-                    if let Ok(Some(s)) = st.summary(&bid)
-                        && !s.tombstoned
-                        && s.high_water > 0
-                    {
-                        active.push((bid, s.high_water));
-                    }
-                }
-                Ok((st.all_owed_wakes()?, st.wait_deadlines()?, active))
-            })
-            .await;
-        match recovery {
-            Ok((owed, deadlines, active)) => {
-                let now = goat2_host_ports::thread_rules::now_ms().max(0) as u64;
-                for (board, hw) in active {
-                    host.board().note_board_post(&board, hw, now);
-                }
-                for (board, at) in deadlines {
-                    host.board().effects().waiter_parked(&board, at);
-                }
+        match host.board().recover().await {
+            Ok(owed) => {
                 hand_over(&host, owed).await;
+                host.board().close_idle_boards().await;
             }
             Err(e) => tracing::warn!(%e, "board wake recovery failed"),
         }
@@ -97,6 +74,8 @@ pub(crate) fn start(h: &Host) {
                     spawn(host.clone(), async move { hand_over(&host, wakes).await });
                 }
                 Ok(_) => {}
+                // Deleted with its thread, which told whoever waited on it (board_deleted).
+                Err(e) if e.code() == BoardErrorCode::NotFound => {}
                 Err(e) => {
                     tracing::warn!(%e, "board deadline check failed");
                     retry();
@@ -110,13 +89,43 @@ fn spawn(h: Host, work: impl std::future::Future<Output = ()> + Send + 'static) 
     h.track(&tokio::spawn(work));
 }
 
+/// Tells the threads that waited on the board of `owner`, a deleted thread. No board owes them this,
+/// so it is tried until each took it or is gone too, or the board is back with its restored thread.
+pub(crate) fn board_deleted(h: &Host, owner: ThreadId, mut wakes: Vec<BoardWake>) {
+    let weak = h.downgrade();
+    if wakes.is_empty() {
+        return;
+    }
+    spawn(h.clone(), async move {
+        while let Some(host) = weak.upgrade() {
+            let gone = host.inner.store.card(&owner).is_none();
+            wakes.retain(|wake| gone && host.inner.store.card(&wake.thread).is_some());
+            wakes = refused(&host, wakes).await;
+            if wakes.is_empty() {
+                break;
+            }
+            drop(host);
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        }
+    });
+}
+
 /// A refused hand-off stays owed on the board and is handed over again at the next start.
 async fn hand_over(h: &Host, wakes: Vec<BoardWake>) {
+    refused(h, wakes).await;
+}
+
+/// Hands `wakes` over and returns those their thread did not take.
+async fn refused(h: &Host, wakes: Vec<BoardWake>) -> Vec<BoardWake> {
+    let mut left = Vec::new();
     for wake in wakes {
         use crate::bot::runtime::BoardWakeAdmit;
         let ticket = match h.bot_runtime().board_wake_admit(h, &wake).await {
             BoardWakeAdmit::Deliver(ticket) => ticket,
-            BoardWakeAdmit::Hold => continue,
+            BoardWakeAdmit::Hold => {
+                left.push(wake);
+                continue;
+            }
             BoardWakeAdmit::Drop => {
                 let confirmed = h.board().with_store(move |st| st.confirm_wake(&wake)).await;
                 let _ = confirmed.inspect_err(|e| tracing::warn!(%e, "board wake unconfirmed"));
@@ -132,8 +141,11 @@ async fn hand_over(h: &Host, wakes: Vec<BoardWake>) {
             }
             let confirmed = h.board().with_store(move |st| st.confirm_wake(&wake)).await;
             let _ = confirmed.inspect_err(|e| tracing::warn!(%e, "board wake unconfirmed"));
+        } else {
+            left.push(wake);
         }
     }
+    left
 }
 
 /// Host-native 0-token stall monitor loop: wakes on board activity or poll interval, inspects only
@@ -150,12 +162,7 @@ async fn run_stall_monitor(weak: crate::core::WeakHost) {
         }
         let now = goat2_host_ports::thread_rules::now_ms().max(0) as u64;
         for board_id in boards {
-            let id = board_id.clone();
-            let Ok((_, mut snap)) = host
-                .board()
-                .with_store(move |st| st.stall_snapshot(&id))
-                .await
-            else {
+            let Some(mut snap) = host.board().watched_snapshot(&board_id).await else {
                 continue;
             };
             for m in &mut snap.members {
@@ -166,8 +173,8 @@ async fn run_stall_monitor(weak: crate::core::WeakHost) {
                 m.held = thread_held(&host, &m.thread_key);
                 m.remote = card.is_none();
             }
-            if let StallDecision::EmitWake { wake, .. } = host.board().evaluate_stall(&snap, now) {
-                hand_over(&host, vec![*wake]).await;
+            if let Some(wake) = host.board().stall_wake(&snap, now).await {
+                hand_over(&host, vec![wake]).await;
             }
         }
         let interval = host.board().stall_poll_interval();
@@ -296,6 +303,7 @@ impl Actor {
             return Ok(InputAck {
                 input_id: q.input_id,
                 run_id: None,
+                repeated: false,
             });
         }
         let blocked_by_followup = pending.iter().any(thread_rules::is_followup_barrier);
@@ -363,16 +371,11 @@ impl Actor {
         let (thread, request) = (self.id.clone(), request.to_owned());
         let found = tokio::task::spawn_blocking(move || -> crate::store::StoreResult<_> {
             let lines = store.read_after(&thread, 0)?;
-            Ok(lines.into_iter().find_map(|line| match line.event {
-                LogEvent::InputAccepted(i) if i.client_request_id == request => Some(i.input_id),
-                _ => None,
-            }))
+            let input = thread_rules::accepted_input(lines, |i| i.client_request_id == request);
+            Ok(input.map(|i| InputAck::prior(i.input_id)))
         });
         match found.await {
-            Ok(Ok(id)) => Ok(id.map(|input_id| InputAck {
-                input_id,
-                run_id: None,
-            })),
+            Ok(Ok(ack)) => Ok(ack),
             _ => Err(Refusal::new(Reason::Internal, "failed to read wakes")),
         }
     }

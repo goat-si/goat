@@ -369,6 +369,8 @@
   "desktop.updateNestedCause": "{error}; verursacht durch {cause}",
   "desktop.updateNewest": "{name} {version} ist derzeit die neueste verfügbare Version.",
   "desktop.updateNoTrustedKeys": "Es sind keine vertrauenswürdigen öffentlichen Schlüssel für die Prüfung der Update-Signatur konfiguriert.",
+  "desktop.updateProxyUnreachable": "Der Update-Server konnte über deinen Proxy nicht erreicht werden. Prüfe deine Proxy-Einstellungen und versuche es erneut.",
+  "desktop.updateProxyVariableUnreachable": "Der Update-Server konnte über den in {variable} festgelegten Proxy nicht erreicht werden. Korrigiere {variable} und starte GOAT neu.",
   "desktop.updateReadOnly": "Das Installationsprogramm hat ein schreibgeschütztes Dateisystem festgestellt. Überprüfen Sie, ob der Installationsort beschreibbar ist, bevor Sie es erneut versuchen.",
   "desktop.updateReady": "Update bereit",
   "desktop.updateReadyGeneric": "Eine neue Version von {name} kann installiert werden.",

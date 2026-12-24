@@ -17,6 +17,7 @@ import si.goat.mobile.core.ffi.RustRemoteReportsMessage
 import si.goat.mobile.core.ffi.RustStrippedInternalEnvelope
 import si.goat.mobile.core.rpc.Beta18NoReplySuppression
 import si.goat.mobile.core.rpc.MobileWireFfi
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
 import java.util.Locale
@@ -266,7 +267,7 @@ object ThreadRemoteReportsParser {
         if (threadId.length <= 14) threadId else "${threadId.take(8)}…${threadId.takeLast(4)}"
 
     fun previewText(body: String, maxChars: Int = 160): String {
-        val plain = body.replace("\r\n", "\n").lineSequence()
+        val plain = InlineMarkScanner.strip(body).replace("\r\n", "\n").lineSequence()
             .map { it.replace(MARKDOWN_MARKER_REGEX, "").replace(MARKDOWN_LINK_REGEX, "$1").replace("**", "").replace("__", "").replace("`", "").trim() }
             .filter { it.isNotEmpty() }.joinToString(" ")
         return if (plain.length <= maxChars) plain else plain.take(maxChars - 1).trimEnd() + "…"

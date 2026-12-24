@@ -664,6 +664,7 @@ fn row_to_task(row: &Row<'_>) -> Result<TaskRecord, ScheduleError> {
             .transpose()
             .map_err(de_err)?,
         creator_cwd: row.get(21).map_err(db_err)?,
+        creator_project_id: None,
         created_at_ms: row.get(22).map_err(db_err)?,
         updated_at_ms: row.get(23).map_err(db_err)?,
         timing: timing_json
@@ -822,6 +823,9 @@ impl From<TaskRecordWire> for TaskRecord {
             creator_model_selection: task.creator_model_selection,
             creator_runtime_mode: task.creator_runtime_mode,
             creator_cwd: task.creator_cwd,
+            // Not carried: it names a project of the machine the task was made on, and an older
+            // machine refuses a field it does not know.
+            creator_project_id: None,
             gate_script: task.gate_script,
             gate_timeout_ms: task.gate_timeout_ms,
             timing: task.timing,
