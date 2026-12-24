@@ -98,6 +98,7 @@ that arrives after `agy` gave up would count as ready. It also adds host-core li
   agent's source without depending on the bridge crate, so its binaries did not build (the mock now uses the re-export in
   `goat2_engine_acp::mcp`). Session metadata could use up the warning before a refused prompt. A repeat could start after the
   time budget. The two P2 fixes have unit tests that failed first.
+- Code review round 2 (same reviewer, at `ca513a7559`): PASS, one P2 left open below.
 
 ## Verification
 Red first, commit `0be8f75761` (tests, mock and plan only): the bridge test, the host listing test and four engine tests failed for
@@ -129,3 +130,5 @@ The 7 failures are all `mcp::stdio_pool::tests` in `goat2-host-mcp` (request tim
 ## Open
 - `agy` should not answer `session/resume` with success after a failed preload, and should not announce a server restart after a
   clean exit. Neither was reported upstream.
+- If the first turn after a missed load reports only session metadata, the missing-tools warning appears on the next turn, where
+  the tools may be back. Only the message is wrong. Fix: clear or emit it when a turn whose prompt was written settles.
