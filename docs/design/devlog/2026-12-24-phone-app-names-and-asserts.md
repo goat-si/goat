@@ -41,6 +41,10 @@ Baseline `goat2` at `3c7479401e`.
 - Final review round 2 at `3da5c8f306`: GO, no P0 or P1. One of its three P3 items, a sentence in `references/phone.md`, is corrected. Two stay open:
   - On another machine's phone a slow closing observation can still outlast the caller when connecting takes longer than 300 ms. Read in source, not reproduced.
   - No test covers the guard that keeps the host's own refusal from being recorded as a driver taint when another cell clears it at that moment.
+- After round 2, not reviewed again: the merges of `goat2`, the rule below, the check of the driver's own `tainted` flag, and the move of batch parsing to `phone_engine_batch_steps.rs`.
+
+## Merge with `skipUnchanged`
+`skipUnchanged` (from `goat2`) and `ifChangedSince` both answer `unchanged: true`. The first leaves out only the picture and brings fresh elements, so it counts as an observation. The second brings no elements and keeps the earlier snapshot. `is_unchanged` in `phone_port.rs` is the one place that tells them apart, by the missing elements.
 
 ## Verification Proofs
 Fresh runs on the branch:
@@ -49,8 +53,9 @@ Fresh runs on the branch:
 - Clippy for the six crates with warnings denied and `cargo fmt --check` -> exit 0.
 - Both taint tests failed before their fix with the reported symptom, and so did the tests for the four behaviour findings of the final review.
 - `pnpm check:ratchets` -> one regression, `host-core-src-lines` 88367 of 88000. This branch does not change that crate.
-- After merging `goat2` at `bf9b249018`: the same six crates -> 2718 passed, 0 failed, 1 ignored. The other checks above -> exit 0, and `pnpm check:ratchets` has no regression.
+- After merging `goat2` at `c3a265d83a`: the same six crates -> 2771 passed, 0 failed, 1 ignored. `remote_phone` -> 8 passed. Clippy, fmt, discipline, `pnpm check:parity` and `pnpm check:ratchets` -> exit 0.
+- Observed on a real iOS simulator with the pinned `v0.1.0-alpha.28` driver, through the host engine: `설정` is listed and opens Settings, `ttings` is refused unsent, an assert passes and one fails, and a batch of five steps ends with its closing observation. `annotate` is answered with `annotated: false` and `ifChangedSince` with `unchanged: false`, because this driver ignores both.
 
-NOT RUN: any check of the new code on a live phone, simulator or emulator. The shared simulator booted without a working display.
+NOT RUN: any check of the new code on a physical phone or an Android emulator, and the taint fix on a live page with a password field.
 NOT RUN: a real unmounted developer image, and a sidecar that sends `annotate` marks, `unchanged`, `dhash64` or `screenHealth`. Fake sidecars cover these.
 NOT RUN: whether the sidecar held its own taint in the reported Android case. If it did, input stays refused there until the sidecar changes, and the observation says why.
