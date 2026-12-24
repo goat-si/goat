@@ -368,7 +368,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     activeRunId,
     running,
     fenced,
-    onStop: () => (bot.threadId ? runCommand({ type: "stop_thread", threadId: bot.threadId, ...(bot.card?.machine ? { machine: bot.card.machine } : {}) }) : Promise.resolve({ ok: false })),
+    onStop: () => (bot.threadId ? runCommand({ type: "stop_thread", threadId: bot.threadId, ...(activeRunId ? { expectedRunId: activeRunId } : {}), ...(bot.card?.machine ? { machine: bot.card.machine } : {}) }) : Promise.resolve({ ok: false })),
   });
   const handleStopBackgroundWork = async () => {
     if (!bot.card || stoppingBackgroundWork || running || fenced) return;
@@ -825,7 +825,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
       hostRunStop?.state === "unresponsive" && bot.threadId
         ? () => {
             if (!bot.threadId) return;
-            void runCommand({ type: "stop_thread", threadId: bot.threadId, ...(bot.card?.machine ? { machine: bot.card.machine } : {}) });
+            void runCommand({ type: "stop_thread", threadId: bot.threadId, expectedRunId: hostRunStop.runId, ...(bot.card?.machine ? { machine: bot.card.machine } : {}) });
           }
         : stopState.requestStop,
   };

@@ -11,6 +11,7 @@ use tokio::sync::broadcast;
 
 use crate::live_progress::hop::Hop;
 use crate::live_progress::telegram::{PLATFORM, StopButton, TelegramTarget};
+use crate::live_progress::telegram_draft::Drafts;
 use crate::live_progress::{Detail, Follow, Lang, LiveProgress, LiveSource, ReplyState};
 use crate::telegram::format::normalize_message_thread_id;
 use crate::telegram::turn_control::{
@@ -117,7 +118,7 @@ pub(super) fn follow_telegram_turn(
             token,
         }),
     };
-    let _followed = deps.live.follow(
+    let followed = deps.live.follow(
         id,
         Follow {
             thread: turn.thread.clone(),
@@ -139,6 +140,24 @@ pub(super) fn follow_telegram_turn(
             transport: Arc::new(target),
         },
     );
+    // Drafts exist in private chats only, and show what the linked person may read.
+    if followed && turn.private_and_linked && deps.live.details() {
+        let drafts = Drafts {
+            live: deps.live.clone(),
+            sink: sink.clone(),
+            id,
+            thread: turn.thread.clone(),
+            target: TelegramTarget {
+                hop: hop(deps, sink),
+                connection: turn.connection.to_owned(),
+                chat: turn.chat.to_owned(),
+                topic: turn.topic,
+                stop: None,
+            },
+        };
+        // Refused once the channels close.
+        let _started = deps.live.spawn(drafts.run());
+    }
 }
 
 /// Deletes progress messages an earlier process or connection left in this connection's chats.
@@ -243,6 +262,7 @@ pub(super) async fn handle_telegram_stop_callback(
                     &TelegramDedupKeys {
                         connection_id: event.connection_id.clone(),
                         update_id: event.update_id,
+                        album_update_ids: Vec::new(),
                         callback_query_id: Some(callback_query_id.to_owned()),
                     },
                     now_ms(),
@@ -266,6 +286,7 @@ pub(super) async fn handle_telegram_stop_callback(
                 &TelegramDedupKeys {
                     connection_id: event.connection_id.clone(),
                     update_id: event.update_id,
+                    album_update_ids: Vec::new(),
                     callback_query_id: Some(callback_query_id.to_owned()),
                 },
                 now,

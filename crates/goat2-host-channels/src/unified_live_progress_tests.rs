@@ -1,7 +1,8 @@
 //! One Telegram turn through the real runtime, once per connection mode: what the person sees must be the same.
 
-use goat2_contracts::{LogLine, TurnItem};
-use goat2_host_api::ThreadLive;
+use axum::response::IntoResponse as _;
+use goat2_contracts::{ContentStreamKind, ItemId, LogLine, TurnItem};
+use goat2_host_api::{StreamingItem, ThreadLive};
 use tokio::sync::broadcast;
 
 use super::*;
@@ -13,6 +14,8 @@ pub(super) struct RunSink {
     pub(super) live: broadcast::Sender<ThreadLive>,
     /// What the last Stop was allowed to interrupt.
     pub(super) ceiling: Mutex<Option<RuntimeMode>>,
+    /// This host may not show the thread's output.
+    pub(super) muted: AtomicBool,
 }
 
 #[async_trait]
@@ -43,8 +46,14 @@ impl UnifiedChannelInboundSink for RunSink {
     async fn watch_thread_live(&self, _: &ThreadId) -> Option<broadcast::Receiver<ThreadLive>> {
         Some(self.live.subscribe())
     }
+    async fn watch_thread_text(
+        &self,
+        _: &ThreadId,
+    ) -> Option<(broadcast::Receiver<ThreadLive>, Vec<StreamingItem>)> {
+        Some((self.live.subscribe(), Vec::new()))
+    }
     fn live_output_allowed(&self, _: &ThreadId) -> bool {
-        true
+        !self.muted.load(Ordering::SeqCst)
     }
     async fn interrupt_thread(
         &self,
@@ -113,14 +122,20 @@ impl Turn {
                     "sendMessage" => json!({"message_id": message.fetch_add(1, Ordering::SeqCst)}),
                     _ => json!(true),
                 };
-                if method.ends_with("Message") || method.ends_with("Text") || method.contains("Callback") {
-                    let _ = tx.send((method, payload));
+                if method.ends_with("Message") || method.ends_with("Text") || method.contains("Callback")
+                    || method.ends_with("Draft") {
+                    let _ = tx.send((method, payload.clone()));
+                }
+                if payload["text"] == "too fast" {
+                    let refused = json!({"error": "telegram_upstream_error", "retryAfterSecs": 1});
+                    return (StatusCode::TOO_MANY_REQUESTS, Json(refused)).into_response();
                 }
                 Json(match (bridge, result["message_id"].as_i64()) {
                     (true, Some(id)) => json!({"ok": true, "messageId": id.to_string()}),
                     (true, None) => json!({"ok": true}),
                     _ => json!({"ok": true, "result": result}),
                 })
+                .into_response()
             }
         })))
         .await;
@@ -135,6 +150,7 @@ impl Turn {
             busy: AtomicBool::new(true),
             live: broadcast::channel(64).0,
             ceiling: Mutex::default(),
+            muted: AtomicBool::new(false),
         });
         let sink: Arc<dyn UnifiedChannelInboundSink> = run.clone();
         if one_click {
@@ -280,4 +296,97 @@ async fn stop_ends_the_run_and_the_message_says_so_in_both_modes() {
         assert_eq!(last.ok(), expected);
         turn.mgr.shutdown().await;
     }
+}
+
+impl Turn {
+    /// A piece of an assistant message, streamed.
+    fn write(&self, item: &str, offset: u64, text: &str) {
+        self.emit(ThreadLive::Text {
+            item_id: ItemId::new(item),
+            stream: 1,
+            offset,
+            stream_kind: ContentStreamKind::AssistantText,
+            text: text.into(),
+        });
+    }
+
+    fn written(&self, item: &str) {
+        self.emit(ThreadLive::TextDone {
+            item_id: ItemId::new(item),
+        });
+    }
+
+    /// The next draft. The progress message goes on changing beside it.
+    async fn draft(&mut self) -> Value {
+        loop {
+            let (method, payload) = self.call().await;
+            if method == "sendMessageDraft" {
+                return payload;
+            }
+        }
+    }
+
+    /// No call but the progress message's own.
+    async fn no_draft(&mut self) {
+        // discipline-allow: test-fixed-sleep nothing announces a draft that is not sent; two shared cadences pass
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        while let Ok((method, payload)) = self.calls.try_recv() {
+            assert_ne!(method, "sendMessageDraft", "{payload}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_linked_person_reads_the_answer_as_a_draft_while_it_is_written() {
+    let mut turn = Turn::start(true).await;
+    assert_eq!(turn.seen().await, seen("sendMessage", 0, "작업하는 중…"));
+    turn.write("a", 0, "**고쳤**어");
+    let first = turn.draft().await;
+    let id = first["draft_id"].as_u64().unwrap();
+    assert!(id > 0);
+    // The bridge refuses any other field.
+    let expected =
+        json!({"chat_id": "4455", "draft_id": id, "text": "<b>고쳤</b>어", "parse_mode": "HTML"});
+    assert_eq!(first, expected);
+    turn.write("a", 7, "요");
+    let second = turn.draft().await;
+    assert_eq!(
+        (&second["draft_id"], &second["text"]),
+        (&json!(id), &json!("<b>고쳤</b>어요"))
+    );
+    turn.written("a");
+
+    // The next message has a draft of its own, and one that says nothing has none.
+    turn.write("quiet", 0, "NO_REPLY");
+    turn.no_draft().await;
+    turn.written("quiet");
+    turn.write("b", 0, "끝");
+    let other = turn.draft().await;
+    assert_ne!(other["draft_id"], json!(id));
+    assert_eq!(other["text"], "끝");
+    turn.mgr.shutdown().await;
+}
+
+#[tokio::test]
+async fn drafts_end_when_telegram_asks_to_slow_down_and_the_answer_still_arrives() {
+    let mut turn = Turn::start(true).await;
+    turn.call().await;
+    turn.write("a", 0, "too fast");
+    turn.draft().await;
+    turn.write("a", 8, ", more");
+    turn.no_draft().await;
+    turn.run.busy.store(false, Ordering::SeqCst);
+    turn.run.inner.emit_bot_reply(&turn.thread, 6, "answer");
+    while turn.seen().await != seen("sendMessage", 0, "answer") {}
+    turn.mgr.shutdown().await;
+}
+
+#[tokio::test]
+async fn output_this_host_may_not_show_is_no_draft() {
+    let mut turn = Turn::start(true).await;
+    turn.call().await;
+    turn.run.muted.store(true, Ordering::SeqCst);
+    turn.write("a", 0, "secret");
+    turn.no_draft().await;
+    turn.mgr.shutdown().await;
 }

@@ -16,6 +16,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, TimeZone, Utc};
 use goat2_contracts::UsageLedgerSnapshot as WireSnapshot;
+use goat2_host_kit::sqlite_journal::Journal;
 use goat2_thread_store::sqlite_space;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, params};
 
@@ -1439,17 +1440,17 @@ fn open_checked(db_path: &Path) -> Result<Opened, OpenFailure> {
         | OpenFlags::SQLITE_OPEN_NOFOLLOW;
     let conn = Connection::open_with_flags(db_path, flags).map_err(classify)?;
     conn.busy_timeout(BUSY_TIMEOUT).map_err(classify)?;
+    let journal = Journal::prepare(&conn, "usage-ledger").map_err(classify)?;
     // Before WAL writes the first page: a new (or rebuilt) file starts incremental.
     sqlite_space::prefer_incremental(&conn).map_err(classify)?;
-    let mode: String = conn
-        .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
-        .map_err(classify)?;
-    if !mode.eq_ignore_ascii_case("wal") {
+    let mode = journal.apply(&conn, "NORMAL").map_err(classify)?;
+    if !mode.eq_ignore_ascii_case(journal.mode()) {
         return Err(OpenFailure::Other(format!(
-            "journal_mode is {mode}, not wal"
+            "journal_mode is {mode}, not {}",
+            journal.mode()
         )));
     }
-    conn.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA temp_store = FILE;")
+    conn.execute_batch("PRAGMA temp_store = FILE;")
         .map_err(classify)?;
     conn.pragma_update(
         None,

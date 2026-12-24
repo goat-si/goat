@@ -95,6 +95,7 @@ impl Turn {
             busy: AtomicBool::new(true),
             live: broadcast::channel(64).0,
             ceiling: Mutex::default(),
+            muted: AtomicBool::new(false),
         });
         let sink: Arc<dyn UnifiedChannelInboundSink> = run.clone();
         mgr.start(sink.clone());

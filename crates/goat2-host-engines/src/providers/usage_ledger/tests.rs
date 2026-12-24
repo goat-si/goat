@@ -3205,3 +3205,15 @@ fn deleted_sqlite_db_archive_survives_unix_inode_reuse_and_preserves_wal_updates
         "archived deleted-DB usage totals (200) must survive alongside newly created DB totals (400)"
     );
 }
+
+#[test]
+fn a_shared_folder_gets_a_rollback_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    goat2_host_kit::sqlite_journal::testing::opens_in_rollback(
+        dir.path(),
+        "usage.sqlite3",
+        |dir| {
+            super::ledger_db::LedgerDb::open(&dir.join("usage.json")).unwrap();
+        },
+    );
+}

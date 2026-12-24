@@ -186,3 +186,13 @@ fn a_data_folder_may_be_reached_through_a_link() {
     let same = BurnLedger::open(&real).unwrap();
     assert_eq!(burn(&same, "req_1"), Err(IntakeError::AlreadyUsed));
 }
+
+#[test]
+fn a_shared_folder_gets_a_rollback_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    goat2_host_kit::sqlite_journal::testing::share(dir.path());
+    let ledger = BurnLedger::open(dir.path()).unwrap();
+    let found = goat2_host_kit::sqlite_journal::testing::on_disk(&BurnLedger::path(dir.path()));
+    assert_eq!(found, ("delete".to_owned(), false));
+    drop(ledger);
+}

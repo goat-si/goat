@@ -18,6 +18,7 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::watch;
 
+use super::album::{AlbumCoalescer, POLL_AGAIN};
 use crate::attachments::{MultipartField, MultipartFile, build_multipart_form_data};
 
 pub use super::bot_api_types::*;
@@ -524,7 +525,7 @@ impl TelegramBotApiClient {
 
     /// Runs the BYOB `getUpdates` long-polling loop: calls `deleteWebhook` automatically, commits
     /// `polling_offset = max(offset, update_id + 1)` ONLY AFTER `on_update` succeeds, and handles
-    /// `409 Conflict` / `429 retry_after` cleanly.
+    /// `409 Conflict` / `429 retry_after` cleanly. The parts of an album arrive in one call ([TelegramUpdate::album]).
     pub async fn run_polling_loop<F, Fut, C, E>(
         &self,
         bot_token: &str,
@@ -544,25 +545,39 @@ impl TelegramBotApiClient {
         self.delete_webhook(token, false).await?;
         let poll_timeout = timeout_secs.unwrap_or(DEFAULT_POLLING_TIMEOUT_SECS);
         let mut offset = initial_offset.max(0);
+        let mut albums = AlbumCoalescer::default();
 
         loop {
             if *shutdown.borrow() {
                 return Ok(offset);
             }
+            // The parts of an open album are not confirmed: Telegram answers at once and sends them again.
+            let open_album = !albums.is_empty();
             let updates = tokio::select! {
-                res = self.get_updates(token, offset, poll_timeout) => res,
+                res = async {
+                    if open_album {
+                        tokio::time::sleep(POLL_AGAIN).await;
+                    }
+                    let wait = if open_album { 0 } else { poll_timeout };
+                    self.get_updates(token, offset, wait).await
+                } => res,
                 _ = shutdown.wait_for(|v| *v) => return Ok(offset),
             };
             match updates {
                 Ok(batch) => {
+                    let now = tokio::time::Instant::now();
                     for update in batch {
-                        let next_offset = offset.max(update.update_id.saturating_add(1));
+                        albums.push(update, now);
+                    }
+                    while let Some(update) = albums.next(now) {
+                        let done = update.update_id;
                         if let Err(err) = on_update(update).await {
                             return Err(TelegramApiError::InvalidRequest(redact_telegram_error(
                                 &err.to_string(),
                                 &[token],
                             )));
                         }
+                        let next_offset = offset.max(albums.offset_after(done));
                         if let Err(err) = on_commit_offset(next_offset) {
                             return Err(TelegramApiError::InvalidRequest(redact_telegram_error(
                                 &err.to_string(),

@@ -15,6 +15,7 @@ use goat2_host_core::scheduled_tasks::{
 pub mod app_events;
 pub mod email_trigger;
 pub mod gate_script;
+mod gate_test;
 pub mod mcp_event_trigger;
 pub mod quiet;
 pub mod runner;
@@ -76,6 +77,17 @@ impl SchedulerPort for SchedulerDispatch {
         runner::Runner(Arc::clone(service))
             .purge_wakes(host, task_id, wakes)
             .await;
+    }
+
+    async fn test_gate(
+        &self,
+        service: &Arc<ScheduledTaskService>,
+        host: &Host,
+        task_id: &str,
+        script: Option<String>,
+        timeout_ms: Option<u64>,
+    ) -> Result<goat2_contracts::GateScriptTest, ScheduleError> {
+        gate_test::test_gate(service, host, task_id, script, timeout_ms).await
     }
 
     fn list_team_routines(

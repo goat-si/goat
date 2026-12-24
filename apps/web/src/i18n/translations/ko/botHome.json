@@ -142,6 +142,7 @@
   "botHome.proactive.none": "없음",
   "botHome.proactive.openLink": "링크 열기",
   "botHome.proactive.openPr": "PR 열기",
+  "botHome.proactive.openRule": "감시 설정",
   "botHome.proactive.openSettings": "프로액티브 설정 열기",
   "botHome.proactive.openThread": "스레드 열기",
   "botHome.proactive.pause4h": "4시간 쉬기",

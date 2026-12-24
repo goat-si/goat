@@ -61,6 +61,7 @@ pub(super) fn sample_event(
         holder_machine_id: "mac-1".into(),
         lease_seq,
         update_id: Some(100),
+        album_update_ids: Vec::new(),
         callback_query_id: None,
         chat_id: chat_id.into(),
         chat_title: None,
@@ -847,5 +848,17 @@ fn new_command_resets_conversation_after_auth_empty_messages_ignored_and_createb
             TelegramIngestOutcome::Accepted(ref acc) if acc.managed_attachment_notices.len() == 1
         ),
         "/new caption with attachment must not drop attachment"
+    );
+}
+
+#[test]
+fn a_shared_folder_gets_a_rollback_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    goat2_host_kit::sqlite_journal::testing::opens_in_rollback(
+        dir.path(),
+        "telegram.sqlite",
+        |dir| {
+            crate::telegram::TelegramConfigStore::open(dir.join("telegram.sqlite")).unwrap();
+        },
     );
 }

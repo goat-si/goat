@@ -328,6 +328,7 @@ async fn stopped_or_fenced_run_cannot_commit_appearance_writes() {
         &tid,
         crate::core::actor::Msg::Stop {
             hold: false,
+            fence: None,
             reply: Some(stop_tx),
         }
     ));

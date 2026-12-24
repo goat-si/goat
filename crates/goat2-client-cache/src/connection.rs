@@ -8,6 +8,7 @@ use rusqlite::{Connection, OpenFlags, ffi};
 
 use crate::CacheConfig;
 use crate::error::CacheError;
+use crate::shared_fs;
 
 /// SQLite page cache per connection, in KiB (`PRAGMA cache_size` takes a negative KiB count). SQLite's default is
 /// also 2 MiB, but the pragma pins it so no build option or later default can grow it on the phone.
@@ -93,6 +94,11 @@ fn configure(conn: &Connection, role: Role, config: &CacheConfig) -> Result<(), 
     set_persist_wal(conn)?;
     // Closing the last connection would otherwise take an EXCLUSIVE lock and run a checkpoint of unbounded length.
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+    let expected = expected_journal(conn);
+    if role == Role::Writer && expected == "delete" {
+        // Before anything reads the file: the settings below would go through an old log first.
+        conn.query_row("PRAGMA journal_mode = DELETE", [], |_| Ok(()))?;
+    }
     let locking: String = conn.query_row("PRAGMA locking_mode", [], |row| row.get(0))?;
     if !locking.eq_ignore_ascii_case("normal") {
         return Err(CacheError::NotNormalLocking(locking));
@@ -114,15 +120,19 @@ fn configure(conn: &Connection, role: Role, config: &CacheConfig) -> Result<(), 
         }
     }
     let mode: String = match role {
-        Role::Writer => conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?,
+        Role::Writer if expected == "wal" => {
+            conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?
+        }
+        Role::Writer => conn.query_row("PRAGMA journal_mode = DELETE", [], |row| row.get(0))?,
         Role::Reader => conn.query_row("PRAGMA journal_mode", [], |row| row.get(0))?,
     };
-    if !mode.eq_ignore_ascii_case("wal") {
+    if !mode.eq_ignore_ascii_case(expected) {
         return Err(CacheError::NotWal(mode));
     }
     match role {
         Role::Writer => {
-            conn.pragma_update(None, "synchronous", "NORMAL")?;
+            let synchronous = if expected == "wal" { "NORMAL" } else { "FULL" };
+            conn.pragma_update(None, "synchronous", synchronous)?;
             // No checkpoint inside COMMIT: COMMIT runs under the epoch gate, so an automatic checkpoint there would
             // stall resume_writes for its whole length. The writer checkpoints PASSIVE between writes instead
             // (writer.rs CHECKPOINT_EVERY) and TRUNCATE once the -wal passes journal_size_limit, where the drain can
@@ -133,6 +143,29 @@ fn configure(conn: &Connection, role: Role, config: &CacheConfig) -> Result<(), 
     }
     Ok(())
 }
+
+/// `delete` in a folder shared between a virtual machine or a container and its host: a write-ahead log can corrupt there.
+fn expected_journal(conn: &Connection) -> &'static str {
+    let Some(path) = conn.path().filter(|path| !path.is_empty()) else {
+        return "wal";
+    };
+    let path = Path::new(path);
+    #[cfg(test)]
+    if path
+        .components()
+        .any(|part| part.as_os_str() == SHARED_IN_TESTS)
+    {
+        return "delete";
+    }
+    match shared_fs::shared_filesystem(path) {
+        Some(_) => "delete",
+        None => "wal",
+    }
+}
+
+/// A folder of this name counts as shared in tests.
+#[cfg(test)]
+pub(crate) const SHARED_IN_TESTS: &str = "shared-with-a-virtual-machine";
 
 fn set_persist_wal(conn: &Connection) -> Result<(), CacheError> {
     let mut on: c_int = 1;

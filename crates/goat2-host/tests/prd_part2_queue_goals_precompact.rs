@@ -373,6 +373,7 @@ async fn user_stop_auto_pauses_active_goal_while_non_person_stop_does_not() {
             req_id: "r2".into(),
             client_request_id: "k2".into(),
             thread_id: tid.clone(),
+            expected_run_id: None,
         })
         .await
         .unwrap();

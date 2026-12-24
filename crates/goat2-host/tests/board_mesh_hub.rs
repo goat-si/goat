@@ -621,6 +621,7 @@ async fn directed_owner_push_promotes_a_single_remote_row_and_dedupes_resends() 
             req_id: "stop".into(),
             client_request_id: "stop-worker".into(),
             thread_id: mesh.child.clone(),
+            expected_run_id: None,
         })
         .await
         .unwrap();

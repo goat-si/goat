@@ -9036,6 +9036,7 @@ async fn subscribe_fleet_summary_30_machines_delta_removal_and_zero_churn_on_tel
         action: None,
         lines: None,
         holder: None,
+        settings_deep_link: None,
     };
     *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
         machines: machines.clone(),

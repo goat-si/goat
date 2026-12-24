@@ -783,6 +783,12 @@ impl ClientFrame {
             | Self::TestWebhookTask {
                 client_request_id, ..
             }
+            | Self::TestGateScript {
+                client_request_id, ..
+            }
+            | Self::PauseThreadAutomations {
+                client_request_id, ..
+            }
             | Self::ReplayWebhookDelivery {
                 client_request_id, ..
             }

@@ -142,6 +142,7 @@
   "botHome.proactive.none": "none",
   "botHome.proactive.openLink": "Open link",
   "botHome.proactive.openPr": "Open PR",
+  "botHome.proactive.openRule": "Watch settings",
   "botHome.proactive.openSettings": "Proactive settings",
   "botHome.proactive.openThread": "Open thread",
   "botHome.proactive.pause4h": "Pause 4h",

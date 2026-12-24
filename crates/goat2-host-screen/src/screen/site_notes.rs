@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use goat2_host_kit::sqlite_journal::Journal;
 use rusqlite::{Connection, OpenFlags, params};
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -394,12 +395,10 @@ impl SiteNotesStore {
     }
 
     fn init_conn(conn: &Connection, durable: bool) -> Result<(), rusqlite::Error> {
-        let pragmas = if durable {
-            "PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;"
-        } else {
-            "PRAGMA busy_timeout = 5000;"
-        };
-        conn.execute_batch(pragmas)?;
+        conn.execute_batch("PRAGMA busy_timeout = 5000;")?;
+        if durable {
+            Journal::prepare(conn, "site-notes")?.apply(conn, "NORMAL")?;
+        }
         conn.execute_batch(SCHEMA_SQL)
     }
 

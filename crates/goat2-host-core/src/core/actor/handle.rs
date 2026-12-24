@@ -235,8 +235,10 @@ impl Actor {
                         .await;
                     let _ = reply.send(result);
                 }
-                Msg::Stop { hold, reply } => {
-                    if let Some(refused) = brain_refusal() {
+                Msg::Stop { hold, fence, reply } => {
+                    let active = self.active_run_id();
+                    let stale = fence.is_some() && active.is_some() && active != fence;
+                    if let Some(refused) = brain_refusal().or_else(|| stale.then(stale_stop)) {
                         if let Some(reply) = reply {
                             let _ = reply.send(Err(refused));
                         }

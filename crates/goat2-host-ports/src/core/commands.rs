@@ -440,6 +440,8 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::ListWebhookDeliveries { .. }
         | Command::TestWebhookTask { .. }
         | Command::ReplayWebhookDelivery { .. }
+        | Command::TestGateScript { .. }
+        | Command::PauseThreadAutomations { .. }
         | Command::RotateWebhookToken { .. }
         | Command::ListAppEventCatalog { .. }
         | Command::TestAppEventTask { .. }

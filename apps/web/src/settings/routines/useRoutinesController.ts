@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useLatestRef } from "../../lib/useLatest.ts";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
-import { useWebLocale } from "../../i18n/index.ts";
+import { useWebLocale, webT } from "../../i18n/index.ts";
 import { getRoutinesCopy } from "./copy.ts";
 import { createHostRoutinesStore } from "./hostAdapter.ts";
 import type { RoutineStarterTemplate } from "./starterTemplates.ts";
@@ -92,6 +92,7 @@ export interface RoutinesController {
     id: string,
     captureMode: boolean,
   ) => Promise<RoutinesMutationResult<RoutineEntry>>;
+  readonly handleTestGateScript: NonNullable<RoutinesStorePort["testGateScript"]>;
   readonly handleSendWebhookTestEvent: (
     id: string,
   ) => Promise<RoutinesMutationResult<WebhookTestEventResult>>;
@@ -684,6 +685,9 @@ export function useRoutinesController({
     getWebhookActions().handleReplaceWebhookSigningSecret(id, secret);
   const handleToggleCaptureMode = (id: string, captureMode: boolean) =>
     getWebhookActions().handleToggleCaptureMode(id, captureMode);
+  const handleTestGateScript: RoutinesController["handleTestGateScript"] = async (id, input) =>
+    (await activeStore.testGateScript?.(id, input))
+    ?? { ok: false, message: webT("settings.routines.gate.testError"), code: "unavailable" };
   const handleSendWebhookTestEvent = (id: string) =>
     getWebhookActions().handleSendWebhookTestEvent(id);
   const handleListWebhookDeliveries = (id: string, limit?: number) =>
@@ -764,6 +768,7 @@ export function useRoutinesController({
     handleRotateWebhookSecret,
     handleReplaceWebhookSigningSecret,
     handleToggleCaptureMode,
+    handleTestGateScript,
     handleSendWebhookTestEvent,
     handleListWebhookDeliveries,
     handleGetWebhookDelivery,

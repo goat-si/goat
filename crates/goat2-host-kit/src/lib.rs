@@ -69,6 +69,8 @@ pub mod scan_loop;
 pub mod settings;
 pub mod shell_environment;
 pub mod sleep_monitor;
+// Which SQLite journal a store may use where its file lives.
+pub mod sqlite_journal;
 pub mod staging;
 pub mod stall;
 pub mod startup;

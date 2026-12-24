@@ -985,6 +985,7 @@ impl Actor {
             } else {
                 Msg::Stop {
                     hold: false,
+                    fence: None,
                     reply: None,
                 }
             };

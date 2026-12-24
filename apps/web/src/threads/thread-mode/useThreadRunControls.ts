@@ -31,7 +31,7 @@ export function useThreadRunControls({ card, viewId, activeRunId, running, fence
     activeRunId,
     running,
     fenced,
-    onStop: () => (card ? run({ type: "stop_thread", threadId: card.id, ...(card.machine ? { machine: card.machine } : {}) }) : Promise.resolve({ ok: false })),
+    onStop: () => (card ? run({ type: "stop_thread", threadId: card.id, ...(activeRunId ? { expectedRunId: activeRunId } : {}), ...(card.machine ? { machine: card.machine } : {}) }) : Promise.resolve({ ok: false })),
   });
   const heldNativeTurnId =
     card && (!card.machine || remoteMoreCommands) && card.startHold?.reason === "unowned_turn"
@@ -115,7 +115,7 @@ export function useThreadRunControls({ card, viewId, activeRunId, running, fence
         : stopState.isStopping || hostRunStop?.state === "stopping",
     requestStop:
       hostRunStop?.state === "unresponsive" && card
-        ? () => void run({ type: "stop_thread", threadId: card.id, ...(card.machine ? { machine: card.machine } : {}) })
+        ? () => void run({ type: "stop_thread", threadId: card.id, expectedRunId: hostRunStop.runId, ...(card.machine ? { machine: card.machine } : {}) })
         : stopState.requestStop,
   };
   return { heldNativeTurnId, stoppingHeldTurn, handleStopHeldTurn, stoppingBackgroundWork, handleStopBackgroundWork, goalControlPending, handleGoalControl, activeRunStop, effectiveStopButton };

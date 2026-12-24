@@ -448,3 +448,33 @@ fn a_zero_budget_quiesce_never_waits_for_a_post_commit_checkpoint() {
         "the checkpoint was cancelled"
     );
 }
+
+#[test]
+fn a_shared_folder_gets_a_rollback_journal() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let shared = dir.path().join(crate::connection::SHARED_IN_TESTS);
+    std::fs::create_dir(&shared).expect("folder");
+    let path = shared.join("cache.sqlite");
+    // An older version left the file in WAL.
+    rusqlite::Connection::open(&path)
+        .expect("open")
+        .execute_batch("PRAGMA journal_mode = WAL; CREATE TABLE old (x INTEGER);")
+        .expect("old file");
+    let counters = Arc::new(Counters::default());
+    let config = CacheConfig::default();
+    for role in [Role::Writer, Role::Reader] {
+        let conn = CountedConnection::open(&path, role, &config, &counters).expect("open");
+        let pragma = |name: &str| -> String {
+            conn.conn()
+                .query_row(&format!("PRAGMA {name}"), [], |row| {
+                    row.get::<_, rusqlite::types::Value>(0)
+                })
+                .map(|value| format!("{value:?}"))
+                .expect("pragma")
+        };
+        assert_eq!(pragma("journal_mode"), "Text(\"delete\")");
+        if role == Role::Writer {
+            assert_eq!(pragma("synchronous"), "Integer(2)");
+        }
+    }
+}

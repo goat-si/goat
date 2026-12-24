@@ -45,6 +45,16 @@ pub trait SchedulerPort: Send + Sync + 'static {
         wakes: guards::ScheduleWakes,
     );
 
+    /// Runs the task's gate script once without running the task. `script` and `timeout_ms` replace the stored ones.
+    async fn test_gate(
+        &self,
+        service: &Arc<ScheduledTaskService>,
+        host: &Host,
+        task_id: &str,
+        script: Option<String>,
+        timeout_ms: Option<u64>,
+    ) -> Result<goat2_contracts::GateScriptTest, ScheduleError>;
+
     /// Lists declarative team routines stored under `<dataDir>/team-routines/` plus non-fatal parse issues.
     fn list_team_routines(
         &self,
@@ -104,6 +114,20 @@ impl Host {
                 .purge_wakes(self.scheduled_tasks(), self, task_id, wakes)
                 .await;
         }
+    }
+
+    /// [SchedulerPort::test_gate] through the installed runner.
+    pub async fn test_gate_script(
+        &self,
+        task_id: &str,
+        script: Option<String>,
+        timeout_ms: Option<u64>,
+    ) -> Result<goat2_contracts::GateScriptTest, ScheduleError> {
+        let runner = (self.inner.opts.scheduler_runner.as_ref())
+            .ok_or_else(|| ScheduleError::Internal(NO_SCHEDULER_RUNNER.to_owned()))?;
+        runner
+            .test_gate(self.scheduled_tasks(), self, task_id, script, timeout_ms)
+            .await
     }
 
     /// List declarative team routines stored under `<dataDir>/team-routines/`.

@@ -248,10 +248,31 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
                 ..CommandValue::default()
             })
         }
+        Command::TestGateScript {
+            scheduled_task_id,
+            gate_script,
+            gate_timeout_ms,
+            ..
+        } => {
+            validate_ws_task_id(&scheduled_task_id).map_err(Refused::from)?;
+            let tested = host
+                .test_gate_script(
+                    &scheduled_task_id,
+                    gate_script,
+                    gate_timeout_ms.map(u64::from),
+                )
+                .await
+                .map_err(|e| Refused::from(schedule_command_error(e)))?;
+            Ok(CommandValue {
+                gate_script_test: Some(Box::new(tested)),
+                ..CommandValue::default()
+            })
+        }
         frame @ (Command::ListWebhookDeliveries { .. }
         | Command::TestWebhookTask { .. }
         | Command::ReplayWebhookDelivery { .. }
         | Command::RotateWebhookToken { .. }
+        | Command::PauseThreadAutomations { .. }
         | Command::ListAppEventCatalog { .. }
         | Command::TestAppEventTask { .. }
         | Command::ListAppEventAttempts { .. }) => {

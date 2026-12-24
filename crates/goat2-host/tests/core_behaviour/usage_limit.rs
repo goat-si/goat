@@ -471,6 +471,7 @@ async fn usage_limit_event_opens_card_and_clears_only_on_active_turn_output_or_s
             req_id: "r-ul-stop".into(),
             client_request_id: "ul-stop".into(),
             thread_id: id.clone(),
+            expected_run_id: None,
         })
         .await
         .unwrap();

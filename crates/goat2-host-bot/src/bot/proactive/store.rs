@@ -10,6 +10,7 @@ use goat2_contracts::{
     ProactiveDraftApprovalChallenge, ProactiveDraftPlatform, ProactiveDraftStatus,
     ProactiveProvenance, ProactiveSourceKind, ProactiveTriggerKind, ProactiveUrgencyTier,
 };
+use goat2_host_kit::sqlite_journal::Journal;
 use goat2_thread_store::sqlite_space;
 use rand::RngCore;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -157,23 +158,24 @@ impl ProactiveStore {
         }
         let conn = Connection::open(path)
             .map_err(|e| format!("open proactive-activity.sqlite failed: {e}"))?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))
+            .map_err(|e| format!("set busy_timeout failed: {e}"))?;
+        let journal = Journal::prepare(&conn, "proactive")
+            .map_err(|e| format!("choose journal failed: {e}"))?;
         // Before WAL writes the first page, or SQLite keeps auto_vacuum = NONE.
         sqlite_space::prefer_incremental(&conn)
             .map_err(|e| format!("set auto_vacuum failed: {e}"))?;
-        conn.pragma_update(None, "journal_mode", "WAL")
-            .map_err(|e| format!("set WAL failed: {e}"))?;
+        journal
+            .apply(&conn, "FULL")
+            .map_err(|e| format!("set journal failed: {e}"))?;
         conn.pragma_update(
             None,
             "journal_size_limit",
             sqlite_space::JOURNAL_SIZE_LIMIT_BYTES,
         )
         .map_err(|e| format!("set journal_size_limit failed: {e}"))?;
-        conn.pragma_update(None, "synchronous", "FULL")
-            .map_err(|e| format!("set synchronous=FULL failed: {e}"))?;
         conn.pragma_update(None, "foreign_keys", "ON")
             .map_err(|e| format!("set foreign_keys failed: {e}"))?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))
-            .map_err(|e| format!("set busy_timeout failed: {e}"))?;
         Ok(conn)
     }
 

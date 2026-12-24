@@ -384,6 +384,8 @@ impl std::fmt::Debug for PendingStart {
 pub struct StopRequest {
     pub(crate) token: u64,
     pub(crate) cause: StartStopCause,
+    /// Only a start of this run takes the request.
+    pub(crate) expected: Option<RunId>,
     /// The Pool brain deadline of the call it came from: past it, the request stops nothing.
     pub(crate) deadline: Option<goat2_host_ports::brain_deadline::BrainDeadline>,
     pub(crate) armed: bool,

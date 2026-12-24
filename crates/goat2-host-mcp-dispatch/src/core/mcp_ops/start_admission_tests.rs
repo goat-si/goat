@@ -426,6 +426,7 @@ async fn another_callers_stop_does_not_retire_my_stop_request() {
         &fx.child,
         Msg::Stop {
             hold: false,
+            fence: None,
             reply: None,
         }
     ));

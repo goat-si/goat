@@ -136,6 +136,8 @@ export const REMOTE_THREAD_OPS = {
   live_view_input: { remote: "owner", since: "remotePreview", what: "Controlling the live view of" },
   live_view_navigate: { remote: "owner", since: "remotePreview", what: "Navigating the live browser view of" },
   live_view_close_tab: { remote: "owner", since: "remotePreview", what: "Closing a browser tab of" },
+  // This host's own routines, like every frame that edits or runs one: a linked machine keeps and runs its own.
+  pause_thread_automations: no("Pausing the automations of"),
   // workspace and worktree
   get_thread_workspace_status: { remote: "owner", since: "remoteThreadWorkspace", what: "Reading the workspace status of" },
   restore_thread_workspace: { remote: "owner", since: "remoteThreadWorkspace", what: "Restoring the workspace of" },

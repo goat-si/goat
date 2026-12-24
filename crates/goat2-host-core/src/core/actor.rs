@@ -229,6 +229,10 @@ enum Phase {
     Running(ActiveRun),
 }
 
+pub(crate) fn stale_stop() -> Refusal {
+    Refusal::new(Reason::StaleRun, "another run is active now")
+}
+
 /// A missing fence permits the ordinary Stop; a fenced Stop requires the same active run.
 fn stop_fence_matches(expected: Option<&RunId>, active: Option<&RunId>) -> bool {
     expected.is_none() || expected == active

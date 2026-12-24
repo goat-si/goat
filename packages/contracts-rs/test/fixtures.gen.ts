@@ -3507,6 +3507,13 @@ export const client_frame__patch_provider_accounts = {
   "type": "patch_provider_accounts"
 } satisfies ClientFrame;
 
+export const client_frame__pause_thread_automations = {
+  "clientRequestId": "example",
+  "reqId": "example",
+  "threadId": "example",
+  "type": "pause_thread_automations"
+} satisfies ClientFrame;
+
 export const client_frame__permission_guide_already_granted = {
   "id": "0123456789abcdef0123456789abcdef.host0123456789abcdef-1:7",
   "outcome": {
@@ -4824,6 +4831,7 @@ export const client_frame__stop_held_turn = {
 
 export const client_frame__stop_thread = {
   "clientRequestId": "example",
+  "expectedRunId": "example",
   "reqId": "example",
   "threadId": "example",
   "type": "stop_thread"
@@ -5177,6 +5185,15 @@ export const client_frame__test_app_event_task = {
   "scheduledTaskId": "sched_1",
   "text": "Build failed on main",
   "type": "test_app_event_task"
+} satisfies ClientFrame;
+
+export const client_frame__test_gate_script = {
+  "clientRequestId": "example",
+  "gateScript": "git status --porcelain",
+  "gateTimeoutMs": 5000,
+  "reqId": "example",
+  "scheduledTaskId": "example",
+  "type": "test_gate_script"
 } satisfies ClientFrame;
 
 export const client_frame__test_webhook_task = {

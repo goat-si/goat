@@ -153,6 +153,7 @@ async fn stop_thread_answers_while_both_the_start_and_the_engine_interrupt_are_h
                 client_request_id: "cid-stop".into(),
                 thread_id: fx.child.clone(),
                 machine: None,
+                expected_run_id: None,
             },
         ),
     )
@@ -329,5 +330,76 @@ async fn a_stop_without_hold_keeps_an_unaccepted_start_held() {
             .all(|(thread, _)| thread != &fx.child),
         "the engine never got the turn"
     );
+    fx.host.shutdown().await;
+}
+
+/// Presses Stop for one run. A Stop that waits behind a held start fails here.
+async fn stop_run(fx: &Fixture, key: &str, expected: &RunId) -> crate::api::CommandReply {
+    let frame = ClientFrame::StopThread {
+        req_id: format!("req-{key}"),
+        client_request_id: format!("cid-{key}"),
+        thread_id: fx.child.clone(),
+        machine: None,
+        expected_run_id: Some(expected.clone()),
+    };
+    tokio::time::timeout(HANG_GUARD, crate::api::WsHost::command(&fx.host, frame))
+        .await
+        .expect("a fenced Stop must answer")
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_stop_never_touches_a_newer_start_or_run() {
+    let (fx, mut armed) = armed_fixture().await;
+    let mut cards = fx.host.subscribe_card_updates();
+    let start_hold = fx.fake.hold_all_turn_starts();
+    let run = held_start(&fx, &mut armed).await;
+    let older = RunId::new("run-before");
+
+    // While the engine still holds the newer start, and once that runs.
+    let refused = stop_run(&fx, "held", &older).await.unwrap_err();
+    assert_eq!(refused.reason, "stale_run");
+    assert_eq!(fx.fake.turn_starts_held_by_all(), 1);
+    start_hold.release();
+    run_accepted(&fx, &mut cards, &fx.child, &run).await;
+    let refused = stop_run(&fx, "running", &older).await.unwrap_err();
+    assert_eq!(refused.reason, "stale_run");
+    assert!(fx.fake.active_turn(&fx.child).is_some());
+    assert!(!interrupted(&fx, &fx.child));
+    assert!(!fx.host.is_queue_held(&fx.child));
+
+    // The run it does name stops.
+    stop_run(&fx, "named", &run).await.unwrap();
+    let done = run_finished(&fx.host, &mut cards, &fx.child, &run).await;
+    assert_eq!(done.outcome, RunOutcome::Interrupted, "{done:?}");
+    assert_eq!(done.stopped_by, Some(StoppedBy::Person), "{done:?}");
+
+    // The same click again, after the person started the next run.
+    send_input_as(&fx.host, &fx.child, "next-input", "go on").await;
+    let next = tokio::time::timeout(HANG_GUARD, armed.recv())
+        .await
+        .expect("the next run starts")
+        .unwrap();
+    run_accepted(&fx, &mut cards, &fx.child, &next).await;
+    let refused = stop_run(&fx, "again", &run).await.unwrap_err();
+    assert_eq!(refused.reason, "stale_run");
+    assert!(fx.fake.active_turn(&fx.child).is_some());
+    fx.host.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_naming_a_held_start_stops_it_and_holds_the_queue() {
+    let (fx, mut armed) = armed_fixture().await;
+    let mut cards = fx.host.subscribe_card_updates();
+    let start_hold = fx.fake.hold_all_turn_starts();
+    let run = held_start(&fx, &mut armed).await;
+
+    stop_run(&fx, "named", &run).await.unwrap();
+    assert_eq!(fx.fake.turn_starts_held_by_all(), 1);
+    start_hold.release();
+    let done = run_finished(&fx.host, &mut cards, &fx.child, &run).await;
+    assert_eq!(done.outcome, RunOutcome::Interrupted, "{done:?}");
+    // Its run is over by now: the rest of the Stop still happens.
+    assert_nothing_left(&fx.host, &fx.child).await;
+    assert!(fx.host.is_queue_held(&fx.child));
     fx.host.shutdown().await;
 }

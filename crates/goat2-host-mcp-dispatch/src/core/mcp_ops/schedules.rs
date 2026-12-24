@@ -442,7 +442,7 @@ impl McpSurface {
         let deleted = (self.bot_state().scheduled_tasks()).delete_task_with_wakes(
             &args.scheduled_task_id,
             Some(&caller_project_id),
-            |task| allow_event_routine(task, person_asked),
+            |task| allow_agent_delete(task, person_asked),
         );
         // The fence goes first: a purge asks the bound thread's actor, which may be this caller.
         drop(fenced);

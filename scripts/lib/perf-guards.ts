@@ -460,7 +460,7 @@ export function measurePerfGuards(repo: PerfGuardRepo): Readonly<Record<PerfGuar
     const text = repo.read(file);
     if (text === undefined) continue;
     const sqliteContext =
-      file.endsWith(".rs") && /journal_mode/iu.test(text)
+      file.endsWith(".rs") && /journal/iu.test(text)
         ? { siblingRustFns: siblingFnsFor(file, text) }
         : undefined;
     for (const finding of analyzePerfGuardsInFile(file, text, sqliteContext)) {

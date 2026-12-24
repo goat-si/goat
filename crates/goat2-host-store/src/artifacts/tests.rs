@@ -1281,3 +1281,15 @@ fn pre_migration_sqlite_safety_backup_captures_v3_snapshot_and_sweeps_stale_temp
         "SchemaTooNew refusal must leave store folder untouched"
     );
 }
+
+#[test]
+fn a_shared_folder_gets_a_rollback_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    goat2_host_kit::sqlite_journal::testing::opens_in_rollback(
+        dir.path(),
+        super::sqlite::DB_FILE,
+        |dir| {
+            drop(open(dir));
+        },
+    );
+}

@@ -944,7 +944,8 @@ mod tests {
             machine: None,
             req_id,
             client_request_id,
-            thread_id
+            thread_id,
+            expected_run_id: None,
         }));
         let (req_id, client_request_id, thread_id) = common();
         assert!(is_durable_receipt_command(&Command::PromoteToSteer {
