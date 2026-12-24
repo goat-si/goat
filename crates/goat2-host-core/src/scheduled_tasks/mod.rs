@@ -125,9 +125,8 @@ impl Host {
     ) -> Result<goat2_contracts::GateScriptTest, ScheduleError> {
         let runner = (self.inner.opts.scheduler_runner.as_ref())
             .ok_or_else(|| ScheduleError::Internal(NO_SCHEDULER_RUNNER.to_owned()))?;
-        runner
-            .test_gate(self.scheduled_tasks(), self, task_id, script, timeout_ms)
-            .await
+        let test = runner.test_gate(self.scheduled_tasks(), self, task_id, script, timeout_ms);
+        test.await
     }
 
     /// List declarative team routines stored under `<dataDir>/team-routines/`.
