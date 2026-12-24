@@ -2179,7 +2179,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     // + hubStandbyReplication and hubStandbyMachines (standby copies of bots, person only).
     // + the eight account settings (multi-account PR 1, person only).
     // + publicWebhookBaseUrl (#6402, person only).
-    assert_eq!(descriptors.len(), 70);
+    // + automaticUpdateWindow (#7237, person only).
+    assert_eq!(descriptors.len(), 71);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();
     assert_eq!(
@@ -2209,6 +2210,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         worktree_cleanup: Some(WorktreeCleanup::Off),
         cli_proxy_endpoint: Some("http://127.0.0.1:8317".to_owned()),
         lan_connections: Some(false),
+        automatic_update_window: goat2_contracts::AutomaticUpdateWindow::new(240, 300),
         public_webhook_base_url: Some("https://hooks.example.com".to_owned()),
         direct_mode: Some(goat2_contracts::DirectMode::Tailnet),
         // Left out of the JSON while rust (its default).
@@ -2281,8 +2283,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     // modelFavorites (#6330) made 36, penImpl (Phase 4a-1) 37, and keepAwakeDisplay 38.
     // hubStandbyReplication and hubStandbyMachines made 40.
     // The eight account settings made 48.
-    // publicWebhookBaseUrl (#6402) made 49.
-    assert_eq!(person_count, 49);
+    // publicWebhookBaseUrl (#6402) made 50.
+    assert_eq!(person_count, 50);
 }
 
 #[test]
