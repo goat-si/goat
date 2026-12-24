@@ -22,13 +22,11 @@ import { stampWindowsExeIdentity, windowsExeIdentityIssues } from "../../apps/de
 import { readHostCrateVersion, resolveHostVersion, serializeBuildInfo } from "../../apps/desktop/scripts/write-build-info.ts";
 import * as rt from "./release-types.ts";
 import type { CommandRunner, CrossArch, CrossPlatform, ReleaseChannel, RuntimeManifest } from "./release-types.ts";
+import { LINUX_TAR_OWNER_ARGS } from "./linux-tar-owner.ts";
 import { assertDesktopFuses, fuseDesktopExecutable } from "./desktop-fuses.ts";
 import { inspectElfArch, inspectPeMachine } from "./verify-binary-format.ts";
 import {
-  buildWindowsNsisScript,
-  buildWindowsUninstallCloseScript,
-  collectWindowsUninstallInventory,
-  WINDOWS_UNINSTALL_CLOSE_SCRIPT,
+  buildWindowsNsisScript, buildWindowsUninstallCloseScript, collectWindowsUninstallInventory, windowsInstalledPrograms, WINDOWS_UNINSTALL_CLOSE_SCRIPT,
 } from "./windows-nsis-script.ts";
 
 export interface PackagePlatformReleaseOptions {
@@ -574,7 +572,7 @@ async function buildPlatformHostArchive(
     await mkdir(options.outputDir, { recursive: true });
     await rm(archivePath, { force: true });
     if (options.platform === "linux") {
-      await rt.requireCommand(runner, "tar", ["-czf", archivePath, "-C", tempParent, stem], {
+      await rt.requireCommand(runner, "tar", ["-czf", archivePath, "-C", tempParent, stem, ...LINUX_TAR_OWNER_ARGS], {
         env: { COPYFILE_DISABLE: "1" },
       });
     } else {
@@ -839,7 +837,7 @@ export async function packagePlatformRelease(
         buildLinuxDesktopEntry({ appName, exeName: linuxExe, channel: options.channel }),
         "utf8",
       );
-      await rt.requireCommand(runner, "tar", ["-czf", desktopPackagePath, "-C", join(workDir, "stage"), desktopStem], {
+      await rt.requireCommand(runner, "tar", ["-czf", desktopPackagePath, "-C", join(workDir, "stage"), desktopStem, ...LINUX_TAR_OWNER_ARGS], {
         env: { COPYFILE_DISABLE: "1" },
       });
     } else {
@@ -860,7 +858,7 @@ export async function packagePlatformRelease(
       await prepareCompileCache(winExe);
       await writeFile(
         join(appDir, ...WINDOWS_UNINSTALL_CLOSE_SCRIPT.split("\\")),
-        buildWindowsUninstallCloseScript(winExe),
+        buildWindowsUninstallCloseScript(winExe, windowsInstalledPrograms(await collectWindowsUninstallInventory(appDir))),
         "utf8",
       );
       const uninstallInventory = await collectWindowsUninstallInventory(appDir);
@@ -872,6 +870,7 @@ export async function packagePlatformRelease(
           exeName: winExe,
           version,
           channel: options.channel,
+          arch,
           stageDir: appDir,
           outputExePath: desktopPackagePath,
           uninstallInventory,

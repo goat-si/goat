@@ -442,6 +442,7 @@
   "desktop.updates.installFailedDescription": "无法安装更新{version}。{message}",
   "desktop.updates.installInstallerAction": "安装并重启…",
   "desktop.updates.lastInstallBlocked": "{process} 仍在从 GOAT 文件夹运行，因此未能安装更新 v{version}。请退出它，或在任务管理器中结束它，然后再次安装更新。",
+  "desktop.updates.lastInstallBusy": "另一个 GOAT 安装或卸载程序正在运行或刚刚结束，因此未能安装更新 v{version}。请重新检查更新。",
   "desktop.updates.lastInstallCustomFolder": "GOAT 安装在更新无法替换的自定义文件夹中，因此未能安装更新 v{version}：{folder}。请卸载 GOAT，然后运行新的安装程序。",
   "desktop.updates.lastInstallFailed": "未能安装更新 v{version}（安装程序退出代码 {code}）。已安装的版本没有改变。",
   "desktop.updates.lastInstallHelperError": "未能安装更新 v{version}：{detail}。已安装的版本没有改变。",
