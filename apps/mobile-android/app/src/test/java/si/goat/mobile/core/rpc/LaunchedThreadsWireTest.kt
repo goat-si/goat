@@ -74,8 +74,10 @@ class LaunchedThreadsWireTest {
         val source = computer.launched.groupSources("$ENV::lead").single()
         val first = async { computer.launched.loadGroupPage(source, null) }
         runCurrent()
+        val asked = computer.sheetRequests().single().getJSONObject("projectPage")
         assertEquals(
-            """{"kind":"group","groupKey":"g","filter":"all","limit":25,"before":null}""", computer.sheetRequests().single().getJSONObject("projectPage").toString(),
+            mapOf("kind" to "group", "groupKey" to "g", "filter" to "all", "limit" to 25, "before" to JSONObject.NULL),
+            asked.keys().asSequence().associateWith(asked::get),
         )
         computer.answerPage(card("old-1") { put("unread", true) }, card("old-2"), before = "c1", remaining = 1450)
         val page = (first.await() as CoreValueResult.Success).value

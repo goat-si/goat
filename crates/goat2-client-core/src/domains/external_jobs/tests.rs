@@ -120,6 +120,18 @@ fn a_host_without_external_jobs_shows_none() {
 }
 
 #[test]
+fn a_job_needs_only_the_fields_that_are_shown() {
+    let mut held = ExternalJobs::new();
+    held.set_supported(true);
+    let job = json!({"jobId": "a", "title": "A", "originClient": {"label": "Client", "kind": "other"},
+        "updatedAt": "2026-12-24T09:00:00Z", "totalThreads": 1, "runningThreads": 1, "needsYouThreads": 0,
+        "failedThreads": 0, "unreadThreads": 0});
+    let frame = serde_json::from_value(frame(vec![job], 1)).expect("frame");
+    assert!(held.apply(frame));
+    assert_eq!(held.active().len(), 1);
+}
+
+#[test]
 fn requests_match_the_contract() {
     assert_eq!(
         job_list_request(JobListState::Past, Some("c")),

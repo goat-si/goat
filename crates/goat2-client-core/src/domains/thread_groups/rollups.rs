@@ -19,7 +19,6 @@ struct MachineRollups {
     epoch: String,
     seq: u64,
     stale: bool,
-    group_count: u64,
     rows: BTreeMap<String, RollupRow>,
 }
 
@@ -43,9 +42,7 @@ impl GroupRollups {
             seq,
             reset,
             rows,
-            group_count,
             stale,
-            ..
         } = frame;
         if reset {
             self.machines.remove(&node_id);
@@ -60,12 +57,10 @@ impl GroupRollups {
             epoch,
             seq,
             stale,
-            group_count,
             rows: BTreeMap::new(),
         });
         held.seq = seq;
         held.stale = stale;
-        held.group_count = group_count;
         for row in rows {
             if row.total == 0 {
                 held.rows.remove(&row.group_key);
@@ -94,11 +89,6 @@ impl GroupRollups {
         self.machine(node_id)
             .into_iter()
             .flat_map(|m| m.rows.values())
-    }
-
-    /// Groups the machine has, also those without a row here.
-    pub fn group_count(&self, node_id: Option<&str>) -> u64 {
-        self.machine(node_id).map_or(0, |m| m.group_count)
     }
 
     /// Whether the machine has reported its counts.

@@ -55,7 +55,8 @@ class CardsFirstRequestTest {
     @Test
     fun aComputerThatSendsOnlyActiveThreadsIsAskedForItsWholeListAfterEveryConnection() = runTest(UnconfinedTestDispatcher()) {
         val computer = Beta26Computer.start(this) { can("zero_idle_bootstrap/1", "launch_pages/1") }
-        assertEquals("""{"kind":"initial","zeroIdleChildren":true,"initialBudget":35}""", computer.pages().last().toString())
+        val page = computer.pages().last()!!
+        assertEquals(mapOf("kind" to "initial", "zeroIdleChildren" to true, "initialBudget" to 35), page.keys().asSequence().associateWith(page::get))
         computer.caughtUp(computer.mainSubId())
         computer.client.runtime.refreshCardsAndBotsInPlace(ENV)
         assertNull(computer.cardRequests().last().cursor)

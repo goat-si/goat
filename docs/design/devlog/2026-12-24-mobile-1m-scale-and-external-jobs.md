@@ -100,11 +100,13 @@ All by this lane, open to the audit, except where the brief is named.
 | Step | Work | Needs a contract |
 |---|---|---|
 | 1 | Rust: `thread_groups` and `external_jobs` with their wire files, the 200 card cut, FFI | Done |
-| 2 | Both apps: the first request from Rust, only fields the host announced, upgrade after hello | Open |
-| 3 | Both apps: group and single reads with the sequence noted at the tap | Open |
-| 4 | Both apps: summary row and thread sheet, with its own pages by `subId` | Open |
-| 5 | Both apps: job row and job sheet | Open |
-| 6 | Both apps: 200 cards on the first screen, with a timed test | Open |
+| 2 | Both apps: the first request from Rust, only fields the host announced, upgrade after hello | Done |
+| 3 | Both apps: group and single reads with the sequence noted at the tap | Done |
+| 4 | Both apps: summary row and thread sheet, with its own pages by `subId` | Done |
+| 5 | Both apps: job row and job sheet | Done |
+| 6 | Both apps: 200 cards on the first screen, with a timed test | Done |
+| 7 | Both apps: threads of a job under their job, past jobs, the same look | Open |
+| 8 | Both apps: tests against the real Rust library on a Mac | Open |
 
 ## What both apps do the same way
 
@@ -112,20 +114,31 @@ All by this lane, open to the audit, except where the brief is named.
 brings more than the open subscription asked for, the app subscribes again. With `zero_idle_bootstrap/1` it always asks without a
 cursor, and after `cards_caught_up` it drops held cards the answer did not contain, except the thread on screen.
 
-**Summary row.** One line under the coordinator, where the fold line is today. It reads `1,475 threads · 13 running · 42 unread`, with counts of
-zero left out. A tap opens the sheet. Nothing opens in place any more. Without `group_rollups` the counts come from what the app
-counts today.
+**Summary row.** One line under the coordinator, where the fold line is today. It reads `› 1,475 threads · 13 running · 42 unread`, with the
+chevron in front and counts of zero left out. A tap opens the sheet. Nothing opens in place any more. Without `group_rollups`
+the counts come from what the app counts today.
 
 **Thread sheet.** Title of the coordinator, the summary line, then `Running`, `Unread` and `All` as one segmented control. It opens on
 Running when something runs or needs the person, else on Unread when there is any, else on All. The size of the sheet does not change with
 the filter. Rows are the rows of the thread list. The next 25 load near the end. The footer shows loading, a failure with Retry, or
 nothing. Unread loads further pages until it has as many as the summary counts. Mark all as read is in the header, only with unread threads.
 
-**Job row.** In Priority, among the coordinators: title, client label, and the summary line that ends with `Job`.
+**Job row.** In Priority, among the coordinators. The first line has the title and, muted after it, the client label. The title is cut
+first when both do not fit. The second line is the summary line, `› 8 threads · 2 running · Job`, like the one of a coordinator.
+
+**Threads of a job.** A card with `externalJobId` belongs to that job on the host that sent the card. `place` decides where it goes: a thread
+of an active or ended job has no row of its own, and every other thread keeps its row. So does the thread on screen. The Inbox does
+not change.
+
+**Past jobs.** When the host counts past jobs, the list ends with one quiet line, `› 4 past jobs`. It opens a sheet with those jobs, 25 per
+page, from `external_job_list`. A tap on one opens its job sheet. Without this, the threads of an ended job could be found only by
+search.
 
 **Job sheet.** Title with the client label, the status in words, then chips for pull requests and artifacts, `Needs you` cards with
-their actions, running threads, and completed threads 25 at a time. A section without content is not drawn. The answer to a card
-goes to the thread with `resolve_request`, through the code that answers it today.
+their actions, running threads, and completed threads 25 at a time. A chip of a pull request has an icon for its state and `#482`.
+Its title and state are in the spoken label. Chips wrap. A section without content is not drawn. The answer to a card goes to the
+thread with `resolve_request`, through the code that answers it today. Mark all as read is in the header as in the thread sheet, and
+sends one `external_job_mark_read`.
 
 **Closing** a sheet closes its Rust state and drops its cards.
 

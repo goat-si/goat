@@ -1,4 +1,5 @@
-//! The wire format of external jobs (`external_jobs/1`). No other file here knows field names of the host.
+//! The wire format of external jobs (`external_jobs/1`). No other file here knows field names of the host. The types hold
+//! only what the phone uses, so a field it does not use can never make it lose a job.
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -10,13 +11,9 @@ pub const JOB_PAGE_SIZE: u32 = 25;
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OriginClient {
-    /// Only for comparing.
-    pub key: String,
     pub label: String,
     /// Picks the icon. A newer host can send kinds this version does not know.
     pub kind: String,
-    pub agent_hint: Option<String>,
-    pub transport: String,
 }
 
 /// A job with the counts of its threads. A thread that runs and needs the person is in both counts.
@@ -24,28 +21,19 @@ pub struct OriginClient {
 #[serde(rename_all = "camelCase")]
 pub struct ExternalJob {
     pub job_id: String,
-    pub job_key: String,
-    pub grouping: String,
     pub title: String,
     pub origin_client: OriginClient,
-    pub project_id: Option<String>,
     pub repo: Option<String>,
     pub branch: Option<String>,
-    pub created_at: String,
     pub updated_at: String,
-    pub archived_at: Option<String>,
-    pub active: bool,
     pub total_threads: u64,
     pub running_threads: u64,
     pub needs_you_threads: u64,
-    pub done_threads: u64,
     pub failed_threads: u64,
     /// Threads on machines whose cards the host does not hold now. In the total and no other count.
     #[serde(default)]
     pub unavailable_threads: u64,
     pub unread_threads: u64,
-    pub pr_count: u64,
-    pub artifact_count: u64,
 }
 
 /// An `external_jobs` frame. It replaces the one before.

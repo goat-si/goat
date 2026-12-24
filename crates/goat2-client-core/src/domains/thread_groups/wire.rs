@@ -130,16 +130,10 @@ pub struct RollupRow {
     pub kind: RollupKind,
     pub owner_thread_id: Option<String>,
     pub owner_node_id: Option<String>,
-    #[serde(default)]
-    pub owner_missing: bool,
-    pub bot_id: Option<String>,
-    pub project_id: Option<String>,
     pub total: u64,
     pub running: u64,
     pub needs_you: u64,
-    pub failed_unread: u64,
     pub unread: u64,
-    pub latest_activity_at: Option<String>,
     pub latest_seq: u64,
 }
 
@@ -153,9 +147,6 @@ pub struct GroupRollupsFrame {
     #[serde(default)]
     pub reset: bool,
     pub rows: Vec<RollupRow>,
-    pub group_count: u64,
-    #[serde(default)]
-    pub omitted_count: u64,
     /// The machine is offline and these are its last known counts.
     #[serde(default)]
     pub stale: bool,
