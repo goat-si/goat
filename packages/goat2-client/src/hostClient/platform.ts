@@ -13,6 +13,13 @@ import type { TimerPort } from "../ports.ts";
 export type HostTimer = unknown;
 
 /** The socket to the host. Web's Transport (WebSocket, or the in-page fake host) is one. */
+/** A feed that follows the connection: it subscribes in onOpen, forgets that in onClosed, and says which frames were its own. */
+export interface JoinedFeed {
+  onOpen(): void;
+  onClosed(): void;
+  onFrame(frame: HostFrame): boolean;
+}
+
 export interface HostClientTransport {
   /** HTTP base for attachment uploads when the page is not served by the host (the demo host intercepts its own path). */
   readonly uploadHttpBase?: string | null;

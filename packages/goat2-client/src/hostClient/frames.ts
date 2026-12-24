@@ -436,6 +436,7 @@ export abstract class HostClientFrames extends HostClientConnection {
     if (this.memoryFeed.onFrame(frame)) return;
     if (this.fleetUsageFeed.onFrame(frame)) return;
     if (this.attentionFeed.onFrame(frame)) return;
+    if (this.joinedFeeds.some((feed) => feed.onFrame(frame))) return;
     if (frame.type === "error" && frame.subId !== undefined && this.pullRequestSubs.has(frame.subId)) {
       takeRefusedWatch(this.pullRequestSubs, frame.subId)?.onError?.(watchRefusal(frame));
       return;

@@ -2,7 +2,8 @@
 // panel watches. The pure transitions and resets live in @goat2/client connectionLifecycle.ts.
 import { LOST_BEFORE_ANSWER, connectionTransition, detachWatches, failPendingCommands, foldFullSyncFrame, freshThreadSubscriptions, resumeViewsAwaitingMachine, reviseThreadViews, settlePendingWaiters, startCardsSubscription, syncDeferredPanelWatches } from "../connectionLifecycle.ts";
 import { emptyState, emptyThread } from "../hostStore.ts";
-import type { HostFrame, MachineRef } from "@goat2/contracts-rs";
+import type { ClientFrame, HostFrame, MachineRef } from "@goat2/contracts-rs";
+import type { JoinedFeed } from "./platform.ts";
 import type { HostAccessRefusal, HostConnectionState } from "../connectionLifecycle.ts";
 import { type HostSnapshot, NO_STORAGE_CLEANUP, REMOTE_MACHINE_UNAVAILABLE } from "../clientSharedTypes.ts";
 import { HostClientForge } from "./forge.ts";
@@ -30,6 +31,7 @@ export abstract class HostClientConnection extends HostClientForge {
   protected applyCardsCapabilities() {
     if (this.snapshot.connection !== "open") return;
     this.projectPages.setFleetListSupport(this.hostFlags.fleetThreadPages);
+    this.projectPages.jobFold = this.hostFlags.externalJobs ? { foldExternalJobs: true } : {};
     if (this.hostFlags.push && !this.pushEnabled) {
       this.pushEnabled = true;
       // Desktop already batches renders per animation frame; 100 ms is the minimum host window.
@@ -47,15 +49,9 @@ export abstract class HostClientConnection extends HostClientForge {
    * cleanly for the rest of the connection. Returns whether the frame was that refusal. */
   protected refuseLaunchPages(frame: HostFrame): boolean {
     if (frame.type !== "error" || frame.code !== "bad_frame" || frame.subId === undefined || frame.subId !== this.launchSubId) return false;
-    if (this.subscribedCrossMachineLaunchPages) {
-      this.crossMachineLaunchRefused = true;
-      this.projectPages.setCrossMachineLaunchSupport(false);
-      this.resubscribeCards(true, false);
-    } else {
-      this.launchRefused = true;
-      this.projectPages.setCrossMachineLaunchSupport(false);
-      this.resubscribeCards(false, false);
-    }
+    if (this.subscribedCrossMachineLaunchPages) this.crossMachineLaunchRefused = true;
+    else this.launchRefused = true;
+    this.resubscribeCards(!this.launchRefused, false);
     return true;
   }
 
@@ -81,11 +77,12 @@ export abstract class HostClientConnection extends HostClientForge {
         kind: "initial",
         ...(launchChildren ? { launchChildren: true } : {}),
         ...(launchChildren && crossMachineLaunchChildren ? { crossMachineLaunchChildren: true } : {}),
+        ...this.projectPages.jobFold,
       },
     });
   }
   protected readonly pageReads = new ProjectReads(
-    frame => this.send(frame), this.platform.timers, () => `project-page-${++this.subCounter}`,
+    this.sendFrame, this.platform.timers, () => `project-page-${++this.subCounter}`,
   );
   protected readonly pageAnswers: Extract<HostFrame, { type: "card_page" }>[] = [];
   readonly projectPages = new ProjectCardPager(
@@ -162,7 +159,15 @@ export abstract class HostClientConnection extends HostClientForge {
 
   /** The feeds that follow the connection themselves: onOpen subscribes again, onClosed forgets the subscription. */
   private connectionFeeds(): ReadonlyArray<{ onOpen(): void; onClosed(): void }> {
-    return [this.phonesFeed, this.pullRequestRefreshesFeed, this.artifactsFeed, this.memoryFeed, this.fleetUsageFeed, this.attentionFeed, this.remoteProjectsFeed, this.threadGroupsFeed, this.hostStatusFeed, this.remoteSettingsFeeds];
+    return [this.phonesFeed, this.pullRequestRefreshesFeed, this.artifactsFeed, this.memoryFeed, this.fleetUsageFeed, this.attentionFeed, this.remoteProjectsFeed, this.threadGroupsFeed, this.hostStatusFeed, this.remoteSettingsFeeds, ...this.joinedFeeds];
+  }
+
+  /** Adds a feed whose code loads after the client. It opens, closes and hears frames like the client's own feeds. */
+  joinFeed<F extends JoinedFeed>(make: (send: (frame: ClientFrame) => void, nextSubId: (prefix: string) => string) => F): F {
+    const feed = make(this.sendFrame, this.nextSubId);
+    this.joinedFeeds.push(feed);
+    if (this.snapshot.connection === "open") feed.onOpen();
+    return feed;
   }
 
   protected onState(s: HostConnectionState) {

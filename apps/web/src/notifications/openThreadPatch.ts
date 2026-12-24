@@ -1,5 +1,6 @@
 import { botIdOfSessionThread, botThreadKey } from "../host/cardSelectors.ts";
 import type { HostState } from "../host/store.ts";
+import { threadKey } from "../host/threadIdentity.ts";
 import { poolMainRows, type PoolSnapshot } from "../bot-home/poolMainBot.ts";
 import type { UiState } from "../ui-state/uiState.ts";
 import { notificationRoute } from "./cards.ts";
@@ -34,3 +35,7 @@ export function openThreadPatch(
   const botId = botIdOfSessionThread(state, threadId);
   return botId ? { mode: "bots", botId, panelThreadId: null } : { mode: "threads", threadId };
 }
+
+/** Thread mode on the thread a surface names, on its own machine; none names New chat. */
+export const sourceThreadPatch = (id: string | null, machine: { readonly nodeId: string } | null): Partial<UiState> =>
+  ({ mode: "threads", threadId: id && machine ? threadKey(id, machine) : id });

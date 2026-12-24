@@ -49,7 +49,7 @@ import {
   type DailyShortcutLookup,
   type ShortcutKeyEventLike,
 } from "./shortcuts.ts";
-import type { UiState } from "./uiState.ts";
+import { panelKeyOf, type UiState } from "./uiState.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { botNavigationIds, stepBotId } from "./botNavigation.ts";
 import { runBotTabCommand } from "./botTabCommands.ts";
@@ -289,13 +289,13 @@ export function dispatchDailyShortcut(
 
     case "toggle_right_panel":
       event.preventDefault();
-      if (cur.ui.mode === "threads") (deps.toggleRightPanel ?? toggleThreadRightPanel)(cur.ui.threadId);
+      if (cur.ui.mode === "threads") (deps.toggleRightPanel ?? toggleThreadRightPanel)(panelKeyOf(cur.ui));
       else if (deps.toggleBotRightPanel) deps.toggleBotRightPanel();
       else deps.setUi((s) => ({ panelOpen: !s.panelOpen }));
       return true;
 
     case "maximize_right_panel":
-      if (cur.ui.mode !== "threads" || !toggleThreadRightPanelMaximized(cur.ui.threadId)) return false;
+      if (cur.ui.mode !== "threads" || !toggleThreadRightPanelMaximized(panelKeyOf(cur.ui))) return false;
       event.preventDefault();
       return true;
 
@@ -305,7 +305,7 @@ export function dispatchDailyShortcut(
       return true;
 
     case "toggle_diff":
-      if (cur.ui.mode !== "threads") return false;
+      if (cur.ui.mode !== "threads" || cur.ui.externalJobId) return false;
       event.preventDefault();
       (deps.toggleDiffPanel ?? toggleThreadDiffPanel)(cur.ui.threadId);
       return true;
@@ -317,7 +317,7 @@ export function dispatchDailyShortcut(
 
     case "toggle_browser":
       // GOAT 1 togglePreviewPanel (useRightPanelActions.ts:186-199): only where a built-in browser exists (desktop).
-      if (cur.ui.mode !== "threads") return false;
+      if (cur.ui.mode !== "threads" || cur.ui.externalJobId) return false;
       if (!(deps.toggleBrowser ?? toggleThreadBrowser)(cur.ui.threadId)) return false;
       event.preventDefault();
       return true;
@@ -338,7 +338,7 @@ export function dispatchDailyShortcut(
 
     case "close_active": {
       if (cur.ui.mode === "threads") {
-        if ((deps.closeRightPanelTab ?? closeThreadRightPanelTab)(cur.ui.threadId)) {
+        if ((deps.closeRightPanelTab ?? closeThreadRightPanelTab)(panelKeyOf(cur.ui))) {
           event.preventDefault();
           return true;
         }
