@@ -36,26 +36,26 @@ final class Build32GoalSheetTests: XCTestCase {
     }
 
     /// The first 400 pt, which the objective alone would fill twice. What changes there is on screen without scrolling.
-    private func top(_ model: ThreadDetailViewModel, scheme: ColorScheme = .light) async throws -> Data {
-        try await Build32ComposerModelNameTests.picture(sheet(model), height: 400, scheme: scheme)
+    private func top(_ model: ThreadDetailViewModel, scheme: ColorScheme = .light) throws -> Data {
+        try Build32ComposerModelNameTests.picture(sheet(model), height: 400, scheme: scheme)
     }
 
     func testTheButtonsTheUsageAndAFailureAreOnTheFirstScreen() async throws {
         let model = try await loaded()
         XCTAssertTrue(ThreadGoalControls(viewModel: model).isAvailable)
-        let plain = try await top(model), again = try await top(model)
+        let plain = try top(model), again = try top(model)
         XCTAssertEqual(plain, again, "two pictures of the same sheet differ")
 
         model.turnControl.busyAction = .pauseGoal
-        let busy = try await top(model)
+        let busy = try top(model)
         XCTAssertNotEqual(plain, busy, "the buttons, which are dimmed now, are not there")
         model.turnControl.busyAction = nil
 
         model.turnControl.actionError = "The computer did not answer."
-        let failed = try await top(model)
+        let failed = try top(model)
         XCTAssertNotEqual(plain, failed, "a failure of the buttons is not there")
 
-        let other = try await top(loaded(tokens: 911_000))
+        let other = try top(await loaded(tokens: 911_000))
         XCTAssertNotEqual(plain, other, "the tokens are not there")
     }
 
@@ -69,7 +69,7 @@ final class Build32GoalSheetTests: XCTestCase {
         for status in ["active", "paused"] {
             for scheme in [ColorScheme.light, .dark] {
                 let file = directory.appendingPathComponent("b32-goal-\(status)-\(scheme == .dark ? "dark" : "light").png")
-                try await top(loaded(status), scheme: scheme).write(to: file)
+                try top(await loaded(status), scheme: scheme).write(to: file)
             }
         }
     }

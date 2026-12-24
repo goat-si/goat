@@ -80,7 +80,7 @@ final class Build32ComposerModelNameTests: XCTestCase {
     }
 
     private func picture(_ composer: Composer, _ text: String, _ words: Words = Words()) async throws -> Data {
-        try await Self.picture(Self.view(composer, text: text, words: words))
+        try Self.picture(await Self.view(composer, text: text, words: words))
     }
 
     /// A picture that does not repeat itself proves nothing.
@@ -166,14 +166,27 @@ final class Build32ComposerModelNameTests: XCTestCase {
         for composer in Composer.allCases {
             for (name, text, words) in shots {
                 for scheme in [ColorScheme.light, .dark] {
-                    let data = try await Self.picture(Self.view(composer, text: text, words: words), scheme: scheme)
+                    let data = try Self.picture(await Self.view(composer, text: text, words: words), scheme: scheme)
                     try data.write(to: directory.appendingPathComponent("b32-\(composer.rawValue)-\(name)-\(scheme == .dark ? "dark" : "light").png"))
                 }
             }
         }
     }
 
-    static func picture(_ view: some View, height: CGFloat = 180, scheme: ColorScheme = .light) async throws -> Data {
+    /// Draws until four pictures in a row are the same, for up to 10 s.
+    private static func still(_ draw: () throws -> Data) throws -> Data {
+        let deadline = Date(timeIntervalSinceNow: 10)
+        var last = Data(), same = 0
+        while same < 3, Date() < deadline {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+            let next = try draw()
+            same = next == last ? same + 1 : 0
+            last = next
+        }
+        return last
+    }
+
+    static func picture(_ view: some View, height: CGFloat = 180, scheme: ColorScheme = .light) throws -> Data {
         let palette = GoatColorPalette.resolved(for: scheme), size = CGSize(width: 402, height: height)
         let root = view.frame(width: size.width, height: size.height, alignment: .bottom).background(palette.screen.color)
             .environment(\.goatPalette, palette).environment(\.colorScheme, scheme).environment(\.locale, Locale(identifier: "en"))
@@ -185,11 +198,12 @@ final class Build32ComposerModelNameTests: XCTestCase {
         window.rootViewController = host
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
-        try await Task.sleep(for: .milliseconds(500))
-        host.view.layoutIfNeeded()
         let format = UIGraphicsImageRendererFormat()
         format.scale = 2
-        return try XCTUnwrap(UIGraphicsImageRenderer(size: size, format: format).image { window.layer.render(in: $0.cgContext) }.pngData())
+        return try still {
+            host.view.layoutIfNeeded()
+            return try XCTUnwrap(UIGraphicsImageRenderer(size: size, format: format).image { window.layer.render(in: $0.cgContext) }.pngData())
+        }
         #elseif canImport(AppKit)
         let host = NSHostingView(rootView: root)
         host.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
@@ -198,12 +212,12 @@ final class Build32ComposerModelNameTests: XCTestCase {
         window.isReleasedWhenClosed = false
         window.contentView = host
         defer { window.close() }
-        host.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(500))
-        host.layoutSubtreeIfNeeded()
-        let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-        host.cacheDisplay(in: host.bounds, to: bitmap)
-        return try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        return try still {
+            host.layoutSubtreeIfNeeded()
+            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            return try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        }
         #endif
     }
 }
