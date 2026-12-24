@@ -134,6 +134,22 @@ final class Build30FeedWindowTests: XCTestCase {
         XCTAssertNil(saved.lost)
     }
 
+    /// The turn folds under a reader of its tool rows, and a queued message starts the next one. The new short row was taken for
+    /// the tool row they had read, and they went past the whole answer.
+    func testTheNextTurnDoesNotTakeAReaderOfToolRowsAlong() {
+        let work = (1...30).map { ("w\($0)", CGFloat(28)) }
+        let folded = frames([("ask", 9_900), ("run-fold:1", 40), ("answer", 4_000)])
+        let gone = ThreadFeedRowFrame.place(
+            keeping: 9_990, viewport: 700, before: frames([("ask", 9_900)] + work), after: folded, arrived: ["answer"], lost: nil
+        )
+        XCTAssertNil(gone.lost, "a tool row does not come back under another ID")
+        let next = ThreadFeedRowFrame.place(
+            keeping: gone.top, viewport: 700, before: folded, after: frames([("ask", 9_900), ("run-fold:1", 40), ("answer", 4_000), ("run-fold:2", 32)]),
+            arrived: ["run-fold:2"], lost: gone.lost
+        )
+        XCTAssertEqual(next.top, gone.top)
+    }
+
     func testAFoldedTurnIsNotTakenForTheRowThatWasRead() {
         let place = ThreadFeedRowFrame.place(
             keeping: 2_500, viewport: 700, before: frames([("ask", 1_000), ("work", 3_000)]), after: frames([("ask", 1_000), ("fold", 48), ("answer", 900)]),

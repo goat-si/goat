@@ -20,7 +20,7 @@ final class ThreadFeedOffsetKeeper {
     private var windowRevision = 0
     @ObservationIgnored private var rows: [ThreadFeedRow] = []
     @ObservationIgnored private var rowIDs: Set<String> = []
-    /// The rows that came with the last change of the feed.
+    /// The replies that came with the last change of the feed.
     @ObservationIgnored private var arrived: Set<String> = []
     /// Whether the feed is to stay at its end.
     @ObservationIgnored var follows: @MainActor () -> Bool = { true }
@@ -33,7 +33,7 @@ final class ThreadFeedOffsetKeeper {
         _ = windowRevision
         let ids = Set(rows.map(\.id))
         if ids != rowIDs {
-            arrived = rowIDs.isEmpty ? [] : ids.subtracting(rowIDs)
+            arrived = rowIDs.isEmpty ? [] : Set(rows.lazy.filter(\.isReply).map(\.id)).subtracting(rowIDs)
             rowIDs = ids
         }
         self.rows = rows

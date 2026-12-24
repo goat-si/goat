@@ -132,6 +132,12 @@ struct ThreadFeedWindow {
 }
 
 extension ThreadFeedRow {
+    /// Only an answer can be the saved form of a streamed row.
+    var isReply: Bool {
+        guard case .message(let row) = self else { return false }
+        return row.message.item.role == .assistant
+    }
+
     /// A guess, for a row that was never laid out. It only decides how long the scroll bar is.
     var likelyHeight: CGFloat {
         guard case .message(let row) = self else { return 32 }
@@ -150,6 +156,9 @@ struct ThreadFeedRowFrame: Equatable {
 
     var height: CGFloat { maxY - minY }
 
+    /// The row of a reply that is being written. No other row gets a new ID while it is read.
+    static let streamedRowID = "streaming-tail"
+
     /// The reader was this far inside a row of this height, and the row is gone.
     struct LostPlace: Equatable {
         let into: CGFloat
@@ -164,7 +173,7 @@ struct ThreadFeedRowFrame: Equatable {
     }
 
     /// Where the top of the screen has to be after a new layout, so that the reader still sees what they saw. Both lists go from
-    /// top to bottom. `arrived` are the rows the feed did not have before. A streamed reply is one when it is saved, because it gets
+    /// top to bottom. `arrived` are the replies the feed did not have before. A streamed reply is one when it is saved, because it gets
     /// its own ID then. When the next reply takes the streamed row first, the place is `lost` until the saved one comes.
     static func place(
         keeping top: CGFloat, viewport: CGFloat, before: [Self], after: [Self], arrived: Set<String>, lost: LostPlace?
@@ -182,7 +191,7 @@ struct ThreadFeedRowFrame: Equatable {
             if row.maxY > moved { return (moved, lost) }
         }
         // The row under the reader folded up or is gone.
-        let place = first.minY < top ? LostPlace(into: top - first.minY, height: first.height) : nil
+        let place = first.rowID == streamedRowID && first.minY < top ? LostPlace(into: top - first.minY, height: first.height) : nil
         if let place, let row = new.first(where: place.isIn) { return (row.minY + place.into, nil) }
         if let row = now[first.rowID] { return (end(of: row), place ?? lost) }
         // All that was on screen is gone, as when a turn folds up. What stood above it shows where that was, with the fold below

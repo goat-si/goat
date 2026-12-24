@@ -145,6 +145,41 @@ final class Build30ScrollPhysicsTests: XCTestCase {
         }
     }
 
+    /// The reader is at the tool rows of a turn when it ends, and a queued message starts the next one at once.
+    func testTheNextTurnLeavesAReaderOfToolRowsWhereTheyAre() async throws {
+        let screen = try await show(8)
+        screen.add("run.started", run: "live")
+        screen.add("item.completed", run: "live", item: ["id": "ask", "type": "user_message", "messageId": "ask", "text": "계속해 줘"])
+        for step in 1...60 {
+            screen.add("item.completed", run: "live", item: [
+                "id": "call\(step)", "type": "command_execution", "command": "echo \(step)", "status": "completed", "aggregatedOutput": "ok", "exitCode": 0,
+            ])
+            screen.add("item.completed", run: "live", item: [
+                "id": "say\(step)", "type": "assistant_message", "messageId": "say\(step)", "text": "\(step)번째 단계를 확인했습니다.",
+            ])
+        }
+        await screen.refresh()
+        try await screen.settle(0.8)
+        _ = try await screen.drag(by: -30, times: 35)
+        try await screen.settle(0.2)
+        screen.add("item.completed", run: "live", item: [
+            "id": "answer", "type": "assistant_message", "messageId": "answer", "text": Build30ThreadScreen.reply(4_000),
+        ])
+        screen.add("run.finished", run: "live", extra: ["outcome": "completed", "at": "2026-12-24T01:09:00Z"])
+        await screen.refresh()
+        try await screen.settle(0.4)
+        let folded = screen.look()
+        screen.add("run.started", run: "next")
+        screen.add("item.completed", run: "next", item: ["id": "queued", "type": "user_message", "messageId": "queued", "text": "이어서 해 줘"])
+        await screen.refresh()
+        try await screen.settle(0.6)
+        let after = screen.look()
+        let moves = folded.rows.compactMap { row, top in after.rows[row].map { abs($0 - top) } }
+        print("B30 next turn folded=\(folded.rows) after=\(after.rows)")
+        XCTAssertLessThanOrEqual(try XCTUnwrap(moves.min(), "nothing the reader saw is left"), 2)
+        XCTAssertFalse(screen.vm.scrollState.isPinnedToBottom)
+    }
+
     /// A long reply is read while it streams, and is saved under its own ID. The second time the next reply starts first.
     func testAReplyThatIsSavedKeepsItsReader() async throws {
         for startsNext in [false, true] {
