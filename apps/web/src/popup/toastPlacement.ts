@@ -76,8 +76,9 @@ export function resolveToastPlacement(around: ToastSurroundings): ToastPlacement
 }
 
 const COLUMN = "[data-main-well]";
+/** With one chat the bot's bar has no height of its own and only its buttons stand there, so they count too. */
 const STRIP =
-  "[data-bot-chat-tabs], [data-settings-tabs], [data-pulls-toolbar], [data-issues-toolbar-top]";
+  "[data-bot-chat-tabs], [data-bot-chat-new], [data-bot-chat-reopen], [data-settings-tabs], [data-pulls-toolbar], [data-issues-toolbar-top]";
 const CARD = "[data-thread-details-card]";
 const COMPOSER = '[data-chat-composer-form="true"]';
 

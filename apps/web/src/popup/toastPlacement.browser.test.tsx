@@ -47,7 +47,7 @@ const frames = async (count: number) => {
 const SCREENS = {
   thread: { state: { mode: "threads", threadId: "t-attachments" }, ready: ['[data-timeline="t-attachments"]', COMPOSER], never: [] },
   "a new chat": { state: { mode: "threads", threadId: null }, ready: ["[data-chat-header]", COMPOSER], never: ["[data-timeline]"] },
-  "a bot chat": { state: { mode: "bots", botId: "reviewer" }, ready: ["[data-bot-chat-tabs]", COMPOSER], never: ["[data-chat-header]"] },
+  "a bot chat": { state: { mode: "bots", botId: "reviewer" }, ready: ["[data-bot-chat-new]", COMPOSER], never: ["[data-chat-header]"] },
   settings: { state: { mode: "settings", settingsPath: "/settings/general" }, ready: ["[data-settings-nav]", "[data-settings-tabs]"], never: [COMPOSER] },
   "the inbox": { state: { mode: "inbox" }, ready: ["[data-inbox-detail]"], never: [COMPOSER] },
 } as const;
@@ -115,7 +115,8 @@ function covered(): string[] {
   const viewport = one('[data-slot="toast-viewport"]')!;
   const clip = getComputedStyle(viewport).overflowY === "visible" ? null : viewport.getBoundingClientRect();
   const kept = [
-    ...shown(CARD), ...shown(COMPOSER), ...shown("[data-bot-chat-tabs]"), ...shown("[data-settings-tabs]"),
+    ...shown(CARD), ...shown(COMPOSER), ...shown("[data-bot-chat-tabs]"), ...shown("[data-bot-chat-new], [data-bot-chat-reopen]"),
+    ...shown("[data-settings-tabs]"),
     ...shown("[data-topbar] button, [data-topbar] [role=button]"),
   ];
   return shown(TOAST).flatMap((toast) => {
@@ -210,6 +211,19 @@ describe.each(SIZES)("toasts at %i x %i", (width, height) => {
     await raise();
     await expectClear(size);
     expectScreen(screen);
+  });
+
+  it("clear a bot chat with two chats, and with one chat and the button that reopens the other", async () => {
+    await open(size, "a bot chat");
+    one("[data-bot-chat-new]")!.click();
+    await vi.waitFor(() => expect(shown("[data-bot-chat-tab]")).toHaveLength(2));
+    await raise();
+    await expectClear(size);
+    one("[data-bot-chat-tab] .bct-close")!.click();
+    await vi.waitFor(() => expect(shown("[data-bot-chat-reopen]")).toHaveLength(1));
+    expect(shown("[data-bot-chat-tab]")).toHaveLength(0);
+    await settle();
+    await expectClear(size);
   });
 });
 
