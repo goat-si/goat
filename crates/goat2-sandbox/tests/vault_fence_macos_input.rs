@@ -114,14 +114,14 @@ fn a_fenced_program_reaches_neither_another_app_nor_the_window_server() {
     );
     assert_eq!(fenced(&server), "window server: no\n");
 
-    for what in ["press", "text fenced"] {
-        let script = app.send(what);
-        let control = unfenced(&script);
+    // With the permission the control does arrive, so it sends another text than the fenced program.
+    for (control, what) in [("press", "press"), ("text control", "text fenced")] {
+        let control = unfenced(&app.send(control));
         assert!(
             control.ends_with(REFUSED_BY_THE_APP) || control.ends_with("error 0\n"),
             "the app cannot be reached here, so this test says nothing: {control}"
         );
-        assert!(fenced(&script).ends_with(NOT_FOUND), "{what}");
+        assert!(fenced(&app.send(what)).ends_with(NOT_FOUND), "{what}");
     }
     assert!(!app.sees("text", "fenced", NO_INPUT));
 }
