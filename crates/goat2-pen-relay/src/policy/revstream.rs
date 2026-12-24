@@ -25,8 +25,9 @@ use super::gotime::GoTime;
 use super::http::{ReadError, Reply, header, query_get, read_capped};
 use super::jwt::extract_revocation_control_bearer_token;
 use super::revocation::{
-    CODE_REVOKED, DEFAULT_REVOCATION_SUB_BUF, MAX_REVOCATION_BODY_BYTES, RevocationError,
-    RevocationEvent, Revocations, Subscription, normalize_revocation_event,
+    CODE_REVOKED, DEFAULT_REVOCATION_SUB_BUF, MAX_REVOCATION_BODY_BYTES,
+    REVOCATION_REASON_ACCOUNT_DELETED, RevocationError, RevocationEvent, Revocations, Subscription,
+    normalize_revocation_event,
 };
 use super::sockets::SocketKicks;
 use crate::clock::Clock;
@@ -302,10 +303,19 @@ impl Policy {
                 })
             })?;
         let recorded = self.revocations.record_and_broadcast(norm.clone(), now);
+        // A deleted account never gets another entitlement, so all of its entitlements end, whatever their issue time:
+        // one issued just before the deletion can look newer than `revoked_at` when this relay's clock is behind.
+        let account_deleted =
+            !norm.subject.is_empty() && norm.reason == REVOCATION_REASON_ACCOUNT_DELETED;
+        let account_revoked_at = if account_deleted {
+            norm.expires_at
+        } else {
+            norm.revoked_at
+        };
         let mut kicked = self.revoke_entitlement(&norm.jti, norm.expires_at, kicks);
         kicked += self.revoke_account_entitlements_before(
             &norm.subject,
-            norm.revoked_at,
+            account_revoked_at,
             norm.expires_at,
             kicks,
         );
@@ -336,7 +346,13 @@ impl Policy {
             }
             false
         });
-        match recorded {
+        // After the entitlements are revoked, so no register can put a registration back; also when the store is full.
+        let erased = if account_deleted {
+            kicks.erase_push_account(&norm.subject)
+        } else {
+            Ok(())
+        };
+        match recorded.and_then(|rec| erased.map(|()| rec)) {
             Ok(rec) => Ok((rec, kicked)),
             Err(e) => {
                 if e == RevocationError::StoreFull
@@ -411,10 +427,10 @@ impl Policy {
                 Reply::new().json(200, body)
             }
             Err(f) => {
-                let status = if f.error == RevocationError::StoreFull {
-                    507
-                } else {
-                    400
+                let status = match f.error {
+                    RevocationError::StoreFull => 507,
+                    RevocationError::PushErase => 503,
+                    _ => 400,
                 };
                 Reply::new().error(status, &f.error.to_string())
             }

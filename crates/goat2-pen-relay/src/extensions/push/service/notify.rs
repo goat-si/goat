@@ -175,6 +175,8 @@ pub(crate) enum NotifyError {
 pub(super) struct Job {
     account: String,
     device: String,
+    /// The registration it was queued for ([`Device::instance`]).
+    instance: u64,
     target: PushTarget,
     msg: PushMessage,
 }
@@ -319,6 +321,7 @@ fn job(d: &Device, account: &str, device: &str, msg: PushMessage) -> Job {
     Job {
         account: account.to_string(),
         device: device.to_string(),
+        instance: d.instance,
         target: PushTarget {
             platform: d.platform.clone(),
             environment: d.env.clone(),
@@ -565,12 +568,23 @@ impl Shared {
         self.enqueue(d, account, device, m);
     }
 
+    /// Whether the registration `job` was queued for still exists.
+    fn is_registered(&self, job: &Job) -> bool {
+        self.state()
+            .device(&job.account, &job.device)
+            .is_some_and(|d| d.instance == job.instance)
+    }
+
     /// `deliver`: one provider call, bounded by the send timeout and cancelled by close.
     async fn deliver(self: &Arc<Self>, job: Job, stop: &mut watch::Receiver<bool>) {
         let Some(provider) = self.providers.get(&job.target.platform).cloned() else {
             bump(&self.counters.disabled);
             return;
         };
+        // Queued, then unregistered or erased: the phone no longer asked for it.
+        if !self.is_registered(&job) {
+            return;
+        }
         let send =
             tokio::time::timeout(self.cfg.send_timeout, provider.send(&job.target, &job.msg));
         // Go ignores the provider's error and reads the outcome; an error, a timeout or a cancel is a failure.
@@ -640,6 +654,11 @@ pub(super) async fn background(shared: Arc<Shared>) {
             let mut st = shared.state();
             st.tombs.retain(|_, t| now < t.until);
             st.sweep_seen(now);
+        }
+        if shared.erase_pending() {
+            let retry = Arc::clone(&shared);
+            // Awaited, so close waits for it; a panic in it was already reported by the panic hook.
+            let _ = tokio::task::spawn_blocking(move || retry.retry_erase()).await;
         }
         let Some(log) = &shared.log else {
             continue;

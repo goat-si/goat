@@ -36,7 +36,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -49,11 +49,14 @@ use crate::error::Error;
 use crate::extensions::push::provider::{PUSH_PLATFORM_ANDROID, PUSH_PLATFORM_IOS, PushProvider};
 use crate::serve::LogSink;
 
+mod erase;
 mod notify;
 mod registry;
 mod store;
 pub(crate) mod valid;
 
+#[cfg(test)]
+mod tests_erase;
 #[cfg(test)]
 mod tests_service;
 #[cfg(test)]
@@ -61,6 +64,7 @@ mod tests_store;
 #[cfg(test)]
 pub(crate) mod testutil;
 
+pub(crate) use erase::EraseUnsaved;
 pub(crate) use notify::PushRoster;
 pub(crate) use notify::{Notify, NotifyError};
 pub use notify::{PushNotifyResult, push_dismiss_collapse_id};
@@ -357,6 +361,10 @@ struct Shared {
     stop: watch::Sender<bool>,
     counters: Counters,
     next_id: AtomicU64,
+    /// Counts account erases, and whether the store's files may still hold an erased account's registrations. Both
+    /// change under `journal` (see `erase`).
+    erasures: AtomicU64,
+    erase_unsaved: AtomicBool,
     tasks: Mutex<Vec<JoinHandle<()>>>,
     #[cfg(test)]
     hooks: Mutex<store::IoHooks>,
@@ -466,11 +474,19 @@ impl PushService {
             stop,
             counters: Counters::default(),
             next_id: AtomicU64::new(1),
+            erasures: AtomicU64::new(0),
+            erase_unsaved: AtomicBool::new(false),
             tasks: Mutex::new(Vec::new()),
             #[cfg(test)]
             hooks: Mutex::new(store::IoHooks::default()),
         };
-        if shared.cfg.store.is_some() {
+        if let Some(paths) = &shared.cfg.store {
+            shared.remove_stale_snapshots().map_err(|e| {
+                Error::Config(format!(
+                    "relayserver: push store {}: {e}",
+                    paths.snapshot.display()
+                ))
+            })?;
             shared.load().map_err(Error::Config)?;
             if let Err(e) = shared.open_store() {
                 shared.close_files();
@@ -533,6 +549,17 @@ impl PushService {
 
     pub(crate) fn register(&self, r: Registration) -> Result<i64, RegistryError> {
         self.shared.register(r)
+    }
+
+    /// How many accounts were erased so far; read it before checking a register's entitlement
+    /// ([`Registration::erasures`]).
+    pub(crate) fn erasures(&self) -> u64 {
+        self.shared.erasures.load(Ordering::Acquire)
+    }
+
+    /// Permanently deletes every push registration of a deleted account. Blocks on the disk.
+    pub(crate) fn erase_account(&self, account: &str) -> Result<(), EraseUnsaved> {
+        self.shared.erase_account(account)
     }
 
     pub(crate) fn unregister(
