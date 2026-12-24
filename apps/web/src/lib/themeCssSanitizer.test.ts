@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { sanitizeThemeCss, THEME_CSS_MAX_LENGTH } from "./themeCssSanitizer.ts";
+import { findThemeCssProblem, sanitizeThemeCss, THEME_CSS_MAX_LENGTH } from "./themeCssSanitizer.ts";
 import { ThemeCssResourceError } from "@goat2/client/theme-css-errors";
 
 describe("theme CSS sanitizer", () => {
@@ -38,7 +38,6 @@ describe("theme CSS sanitizer", () => {
     "@font-face { font-family: bad; src: url(https://evil.example/x.woff); }",
     "@namespace svg url(https://evil.example);",
     '[data-slot="sidebar"] { background: url(https://evil.example/x); }',
-    '[data-slot="sidebar"] { background-image: url(data:image/png;base64,AA==); }',
     '[data-slot="sidebar"] { background: u\\72l(https://evil.example/x); }',
     '[data-slot="sidebar"] { color: expression(alert(1)); }',
     '[data-slot="sidebar"] { behavior: url(#x); }',
@@ -50,7 +49,52 @@ describe("theme CSS sanitizer", () => {
     "body { color: red; }",
     '[data-slot="sidebar"] { animation: pulse 1s infinite; }',
     '[data-slot="sidebar"] { color: red; }'.repeat(THEME_CSS_MAX_LENGTH),
-  ])("rejects unsafe or oversized CSS", (css) => {
+    '[data-slot="button"] { opacity: 0; }',
+    '[data-slot="button"] { color: transparent; }',
+    '[data-slot="button"] { color: rgb(0 0 0 / 10%); }',
+    '[data-slot="button"] { display: none; }',
+    '[data-slot="button"] { box-shadow: 0 0 0 9999px red; }',
+    '[data-slot="button"] { border: 400px solid red; }',
+    ".panel { color: red; }",
+    ":not(.chat-markdown) { color: red; }",
+    "goat2-appearance-guard { color: red; }",
+    '[data-slot="button"] goat2-appearance-guard { color: red; }',
+    '[data-approval] [data-slot="button"] { color: red; }',
+    '[data-slot="input"][value^="a"] { color: red; }',
+    '[data-slot="input"] { background: url(/api/assets/x.png); }',
+    '[data-slot="input"] { background: url(data:text/html,x); }',
+    '[data-slot="input"] { & .x { color: red; } }',
+    "@media (scripting: none) { .chat-markdown { color: red; } }",
+    "@layer x { .chat-markdown { color: red; } }",
+  ])("rejects unsafe or oversized CSS: %.60s", (css) => {
     expect(() => sanitizeThemeCss(css)).toThrow();
+  });
+
+  it.each([
+    ['[data-mark-rank="1"] { background: gold; border-radius: 3px; font-weight: 700 }', '[data-goat-theme-root] [data-mark-rank="1"]'],
+    ['.dark .chat-markdown [data-mark-tone="good"]:hover { color: #0f0 }', "[data-goat-theme-root].dark .chat-markdown"],
+    ["[data-has-mark-rank] .chat-markdown-codeblock { box-shadow: 0 2px 8px rgb(0 0 0 / 20%) }", "[data-has-mark-rank]"],
+    ['.composer-tiptap { background-image: url("data:image/png;base64,AA==") }', "data:image/png"],
+    [".chat-markdown { background-image: linear-gradient(red, blue); font-family: \"D2Coding\", serif }", "D2Coding"],
+    ["@media (prefers-contrast: more) { .chat-markdown { color: var(--fg-primary) } }", "@media (prefers-contrast:more){"],
+  ])("accepts what the host accepts: %.60s", (css, expected) => {
+    expect(sanitizeThemeCss(css)).toContain(expected);
+    expect(findThemeCssProblem(css)).toBeNull();
+    // The stored text is what the person wrote. Showing the scoped text again gives the same rules.
+    expect(sanitizeThemeCss(sanitizeThemeCss(css))).toBe(sanitizeThemeCss(css));
+  });
+
+  it.each([
+    [".chat-markdown {\n  color: red;\n  display: none;\n}", { code: "hidden", detail: "display", line: 3, column: 3 }],
+    [".chat-markdown {}\n@import url(x.css);", { code: "resource", detail: "@import", line: 2, column: 1 }],
+    [".chat-markdown {}\n.other { color: red }", { code: "selector", detail: ".other", line: 2, column: 1 }],
+    [".chat-markdown { flex: 1 }", { code: "property", detail: "flex", line: 1, column: 18 }],
+  ])("says where the problem is", (css, problem) => {
+    expect(findThemeCssProblem(css)).toEqual(problem);
+  });
+
+  it("counts UTF-8 bytes, as the host does", () => {
+    expect(findThemeCssProblem("/*" + "가".repeat(THEME_CSS_MAX_LENGTH / 3) + "*/")?.code).toBe("size");
+    expect(findThemeCssProblem("/*" + "a".repeat(THEME_CSS_MAX_LENGTH - 10) + "*/")).toBeNull();
   });
 });

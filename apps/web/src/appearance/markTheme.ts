@@ -4,8 +4,7 @@ import "./marks.css";
 import "../i18n/groups/marks.ts";
 import { MARK_RANKS, MARK_TONES, type MarkTone } from "@goat2/shared/inlineMarks";
 import type { ThemeAppearance } from "@goat2/client/theme-palettes";
-import { getAppearancePaletteState, subscribeAppearancePalette } from "../appearanceHostSync.ts";
-import { isSafeAppearance } from "../appearanceSafeMode.ts";
+import { shownCustomTheme, subscribeAppearancePalette } from "../appearanceHostSync.ts";
 import {
   computeCompositedContrast,
   isSafeCssColor,
@@ -14,7 +13,6 @@ import {
 } from "../appearanceThemeImport.ts";
 import { getRenderedAppearance, subscribeRenderedAppearance } from "../hooks/useTheme.ts";
 import { subscribeWebLocale, t } from "../i18n/index.ts";
-import { BUILT_IN_THEMES } from "../lib/themePaletteColors.ts";
 import type { ThemeExtraValue } from "./themeExtras.ts";
 
 export const MARK_SHAPES = ["highlighter", "plate", "band", "underline", "pill", "none"] as const;
@@ -79,13 +77,6 @@ function inkOn(fill: string): string | null {
   return contrast("#111111") >= contrast("#ffffff") ? "#111111" : "#ffffff";
 }
 
-/** The imported or agent theme on screen. A built-in palette has no extras. */
-export function activeCustomTheme(): ImportedThemePalette | null {
-  const { activePaletteId: id, customThemes, environmentTheme } = getAppearancePaletteState();
-  if (isSafeAppearance() || BUILT_IN_THEMES.some((theme) => theme.id === id)) return null;
-  return customThemes.find((theme) => theme.id === id) ?? (environmentTheme?.id === id ? environmentTheme : null);
-}
-
 export function applyMarkStyle(
   style: MarkStyle | null,
   appearance: ThemeAppearance,
@@ -129,7 +120,7 @@ export function startMarkTheme(): void {
   started = true;
   const paint = () => {
     const appearance = getRenderedAppearance();
-    applyMarkStyle(markStyleOf(activeCustomTheme(), appearance), appearance);
+    applyMarkStyle(markStyleOf(shownCustomTheme(), appearance), appearance);
   };
   const label = () => applyMarkLabels(document.documentElement);
   paint();

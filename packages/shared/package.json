@@ -448,6 +448,10 @@
       "types": "./src/codexFileCitations.ts",
       "import": "./src/codexFileCitations.ts"
     },
+    "./themeCssHooks": {
+      "types": "./src/themeCssHooks.ts",
+      "import": "./src/themeCssHooks.ts"
+    },
     "./inlineMarks": {
       "types": "./src/inlineMarks.ts",
       "import": "./src/inlineMarks.ts"

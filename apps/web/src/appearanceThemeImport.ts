@@ -681,7 +681,9 @@ export function writeStoredCustomThemes(themes: ReadonlyArray<ImportedThemePalet
     }
     return true;
   } catch {
-    return false;
+    // Storage is full: the colors still have to be here on the next start, and the host keeps the CSS.
+    const colors = themes.map(({ css: _css, ...theme }) => theme);
+    return themes.some((theme) => theme.css) && writeStoredCustomThemes(colors);
   }
 }
 

@@ -50,10 +50,10 @@ import { updateClientSettings, useClientSettings } from "./hooks/useSettings";
 import { useTheme, type ThemeMode } from "./hooks/useTheme";
 import {
   DEFAULT_THEME_PALETTE_ID,
-  applyThemePaletteToDom,
   getThemeSwatchColors,
 } from "./appearanceThemeImport.ts";
 import {
+  applyShownPalette,
   connectAppearanceHost,
   getPaletteSupportedModes,
   removeImportedCustomTheme,
@@ -292,7 +292,7 @@ export function AppearanceSettingsScreen() {
         }
       }
     }
-    applyThemePaletteToDom(activePaletteId, resolvedTheme, customThemes, environmentTheme);
+    applyShownPalette(resolvedTheme);
   }, [activePaletteId, resolvedTheme, customThemes, environmentTheme]);
 
   const highContrast = settings.appearanceContrast > DEFAULT_APPEARANCE_CONTRAST;

@@ -40,6 +40,7 @@ export abstract class FakeHostState {
   protected appearance: ClientAppearanceSettings = { themeMode: "system", customThemes: [] };
   protected clientSettings: import("../../onboarding/welcomeSettings.ts").WelcomeSettings = {};
   protected appearanceSyncSupported = true;
+  protected themeStudioSupported = true;
   /** Tests: update_appearance refused (all, or those whose theme CSS contains cssIncludes), as the host refuses CSS. */
   protected appearanceUpdateRefusal: { readonly message: string; readonly cssIncludes?: string } | null = null;
   /** Tests: update_appearance answered only once this settles (a slow host). */
