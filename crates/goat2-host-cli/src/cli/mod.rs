@@ -14,6 +14,7 @@ pub mod host_cmd;
 pub mod output;
 pub mod service_cmd;
 pub mod slot;
+pub mod uninstall_cmd;
 pub mod update_cmd;
 
 pub use entry::{CLI_STACK_BYTES, run_main};
@@ -163,6 +164,10 @@ pub async fn run_args(argv: Vec<String>) -> CliOutput {
 
     if let args::CliCommand::Cloud(cloud_cmd) = &parsed.command {
         return domains::cloud_cmd::execute_output(&data_dir, cloud_cmd, parsed.json).await;
+    }
+
+    if let args::CliCommand::Uninstall(uninstall) = &parsed.command {
+        return uninstall_cmd::execute_output(&data_dir, uninstall, parsed.json).await;
     }
 
     let outcome = match &parsed.command {

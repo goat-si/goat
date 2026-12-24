@@ -78,14 +78,15 @@ sealed interface GoatBotPeekActivityItem {
         val completedSteps: List<GoatBotPeekStep> = emptyList(),
         val liveStep: GoatBotPeekStep? = null,
     ) : GoatBotPeekActivityItem {
-        fun headingLabel(): String {
-            val base = when {
+        /** [copy] translates the two parts one after the other, since a sentence with a duration could also take in the steps. */
+        fun headingLabel(copy: (String) -> String = { it }): String {
+            val base = copy(when {
                 isRunning -> if (!durationLabel.isNullOrBlank()) "Working for $durationLabel" else "Working"
                 interrupted -> if (!durationLabel.isNullOrBlank()) "Stopped after $durationLabel" else "Stopped"
                 else -> if (!durationLabel.isNullOrBlank()) "Worked for $durationLabel" else "Worked"
-            }
+            })
             val count = completedSteps.size
-            return if (count > 0) "$base · $count ${if (count == 1) "step" else "steps"}" else base
+            return if (count > 0) copy("$base · $count ${if (count == 1) "step" else "steps"}") else base
         }
     }
 

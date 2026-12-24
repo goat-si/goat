@@ -48,7 +48,7 @@ const TIER: Record<FleetHeatTier, string> = {
   hot: "var(--goat2-fleet-hot, #EA580C)",
   burning: "var(--goat2-danger-strong, #DC2626)",
 };
-const NEEDS_YOU = "var(--goat2-accent-blue, #0169CC)";
+const NEEDS_YOU = "var(--signal-needs)";
 
 const label = (size = 12): CSSProperties => ({
   boxSizing: "border-box",

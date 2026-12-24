@@ -13,6 +13,7 @@ import {
   FolderOpenIcon,
   SlidersIcon,
 } from "./memoryIcons.tsx";
+import { CARD_SURFACE } from "../../cardSurface.ts";
 
 export type MemorySettingsTab = "overview" | "history" | "configure";
 
@@ -197,9 +198,7 @@ export function MemorySettingsHeader({
           aria-label={webT("settings.memory.unavailableAria")}
           data-memory-unavailable=""
           style={{
-            backgroundColor: "var(--goat2-surface, #FFFFFF)",
-            border: "1px solid var(--goat2-border, #ECECEC)",
-            borderRadius: 12,
+            ...CARD_SURFACE,
             padding: "20px 18px",
             display: "flex",
             flexDirection: "column",
@@ -218,16 +217,9 @@ export function MemorySettingsHeader({
           role="tablist"
           aria-label={webT("settings.memory.tabsAria")}
           data-memory-tabs=""
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 4,
-            padding: 3,
-            borderRadius: 10,
-            backgroundColor: "var(--goat2-surface-subtle, #F5F5F5)",
-            border: "1px solid var(--goat2-border, #ECECEC)",
-            alignSelf: "flex-start",
-          }}
+          className="goat2-segmented"
+          data-size="lg"
+          style={{ alignSelf: "flex-start" }}
         >
           {(
             [
@@ -247,25 +239,9 @@ export function MemorySettingsHeader({
                 aria-controls={`memory-panel-${tab.id}`}
                 tabIndex={selected ? 0 : -1}
                 data-memory-tab={tab.id}
-                className="memory-tab"
+                className="goat2-segment"
                 onClick={() => onSelectTab(tab.id)}
                 onKeyDown={(event) => handleTabKeyDown(event, tab.id)}
-                style={{
-                  all: "unset",
-                  boxSizing: "border-box",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 6,
-                  height: 30,
-                  paddingInline: 12,
-                  borderRadius: 7,
-                  cursor: "pointer",
-                  backgroundColor: selected ? "var(--goat2-surface, #FFFFFF)" : "transparent",
-                  boxShadow: selected
-                    ? "var(--goat2-border-strong, #DADADA) 0px 0px 0px 1px inset"
-                    : "none",
-                  ...text(13, selected ? INK : MUTED, selected ? 600 : 500),
-                }}
               >
                 {tab.icon}
                 <span>{tab.label}</span>

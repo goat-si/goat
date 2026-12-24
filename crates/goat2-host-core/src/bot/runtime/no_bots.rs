@@ -63,7 +63,7 @@ impl BotRuntime for NoBots {
     }
 
     #[cfg(test)]
-    async fn finish_bot_write(&self, host: &Host, _seal: bool) -> Result<(), String> {
+    async fn finish_bot_write(&self, host: &Host, seal: bool) -> Result<(), String> {
         if matches!(host.bot_admission().stall.get(), Some(super::Stall::Finish)) {
             host.bot_admission().stalled.notify_one();
             std::future::pending().await
@@ -73,6 +73,13 @@ impl BotRuntime for NoBots {
             Some(super::Stall::Receipt)
         ) {
             return Ok(());
+        }
+        if matches!(host.bot_admission().stall.get(), Some(super::Stall::Busy)) {
+            return if seal {
+                Err("Hub writes still active".into())
+            } else {
+                Ok(())
+            };
         }
         Err("Hub transfer runtime is unavailable".into())
     }

@@ -18,6 +18,7 @@ use super::manager::{
 };
 use super::rest::{DiscordSendMessageRequest, SendOutcome};
 use super::{DiscordLeaseError, redact_discord_error};
+use crate::slack_bridge::short_hash;
 
 const MAX_REACHABLE_BOT_SUGGESTIONS: usize = 12;
 
@@ -474,7 +475,16 @@ impl DiscordChannelManager {
         let suggested_thread_id = existing_conv
             .as_ref()
             .map(|c| c.thread_id.clone())
-            .unwrap_or_else(|| format!("{prefix}{}", uuid::Uuid::new_v4().simple()));
+            .unwrap_or_else(
+                || match event.interaction_id.as_ref().or(event.message_id.as_ref()) {
+                    // No stored conversation leads a redelivered /new back to the thread it opened.
+                    Some(id) if start_new_conversation => {
+                        let parts = [event.connection_id.as_str(), conversation_key.as_str(), id];
+                        format!("{prefix}{}", short_hash(&parts))
+                    }
+                    _ => format!("{prefix}{}", uuid::Uuid::new_v4().simple()),
+                },
+            );
 
         let dedup_keys = DiscordDedupKeys {
             connection_id: event.connection_id.clone(),

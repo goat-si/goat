@@ -112,7 +112,7 @@ function renderSidebar(props: Partial<ThreadSidebarListProps> & { readonly cards
     onRegenerateTitle: noop,
     onDelete: noop,
     onError: noop,
-    onMarkRead: async () => true,
+    onMarkThreadsRead: async () => new Set<string>(),
     providers: null,
     ...props,
   };

@@ -7,6 +7,17 @@ use super::uds::{map_uds_error, phone_err_to_lock_denied, uds_err_to_lock_denied
 use crate::guards::{ControlLockDenied, ControlLockLease, ControlLockState, EmergencyStopReport};
 use crate::protocol::{PhoneError, SnapshotId};
 
+/// The sidecar refused a per-device resume because of what its `pause.json` holds: a global stop, or
+/// a file it cannot read. Only its global resume ends that.
+pub(crate) fn refused_by_stored_stop(err: &PhoneError) -> bool {
+    match err {
+        PhoneError::ControlLocked(message) | PhoneError::Transport(message) => {
+            message.contains("pause.json")
+        }
+        _ => false,
+    }
+}
+
 impl SidecarTransport {
     /// The daemon's own `lock_state` answer (`{lockState: "locked" | "unlocked" | "unknown"}`),
     /// bound to `expected_peer` and to `timeout`. It does not read the foreground app's
@@ -175,7 +186,32 @@ impl SidecarTransport {
         Ok(val.get("controlEpoch").and_then(Value::as_u64).unwrap_or(0))
     }
 
-    pub async fn resume(&self, device_id: &str) -> Result<u64, PhoneError> {
+    /// Ends every pause and stop the sidecar stored, for all devices. It also forgets their taint.
+    pub(crate) async fn resume_everything(&self) -> Result<(), PhoneError> {
+        if self.call_optional("resume", json!({}), false).await? {
+            return Ok(());
+        }
+        Err(PhoneError::Unimplemented(
+            "the phone sidecar cannot end a global stop".to_owned(),
+        ))
+    }
+
+    /// Whether the sidecar holds the device as tainted. False when it cannot say.
+    pub(crate) async fn is_tainted(&self, device_id: &str) -> Result<bool, PhoneError> {
+        let params = json!({ "action": "tainted", "deviceId": device_id });
+        match self.call_result("control", params).await {
+            Ok(val) => Ok(val.get("tainted").and_then(Value::as_bool) == Some(true)),
+            Err(
+                PhoneError::Unimplemented(_)
+                | PhoneError::InvalidArgument(_)
+                | PhoneError::DeviceNotFound(_),
+            ) => Ok(false),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Resumes a device, unless a global stop holds it.
+    pub(crate) async fn resume_unless_stopped(&self, device_id: &str) -> Result<u64, PhoneError> {
         let val = self
             .call_result(
                 "control",
@@ -205,8 +241,15 @@ impl SidecarTransport {
     }
 
     pub async fn resume_all(&self) -> Result<bool, PhoneError> {
-        self.call_optional("control", json!({ "action": "resume_all" }), true)
-            .await
+        // The released sidecar has no `resume_all` action. Its `resume` without a device is the only
+        // call that ends a global stop.
+        if self
+            .call_optional("control", json!({ "action": "resume_all" }), true)
+            .await?
+        {
+            return Ok(true);
+        }
+        self.call_optional("resume", json!({}), true).await
     }
 
     pub async fn clear_taint(

@@ -385,7 +385,8 @@ impl SidecarBridge {
             attachments: Vec::new(),
             auth_header_value: None,
         };
-        sink.deliver_inbound(inbound)
+        // A sidecar shows no progress, and its conversation is stored before the delivery.
+        sink.deliver_inbound(inbound, &|_| {})
             .await
             .map(|tid| Some(tid.as_str().to_owned()))
     }

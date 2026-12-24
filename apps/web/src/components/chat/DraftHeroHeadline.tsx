@@ -16,6 +16,8 @@ import { useOrderWhileOpen } from "~/hooks/useOrderWhileOpen";
 import { useProjectPin } from "~/palette/useProjectGroupUpdate";
 import { useScratchProject } from "~/palette/useScratchProject";
 import { useClientSettings } from "~/hooks/useSettings";
+import { useWebT } from "~/i18n/index";
+import { cn } from "~/lib/utils";
 import { hasExplicitComposerModelSelection } from "~/lib/chatThreadActions";
 import {
   deriveLogicalProjectKeyFromSettings,
@@ -45,7 +47,11 @@ import {
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { InlineButton } from "../ui/button";
 import { DraftProjectName } from "./DraftProjectName";
-import { DraftHeroProjectHeading } from "./DraftHeroProjectHeading";
+import {
+  DRAFT_HERO_HEADING_CLASS,
+  DRAFT_HERO_PROJECT_CLASS,
+  DraftHeroProjectHeading,
+} from "./DraftHeroProjectHeading";
 import { resolveProjectSettings } from "@goat2/shared/projectSettings";
 import { prefetchGoatProjectFiles } from "~/lib/goatProjectFileDefaults";
 
@@ -76,6 +82,7 @@ export function DraftHeroHeadline({
   globalAgent = false,
 }: DraftHeroHeadlineProps) {
   const gt = useGT();
+  const t = useWebT();
   const projects = useProjects();
   const { environments } = useEnvironments();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
@@ -288,7 +295,11 @@ export function DraftHeroHeadline({
             <ComboboxTrigger
               render={<InlineButton tone="pickerMuted" />}
               data-draft-project-trigger=""
-              className="pointer-events-auto min-w-0 max-w-full align-baseline"
+              className={cn(
+                "pointer-events-auto min-w-0 max-w-full align-baseline",
+                DRAFT_HERO_PROJECT_CLASS,
+                !isScratchDraft && "font-semibold",
+              )}
             />
           }
         >
@@ -398,9 +409,9 @@ export function DraftHeroHeadline({
           {projectSelector}
         </DraftHeroProjectHeading>
       ) : (
-        <h1 className="w-full text-center font-normal text-2xl text-foreground tracking-tight sm:text-3xl">
+        <h1 className={DRAFT_HERO_HEADING_CLASS}>
           {isScratchDraft
-            ? gt("What should we work on?")
+            ? t("newThread.hero.questionPlain")
             : canChooseProject
               ? projectSelector
               : gt("Add a project to start")}

@@ -32,6 +32,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.l10n.threadCopy
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.bots.RoutedMarkdown
@@ -156,9 +157,10 @@ internal fun GoatBotTaskChildWorkDetails(
                     }
                 }
             }
+            val copy = threadCopy()
             val activityLines = task.activityPreview.mapNotNull { item ->
                 when (item) {
-                    is GoatBotPeekActivityItem.WorkFold -> item.headingLabel()
+                    is GoatBotPeekActivityItem.WorkFold -> item.headingLabel(copy)
                     is GoatBotPeekActivityItem.Message -> item.text.takeIf { it.isNotBlank() }
                 }
             }

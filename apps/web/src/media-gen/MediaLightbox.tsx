@@ -252,11 +252,11 @@ export function MediaLightbox({
         )}
         {source ? (
           <div className="ms-lb-compare">
-            <div className="ms-seg" role="radiogroup" aria-label={t("mediaGen.lightbox.compare")}>
+            <div className="goat2-segmented" data-fill="" role="radiogroup" aria-label={t("mediaGen.lightbox.compare")}>
               <button
                 type="button"
                 role="radio"
-                className="ms-seg-btn"
+                className="goat2-segment"
                 aria-checked={before}
                 onClick={() => {
                   if (displayId) setShowBefore({ id: displayId, on: true });
@@ -267,7 +267,7 @@ export function MediaLightbox({
               <button
                 type="button"
                 role="radio"
-                className="ms-seg-btn"
+                className="goat2-segment"
                 aria-checked={!before}
                 onClick={() => {
                   if (displayId) setShowBefore({ id: displayId, on: false });

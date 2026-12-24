@@ -39,6 +39,8 @@ use projector::{Phase, Projector, Signal, TurnView};
 use render::Closing;
 use transport::Breaker;
 
+use crate::unified_runtime::AcceptedInbound;
+
 pub(crate) use machine::ReplyState;
 pub(crate) use render::{Detail, Lang};
 pub(crate) use transport::{Cadence, HopError, LiveChange, LiveHandle, LiveTransport, Outcome};
@@ -178,6 +180,12 @@ impl LiveProgress {
             },
         );
         true
+    }
+
+    /// Whether an accepted message gets its own progress. A redelivered one only while its thread
+    /// works with nothing shown for it (a restart): else the progress is there, or the turn is over.
+    pub(crate) fn wanted(&self, accepted: AcceptedInbound<'_>) -> bool {
+        !accepted.repeated || (accepted.running && self.current(accepted.thread).is_none())
     }
 
     /// The followed conversation of a thread.

@@ -104,6 +104,8 @@ export interface RigCue {
   /** Gaze back to the state's pose, no tilt, no round eyes. */
   readonly home?: true;
   readonly play?: FaceMove;
+  /** Plays instead when the last move was a big one. */
+  readonly afterBig?: FaceMove;
 }
 
 /** A small gesture built from cues. Yaw and tilt are multiplied by a random side when mirror is true. */
@@ -119,6 +121,8 @@ export interface RigMoveData {
   readonly len: number;
   /** Counts for the rule that keeps full turns apart. */
   readonly fullTurn: boolean;
+  /** By itself a face never plays two of these with nothing small between them. */
+  readonly big?: boolean;
   readonly yaw?: RigTrack;
   readonly pitch?: RigTrack;
   readonly roll?: RigTrack;
@@ -160,8 +164,8 @@ export interface RigState {
     readonly ty: number;
     readonly sq: number;
   } | null;
-  /** Cues when the state starts. */
-  readonly enter: readonly RigCue[];
+  /** Cues when the state starts. Where there are several lists the face picks another one each time. */
+  readonly enter: readonly (readonly RigCue[])[];
   /** Gestures and moves the state draws from. */
   readonly bag: readonly string[];
   readonly order: "shuffle" | "loop";
@@ -275,4 +279,17 @@ export interface FaceRig {
   readonly sizes: readonly RigSize[];
 }
 
-export const FACE_RIG = data as unknown as FaceRig;
+/** Both sides of an outline that the file holds as its right half, from the top to the bottom. A whole one is even. */
+export function wholeOutline(stored: readonly number[]): readonly number[] {
+  if (stored.length % 2 === 0) return stored;
+  const count = 2 * (stored.length - 1);
+  return Array.from({ length: count }, (_, i) => {
+    const fromTop = (i + count / 4) % count;
+    return stored[Math.min(fromTop, count - fromTop)] ?? NaN;
+  });
+}
+
+const file = data as unknown as FaceRig;
+const shapes = Object.entries(file.member.shapes).map(([name, shape]) => [name, { ...shape, outline: wholeOutline(shape.outline) }]);
+
+export const FACE_RIG: FaceRig = { ...file, member: { ...file.member, shapes: Object.fromEntries(shapes) } };
