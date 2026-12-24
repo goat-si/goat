@@ -382,7 +382,7 @@ extension UniFFINativeClientBridge {
         let owned = (blob?["owned"] as? Bool) ?? false
         let unread = (blob?["unreadCount"] as? Int) ?? ((blob?["unread"] as? Bool) == true ? 1 : 0)
         let lineage = LiveGoatCoreClientProjections.extractShellCardLineage(from: blob, cardKind: (blob?["kind"] as? String) ?? "thread")
-        return NativeShellCardRecord(
+        var record = NativeShellCardRecord(
             environmentID: card.machineId,
             threadID: card.threadId,
             title: card.title,
@@ -406,6 +406,8 @@ extension UniFFINativeClientBridge {
             lineageRelationship: lineage.lineageRelationship,
             sideChatOfThreadID: lineage.sideChatOfThreadID
         )
+        record.readFold(from: blob)
+        return record
     }
 
     static func mapShellCard(_ card: FfiShellCard) -> NativeShellCardRecord {
@@ -416,7 +418,7 @@ extension UniFFINativeClientBridge {
         let isArchived = (blob?["archived"] as? Bool) ?? (blob?["isArchived"] as? Bool)
             ?? (((blob?["archivedAt"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) || lowerStatus == "archived")
         let lineage = LiveGoatCoreClientProjections.extractShellCardLineage(from: blob, cardKind: card.kind)
-        return NativeShellCardRecord(
+        var record = NativeShellCardRecord(
             environmentID: card.environmentId,
             threadID: card.threadId,
             title: card.title,
@@ -440,6 +442,8 @@ extension UniFFINativeClientBridge {
             lineageRelationship: lineage.lineageRelationship,
             sideChatOfThreadID: lineage.sideChatOfThreadID
         )
+        record.readFold(from: blob)
+        return record
     }
 
     private static func resolveProjectName(blob: [String: Any]?, fallbackProjectID: String) -> String {

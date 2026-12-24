@@ -310,6 +310,7 @@ class LiveTF4AndroidInterfacesInboxCommandValueTest {
                     "card",
                     JSONObject()
                         .put("id", "thr-settled")
+                        .put("appliedSeq", 7)
                         .put("title", "Settled task")
                         .put("projectId", "proj-goat")
                         .put("status", "idle")
@@ -386,7 +387,7 @@ class LiveTF4AndroidInterfacesInboxCommandValueTest {
         assertTrue(searchPage is CoreValueResult.Success && searchPage.value.messageMatches.size == 1)
 
         assertEquals(CoreActionResult.Accepted, threadsList.markThreadsRead(listOf("env-hub-1::thr-settled"), 1_750_000_000_000L))
-        assertTrue(bridge.sentRpcs.any { it.method == "mark_read" })
+        assertEquals(7L, JSONObject(bridge.sentRpcs.single { it.method == "mark_read" }.paramsJson).getLong("seq"))
 
         val counts = threadsList.loadShellSummaryCounts()
         assertTrue(counts is CoreValueResult.Success && counts.value.containsKey("env-hub-1"))
