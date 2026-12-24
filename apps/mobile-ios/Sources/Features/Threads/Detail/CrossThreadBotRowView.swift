@@ -106,13 +106,13 @@ struct CrossThreadBotRowView<Message: View>: View {
 
 extension WorkspaceViewModel {
     /// Opens a bot's chat above the thread that named it. A chat the person came from is returned to.
-    func openBotChat(_ bot: CrossThreadBot) {
-        let route = GoatRoute.goatBot(botId: bot.isMain ? nil : bot.botID, rosterEnvironmentId: bot.machineID)
-        if navigator.presentations.isEmpty, navigator.path.dropLast().last == route {
-            navigator.path.removeLast()
-            return
-        }
-        navigator.navigate(route)
+    func openBotChat(_ bot: CrossThreadBot, threadID: String?) {
+        let conversation = BotConversation(
+            botID: bot.botID, machineID: bot.machineID ?? "", threadID: threadID.map { ComposerRemoteThreadIDParser.parse($0).rawThreadID } ?? ""
+        )
+        guard navigator.showBotChat(conversation.route, .linked, isShown: { self.shows($0, botOf: conversation) }), !conversation.threadID.isEmpty
+        else { return }
+        BotChatTabSelectionStore.shared.request(conversation)
     }
 
     var botAvatarLoader: BotAvatarImageLoader {

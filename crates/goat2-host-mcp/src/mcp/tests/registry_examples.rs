@@ -27,7 +27,7 @@ fn registry_examples_decode() {
                 "thread.start" => serde_json::from_value::<api::ThreadStartMcpInput>(a).map(|_| ()),
                 "thread.launch" => serde_json::from_value::<api::ThreadLaunchArgs>(a).map(|_| ()),
                 "task.create" => serde_json::from_value::<api::TaskCreateArgs>(a).map(|_| ()),
-                "thread.status" => serde_json::from_value::<api::ThreadStatusArgs>(a).map(|_| ()),
+                "thread.status" => serde_json::from_value::<api::ThreadStatusCallArgs>(a).map(|_| ()),
                 "origin.report" => serde_json::from_value::<api::OriginReportArgs>(a).map(|_| ()),
                 "artifact.pull" => serde_json::from_value::<api::ArtifactPullArgs>(a).map(|_| ()),
                 "artifact.push" => serde_json::from_value::<api::ArtifactPushArgs>(a).map(|_| ()),
@@ -103,6 +103,10 @@ fn registry_examples_decode() {
                 "thread.replies_inbox" => {
                     serde_json::from_value::<api::ThreadRepliesInboxArgs>(a).map(|_| ())
                 }
+                "job.create" => serde_json::from_value::<api::JobCreateArgs>(a).map(|_| ()),
+                "job.list" => serde_json::from_value::<api::JobListArgs>(a).map(|_| ()),
+                "job.read" => serde_json::from_value::<api::JobReadArgs>(a).map(|_| ()),
+                "job.stop_running" => serde_json::from_value::<api::JobStopRunningArgs>(a).map(|_| ()),
                 "mailbox.register" => {
                     serde_json::from_value::<api::MailboxRegisterArgs>(a).map(|_| ())
                 }

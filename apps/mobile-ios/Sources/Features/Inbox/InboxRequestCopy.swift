@@ -83,7 +83,7 @@ enum InboxRequestCopy {
         guard question.id == "goat2:resend" else { return option.label }
         switch option.answerValue {
         case "resend": return GoatL10n.sourceText("Resend", ko: "다시 보내기", locale: locale)
-        case "dropped": return GoatL10n.sourceText("Drop", ko: "삭제", locale: locale)
+        case "dropped": return GoatL10n.sourceText("Drop", ko: "버리기", locale: locale)
         default: return option.label
         }
     }

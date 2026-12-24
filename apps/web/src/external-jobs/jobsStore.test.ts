@@ -1,44 +1,42 @@
 import { expect, test, vi } from "vitest";
-import type { ClientFrame, HostFrame, ThreadCard } from "@goat2/contracts-rs";
+import type { ClientFrame, ExternalJob, HostFrame, ThreadCard } from "@goat2/contracts-rs";
 import { activeJob, loadMoreThreads, useJobThreads } from "./jobsStore.ts";
 import * as store from "./jobsStore.ts";
-import type { WireJob } from "./jobContract.ts";
+import { wireJob } from "../host/fakeExternalJobs.ts";
 import { createElement } from "react";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { JSDOM } from "jsdom";
 
-const wire = (jobId: string, doneThreads = 60): WireJob => ({
-  jobId, title: jobId, originClient: { key: "k", label: "Codex", kind: "codex" }, createdAt: "a", updatedAt: "b",
-  totalThreads: doneThreads + 1, runningThreads: 1, needsYouThreads: 0, doneThreads, failedThreads: 0, unreadThreads: 0,
-});
+const wire = (jobId: string, doneThreads = 60) => wireJob(jobId, { totalThreads: doneThreads + 1, runningThreads: 1, doneThreads });
 const cards = (from: number, count: number) => Array.from({ length: count }, (_, i) => ({ id: "t" + (from + i) }) as ThreadCard);
 
 function host() {
   const sent: ClientFrame[] = [];
   let feed: { onOpen(): void; onClosed(): void; onFrame(frame: HostFrame): boolean } | null = null;
   let status: ((status: object | null) => void) | null = null;
-  const commands: Array<{ type: string; jobId?: string; completedCursor?: string }> = [];
+  const commands: Array<{ type: string; jobId?: string; completedCursor?: string; state?: string; cursor?: string }> = [];
   const lookupProjectCards = vi.fn(async (_keys: readonly string[]) => true);
   const cards$ = { settled: true, tell: () => {} };
   /** The threads the host has as active, and a gate that holds its next answers. */
-  const world = { active: 1, from: 0, gate: Promise.resolve() as Promise<void> };
+  const world = { active: 1, from: 0, gate: Promise.resolve() as Promise<void>, archived: 0 };
   const client = {
     joinFeed: (make: (send: (f: ClientFrame) => void, next: (p: string) => string) => NonNullable<typeof feed>) => { feed = make((f) => sent.push(f), (p) => p + sent.length); feed.onOpen(); return feed; },
     watchHostStatus: (cb: NonNullable<typeof status>) => { status = cb; cb(null); return () => {}; },
     lookupProjectCards,
     getSnapshot: () => ({ state: { cardsCaughtUp: cards$.settled } }),
     subscribe: (tell: () => void) => { cards$.tell = tell; return () => {}; },
-    command: async (frame: (typeof commands)[number]) => {
+    externalJobRead: async (frame: (typeof commands)[number]) => {
       commands.push(frame);
+      if (frame.type === "external_job_list") return { ok: true, value: { externalJobList: { total: 3, jobs: [wireJob(frame.state + (frame.cursor ?? "1"))], ...(frame.cursor === "3" ? {} : { nextCursor: String(Number(frame.cursor ?? "1") + 1) }) } } };
       const active = world.active;
       await world.gate;
       const page = frame.completedCursor ? { completedThreads: cards(25, 25), completedNextCursor: undefined } : { completedThreads: cards(world.from, 25), completedNextCursor: "c1" };
       return { ok: true, value: { externalJobDetail: { job: wire("j1"), activeThreads: frame.completedCursor ? [] : cards(100, active), pullRequests: [], artifacts: [], ...page } } };
     },
   };
-  const jobs = (active: WireJob[], changedJobIds: string[] = []) =>
-    feed!.onFrame({ type: "external_jobs", subId: (sent.at(-1) as { subId: string }).subId, active, activeTotal: active.length, pastTotal: 2, archivedTotal: 0, changedJobIds } as unknown as HostFrame);
+  const jobs = (active: ExternalJob[], changedJobIds: string[] = []) =>
+    feed!.onFrame({ type: "external_jobs", subId: (sent.at(-1) as { subId: string }).subId, active, activeTotal: active.length, pastTotal: 2, archivedTotal: world.archived, changedJobIds });
   return { client: client as never, sent, commands, lookupProjectCards, jobs, world, settle: (now: boolean) => { cards$.settled = now; cards$.tell(); }, status: (value: object | null) => status!(value), reopen: () => { feed!.onClosed(); feed!.onOpen(); } };
 }
 
@@ -183,4 +181,28 @@ test("a job that keeps changing is not read on after its view closed", async () 
   const again = await mount(h, "j1");
   expect(h.commands).toHaveLength(3);
   await again.end();
+});
+
+test("an open list of finished jobs is read again as far as it was open, and only the list that changed", async () => {
+  const h = host();
+  const dom = new JSDOM("<div id=root></div>");
+  vi.stubGlobal("window", dom.window); vi.stubGlobal("document", dom.window.document); vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  let shown: { past: store.JobList; archived: store.JobList } | null = null;
+  function View({ archived }: { readonly archived: boolean }) { store.useJobs(h.client); shown = { past: store.useJobList(h.client, "past", true), archived: store.useJobList(h.client, "archived", archived) }; return null; }
+  const root = createRoot(dom.window.document.getElementById("root")!);
+  await act(async () => root.render(createElement(View, { archived: false })));
+  await act(async () => { h.status({ externalJobs: true }); h.jobs([]); });
+  await act(async () => store.loadJobList(h.client, "past", true));
+  expect(shown!.past.jobs.map((job) => job.id)).toEqual(["past1", "past2"]);
+  expect(h.commands.some((frame) => frame.state === "archived")).toBe(false);
+  await act(async () => root.render(createElement(View, { archived: true })));
+  expect(shown!.archived.jobs.map((job) => job.id)).toEqual(["archived1"]);
+  h.commands.length = 0;
+  await act(async () => { h.world.archived = 1; h.jobs([], ["elsewhere"]); });
+  expect(h.commands.map((frame) => frame.state)).toEqual(["archived"]);
+  h.commands.length = 0;
+  await act(async () => { h.jobs([], ["past2"]); });
+  expect(h.commands.map((frame) => [frame.state, frame.cursor])).toEqual([["past", undefined], ["past", "2"]]);
+  expect(shown!.past.jobs).toHaveLength(2);
+  await act(async () => root.unmount());
 });

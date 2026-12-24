@@ -5,29 +5,38 @@ import { showContextMenuFallback } from "../contextMenuFallback.ts";
 import { shortcutActionToast } from "../surfaces.ts";
 import "../i18n/groups/externalJobs.ts";
 import { webT } from "../i18n/index.ts";
-import { actOnJob } from "./jobContract.ts";
+import { localizeHostError } from "../i18n/hostErrors.ts";
+import { actOnJob, type JobAction, type JobActionResult } from "./jobContract.ts";
 import type { JobsHost } from "./jobsStore.ts";
-import type { ExternalJob } from "./model.ts";
+import { hasFinished, type ExternalJob } from "./model.ts";
 
-/** ok: everything was done. message: what a person must know when it was not. */
-export interface JobOutcome { readonly ok: boolean; readonly message: string | null }
-const outcomeOf = (answer: Awaited<ReturnType<typeof actOnJob>>, partly: "externalJobs.read.partly" | "externalJobs.stop.partly"): JobOutcome =>
-  !answer.ok ? { ok: false, message: answer.message }
-    : answer.value.failed > 0 ? { ok: false, message: webT(partly, { count: answer.value.failed }) } : { ok: true, message: null };
+/** ok: everything was done. message: what a person must know when it was not. failed: the threads it did not reach. */
+export interface JobOutcome { readonly ok: boolean; readonly message: string | null; readonly failed: JobActionResult["failed"] }
+const DONE: JobOutcome = { ok: true, message: null, failed: [] };
+async function act(client: JobsHost, jobId: string, action: JobAction): Promise<JobOutcome> {
+  const answer = await actOnJob(client, jobId, action);
+  if (!answer.ok) return { ok: false, message: answer.message, failed: [] };
+  const { failed } = answer.value;
+  if (failed.length === 0) return DONE;
+  return { ok: false, message: webT(action === "read" ? "externalJobs.read.partly" : "externalJobs.stop.partly", { count: failed.length }), failed };
+}
 
-export const readJobThreadsNow = async (client: JobsHost, jobId: string): Promise<JobOutcome> => outcomeOf(await actOnJob(client, jobId, "mark_read"), "externalJobs.read.partly");
+export const readJobThreadsNow = (client: JobsHost, jobId: string): Promise<JobOutcome> => act(client, jobId, "read");
+/** Puts a finished job away, or back with the past ones. Its threads stay as they are. */
+export const archiveJob = (client: JobsHost, job: ExternalJob): Promise<JobOutcome> => act(client, job.id, job.archived ? "unarchive" : "archive");
 
 /** Asks first. A person who says no gets no message. */
 export async function stopJob(client: JobsHost, job: ExternalJob): Promise<JobOutcome> {
   const { running } = job.counts;
   const question = webT(running === 1 ? "externalJobs.stop.askOne" : "externalJobs.stop.ask", { count: running, title: job.title });
-  if (running === 0 || !(await confirmWithDialogFallback(question, { variant: "destructive" }))) return { ok: false, message: null };
-  return outcomeOf(await actOnJob(client, job.id, "stop_running"), "externalJobs.stop.partly");
+  if (running === 0 || !(await confirmWithDialogFallback(question, { variant: "destructive" }))) return { ok: false, message: null, failed: [] };
+  return act(client, job.id, "stop");
 }
 
 /** From the sidebar, where the row has no place for a message. */
 function announced(outcome: JobOutcome): boolean {
-  if (outcome.message !== null) shortcutActionToast("error", outcome.message);
+  const reasons = new Set(outcome.failed.map(({ machine, message }) => (machine ? machine.name + ": " : "") + localizeHostError(message)));
+  if (outcome.message !== null) shortcutActionToast("error", [outcome.message, ...[...reasons].slice(0, 3)].join(" "));
   return outcome.ok;
 }
 export const markJobRead = async (client: JobsHost, jobId: string): Promise<boolean> => announced(await readJobThreadsNow(client, jobId));
@@ -38,9 +47,11 @@ export async function openJobMenu(input: { readonly client: JobsHost; readonly j
     { id: "open", label: webT("externalJobs.open") },
     { id: "read", label: webT("externalJobs.markRead"), disabled: job.counts.unread === 0 },
     { id: "stop", label: webT("externalJobs.stop"), destructive: true, separatorBefore: true, disabled: job.counts.running === 0 },
+    ...(hasFinished(job) ? [{ id: "archive", label: webT(job.archived ? "externalJobs.unarchive" : "externalJobs.archive") }] : []),
   ];
   const picked = await showContextMenuFallback(items, input.position);
   if (picked === "open") input.open();
   else if (picked === "read") await markJobRead(client, job.id);
   else if (picked === "stop") announced(await stopJob(client, job));
+  else if (picked === "archive") announced(await archiveJob(client, job));
 }

@@ -91,6 +91,7 @@ function createLocalSession(injected: Goat2HostConfig | undefined, url: string |
       cache: popout || !storage ? null : localStorageCache(`goat2.cards.v2.${scope}`, undefined, storage),
       storageScope: scope ?? `volatile:${newId()}`,
       demo: null,
+      cardsWaitForStatus: true,
     });
     if (storage) ownerStores.set(client, storage);
     const uiScope = scope ? hostUiScope(desktop, endpoint.wsUrl, endpoint.token) : null;

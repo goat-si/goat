@@ -1,6 +1,8 @@
 {
   "externalJobs.activeTruncated": "Активных тредов больше, чем показано здесь.",
   "externalJobs.answer": "Ответить здесь",
+  "externalJobs.archive": "Архивировать",
+  "externalJobs.archived": "В архиве · {count}",
   "externalJobs.artifact": "Артефакт: {title}",
   "externalJobs.badge": "Задание",
   "externalJobs.closeAnswer": "Закрыть ответ",
@@ -29,6 +31,8 @@
   "externalJobs.stop.askOne": "Остановить выполняемый тред задания «{title}»? Готовая работа сохранится.",
   "externalJobs.stop.partly": "Не остановлено тредов: {count}. Попробуйте ещё раз.",
   "externalJobs.thisComputer": "Этот компьютер",
+  "externalJobs.threadOn": "Тред на {machine}",
+  "externalJobs.unarchive": "Вернуть из архива",
   "externalJobs.unavailable": "На устройстве не в сети: {count}",
   "externalJobs.unsupported.help": "Обновите GOAT на подключённом компьютере и откройте задание снова.",
   "externalJobs.unsupported.title": "Внешние задания недоступны",

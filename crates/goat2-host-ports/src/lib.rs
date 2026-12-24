@@ -18,6 +18,7 @@ pub mod cloud;
 pub mod control;
 pub mod core;
 pub mod dev_import;
+pub mod external_jobs;
 pub mod forge;
 pub mod google_disconnect;
 pub mod grants;

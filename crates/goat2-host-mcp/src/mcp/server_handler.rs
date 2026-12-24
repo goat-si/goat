@@ -1,6 +1,7 @@
 //! [ServerHandler] for the circuit-guarded service; moved out of `mcp/mod.rs` unchanged (R3-SPLIT-HOST-CORE-MCP-MOD).
 
 use super::*;
+use goat2_host_ports::external_jobs::origin::{ACTIVE_CALLER_HEADERS, CallerHeaders};
 
 impl ServerHandler for CircuitGuardedService {
     fn get_info(&self) -> ServerConfig {
@@ -277,7 +278,12 @@ impl ServerHandler for CircuitGuardedService {
             }
             _ => None,
         };
-        let switches = describe::Switches::resolve(self.inner.host.as_ref(), caller.as_ref()).await;
+        let switches = describe::Switches::resolve_for_listing(
+            self.inner.host.as_ref(),
+            caller.as_ref(),
+            listing,
+        )
+        .await;
         let mut tools = listed_tools(registry(), listing, |e| {
             describe::listed_in_full(e, caller.as_ref(), &switches)
         });
@@ -339,6 +345,12 @@ impl ServerHandler for CircuitGuardedService {
             .cloned()
             .ok_or_else(|| ErrorData::internal_error("Missing authenticated grant", None))?;
         let args = Value::Object(req.arguments.unwrap_or_default());
+        let headers = grant.client.as_ref().and_then(|_| {
+            let parts = ctx.extensions.get::<axum::http::request::Parts>()?;
+            Some(CallerHeaders::read(|name| {
+                parts.headers.get(name).and_then(|v| v.to_str().ok())
+            }))
+        });
         let progress = ctx
             .meta
             .get_progress_token()
@@ -378,64 +390,66 @@ impl ServerHandler for CircuitGuardedService {
         let (mut result, is_write) = code_run::CELL_OUTPUT_TAINT
             .scope(
                 cell_taint.clone(),
-                crate::auth::ACTIVE_OUTSIDE_CLIENT.scope(outside_client, async {
-                    match entry(req.name.as_ref()).and_then(|e| e["path"].as_str()) {
-                        Some("screen.run") => Ok((
-                            self.inner
-                                .call(&self.breaker, grant, "screen.run", args)
-                                .await,
-                            uses_write_receipt_cap(entry("screen.run")),
-                        )),
-                        // `code.run` returns arbitrary JS results and enforces its own per-call write receipts
-                        // and replay journal; `uses_write_receipt_cap` keeps it on the caller's outbound
-                        // `max_bytes` cap (e.g. 8 KiB for Antigravity, 32 KiB default) both directly and via
-                        // `goat_call`.
-                        Some("code.run") => {
-                            let fut = self.inner.call(&self.breaker, grant, "code.run", args);
-                            let result = match progress {
-                                Some(active) => {
-                                    code_run::ACTIVE_MCP_PROGRESS.scope(active, fut).await
-                                }
-                                None => fut.await,
-                            };
-                            Ok((result, uses_write_receipt_cap(entry("code.run"))))
-                        }
-                        Some("surface.describe") => Ok((
-                            match self.inner.host.caller(&grant).await {
-                                Ok(caller) => {
-                                    let code_mode_exposed =
-                                        self.inner.host.resolve_code_mode_exposed(&grant).await;
-                                    describe::refuse_screen_topic_over_cap(
-                                        &args,
-                                        describe::fit_described_paths_to_cap(
-                                            describe_with_proposals(
-                                                &args,
-                                                &caller,
-                                                grant.screen_capable,
-                                                code_mode_exposed,
-                                                &describe::Switches::resolve(
-                                                    self.inner.host.as_ref(),
-                                                    Some(&caller),
-                                                )
-                                                .await,
+                ACTIVE_CALLER_HEADERS.scope(
+                    headers,
+                    crate::auth::ACTIVE_OUTSIDE_CLIENT.scope(outside_client, async {
+                        match entry(req.name.as_ref()).and_then(|e| e["path"].as_str()) {
+                            Some("screen.run") => Ok((
+                                self.inner
+                                    .call(&self.breaker, grant, "screen.run", args)
+                                    .await,
+                                uses_write_receipt_cap(entry("screen.run")),
+                            )),
+                            // `code.run` returns arbitrary JS results and enforces its own per-call write receipts
+                            // and replay journal; `uses_write_receipt_cap` keeps it on the caller's outbound
+                            // `max_bytes` cap (e.g. 8 KiB for Antigravity, 32 KiB default) both directly and via
+                            // `goat_call`.
+                            Some("code.run") => {
+                                let fut = self.inner.call(&self.breaker, grant, "code.run", args);
+                                let result = match progress {
+                                    Some(active) => {
+                                        code_run::ACTIVE_MCP_PROGRESS.scope(active, fut).await
+                                    }
+                                    None => fut.await,
+                                };
+                                Ok((result, uses_write_receipt_cap(entry("code.run"))))
+                            }
+                            Some("surface.describe") => Ok((
+                                match self.inner.host.caller(&grant).await {
+                                    Ok(caller) => {
+                                        let code_mode_exposed =
+                                            self.inner.host.resolve_code_mode_exposed(&grant).await;
+                                        describe::refuse_screen_topic_over_cap(
+                                            &args,
+                                            describe::fit_described_paths_to_cap(
+                                                describe_with_proposals(
+                                                    &args,
+                                                    &caller,
+                                                    grant.screen_capable,
+                                                    code_mode_exposed,
+                                                    &describe::Switches::resolve(
+                                                        self.inner.host.as_ref(),
+                                                        Some(&caller),
+                                                    )
+                                                    .await,
+                                                ),
+                                                max_bytes,
                                             ),
                                             max_bytes,
-                                        ),
-                                        max_bytes,
-                                    )
-                                }
-                                Err(e) => e.into(),
-                            },
-                            false,
-                        )),
-                        Some("surface.call") => match resolve_call_args(&args) {
-                            Ok((target_path, target_args)) => {
-                                if is_meta_path(&target_path) {
-                                    // goat_call into goat_call or goat_describe is refused (no meta hops).
-                                    // screen.run stays reachable by path: Service::call applies the grant's
-                                    // screen binding (screen_engine_not_ready) and shares the direct call's
-                                    // admission, so a second hop cannot bypass it.
-                                    Ok((
+                                        )
+                                    }
+                                    Err(e) => e.into(),
+                                },
+                                false,
+                            )),
+                            Some("surface.call") => match resolve_call_args(&args) {
+                                Ok((target_path, target_args)) => {
+                                    if is_meta_path(&target_path) {
+                                        // goat_call into goat_call or goat_describe is refused (no meta hops).
+                                        // screen.run stays reachable by path: Service::call applies the grant's
+                                        // screen binding (screen_engine_not_ready) and shares the direct call's
+                                        // admission, so a second hop cannot bypass it.
+                                        Ok((
                                     invalid(
                                         entry("surface.call").expect("registry has surface.call"),
                                         "This tool cannot run inside goat_call. Call it directly."
@@ -443,42 +457,45 @@ impl ServerHandler for CircuitGuardedService {
                                     ),
                                     false,
                                 ))
-                                } else {
-                                    let target_is_write =
-                                        uses_write_receipt_cap(entry(&target_path));
-                                    let is_code_run = entry(&target_path)
-                                        .and_then(|e| e["path"].as_str())
-                                        == Some("code.run");
-                                    let fut = self.inner.call(
-                                        &self.breaker,
-                                        grant,
-                                        &target_path,
-                                        target_args,
-                                    );
-                                    let result = match (is_code_run, progress) {
-                                        (true, Some(active)) => {
-                                            code_run::ACTIVE_MCP_PROGRESS.scope(active, fut).await
-                                        }
-                                        _ => fut.await,
-                                    };
-                                    Ok((result, target_is_write))
+                                    } else {
+                                        let target_is_write =
+                                            uses_write_receipt_cap(entry(&target_path));
+                                        let is_code_run = entry(&target_path)
+                                            .and_then(|e| e["path"].as_str())
+                                            == Some("code.run");
+                                        let fut = self.inner.call(
+                                            &self.breaker,
+                                            grant,
+                                            &target_path,
+                                            target_args,
+                                        );
+                                        let result = match (is_code_run, progress) {
+                                            (true, Some(active)) => {
+                                                code_run::ACTIVE_MCP_PROGRESS
+                                                    .scope(active, fut)
+                                                    .await
+                                            }
+                                            _ => fut.await,
+                                        };
+                                        Ok((result, target_is_write))
+                                    }
                                 }
-                            }
-                            Err(message) => Ok((
-                                invalid(
-                                    entry("surface.call").expect("registry has surface.call"),
-                                    message,
-                                ),
-                                false,
+                                Err(message) => Ok((
+                                    invalid(
+                                        entry("surface.call").expect("registry has surface.call"),
+                                        message,
+                                    ),
+                                    false,
+                                )),
+                            },
+                            Some(path) => Ok((
+                                self.inner.call(&self.breaker, grant, path, args).await,
+                                uses_write_receipt_cap(entry(path)),
                             )),
-                        },
-                        Some(path) => Ok((
-                            self.inner.call(&self.breaker, grant, path, args).await,
-                            uses_write_receipt_cap(entry(path)),
-                        )),
-                        None => Err(ErrorData::invalid_params("Unknown tool", None)),
-                    }
-                }),
+                            None => Err(ErrorData::invalid_params("Unknown tool", None)),
+                        }
+                    }),
+                ),
             )
             .await?;
         redact_surface_result_client_tokens(&mut result);

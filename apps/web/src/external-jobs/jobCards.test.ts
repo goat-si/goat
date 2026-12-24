@@ -7,12 +7,12 @@ import { jobCardId, NO_JOBS, type ExternalJob, type JobsState } from "./model.ts
 const AT = "2026-12-24T10:00:00.000Z";
 const job = (id: string, counts: Partial<ExternalJob["counts"]> = {}, more: Partial<ExternalJob> = {}): ExternalJob => ({
   id, title: "Job " + id, client: { kind: "claude", label: "Claude Code" }, projectId: "goat", repo: null, branch: "main",
-  counts: { total: 3, running: 1, needsYou: 0, done: 2, failed: 0, unavailable: 0, unread: 0, ...counts }, createdAt: AT, updatedAt: AT, ...more,
+  counts: { total: 3, running: 1, needsYou: 0, done: 2, failed: 0, unavailable: 0, unread: 0, ...counts }, archived: false, createdAt: AT, updatedAt: AT, ...more,
 });
 const card = (id: string, more: Partial<ThreadCard> & { externalJobId?: string } = {}): ThreadCard =>
   ({ ...blankCard(id, "user", id, AT, { botId: null, parent: null, model: "gpt-6", cwd: "/repo", projectId: "goat" }), ...more }) as ThreadCard;
 const map = (...cards: ThreadCard[]) => Object.fromEntries(cards.map((c) => [c.machine ? c.machine.nodeId + "/" + c.id : c.id, c]));
-const state = (active: ExternalJob[], more: Partial<JobsState> = {}): JobsState => ({ complete: true, active, pastCount: 0, ...more });
+const state = (active: ExternalJob[], more: Partial<JobsState> = {}): JobsState => ({ complete: true, active, pastCount: 0, archivedCount: 0, ...more });
 const plain = { openThreadId: null, searching: false, sections: [] };
 
 test("a host without jobs keeps the same map", () => {
@@ -83,4 +83,13 @@ test("a finished job's thread stays where a person put it", () => {
   const cards = map(card("mine", { externalJobId: "old" }), card("moved", { externalJobId: "old", organizedParentThreadId: null }), card("later", { externalJobId: "old", snoozedUntil: "2026-12-25T09:00:00.000Z" }), card("quiet", { externalJobId: "old" }));
   const sections = [{ id: "s", title: "Mine", collapsed: false, members: ["mine"] }];
   expect(Object.keys(createJobCards()(cards, state([]), { ...plain, sections })).sort()).toEqual(["later", "mine", "moved"]);
+});
+
+test("what a finished job's thread launched goes with it, and one thread that still works keeps everything above it", () => {
+  const under = (threadId: string) => ({ launchedBy: { kind: "launch", threadId, environmentId: null, environmentLabel: null, threadTitle: null } as const });
+  const quiet = map(card("lead", { externalJobId: "old" }), card("child", under("lead")), card("grandchild", under("child")), card("other", under("gone")));
+  expect(Object.keys(createJobCards()(quiet, state([]), plain))).toEqual(["other"]);
+  const working = { ...quiet, grandchild: card("grandchild", { ...under("child"), status: "running" }), sibling: card("sibling", under("lead")) };
+  expect(Object.keys(createJobCards()(working, state([]), plain)).sort()).toEqual(["child", "grandchild", "lead", "other"]);
+  expect(Object.keys(createJobCards()(quiet, state([]), { ...plain, openThreadId: "child" })).sort()).toEqual(["child", "lead", "other"]);
 });

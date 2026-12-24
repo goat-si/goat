@@ -444,6 +444,7 @@ async fn deliver(
         || (kind == "thread_reset"
             && value.get("reason").and_then(|v| v.as_str()) == Some("thread_missing"));
     if kind != "error" {
+        super::external_jobs::strip_relayed(&mut value);
         value["machine"] = serde_json::to_value(machine).expect("machine serializes");
     }
     if let Some(view) = view {

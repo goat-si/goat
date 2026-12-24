@@ -11,6 +11,7 @@ export interface HostStatusFlags {
   readonly push: boolean;
   readonly launchPages: boolean;
   readonly crossMachineLaunchPages: boolean;
+  readonly descendantPages: boolean;
   readonly fleetThreadPages: boolean;
   /** host_status.externalJobs: jobs that outside agents started, and project pages without their threads. */
   readonly externalJobs: boolean;
@@ -121,6 +122,7 @@ export function readHostStatusFlags(status: object | null | undefined, event: Ho
     push: on("push"),
     launchPages: on("launchPages"),
     crossMachineLaunchPages: on("crossMachineLaunchPages"),
+    descendantPages: on("descendantPages"),
     fleetThreadPages: on("fleetThreadPages"),
     externalJobs: on("externalJobs"),
     workspaceFilesThreadScope: s?.workspaceFilesThreadScope === true,

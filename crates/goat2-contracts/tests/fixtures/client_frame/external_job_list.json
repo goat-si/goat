@@ -1,0 +1,7 @@
+{
+  "type": "external_job_list",
+  "reqId": "r1",
+  "state": "past",
+  "cursor": "eyJhIjoyfQ",
+  "limit": 25
+}

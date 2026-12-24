@@ -1,6 +1,8 @@
 {
   "externalJobs.activeTruncated": "Plus de fils sont actifs que cette page n’en montre.",
   "externalJobs.answer": "Répondre ici",
+  "externalJobs.archive": "Archiver",
+  "externalJobs.archived": "Archivées · {count}",
   "externalJobs.artifact": "Artefact : {title}",
   "externalJobs.badge": "Tâche",
   "externalJobs.closeAnswer": "Fermer la réponse",
@@ -29,6 +31,8 @@
   "externalJobs.stop.askOne": "Arrêter le fil en cours de « {title} » ? Le travail terminé est conservé.",
   "externalJobs.stop.partly": "Fils qui ne se sont pas arrêtés : {count}. Réessayez.",
   "externalJobs.thisComputer": "Cet ordinateur",
+  "externalJobs.threadOn": "Fil sur {machine}",
+  "externalJobs.unarchive": "Désarchiver",
   "externalJobs.unavailable": "{count} sur une machine hors ligne",
   "externalJobs.unsupported.help": "Mettez GOAT à jour sur l’ordinateur connecté, puis rouvrez la tâche.",
   "externalJobs.unsupported.title": "Les tâches externes ne sont pas disponibles",

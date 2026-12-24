@@ -896,6 +896,27 @@ pub struct ThreadCard {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub cache_keep_warm: Option<crate::CacheKeepWarmStatus>,
+    /// The outside MCP client that started this thread ([crate::OriginClient]). Display only, durable, written by
+    /// the host with `thread.changed`. Absent for every other thread and on a card from an older host.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::OriginClient")]
+    pub origin_client: Option<crate::OriginClient>,
+    /// The external job ([crate::ExternalJob]) this thread belongs to, always a job of the host that serves this
+    /// card, also when `machine` names another machine. A client that knows `host_status.externalJobs` lists the
+    /// thread under its job. Absent when it has none; the job may be gone, and then the thread stands alone.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::ExternalJobId")]
+    pub external_job_id: Option<crate::ExternalJobId>,
 }
 
 impl ThreadCard {

@@ -1,6 +1,8 @@
 {
   "externalJobs.activeTruncated": "ここに表示されている以上のスレッドが進行中です。",
   "externalJobs.answer": "ここで回答",
+  "externalJobs.archive": "アーカイブ",
+  "externalJobs.archived": "アーカイブ済み · {count}",
   "externalJobs.artifact": "アーティファクト: {title}",
   "externalJobs.badge": "ジョブ",
   "externalJobs.closeAnswer": "回答を閉じる",
@@ -29,6 +31,8 @@
   "externalJobs.stop.askOne": "「{title}」で実行中のスレッドを停止しますか？完了した作業は残ります。",
   "externalJobs.stop.partly": "{count} 件のスレッドが停止しませんでした。もう一度お試しください。",
   "externalJobs.thisComputer": "このコンピューター",
+  "externalJobs.threadOn": "{machine} のスレッド",
+  "externalJobs.unarchive": "アーカイブを解除",
   "externalJobs.unavailable": "オフラインのマシンに {count} 件",
   "externalJobs.unsupported.help": "接続先のコンピューターの GOAT を更新してから、もう一度開いてください。",
   "externalJobs.unsupported.title": "外部ジョブを表示できません",

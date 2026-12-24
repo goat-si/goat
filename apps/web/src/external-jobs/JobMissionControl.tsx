@@ -2,7 +2,7 @@
 // group of threads and has no conversation of its own, so there is no composer here. Its own chunk (jobSlots.tsx).
 import { useState, type ReactNode } from "react";
 import { goatBotPreviewText } from "@goat2/client/goat-bot-preview-text";
-import type { ThreadCard } from "@goat2/contracts-rs";
+import type { ExternalJobActionFailure, ThreadCard } from "@goat2/contracts-rs";
 import "../bot-home/botHome.css";
 import { WorkerAnswerDock } from "../bot-home/WorkerAnswerDock.tsx";
 import { artifactPanelTab } from "../artifacts/navigation.ts";
@@ -14,13 +14,14 @@ import { useOpenPrLink } from "../forge/openPullRequestLink.ts";
 import { useHostSelector, useThread } from "../host/HostProvider.tsx";
 import { threadKey } from "../host/threadIdentity.ts";
 import "../i18n/groups/externalJobs.ts";
+import { localizeHostError } from "../i18n/hostErrors.ts";
 import { useWebT } from "../i18n/index.ts";
 import { openArtifactInThreadPanel } from "../rightPanel/artifactPanel.ts";
 import { rightPanelThreadRef } from "../rightPanel/rightPanelControls.ts";
 import { JobClientIcon } from "./JobClientIcon.tsx";
-import { readJobThreadsNow, stopJob, type JobOutcome } from "./jobActions.ts";
+import { archiveJob, readJobThreadsNow, stopJob, type JobOutcome } from "./jobActions.ts";
 import { loadJob, loadMoreThreads, useJobs, useJobsServed, useJobThreads, type JobsHost } from "./jobsStore.ts";
-import { jobCardId, workingThreads, type ExternalJob, type JobArtifact, type JobPullRequest } from "./model.ts";
+import { hasFinished, jobCardId, workingThreads, type ExternalJob, type JobArtifact, type JobPullRequest } from "./model.ts";
 
 export interface JobMissionControlProps {
   readonly client: JobsHost;
@@ -120,16 +121,38 @@ function Outputs({ jobId, pullRequests, artifacts }: { readonly jobId: string; r
   );
 }
 
-function Header({ client, job, projectName }: { readonly client: JobsHost; readonly job: ExternalJob; readonly projectName: string | null }) {
+/** The threads an action did not reach. The host may hold no card of a thread on a machine that is away: then the machine names it. */
+function FailedThreads({ failed, onOpenThread }: { readonly failed: ReadonlyArray<ExternalJobActionFailure>; readonly onOpenThread: (key: string) => void }) {
   const t = useWebT();
-  const [busy, setBusy] = useState<"read" | "stop" | null>(null);
+  const here = useLocalMachineName() || t("externalJobs.thisComputer");
+  const keys = failed.map(({ threadId, machine }) => threadKey(threadId, machine));
+  const titles = useHostSelector((s) => keys.map((key) => s.state.cards[key]?.title ?? null), (a, b) => a.length === b.length && a.every((title, i) => title === b[i]));
+  return (
+    <ul className="flex max-h-40 flex-col gap-1 overflow-y-auto">
+      {failed.map(({ machine, message }, i) => {
+        const [key, title] = [keys[i] ?? "", titles[i] ?? null];
+        return (
+          <li key={key} data-job-failed-thread={key} className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs">
+            {title === null ? <span className="text-foreground">{t("externalJobs.threadOn", { machine: machine?.name ?? here })}</span>
+              : <button type="button" dir="auto" onClick={() => onOpenThread(key)} className={LINK + " max-w-full truncate rounded-(--radius-control) text-left text-foreground hover:underline"}>{title}</button>}
+            <span className="min-w-0 text-muted-foreground">{[title === null ? null : machine?.name, localizeHostError(message)].filter(Boolean).join(" · ")}</span>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function Header({ client, job, projectName, onOpenThread }: { readonly client: JobsHost; readonly job: ExternalJob; readonly projectName: string | null; readonly onOpenThread: (key: string) => void }) {
+  const t = useWebT();
+  const [busy, setBusy] = useState(false);
   /** What the last action could not do. It stays here, beside the button to press again. */
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<JobOutcome | null>(null);
   const { counts } = job;
-  const act = (kind: "read" | "stop", run: () => Promise<JobOutcome>) => {
-    setBusy(kind);
+  const act = (run: () => Promise<JobOutcome>) => {
+    setBusy(true);
     setProblem(null);
-    void run().then((outcome) => setProblem(outcome.message)).finally(() => setBusy(null));
+    void run().then((outcome) => setProblem(outcome.message === null ? null : outcome)).finally(() => setBusy(false));
   };
   const working = workingThreads(counts);
   const status = [
@@ -145,11 +168,18 @@ function Header({ client, job, projectName }: { readonly client: JobsHost; reado
         <h1 data-panel-title="" tabIndex={-1} className="flex min-w-0 items-center gap-2 font-semibold text-base text-foreground"><JobClientIcon client={job.client} className="size-4 shrink-0" /><span dir="auto" className="min-w-0 truncate">{job.title}</span></h1>
         <p className="truncate text-muted-foreground text-xs">{[t("externalJobs.origin", { client: job.client.label }), projectName, job.branch].filter(Boolean).join(" · ")}</p>
         <p data-job-status="" role="status" className="text-foreground text-sm tabular-nums">{status}</p>
-        {problem === null ? null : <p data-job-problem="" role="alert" className="text-foreground text-sm">{problem}</p>}
+        {problem === null ? null : (
+          <div className="flex min-w-0 flex-col gap-1 pt-1">
+            <p data-job-problem="" role="alert" className="text-foreground text-sm">{problem.message}</p>
+            {problem.failed.length > 0 ? <FailedThreads failed={problem.failed} onOpenThread={onOpenThread} /> : null}
+          </div>
+        )}
       </div>
       <div className="flex shrink-0 items-center gap-2">
-        <Button variant="outline" size="compact" data-job-mark-read="" disabled={busy !== null || counts.unread === 0} onClick={() => act("read", () => readJobThreadsNow(client, job.id))}>{t("externalJobs.markRead")}</Button>
-        <Button variant="outline" size="compact" data-job-stop="" disabled={busy !== null || counts.running === 0} onClick={() => act("stop", () => stopJob(client, job))}>{t("externalJobs.stop")}</Button>
+        <Button variant="outline" size="compact" data-job-mark-read="" disabled={busy || counts.unread === 0} onClick={() => act(() => readJobThreadsNow(client, job.id))}>{t("externalJobs.markRead")}</Button>
+        {hasFinished(job)
+          ? <Button variant="outline" size="compact" data-job-archive="" disabled={busy} onClick={() => act(() => archiveJob(client, job))}>{t(job.archived ? "externalJobs.unarchive" : "externalJobs.archive")}</Button>
+          : <Button variant="outline" size="compact" data-job-stop="" disabled={busy || counts.running === 0} onClick={() => act(() => stopJob(client, job))}>{t("externalJobs.stop")}</Button>}
       </div>
     </header>
   );
@@ -189,7 +219,7 @@ export function JobMissionControl({ client, jobId, projectName, onOpenThread, on
   return (
     <div data-job-mission-control={jobId} data-worker-frame="" className="min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-7 px-6 pt-6 pb-10">
-        <Header client={client} job={job} projectName={projectName} />
+        <Header key={jobId} client={client} job={job} projectName={projectName} onOpenThread={onOpenThread} />
         {asking.length > 0 ? (
           <Section name="needs-you" label={t("externalJobs.needsYou")} count={asking.length}>
             <ul className="flex flex-col gap-2">

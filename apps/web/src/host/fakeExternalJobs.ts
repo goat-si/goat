@@ -1,8 +1,7 @@
 // Demo external jobs (?fake=<scene>&demo=external-jobs and the tests), served as goat2-host does (external_jobs/1): the counts come
 // from the threads themselves, and a job's finished threads stay out of the card stream until the client asks for them by id.
 // seen keeps every job and lookup frame, so a test can prove what was asked and what never was.
-import type { ArtifactRecord, ClientFrame, HostFrame, MachineRef, ThreadCard, ThreadCardPullRequest } from "@goat2/contracts-rs";
-import type { WireJob } from "../external-jobs/jobContract.ts";
+import type { ArtifactRecord, ClientFrame, ExternalJob, ExternalJobPullRequest, HostFrame, MachineRef, ThreadCard, ThreadCardPullRequest } from "@goat2/contracts-rs";
 import type { FakeThread, FakeWorld } from "./fake-host/types.ts";
 import { blankCard, item, line } from "./fake-host/helpers.ts";
 
@@ -14,7 +13,7 @@ export interface FakeJob {
   readonly title: string;
   readonly client: { readonly key: string; readonly label: string; readonly kind: string };
   readonly branch?: string;
-  readonly pullRequests?: ReadonlyArray<{ readonly threadId: string; readonly machine?: MachineRef; readonly pullRequest: ThreadCardPullRequest }>;
+  readonly pullRequests?: ReadonlyArray<ExternalJobPullRequest>;
   readonly artifacts?: ReadonlyArray<Pick<ArtifactRecord, "artifactId" | "title">>;
   readonly projectId?: string;
 }
@@ -25,10 +24,20 @@ export interface FakeJobsPort {
   readonly stop: (thread: FakeThread) => void;
   readonly read: (thread: FakeThread) => void;
 }
-type Seen = { readonly type: string; readonly jobId?: string; readonly completedCursor?: string; readonly state?: string; readonly cursor?: string; readonly projectPage?: { readonly kind: string; readonly query?: string; readonly threadIds?: readonly string[] } };
+type Seen = { readonly type: string; readonly jobId?: string; readonly completedCursor?: string; readonly state?: string; readonly archived?: boolean; readonly clientRequestId?: string; readonly cursor?: string; readonly projectPage?: { readonly kind: string; readonly query?: string; readonly threadIds?: readonly string[] } };
 type Incoming = Seen & { readonly subId?: string; readonly reqId?: string };
 
-export const jobOfCard = (card: ThreadCard) => (card as { readonly externalJobId?: string }).externalJobId;
+export const jobOfCard = (card: ThreadCard) => card.externalJobId;
+/** A job as the host sends it. */
+export const wireJob = (jobId: string, more: Partial<ExternalJob> = {}): ExternalJob => {
+  const job = {
+    jobId, jobKey: jobId, grouping: "explicit", title: jobId, originClient: { key: "k", label: "Claude Code", kind: "claude_code", transport: "mcp" }, createdAt: "", updatedAt: "",
+    totalThreads: 0, runningThreads: 0, needsYouThreads: 0, doneThreads: 0, failedThreads: 0, unreadThreads: 0, prCount: 0, artifactCount: 0, ...more,
+  };
+  return { ...job, active: job.runningThreads > 0 || job.needsYouThreads > 0 };
+};
+/** The host reads these frames with no field more: a read has no clientRequestId, and a write needs one. */
+const READS = ["external_job_list", "external_job_detail"];
 const asks = (card: ThreadCard) => card.needsYou !== null;
 const runs = (card: ThreadCard) => card.activeRunId != null;
 const active = (card: ThreadCard) => asks(card) || runs(card);
@@ -37,6 +46,7 @@ export class FakeExternalJobs {
   readonly seen: Seen[] = [];
   /** Threads that a Stop does not reach, as on a machine that went offline. */
   readonly unreachable = new Set<string>();
+  private readonly archived = new Set<string>();
   private readonly subs = new Set<string>();
   private queued = false;
   /** Card reads: their answers are no change of a job. */
@@ -58,22 +68,25 @@ export class FakeExternalJobs {
     return Object.values(this.port.world.threads).filter((thread) => jobOfCard(thread.card) === jobId).sort((a, b) => b.card.updatedAt.localeCompare(a.card.updatedAt));
   }
 
-  private wire(job: FakeJob): WireJob {
+  private wire(job: FakeJob): ExternalJob {
     const cards = this.threads(job.id).map((thread) => thread.card);
     const count = (test: (card: ThreadCard) => boolean) => cards.filter(test).length;
-    return {
-      jobId: job.id, title: job.title, originClient: job.client, repo: "github.com/goat-si/goat", ...(job.projectId ? { projectId: job.projectId } : {}), ...(job.branch ? { branch: job.branch } : {}),
+    return wireJob(job.id, {
+      title: job.title, originClient: { ...job.client, transport: "mcp" }, ...(this.archived.has(job.id) ? { archivedAt: "2026-12-24T09:00:00.000Z" } : {}), repo: "github.com/goat-si/goat", ...(job.projectId ? { projectId: job.projectId } : {}), ...(job.branch ? { branch: job.branch } : {}),
       createdAt: cards.at(-1)?.updatedAt ?? "", updatedAt: cards[0]?.updatedAt ?? "", totalThreads: cards.length,
       runningThreads: count(runs), needsYouThreads: count(asks), doneThreads: count((card) => !active(card) && card.status !== "failed"),
       failedThreads: count((card) => card.status === "failed"), unreadThreads: count((card) => card.unread === true),
-    };
+      prCount: job.pullRequests?.length ?? 0, artifactCount: job.artifacts?.length ?? 0,
+    });
   }
+
+  private finished(state: string | undefined) { return this.jobs.filter((job) => !this.isActive(job) && this.archived.has(job.id) === (state === "archived")); }
 
   private isActive(job: FakeJob) { return this.threads(job.id).some(({ card }) => active(card)); }
 
   private emitJobs(subId: string, changedJobIds: string[]) {
     const open = this.jobs.filter((job) => this.isActive(job)).map((job) => this.wire(job));
-    this.port.emit({ type: "external_jobs", subId, active: open, activeTotal: open.length, pastTotal: this.jobs.length - open.length, archivedTotal: 0, changedJobIds } as unknown as HostFrame);
+    this.port.emit({ type: "external_jobs", subId, active: open, activeTotal: open.length, pastTotal: this.finished("past").length, archivedTotal: this.finished("archived").length, changedJobIds });
   }
 
   /** The host folds a job's quiet threads out of the card pages. */
@@ -105,10 +118,14 @@ export class FakeExternalJobs {
     }
     if (reqId === undefined || !frame.type.startsWith("external_job_")) return false;
     this.seen.push(frame);
+    if (READS.includes(frame.type) === (frame.clientRequestId !== undefined)) {
+      this.port.emit({ type: "error", reqId, code: "bad_frame", message: "unknown or missing field clientRequestId" } as unknown as HostFrame);
+      return true;
+    }
     const answer = (value: object) => this.port.emit({ type: "command_result", reqId, ok: true, value } as unknown as HostFrame);
     if (frame.type === "external_job_list") {
-      const past = this.jobs.filter((job) => !this.isActive(job));
-      answer({ externalJobList: { jobs: past.map((job) => this.wire(job)), total: past.length } });
+      const found = this.finished(frame.state);
+      answer({ externalJobList: { jobs: found.map((job) => this.wire(job)), total: found.length } });
       return true;
     }
     const job = this.jobs.find((entry) => entry.id === frame.jobId);
@@ -127,11 +144,19 @@ export class FakeExternalJobs {
       } });
       return true;
     }
+    if (frame.type === "external_job_archive") {
+      const changed = this.archived.has(job.id) !== frame.archived;
+      if (frame.archived) this.archived.add(job.id);
+      else this.archived.delete(job.id);
+      answer({ externalJobAction: { jobId: job.id, affected: changed ? 1 : 0 } });
+      for (const subId of this.subs) this.emitJobs(subId, [job.id]);
+      return true;
+    }
     const stopping = frame.type === "external_job_stop_running";
     const targets = threads.filter(({ card }) => (stopping ? runs(card) : card.unread === true));
     const failed = targets.filter(({ card }) => this.unreachable.has(card.id));
     for (const thread of targets) if (!failed.includes(thread)) (stopping ? this.port.stop : this.port.read)(thread);
-    answer({ externalJobAction: { jobId: job.id, affected: targets.length - failed.length, failed: failed.map(({ card }) => ({ threadId: card.id, message: "The computer did not answer." })) } });
+    answer({ externalJobAction: { jobId: job.id, affected: targets.length - failed.length, failed: failed.map(({ card }) => ({ threadId: card.id, ...(card.machine ? { machine: card.machine } : {}), message: "The computer did not answer." })) } });
     return true;
   }
 }

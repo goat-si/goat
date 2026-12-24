@@ -283,6 +283,7 @@ export interface SidebarPartitionResult {
     readonly projectScopeKey: string | null;
     readonly sidebarThreadSortOrder: SidebarThreadSortOrder;
     readonly releaseVersion: number;
+    readonly heldUnread: ReadonlyMap<string, number>;
   };
   readonly signature: string;
   readonly now: string;
@@ -421,7 +422,7 @@ const SECTIONED: ReadonlySet<SidebarSection> = new Set<SidebarSection>(["priorit
  * the full pass's own fast path, limited to the changed rows. Anything else returns null: the full pass.
  */
 function partitionDelta(input: SidebarPartitionInput, previous: SidebarPartitionResult, changedKeys: ReadonlySet<string>): SidebarPartitionResult | null {
-  const { shellsData, scopedKeys, admittedThreadKeys, holds, releasedKeys, releasingKeys, keyOf, ownRank, projectScopeKey, sidebarThreadSortOrder, releaseVersion } = input;
+  const { shellsData, scopedKeys, admittedThreadKeys, holds, releasedKeys, releasingKeys, keyOf, ownRank, projectScopeKey, sidebarThreadSortOrder, releaseVersion, heldUnread = NONE_HELD } = input;
   const { shells, cardByKey, shellByKey } = shellsData;
   const before = previous.inputsKey.shellsData.shellByKey;
   let familyChanged = false;
@@ -474,7 +475,7 @@ function partitionDelta(input: SidebarPartitionInput, previous: SidebarPartition
     const folded = familyChanged ? replaceShellsInPlace(previous.fold.folded, shellByKey, keyOf) : previous.fold.folded;
     return {
       ...previous,
-      inputsKey: { shellsData, projectScopeKey, sidebarThreadSortOrder, releaseVersion },
+      inputsKey: { shellsData, projectScopeKey, sidebarThreadSortOrder, releaseVersion, heldUnread },
       now, nowMs, visible,
       fold: roots === previous.fold.roots && childrenByParentKey === previous.fold.childrenByParentKey && folded === previous.fold.folded ? previous.fold : {
         ...previous.fold,
@@ -610,12 +611,14 @@ function partitionDelta(input: SidebarPartitionInput, previous: SidebarPartition
   const nextWakeMs = snoozedRows.reduce((earliest, row) => Math.min(earliest, wakeMs(row)), previous.nextFoldedWakeMs);
   return {
     ...previous,
-    inputsKey: { shellsData, projectScopeKey, sidebarThreadSortOrder, releaseVersion },
+    inputsKey: { shellsData, projectScopeKey, sidebarThreadSortOrder, releaseVersion, heldUnread },
     // No signature: the next full pass compares against none and folds and sorts afresh.
     signature: "",
     now, nowMs, nextWakeMs, visible, fold, dotStateByKey, rankOf, sectionByKey, priorityRows, sortedPins, allSortedPins, snoozedRows, activeRows, threads, settledTimestamps, urgentKeys,
   };
 }
+
+const NONE_HELD: ReadonlyMap<string, number> = new Map();
 
 export interface SidebarPartitionInput {
   readonly previous: SidebarPartitionResult | null;
@@ -625,6 +628,8 @@ export interface SidebarPartitionInput {
   readonly projectScopeKey: string | null;
   readonly sidebarThreadSortOrder: SidebarThreadSortOrder;
   readonly releaseVersion: number;
+  /** Unread threads the host holds back under each launcher row (heldLaunches.ts): the same map while unchanged. */
+  readonly heldUnread?: ReadonlyMap<string, number>;
   readonly holds: { current: Map<string, EnvironmentThreadShell["settledOverride"]> };
   readonly releasedKeys: { current: Set<string> };
   readonly releasingKeys: { current: Map<string, number> };
@@ -649,6 +654,7 @@ export function deriveSidebarPartition(input: SidebarPartitionInput): SidebarPar
     projectScopeKey,
     sidebarThreadSortOrder,
     releaseVersion,
+    heldUnread = NONE_HELD,
     holds,
     releasedKeys,
     releasingKeys,
@@ -662,6 +668,7 @@ export function deriveSidebarPartition(input: SidebarPartitionInput): SidebarPar
     previous.inputsKey.projectScopeKey === projectScopeKey &&
     previous.inputsKey.sidebarThreadSortOrder === sidebarThreadSortOrder &&
     previous.inputsKey.releaseVersion === releaseVersion &&
+    previous.inputsKey.heldUnread === heldUnread &&
     (previous.nextWakeMs === Number.POSITIVE_INFINITY || Date.now() < previous.nextWakeMs)
   ) {
     return previous;
@@ -675,13 +682,14 @@ export function deriveSidebarPartition(input: SidebarPartitionInput): SidebarPar
     previous.inputsKey.projectScopeKey === projectScopeKey &&
     previous.inputsKey.sidebarThreadSortOrder === sidebarThreadSortOrder &&
     previous.inputsKey.releaseVersion === releaseVersion &&
+    previous.inputsKey.heldUnread === heldUnread &&
     (previous.nextWakeMs === Number.POSITIVE_INFINITY || Date.now() < previous.nextWakeMs)
   ) {
     const incremental = partitionDelta(input, previous, delta.changedKeys);
     if (incremental !== null) return incremental;
   }
 
-  const inputsKey = { shellsData, projectScopeKey, sidebarThreadSortOrder, releaseVersion };
+  const inputsKey = { shellsData, projectScopeKey, sidebarThreadSortOrder, releaseVersion, heldUnread };
   const { shells, subagentShells, cardByKey, shellByKey, allShells } = shellsData;
   const visible =
     scopedKeys === null
@@ -705,6 +713,7 @@ export function deriveSidebarPartition(input: SidebarPartitionInput): SidebarPar
     const key = keyOf(thread);
     sigParts.push(signatureLine(thread, key, cardByKey.get(key), { nowMs, sortOrder: sidebarThreadSortOrder, ownRank, attention: attentionByOwnerKey.get(key) }));
   }
+  for (const [key, unread] of heldUnread) sigParts.push(`held\x1f${key}\x1f${unread}`);
   const signature = sigParts.join("\n");
 
   if (previous !== null && previous.signature === signature) {
@@ -753,6 +762,7 @@ export function deriveSidebarPartition(input: SidebarPartitionInput): SidebarPar
       now,
       delegatedAttentionByKey: attentionByOwnerKey,
       unseen: (thread) => ownRank(thread) === 2,
+      heldUnseen: heldUnread.size === 0 ? undefined : (thread) => heldUnread.has(keyOf(thread)),
       snoozed: (thread) => {
         const c = cardByKey.get(keyOf(thread));
         return c !== undefined && cardSnoozed(c, nowMs);

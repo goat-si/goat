@@ -125,26 +125,53 @@ test("a stopped job leaves Priority, says what it could not stop, and lands in P
   const job = view(page, "job-docs");
   // An open list of past jobs takes the finished one in by itself.
   const openList = page.locator("[data-past-external-job]");
-  await page.locator("[data-past-external-jobs-toggle]").click();
+  await page.locator('[data-external-jobs-toggle="past"]').click();
   await expect(openList).toHaveCount(2);
   await page.evaluate(() => { (window as unknown as { __goat2Fake: Fake }).__goat2Fake.externalJobs.unreachable.add("xj-docs"); });
   const stop = async () => { await job.locator("[data-job-stop]").click(); await page.getByRole("alertdialog").getByRole("button").last().click(); };
   await stop();
   await expect(job.locator("[data-job-problem]")).toHaveText("Threads that did not stop: 1. Try again.");
+  await expect(job.locator('[data-job-failed-thread*="xj-docs"]')).toHaveText("Check every link in the docsThe computer did not answer.");
   await page.evaluate(() => { (window as unknown as { __goat2Fake: Fake }).__goat2Fake.externalJobs.unreachable.clear(); });
   await stop();
   await expect(row(page, "job-docs")).toHaveCount(0);
   await expect(openList).toHaveCount(3);
-  await page.locator("[data-past-external-jobs-toggle]").click();
+  await page.locator('[data-external-jobs-toggle="past"]').click();
   // The open view stays and now lists the thread as completed.
   await expect(job.locator("[data-job-completed]")).toHaveCount(1);
-  const past = page.locator("[data-past-external-jobs-toggle]");
+  const past = page.locator('[data-external-jobs-toggle="past"]');
   await expect(past).toHaveText("Past external jobs · 3");
   await expect(page.locator("[data-past-external-job]")).toHaveCount(0);
   await past.click();
   await expect(page.locator("[data-past-external-job]")).toHaveCount(3);
   await page.locator('[data-past-external-job="job-parser"]').click();
   await expect(view(page, "job-parser").locator("[data-job-completed]")).toHaveCount(2);
+  await done();
+});
+
+test("a finished job can be archived and brought back, and stays within reach", async ({ browser }) => {
+  const { page, done } = await open(browser);
+  const past = page.locator('[data-external-jobs-toggle="past"]');
+  const archived = page.locator('[data-external-jobs-toggle="archived"]');
+  await past.click();
+  await page.locator('[data-past-external-job="job-parser"]').click();
+  const job = view(page, "job-parser");
+  await expect(job.locator("[data-job-stop]")).toHaveCount(0);
+  await job.locator("[data-job-archive]").click();
+  await expect(job.locator("[data-job-archive]")).toHaveText("Unarchive");
+  await expect(past).toHaveText("Past external jobs · 1");
+  await expect(page.locator("[data-past-external-job]")).toHaveCount(1);
+  await expect(archived).toHaveText("Archived · 1");
+  // The last one goes too: then the archived line stands by itself.
+  await page.locator('[data-past-external-job="job-flags"]').click({ button: "right" });
+  await page.getByText("Archive", { exact: true }).click();
+  await expect(past).toHaveCount(0);
+  await expect(archived).toHaveText("Archived · 2");
+  await archived.click();
+  await expect(page.locator("[data-past-external-job]")).toHaveCount(2);
+  await job.locator("[data-job-archive]").click();
+  await expect(job.locator("[data-job-archive]")).toHaveText("Archive");
+  await expect(past).toHaveText("Past external jobs · 1");
   await done();
 });
 

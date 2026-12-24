@@ -10,9 +10,12 @@ import {
   type SkillSourceKind,
 } from "./composerCatalogTypes.ts";
 import {
-  computeFrecency,
+  compareRankedMentions,
   foldSearchText,
+  insertTopMention,
   rankMentions,
+  rankTopMentions,
+  scoreMentions,
   SECONDARY_WEIGHT_DESCRIPTION,
   SECONDARY_WEIGHT_PATH_OR_URL,
   SECONDARY_WEIGHT_WINDOW_TITLE,
@@ -336,6 +339,9 @@ function toUsage(
   };
 }
 
+// One candidate per skill entry and options, so its prepared search text outlives a keystroke.
+const skillCandidates = new WeakMap<ComposerSkillEntry, Map<string, RankingCandidate<ComposerSkillEntry>>>();
+
 export interface SkillCandidateOptions {
   readonly includePath?: boolean | undefined;
   readonly activeHarnessSkill?: boolean | undefined;
@@ -345,6 +351,19 @@ export function skillEntryToCandidate(
   skill: ComposerSkillEntry,
   id?: string,
   options?: SkillCandidateOptions,
+): RankingCandidate<ComposerSkillEntry> {
+  const key = `${options?.includePath === true}:${options?.activeHarnessSkill === true}:${id ?? ""}`;
+  let kept = skillCandidates.get(skill);
+  if (!kept) skillCandidates.set(skill, (kept = new Map()));
+  let candidate = kept.get(key);
+  if (!candidate) kept.set(key, (candidate = buildSkillCandidate(skill, id, options)));
+  return candidate;
+}
+
+function buildSkillCandidate(
+  skill: ComposerSkillEntry,
+  id: string | undefined,
+  options: SkillCandidateOptions | undefined,
 ): RankingCandidate<ComposerSkillEntry> {
   const displayName = skill.displayName?.trim() || skill.name;
   const aliases: string[] = [];
@@ -537,6 +556,58 @@ function prefixToKind(prefix: MentionPrefixKind): MentionKind {
   }
 }
 
+interface AppCandidates {
+  readonly byBundle: ReadonlyMap<string, CuApp>;
+  readonly apps: ReadonlyArray<RankingCandidate<CuApp>>;
+  readonly windows: ReadonlyArray<RankingCandidate<WindowCandidatePayload>>;
+}
+
+const appCandidates = new WeakMap<ReadonlyArray<CuApp>, AppCandidates>();
+const NO_APPS: ReadonlyArray<CuApp> = [];
+
+/** The deduplicated apps of one listing and their windows as candidates, kept while the listing is the same array. */
+function appCandidatesOf(listing: ReadonlyArray<CuApp>): AppCandidates {
+  let kept = appCandidates.get(listing);
+  if (!kept) {
+    const deduped = dedupeCuApps(listing);
+    kept = {
+      byBundle: new Map(deduped.map((app) => [app.bundleId.toLowerCase(), app])),
+      apps: deduped.map(cuAppToCandidate),
+      windows: deduped.flatMap((app) => (app.windows ?? []).map((win) => cuWindowToCandidate(app, win))),
+    };
+    appCandidates.set(listing, kept);
+  }
+  return kept;
+}
+
+/** The order the merged `@query` list shows its rows in. */
+function compareMergedMentions(a: RankedMention, b: RankedMention): number {
+  if (Math.abs(b.score - a.score) > 1e-9) return b.score - a.score;
+  if (Math.abs(b.textMatch - a.textMatch) > 1e-9) return b.textMatch - a.textMatch;
+  return a.candidate.id.localeCompare(b.candidate.id);
+}
+
+/**
+ * The matches the merged `@query` list can show, in rankMentions order. A kind shows MENTION_PER_KIND_CAP rows, so only that
+ * many are kept while scoring; every matched app stays, because a matching window is listed under its app.
+ */
+export function topOfEachKind<TItem>(scored: ReadonlyArray<RankedMention<TItem>>): RankedMention<TItem>[] {
+  const kept: RankedMention<TItem>[] = [];
+  const topByKind = new Map<MentionKind, RankedMention<TItem>[]>();
+  for (const mention of scored) {
+    const { kind } = mention.candidate;
+    if (kind === "app") {
+      kept.push(mention);
+      continue;
+    }
+    let top = topByKind.get(kind);
+    if (!top) topByKind.set(kind, (top = []));
+    insertTopMention(top, mention, MENTION_PER_KIND_CAP, (a, b) => compareMergedMentions(a, b) || compareRankedMentions(a, b));
+  }
+  for (const top of topByKind.values()) kept.push(...top);
+  return kept.sort(compareRankedMentions);
+}
+
 /**
  * Builds the sectioned `@` mention result:
  * - Bare `@`: `Recent` (<= 5 items by frecency) + `Categories` (`@skill:`, `@app:`, `@file:`, `@thread:`, `@tab:`)
@@ -549,55 +620,22 @@ export function buildMentionSections<TItem = unknown>(
 ): BuildMentionSectionsResult<TItem> {
   const now = input.now ?? Date.now();
   const parsed = parseMentionQuery(input.rawQuery);
-  const dedupedApps = dedupeCuApps(input.apps ?? []);
-  const appByBundle = new Map<string, CuApp>();
-  for (const app of dedupedApps) {
-    appByBundle.set(app.bundleId.toLowerCase(), app);
-  }
+  const { byBundle: appByBundle, apps, windows } = appCandidatesOf(input.apps ?? NO_APPS);
 
-  // Build app & window candidates from deduped apps if not already provided in `candidates`.
-  const existingAppIds = new Set(
-    input.candidates.filter((c) => c.kind === "app").map((c) => c.id),
-  );
-  const existingWindowIds = new Set(
-    input.candidates.filter((c) => c.kind === "window").map((c) => c.id),
-  );
-
-  const allAppCandidates: RankingCandidate<unknown>[] = [];
-  const allWindowCandidates: RankingCandidate<WindowCandidatePayload>[] = [];
-  for (const app of dedupedApps) {
-    const appCand = cuAppToCandidate(app);
-    if (!existingAppIds.has(appCand.id)) {
-      allAppCandidates.push(appCand);
-    }
-    for (const win of app.windows ?? []) {
-      const winCand = cuWindowToCandidate(app, win);
-      if (!existingWindowIds.has(winCand.id)) {
-        allWindowCandidates.push(winCand);
-      }
-    }
+  // App & window candidates from the listing, unless `candidates` already provides them.
+  const provided = new Set<string>();
+  for (const candidate of input.candidates) {
+    if (candidate.kind === "app" || candidate.kind === "window") provided.add(candidate.id);
   }
+  const allAppCandidates = provided.size === 0 ? apps : apps.filter((candidate) => !provided.has(candidate.id));
+  const allWindowCandidates = provided.size === 0 ? windows : windows.filter((candidate) => !provided.has(candidate.id));
 
   // Case 1: Bare `@` (empty query, no prefix)
   if (parsed.prefix === null && parsed.query.trim().length === 0) {
-    const allPool: RankingCandidate<TItem>[] = [...input.candidates];
-    const recentScored = rankMentions(allPool, "", { now, getUsage: input.getUsage })
-      .filter((entry) => {
-        const u = input.getUsage?.(entry.candidate.id);
-        const f = computeFrecency(
-          entry.candidate.kind,
-          entry.candidate.usage ??
-            (u
-              ? {
-                  picks: u.pickTimestamps?.map((ts) => ({ timestamp: ts, weight: 1 })),
-                  lastUsedAt: u.lastUsedAt,
-                  latches: u.latches,
-                }
-              : undefined),
-          now,
-        );
-        return entry.frecency > 0 || f > 0;
-      })
+    // Only what was picked before has a frecency: drop the rest (every other thread) before sorting.
+    const recentScored = scoreMentions(input.candidates, "", { now, getUsage: input.getUsage })
+      .filter((entry) => entry.frecency > 0)
+      .sort(compareRankedMentions)
       .sort((a, b) => b.frecency - a.frecency || b.lastUsedAt - a.lastUsedAt || b.score - a.score)
       .slice(0, MENTION_RECENT_CAP);
 
@@ -678,10 +716,10 @@ export function buildMentionSections<TItem = unknown>(
         >[]),
         ...allWindowCandidates,
       ];
-      const rankedWindows = rankMentions(windowPool, parsed.query, {
+      const rankedWindows = rankTopMentions(windowPool, parsed.query, MENTION_PREFIX_CAP, {
         now,
         getUsage: input.getUsage,
-      }).slice(0, MENTION_PREFIX_CAP);
+      });
 
       const items: UnifiedSectionEntry<TItem>[] = rankedWindows.map((ranked) => ({
         entryType: "window" as const,
@@ -710,10 +748,10 @@ export function buildMentionSections<TItem = unknown>(
         ...input.candidates.filter((c) => c.kind === "app"),
         ...(allAppCandidates as unknown as RankingCandidate<TItem>[]),
       ];
-      const rankedApps = rankMentions(appPool, parsed.query, {
+      const rankedApps = rankTopMentions(appPool, parsed.query, MENTION_PREFIX_CAP, {
         now,
         getUsage: input.getUsage,
-      }).slice(0, MENTION_PREFIX_CAP);
+      });
 
       const rankedWindows =
         parsed.query.trim().length > 0
@@ -768,10 +806,10 @@ export function buildMentionSections<TItem = unknown>(
     }
 
     const filteredPool = input.candidates.filter((c) => c.kind === targetKind);
-    const ranked = rankMentions(filteredPool, parsed.query, {
+    const ranked = rankTopMentions(filteredPool, parsed.query, MENTION_PREFIX_CAP, {
       now,
       getUsage: input.getUsage,
-    }).slice(0, MENTION_PREFIX_CAP);
+    });
 
     if (ranked.length > 0) {
       sections.push({
@@ -801,7 +839,7 @@ export function buildMentionSections<TItem = unknown>(
     ...allWindowCandidates,
   ];
 
-  const rankedTop = rankMentions(nonWindowPool, query, { now, getUsage: input.getUsage });
+  const rankedTop = topOfEachKind(scoreMentions(nonWindowPool, query, { now, getUsage: input.getUsage }));
   const rankedWindows = rankMentions(windowPool, query, { now, getUsage: input.getUsage });
 
   // Group matched windows under their parent app bundleId (<= 3 per app).
@@ -856,13 +894,7 @@ export function buildMentionSections<TItem = unknown>(
   }
 
   // Re-sort after materializing parent apps for window hits.
-  mergedTop.sort((a, b) => {
-    if (Math.abs(b.ranked.score - a.ranked.score) > 1e-9) return b.ranked.score - a.ranked.score;
-    if (Math.abs(b.ranked.textMatch - a.ranked.textMatch) > 1e-9) {
-      return b.ranked.textMatch - a.ranked.textMatch;
-    }
-    return a.ranked.candidate.id.localeCompare(b.ranked.candidate.id);
-  });
+  mergedTop.sort((a, b) => compareMergedMentions(a.ranked, b.ranked));
 
   // Apply per-kind pre-cap (3) and global cap (8); nested windows do NOT consume the 8-row cap!
   const kindCounts = new Map<MentionKind, number>();

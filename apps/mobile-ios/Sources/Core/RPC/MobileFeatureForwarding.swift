@@ -9,6 +9,7 @@ extension MobileBotForwarding {
     public func goatBotList() async throws -> [GoatBotFullBot] { try await mobileLiveClient(self).goatBotList() }
     public func goatBotLoadChat(botID: String, chatID: String) async throws -> GoatBotChatSnapshot { try await mobileLiveClient(self).goatBotLoadChat(botID: botID, chatID: chatID) }
     public func goatBotLoadOlderChat(botID: String, chatID: String, before: UInt64) async throws -> GoatBotChatSnapshot { try await mobileLiveClient(self).goatBotLoadOlderChat(botID: botID, chatID: chatID, before: before) }
+    public func goatBotLoadOlderChat(botID: String, chatID: String, before: UInt64, limit: Int) async throws -> GoatBotChatSnapshot { try await mobileLiveClient(self).goatBotLoadOlderChat(botID: botID, chatID: chatID, before: before, limit: limit) }
     public func goatBotChatEvents(botID: String, chatID: String) -> AsyncThrowingStream<GoatBotStreamEvent, any Error> {
         AsyncThrowingStream { continuation in
             let task = Task {

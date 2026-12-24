@@ -204,7 +204,9 @@ extension ThreadDetailViewModel {
     func readOpenPage(over held: ThreadOpenHeld) async throws -> ThreadOpenPage {
         try await resolveOpenClient()
         if let opener = opening.client {
-            return try await opener.readThread(threadID: threadID, machineID: machineID, over: held)
+            holdHistory()
+            defer { holdHistory() }
+            return try await opener.readThread(threadID: threadID, machineID: machineID, over: held, shownFrom: historyToKeep)
         }
         let detail = try await client.loadThreadDetail(threadID: threadID, machineID: machineID)
         return ThreadOpenPage(
@@ -213,8 +215,9 @@ extension ThreadDetailViewModel {
     }
 
     func show(_ page: ThreadOpenPage, requestedAt: UInt64) {
-        if !page.isFromHost, case .loaded(let current) = loadState, ThreadOpenFacts.hasContent(current), !ThreadOpenFacts.hasContent(page.detail) {
-            // The device no longer holds this thread, but the screen does: the messages stay.
+        if !page.isFromHost, case .loaded(let current) = loadState, ThreadOpenFacts.hasContent(current),
+           !ThreadOpenFacts.hasContent(page.detail) || startsLater(page.detail, than: current) {
+            // The device no longer holds this thread, or less of it, but the screen does: the messages stay.
             syncSocketStatus()
             return
         }

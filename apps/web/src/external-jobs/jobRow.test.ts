@@ -9,7 +9,7 @@ import { jobCardId, workingThreads, type ExternalJob, type JobCounts } from "./m
 
 const counts = (more: Partial<JobCounts> = {}): JobCounts => ({ total: 33, running: 3, needsYou: 1, done: 30, failed: 0, unavailable: 0, unread: 0, ...more });
 const job = (id: string, more: Partial<JobCounts> = {}): ExternalJob =>
-  ({ id, title: id, client: { kind: "codex", label: "Codex" }, projectId: null, repo: null, branch: null, counts: counts(more), createdAt: "a", updatedAt: "b" });
+  ({ id, title: id, client: { kind: "codex", label: "Codex" }, projectId: null, repo: null, branch: null, counts: counts(more), archived: false, createdAt: "a", updatedAt: "b" });
 const keyOf = (id: string) => "k:" + id;
 
 test("a thread that runs and waits for the person counts once", () => {
@@ -22,7 +22,7 @@ test("a thread that runs and waits for the person counts once", () => {
 test("the fold bar uses the host's counts with no thread loaded, and keeps its map while nothing changed", () => {
   const base = new Map();
   const children = new Map();
-  const jobs = { complete: true, active: [job("j1")], pastCount: 0 };
+  const jobs = { complete: true, active: [job("j1")], pastCount: 0, archivedCount: 0 };
   const rows = withJobSummaries(base, children, jobs, keyOf);
   expect(rows.get(keyOf(jobCardId("j1")))).toMatchObject({ count: 33, running: 2, attention: 1, loaded: 0, page: 25 });
   expect(withJobSummaries(base, children, jobs, keyOf)).toBe(rows);

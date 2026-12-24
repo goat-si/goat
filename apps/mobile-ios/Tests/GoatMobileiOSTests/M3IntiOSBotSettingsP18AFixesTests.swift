@@ -486,14 +486,15 @@ final class M3IntiOSBotSettingsP18AFixesTests: XCTestCase {
         emitHello(bridge: bridge, envID: "env-1", socketID: sock1, label: "Mac 1", capabilities: ["goatBotHome", "host_memory"])
         emitHostStatus(bridge: bridge, envID: "env-1", socketID: sock1)
 
-        // Disconnect env-1 while fetchAvailableImageModels runs (after list_bots succeeds)
+        bridge.emitInboundFrame(
+            environmentID: "env-1", socketID: sock1,
+            rawJSON: #"{"type":"bot_changed","subId":"c","bot":{"botId":"goat","name":"GOAT Bot","role":"main","defaultModelSelection":{"instanceId":"codex","model":"gpt-5.4"}}}"#
+        )
+        await client.waitForDrainIdle()
+
+        // Disconnect env-1 while fetchAvailableImageModels runs (after the bots arrived)
         // so the returned snapshot is constructed while the machine is offline.
-        bridge.rpcResponder = { method, _ in
-            if method == "list_bots" {
-                return (true, #"{"bots":[{"botId":"goat","name":"GOAT Bot","role":"main","defaultModelSelection":{"instanceId":"codex","model":"gpt-5.4"}}]}"#, nil)
-            }
-            return (true, "{}", nil)
-        }
+        bridge.rpcResponder = { _, _ in (true, "{}", nil) }
         bridge.penHttpRequestHandler = { _ in
             bridge.triggerWake(with: NativeChangeBatch(
                 changes: [.socketStateChanged(environmentID: "env-1", socketID: sock1, state: "closed", detail: nil)],

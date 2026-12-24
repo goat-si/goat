@@ -1296,6 +1296,14 @@ pub trait OrchestrationUi: Send + Sync + 'static {
         client_request_id: &str,
         request: goat2_contracts::OrchestrationRequest,
     ) -> Result<goat2_contracts::CommandValue, goat2_contracts::CommandError>;
+    /// This host's external jobs, the store the `job.*` tools, `thread.launch` and the frames share.
+    fn external_job_store(
+        &self,
+    ) -> Result<Arc<crate::external_jobs::ExternalJobStore>, crate::external_jobs::JobError> {
+        Err(crate::external_jobs::JobError::unavailable(
+            "this host keeps no external jobs",
+        ))
+    }
 }
 
 /// What the person's thread group frames answer on a router without [OrchestrationUi].

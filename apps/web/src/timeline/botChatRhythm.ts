@@ -1,5 +1,5 @@
-// Bot chat rhythm in data (Bot-Perf-UX-2). The bot chat draws a small gap between bubbles of one speaker and a larger one
-// between speakers, and rounds a run of consecutive bot bubbles as one group (botChatPolish.css). That used to be stamped
+// Bot chat rhythm in data (Bot-Perf-UX-2). The bot chat draws a small gap between messages of one speaker and a larger one
+// between speakers, and keeps one meta row for a run of consecutive answers (botChatPolish.css). That used to be stamped
 // on the DOM after each commit: the list virtualizes and reuses its row containers, so the overlay measured every row
 // (getBoundingClientRect) to find page order, in a frame after the rows painted, and the rows moved when it landed.
 // Here the same rules run over the final rows (after outbox and caption rows go in), which already are page order, and

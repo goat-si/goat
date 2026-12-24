@@ -205,9 +205,50 @@ pub struct RemoteCards {
     /// Feed tokens and detach order (both only move forward; 0 is never handed out).
     tokens: std::sync::atomic::AtomicU64,
     mirror: Option<Arc<dyn CardMirror>>,
+    labels: Arc<std::sync::OnceLock<crate::cards::CardLabels>>,
 }
 
 impl RemoteCards {
+    /// Set this host's labels for remote cards, once, and label every held card. False when they were set before.
+    pub fn set_card_labels(&self, labels: crate::cards::CardLabels) -> bool {
+        if self.labels.set(labels).is_err() {
+            return false;
+        }
+        let mut machines = self.lock();
+        for entry in machines.values_mut() {
+            let changes = entry.cards.relabel_all();
+            self.publish_relabeled(entry, changes);
+        }
+        true
+    }
+
+    /// Label one card again: this host learned about the thread after its card came.
+    pub fn relabel(&self, node_id: &str, id: &ThreadId) {
+        let mut machines = self.lock();
+        if let Some(entry) = machines.get_mut(node_id) {
+            let changes = entry.cards.relabel(id);
+            self.publish_relabeled(entry, changes);
+        }
+    }
+
+    fn publish_relabeled(&self, entry: &mut Entry, changes: Vec<CardChange>) {
+        if let Some(mirror) = &self.mirror {
+            for op in entry.cards.take_mirror() {
+                mirror.enqueue(op);
+            }
+        }
+        if !changes.is_empty() {
+            self.publish(RemoteEvent::Changes {
+                machine: entry.machine.clone(),
+                generation: entry.cards.generation().clone(),
+                seq: entry.cards.seq(),
+                changes: changes.into(),
+                synced: entry.synced,
+                omitted: entry.cards.omitted(),
+            });
+        }
+    }
+
     /// Roster invalidations carry the authenticated source only, never a profile.
     pub fn watch_bots(&self) -> broadcast::Receiver<Arc<MachineRef>> {
         self.bots.subscribe()
@@ -248,6 +289,7 @@ impl RemoteCards {
             machine_cap,
             tokens: std::sync::atomic::AtomicU64::new(0),
             mirror,
+            labels: Arc::default(),
         })
     }
 
@@ -434,6 +476,8 @@ impl RemoteCards {
         if self.mirror.is_some() {
             projection.enable_mirror();
         }
+        projection.share_labels(self.labels.clone());
+        projection.relabel_all();
         machines.insert(
             machine.node_id.clone(),
             Entry {
@@ -490,6 +534,7 @@ impl RemoteCards {
         if self.mirror.is_some() {
             cards.enable_mirror();
         }
+        cards.share_labels(self.labels.clone());
         let replay_wake = Arc::new(tokio::sync::Notify::new());
         machines.insert(
             machine.node_id.clone(),
@@ -522,6 +567,11 @@ impl RemoteCards {
             entry.replay_wake.notify_one();
         }
         true
+    }
+
+    /// One card this hub holds of a machine, by the machine's node id.
+    pub fn card(&self, node_id: &str, id: &ThreadId) -> Option<Arc<ThreadCard>> {
+        self.lock().get(node_id)?.cards.card(id)
     }
 
     /// Machines in this hub and whether each currently holds the requested thread card.

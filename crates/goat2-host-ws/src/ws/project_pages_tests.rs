@@ -1884,3 +1884,65 @@ async fn cross_machine_next_excludes_fleet_family_launchers_on_local_and_remote_
     assert_eq!(next_remote.last().unwrap().0["pages"][0]["totalCount"], 15);
     assert_eq!(next_remote.last().unwrap().0["pages"][0]["remaining"], 0);
 }
+
+/// `foldExternalJobs`: quiet job threads are neither sent nor counted, one that needs a person is, and a client that
+/// does not ask sees what it saw before. What a peer says of its own jobs hides nothing here.
+#[tokio::test]
+async fn quiet_external_job_threads_leave_the_pages_of_a_client_that_asks() {
+    let (_dir, host, url) = push_host().await;
+    let hub = RemoteCards::new(NonZeroUsize::new(1000).unwrap());
+    let job = goat2_contracts::ExternalJobId::new("job_ours");
+    let ours = job.clone();
+    hub.set_card_labels(Arc::new(move |_, card| {
+        card.external_job_id = (card.id.as_str() < "p-0020").then(|| ours.clone());
+    }));
+    *host.remote.lock().unwrap() = Some(hub.clone());
+    let mut cards = peer_roots(32);
+    for card in &mut cards {
+        card.external_job_id = Some(goat2_contracts::ExternalJobId::new("job_theirs"));
+    }
+    let mut feed = hub.attach(machine("remote")).unwrap();
+    sync(&mut feed, &cards);
+
+    let mut plain = connect(&url).await;
+    let all = subscribe(&mut plain, None, initial_request()).await;
+    assert_eq!(metadata(&all)["pages"][0]["totalCount"], 32);
+
+    // Alone, and with the descendant pages the web client asks for.
+    for (step, descendants) in [(1, false), (2, true)] {
+        let mut ws = connect(&url).await;
+        let mut request = initial_request();
+        request["projectPage"]["foldExternalJobs"] = json!(true);
+        if descendants {
+            request["projectPage"]["foldDescendants"] = json!(true);
+        }
+        let first = subscribe(&mut ws, None, request).await;
+        let page = &metadata(&first)["pages"][0];
+        assert_eq!((&page["totalCount"], &page["remaining"]), (&json!(12), &json!(2)));
+        // The one job thread sent is the one that already waits, from the step before.
+        let jobs: Vec<String> = ids(&first)
+            .into_iter()
+            .filter(|id| id != "t" && id.as_str() < "p-0020")
+            .collect();
+        let waits: Vec<String> = (1..step).map(|i| format!("p-{i:04}")).collect();
+        assert_eq!(jobs, waits);
+        let next = terminal_read(
+            &mut ws,
+            "next",
+            json!({"kind":"next","nodeId":"remote","projectId":"p","before":page["before"],"foldExternalJobs":true}),
+        )
+        .await;
+        assert_eq!(ids(&next).len(), 2);
+        assert_eq!(next.last().unwrap().0["pages"][0]["remaining"], 0);
+
+        // A hidden job thread that needs the person comes at once, under its job.
+        let mut waiting = cards[step].clone();
+        waiting.card_seq = 100 + step as u64;
+        waiting.open_asks = 1;
+        feed.apply(|p| (p.changed(waiting), ()));
+        let shown = read(&mut ws).await;
+        let card = &shown["card"];
+        assert_eq!(card["id"], format!("p-{step:04}"), "{shown}");
+        assert_eq!(card["externalJobId"], "job_ours");
+    }
+}

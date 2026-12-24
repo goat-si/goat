@@ -57,6 +57,7 @@ mod organize;
 mod peer_search;
 mod projects;
 mod provider_list;
+mod provider_list_compact;
 mod providers_worktrees;
 mod repo_map;
 mod schedules;
@@ -1723,7 +1724,12 @@ impl McpHost for McpSurface {
         _caller: &Caller,
         args: crate::api::HostStatusArgs,
     ) -> SurfaceResult {
-        crate::mcp::host_status::execute(self, args).await
+        let compact = args.compact == Some(true);
+        let mut answer = crate::mcp::host_status::execute(self, args).await;
+        if compact {
+            goat2_host_ports::mcp::host_status_compact::compact_answer(&mut answer);
+        }
+        answer
     }
 
     async fn mcp_host_diagnostics(
@@ -2013,7 +2019,10 @@ impl McpHost for McpSurface {
         client_name: Option<&str>,
         has_native_code_mode: bool,
     ) {
-        if grant.client.is_some() {
+        if let Some(client) = &grant.client {
+            if let Some(name) = client_name {
+                crate::mcp::external_jobs::note_client_name(self, client, name);
+            }
             return;
         }
         self.mcp_state().code_mode_probes().record_mcp_initialize(
@@ -2305,6 +2314,9 @@ impl McpHost for McpSurface {
         }
         if crate::mcp::project_secrets::handles(path) {
             return crate::mcp::project_secrets::handle_host(self, caller, path, args).await;
+        }
+        if crate::mcp::external_jobs::handles(path) {
+            return crate::mcp::external_jobs::handle_host(self, caller, path, args).await;
         }
         if crate::mcp::thread_groups::handles(path) {
             return crate::mcp::thread_groups::handle_host(self, caller, path, args).await;

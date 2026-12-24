@@ -1,22 +1,21 @@
 import { expect, test, vi } from "vitest";
-import type { ClientFrame, HostFrame } from "@goat2/contracts-rs";
-import { actOnJob, JobFeed, readCompleted, readJob, readPastJobs, type WireJob } from "./jobContract.ts";
+import type { ClientFrame, ExternalJob, HostFrame } from "@goat2/contracts-rs";
+import { wireJob } from "../host/fakeExternalJobs.ts";
+import { actOnJob, JobFeed, readCompleted, readJob, readJobList } from "./jobContract.ts";
 
-const wire = (jobId: string, more: Partial<WireJob> = {}): WireJob => ({
-  jobId, title: "Job", originClient: { key: "k", label: "Claude Code", kind: "claude_code" }, createdAt: "a", updatedAt: "b",
-  totalThreads: 4, runningThreads: 1, needsYouThreads: 1, doneThreads: 2, failedThreads: 1, unreadThreads: 0, ...more,
-});
+const wire = (jobId: string, more: Partial<ExternalJob> = {}) => wireJob(jobId, { totalThreads: 4, runningThreads: 1, needsYouThreads: 1, doneThreads: 2, failedThreads: 1, ...more });
 const answering = (answer: object) => {
-  const command = vi.fn(async (_frame: object, _key?: string, _options?: object) => ({ type: "command_result", reqId: "r", ...answer }));
-  return { client: { command } as never, command };
+  const command = vi.fn(async (_frame: object) => ({ type: "command_result", reqId: "r", ...answer }));
+  const externalJobRead = vi.fn(async (_frame: object) => ({ type: "command_result", reqId: "r", ...answer }));
+  return { client: { command, externalJobRead } as never, command, externalJobRead };
 };
 function feed() {
   const sent: ClientFrame[] = [];
   const heard = vi.fn();
   let n = 0;
   const made = new JobFeed((frame) => sent.push(frame), (prefix) => prefix + "-" + ++n, heard);
-  const jobs = (subId: string, active: WireJob[], activeTotal = active.length, changedJobIds: string[] = []) =>
-    made.onFrame({ type: "external_jobs", subId, active, activeTotal, pastTotal: 7, archivedTotal: 0, changedJobIds } as unknown as HostFrame);
+  const jobs = (subId: string, active: ExternalJob[], activeTotal = active.length, changedJobIds: string[] = []) =>
+    made.onFrame({ type: "external_jobs", subId, active, activeTotal, pastTotal: 7, archivedTotal: 0, changedJobIds } satisfies HostFrame);
   return { made, sent, heard, jobs };
 }
 
@@ -55,10 +54,13 @@ test("with more active jobs than the frame holds, no job is called finished", ()
   expect(heard.mock.calls[0]?.[0]).toMatchObject({ complete: false });
 });
 
-test("past jobs are read a page at a time", async () => {
-  const { client, command } = answering({ ok: true, value: { externalJobList: { jobs: [wire("p1")], total: 40, nextCursor: "c2" } } });
-  const answer = await readPastJobs(client, "c1");
-  expect(command.mock.calls[0]?.[0]).toEqual({ type: "external_job_list", state: "past", cursor: "c1" });
+test("finished jobs are read a page at a time", async () => {
+  const { client, command, externalJobRead } = answering({ ok: true, value: { externalJobList: { jobs: [wire("p1")], total: 40, nextCursor: "c2" } } });
+  const answer = await readJobList(client, "past", "c1");
+  expect(externalJobRead.mock.calls[0]?.[0]).toEqual({ type: "external_job_list", state: "past", cursor: "c1" });
+  expect(command).not.toHaveBeenCalled();
+  await readJobList(client, "archived", null);
+  expect(externalJobRead.mock.calls[1]?.[0]).toEqual({ type: "external_job_list", state: "archived" });
   expect(answer).toMatchObject({ ok: true, value: { next: "c2", jobs: [{ id: "p1", client: { kind: "claude_code", label: "Claude Code" }, counts: { total: 4, failed: 1, unavailable: 0 } }] } });
 });
 
@@ -69,17 +71,23 @@ test("the detail keeps the source thread of a pull request", async () => {
 });
 
 test("a completed page carries only completed threads", async () => {
-  const { client, command } = answering({ ok: true, value: { externalJobDetail: { job: wire("j1"), activeThreads: [], completedThreads: [], pullRequests: [], artifacts: [] } } });
+  const { client, externalJobRead } = answering({ ok: true, value: { externalJobDetail: { job: wire("j1"), activeThreads: [], completedThreads: [], pullRequests: [], artifacts: [] } } });
   const answer = await readCompleted(client, "j1", "c");
-  expect(command.mock.calls[0]?.[0]).toEqual({ type: "external_job_detail", jobId: "j1", completedCursor: "c" });
+  expect(externalJobRead.mock.calls[0]?.[0]).toEqual({ type: "external_job_detail", jobId: "j1", completedCursor: "c" });
   expect(answer.ok && Object.keys(answer.value).sort()).toEqual(["job", "next", "threads"]);
 });
 
-test("one call per job, and a partly failed stop says how many", async () => {
-  const { client, command } = answering({ ok: true, value: { externalJobAction: { jobId: "j1", affected: 2, failed: [{ threadId: "t", message: "offline" }] } } });
-  expect(await actOnJob(client, "j1", "stop_running")).toEqual({ ok: true, value: { affected: 2, failed: 1 } });
-  expect(command).toHaveBeenCalledTimes(1);
-  expect(command.mock.calls[0]?.[0]).toEqual({ type: "external_job_stop_running", jobId: "j1" });
+test("one call per job, and a stop names the threads it did not reach", async () => {
+  const failed = [{ threadId: "t", machine: { nodeId: "mac", name: "Mac" }, message: "offline" }];
+  const { client, command } = answering({ ok: true, value: { externalJobAction: { jobId: "j1", affected: 0, failed } } });
+  expect(await actOnJob(client, "j1", "stop")).toEqual({ ok: true, value: { affected: 0, failed } });
+  await actOnJob(client, "j1", "read");
+  await actOnJob(client, "j1", "archive");
+  await actOnJob(client, "j1", "unarchive");
+  expect(command.mock.calls.map(([frame]) => frame)).toEqual([
+    { type: "external_job_stop_running", jobId: "j1" }, { type: "external_job_mark_read", jobId: "j1" },
+    { type: "external_job_archive", jobId: "j1", archived: true }, { type: "external_job_archive", jobId: "j1", archived: false },
+  ]);
 });
 
 test("a job that is gone is told apart from a failed read", async () => {

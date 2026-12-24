@@ -15,6 +15,10 @@ fn project_page_is_a_top_level_opt_in_on_the_existing_subscription() {
         json!({"kind":"initial","sort":"settled"}),
         json!({"kind":"next","projectId":null,"before":null,"sort":"created_at"}),
         json!({"kind":"next","projectId":"p","nodeId":"machine-2","before":"opaque"}),
+        json!({"kind":"initial","foldDescendants":true}),
+        json!({"kind":"children","parentThreadId":"a","before":null}),
+        json!({"kind":"children","parentThreadId":"a","nodeId":"machine-2","before":"opaque","subagents":true}),
+        json!({"kind":"children","parentThreadId":"a","before":null,"unreadOnly":true}),
         json!({"kind":"lookup","threadIds":["a","b"],"nodeId":"machine-2"}),
         json!({"kind":"lookup","threadIds":vec!["a"; 20]}),
         json!({"kind":"search","query":"가".repeat(256)}),
@@ -37,6 +41,10 @@ fn page_reply_preserves_scope_and_explicit_end_cursor() {
         ]}),
         json!({"type":"card_page","subId":"s","nodeId":"machine-2","pages":[
             {"projectId":"p","nodeId":"machine-2","before":null,"totalCount":30,"remaining":0}
+        ]}),
+        json!({"type":"card_page","subId":"s","update":true,"pages":[
+            {"projectId":null,"before":"opaque","totalCount":40,"remaining":30,"parentThreadId":"a","unreadCount":2},
+            {"projectId":null,"before":"opaque","totalCount":3,"remaining":3,"parentThreadId":"a","subagents":true}
         ]}),
     ] {
         let parsed: HostFrame = serde_json::from_value(wire.clone()).unwrap();

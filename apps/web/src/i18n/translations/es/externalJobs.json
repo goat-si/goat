@@ -1,6 +1,8 @@
 {
   "externalJobs.activeTruncated": "Hay más hilos activos de los que muestra esta página.",
   "externalJobs.answer": "Responder aquí",
+  "externalJobs.archive": "Archivar",
+  "externalJobs.archived": "Archivados · {count}",
   "externalJobs.artifact": "Artefacto: {title}",
   "externalJobs.badge": "Trabajo",
   "externalJobs.closeAnswer": "Cerrar respuesta",
@@ -29,6 +31,8 @@
   "externalJobs.stop.askOne": "¿Detener el hilo en ejecución de «{title}»? El trabajo terminado se conserva.",
   "externalJobs.stop.partly": "Hilos que no se detuvieron: {count}. Inténtalo de nuevo.",
   "externalJobs.thisComputer": "Este equipo",
+  "externalJobs.threadOn": "Hilo en {machine}",
+  "externalJobs.unarchive": "Desarchivar",
   "externalJobs.unavailable": "{count} en un equipo sin conexión",
   "externalJobs.unsupported.help": "Actualiza GOAT en el equipo conectado y vuelve a abrir el trabajo.",
   "externalJobs.unsupported.title": "Los trabajos externos no están disponibles",

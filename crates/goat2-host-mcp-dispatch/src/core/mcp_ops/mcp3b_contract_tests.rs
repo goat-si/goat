@@ -3193,6 +3193,12 @@ async fn thread_list_returns_both_threads_and_children_includes_launched_and_fil
         .thread_launch(
             &caller,
             ThreadLaunchArgs {
+                parent_thread_id: None,
+                job_id: None,
+                job_key: None,
+                session_key: None,
+                job_title: None,
+                agent: None,
                 capabilities: None,
                 interaction_mode: None,
                 title: "Launched Local Thread".into(),

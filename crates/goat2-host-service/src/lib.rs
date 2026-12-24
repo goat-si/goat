@@ -17,6 +17,7 @@ pub use goat2_host_kit::archive_teardown::{
 pub use goat2_host_kit::cancel::CancellationToken;
 pub mod config;
 pub mod decommission;
+pub(crate) mod desktop_link;
 pub mod group_feed;
 pub mod host_process;
 pub mod host_restart;

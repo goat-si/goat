@@ -11,7 +11,7 @@ import { jobCardId, type ExternalJob } from "./model.ts";
 const AT = "2026-12-24T10:00:00.000Z";
 const job: ExternalJob = {
   id: "j1", title: "Move billing", client: { kind: "claude", label: "Claude Code" }, projectId: "goat", repo: null, branch: null,
-  counts: { total: 9, running: 2, needsYou: 0, done: 7, failed: 0, unavailable: 0, unread: 0 }, createdAt: AT, updatedAt: AT,
+  counts: { total: 9, running: 2, needsYou: 0, done: 7, failed: 0, unavailable: 0, unread: 0 }, archived: false, createdAt: AT, updatedAt: AT,
 };
 const card = (id: string, more: object = {}) =>
   ({ ...blankCard(id, "user", id, AT, { botId: null, parent: null, model: "gpt-6", cwd: "/repo", projectId: "goat" }), ...more }) as ThreadCard;
@@ -19,7 +19,7 @@ const keyOf = (thread: { environmentId: string; id: string }) => scopedThreadKey
 
 function partition(cards: ThreadCard[], jobs: ExternalJob[]) {
   const map = Object.fromEntries(cards.map((c) => [threadKey(c.id, c.machine), c]));
-  const rows = createJobCards()(map, { complete: true, active: jobs, pastCount: 0 }, { openThreadId: null, searching: false, sections: [] });
+  const rows = createJobCards()(map, { complete: true, active: jobs, pastCount: 0, archivedCount: 0 }, { openThreadId: null, searching: false, sections: [] });
   return deriveSidebarPartition({
     previous: null, shellsData: deriveSidebarShells(rows, keyOf as never, { localNodeId: "this-node" }),
     scopedKeys: null, admittedThreadKeys: null, projectScopeKey: null, sidebarThreadSortOrder: "updated_at", releaseVersion: 0,

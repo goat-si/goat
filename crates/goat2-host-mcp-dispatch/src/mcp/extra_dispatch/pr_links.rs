@@ -210,7 +210,7 @@ pub(super) fn restore_pr_link(
     atomic_write_json(&data_dir.join(PR_LINKS_FILE), &map)
 }
 
-pub(super) fn fallback_pr_summary(parsed: &ParsedPrUrl) -> PullRequestSummary {
+pub(crate) fn fallback_pr_summary(parsed: &ParsedPrUrl) -> PullRequestSummary {
     PullRequestSummary {
         host: parsed.host.clone(),
         repository: parsed.repository.clone(),

@@ -142,6 +142,8 @@ extension ThreadDetailViewModel {
         let needsUnreadClear = pinned && (scrollState.unreadWhileDetachedCount > 0 || !detachedCountedMessageIDs.isEmpty)
         guard pinned != scrollState.isPinnedToBottom || needsUnreadClear else { return }
         updateScrollPinnedToBottom(pinned)
+        // Away from the end nothing may leave the thread, also before the reader loaded an older page.
+        holdHistory()
     }
 
     public func updateScrollDragging(_ isDragging: Bool) {

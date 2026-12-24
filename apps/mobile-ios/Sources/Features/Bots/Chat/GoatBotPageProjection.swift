@@ -9,20 +9,15 @@ import Foundation
 /// - Recovers checkpoint open approvals, projects artifacts & failure rows, and returns pagination metadata.
 enum GoatBotPageProjection {
     static func project(
-        pageJSON: String?,
+        pageJSON: String?, window: ThreadParsedPage? = nil,
         activeMarkdownOverride: String?,
         botID: String,
         chatID: String,
         canOperate: Bool, runningItems: [LiveRunningToolItem] = [], cardRun: GoatBotCardRun? = nil,
-        earlierLines: [[String: Any]] = [],
         peerBot: (String) -> CrossThreadBot? = { _ in nil }
     ) -> GoatBotChatSnapshot {
-        let prepared = preparePage(pageJSON: pageJSON)
-        let rawEntries = prepared.entries
-        let resolvedDates = prepared.dates
-        let hasMoreHistory = prepared.hasMoreHistory
-        let oldestSeq = prepared.oldestSeq
-        let fallbackNow = prepared.fallbackNow
+        let prepared = window.map(preparePage(window:)) ?? preparePage(pageJSON: pageJSON)
+        let (rawEntries, resolvedDates, fallbackNow) = (prepared.entries, prepared.dates, prepared.fallbackNow)
         let botMachineID = HostScopedThreadID.parse(botID)?.environmentID
 
         let (coveredInputIDs, suppressedInputIDs) = LiveGoatCoreClientProjections.collectCoveredAndSuppressedInputIDs(from: rawEntries)
@@ -233,7 +228,6 @@ enum GoatBotPageProjection {
         var activeWorkOrder: [String] = []
         var stepsBuilder = GoatBotActivityStretchBuilder()
         var workResults = GoatBotWorkResultFold(botMachineID: botMachineID)
-        workResults.recordEarlier(earlierLines, before: rawEntries)
 
         func recordOpenQuestion(_ obj: [String: Any], isCheckpoint: Bool = false) {
             guard let parsed = GoatBotQuestionProjection.parsePendingQuestion(obj, isCheckpoint: isCheckpoint, canOperate: canOperate) else { return }
@@ -264,8 +258,8 @@ enum GoatBotPageProjection {
 
         for (index, entry) in rawEntries.enumerated() {
             let tag = ((entry["type"] as? String) ?? (entry["role"] as? String) ?? "").lowercased()
-            let resolvedDate = resolvedDates[index]
-
+            let resolvedDate = resolvedDates[index], firstRow = rows.count
+            defer { note(entry, run: pass3RunID, in: &rows, from: firstRow) }
             switch tag {
             case "checkpoint":
                 if let fold = entry["fold"] as? [String: Any] {
@@ -321,6 +315,7 @@ enum GoatBotPageProjection {
                 }
             case "child.reported":
                 workResults.record(entry)
+                nonEmpty(entry["childThreadId"]).map { _ = activeWorkByID.removeValue(forKey: $0) }
             case "artifact.created", "artifact.updated":
                 if let ref = decodeArtifactRef(entry, defaultMachineID: botMachineID) {
                     let seq = LiveGoatCoreClientProjections.uint64Value(entry["seq"])
@@ -589,7 +584,7 @@ enum GoatBotPageProjection {
             botID: botID, chatID: chatID, rows: rows, approvals: approvalOrder.compactMap { openApprovalsByID[$0] },
             questions: questionOrder.compactMap { openQuestionsByID[$0] }, canResolveProposals: canOperate,
             liveStatus: derivedLiveStatus, turnRunning: turnRunning,
-            hasMoreHistory: hasMoreHistory, oldestSeq: oldestSeq,
+            hasMoreHistory: prepared.hasMoreHistory, oldestSeq: prepared.oldestSeq,
             activeWork: activeWork, activityPlacement: activityPlacement, personRequests: personRequests.open,
             hidesLiveReply: isRunAnswered(activeRunID), workReports: workResults.knownReports,
             lastRunEnd: turnRunning ? nil : lastRunEnd

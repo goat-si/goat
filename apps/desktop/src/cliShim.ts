@@ -74,6 +74,7 @@ export type CliShimSyncAction =
   | "skipped_other_channel"
   | "skipped_foreign_symlink"
   | "skipped_changed"
+  | "skipped_not_linked"
   | "error";
 
 export interface CliShimSyncEntryResult {
@@ -128,6 +129,8 @@ export interface CliShimSyncOptions extends CliShimInspectOptions {
    * symlink is replaced.
    */
   readonly channel?: DesktopBuildChannel;
+  /** The names this sync links (default all). The others are only inspected. */
+  readonly linkNames?: readonly CliShimName[];
   /** Age after which a leftover sync lock is taken over (default 2 minutes). */
   readonly lockStaleMs?: number;
   /** Test hook: runs under the lock after inspection, just before an entry is written. */
@@ -150,16 +153,51 @@ export function cliShimTargetChannel(targetPath: string): DesktopBuildChannel | 
   return null;
 }
 
+/**
+ * The channel of the unpacked Linux release a link's target lies in: <app>/resources/bin/goat2 with the app's program in
+ * <app> (scripts/release/linux-desktop-launcher.ts). A folder that only looks like one gives null.
+ */
+function linuxTargetChannel(targetPath: string): DesktopBuildChannel | null {
+  if (!targetPath.endsWith(LINUX_CLI_SUFFIX)) return null;
+  const app = targetPath.slice(0, -LINUX_CLI_SUFFIX.length);
+  if (existsSync(join(app, "goat2-desktop"))) return "stable";
+  return existsSync(join(app, "goat2-desktop-nightly")) ? "nightly" : null;
+}
+const LINUX_CLI_SUFFIX = "/resources/bin/goat2";
+
+/**
+ * Whether another account on this computer could put a program of its own at a path in folder, now or once the folder is
+ * gone (/tmp: anyone may make a deleted folder again). A link on the PATH must not lead there. A folder its group may
+ * write to is fine only for the person's private group, which Linux gives the number of the account.
+ */
+export function othersCanReplace(folder: string, uid = process.getuid?.(), gid = process.getgid?.()): boolean {
+  try {
+    for (let path = realpathSync(folder); ; path = dirname(path)) {
+      const stat = lstatSync(path);
+      if ((stat.uid !== 0 && stat.uid !== uid) || (stat.mode & 0o002) !== 0) return true;
+      if ((stat.mode & 0o020) !== 0 && stat.gid !== 0 && (stat.gid !== gid || gid !== uid)) return true;
+      if (path === dirname(path)) return false;
+    }
+  } catch {
+    return true;
+  }
+}
+
 /** Why a channel-aware sync leaves a stale symlink alone, or null when it may replace it. */
 function channelSkip(
   entry: CliShimEntryReport,
   channel: DesktopBuildChannel,
+  platform: NodeJS.Platform,
 ): { readonly action: "skipped_other_channel" | "skipped_foreign_symlink"; readonly diagnostic: string } | null {
   if (entry.status !== "symlink_stale") return null;
   // A dangling link (its app was deleted or moved, or an older version folder is gone) is repaired by any channel.
-  if (entry.resolvedTarget === null) return null;
-  const target = entry.linkTarget === null ? entry.resolvedTarget : resolve(dirname(entry.shimPath), entry.linkTarget);
-  const owner = cliShimTargetChannel(target) ?? cliShimTargetChannel(entry.resolvedTarget);
+  // On Linux only one that names a desktop app: any other may be a program on a drive that is not there now.
+  const linux = platform === "linux";
+  if (entry.resolvedTarget === null && !(linux && !entry.linkTarget?.endsWith(LINUX_CLI_SUFFIX))) return null;
+  const target = entry.linkTarget === null ? (entry.resolvedTarget ?? "") : resolve(dirname(entry.shimPath), entry.linkTarget);
+  const owner = linux
+    ? linuxTargetChannel(entry.resolvedTarget ?? target)
+    : (cliShimTargetChannel(target) ?? cliShimTargetChannel(entry.resolvedTarget ?? target));
   if (owner === null) {
     return {
       action: "skipped_foreign_symlink",
@@ -588,6 +626,10 @@ function syncCliShimsLocked(options: CliShimSyncOptions): CliShimSyncReport {
       results.push({ name: entry.name, action: "unchanged", entry });
       continue;
     }
+    if (options.linkNames !== undefined && !options.linkNames.includes(entry.name)) {
+      results.push({ name: entry.name, action: "skipped_not_linked", entry });
+      continue;
+    }
     if (entry.guardedByRunningServiceHost) {
       results.push({ name: entry.name, action: "skipped_running_service_host", entry });
       continue;
@@ -600,7 +642,7 @@ function syncCliShimsLocked(options: CliShimSyncOptions): CliShimSyncReport {
       results.push({ name: entry.name, action: "skipped_non_regular_entry", entry });
       continue;
     }
-    const skip = options.channel === undefined ? null : channelSkip(entry, options.channel);
+    const skip = options.channel === undefined ? null : channelSkip(entry, options.channel, options.platform ?? process.platform);
     if (skip !== null) {
       diagnostics.push(skip.diagnostic);
       results.push({ name: entry.name, action: skip.action, entry });
@@ -649,15 +691,30 @@ export interface CliShimStartupOptions {
   readonly runningServiceHost: boolean | (() => boolean);
   readonly log: (line: string) => void;
   readonly readVersion?: (binaryPath: string, name: CliShimName) => string | null;
+  /** Test hook for othersCanReplace: a test's folders lie in /tmp. */
+  readonly othersCanReplace?: (folder: string) => boolean;
 }
 
 export type CliShimStartupOutcome = "skipped" | "inspected" | "synced";
+
+/** Whether goat2 may be linked to this Linux copy; says why not when another account could replace it. */
+function linuxReleaseFolder(options: CliShimStartupOptions): boolean {
+  const app = dirname(options.resourcesPath);
+  // An AppImage is mounted in a new folder at every start.
+  if (app.includes("/.mount_") || linuxTargetChannel(app + LINUX_CLI_SUFFIX) === null) return false;
+  if (!(options.othersCanReplace ?? othersCanReplace)(join(options.resourcesPath, "bin"))) return true;
+  options.log(`cli-shim: goat2 was not linked, because other accounts on this computer can write to its folder or one above it: ${app}`);
+  return false;
+}
 
 /**
  * Once per app run, after the host is ready: on macOS a packaged app points ~/.local/bin/{goat2,goat2-host,goat2-pen,goat2-pen-rust}
  * at its own bundled binaries (so an upgrade from GOAT 2 (Dev) to GOAT 2 (Nightly) moves the CLI along), under the
  * channel rule of syncCliShims and its regular-file and running-host guards. A copy running from App Translocation is
- * only inspected, since that path vanishes. Linux only reports; Windows and unpackaged runs do nothing.
+ * only inspected, since that path vanishes. On Linux an unpacked release folder links goat2 alone: goat2-host or goat2-pen
+ * on the PATH would look like an installed server to a computer that connects (goat2-host-service ssh/host_prepare). Any
+ * other Linux copy, or one another account could replace, only reports. On Windows setup puts goat2 on the PATH
+ * (scripts/release/windows-nsis-path.ts), so Windows and unpackaged runs do nothing.
  * Without a `readVersion` the regular-file shims' versions are read first as background children (P4-A: the sync runs
  * in Electron's main process, and `version` may take 2 s per flag), so the sync itself starts no child.
  */
@@ -678,11 +735,15 @@ export async function syncCliShimsAtStartup(options: CliShimStartupOptions): Pro
     runningServiceHost,
     readVersion,
   };
-  if (options.platform !== "darwin" || options.resourcesPath.includes("/AppTranslocation/")) {
+  const linux = options.platform === "linux";
+  const linkable = linux
+    ? linuxReleaseFolder(options)
+    : options.platform === "darwin" && !options.resourcesPath.includes("/AppTranslocation/");
+  if (!linkable) {
     for (const diagnostic of inspectCliShims(base).diagnostics) options.log(`cli-shim: ${diagnostic}`);
     return "inspected";
   }
-  const sync = syncCliShims({ ...base, channel: options.channel });
+  const sync = syncCliShims({ ...base, channel: options.channel, ...(linux ? { linkNames: ["goat2"] as const } : {}) });
   for (const result of sync.results) {
     if (result.action === "linked" || result.action === "updated_symlink") {
       const was = result.entry.linkTarget === null ? "" : ` (was ${result.entry.linkTarget})`;

@@ -6,6 +6,9 @@ import type { ServerProviderSkill } from "@goat2/contracts";
 import { formatProviderSkillDisplayName } from "./inlineSkills.ts";
 import { normalizeSearchQuery, scoreQueryMatch } from "../searchRanking";
 import { scoreProviderSkill } from "../providerSkillSearch.ts";
+import { foldSearchText } from "./mentionText.ts";
+
+export { foldSearchText };
 
 /** Strips leading Unicode currency symbols (`$`, `€`, `£`, `¥`, `₹`, `₩`, `₿`, etc.) from skill queries. */
 export const SKILL_QUERY_LEADING_PATTERN = /^\p{Sc}+/u;
@@ -13,17 +16,7 @@ export const SKILL_QUERY_LEADING_PATTERN = /^\p{Sc}+/u;
 /** Strips leading `/` characters from slash-command queries. */
 export const SLASH_QUERY_LEADING_PATTERN = /^\/+/;
 
-const LATIN_COMBINING_MARKS = /[\u0300-\u036f]/g;
 const MULTI_TOKEN_SCATTER_PENALTY = 15;
-
-/**
- * Folds accents (NFKD + stripping Latin combining marks), recomposes Hangul/CJK cleanly (NFC),
- * and lowercases so `"cafe"` matches `"Café"` and macOS NFD Korean matches NFC Korean queries.
- */
-export function foldSearchText(value: string): string {
-  if (!value) return "";
-  return value.normalize("NFKD").replace(LATIN_COMBINING_MARKS, "").normalize("NFC").toLowerCase();
-}
 
 /** Normalizes a trigger query by trimming, stripping optional prefix markers, folding diacritics, and collapsing whitespace. */
 export function normalizeTriggerQuery(query: string, trimLeadingPattern?: RegExp): string {

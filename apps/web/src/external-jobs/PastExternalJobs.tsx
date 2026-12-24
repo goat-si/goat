@@ -1,32 +1,54 @@
-// "Past external jobs · N": one closed line under the thread list. Opening it reads one page of jobs and none of their threads.
-import { useState } from "react";
+// "Past external jobs · N": one closed line under the thread list, and in it the archived ones under a line of their own. Opening a
+// line reads one page of jobs and none of their threads.
+import { useState, type ReactNode } from "react";
 import { ChevronDownIcon, ChevronRightIcon } from "../components/solar/index.tsx";
 import { ROW_ACTIVE, ROW_FRAME, ROW_IDLE, ROW_SLIM, ROW_SLIM_RADIUS } from "../sidebar/sidebarRowFrame.ts";
 import "../i18n/groups/externalJobs.ts";
 import { useWebT } from "../i18n/index.ts";
 import { cn } from "../lib/utils.ts";
+import type { openJobMenu } from "./jobActions.ts";
 import { JobClientIcon } from "./JobClientIcon.tsx";
-import { loadPastJobs, useJobs, usePastJobs, type JobsHost } from "./jobsStore.ts";
+import { loadJobList, useJobList, useJobs, type JobListKind, type JobsHost } from "./jobsStore.ts";
 
 const LINE = "flex h-8 w-full cursor-pointer items-center gap-1.5 rounded-(--radius-control) px-2 text-left font-medium text-sidebar-muted-foreground text-xs outline-none hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-default";
 
-export function PastExternalJobs({ client, openJobId, onOpenJob }: { readonly client: JobsHost | null; readonly openJobId: string | null; readonly onOpenJob: (jobId: string) => void }) {
-  const t = useWebT();
-  const { pastCount } = useJobs(client);
-  const [open, setOpen] = useState(false);
-  const pages = usePastJobs(client, open);
-  if (!client || pastCount === 0) return null;
-  const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
+/** The menu loads when it is first asked for. */
+const showJobMenu = async (input: Parameters<typeof openJobMenu>[0]) => (await import("./jobActions.ts")).openJobMenu(input);
+
+interface Props { readonly client: JobsHost | null; readonly openJobId: string | null; readonly onOpenJob: (jobId: string) => void }
+
+export function PastExternalJobs(props: Props) {
+  const { pastCount, archivedCount } = useJobs(props.client);
+  if (!props.client || pastCount + archivedCount === 0) return null;
   return (
-    <section data-past-external-jobs="" aria-label={t("externalJobs.past", { count: pastCount })} className="mx-0.5 flex min-h-0 shrink-0 flex-col px-1">
-      <button type="button" data-past-external-jobs-toggle="" aria-expanded={open} onClick={() => setOpen(!open)} className={LINE}>
-        <Chevron aria-hidden className="size-3.5 shrink-0 opacity-75" /><span className="truncate tabular-nums">{t("externalJobs.past", { count: pastCount })}</span>
+    <div data-past-external-jobs="" className="mx-0.5 flex max-h-72 min-h-0 shrink-0 flex-col overflow-y-auto px-1">
+      {pastCount > 0
+        ? <Fold {...props} client={props.client} kind="past" count={pastCount}>{archivedCount > 0 ? <Fold {...props} client={props.client} kind="archived" count={archivedCount} /> : null}</Fold>
+        : <Fold {...props} client={props.client} kind="archived" count={archivedCount} />}
+    </div>
+  );
+}
+
+function Fold({ client, openJobId, onOpenJob, kind, count, children }: Props & { readonly client: JobsHost; readonly kind: JobListKind; readonly count: number; readonly children?: ReactNode }) {
+  const t = useWebT();
+  const [open, setOpen] = useState(false);
+  const pages = useJobList(client, kind, open);
+  const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
+  const label = t(kind === "past" ? "externalJobs.past" : "externalJobs.archived", { count });
+  return (
+    <section aria-label={label} className="flex shrink-0 flex-col">
+      <button type="button" data-external-jobs-toggle={kind} aria-expanded={open} onClick={() => setOpen(!open)} className={LINE}>
+        <Chevron aria-hidden className="size-3.5 shrink-0 opacity-75" /><span className="truncate tabular-nums">{label}</span>
       </button>
       {open ? (
-        <ul aria-busy={pages.loading} className="flex max-h-64 min-h-0 flex-col gap-px overflow-y-auto">
+        <ul aria-busy={pages.loading} className="flex flex-col gap-px">
           {pages.jobs.map((job) => (
             <li key={job.id} className="list-none">
               <button type="button" data-past-external-job={job.id} aria-current={openJobId === job.id ? "page" : undefined} onClick={() => onOpenJob(job.id)}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  void showJobMenu({ client, job, position: { x: event.clientX, y: event.clientY }, open: () => onOpenJob(job.id) });
+                }}
                 className={cn(ROW_FRAME, ROW_SLIM, ROW_SLIM_RADIUS, openJobId === job.id ? ROW_ACTIVE : ROW_IDLE)}>
                 <JobClientIcon client={job.client} className="size-4 shrink-0 opacity-60" />
                 <span dir="auto" className="min-w-0 flex-1 truncate text-secondary-label text-sm">{job.title}</span>
@@ -36,13 +58,14 @@ export function PastExternalJobs({ client, openJobId, onOpenJob }: { readonly cl
           ))}
           {pages.loading || pages.error !== null || pages.next !== null ? (
             <li className="list-none">
-              <button type="button" data-past-external-jobs-more="" disabled={pages.loading} onClick={() => void loadPastJobs(client, pages.jobs.length > 0)} className={LINE}>
+              <button type="button" data-external-jobs-more={kind} disabled={pages.loading} onClick={() => void loadJobList(client, kind, pages.next !== null)} className={LINE}>
                 <span className="truncate">{pages.loading ? t("externalJobs.loadingJobs") : pages.error !== null ? pages.error + " " + t("externalJobs.retry") : t("externalJobs.more")}</span>
               </button>
             </li>
           ) : null}
         </ul>
       ) : null}
+      {open ? children : null}
     </section>
   );
 }

@@ -1,6 +1,8 @@
 {
   "externalJobs.activeTruncated": "여기 보이는 것보다 많은 스레드가 진행 중입니다.",
   "externalJobs.answer": "여기서 답하기",
+  "externalJobs.archive": "보관",
+  "externalJobs.archived": "보관함 · {count}",
   "externalJobs.artifact": "아티팩트: {title}",
   "externalJobs.badge": "작업",
   "externalJobs.closeAnswer": "답변 닫기",
@@ -29,6 +31,8 @@
   "externalJobs.stop.askOne": "“{title}”에서 실행 중인 스레드를 중지할까요? 끝난 작업은 그대로 남습니다.",
   "externalJobs.stop.partly": "스레드 {count}개가 중지되지 않았습니다. 다시 시도해 주세요.",
   "externalJobs.thisComputer": "이 컴퓨터",
+  "externalJobs.threadOn": "{machine}의 스레드",
+  "externalJobs.unarchive": "보관 해제",
   "externalJobs.unavailable": "오프라인 기기에 {count}개",
   "externalJobs.unsupported.help": "연결된 컴퓨터의 GOAT를 업데이트한 뒤 다시 열어 주세요.",
   "externalJobs.unsupported.title": "외부 작업을 볼 수 없습니다",

@@ -1,5 +1,6 @@
 // Platform (Linux/Windows) fixtures shared by the release verifier tests: a fake command runner standing in for
 // tar, pwsh and the packaged binaries, and a seeded Windows install folder (the --staged-app-dir NSIS installs into).
+import { windowsCliLaunchers } from "./windows-cli-launcher.ts";
 import { generateKeyPairSync } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -178,6 +179,8 @@ export async function seedWindowsStagedApp(
   await writeFile(join(stagedDir, "resources", "bin", "conpty", "x64", "OpenConsole.exe"), buildMinimalPeBuffer("x64"));
   await mkdir(join(stagedDir, "resources", "herdr-core", "THIRD-PARTY-NOTICES"), { recursive: true });
   await writeFile(join(stagedDir, "resources", "herdr-core", "LICENSE"), "Apache-2.0\n");
+  await mkdir(join(stagedDir, "resources", "cli"), { recursive: true });
+  for (const launcher of windowsCliLaunchers()) await writeFile(join(stagedDir, ...launcher.rel.split("\\")), launcher.text);
   await seedDesktopHelpers(join(stagedDir, "resources"));
   if (pubKeyPem !== undefined) {
     await writeFile(join(stagedDir, "resources", "release-public-key.pem"), pubKeyPem, "utf8");

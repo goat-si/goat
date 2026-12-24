@@ -244,20 +244,18 @@ export function buildSidebarVirtualItems(input: BuildSidebarVirtualItemsInput): 
     const threadId = input.openKey?.(thread) ?? thread.id;
     const children = launch?.childrenByParentKey.get(key);
     const shown = launch && children ? launch.shownChildren(key) : undefined;
+    // An open group can have no loaded thread yet: its page control still loads the first ones.
+    const open = Boolean(shown?.length) || (!children?.length && launch?.isExpanded?.(key) === true);
     items.push({
       kind: "thread", key, threadId, thread, section, unread: input.isUnread(key),
-      depth, parentKey, parentVariant, expanded: Boolean(shown?.length) || launch?.isExpanded?.(key) === true,
+      depth, parentKey, parentVariant, expanded: open,
     });
     orderedThreadIds.push(threadId);
-    const hidden = (children?.length ?? 0) - (shown?.length ?? 0) + (launch?.remaining?.(key) ?? 0);
-    const more = () => { if (hidden > 0) items.push({ kind: "launch-more", key: "launch-more:" + key, parentKey: key, depth: depth + 1, hidden, page: launch?.pageOf?.(key) }); };
-    if (!launch || !children || !shown?.length) {
-      if (!children && launch?.isExpanded?.(key)) more();
-      return;
-    }
+    if (!launch || !open) return;
     const variant = resolveSidebarRowVariant(section, parentVariant, launch.layout);
-    for (const child of shown) pushThread(child, launch.sectionOf(child), depth + 1, key, variant);
-    more();
+    for (const child of shown ?? []) pushThread(child, launch.sectionOf(child), depth + 1, key, variant);
+    const hidden = (children?.length ?? 0) - (shown?.length ?? 0) + (launch.remaining?.(key) ?? 0);
+    if (hidden > 0) items.push({ kind: "launch-more", key: "launch-more:" + key, parentKey: key, depth: depth + 1, hidden, page: launch.pageOf?.(key) });
   };
 
   if (input.pinnedRows.length > 0) {

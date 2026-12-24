@@ -23,6 +23,8 @@ import type { DiffFileContents } from "./DiffFileContents.ts";
 import type { DiffList } from "./DiffList.ts";
 import type { DiffPatch } from "./DiffPatch.ts";
 import type { Epoch } from "./Epoch.ts";
+import type { ExternalJob } from "./ExternalJob.ts";
+import type { ExternalJobId } from "./ExternalJobId.ts";
 import type { FleetMachineSummary } from "./FleetMachineSummary.ts";
 import type { FleetMachineUsage } from "./FleetMachineUsage.ts";
 import type { FleetSnapshot } from "./FleetSnapshot.ts";
@@ -399,22 +401,23 @@ remoteSecretAnswers?: boolean,
  */
 decisionFreeText?: boolean,
 /**
- * This host serves the push budget (capability [crate::PUSH_CAPABILITY]: `set_push`,
- * `subscribe_cards.options`). Omitted when false.
+ * The push budget ([crate::PUSH_CAPABILITY]: `set_push`, `subscribe_cards.options`). Omitted when false.
  */
 push?: boolean,
 /**
- * This host pages quiet launched threads per launcher (capability
- * [crate::LAUNCH_PAGES_CAPABILITY]: `projectPage.initial.launchChildren`,
+ * Pages quiet launched threads per launcher ([crate::LAUNCH_PAGES_CAPABILITY]: `launchChildren`,
  * `projectPage.children`, `card_page.pages[].parentThreadId`). Omitted when false.
  */
 launchPages?: boolean,
 /**
- * This host rolls up and pages quiet launched threads per launcher across local and linked remote
- * machines (capability [crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]:
+ * The same across this and linked machines ([crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]:
  * `projectPage.initial.crossMachineLaunchChildren`). Omitted when false.
  */
 crossMachineLaunchPages?: boolean,
+/**
+ * [crate::DESCENDANT_PAGES_CAPABILITY]: `projectPage.initial.foldDescendants`. Omitted when false.
+ */
+descendantPages?: boolean,
 /**
  * This host serves cursor-paged all-threads / per-machine listing across the fleet
  * (capability [crate::FLEET_THREAD_PAGES_CAPABILITY]: `projectPage.list`). Omitted when false.
@@ -481,6 +484,12 @@ remoteArtifacts?: boolean,
  * [crate::THREAD_GROUPS_CAPABILITY]). Omitted when false, which is also what a host before it sends.
  */
 threadGroups?: boolean,
+/**
+ * This host keeps external jobs and serves `subscribe_external_jobs` and the `external_job_*` frames
+ * (capability [crate::EXTERNAL_JOBS_CAPABILITY]). Omitted when false, which is also what a host
+ * before it sends.
+ */
+externalJobs?: boolean,
 /**
  * This host serves `codex_hooks` (`list` and `update`) for Codex hook approval and management.
  * Omitted when false, which is also what a host before this field sends.
@@ -753,7 +762,30 @@ providerRoutes?: Array<ProviderRouteHealth>, } | { "type": "phones", subId: stri
 /**
  * Unix milliseconds.
  */
-expiresAt: number, } | { "type": "machine_check_ended", subId: string, runId: string, } | { "type": "notification_dismissed", sequence: number, threadId: ThreadId, requestId?: RequestId, reason: NotificationDismissReason, threadOpenAsks: number, badgeCount?: number, } | { "type": "temporary_web_session_alert", alert: TemporaryWebSessionAlert, } | { "type": "phone_alert", eventId: string, kind: PhoneAlertKind, threadId: ThreadId, botId?: string, requestId?: RequestId, preview?: string, viaPush: boolean, } | { "type": "push_seal_key", reqId: string, environmentId: string, accountId: string, deviceId: string, keyEpoch: number, kid: string, pushSealKey?: PushSealKeyMaterial, confirmed: boolean, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "thread_groups", subId: string, groups: Array<ThreadGroup>, cursor?: string, nextCursor?: string, hasMore?: boolean, } | { "type": "providers", subId: string,
+expiresAt: number, } | { "type": "machine_check_ended", subId: string, runId: string, } | { "type": "notification_dismissed", sequence: number, threadId: ThreadId, requestId?: RequestId, reason: NotificationDismissReason, threadOpenAsks: number, badgeCount?: number, } | { "type": "temporary_web_session_alert", alert: TemporaryWebSessionAlert, } | { "type": "phone_alert", eventId: string, kind: PhoneAlertKind, threadId: ThreadId, botId?: string, requestId?: RequestId, preview?: string, viaPush: boolean, } | { "type": "push_seal_key", reqId: string, environmentId: string, accountId: string, deviceId: string, keyEpoch: number, kid: string, pushSealKey?: PushSealKeyMaterial, confirmed: boolean, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "thread_groups", subId: string, groups: Array<ThreadGroup>, cursor?: string, nextCursor?: string, hasMore?: boolean, } | { "type": "external_jobs", subId: string,
+/**
+ * Jobs with a running or waiting thread, latest launch first, at most
+ * [crate::EXTERNAL_JOBS_ACTIVE_MAX].
+ */
+active: Array<ExternalJob>,
+/**
+ * Every active job, also those `active` has no room for.
+ */
+activeTotal: number,
+/**
+ * Jobs with nothing running or waiting and not archived (`external_job_list` with `past`).
+ */
+pastTotal: number,
+/**
+ * Archived jobs with nothing running or waiting (`external_job_list` with `archived`).
+ */
+archivedTotal: number,
+/**
+ * Jobs that changed since this subscription's last frame, or were removed: ask again for an open
+ * `external_job_detail` or a loaded page that shows one. Empty on a subscription's first frame, which
+ * says nothing about what changed before it: ask again for everything open then.
+ */
+changedJobIds: Array<ExternalJobId>, } | { "type": "providers", subId: string,
 /**
  * Present when this feed serves another Pen-linked machine; absent for the local host.
  */
@@ -789,6 +821,12 @@ externalMcpInjectionEnabled?: boolean,
  * (all) the file's own, and the host refuses every settings change. Absent from older hosts.
  */
 settingsReadIssue?: HostSettingsReadIssue, } | { "type": "cards_reset", subId: string, reason: ResetReason, epoch: Epoch, machine?: MachineRef, } | { "type": "card_changed", subId: string, card: ThreadCard, } | { "type": "card_page", subId: string, pages: Array<ProjectCardPage>,
+/**
+ * Merge `pages` into the ones held, each by its scope, and keep the others. A page with
+ * nothing remaining ends its scope. Sent at any time after a `foldDescendants`
+ * subscription's first answer ([crate::DESCENDANT_PAGES_CAPABILITY]). Omitted when false.
+ */
+update?: boolean,
 /**
  * When present, replace metadata only for this remote machine.
  */

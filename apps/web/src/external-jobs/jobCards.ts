@@ -18,11 +18,8 @@ export interface JobCardsView {
 
 export const EXTERNAL_JOB_KIND = "external_job";
 
-/** The job a thread belongs to (ThreadCard.externalJobId, contract of 2026-12-24). Older hosts and other threads have none. */
-export const jobIdOf = (card: object): string | null => {
-  const id = (card as { readonly externalJobId?: unknown }).externalJobId;
-  return typeof id === "string" && id !== "" ? id : null;
-};
+/** The job a thread belongs to. Older hosts and other threads have none. */
+export const jobIdOf = (card: ThreadCard): string | null => card.externalJobId ?? null;
 
 const launcherCards = new WeakMap<ExternalJob, ThreadCard>();
 function launcherCardOf(job: ExternalJob): ThreadCard {
@@ -54,16 +51,23 @@ function linked(card: ThreadCard, jobId: string): ThreadCard {
   return copy;
 }
 
-function launcherIsListed(card: ThreadCard, cards: Cards): boolean {
+function launcherKeyOf(card: ThreadCard, cards: Cards): string | null {
   const launcher = card.launchedBy;
-  if (!launcher) return false;
+  if (!launcher) return null;
   const node = resolveLauncherOwnerNode(card, launcher, cards);
-  return node !== undefined && cards[threadKey(launcher.threadId, node === null ? null : { nodeId: node })] !== undefined;
+  const key = node === undefined ? null : threadKey(launcher.threadId, node === null ? null : { nodeId: node });
+  return key !== null && cards[key] ? key : null;
+}
+
+/** The listed thread that a card's row is under. */
+function ownerKeyOf(card: ThreadCard, cards: Cards): string | null {
+  const id = card.organizedParentThreadId ?? card.parent?.threadId ?? card.sideChatOf;
+  return id ? threadKey(id, card.machine) : launcherKeyOf(card, cards);
 }
 
 /** A row that a person or its owner already placed: a subagent, a side chat, a moved thread, or one a listed thread launched. */
 const hasOwnPlace = (card: ThreadCard, cards: Cards): boolean =>
-  card.parent !== null || card.sideChatOf !== undefined || card.organizedParentThreadId !== undefined || launcherIsListed(card, cards);
+  card.parent !== null || card.sideChatOf !== undefined || card.organizedParentThreadId !== undefined || launcherKeyOf(card, cards) !== null;
 
 /** At work or waiting for the person: such a thread is never hidden, also when the job list is a moment behind. */
 const isLive = (card: ThreadCard) => card.activeRunId != null || card.needsYou !== null || card.status === "running" || card.status === "queued";
@@ -71,17 +75,47 @@ const isLive = (card: ThreadCard) => card.activeRunId != null || card.needsYou !
 function place(cards: Cards, jobs: JobsState, view: JobCardsView): Cards {
   const active = new Set(jobs.active.map((job) => job.id));
   const placed = new Set(view.sections.flatMap((section) => section.members));
+  const stays = (key: string, card: ThreadCard) => key === view.openThreadId || card.pinnedAt != null || card.snoozedUntil != null || card.organizedParentThreadId !== undefined || placed.has(key) || isLive(card);
   const rows: Record<string, ThreadCard> = {};
+  /** The host has named every active job, so any other has finished: "Past external jobs" holds its quiet threads. */
+  const past = new Set<string>();
   for (const job of jobs.active) rows[jobCardId(job.id)] = launcherCardOf(job);
   for (const key in cards) {
     const card = cards[key];
     if (!card) continue;
     const jobId = jobIdOf(card);
     if (jobId !== null && active.has(jobId)) rows[key] = hasOwnPlace(card, cards) ? card : linked(card, jobId);
-    // The host has named every active job, so this one has finished: "Past external jobs" holds its quiet threads.
-    else if (jobId === null || !jobs.complete || view.searching || key === view.openThreadId || card.pinnedAt != null || card.snoozedUntil != null || card.organizedParentThreadId !== undefined || placed.has(key) || isLive(card)) rows[key] = card;
+    else {
+      rows[key] = card;
+      if (jobId !== null && jobs.complete && !view.searching && !stays(key, card)) past.add(key);
+    }
   }
+  if (past.size > 0) for (const key of finishedFamilies(cards, past, stays)) delete rows[key];
   return rows;
+}
+
+/** The finished threads and what is under them, which would otherwise become rows of their own. One thread that stays keeps
+ * everything above it. */
+function finishedFamilies(cards: Cards, past: ReadonlySet<string>, stays: (key: string, card: ThreadCard) => boolean): Set<string> {
+  const hidden = new Set(past);
+  const kept = new Set<string>();
+  for (const key in cards) {
+    if (past.has(key)) continue;
+    const above: string[] = [];
+    for (let at: string | null = key; at !== null && !above.includes(at);) {
+      above.push(at);
+      const card: ThreadCard | undefined = cards[at];
+      at = card ? ownerKeyOf(card, cards) : null;
+    }
+    const top = above.findLastIndex((at) => past.has(at));
+    if (top < 0) continue;
+    const family = above.slice(0, top + 1);
+    const card = cards[key];
+    if (card && stays(key, card)) for (const at of family) kept.add(at);
+    else hidden.add(key);
+  }
+  for (const key of kept) hidden.delete(key);
+  return hidden;
 }
 
 /** One per mounted list. The same inputs give the same map. */

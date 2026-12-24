@@ -2,6 +2,7 @@ import SwiftUI
 
 /// The secret, handoff and held-message cards of a bot chat. A secret is typed in the thread, the others are answered here.
 struct GoatBotPersonRequestCardsStack: View {
+    @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
     let viewModel: GoatBotFullViewModel
 
     var body: some View {
@@ -17,6 +18,16 @@ struct GoatBotPersonRequestCardsStack: View {
         .padding(.vertical, 8)
     }
 
+    /// The bot's own thread opens this chat again everywhere else, and the value can only be typed on the thread's page.
+    private func openThreadPage() {
+        guard let chatID = viewModel.chatID else { return }
+        guard let navigator, let machineID = viewModel.bot?.machineID else { return viewModel.navigation.openThread(chatID) }
+        let raw = HostScopedThreadID.rawThreadID(from: chatID)
+        navigator.openThreadPage(GoatThreadRef(
+            environmentId: machineID, threadId: HostScopedThreadID.format(environmentID: machineID, threadID: raw)
+        ))
+    }
+
     @ViewBuilder
     private func card(_ request: GoatBotPersonRequest) -> some View {
         let isBusy = viewModel.requestState.inFlight.contains(request.id)
@@ -25,7 +36,7 @@ struct GoatBotPersonRequestCardsStack: View {
             GoatBotSecretRequestCard(
                 card: card,
                 isDisabled: isBusy || !card.canRespond,
-                openThread: { if let chatID = viewModel.chatID { viewModel.navigation.openThread(chatID) } },
+                openThread: openThreadPage,
                 onDecline: { Task { await viewModel.answer(request, with: .declineSecret(kind: card.requestKind)) } }
             )
         case .handoff(let card):

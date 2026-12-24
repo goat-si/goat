@@ -1,6 +1,8 @@
 {
   "externalJobs.activeTruncated": "Há mais conversas ativas do que esta página mostra.",
   "externalJobs.answer": "Responder aqui",
+  "externalJobs.archive": "Arquivar",
+  "externalJobs.archived": "Arquivados · {count}",
   "externalJobs.artifact": "Artefato: {title}",
   "externalJobs.badge": "Trabalho",
   "externalJobs.closeAnswer": "Fechar resposta",
@@ -29,6 +31,8 @@
   "externalJobs.stop.askOne": "Parar a conversa em execução de “{title}”? O trabalho concluído permanece.",
   "externalJobs.stop.partly": "Conversas que não pararam: {count}. Tente de novo.",
   "externalJobs.thisComputer": "Este computador",
+  "externalJobs.threadOn": "Conversa em {machine}",
+  "externalJobs.unarchive": "Desarquivar",
   "externalJobs.unavailable": "{count} em uma máquina offline",
   "externalJobs.unsupported.help": "Atualize o GOAT no computador conectado e abra o trabalho novamente.",
   "externalJobs.unsupported.title": "Trabalhos externos não estão disponíveis",

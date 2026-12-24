@@ -1,6 +1,8 @@
 {
   "externalJobs.activeTruncated": "More threads are active than this page shows.",
   "externalJobs.answer": "Answer here",
+  "externalJobs.archive": "Archive",
+  "externalJobs.archived": "Archived · {count}",
   "externalJobs.artifact": "Artifact: {title}",
   "externalJobs.badge": "Job",
   "externalJobs.closeAnswer": "Close answer",
@@ -29,6 +31,8 @@
   "externalJobs.stop.askOne": "Stop the running thread of “{title}”? Its finished work stays.",
   "externalJobs.stop.partly": "Threads that did not stop: {count}. Try again.",
   "externalJobs.thisComputer": "This computer",
+  "externalJobs.threadOn": "Thread on {machine}",
+  "externalJobs.unarchive": "Unarchive",
   "externalJobs.unavailable": "{count} on a machine that is offline",
   "externalJobs.unsupported.help": "Update GOAT on the computer you are connected to, then open the job again.",
   "externalJobs.unsupported.title": "External jobs are not available",

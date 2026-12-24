@@ -4,6 +4,7 @@
 //! The phone and the desktop sidebar lay the same bots out differently on purpose. Both layouts are rules of this file,
 //! so a client passes its rows and choices and draws the answer.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -36,7 +37,7 @@ pub enum BotRosterStyle {
     /// The main bot is always pinned. Pinned bots keep roster order.
     #[default]
     Phone,
-    /// Only the person's pins, in the person's order. The rest is ordered by what each bot is doing.
+    /// Only the person's pins, in the person's order. The main bot leads the rest.
     Desktop,
 }
 
@@ -48,8 +49,9 @@ pub struct BotRosterRow {
     pub key: String,
     #[serde(default)]
     pub is_main: bool,
+    /// When the bot last had a message or a run. Unpinned bots are listed newest first, those without a time last.
     #[serde(default)]
-    pub activity: BotActivity,
+    pub last_activity_at_ms: Option<i64>,
 }
 
 /// The rows of a roster and what the person chose for them.
@@ -147,12 +149,14 @@ fn layout_phone(input: &BotRosterLayoutInput, rows: &[&BotRosterRow]) -> BotRost
         .take(PHONE_MAX_PINNED)
         .collect();
     let pinned_keys = keys(pinned);
-    let unpinned_keys = keys(
-        shown
-            .iter()
-            .copied()
-            .filter(|row| !pinned_keys.contains(&row.key)),
-    );
+    let mut unpinned: Vec<&BotRosterRow> = shown
+        .iter()
+        .copied()
+        .filter(|row| !pinned_keys.contains(&row.key))
+        .collect();
+    // Pins stay where they are. Equal times keep roster order.
+    unpinned.sort_by_key(|row| Reverse(row.last_activity_at_ms));
+    let unpinned_keys = keys(unpinned);
     let mut visible_unpinned_keys = unpinned_keys.clone();
     if !input.show_all {
         visible_unpinned_keys.truncate(PHONE_COLLAPSED_UNPINNED);
@@ -167,15 +171,6 @@ fn layout_phone(input: &BotRosterLayoutInput, rows: &[&BotRosterRow]) -> BotRost
         pinned_keys,
         unpinned_keys,
         visible_unpinned_keys,
-    }
-}
-
-fn desktop_rank(row: &BotRosterRow) -> u8 {
-    match row.activity {
-        _ if row.is_main => 0,
-        BotActivity::NeedsYou => 1,
-        BotActivity::Working => 2,
-        BotActivity::Idle | BotActivity::Offline => 3,
     }
 }
 
@@ -197,7 +192,14 @@ fn layout_desktop(input: &BotRosterLayoutInput, rows: &[&BotRosterRow]) -> BotRo
         .copied()
         .filter(|row| shown.contains_key(row.key.as_str()) && !chosen.contains(&row.key))
         .collect();
-    unpinned.sort_by_key(|row| desktop_rank(row));
+    // The web's roster has no fixed order, so equal times go by key.
+    unpinned.sort_by_key(|row| {
+        (
+            !row.is_main,
+            Reverse(row.last_activity_at_ms),
+            row.key.as_str(),
+        )
+    });
     let all_pinned = pinned_keys.len();
     if let (false, Some(limit)) = (input.show_all, input.pinned_limit) {
         pinned_keys.truncate(usize::try_from(limit).unwrap_or(0));

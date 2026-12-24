@@ -2,6 +2,7 @@
 //! moved out of `mcp/mod.rs` unchanged (R3-SPLIT-HOST-CORE-MCP-MOD).
 
 use super::*;
+use goat2_host_ports::external_jobs::origin::{ACTIVE_CALLER_HEADERS, active_caller_headers};
 
 pub(crate) const OUTSIDE_CLIENT_THREAD_REQUIRED_REASON: &str =
     "Needs an agent running inside a GOAT thread.";
@@ -264,14 +265,15 @@ pub(crate) fn check_outside_client_policy(
     // 5. Explicitly allowed outside-client tools: enforce read-only cap and scope requirements.
     let required_scope = match path {
         "thread.send" | "thread.launch" | "thread.interrupt" | "thread.organize"
-        | "thread.set_model" | "thread.resend" | "mailbox.register" | "mailbox.close" => {
-            SCOPE_ORCHESTRATION_OPERATE
-        }
+        | "thread.set_model" | "thread.resend" | "mailbox.register" | "mailbox.close"
+        | "job.create" | "job.stop_running" => SCOPE_ORCHESTRATION_OPERATE,
         "thread.list"
         | "thread.read"
         | "thread.status"
         | "thread.wait"
         | "thread.replies_inbox"
+        | "job.list"
+        | "job.read"
         | "mailbox.read"
         | "mailbox.wait"
         | "thread.search"
@@ -347,16 +349,18 @@ pub(crate) fn check_outside_client_policy(
     Ok(())
 }
 
-/// Captures both `ACTIVE_OUTSIDE_CLIENT` and `ACTIVE_REMOTE_MCP` task-locals from the current
-/// task and binds them around a future before it crosses a `tokio::spawn` boundary.
+/// Captures the `ACTIVE_OUTSIDE_CLIENT`, `ACTIVE_REMOTE_MCP` and `ACTIVE_CALLER_HEADERS` task-locals from the
+/// current task and binds them around a future before it crosses a `tokio::spawn` boundary.
 pub(super) fn scope_spawned_caller_context<F: std::future::Future>(
     fut: F,
 ) -> impl std::future::Future<Output = F::Output> {
     let outside_client = crate::auth::active_outside_client();
     let remote_mcp = crate::auth::active_remote_mcp();
+    let headers = active_caller_headers();
     crate::auth::ACTIVE_REMOTE_MCP.scope(
         remote_mcp,
-        crate::auth::ACTIVE_OUTSIDE_CLIENT.scope(outside_client, fut),
+        crate::auth::ACTIVE_OUTSIDE_CLIENT
+            .scope(outside_client, ACTIVE_CALLER_HEADERS.scope(headers, fut)),
     )
 }
 

@@ -13,6 +13,10 @@ use std::{cmp::Reverse, sync::Mutex};
 mod cross_machine;
 #[path = "project_pages_list.rs"]
 mod fleet_list;
+#[path = "project_pages_fold.rs"]
+mod fold;
+#[path = "project_pages_fold_feed.rs"]
+mod fold_feed;
 #[path = "project_pages_hidden.rs"]
 mod hidden;
 #[path = "project_pages_terminal.rs"]
@@ -23,6 +27,8 @@ use cross_machine::{
     CrossLaunchKey, cross_launch_key, fleet_family_ids, fleet_live_launchers,
     folded_launcher_cross_machine, window_cross_launch,
 };
+pub(super) use fold::PAGE_UPDATE_EVERY;
+use fold_feed::snapshot_cards;
 use hidden::Coverage;
 pub(super) use hidden::Hidden;
 pub(super) use terminal_read::terminal;
@@ -112,37 +118,20 @@ fn encode_cursor(value: &impl serde::Serialize) -> String {
     URL_SAFE_NO_PAD.encode(serde_json::to_vec(value).expect("serializable page cursor"))
 }
 
+/// A quiet thread a client that asked for `foldExternalJobs` lists under its external job.
+fn folded_job(card: &ThreadCard) -> bool {
+    card.external_job_id.is_some() && card.launched_by.is_none() && quiet(card)
+}
+
 fn ordinary(card: &ThreadCard) -> bool {
     card.project_id.is_some() && card.launched_by.is_none() && quiet(card)
 }
 
 fn quiet(card: &ThreadCard) -> bool {
     card.kind == ThreadKind::User
-        && card.bot_id.is_none()
-        && card.bot_work_kind.is_none()
         && card.parent.is_none()
-        && card.side_chat_of.is_none()
-        && card.forked_from.is_none()
         && card.children.total == 0
-        && card.archived_at.is_none()
-        && card.pinned_at.is_none()
-        && card.snoozed_until.is_none()
-        && card.woke_at.is_none()
-        && card.settled_override != Some(SettledOverride::Active)
-        && card.active_run_id.is_none()
-        && card.fenced.is_none()
-        && matches!(card.status, ThreadStatus::Idle | ThreadStatus::Failed)
-        && card.needs_you.is_none()
-        && card.open_asks == 0
-        && card.open_resends.unwrap_or_default() == 0
-        && !card.queue_held
-        && card.run_stop.is_none()
-        && card.start_hold.is_none()
-        && card.provider_wait.is_none()
-        && card
-            .active_background_processes
-            .as_ref()
-            .is_none_or(Vec::is_empty)
+        && fold::at_rest(card)
 }
 
 /// Threads that launch, parent, fork or own a side chat of another card in \`cards\`.
@@ -264,6 +253,8 @@ fn window(
             total_count,
             remaining,
             omitted_count: 0,
+            subagents: false,
+            unread_count: 0,
         },
     )
 }
@@ -280,11 +271,20 @@ fn initial(
     order: Order,
     node: Option<&str>,
     launch_children: bool,
+    fold_jobs: bool,
 ) -> Initial {
     let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
     let mut hidden = HashSet::new();
     let mut launched: HashMap<String, Vec<ThreadId>> = HashMap::new();
-    for card in roots(cards) {
+    if fold_jobs {
+        let family = family_ids(cards);
+        let jobs = cards.iter().filter(|c| folded_job(c));
+        hidden.extend(
+            jobs.filter(|c| !family.contains(c.id.as_str()))
+                .map(|c| c.id.clone()),
+        );
+    }
+    for card in roots(cards).filter(|c| !fold_jobs || !folded_job(c)) {
         let Some(project) = &card.project_id else {
             continue;
         };
@@ -354,6 +354,7 @@ fn ack(tx: &Tx, sub_id: &str, pages: Vec<ProjectCardPage>, node_id: Option<Strin
         HostFrame::CardPage {
             sub_id: sub_id.to_owned(),
             pages,
+            update: false,
             node_id,
         },
     );
@@ -363,6 +364,8 @@ pub(super) struct ProjectFeed {
     order: Order,
     launch_children: bool,
     cross_machine_launch_children: bool,
+    /// Leave quiet external job threads out (`foldExternalJobs`).
+    fold_jobs: bool,
     local_node_id: Option<String>,
     pub(super) hidden: Hidden,
     pending: Option<Vec<ProjectCardPage>>,
@@ -378,12 +381,18 @@ fn project_root_pages(
     order: Order,
     node: Option<&str>,
     family: &HashSet<LauncherKey>,
+    fold_jobs: bool,
 ) -> (HashSet<ThreadId>, Vec<ProjectCardPage>) {
     let node_key = node.map(str::to_owned);
     let mut groups: BTreeMap<&str, Vec<Key>> = BTreeMap::new();
     let mut hidden = HashSet::new();
     for card in cards {
-        if !ordinary(card) || family.contains(&(node_key.clone(), card.id.0.clone())) {
+        let related = || family.contains(&(node_key.clone(), card.id.0.clone()));
+        if fold_jobs && folded_job(card) && !related() {
+            hidden.insert(card.id.clone());
+            continue;
+        }
+        if !ordinary(card) || related() {
             continue;
         }
         let Some(project) = &card.project_id else {
@@ -421,15 +430,21 @@ impl ProjectFeed {
         sort: Option<&str>,
         launch_children: bool,
         cross_machine_launch_children: bool,
+        fold_descendants: bool,
+        fold_jobs: bool,
         local_node_id: Option<String>,
     ) -> Result<Self, &'static str> {
+        let cross_machine_launch_children = cross_machine_launch_children || fold_descendants;
         let launch_children = launch_children || cross_machine_launch_children;
+        let order = Order::parse(sort)?;
+        let fold = fold_descendants.then(|| fold::Fold::new(order, local_node_id.clone()));
         Ok(Self {
-            order: Order::parse(sort)?,
+            order,
             launch_children,
             cross_machine_launch_children,
+            fold_jobs,
             local_node_id,
-            hidden: Hidden::new(cross_machine_launch_children),
+            hidden: Hidden::new(cross_machine_launch_children, fold),
             pending: None,
             scoped: BTreeMap::new(),
             local_project_pages: Vec::new(),
@@ -464,6 +479,7 @@ impl ProjectFeed {
             self.order,
             None,
             self.launch_children,
+            self.fold_jobs,
         );
         cards.retain(|card| !hidden.contains(&card.id));
         let mut coverage = Coverage {
@@ -488,6 +504,10 @@ impl ProjectFeed {
         local_cards: &mut Vec<ThreadCard>,
         remote_machines: &mut [goat2_mesh::remote::MachineAnswer],
     ) {
+        if self.hidden.folds() {
+            self.bootstrap_fold(local_cards, remote_machines);
+            return;
+        }
         let total_remote_omitted = u32::try_from(
             remote_machines
                 .iter()
@@ -509,14 +529,15 @@ impl ProjectFeed {
 
         let local_refs: Vec<&ThreadCard> = local_cards.iter().collect();
         let (mut local_hidden, local_project_pages) =
-            project_root_pages(&local_refs, self.order, None, &family);
+            project_root_pages(&local_refs, self.order, None, &family, self.fold_jobs);
 
         let mut remote_project_pages: BTreeMap<String, Vec<ProjectCardPage>> = BTreeMap::new();
         let mut remote_root_hidden: HashMap<String, HashSet<ThreadId>> = HashMap::new();
         for m in remote_machines.iter() {
             let node = m.cursor.node_id.as_str();
             let refs: Vec<&ThreadCard> = m.changes.iter().filter_map(changed).collect();
-            let (hidden, pages) = project_root_pages(&refs, self.order, Some(node), &family);
+            let (hidden, pages) =
+                project_root_pages(&refs, self.order, Some(node), &family, self.fold_jobs);
             remote_project_pages.insert(node.to_owned(), pages);
             remote_root_hidden.insert(node.to_owned(), hidden);
         }
@@ -634,12 +655,10 @@ impl ProjectFeed {
         host: &dyn WsHost,
         hub: &RemoteCards,
     ) -> Vec<ChildKey> {
-        let local_cards: Vec<ThreadCard> = host
-            .store()
-            .cards()
-            .into_iter()
-            .map(|card| host.serve_snapshot_card(card).0)
-            .collect();
+        if self.hidden.folds() {
+            return self.remote_fold(node, changes, node_omitted, host, hub);
+        }
+        let local_cards = snapshot_cards(host);
         let other_nodes: Vec<String> = self
             .remote_project_pages
             .keys()
@@ -674,7 +693,7 @@ impl ProjectFeed {
         let launchers = fleet_live_launchers(&all_cards);
 
         let (node_root_hidden, node_project_pages) =
-            project_root_pages(&node_refs, self.order, Some(node), &family);
+            project_root_pages(&node_refs, self.order, Some(node), &family, self.fold_jobs);
 
         let mut launch_groups: BTreeMap<LauncherKey, Vec<CrossLaunchKey>> = BTreeMap::new();
         let mut folded_children: HashSet<ChildKey> = HashSet::new();
@@ -714,32 +733,8 @@ impl ProjectFeed {
         //    an ordinary local root hidden on bootstrap before a cold peer synced its children),
         //    reveal it and recompute `local_project_pages` excluding the updated `family` while
         //    preserving already-sent cards.
-        let mut local_family_revealed = false;
-        for card in &local_cards {
-            let key = (None, card.id.0.clone());
-            if (family.contains(&key) || launch_groups.contains_key(&key))
-                && self.hidden.take_hidden(None, &card.id)
-            {
-                revealed.push((None, card.id.clone()));
-                local_family_revealed = true;
-            }
-        }
-        if local_family_revealed {
-            let local_refs: Vec<&ThreadCard> = local_cards.iter().collect();
-            let (new_local_root_hidden, new_local_project_pages) =
-                project_root_pages(&local_refs, self.order, None, &family);
-            for card in &local_refs {
-                if ordinary(card)
-                    && card.project_id.is_some()
-                    && !family.contains(&(None, card.id.0.clone()))
-                    && !new_local_root_hidden.contains(&card.id)
-                    && self.hidden.take_hidden(None, &card.id)
-                {
-                    revealed.push((None, card.id.clone()));
-                }
-            }
-            self.local_project_pages = new_local_project_pages;
-        }
+        let local_family_revealed =
+            self.reveal_local_launchers(&local_cards, &family, &mut revealed);
 
         let mut node_launch_hidden = HashSet::new();
         let mut cross_launched: HashMap<LauncherKey, Vec<ChildKey>> = HashMap::new();
@@ -853,13 +848,11 @@ impl ProjectFeed {
         self.scoped.remove(node);
         self.remote_project_pages.remove(node);
         self.hidden.remote_map().remove(node);
+        if self.hidden.folds() {
+            return self.forget_fold(node, host, hub);
+        }
 
-        let local_cards: Vec<ThreadCard> = host
-            .store()
-            .cards()
-            .into_iter()
-            .map(|card| host.serve_snapshot_card(card).0)
-            .collect();
+        let local_cards = snapshot_cards(host);
         let other_nodes: Vec<String> = self.remote_project_pages.keys().cloned().collect();
         let mut other_answers = Vec::new();
         let mut total_remote_omitted_u64 = 0u64;
@@ -953,8 +946,13 @@ impl ProjectFeed {
 
     pub(super) fn remote(&mut self, node: &str, changes: &mut Vec<CardChange>) {
         let cards: Vec<_> = changes.iter().filter_map(changed).collect();
-        let (hidden, pages, launched) =
-            initial(&cards, self.order, Some(node), self.launch_children);
+        let (hidden, pages, launched) = initial(
+            &cards,
+            self.order,
+            Some(node),
+            self.launch_children,
+            self.fold_jobs,
+        );
         if self.launch_children {
             let remote = Hidden::default();
             {
@@ -969,6 +967,10 @@ impl ProjectFeed {
     }
 
     pub(super) fn flush(&mut self, tx: &Tx, sub_id: &str) {
+        if self.hidden.folds() {
+            self.flush_fold(tx, sub_id);
+            return;
+        }
         if self.cross_machine_launch_children {
             if self.full_flush {
                 self.full_flush = false;

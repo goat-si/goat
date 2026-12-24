@@ -1,6 +1,8 @@
 {
   "externalJobs.activeTruncated": "活动线程比此页显示的更多。",
   "externalJobs.answer": "在此回答",
+  "externalJobs.archive": "归档",
+  "externalJobs.archived": "已归档 · {count}",
   "externalJobs.artifact": "工件：{title}",
   "externalJobs.badge": "任务",
   "externalJobs.closeAnswer": "关闭回答",
@@ -29,6 +31,8 @@
   "externalJobs.stop.askOne": "停止“{title}”中正在运行的线程？已完成的工作会保留。",
   "externalJobs.stop.partly": "有 {count} 个线程未停止，请重试。",
   "externalJobs.thisComputer": "此电脑",
+  "externalJobs.threadOn": "{machine} 上的线程",
+  "externalJobs.unarchive": "取消归档",
   "externalJobs.unavailable": "{count} 个在离线设备上",
   "externalJobs.unsupported.help": "请更新所连接电脑上的 GOAT，然后重新打开该任务。",
   "externalJobs.unsupported.title": "无法使用外部任务",

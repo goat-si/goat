@@ -7,10 +7,10 @@ import { clientStore } from "../cloud-agents/clientStore.ts";
 import type { HostClient } from "../host/client.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { localizeHostError } from "../i18n/hostErrors.ts";
-import { JobFeed, readCompleted, readJob, readPastJobs, type JobDetail } from "./jobContract.ts";
+import { JobFeed, readCompleted, readJob, readJobList, type JobDetail } from "./jobContract.ts";
 import { NO_JOBS, type ExternalJob, type JobsState } from "./model.ts";
 
-export type JobsHost = Pick<HostClient, "command" | "joinFeed" | "watchHostStatus" | "lookupProjectCards" | "getSnapshot" | "subscribe">;
+export type JobsHost = Pick<HostClient, "command" | "externalJobRead" | "joinFeed" | "watchHostStatus" | "lookupProjectCards" | "getSnapshot" | "subscribe">;
 
 /** A job's completed threads as far as they are loaded. next: the cursor of the page after them, null at the end. */
 export interface JobThreads {
@@ -41,13 +41,20 @@ const dueOf = (client: object) => {
   dues.set(client, known);
   return known;
 };
-/** The finished jobs as far as they are loaded, and how many open lists show them. */
-export interface PastJobs { readonly jobs: ReadonlyArray<ExternalJob>; readonly next: string | null; readonly loading: boolean; readonly error: string | null }
-const NO_PAST: PastJobs = { jobs: [], next: null, loading: false, error: null };
-const past = clientStore<PastJobs>(NO_PAST);
-const pastViews = new WeakMap<object, number>();
-/** Counts first-page reads, so an answer that a newer one replaced is dropped. */
-const pastReads = new WeakMap<object, number>();
+/** Finished jobs as far as they are loaded. */
+export interface JobList { readonly jobs: ReadonlyArray<ExternalJob>; readonly next: string | null; readonly loading: boolean; readonly error: string | null }
+export type JobListKind = "past" | "archived";
+const NO_LIST: JobList = { jobs: [], next: null, loading: false, error: null };
+const jobList = () => ({
+  store: clientStore<JobList>(NO_LIST),
+  /** How many open lists show it. */
+  views: new WeakMap<object, number>(),
+  /** Counts first-page reads, so an answer that a newer one replaced is dropped. */
+  reads: new WeakMap<object, number>(),
+  /** One subscribe function per client, so a render does not subscribe again. */
+  subscriptions: new WeakMap<object, (listener: () => void) => () => void>(),
+});
+const lists = { past: jobList(), archived: jobList() };
 
 const watchedOf = (client: object) => {
   const known = watched.get(client) ?? new Map<string, number>();
@@ -125,48 +132,57 @@ function restoreCards(client: JobsHost) {
   }
 }
 
-/** more: the page after the loaded ones; else the first page again, and what is shown stays until it is here. */
-export async function loadPastJobs(client: JobsHost, more: boolean): Promise<void> {
-  const before = past.read(client);
+/** more: the page after the loaded ones; else the list from its start, as far as it was open. What is shown stays until it is here. */
+export async function loadJobList(client: JobsHost, kind: JobListKind, more: boolean): Promise<void> {
+  const { store, reads } = lists[kind];
+  const before = store.read(client);
   if (more && before.loading) return;
-  const cursor = more ? before.next : null;
-  const read = (pastReads.get(client) ?? 0) + 1;
-  pastReads.set(client, read);
-  past.write(client, { ...before, loading: true, error: null });
-  const answer = await readPastJobs(client, cursor);
-  if (pastReads.get(client) !== read) return;
-  const known = cursor === null ? [] : past.read(client).jobs;
-  const ids = new Set(known.map((job) => job.id));
-  past.write(client, answer.ok ? { jobs: [...known, ...answer.value.jobs.filter((job) => !ids.has(job.id))], next: answer.value.next, loading: false, error: null }
-    : { ...past.read(client), loading: false, error: answer.message });
+  const read = (reads.get(client) ?? 0) + 1;
+  reads.set(client, read);
+  store.write(client, { ...before, loading: true, error: null });
+  let found: ReadonlyArray<ExternalJob> = more ? before.jobs : [];
+  let next = more ? before.next : null;
+  do {
+    const answer = await readJobList(client, kind, next);
+    if (reads.get(client) !== read) return;
+    if (!answer.ok) return store.write(client, { ...store.read(client), loading: false, error: answer.message });
+    const ids = new Set(found.map((job) => job.id));
+    found = [...found, ...answer.value.jobs.filter((job) => !ids.has(job.id))];
+    next = answer.value.next;
+  } while (!more && next !== null && found.length < before.jobs.length);
+  store.write(client, { jobs: found, next, loading: false, error: null });
 }
 
-function watchPast(client: JobsHost, listener: () => void) {
-  const stop = past.subscribe(client, listener);
-  pastViews.set(client, (pastViews.get(client) ?? 0) + 1);
-  void loadPastJobs(client, false);
-  return () => { stop(); pastViews.set(client, (pastViews.get(client) ?? 1) - 1); };
+function watchList(client: JobsHost, kind: JobListKind, listener: () => void) {
+  const { store, views } = lists[kind];
+  const stop = store.subscribe(client, listener);
+  views.set(client, (views.get(client) ?? 0) + 1);
+  void loadJobList(client, kind, false);
+  return () => { stop(); views.set(client, (views.get(client) ?? 1) - 1); };
 }
 
-/** The finished jobs while a list of them is open: read on opening, and again when a job finishes. Closed, nothing is read. */
-export function usePastJobs(client: JobsHost | null, open: boolean): PastJobs {
-  return useSyncExternalStore(openPast(client, open), () => past.read(client), () => NO_PAST);
+/** One list of finished jobs while it is open: read on opening, and again when it changes. Closed, nothing is read. */
+export function useJobList(client: JobsHost | null, kind: JobListKind, open: boolean): JobList {
+  return useSyncExternalStore(openList(client, kind, open), () => lists[kind].store.read(client), () => NO_LIST);
 }
-/** One subscribe function per client, so a render does not subscribe again. */
-const pastSubscriptions = new WeakMap<object, (listener: () => void) => () => void>();
 const never = () => () => {};
-function openPast(client: JobsHost | null, open: boolean) {
+function openList(client: JobsHost | null, kind: JobListKind, open: boolean) {
   if (!client || !open) return never;
-  const known = pastSubscriptions.get(client) ?? ((listener: () => void) => watchPast(client, listener));
-  pastSubscriptions.set(client, known);
+  const { subscriptions } = lists[kind];
+  const known = subscriptions.get(client) ?? ((listener: () => void) => watchList(client, kind, listener));
+  subscriptions.set(client, known);
   return known;
 }
 
 /** changed: null after a new subscription, when anything may have changed. A job that no view shows is read when one does. */
 function onJobs(client: JobsHost, state: JobsState, changed: ReadonlyArray<string> | null) {
-  const { pastCount } = jobs.read(client);
+  const before = jobs.read(client);
   jobs.write(client, state);
-  if ((changed === null || state.pastCount !== pastCount) && (pastViews.get(client) ?? 0) > 0) void loadPastJobs(client, false);
+  for (const [kind, moved] of [["past", state.pastCount !== before.pastCount], ["archived", state.archivedCount !== before.archivedCount]] as const) {
+    const { store, views } = lists[kind];
+    const listed = () => store.read(client).jobs.some((job) => changed?.includes(job.id));
+    if ((views.get(client) ?? 0) > 0 && (changed === null || moved || listed())) void loadJobList(client, kind, false);
+  }
   for (const jobId of changed ?? threads.read(client).keys()) if (threads.read(client).has(jobId)) dueOf(client).add(jobId);
   for (const jobId of watchedOf(client).keys()) if (changed === null || changed.includes(jobId)) void loadJob(client, jobId);
 }
@@ -178,7 +194,7 @@ function start(client: JobsHost) {
   client.watchHostStatus((status) => {
     // Between two connections there is no status: what was known stays until the host answers again.
     if (!status) return;
-    const serves = (status as { readonly externalJobs?: unknown }).externalJobs === true;
+    const serves = status.externalJobs === true;
     served.write(client, serves);
     if (!serves) { jobs.write(client, NO_JOBS); threads.write(client, NO_THREADS); }
     feed.serve(serves);

@@ -1,6 +1,8 @@
 {
   "externalJobs.activeTruncated": "Es sind mehr Threads aktiv, als diese Seite zeigt.",
   "externalJobs.answer": "Hier antworten",
+  "externalJobs.archive": "Archivieren",
+  "externalJobs.archived": "Archiviert · {count}",
   "externalJobs.artifact": "Artefakt: {title}",
   "externalJobs.badge": "Auftrag",
   "externalJobs.closeAnswer": "Antwort schließen",
@@ -29,6 +31,8 @@
   "externalJobs.stop.askOne": "Den laufenden Thread von „{title}“ stoppen? Fertige Arbeit bleibt erhalten.",
   "externalJobs.stop.partly": "Threads, die nicht gestoppt wurden: {count}. Versuche es erneut.",
   "externalJobs.thisComputer": "Dieser Computer",
+  "externalJobs.threadOn": "Thread auf {machine}",
+  "externalJobs.unarchive": "Archivierung aufheben",
   "externalJobs.unavailable": "{count} auf einem Gerät, das offline ist",
   "externalJobs.unsupported.help": "Aktualisiere GOAT auf dem verbundenen Computer und öffne den Auftrag erneut.",
   "externalJobs.unsupported.title": "Externe Aufträge sind nicht verfügbar",

@@ -266,6 +266,7 @@ public final class WorkspaceViewModel {
         self.biometricAuthorizer = biometricAuthorizer ?? FailClosedBiometricAuthorizer()
         #endif
         registerWorkspaceRoutes()
+        self.navigator.botThreads = self
         newTerminalAction = { [weak self] in self?.isNewTerminalLauncherPresented = true }
         // The first use deletes the keys an earlier build stored with unsaved file text, also when nobody opens a file.
         _ = FileDraftStore.shared

@@ -628,6 +628,10 @@ export abstract class FakeHostForgeCommands extends FakeHostThreadCommands {
         return this.fail("not_available", "Scheduled tasks are not available on the demo host.");
       case "board_action":
         throw new Error("Board actions must be handled by the connection dispatcher");
+      case "external_job_mark_read":
+      case "external_job_stop_running":
+      case "external_job_archive":
+        return this.fail("not_available", "This demo host keeps no external jobs.");
       case "orchestration_change":
         return this.changeOrchestration(frame.request, now);
       case "delete_attachment_upload":
