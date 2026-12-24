@@ -89,7 +89,7 @@ rules for judging changes were not copied. They would have loosened masking for 
 | New live input tests on the old code | 4 of 5 fail | 5 pass |
 
 One existing test, `pixels_of_every_delivered_picture_click_drag_and_scroll_the_right_element`, depends on the load of the
-machine. Alone it passed 11 of 11 runs, beside a workspace build it failed 4 of 8, always in its last case. That case spends
+machine. Alone it passed 11 of 11 traced runs, beside a workspace build it failed 4 of 8, always in its last case. That case spends
 about 30 s of its 60 s limit on a noisy 2880x1800 picture in an unoptimized build. Every capture in it took less than 0.25 s and
 none was tried again, so the new waiting is not involved. One earlier failure read `Child(Protocol)` instead of the
 deadline. It did not come back in 19 traced runs and its cause is not known. The test was left as it is.
@@ -107,7 +107,11 @@ deadline. It did not come back in 19 traced runs and its cause is not known. The
   - All eight P2 were taken: counting of withheld lines, lines that arrive while a read settles, the cost limit of the history,
     the check of a closed parent frame, the growth of a map, two tests that could pass for the wrong reason, and the readable
     form of a tree difference, which the host now writes from the operations it checked.
-- REVIEW_ROUND_2
+- Second round, on 2214058f49: 0 P0, 0 P1, 6 P2, pass. All six were fixed in 27cf0f3846, which was not reviewed again: a line without
+  a script context is withheld whatever its time, editable elements are read on their events, the reading allowance is
+  capped, removed frames of child sessions are forgotten, such a line is not counted twice after a reattach, and a
+  difference that is not an object is refused instead of causing a panic.
+- The test counts above are from 27cf0f3846. Only this file changed after it.
 
 ## Known limits
 
