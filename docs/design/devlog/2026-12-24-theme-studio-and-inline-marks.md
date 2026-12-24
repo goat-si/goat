@@ -79,6 +79,8 @@ All decoding sits in one module per field, so a different name changes one file.
 - Review of the shared scanner at `629d5cea44`: 0 P0 and 1 P1. A bare address at the end of a mark took the closing syntax
   into its link. Marks around file paths and in widely indented list items were lost too. All three are fixed, with cases in
   `apps/web/src/appearance/inlineMarkVectors.test.tsx`.
+- Review of the fixes at `d8d44b3332`: 0 P0 and 0 P1. Its one P2, a widely indented list item that starts with a mark, is fixed
+  after it.
 - Found by looking at screenshots: the image was covered by the page canvas, and item names in the Sidebar tab were cut to
   one letter. Found by a test: an early version of the shadow rule never finished.
 

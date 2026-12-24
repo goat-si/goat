@@ -61,6 +61,7 @@ describe("marks around text that other plugins change", () => {
     [":mark[https://a.example/x。다음]{rank=1} 끝", "https://a.example/x。다음 끝", ["https://a.example/x。다음"], ["https://a.example/x"]],
     [":mark[https://a.example/x]{rank=1}。다음 https://b.example/y。끝", "https://a.example/x。다음 https://b.example/y。끝", ["https://a.example/x"], ["https://a.example/x", "https://b.example/y"]],
     ["-       Text :mark[Key]{rank=1} more", "Text Key more", ["Key"], []],
+    ["-       :mark[Key https://x.test/a]{rank=1} text", "Key https://x.test/a text", ["Key https://x.test/a"], ["https://x.test/a"]],
   ])("draws %s", async (source, text, marks, links) => {
     for (const streaming of [false, true]) {
       const drawn = await draw(source, streaming);
