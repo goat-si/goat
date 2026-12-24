@@ -120,8 +120,10 @@ pub(super) fn check(request: &Map<String, Value>, state: &mut Map<String, Value>
         .zip(text(state, "tree_markdown"))
         .filter(|(((diff, asked), snapshot), tree)| fits(diff, asked, snapshot, tree))
         .map(|(((diff, _), _), _)| rendered(&diff));
-    match (fit, state.get_mut(DIFF)) {
-        (Some(text), Some(diff)) => diff["rendered"] = Value::from(text),
+    match (fit, state.get_mut(DIFF).and_then(Value::as_object_mut)) {
+        (Some(text), Some(diff)) => {
+            diff.insert("rendered".into(), Value::from(text));
+        }
         _ => refuse(state, UNVERIFIED),
     }
 }

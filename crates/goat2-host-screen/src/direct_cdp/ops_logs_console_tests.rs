@@ -81,6 +81,10 @@ async fn a_value_logged_and_cleared_before_the_first_read_stays_masked() {
         r#"<body><p id=p></p><script>const i = document.createElement("iframe"); i.srcdoc = '<input id=f type=password value="hunter2secret">';
         i.onload = () => { console.log("got:" + i.contentDocument.getElementById("f").value); i.remove(); }; // discipline-allow: test-fixed-sleep the page's own timer, the test waits for its result
         document.body.append(i); setTimeout(() => { p.textContent = "page done"; }, 1200)</script>"#, // discipline-allow: test-fixed-sleep the page's own timer, the test waits for its result
+        // In an editable element, cleared in the same turn as the event that filled it.
+        r#"<body><p id=p></p><div id=f contenteditable aria-label="API key"></div><script>f.addEventListener("input", () => { console.log("got:" + f.textContent); f.textContent = ""; });
+        setTimeout(() => { f.textContent = "hunter2secret"; f.dispatchEvent(new Event("input", {bubbles: true})); }, 100); // discipline-allow: test-fixed-sleep the page's own timer, the test waits for its result
+        setTimeout(() => { p.textContent = "page done"; }, 600)</script>"#, // discipline-allow: test-fixed-sleep the page's own timer, the test waits for its result
         // In an open shadow root.
         r#"<body><p id=p></p><div id=h></div><script>const r = h.attachShadow({mode: "open"}); r.innerHTML = '<input type=password>';
         const f = r.firstChild; setTimeout(() => { f.value = "hunter2secret"; f.dispatchEvent(new Event("input", {bubbles: true, composed: true})); console.log("got:" + f.value); f.value = ""; }, 100); // discipline-allow: test-fixed-sleep the page's own timer, the test waits for its result
@@ -147,11 +151,38 @@ async fn what_a_closed_frame_logged_stays_closed_after_the_frame_is_gone() {
         let read = logs(&port, &tab).await;
         assert_eq!(texts(&read), ["own line"], "{leave}: {read}");
         assert_eq!(read["dropped"], 2, "{leave}: both are counted");
+        // The same when the page's clock is ahead, or the frame goes while the console is turned on.
+        let browser = port.running_browser().await.unwrap();
+        let session = browser
+            .with_tab(tab["tabId"].as_str().unwrap(), |t| t.session_id.clone())
+            .unwrap();
+        let ahead = chrono::Utc::now().timestamp_millis() + 60_000;
+        for (method, params) in [
+            (
+                "Runtime.exceptionThrown",
+                json!({"timestamp": ahead, "exceptionDetails": {"text": "Uncaught closed words"}}),
+            ),
+            (
+                "Runtime.consoleAPICalled",
+                json!({"timestamp": ahead, "type": "log", "executionContextId": 0,
+                    "args": [{"type": "string", "value": "closed line"}]}),
+            ),
+        ] {
+            let event = crate::direct_cdp::transport::CdpEvent {
+                session_id: Some(session.clone()),
+                method: method.into(),
+                params,
+            };
+            crate::direct_cdp::events::handle_with_target(&browser, event, None);
+        }
+        let read = logs(&port, &tab).await;
+        assert_eq!(texts(&read), ["own line"], "{leave}: {read}");
+        assert_eq!(read["dropped"], 4, "{leave}: {read}");
         // A new session replays them once more, and they are neither shown nor counted again.
         reattach(&port, &tab).await;
         let read = logs(&port, &tab).await;
         assert_eq!(texts(&read), ["own line"], "{leave}: {read}");
-        assert_eq!(read["dropped"], 2, "{leave}: {read}");
+        assert_eq!(read["dropped"], 4, "{leave}: {read}");
     }
     port.shutdown().await;
 }

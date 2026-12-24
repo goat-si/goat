@@ -328,6 +328,9 @@ pub(crate) fn cleanup_detached_oopif(
     }
 
     for tab in state.tabs.values_mut() {
+        for frame in &removed_frames {
+            tab.logs.frame_left(frame);
+        }
         tab.frame_sessions
             .retain(|fid, sid| !removed_frames.contains(fid) && !removed_sessions.contains(sid));
     }

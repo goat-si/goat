@@ -199,7 +199,6 @@ pub(super) fn handle_with_target(
                 super::stability::cleanup_detached_oopif(&mut state, None, Some(frame), None);
                 if let Some(entry) = tab.and_then(|t| state.tabs.get_mut(&t)) {
                     entry.network.frame_left(frame);
-                    entry.logs.frame_left(frame);
                 }
             }
         }

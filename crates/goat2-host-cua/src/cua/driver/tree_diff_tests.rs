@@ -85,7 +85,7 @@ fn a_difference_that_does_not_fit_its_tree_is_taken_out() {
                 .is_some_and(|d| d["ops"].as_array().unwrap().len() == 3)
         })
         .unwrap();
-    let bad: [fn(&mut Map<String, Value>); 10] = [
+    let bad: [fn(&mut Map<String, Value>); 11] = [
         |s| s[DIFF]["base_snapshot_id"] = json!("s0"),
         |s| s[DIFF]["snapshot_id"] = json!("s0"),
         |s| s[DIFF]["chain_depth"] = json!(4),
@@ -95,6 +95,17 @@ fn a_difference_that_does_not_fit_its_tree_is_taken_out() {
         |s| s[DIFF]["ops"][0]["line"] = json!("- [21] paragraph \"other\""),
         |s| s[DIFF]["ops"][0]["depth"] = json!(u64::MAX),
         |s| s[DIFF]["ops"][0]["op"] = json!("move"),
+        // The same fields as a list.
+        |s| {
+            let keys = [
+                "base_snapshot_id",
+                "snapshot_id",
+                "chain_depth",
+                "unchanged_count",
+                "ops",
+            ];
+            s[DIFF] = keys.iter().map(|key| s[DIFF][*key].clone()).collect();
+        },
         |s| {
             s.remove("tree_markdown");
         },

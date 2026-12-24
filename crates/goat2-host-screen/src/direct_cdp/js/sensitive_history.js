@@ -6,9 +6,10 @@
   var MAX_VALUES = 1024, MAX_CHARS = 1048576, MAX_FIELDS = 500;
   var LOOK_MS = 100, FULL_MS = 1000, FULL_COST_FACTOR = 50;
   var values = new Set(), chars = 0, complete = true;
-  // Full reads after a change may take this long in one go, and this share of the time in all.
+  // Full reads take from an allowance that grows with this share of the time, up to this much. A
+  // change is read while any is left.
   var BURST_MS = 50, CHANGE_SHARE = 0.1;
-  var last = new WeakMap(), fullAt = -Infinity, cost = 0, spent = 0, startedAt = performance.now();
+  var last = new WeakMap(), fullAt = -Infinity, cost = 0, allowance = BURST_MS, countedAt = performance.now();
   var missed = false, coveredFrom = fromStart ? 0 : Date.now();
   var getters = ["HTMLInputElement", "HTMLTextAreaElement"].map(function (name) {
     var proto = globalThis[name] && globalThis[name].prototype;
@@ -53,12 +54,13 @@
     } catch (_) { complete = false; }
     fullAt = performance.now();
     cost = fullAt - start;
-    spent += cost;
+    allowance = Math.min(BURST_MS, allowance + (fullAt - countedAt) * CHANGE_SHARE) - cost;
+    countedAt = fullAt;
     // A change went unread before this: what was logged until now may hold a value nobody saw.
     if (missed) { missed = false; coveredFrom = Date.now(); }
   }
   function readChange() {
-    if (spent <= BURST_MS + (performance.now() - startedAt) * CHANGE_SHARE) readAll();
+    if (allowance + (performance.now() - countedAt) * CHANGE_SHARE > 0) readAll();
     else missed = true;
   }
   // Plain fields are compared on every look. Shadow roots, frames and editable elements are only seen
@@ -67,10 +69,23 @@
     if (fieldsChanged()) readChange();
     else if (performance.now() - fullAt >= Math.max(FULL_MS, cost * FULL_COST_FACTOR)) readAll();
   }
+  // Whether the field an event comes from has another value now. The lists hold neither the fields in
+  // shadow roots nor editable elements.
+  function targetChanged(from) {
+    if (!(from instanceof Element)) return false;
+    var value, field = from;
+    if (from.isContentEditable) {
+      while (field.parentElement && field.parentElement.isContentEditable) field = field.parentElement;
+      value = field.textContent;
+    } else {
+      try { value = getters[from instanceof HTMLTextAreaElement ? 1 : 0].call(from); } catch (_) { return false; }
+    }
+    if (value === (last.get(field) || "")) return false;
+    last.set(field, value);
+    return true;
+  }
   function onEvent(event) {
-    var from = event.composedPath()[0];
-    // A field in a shadow root is in neither list.
-    if (from instanceof Node && from.getRootNode() instanceof ShadowRoot) readChange();
+    if (targetChanged(event.composedPath()[0])) readChange();
     else look();
   }
   ["input", "change", "focusin", "focusout", "keydown", "pointerdown", "click", "submit", "pagehide"].forEach(function (type) {

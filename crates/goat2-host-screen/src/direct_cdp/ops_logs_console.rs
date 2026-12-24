@@ -102,30 +102,37 @@ impl Console {
         Some(replayed)
     }
 
-    /// A message from before the console was on that names no living script context. V8 forgets the
-    /// context when its document goes, so nobody can tell whose it was. A new page clears what the
-    /// old one logged, so it was a child frame's. None when it is not such a message, else whether it
-    /// counts as withheld: a session that replays what an earlier one brought does not count twice.
+    /// A message that names no living script context. V8 forgets the context when its document goes, so
+    /// nobody can tell whose it was. A new page clears what the old one logged, so it was a child
+    /// frame's. Its time does not matter: the clock may have been set, and the frame may go while the
+    /// console is being turned on. None when it is not such a message, else whether it counts as
+    /// withheld: a session that replays what an earlier one brought does not count twice.
     fn orphan(&mut self, session: &str, method: &str, params: &Value) -> Option<bool> {
         let context = match method {
             "Runtime.consoleAPICalled" => &params["executionContextId"],
             "Runtime.exceptionThrown" => &params["exceptionDetails"]["executionContextId"],
             _ => return None,
         };
-        let (asked_at, held) = self.on.get(session)?;
+        let (_, held) = self.on.get(session)?;
         let at = params["timestamp"].as_f64().unwrap_or(0.0);
-        if context.as_i64().is_some_and(|id| id != 0) || at >= *asked_at {
+        if context.as_i64().is_some_and(|id| id != 0) {
             return None;
         }
         let counts = held.values().all(|newest| at > *newest);
-        let newest = self.newest.entry(Some(NO_FRAME.to_owned())).or_insert(at);
-        *newest = newest.max(at);
+        self.unplaced(at);
         Some(counts)
     }
 
-    /// The frame is gone, and with it everything it could still log.
+    fn unplaced(&mut self, at: f64) {
+        let newest = self.newest.entry(Some(NO_FRAME.to_owned())).or_insert(at);
+        *newest = newest.max(at);
+    }
+
+    /// The frame is gone. What it logged comes without a frame when it is replayed.
     pub(crate) fn frame_left(&mut self, frame: &str) {
-        self.newest.remove(&Some(frame.to_owned()));
+        if let Some(at) = self.newest.remove(&Some(frame.to_owned())) {
+            self.unplaced(at);
+        }
     }
 
     fn remember(&mut self, values: Vec<String>) {

@@ -40,7 +40,7 @@ So the host's `ax_dsl_diff` / `since_snapshot_id` request could never have been 
   nothing. An attached Chrome tab still never gets it.
 - Masking of those earlier messages: a script in the isolated world keeps every value the document's sensitive fields held,
   by the same rule as the reader. It looks on events, on new elements and every 100 ms. Without a change it reads the whole document at
-  most 2 % of the time. Reads after a change may take 50 ms at once and 10 % of the time in all. When that is used up, the
+  most 2 % of the time. Reads take from an allowance of at most 50 ms that grows with 10 % of the time. When it is used up, the
   messages from before the next full read count as not covered. A message whose script context is gone is withheld too, as
   nobody can tell which frame it came from. A message its history does not cover is withheld and counted in `dropped`. So is a child frame's request
   whose document is not known once the script contexts are, and a message of a frame that was closed to agents under an
@@ -111,7 +111,8 @@ deadline. It did not come back in 19 traced runs and its cause is not known. The
 
 ## Known limits
 
-- A value a script puts into a field, logs and takes out again within 100 ms, without any event, is not in the history. The
+- A value a script puts into a field, logs and takes out again within 100 ms, without any event, is not in the history. For
+  editable elements and fields in shadow roots that time is a second, or 50 times the cost of a full read if that is more. The
   old way missed most of these too, as it asked for the fields after the message had arrived.
 - A SyntaxError whose own `stack` the page removed before throwing it is reported as not run.
 - A page whose text still streams in from the network for more than 2.5 s is refused, as before.
