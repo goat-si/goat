@@ -81,6 +81,8 @@ public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sen
     var previewConnectorBots: [SettingsConnectorBot] = [
         .init(id: "bot", name: "GOAT Bot", defaultAccess: .readWrite, connectorAccess: [:]),
     ]
+    var previewConnectorBuiltIns: [SettingsConnectorBuiltIn] = []
+    var previewConnectorCatalog: SettingsConnectorCatalog = .empty
     var previewConnectorGrants: [SettingsConnectorGrant] = []
     var previewConnectorApprovals: [SettingsConnectorApproval] = PreviewGoatCoreClient.demoConnectorApprovals()
     var previewConnectorSecrets: [String: String] = [:]
@@ -116,7 +118,7 @@ public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sen
         self.legacyMemory = PreviewLegacyMemoryCollection(fixture: legacyMemoryFixture, now: legacyMemoryNow)
         self.snapshot = snapshot
         self.page2Threads = page2Threads
-        self.messagesByThreadID = messagesByThreadID
+        self.messagesByThreadID = Self.addingSecretDemo(to: messagesByThreadID)
         self.composerConfigByThreadID = [:]
         self.outboxEntriesByID = [:]
         self.streamingActiveByThreadID = ["thr-ios-scaffold": true]

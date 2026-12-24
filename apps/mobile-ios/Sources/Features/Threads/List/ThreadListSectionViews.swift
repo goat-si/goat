@@ -11,7 +11,7 @@ struct ThreadListSectionLabel: View {
         HStack(spacing: 10) {
             Text(label)
                 .font(.caption.weight(.medium))
-                .foregroundStyle(snoozedTone ? palette.foreground.color.opacity(0.8) : palette.foregroundMuted.color)
+                .foregroundStyle(snoozedTone ? palette.foreground.color.opacity(0.8) : palette.iconMuted.color)
                 .lineLimit(1)
             Rectangle()
                 .fill(snoozedTone ? palette.primary.color.opacity(0.2) : palette.border.color)
@@ -19,7 +19,7 @@ struct ThreadListSectionLabel: View {
             if let expanded {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(palette.iconMuted.color)
+                    .foregroundStyle(snoozedTone ? palette.iconMuted.color : palette.foregroundMuted.color)
                     .rotationEffect(.degrees(expanded ? 180 : 0))
                     .accessibilityHidden(true)
             }
@@ -41,10 +41,11 @@ enum ThreadListPriorityMenu {
         let disabled: Bool
     }
 
-    static func entries(canMarkAllRead: Bool, canClearRead: Bool) -> [Entry] {
-        [
-            Entry(id: "mark-all-read", title: "Mark all as read", systemImage: "envelope.open", disabled: !canMarkAllRead),
-            Entry(id: "clear-read", title: "Clear read threads", systemImage: "checkmark", disabled: !canClearRead),
+    /// "Mark all as read" in Korean is Web's (`ux.sidebar.markAllRead`). Web and RN have "Clear read threads" in English only.
+    static func entries(canMarkAllRead: Bool, canClearRead: Bool, locale: Locale = GoatL10n.activeLocale) -> [Entry] {
+        return [
+            Entry(id: "mark-all-read", title: GoatL10n.sourceText("Mark all as read", ko: "모두 읽음으로 표시", locale: locale), systemImage: "envelope.open", disabled: !canMarkAllRead),
+            Entry(id: "clear-read", title: GoatL10n.sourceText("Clear read threads", ko: "읽은 스레드 치우기", locale: locale), systemImage: "checkmark", disabled: !canClearRead),
         ]
     }
 }
@@ -73,7 +74,7 @@ struct ThreadListPriorityHeader: View {
             Menu {
                 // RN titles the menu "Priority" (`thread-list-v2-priority-header.tsx:95-99`).
                 Section(priorityTitle) {
-                    ForEach(ThreadListPriorityMenu.entries(canMarkAllRead: canMarkAllRead, canClearRead: canClearRead),
+                    ForEach(ThreadListPriorityMenu.entries(canMarkAllRead: canMarkAllRead, canClearRead: canClearRead, locale: effectiveLocale),
                             id: \.id) { entry in
                         Button(entry.title, systemImage: entry.systemImage) {
                             entry.id == "mark-all-read" ? onMarkAllRead() : onClearRead()
@@ -84,7 +85,9 @@ struct ThreadListPriorityHeader: View {
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(palette.iconMuted.color)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    // The label's line is 5pt under the middle of this header (16pt above it, 6pt below).
+                    .offset(y: 5)
                     .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
                     .contentShape(Rectangle())
             }
@@ -92,7 +95,7 @@ struct ThreadListPriorityHeader: View {
             // ellipsis (`thread-list-v2-priority-header.tsx:100-114`).
             .menuStyle(.button)
             .buttonStyle(.borderless)
-            .accessibilityLabel("Priority actions")
+            .accessibilityLabel(GoatL10n.sourceText("Priority actions", ko: "우선순위 작업", locale: effectiveLocale))
             .padding(.trailing, 8)
         }
     }
@@ -143,11 +146,11 @@ struct ThreadListPagingRow: View {
                     .accessibilityHint(
                         paging.loading || paging.failed ? ""
                             : (paging.hidden > 0
-                                ? "Show \(min(paging.hidden, ThreadListPartition.pageCount)) more"
-                                : "Show more")
+                                ? GoatL10n.sourceText("Show \(min(paging.hidden, ThreadListPartition.pageCount)) more")
+                                : GoatL10n.sourceText("Show more"))
                     )
             }
-            if paging.canShowLess { button("Show less", busy: false, action: onLess) }
+            if paging.canShowLess { button(GoatL10n.sourceText("Show less"), busy: false, action: onLess) }
         }
         .padding(.horizontal, 16)
         .padding(.top, 8)

@@ -1,5 +1,13 @@
 package si.goat.mobile.features.settings.pages
 
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.runtime.remember
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import si.goat.mobile.designsystem.theme.GoatAccessibilityColors
+import si.goat.mobile.designsystem.theme.GoatDiffColors
+import si.goat.mobile.designsystem.theme.GoatLayout
+import si.goat.mobile.designsystem.theme.GoatThemePaletteId
+import si.goat.mobile.designsystem.theme.GoatThemePalettes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,13 +37,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -44,11 +52,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.settings.SettingsColorScheme
 import si.goat.mobile.features.settings.SettingsThemePalette
+import si.goat.mobile.features.settings.localizedSettingsText
 
 /**
  * Extracted from SettingsAppearanceScreen.kt to stay under the 600-line file cap:
@@ -58,7 +68,7 @@ import si.goat.mobile.features.settings.SettingsThemePalette
 @Composable
 internal fun AppearanceSectionHeading(title: String) {
     Text(
-        text = title,
+        text = localizedSettingsText(title),
         style = MaterialTheme.typography.labelLarge,
         color = GoatTheme.colors.foregroundMuted,
         modifier = Modifier.padding(horizontal = 8.dp),
@@ -103,7 +113,7 @@ internal fun ColorSchemeModeCard(
                 }
             }
             Text(
-                text = scheme.label,
+                text = localizedSettingsText(scheme.label),
                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium),
                 color = colors.foreground,
                 maxLines = 1,
@@ -168,7 +178,7 @@ internal fun ThemePaletteCard(
                     accent = lightAccent,
                     selected = lightSelected,
                     isDarkOrb = false,
-                    a11y = "${option.label} Light",
+                    a11y = stringResource(R.string.b23_set_theme_light, option.label),
                     onClick = onSelectLight,
                 )
                 ThemePreviewOrb(
@@ -176,7 +186,7 @@ internal fun ThemePaletteCard(
                     accent = darkAccent,
                     selected = darkSelected,
                     isDarkOrb = true,
-                    a11y = "${option.label} Dark",
+                    a11y = stringResource(R.string.b23_set_theme_dark, option.label),
                     onClick = onSelectDark,
                 )
             }
@@ -231,6 +241,7 @@ private fun ThemePreviewOrb(
 @Composable
 internal fun TerminalAppearancePreview(fontSizePt: Double) {
     val colors = GoatTheme.colors
+    val inks = terminalPreviewInks(colors)
     val sizeSp = fontSizePt.toFloat().sp
     Surface(
         color = colors.terminalCanvas,
@@ -241,27 +252,27 @@ internal fun TerminalAppearancePreview(fontSizePt: Double) {
             Text(
                 "\u2192 goat git:(main) \u2717 vpr dev",
                 style = GoatTokens.MonoStyle.copy(fontSize = sizeSp, lineHeight = (fontSizePt * 1.35).sp),
-                color = colors.terminalForeground,
+                color = inks.text,
             )
             Text(
                 "VITE v7.1.1  ready in 214 ms",
                 style = GoatTokens.MonoStyle.copy(fontSize = sizeSp, lineHeight = (fontSizePt * 1.35).sp),
-                color = colors.statusOnline,
+                color = inks.success,
             )
             Text(
                 "Local: http://127.0.0.1:5173/",
                 style = GoatTokens.MonoStyle.copy(fontSize = sizeSp, lineHeight = (fontSizePt * 1.35).sp),
-                color = colors.terminalMuted,
+                color = inks.muted,
             )
             Text(
                 "\u2713 85 passed (85)",
                 style = GoatTokens.MonoStyle.copy(fontSize = sizeSp, lineHeight = (fontSizePt * 1.35).sp),
-                color = colors.statusOnline,
+                color = inks.success,
             )
             Text(
                 "READY watching for changes",
                 style = GoatTokens.MonoStyle.copy(fontSize = sizeSp, lineHeight = (fontSizePt * 1.35).sp),
-                color = colors.terminalForeground,
+                color = inks.text,
             )
         }
     }
@@ -364,8 +375,51 @@ internal fun AppearanceToggleRow(
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(label, style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
-            subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
+            subtitle?.let { Text(localizedSettingsText(it), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
         }
-        Switch(checked = checked, onCheckedChange = null)
+        SettingsSwitch(checked = checked, onCheckedChange = null)
     }
 }
+
+/** Red and green, or blue and orange, for removed and added lines; each choice shows its own colors. */
+@Composable
+internal fun DiffColorsRow(selected: GoatDiffColors, onSelect: (GoatDiffColors) -> Unit) {
+    val colors = GoatTheme.colors
+    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(stringResource(R.string.b25_look_diff), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+            Text(stringResource(R.string.b25_look_diff_detail), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+        }
+        Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            GoatDiffColors.entries.forEach { option ->
+                val shown = remember(colors, option) { GoatAccessibilityColors(diffColors = option).applyTo(GoatThemePalettes.tokensFor(GoatThemePaletteId.STOCK, colors.isDark)) }
+                val shape = RoundedCornerShape(GoatRadius.Segment)
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .border(GoatLayout.BorderWidth, if (option == selected) colors.foreground else colors.border, shape)
+                        .clip(shape)
+                        .selectable(selected = option == selected, role = Role.RadioButton) { onSelect(option) }
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    DiffSample("+ a", shown.diffAddForeground, shown.diffAddSurface)
+                    DiffSample("- b", shown.diffRemoveForeground, shown.diffRemoveSurface)
+                    Text(
+                        stringResource(if (option == GoatDiffColors.BLUE_ORANGE) R.string.b25_look_diff_blue_orange else R.string.b25_look_diff_red_green),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.foreground,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiffSample(text: String, ink: Color, surface: Color) = Text(
+    text,
+    modifier = Modifier.fillMaxWidth().background(surface).padding(horizontal = 6.dp, vertical = 2.dp).clearAndSetSemantics {},
+    style = GoatTokens.MonoStyle,
+    color = ink,
+)

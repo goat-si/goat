@@ -4,6 +4,7 @@ use goat2_contracts::{
     LogEvent, RequestId, RequestKind, RequestOutcome, SecretDelivery, ThreadCard, ThreadId,
     ThreadKind,
 };
+use goat2_host_ports::thread_rules::accepted_input;
 use serde_json::json;
 
 use crate::api::{Caller, ErrorCode, SurfaceError, SurfaceResult};
@@ -172,14 +173,9 @@ impl Host {
         thread: &ThreadId,
         key: &str,
     ) -> Result<Option<goat2_contracts::InputId>, Box<SurfaceResult>> {
-        Ok(self
-            .whole_log(thread)
-            .await?
-            .into_iter()
-            .find_map(|l| match l.event {
-                LogEvent::InputAccepted(i) if i.client_request_id == key => Some(i.input_id),
-                _ => None,
-            }))
+        let lines = self.whole_log(thread).await?;
+        let input = accepted_input(lines, |i| i.client_request_id == key);
+        Ok(input.map(|i| i.input_id))
     }
 
     pub fn is_caller_run_active(&self, caller: &Caller) -> bool {
@@ -282,6 +278,7 @@ impl Host {
                     ),
                 }
             }
+            RequestOutcome::Decided => self.run_there_result(thread_id, request_id).await,
             RequestOutcome::Decline => SurfaceResult::ok(json!({
                 "status": "declined",
                 "note": "The user declined. Do not ask in chat or another way; explain what is blocked and continue without it.",
@@ -295,6 +292,37 @@ impl Host {
                 "note": "The card closed. Ask again with a new clientRequestId only if the secret is still needed.",
             })),
         }
+    }
+
+    /// The person chose to run the step on the machine that has the Vault item.
+    async fn run_there_result(
+        &self,
+        thread_id: &ThreadId,
+        request_id: &RequestId,
+    ) -> SurfaceResult {
+        let lines = match self.whole_log(thread_id).await {
+            Ok(lines) => lines,
+            Err(e) => return *e,
+        };
+        let machine = lines.iter().rev().find_map(|l| match &l.event {
+            LogEvent::RequestResolved(r) if r.request_id == *request_id => {
+                goat2_host_mesh::remote_vault::host::run_there_machine(r.option_id.as_deref())
+                    .map(str::to_owned)
+            }
+            _ => None,
+        });
+        let Some(machine) = machine else {
+            return SurfaceResult::ok(json!({ "status": "cancelled" }));
+        };
+        let links = self.inner.mesh.pen_links();
+        let name = links
+            .and_then(|links| links.name_and_path(&machine))
+            .map_or_else(|| machine.clone(), |(name, _)| name);
+        SurfaceResult::ok(goat2_host_ports::mcp::remote_vault::run_there_result(
+            request_id.as_str(),
+            &machine,
+            &name,
+        ))
     }
 
     /// The caller's own child, or a refusal.

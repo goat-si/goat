@@ -1,10 +1,13 @@
 import Foundation
 
 extension NewTaskDraftViewModel {
+    var secretScope: String { "draft-task:\(draftId)" }
+
     /// Starts or queues the new thread following RN `NewTaskDraftScreen.handleStart` guard order.
     @discardableResult
     public func send() async -> GoatThreadRef? {
         guard await finishDraftSetup() else { return nil }
+        flow.applyProjectWorkspaceDefault(draftId)
         // Class 1: Silent returns (RN NewTaskDraftScreen.tsx:780-820).
         guard !draftId.isEmpty,
               let record = flow.store.record(draftId),
@@ -34,18 +37,20 @@ extension NewTaskDraftViewModel {
         }
         if record.attachments.count > maxAttachments {
             alert = NewTaskDraftAlert(
-                title: "Too many attachments",
-                message: "Remove attachments until there are at most \(maxAttachments)."
+                title: GoatL10n.sourceText("Too many attachments"),
+                message: GoatL10n.sourceText("Remove attachments until there are at most \(maxAttachments).")
             )
             return nil
         }
+
+        guard ComposerSecretState.shared.allowsText(trimmedText, in: secretScope) else { return nil }
 
         // Fleet path (RN #6520, NewTaskDraftScreen.tsx:874-876, 938-989).
         if let target = fleetTarget, let fleetClient {
             if let link = flow.activePullRequest(for: record) {
                 alert = NewTaskDraftAlert(
-                    title: "Could not check out PR #\(link.number)",
-                    message: "\(target.machineLabel) can only check out a pull request from one of its threads. Choose a branch or another machine."
+                    title: GoatL10n.sourceText("Could not check out PR #\(link.number)"),
+                    message: GoatL10n.sourceText("\(target.machineLabel) can only check out a pull request from one of its threads. Choose a branch or another machine.")
                 )
                 return nil
             }
@@ -88,7 +93,8 @@ extension NewTaskDraftViewModel {
         var record = record
         if let previous = record.pendingSubmission {
             do {
-                let committed = try await flow.client.newThreadEnqueueStatus(messageId: previous.messageId)
+                var committed = try await flow.client.newThreadEnqueueStatus(messageId: previous.messageId)
+                if committed == nil { committed = try await repeatedStart(previous, environmentID: project.environmentId) }
                 // Read the draft again: it may have changed while the outbox answered.
                 guard let latest = flow.store.record(draftId) else {
                     isSubmitting = false
@@ -97,12 +103,26 @@ extension NewTaskDraftViewModel {
                 record = latest
                 if let committed {
                     let unchanged = previous.isUnchanged(in: record)
+                    if unchanged, previous.hasOtherSettings(than: record) {
+                        // The thread has the settings of the first tap. Deleting the draft would drop the new ones unseen.
+                        flow.store.abandonSubmission(draftId, messageId: previous.messageId)
+                        syncFromStore()
+                        isSubmitting = false
+                        alert = NewTaskDraftAlert(
+                            title: GoatL10n.sourceText("This task was already sent", ko: "이미 보낸 작업입니다"),
+                            message: GoatL10n.sourceText(
+                                "It uses the settings from before your last change. Send again to start another one with the new settings.",
+                                ko: "마지막으로 변경하기 전 설정으로 시작됩니다. 새 설정으로 하나 더 시작하려면 다시 보내세요."
+                            )
+                        )
+                        return nil
+                    }
                     guard flow.store.completeSubmission(draftId, messageId: previous.messageId) else {
                         // The finished message could not be cleared; sending again would reuse its id.
                         isSubmitting = false
                         alert = NewTaskDraftAlert(
-                            title: "Could not queue task",
-                            message: flow.store.lastWriteError ?? "The task could not be saved to the outbox."
+                            title: GoatL10n.sourceText("Could not queue task"),
+                            message: flow.store.lastWriteError ?? GoatL10n.sourceText("The task could not be saved to the outbox.")
                         )
                         return nil
                     }
@@ -121,8 +141,8 @@ extension NewTaskDraftViewModel {
             } catch {
                 isSubmitting = false
                 alert = NewTaskDraftAlert(
-                    title: "Could not queue task",
-                    message: Self.resolvedErrorMessage(error, fallback: "The task could not be saved to the outbox.")
+                    title: GoatL10n.sourceText("Could not queue task"),
+                    message: Self.resolvedErrorMessage(error, fallback: GoatL10n.sourceText("The task could not be saved to the outbox."))
                 )
                 return nil
             }
@@ -151,8 +171,8 @@ extension NewTaskDraftViewModel {
         } catch {
             isSubmitting = false
             alert = NewTaskDraftAlert(
-                title: "Could not queue task",
-                message: Self.resolvedErrorMessage(error, fallback: "The task could not be saved to the outbox.")
+                title: GoatL10n.sourceText("Could not queue task"),
+                message: Self.resolvedErrorMessage(error, fallback: GoatL10n.sourceText("The task could not be saved to the outbox."))
             )
             return nil
         }
@@ -178,7 +198,7 @@ extension NewTaskDraftViewModel {
         )
 
         do {
-            let ref = try await flow.client.enqueueNewThread(request)
+            let ref = try await start(request)
             isSubmitting = false
             flow.store.completeSubmission(draftId, messageId: pending.messageId)
             if !project.isScratch, project.id != newTaskNoProjectStartLocationID {
@@ -191,11 +211,43 @@ extension NewTaskDraftViewModel {
             onOpenThread(ref)
             return ref
         } catch {
+            if error is NewTaskStartRefused {
+                flow.store.abandonSubmission(draftId, messageId: pending.messageId)
+                syncFromStore()
+            }
             isSubmitting = false
             alert = NewTaskDraftAlert(
-                title: "Could not queue task",
-                message: Self.resolvedErrorMessage(error, fallback: "The task could not be saved to the outbox.")
+                title: GoatL10n.sourceText("Could not queue task"),
+                message: Self.resolvedErrorMessage(error, fallback: GoatL10n.sourceText("The task could not be saved to the outbox."))
             )
+            return nil
+        }
+    }
+
+    private func start(_ request: NewTaskEnqueueRequest) async throws -> GoatThreadRef {
+        guard let replay = flow.client as? any NewTaskStartReplayClient else { return try await flow.client.enqueueNewThread(request) }
+        let store = flow.store, draftId = draftId
+        return try await replay.enqueueNewThread(request) { params in
+            try store.recordStart(draftId, messageId: request.messageId, params: params, environmentID: request.environmentId)
+        }
+    }
+
+    /// Settles a start whose answer was lost by sending exactly that request again. Nil when nothing was sent, or when the
+    /// computer refused it: then the draft goes out as a new request. So does a draft that was moved to another computer or
+    /// project since, because the saved request names the folder, project and files of the first one. A request with a key
+    /// is repeated only while the draft still shows it.
+    private func repeatedStart(_ previous: NewTaskPendingSubmission, environmentID: String) async throws -> GoatThreadRef? {
+        guard previous.startEnvironmentID != nil, let replay = flow.client as? any NewTaskStartReplayClient else { return nil }
+        let hidesKey = previous.submittedText.map(ComposerSecretScanner.containsSecret) == true
+            && previous.submittedText != flow.store.record(draftId)?.text
+        guard previous.startParams != nil, !hidesKey, previous.startEnvironmentID == environmentID, previous.submittedSettings?.projectId == flow.store.record(draftId)?.projectId else {
+            flow.store.abandonSubmission(draftId, messageId: previous.messageId)
+            return nil
+        }
+        do {
+            return try await replay.replayNewThread(previous, environmentID: environmentID)
+        } catch is NewTaskStartRefused {
+            flow.store.abandonSubmission(draftId, messageId: previous.messageId)
             return nil
         }
     }
@@ -207,14 +259,25 @@ extension NewTaskDraftViewModel {
         guard flow.isSettingUp(draftId) else { return true }
         isSubmitting = true
         defer { isSubmitting = false }
+        let before = flow.store.record(draftId)
         await flow.finishAttaching(draftId: draftId)
+        if let after = flow.store.record(draftId), after.environmentId != before?.environmentId {
+            // The default machine opened after the tap, so the person has not seen where this starts.
+            let message = isScratchDraft
+                ? GoatL10n.sourceText("It now starts with no project on \(resolvedMachineLabel). Send again to start it there.")
+                : GoatL10n.sourceText("It now starts in \(resolvedProjectLabel) on \(resolvedMachineLabel). Send again to start it there.")
+            alert = NewTaskDraftAlert(
+                title: GoatL10n.sourceText("This task moved"), message: message
+            )
+            return false
+        }
         let number = flow.pullRequestLinks[draftId]?.number
         guard await flow.finishPullRequestLookup(draftId: draftId) else {
             alert = NewTaskDraftAlert(
-                title: number.map { "Could not load PR #\($0)" } ?? "Could not load the pull request",
+                title: number.map { GoatL10n.sourceText("Could not load PR #\($0)") } ?? GoatL10n.sourceText("Could not load the pull request"),
                 message: flow.isPullRequestPending(draftId)
-                    ? "Reconnect the machine and send again. Your message is still in this draft."
-                    : "Your message is still in this draft. Send again to start from your default branch."
+                    ? GoatL10n.sourceText("Reconnect the machine and send again. Your message is still in this draft.")
+                    : GoatL10n.sourceText("Your message is still in this draft. Send again to start from your default branch.")
             )
             return false
         }
@@ -229,14 +292,14 @@ extension NewTaskDraftViewModel {
             return Self.checkedOut(branch: prepared.branch, path: prepared.worktreePath)
         }
         func refuse(_ message: String) -> NewTaskWorkspaceSelection? {
-            alert = NewTaskDraftAlert(title: "Could not check out PR #\(link.number)", message: message)
+            alert = NewTaskDraftAlert(title: GoatL10n.sourceText("Could not check out PR #\(link.number)"), message: message)
             return nil
         }
         guard isEnvironmentConnected else {
-            return refuse("Reconnect the machine and send again. Your message is still in this draft.")
+            return refuse(GoatL10n.sourceText("Reconnect the machine and send again. Your message is still in this draft."))
         }
         guard let ops = flow.client as? any GoatGitAndWorkspaceOpsClientProtocol else {
-            return refuse("This machine cannot check out pull requests.")
+            return refuse(GoatL10n.sourceText("This machine cannot check out pull requests."))
         }
         let outcome: GitPreparePullRequestThreadOutcome
         do {
@@ -244,13 +307,13 @@ extension NewTaskDraftViewModel {
                 environmentID: project.environmentId, cwd: project.workspaceRoot, reference: url, mode: .worktree, threadID: nil
             )
         } catch {
-            return refuse(Self.resolvedErrorMessage(error, fallback: "The pull request could not be checked out."))
+            return refuse(Self.resolvedErrorMessage(error, fallback: GoatL10n.sourceText("The pull request could not be checked out.")))
         }
         // Nothing starts for a draft that was discarded or pointed elsewhere while the host worked.
         guard let current = flow.store.record(draftId), flow.activePullRequest(for: current) == link else { return nil }
         guard outcome.isOnPullRequestHead,
               let path = outcome.worktreePath?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty else {
-            return refuse("The PR worktree could not advance to the latest commit. Your message is still in this draft.")
+            return refuse(GoatL10n.sourceText("The PR worktree could not advance to the latest commit. Your message is still in this draft."))
         }
         return Self.checkedOut(branch: outcome.branch, path: path)
     }

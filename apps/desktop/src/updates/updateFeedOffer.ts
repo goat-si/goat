@@ -8,7 +8,7 @@ import {
   resolveArtifactFileName, validateFeedUrl, type ValidateFeedUrlOptions,
 } from "./updateIntegrity.ts";
 import type { UpdateInfo } from "./UpdaterPort.ts";
-import { parseDeltaFromManifest, type DeltaOffer } from "./deltaOta.ts";
+import { parseDeltaFromManifest, type DeltaOffer } from "./legacyDeltaG2d1.ts";
 
 export interface PendingOffer {
   readonly version: string;

@@ -336,7 +336,7 @@ async fn p3d_push_over_loopback_http() {
         addr,
         Method::POST,
         "/v1/push/notify",
-        vec![b' '; 9 << 10],
+        vec![b' '; 65 << 10],
         &auth(host_ent.clone()),
     )
     .await;

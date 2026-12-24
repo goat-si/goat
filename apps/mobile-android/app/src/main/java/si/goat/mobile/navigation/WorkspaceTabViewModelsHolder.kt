@@ -1,6 +1,7 @@
 package si.goat.mobile.navigation
 
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
+import si.goat.mobile.preview.PreviewGoatCoreClient
 import si.goat.mobile.features.liveview.overlay.wave11fServicesFor
 import androidx.lifecycle.ViewModel
 import kotlinx.coroutines.CoroutineScope
@@ -18,6 +19,7 @@ import si.goat.mobile.features.bots.tab.BotsTabState
 import si.goat.mobile.features.inbox.InboxBiometricAuthorizer
 import si.goat.mobile.features.inbox.InboxViewModel
 import si.goat.mobile.features.library.memory.LibraryViewModel
+import si.goat.mobile.features.threads.ThreadsListClient
 import si.goat.mobile.features.threads.list.ThreadsTabFilterState
 import si.goat.mobile.features.threads.list.ThreadsViewModel
 
@@ -74,12 +76,14 @@ internal class WorkspaceTabViewModelsHolder : ViewModel() {
 
     /**
      * Unsent thread drafts of this core client, kept above activity recreation (rotation, a theme change) like RN's
-     * draft store, which lives for the app session (App.tsx:323; pass-13 N14-308). A new client starts empty.
+     * draft store, which lives for the app session (App.tsx:323; pass-13 N14-308). The real client's drafts are also saved
+     * for the next start; the demo client's are not.
      */
     fun draftStore(coreClient: GoatCoreClient): ThreadDraftStore {
         drafts?.takeIf { draftClient === coreClient }?.let { return it }
         draftClient = coreClient
-        return ThreadDraftStore().also { drafts = it }
+        val store = if (coreClient is PreviewGoatCoreClient) ThreadDraftStore(persistence = null) else ThreadDraftStore.forProcess()
+        return store.also { drafts = it }
     }
 
     private var activeNavigator: GoatNavigator? = null
@@ -104,7 +108,12 @@ internal class WorkspaceTabViewModelsHolder : ViewModel() {
         }
         navigationClient = client
         previewDemo = demo
-        return GoatNavigator(state, registry).also { activeNavigator = it }
+        val metadata = (client as? ThreadsListClient)?.threadsListMetadata
+        state.botChatOf = { ref -> botChatOf(ref, client.workspace.value, metadata?.value.orEmpty()) }
+        return GoatNavigator(state, registry).also {
+            it.machineOf = client::pairedMachineId
+            activeNavigator = it
+        }
     }
 
     var appIsActive: () -> Boolean = { false }

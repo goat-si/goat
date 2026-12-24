@@ -4,6 +4,7 @@
 // - each popout attached to idle memory reclaim and registered with SecretCaptureGuard (without holding a hidden main
 //   window unthrottled: popouts own their own host WS and outbox adoption runs over IPC),
 // - the cards key the web client uses for a thread (threadOpenKey), so a notification click finds a popped-out thread.
+import { GOAT_THREAD_LINK_PREFIX, type DesktopThreadDeepLink } from "../app/deepLinks.ts";
 import type {
   BackgroundThrottleReason,
   BackgroundThrottlingWebContentsLike,
@@ -36,6 +37,8 @@ export interface ThreadPopoutRef {
   readonly surface?: PopoutSurfaceKind;
   readonly environmentId?: string;
   readonly targetPath?: string;
+  /** The line a file window opens at. */
+  readonly line?: number;
   readonly terminalId?: string;
   readonly diffScope?: PopoutDiffScope;
   readonly baseRef?: string;
@@ -145,11 +148,14 @@ export function parseThreadPopoutRef(raw: unknown): ThreadPopoutRef | null {
   if (surface === "file") {
     const targetPath = record["targetPath"];
     if (!validTargetPath(targetPath)) return null;
+    const line = record["line"] ?? undefined;
+    if (line !== undefined && !(typeof line === "number" && Number.isInteger(line) && line > 0 && line < 1e9)) return null;
     return {
       ...base,
       surface: "file",
       ...(environmentId !== undefined ? { environmentId } : {}),
       targetPath,
+      ...(line !== undefined ? { line } : {}),
     };
   }
 
@@ -206,6 +212,25 @@ export function parseThreadPopoutRef(raw: unknown): ThreadPopoutRef | null {
   };
 }
 
+/** A handed right panel tab is one surface's JSON; the main page checks it (apps/web rightPanel/panelHandoff.ts). */
+const MAX_PANEL_TAB_LENGTH = 16_384;
+
+/** What a popout's close request asks besides closing. With dock, link shows the thread in the main window, with the right
+ * panel tab the popout handed over; keepOpen (only with it) leaves the popout. */
+export function parsePopoutDock(raw: unknown, ref: ThreadPopoutRef): { readonly keepOpen: boolean; readonly link: DesktopThreadDeepLink | null } {
+  const { dock, keepOpen, panelTab } = raw as Record<string, unknown>;
+  if (dock !== true) return { keepOpen: false, link: null };
+  return {
+    keepOpen: keepOpen === true,
+    link: {
+      kind: "thread",
+      threadId: threadOpenKey(ref),
+      url: GOAT_THREAD_LINK_PREFIX + encodeURIComponent(ref.threadId),
+      ...(typeof panelTab === "string" && panelTab.length <= MAX_PANEL_TAB_LENGTH ? { panelTab } : {}),
+    },
+  };
+}
+
 const finite = (value: unknown, min: number, max: number): value is number =>
   typeof value === "number" && Number.isFinite(value) && value >= min && value <= max;
 
@@ -242,6 +267,11 @@ export function threadPopoutKey(ref: ThreadPopoutRef): string {
     ref.environmentId ?? DEFAULT_SURFACE_ENVIRONMENT_ID,
     ref.targetPath ?? "",
     ref.terminalId ?? "",
+    // Another line, turn or comparison is another view: focusing the window that has the old one would not show it.
+    ref.line ?? "",
+    ref.diffScope ?? "",
+    ref.turnId ?? "",
+    ref.baseRef ?? "",
   ]);
 }
 
@@ -263,6 +293,7 @@ export function threadPopoutUrl(applicationUrl: string, ref: ThreadPopoutRef): s
     params.set("surface", ref.surface);
     if (ref.environmentId !== undefined) params.set("env", ref.environmentId);
     if (ref.targetPath !== undefined) params.set("path", ref.targetPath);
+    if (ref.line !== undefined) params.set("line", String(ref.line));
     if (ref.terminalId !== undefined) params.set("terminalId", ref.terminalId);
     if (ref.diffScope !== undefined) params.set("scope", ref.diffScope);
     if (ref.baseRef !== undefined) params.set("baseRef", ref.baseRef);

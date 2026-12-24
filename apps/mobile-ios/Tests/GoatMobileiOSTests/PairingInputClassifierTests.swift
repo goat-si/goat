@@ -68,8 +68,6 @@ final class PairingInputClassifierTests: XCTestCase {
     func testFormDecodingAndDefaultPorts() {
         XCTAssertEqual(PairingAddress.parse("https://hub.example.com/#token=a+b").code, "a b")
         XCTAssertEqual(PairingAddress.parse("https://hub.example.com:443/#token=x").host, "https://hub.example.com")
-        XCTAssertEqual(PairingAddress.build(host: "https://hub.example.com:443", code: "abc"), "https://hub.example.com/#token=abc")
-        XCTAssertEqual(PairingAddress.build(host: "hub.example.com", code: "a b"), "https://hub.example.com/#token=a+b")
     }
 
     func testRejectedInputCopyIsFixedAndNeverEchoesInput() {
@@ -84,11 +82,6 @@ final class PairingInputClassifierTests: XCTestCase {
 
     // pairing.ts:46-97.
     func testAddressAndCodeHelpers() {
-        XCTAssertTrue(PairingAddress.looksLikeGoat2Pairing(host: "192.168.1.4:47021", code: "x"))
-        XCTAssertTrue(PairingAddress.looksLikeGoat2Pairing(host: "hub", code: "123 456"))
-        XCTAssertFalse(PairingAddress.looksLikeGoat2Pairing(host: "192.168.1.4:3773", code: "abcd"))
-        XCTAssertEqual(PairingAddress.build(host: "192.168.1.4:3773", code: "abc"), "http://192.168.1.4:3773/#token=abc")
-        XCTAssertEqual(PairingAddress.build(host: "hub.example.com?x=1", code: "abc"), "https://hub.example.com/#token=abc")
         XCTAssertEqual(PairingAddress.parse("https://hub.example.com/path?token=q#token=h").code, "h")
     }
 
@@ -103,26 +96,5 @@ final class PairingInputClassifierTests: XCTestCase {
         XCTAssertEqual(PairingCopy.notPaired(reason: "anything", isOffline: true).message, "This phone is offline. Connect to Wi-Fi or cellular, then try again.")
         XCTAssertEqual(PairingCopy.refusal("declined"), "Pairing was declined on the machine.")
         XCTAssertEqual(PairingCopy.formatCode("482913"), "482 913")
-    }
-
-    // pairingDiagnostics.ts:71-90 and pairingDiagnosticsCopy.ts.
-    func testDiagnosisStepsTailnetOfflineAndLocalNetwork() {
-        let tailnet = PairingDiagnosis.diagnose(host: "https://studio.tail1234.ts.net:3773", error: .environmentOffline(environmentID: "x"), isOffline: false)
-        XCTAssertEqual(tailnet.failedStep, .network)
-        XCTAssertTrue(tailnet.tailnet)
-        XCTAssertTrue(tailnet.copy(errorMessage: "e").hasPrefix("Can't reach the hub over Tailscale."))
-        XCTAssertTrue(PairingDiagnosis.diagnose(host: "100.101.1.2:3773", error: .rpcFailure(message: "x"), isOffline: false).tailnet)
-
-        let offline = PairingDiagnosis.diagnose(host: "192.168.1.4", error: .rpcFailure(message: "x"), isOffline: true)
-        XCTAssertEqual(offline.failedStep, .network)
-        XCTAssertEqual(offline.copy(errorMessage: "e"), "This phone is offline. Connect to Wi\u{2011}Fi or cellular, then try again.")
-
-        let lan = PairingDiagnosis.diagnose(host: "192.168.1.4:3773", error: .environmentOffline(environmentID: "x"), isOffline: false)
-        XCTAssertTrue(lan.suggestsLocalNetworkSettings)
-        XCTAssertEqual(lan.steps.map(\.state), [.failed, .unchecked, .unchecked])
-
-        let token = PairingDiagnosis.diagnose(host: "192.168.1.4", error: .authExpired(environmentID: "x"), isOffline: false)
-        XCTAssertEqual(token.steps.map(\.state), [.passed, .passed, .failed])
-        XCTAssertEqual(PairingDiagnosis.diagnose(host: "h", error: .invalidPairingInput(reason: "r"), isOffline: false).copy(errorMessage: "raw"), "raw")
     }
 }

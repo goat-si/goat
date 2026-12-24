@@ -3,11 +3,14 @@
 use super::{SlackBridgeEvent as Sbe, agent as ag, *};
 use crate::bot::untrusted::frame_channel_inbound;
 use crate::channels::attachments::{HostAttachmentStageSink, staging_dir_for_host};
-use crate::core::commands::{AgentSendError as SendErr, send_with_agent_attachments};
+use crate::core::actor::InputAck;
+use crate::core::commands::{AgentSendError as SendErr, ask_answered, send_with_agent_attachments};
 use goat2_contracts::{AppEventProvider, ChatAttachment, limits::BLOB_THRESHOLD_BYTES as CAP};
 use goat2_host_channels::app_event_sink::AppEventEnvelope;
+use goat2_host_channels::slack_agent::live::SlackMessage;
 pub(crate) use goat2_host_channels::slack_bridge::conversation_of;
 use goat2_host_channels::slack_bridge::inbound_event;
+use goat2_host_channels::unified_runtime::AcceptedInbound;
 use goat2_host_channels::{slack_attachments_extract as ext, slack_oauth as oauth};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::task::spawn_blocking as bg;
@@ -247,6 +250,7 @@ async fn go(h: &Host, rt: &Rt, tid: &ThreadId, m: Meta<'_>, ea: (&Ev, &Acc), ba:
     let addr = conversation_of(ev).1;
     let target = oauth::slack_agent_target(cid, ev, &addr);
     rt.agent.note_inbound(tid.as_str(), target.clone());
+    let since_ms = now_ms();
     let key = format!("slack:{cid}:{mk}");
     let ceil = acc.effective_runtime_mode.clone();
     let mk_in = |text, attachments| NewInput {
@@ -266,7 +270,27 @@ async fn go(h: &Host, rt: &Rt, tid: &ThreadId, m: Meta<'_>, ea: (&Ev, &Acc), ba:
         target_boundary: None,
         model_override: None,
     };
-    let send = |inp: NewInput| ask(h, tid, |tx| Msg::InputWithCeiling(inp, ceil.clone(), tx));
+    // Before the Hub receipt, which on a bot's thread waits for the whole turn.
+    let answered = |ack: &InputAck| {
+        let accepted = AcceptedInbound {
+            thread: tid,
+            repeated: ack.repeated,
+            running: h.runtime_of(tid).is_some_and(|r| r.busy),
+        };
+        let message = SlackMessage {
+            thread: tid,
+            target: target.clone(),
+            text: &ev.text,
+            linked: acc.linked,
+            since_ms,
+            created,
+        };
+        super::live(h, rt).follow_accepted(accepted, message);
+    };
+    let send = |inp: NewInput| {
+        let make = |tx| Msg::InputWithCeiling(inp, ceil.clone(), tx);
+        ask_answered(h, tid, make, answered)
+    };
     let res = if atts.is_empty() {
         let f = send(mk_in(text, Vec::new()));
         f.await.map_err(SendErr::Refused)
@@ -281,13 +305,7 @@ async fn go(h: &Host, rt: &Rt, tid: &ThreadId, m: Meta<'_>, ea: (&Ev, &Acc), ba:
         r
     };
     match res {
-        Ok(_) => {
-            if created {
-                ag::rename_session(rt, &target, ev.lease_seq, &ev.text);
-            }
-            ag::respin_status(rt, tid.as_str());
-            Ok(true)
-        }
+        Ok(_) => Ok(true),
         Err(SendErr::Refused(r)) if r.code == Reason::NotAllowed => {
             notice(rt, cid, ev.lease_seq, mk, addr, DENY)
                 .await
@@ -515,10 +533,7 @@ pub(crate) async fn scan_thread(h: &Host, rt: &Rt, thread_id: &str) {
             rt.flush.notify_one();
             return;
         }
-        if let Some(started) = scan.run_started {
-            let active = started || card.as_ref().is_some_and(|c| c.active_run_id.is_some());
-            ag::run_changed(h, rt, &conv.thread_id, active);
-        }
+        rt.live.outbox_read(&tid, last);
         for req_id in &scan.resolved {
             ag::request_resolved(rt, &conv.connection_id, seq, req_id.as_str());
         }

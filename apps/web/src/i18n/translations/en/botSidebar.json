@@ -58,6 +58,7 @@
   "botSidebar.pinnedLabel": "Pinned bots",
   "botSidebar.pinnedShowLess": "Show less",
   "botSidebar.pinnedShowMore": "Show {count} more",
+  "botSidebar.proactiveUnread": "New proactive update",
   "botSidebar.returnDismiss": "Dismiss",
   "botSidebar.returnTo": "Back to {name}",
   "botSidebar.returnToLabel": "Back to the {name} chat",

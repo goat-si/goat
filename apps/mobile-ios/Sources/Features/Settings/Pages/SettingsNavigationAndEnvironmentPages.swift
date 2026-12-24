@@ -164,7 +164,17 @@ public struct SettingsEnvironmentControlsPage: View {
                     .listRowBackground(palette.card.color)
             }
         } else {
-            if !model.canWriteSettings {
+            if model.isComputerOnly {
+                Section {
+                    Text(SettingsL10n.pair(
+                        en: "These settings are read-only here. Change them in GOAT on the computer.",
+                        ko: "여기서는 읽기만 할 수 있습니다. 컴퓨터의 GOAT에서 변경하세요.", locale: effectiveLocale
+                    ))
+                    .font(.footnote)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .listRowBackground(palette.card.color)
+                }
+            } else if !model.canWriteSettings {
                 Section {
                     Text("This phone has read-only access for settings on the selected computer.")
                         .font(.footnote)

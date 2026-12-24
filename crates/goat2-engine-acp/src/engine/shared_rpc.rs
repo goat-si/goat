@@ -266,6 +266,10 @@ impl Shared {
                 if let Some((turn_id, seq)) = current
                     && prompt_id.is_none_or(|id| id == prompt_id_of(&turn_id, seq))
                 {
+                    emit(
+                        self,
+                        crate::usage_limit::rate_limited_event(reset_at.as_deref()),
+                    );
                     self.settle_with_options(
                         &turn_id,
                         seq,

@@ -49,6 +49,7 @@ enum LiveGoatCoreClientFeedProjection {
         let requestLookup = buildRequestLookup(from: rawEntries)
         let finishedRunIDs = collectFinishedRunIDs(from: rawEntries)
         let checkpointsByRunID = collectCheckpointsByRunID(from: rawEntries)
+        let runFacts = runFacts(lines: rawEntries, ownLines: Array(rawEntries.dropFirst(inheritedEntries.count)))
 
         var entries: [ThreadFeedSourceEntry] = []
         entries.reserveCapacity(rawEntries.count)
@@ -89,6 +90,10 @@ enum LiveGoatCoreClientFeedProjection {
                 case "interrupted", "cancelled": latestRunStatus = .interrupted
                 default: latestRunStatus = .completed
                 }
+                if let end = runEndActivity(entry, runID: finishedID ?? activeRunID, date: activityDate, facts: runFacts),
+                   seenEntryIDs.insert(end.id).inserted {
+                    entries.append(.activity(end))
+                }
                 if finishedID == nil || activeRunID == nil || activeRunID == finishedID {
                     activeRunID = nil
                 }
@@ -122,7 +127,7 @@ enum LiveGoatCoreClientFeedProjection {
                     ),
                     inputAttribution: resolved.attribution,
                     scheduledTaskId: resolved.scheduledTaskId
-                )
+                ).sent(byThread: LiveGoatCoreClientProjections.recordedSender(entry, attribution: resolved.attribution, inherited: nil))
                 let intent = Self.projectedUserIntent(entry["mode"] as? String ?? entry["inputIntent"] as? String)
                 entries.append(.message(ThreadFeedMessage(
                     item: item, runID: runID, intent: intent, createdAt: activityDate, updatedAt: entryUpdatedAt ?? activityDate
@@ -152,7 +157,7 @@ enum LiveGoatCoreClientFeedProjection {
                     ),
                     inputAttribution: resolved.attribution,
                     scheduledTaskId: resolved.scheduledTaskId
-                )
+                ).sent(byThread: LiveGoatCoreClientProjections.recordedSender(entry, attribution: resolved.attribution, inherited: inherited))
                 guard !item.body.isEmpty || !item.attachments.isEmpty else { continue }
                 let intent = Self.projectedUserIntent(entry["inputIntent"] as? String ?? entry["mode"] as? String)
                 entries.append(.message(ThreadFeedMessage(
@@ -202,6 +207,7 @@ enum LiveGoatCoreClientFeedProjection {
                     contextRecordsByInputID: contextRecordsByInputID,
                     messagesByID: messagesByID,
                     requestLookup: requestLookup,
+                    currentPreparationID: index < inheritedEntries.count ? nil : runFacts.currentPreparationID,
                     seenEntryIDs: &seenEntryIDs,
                     entries: &entries
                 )
@@ -270,7 +276,10 @@ enum LiveGoatCoreClientFeedProjection {
             if let rid = latestRunID, finishedRunIDs.contains(rid) { return false }
             return true
         }()
-        let latestRun: ThreadFeedRun? = latestRunID.map { rid in
+        // The setup card waits for this. The run has no ID, so nothing can stop or steer it as one.
+        let preparing = runFacts.isPreparingWorkspace && !hasActiveUnfinishedRun
+            ? ThreadFeedRun(runID: "", status: .preparing, startedAt: nil, completedAt: nil, turnEnded: false) : nil
+        let latestRun: ThreadFeedRun? = preparing ?? latestRunID.map { rid in
             let isRunStillActive = activeRunID == rid || (hasActiveUnfinishedRun && !finishedRunIDs.contains(rid))
             let status: ThreadFeedRunStatus = isRunStillActive ? .running : latestRunStatus
             return ThreadFeedRun(
@@ -395,7 +404,10 @@ enum LiveGoatCoreClientFeedProjection {
             }
         }
         for (rid, checkpoint) in checkpointsByRunID {
-            guard let idx = lastAssistantIndexByRun[rid], case .message(let msg) = entries[idx] else { continue }
+            guard let idx = lastAssistantIndexByRun[rid], case .message(let msg) = entries[idx] else {
+                attachToRunEnd(checkpoint, runID: rid, in: &entries)
+                continue
+            }
             entries[idx] = .message(ThreadFeedMessage(
                 item: msg.item,
                 runID: msg.runID,
@@ -408,6 +420,20 @@ enum LiveGoatCoreClientFeedProjection {
                 attachmentCount: msg.attachmentCount
             ))
         }
+    }
+
+    /// A run that was stopped or failed before any reply keeps its changed files under the row that says how it ended
+    /// (`RunEndChangedFilesRow.tsx`).
+    private static func attachToRunEnd(_ checkpoint: ThreadFeedCheckpoint, runID: String, in entries: inout [ThreadFeedSourceEntry]) {
+        let index = entries.lastIndex { entry in
+            guard case .activity(let activity) = entry, activity.runID == runID else { return false }
+            return activity.id == "run-end:\(runID)" || (activity.kind == .error && activity.lifecycle == .failed)
+        }
+        guard let index, case .activity(var activity) = entries[index] else { return }
+        var extras = activity.extras ?? ThreadFeedActivityExtras()
+        extras.checkpoint = checkpoint
+        activity.extras = extras
+        entries[index] = .activity(activity)
     }
 
     static func appendDeferredFoldMarkers(
@@ -564,13 +590,14 @@ extension LiveThreadRuntimeStore {
     /// Item types the feed draws as work rows. Messages, plans and requests have their own live paths.
     static let runningToolTypes: Set<String> = [
         "command_execution", "file_change", "file_search", "web_search", "dynamic_tool", "tool_call", "screen_cell",
-        "subagent", "todo_list",
+        "subagent", "todo_list", "compaction",
     ]
     static let maxCompletedToolsKept = 8
 
     /// Applies one log line or `item.started` to the running set (RN `applyThreadLines`, `threadProjection.ts:685-730`).
     func trackRunningToolLocked(_ line: [String: Any], lineType: String, threadKey: String) {
         if lineType == "run.finished" {
+            _ = endReasoningLocked(lineType, itemID: nil, type: nil, runID: line["runId"] as? String, threadKey: threadKey)
             guard let runID = line["runId"] as? String, var tools = runningToolsByEnvThread[threadKey] else { return }
             let ended = Set(tools.values.filter { $0.runID == nil || $0.runID == runID }.map(\.itemID))
             tools = tools.filter { !ended.contains($0.key) }
@@ -585,6 +612,7 @@ extension LiveThreadRuntimeStore {
         item["id"] = itemID
         let runID = (item["runId"] as? String)?.feedTrimmedNonEmpty ?? (line["runId"] as? String)?.feedTrimmedNonEmpty
         let known = runningToolsByEnvThread[threadKey]?[itemID]
+            ?? endReasoningLocked(lineType, itemID: itemID, type: item["type"] as? String, runID: runID, threadKey: threadKey)
 
         if lineType == "item.completed" {
             // A later run may reuse an item id, so only the item's own run completes it.
@@ -594,7 +622,7 @@ extension LiveThreadRuntimeStore {
                 runningToolsByEnvThread[threadKey]?.removeValue(forKey: itemID)
                 return
             }
-            runningToolsByEnvThread[threadKey]?[itemID] = LiveRunningToolItem(
+            runningToolsByEnvThread[threadKey, default: [:]][itemID] = LiveRunningToolItem(
                 itemID: itemID, runID: known.runID ?? runID, startedAt: known.startedAt, order: known.order,
                 completedSeq: seq, item: item
             )
@@ -606,7 +634,9 @@ extension LiveThreadRuntimeStore {
             }
             return
         }
-        guard Self.runningToolTypes.contains(((item["type"] as? String) ?? "").lowercased()),
+        let type = ((item["type"] as? String) ?? "").lowercased()
+        // The host tells about a provider retry as a running error item, and about its end as a line of the log.
+        guard Self.runningToolTypes.contains(type) || (type == "error" && item["retry"] is [String: Any]),
               known?.completedSeq == nil || known?.runID != runID else { return }
         runningToolOrder &+= 1
         runningToolsByEnvThread[threadKey, default: [:]][itemID] = LiveRunningToolItem(
@@ -619,6 +649,7 @@ extension LiveThreadRuntimeStore {
     func dropRunningToolsLocked(where matches: (String) -> Bool) {
         runningToolsByEnvThread = runningToolsByEnvThread.filter { !matches($0.key) }
         toolOutputs.remove { matches($0.threadKey) }
+        reasoning.forget { matches($0.threadKey) }
     }
 
     func migrateRunningToolsLocked(from nodeID: String, to transportEnv: String) {
@@ -630,13 +661,15 @@ extension LiveThreadRuntimeStore {
             current.merging(moved) { kept, _ in kept }
         }
         toolOutputs.rename(renamed)
+        reasoning.rename(renamed)
     }
 
-    /// The thread's running tools in start order, each command with the output received so far.
+    /// The thread's running items in start order: tools, each command with the output received so far, and live reasoning.
     func runningToolItems(environmentID: String, rawThreadID: String) -> [LiveRunningToolItem] {
         lock.withLock {
             let key = canonicalThreadTargetLocked(environmentID: environmentID, rawThreadID: rawThreadID).threadKey
-            return (runningToolsByEnvThread[key] ?? [:]).values.sorted { $0.order < $1.order }.map { tool in
+            let items = Array((runningToolsByEnvThread[key] ?? [:]).values) + reasoningItemsLocked(threadKey: key)
+            return items.sorted { $0.order < $1.order }.map { tool in
                 guard tool.completedSeq == nil, (tool.item["type"] as? String)?.lowercased() == "command_execution",
                       let output = toolOutputs.buffers[.init(threadKey: key, itemID: tool.itemID)]?.text, !output.isEmpty else { return tool }
                 var item = tool.item
@@ -663,7 +696,8 @@ extension LiveThreadRuntimeStore {
     func toolOutput(environmentID: String, rawThreadID: String, itemID: String) -> String? {
         lock.withLock {
             let key = canonicalThreadTargetLocked(environmentID: environmentID, rawThreadID: rawThreadID).threadKey
-            return toolOutputs.buffers[.init(threadKey: key, itemID: itemID)]?.text
+            let item = LiveToolOutputTable.Key(threadKey: key, itemID: itemID)
+            return toolOutputs.buffers[item]?.text ?? reasoning.texts.buffers[item]?.text
         }
     }
 

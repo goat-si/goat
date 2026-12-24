@@ -1,14 +1,12 @@
 // @ts-check
 // goat2/no-raw-host-wire-bypass: feature code reaches the host through HostClient / commandDispatch only.
 //
-// Under apps/web/src/features/ and apps/mobile/src/features/ (the feature units of the frontend lattice) a feature
+// Under apps/web/src/features/ (the feature units of the frontend lattice) a feature
 // must not open its own socket to a host (new WebSocket(...)) or import the command-channel transport under the host
-// client: the ws package, the client-runtime RPC session and protocol, the GOAT 2 and Pen wire codecs, the Pen socket
-// transports, the web host transport and the phone's Pen socket. Those paths skip the host client's reconnect,
-// ordering, fencing and tracing. HTTP helpers are a separate data plane and stay allowed: the client-runtime RPC
-// barrel is checked by imported name, so its HTTP exports (rpc/http.ts) pass and its session API does not. Type-only
-// imports are fine. forbiddenImports lists regular expressions over the import specifier (forward slashes); an entry
-// { module, allowNames } forbids every value import of the module except the listed names.
+// client: the ws package, the Pen wire codec, the Pen socket transports and the web host transport. Those paths skip the
+// host client's reconnect, ordering, fencing and tracing. Type-only imports are fine. forbiddenImports lists regular
+// expressions over the import specifier (forward slashes); an entry { module, allowNames } forbids every value import of
+// the module except the listed names.
 
 import { findVariable, memberPropertyName, staticString, unwrap } from "../lib/ast.js";
 import { isUnderPrefix, lintedPath, ruleOptions, skipsTests, STRING_LIST, toPosixPath } from "../lib/files.js";
@@ -16,29 +14,12 @@ import { isUnderPrefix, lintedPath, ruleOptions, skipsTests, STRING_LIST, toPosi
 /** @typedef {import("../lib/ast.js").AstNode} AstNode */
 /** @typedef {string | { module: string, allowNames?: string[] }} ForbiddenImport */
 
-/** The HTTP helpers the client-runtime RPC barrel re-exports from rpc/http.ts. */
-const RPC_HTTP_EXPORTS = [
-  "RemoteEnvironmentAuthFetchError",
-  "RemoteEnvironmentAuthTimeoutError",
-  "RemoteEnvironmentAuthUndeclaredStatusError",
-  "executeEnvironmentHttpRequest",
-  "layerRemoteHttpClient",
-  "makeEnvironmentHttpApiClient",
-  "makeEnvironmentHttpApiGroupClient",
-  "makeEnvironmentHttpApiUrlBuilder",
-];
-
 const DEFAULTS = {
-  paths: ["apps/web/src/features/", "apps/mobile/src/features/"],
+  paths: ["apps/web/src/features/"],
   forbiddenImports: /** @type {ForbiddenImport[]} */ ([
     "^(?:ws|isomorphic-ws)$",
-    { module: "^@goat2/client-runtime/rpc$", allowNames: RPC_HTTP_EXPORTS },
-    "^@goat2/client-runtime/rpc/",
-    "^@goat2/client-runtime/goat2/wire(?:\\.[cm]?[jt]s)?$",
     "^@goat2/pen-protocol/wire$",
     "^@goat2/pen-protocol/client/(?:websocket|pen-websocket|tunnel-client|relay-client|stream|race)$",
-    { module: "(?:^|/)packages/client-runtime/src/rpc(?:/index(?:\\.[cm]?[jt]s)?)?$", allowNames: RPC_HTTP_EXPORTS },
-    "(?:^|/)packages/client-runtime/src/(?:rpc/(?:client|session|protocol)|goat2/wire)(?:\\.[cm]?[jt]s)?$",
     "(?:^|/)host/(?:transport|wire|switchableTransport)(?:\\.[cm]?[jt]sx?)?$",
     "(?:^|/)connection/penSocket(?:\\.[cm]?[jt]sx?)?$",
   ]),

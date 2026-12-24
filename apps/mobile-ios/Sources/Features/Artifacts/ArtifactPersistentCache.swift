@@ -103,7 +103,7 @@ public final class RustCacheShellArtifactKVBackend: ArtifactKVStoreBackend, @unc
 
 /// Disk-backed offline artifact cache matching RN `apps/mobile/src/features/artifacts/artifactsCache.ts`:
 /// - Stored in Rust `CacheShellHandle` KV (`shell-store.sqlite`, namespace `"artifacts"`, 7-day TTL).
-/// - Bounds per environment: up to 32 details (LRU), up to 16 text blobs, each stored blob `<= 512 KiB`,
+/// - Bounds per environment: up to 32 details (LRU), up to 16 text blobs, each text `<= 1 MiB`,
 ///   and total stored text bytes per environment `<= 1 MiB`.
 /// - Complete list snapshots prune cached details/texts for artifacts deleted on the host; truncated
 ///   incomplete lists preserve unlisted cached entries.
@@ -113,7 +113,12 @@ public final class ArtifactPersistentCache: @unchecked Sendable {
     public static let defaultTTLMs: Int64 = 7 * 24 * 60 * 60 * 1_000
     public static let maxDetailsPerEnv = 32
     public static let maxTextsPerEnv = 16
-    public static let maxTextBytes = 512 * 1024
+    /// The text itself. Stored as JSON it can be longer.
+    public static let maxTextBytes = 1024 * 1024
+    /// Longer values are refused by the store (`cache_shell`, 4 MiB).
+    static let maxStoredBytes = 4 * 1024 * 1024
+    /// What an entry of an index without sizes can hold at most. Such an index is older than the present limit.
+    private static let unknownTextBytes = 512 * 1024
     public static let maxTotalTextBytesPerEnv = 1024 * 1024
 
     public struct CachedValue<T: Sendable>: Sendable {
@@ -388,11 +393,12 @@ public final class ArtifactPersistentCache: @unchecked Sendable {
         guard text.utf8.count <= Self.maxTextBytes else { return false }
         let env = StoredEnvelope(value: text, savedAtMs: nowMs)
         guard let data = try? JSONEncoder().encode(env),
-              data.count <= Self.maxTextBytes,
+              data.count <= Self.maxStoredBytes,
               let storedJSON = String(data: data, encoding: .utf8) else {
             return false
         }
-        let storedBytes = data.count
+        // The caps count the text, so one of the full size fits the total.
+        let storedBytes = text.utf8.count
         return lock.withLock {
             let key = textKey(environmentID, artifactID, versionID, contentSha256)
             var entries = readTextIndexLocked(environmentID: environmentID, nowMs: nowMs).filter { $0.key != key }
@@ -503,7 +509,7 @@ public final class ArtifactPersistentCache: @unchecked Sendable {
             return []
         }
         return idx.keys.enumerated().map { pos, key in
-            let size = (idx.sizes != nil && pos < idx.sizes!.count) ? idx.sizes![pos] : Self.maxTextBytes
+            let size = (idx.sizes != nil && pos < idx.sizes!.count) ? idx.sizes![pos] : Self.unknownTextBytes
             return (key: key, size: size)
         }
     }

@@ -61,6 +61,8 @@ export function shotItems() {
       urlsExpireAtMs: Date.now() + 3_600_000,
       resolution: i === 0 ? "2K" : undefined, quality: i === 0 ? "high" : undefined, outputFormat: i === 0 ? "png" : undefined,
       transparentBackground: i === 11 ? true : undefined,
+      // Has its source in the library, so the lightbox shows the Before / After control.
+      sourceItemId: i === 11 ? "ml_" + String(3).padStart(32, "0") : undefined,
     };
   });
 }
@@ -97,6 +99,17 @@ function frameSidebar(width: number): ((content: ReactNode) => ReactNode) | null
   return width < 900 ? null : (content) => content;
 }
 
+/** Waits until every picture on screen has loaded and the finite animations have ended, so a screenshot is stable. */
+async function settleScreen(): Promise<void> {
+  // Pictures below the view are lazy and never load, so only the ones on screen count.
+  const onScreen = (img: HTMLImageElement) => {
+    const box = img.getBoundingClientRect();
+    return box.bottom > 0 && box.top < window.innerHeight;
+  };
+  await expect.poll(() => [...document.images].filter(onScreen).every((img) => img.complete)).toBe(true);
+  await settleAnimations();
+}
+
 describe("Media Studio gallery and lightbox screenshots", () => {
   for (const [width, height] of VIEWPORTS) {
     for (const theme of ["light", "dark"] as const) {
@@ -115,7 +128,7 @@ describe("Media Studio gallery and lightbox screenshots", () => {
             root.render(<MediaStudioMode top={null} rail={null} wrapSidebar={frameSidebar(width)} layout={{ railWidth: 44, titlebarInsetLeft: 0 }} openSettings={() => undefined} />);
           });
           await expect.poll(() => host.querySelectorAll("[data-media-tile]").length).toBe(items.length);
-          await new Promise((resolve) => setTimeout(resolve, 400));
+          await settleScreen();
           const name = width + "x" + height + "-" + theme;
           await page.screenshot({ element: host, path: "../../../.vitest/lane-g/gallery-" + name + ".png" });
           await act(async () => {
@@ -125,7 +138,7 @@ describe("Media Studio gallery and lightbox screenshots", () => {
             const el = document.querySelector("[data-media-lightbox]");
             return el ? Number(getComputedStyle(el).opacity) : 0;
           }).toBeGreaterThanOrEqual(0.99);
-          await new Promise((resolve) => setTimeout(resolve, 400));
+          await settleScreen();
           await page.screenshot({ path: "../../../.vitest/lane-g/lightbox-" + name + ".png" });
           await act(async () => {
             window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
@@ -134,7 +147,7 @@ describe("Media Studio gallery and lightbox screenshots", () => {
             (host.querySelector('[data-media-tile="' + items[9]?.id + '"]') as HTMLElement).click();
           });
           await expect.poll(() => document.querySelector("[data-media-lightbox]")).not.toBeNull();
-          await new Promise((resolve) => setTimeout(resolve, 400));
+          await settleScreen();
           await page.screenshot({ path: "../../../.vitest/lane-g/video-" + name + ".png" });
           await act(async () => {
             window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
@@ -144,15 +157,16 @@ describe("Media Studio gallery and lightbox screenshots", () => {
             (host.querySelector('[data-media-tile="' + items[11]?.id + '"]') as HTMLElement).click();
           });
           await expect.poll(() => document.querySelector("[data-media-lightbox] .ms-lb-frame[data-transparent]")).not.toBeNull();
-          await new Promise((resolve) => setTimeout(resolve, 400));
+          await settleScreen();
           const frame = document.querySelector("[data-media-lightbox] .ms-lb-frame[data-transparent]") as HTMLElement;
           expect(getComputedStyle(frame).backgroundImage).toContain("conic-gradient(rgba(255, 255, 255");
           await page.screenshot({ path: "../../../.vitest/lane-g/transparent-" + name + ".png" });
           if (width < 600) {
             // Ledger N2: at phone width every lightbox, inspector and tile button is a 44 px touch target.
-            const small = [...document.querySelectorAll<HTMLElement>(".ms-lb-round, .ms-inspector .ms-icon-btn, .ms-ins-copy")]
+            const small = [...document.querySelectorAll<HTMLElement>(".ms-lb-round, .ms-lb-compare [role=radio], .ms-inspector .ms-icon-btn, .ms-ins-copy")]
               .map((el) => el.getBoundingClientRect())
               .filter((box) => box.width > 0 && (box.width < 44 || box.height < 44));
+            expect(document.querySelectorAll(".ms-lb-compare [role=radio]")).toHaveLength(2);
             expect(small).toEqual([]);
           }
           await act(async () => {
@@ -299,6 +313,7 @@ describe("Media Studio loading in Chromium", () => {
     const view = await mountHosted(items, pen);
     try {
       await expect.poll(() => requests.length, { timeout: 4000 }).toBeGreaterThan(0);
+      // discipline-allow: test-fixed-sleep quiet window: proves no further request follows, no child process or deadline
       await new Promise((resolve) => setTimeout(resolve, 600));
       const firstPaint = requests.length;
       expect(requests.every((url) => url.includes("/thumb-"))).toBe(true);
@@ -308,6 +323,7 @@ describe("Media Studio loading in Chromium", () => {
         scroller.scrollTop = scroller.scrollHeight;
       });
       await expect.poll(() => requests.length, { timeout: 4000 }).toBeGreaterThan(firstPaint);
+      // discipline-allow: test-fixed-sleep quiet window: proves no further request follows, no child process or deadline
       await new Promise((resolve) => setTimeout(resolve, 600));
       expect(requests.every((url) => url.includes("/thumb-"))).toBe(true);
       expect(new Set(requests).size).toBe(requests.length);
@@ -339,7 +355,8 @@ describe("Media Studio hosted web states, screenshots", () => {
         const view = await mountHosted(items, pen, width, height);
         const name = width + "x" + height + "-" + theme;
         try {
-          await new Promise((resolve) => setTimeout(resolve, 600));
+          await expect.poll(() => view.host.querySelectorAll("[data-media-tile] img").length).toBeGreaterThan(0);
+          await settleScreen();
           await page.screenshot({ element: view.host, path: "../../../.vitest/lane-g/hosted-gallery-" + name + ".png" });
           for (const [index, shot] of [[9, "hosted-video-too-large"], [2, "hosted-video-loading"]] as const) {
             await act(async () => {
@@ -391,7 +408,7 @@ describe("Media Studio gallery above the prompt dock (ledger row 9)", () => {
         await act(async () => {
           scroller.scrollTop = scroller.scrollHeight;
         });
-        await new Promise((resolve) => setTimeout(resolve, 200));
+        await expect.poll(() => scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop).toBeLessThanOrEqual(1);
         const dockTop = (host.querySelector(".ms-dock") as HTMLElement).getBoundingClientRect().top;
         const tiles = [...host.querySelectorAll<HTMLElement>("[data-media-tile]")];
         const lowest = tiles.reduce((a, b) => (b.getBoundingClientRect().bottom > a.getBoundingClientRect().bottom ? b : a));

@@ -145,6 +145,9 @@ public final class ThreadFloatingControlModel {
     public private(set) var devicePreviewCount = 0
     public private(set) var browserTabCount = 0
     public private(set) var agents: AgentPillSegment?
+    private(set) var roster: ThreadAgentRoster?
+    /// This connection may stop the thread's agents by name.
+    private(set) var canStopAgents = false
     /// The thread's pending background work (RN `pendingBackgroundTasks` on the thread shell).
     public internal(set) var backgroundWork: ThreadBackgroundWork?
     /// RN `statusRequests`, kept per thread above the screen so a remounted screen sees a stop still pending.
@@ -153,19 +156,44 @@ public final class ThreadFloatingControlModel {
     public var backgroundStopFailure: String?
 
     /// RN's device state is reactive; the device service has no snapshot stream, so the count is read again at
-    /// this interval while the thread is on screen.
+    /// this interval while the thread on screen has a device.
     public static let devicePollInterval: Duration = .seconds(5)
+    /// The interval without a device. Another thread and the return to the app read at once.
+    public static let idleDevicePollInterval: Duration = .seconds(60)
     @ObservationIgnored private let devicePollInterval: Duration
+    @ObservationIgnored private let idleDevicePollInterval: Duration
+    @ObservationIgnored private let clock: any Clock<Duration>
+    @ObservationIgnored private let foregroundNotification: Notification.Name
+    @ObservationIgnored private var devicePause: Task<Void, Never>?
+    @ObservationIgnored private var failedDeviceReads = 0
+    /// The app came back. A read that was under way then may be from before, so another one follows it.
+    @ObservationIgnored private var readsDevicesAgain = false
+
+    public static var defaultForegroundNotification: Notification.Name {
+        #if canImport(UIKit)
+        SuspensionLifecycleNotifications.uiKitDefault.willEnterForeground
+        #else
+        SuspensionLifecycleNotifications.platformDefault.willEnterForeground
+        #endif
+    }
 
     public init(
         stopStore: ThreadBackgroundStopStore = .shared,
-        devicePollInterval: Duration = ThreadFloatingControlModel.devicePollInterval
+        devicePollInterval: Duration = ThreadFloatingControlModel.devicePollInterval,
+        idleDevicePollInterval: Duration = ThreadFloatingControlModel.idleDevicePollInterval,
+        clock: any Clock<Duration> = ContinuousClock(),
+        foregroundNotification: Notification.Name = ThreadFloatingControlModel.defaultForegroundNotification
     ) {
         self.stopStore = stopStore
         self.devicePollInterval = devicePollInterval
+        self.idleDevicePollInterval = idleDevicePollInterval
+        self.clock = clock
+        self.foregroundNotification = foregroundNotification
     }
 
-    func receiveAgents(_ roster: ThreadAgentRoster?) {
+    func receiveAgents(_ roster: ThreadAgentRoster?, canStop: Bool? = nil) {
+        self.roster = roster
+        if let canStop { canStopAgents = canStop }
         agents = roster.flatMap { resolveAgentPillSegment(deriveAgentTurnRoster(runs: $0.runs, agents: $0.agents)) }
     }
 
@@ -189,6 +217,7 @@ public final class ThreadFloatingControlModel {
             }
             if let device = scopedLive.device {
                 group.addTask { await self.pollDevices(threadID: threadID, client: device) }
+                group.addTask { await self.readDevicesOnReturn() }
             }
         }
     }
@@ -196,8 +225,10 @@ public final class ThreadFloatingControlModel {
     private func followAgents(environmentID: String, threadID: String, client: any GoatCoreClientProtocol) async {
         do {
             for try await roster in client.subscribeThreadAgents(environmentID: environmentID, threadID: threadID) {
+                // Asked again with each change, since the connection's rights can arrive after it.
+                let canStop = (try? await client.canStopThreadAgents(environmentID: environmentID)) ?? false
                 guard !Task.isCancelled else { return }
-                receiveAgents(roster)
+                receiveAgents(roster, canStop: canStop)
             }
         } catch is CancellationError {
             return
@@ -224,23 +255,43 @@ public final class ThreadFloatingControlModel {
         }
     }
 
+    /// A read that failed says nothing about devices. It is tried again soon, and less often while it keeps failing.
+    private var nextDevicePause: Duration {
+        if failedDeviceReads > 0 {
+            return min(idleDevicePollInterval, devicePollInterval * (1 << min(failedDeviceReads - 1, 8)))
+        }
+        return devicePreviewCount > 0 ? devicePollInterval : idleDevicePollInterval
+    }
+
+    private func readDevicesOnReturn() async {
+        for await _ in NotificationCenter.default.notifications(named: foregroundNotification).map({ _ in () }) {
+            guard !Task.isCancelled else { return }
+            failedDeviceReads = 0
+            readsDevicesAgain = true
+            devicePause?.cancel()
+        }
+    }
+
     private func pollDevices(threadID: String, client: any DevicePreviewClientProtocol) async {
+        failedDeviceReads = 0
         while !Task.isCancelled {
+            readsDevicesAgain = false
             do {
                 let snapshot = try await client.loadSnapshot(threadId: threadID)
                 guard !Task.isCancelled else { return }
                 receiveDevices(snapshot, threadId: threadID)
+                failedDeviceReads = 0
             } catch is CancellationError {
                 return
             } catch {
                 guard !Task.isCancelled else { return }
                 receiveDevices(nil, threadId: threadID)
+                failedDeviceReads += 1
             }
-            do {
-                try await Task.sleep(for: devicePollInterval)
-            } catch {
-                return
-            }
+            if readsDevicesAgain { continue }
+            let pause = Task { [clock, interval = nextDevicePause] in _ = try? await clock.sleep(for: interval) }
+            devicePause = pause
+            await withTaskCancellationHandler { await pause.value } onCancel: { pause.cancel() }
         }
     }
 }
@@ -250,12 +301,6 @@ public final class ThreadFloatingControlModel {
 struct ThreadFloatingControlBand: View {
     let state: FloatingControlState
     let actions: FloatingControlActions
-    /// The background status RN puts in the capsule's leading slot, when it fits.
-    var status: FloatingWorkingStatus? = nil
-    var statusMaxWidth: CGFloat = .infinity
-    var onOpenStatus: () -> Void = {}
-    /// The band's width, which decides whether the background status fits (RN `measuredComposerWidth`).
-    var onWidth: (CGFloat) -> Void = { _ in }
     /// How far an open composer menu lifts the control (RN `floatingControlLift`), a move, not coverage.
     var lift: CGFloat = 0
     /// The capsule's measured height (P18B-06).
@@ -266,7 +311,7 @@ struct ThreadFloatingControlBand: View {
     var body: some View {
         // The feed keeps the coverage only while the capsule shows (RN `floatingCoverageTarget`); the control itself
         // floats over the band, so the scroll-to-end circle alone does not lift the resting floor.
-        let reserves = ThreadFloatingControlLogic.reservesCoverage(state, hasStatus: status != nil)
+        let reserves = ThreadFloatingControlLogic.reservesCoverage(state, hasStatus: false)
         Color.clear
             .allowsHitTesting(false)
             .frame(maxWidth: .infinity)
@@ -278,22 +323,12 @@ struct ThreadFloatingControlBand: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .offset(y: -lift)
             }
-            .onGeometryChange(for: CGFloat.self, of: { $0.size.width }, action: onWidth)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.24), value: state)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.24), value: reserves)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: lift)
     }
 
-    @ViewBuilder
-    private var capsule: some View {
-        if let status {
-            SubagentFloatingCapsuleView(state: state, actions: actions) {
-                ThreadBackgroundStatusLabel(status: status, maxWidth: statusMaxWidth, onOpen: onOpenStatus)
-            }
-        } else {
-            SubagentFloatingCapsuleView(state: state, actions: actions)
-        }
-    }
+    private var capsule: some View { SubagentFloatingCapsuleView(state: state, actions: actions) }
 }
 
 extension ThreadComposerColumn {

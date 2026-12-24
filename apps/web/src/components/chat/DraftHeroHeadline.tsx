@@ -2,7 +2,7 @@ import type { DraftId } from "~/composerDraftStore";
 import { composerDraftHasUserContent, useComposerDraftStore } from "~/composerDraftStore";
 import { resolveEnvironmentMachineKind, type ScopedProjectRef } from "@goat2/contracts";
 import { scopedProjectKey, scopeProjectRef } from "@goat2/client/scoped-refs";
-import { isScratchProject } from "@goat2/client-runtime/state/project-paths";
+import { isScratchProject } from "@goat2/client/project-paths";
 import { ChevronDownIcon, FolderPlusIcon, MessageSquareDashedIcon } from "~/components/solar";
 import { useAtomValue } from "@effect/atom-react";
 import { useGT } from "gt-react";
@@ -11,17 +11,19 @@ import { useRef, useState } from "react";
 import { openCommandPalette } from "~/commandPaletteBus";
 import { shortcutLabelForCommand } from "~/keybindings";
 import { primaryServerKeybindingsAtom } from "~/state/server";
-import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
+import { useNewThreadHandler } from "~/palette/useHandleNewThread";
 import { useOrderWhileOpen } from "~/hooks/useOrderWhileOpen";
-import { useProjectPin } from "~/hooks/useProjectGroupUpdate";
-import { useScratchProject } from "~/hooks/useScratchProject";
+import { useProjectPin } from "~/palette/useProjectGroupUpdate";
+import { useScratchProject } from "~/palette/useScratchProject";
 import { useClientSettings } from "~/hooks/useSettings";
+import { useWebT } from "~/i18n/index";
+import { cn } from "~/lib/utils";
 import { hasExplicitComposerModelSelection } from "~/lib/chatThreadActions";
 import {
   deriveLogicalProjectKeyFromSettings,
   selectProjectGroupingSettings,
 } from "~/logicalProject";
-import { pickableProjectGroups } from "@goat2/client-runtime/state/project-grouping";
+import { pickableProjectGroups } from "@goat2/client/runtime/state/projectGrouping";
 import {
   buildSidebarProjectPickerEntries,
   projectGroupsSpanEnvironments,
@@ -45,7 +47,11 @@ import {
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { InlineButton } from "../ui/button";
 import { DraftProjectName } from "./DraftProjectName";
-import { DraftHeroProjectHeading } from "./DraftHeroProjectHeading";
+import {
+  DRAFT_HERO_HEADING_CLASS,
+  DRAFT_HERO_PROJECT_CLASS,
+  DraftHeroProjectHeading,
+} from "./DraftHeroProjectHeading";
 import { resolveProjectSettings } from "@goat2/shared/projectSettings";
 import { prefetchGoatProjectFiles } from "~/lib/goatProjectFileDefaults";
 
@@ -76,6 +82,7 @@ export function DraftHeroHeadline({
   globalAgent = false,
 }: DraftHeroHeadlineProps) {
   const gt = useGT();
+  const t = useWebT();
   const projects = useProjects();
   const { environments } = useEnvironments();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
@@ -288,7 +295,11 @@ export function DraftHeroHeadline({
             <ComboboxTrigger
               render={<InlineButton tone="pickerMuted" />}
               data-draft-project-trigger=""
-              className="pointer-events-auto min-w-0 max-w-full align-baseline"
+              className={cn(
+                "pointer-events-auto min-w-0 max-w-full align-baseline",
+                DRAFT_HERO_PROJECT_CLASS,
+                !isScratchDraft && "font-semibold",
+              )}
             />
           }
         >
@@ -398,9 +409,9 @@ export function DraftHeroHeadline({
           {projectSelector}
         </DraftHeroProjectHeading>
       ) : (
-        <h1 className="w-full text-center font-normal text-2xl text-foreground tracking-tight sm:text-3xl">
+        <h1 className={DRAFT_HERO_HEADING_CLASS}>
           {isScratchDraft
-            ? gt("What should we work on?")
+            ? t("newThread.hero.questionPlain")
             : canChooseProject
               ? projectSelector
               : gt("Add a project to start")}

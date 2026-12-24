@@ -5,6 +5,7 @@ import { useWebT } from "../i18n/index.ts";
 // - composer-model (@ models) -> model:<instanceId>/<modelSlug>
 // - composer-tab (@ open browser tabs) -> [title](url)
 // - composer-thread (@ threads) -> [Thread: <title>](thread:<id>)
+// - composer-bot (@ bots) -> [Bot: <name>](thread:<session thread id>)
 //
 // Reuses lifted read-only apps/web/src/components/ContextChip.tsx and composerInlineChip.ts.
 // Adapted from GOAT v1 apps/web/src/components/composerMentionNode.tsx and ComposerPromptEditorTiptap.tsx
@@ -34,6 +35,8 @@ import { cn } from "../lib/utils";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { buildNativeAppIconRef, NativeAppLogo } from "../assets/NativeAppLogo.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
+import { BotIdentityFace } from "../face/BotIdentityFace.tsx";
+import { useBotOfThread, type BotIdentity } from "../host/botIdentity.ts";
 import { escapeReadableLinkLabel, formatTabChipMarkdown } from "./composerChipLinks.ts";
 
 export const COMPOSER_CHIP_NODE_NAMES = [
@@ -42,6 +45,7 @@ export const COMPOSER_CHIP_NODE_NAMES = [
   "composer-model",
   "composer-tab",
   "composer-thread",
+  "composer-bot",
   "composer-app",
   "composer-capability",
 ] as const;
@@ -99,6 +103,14 @@ export interface ThreadChipAttrs {
   readonly source: string;
 }
 
+export interface BotChipAttrs {
+  readonly botId: string;
+  /** The bot's session thread: what the sent message and its context record refer to. */
+  readonly threadId: string;
+  readonly name: string;
+  readonly source: string;
+}
+
 export interface AppChipAttrs {
   readonly bundleId: string;
   readonly name: string;
@@ -125,6 +137,7 @@ export type ComposerChipInsertion =
   | { readonly type: "composer-model"; readonly attrs: ModelChipAttrs }
   | { readonly type: "composer-tab"; readonly attrs: TabChipAttrs }
   | { readonly type: "composer-thread"; readonly attrs: ThreadChipAttrs }
+  | { readonly type: "composer-bot"; readonly attrs: BotChipAttrs }
   | { readonly type: "composer-app"; readonly attrs: AppChipAttrs }
   | { readonly type: "composer-capability"; readonly attrs: CapabilityChipAttrs };
 
@@ -217,6 +230,17 @@ export function createThreadChipAttrs(
     ...(machineName ? { machineName } : {}),
     title: displayTitle,
     source: formatThreadChipMarkdown(threadId, displayTitle, remoteHost),
+  };
+}
+
+export function createBotChipAttrs(bot: { readonly botId: string; readonly threadId: string; readonly name: string }): BotChipAttrs {
+  const threadId = bot.threadId.trim();
+  const name = bot.name.trim() || bot.botId;
+  return {
+    botId: bot.botId,
+    threadId,
+    name,
+    source: `[Bot: ${escapeReadableLinkLabel(name)}](thread:${encodeURIComponent(threadId)})`,
   };
 }
 
@@ -415,14 +439,19 @@ function ComposerTabNodeView({ node, selected }: NodeViewProps) {
   );
 }
 
-export function ComposerThreadNodeView({ node, selected, editor, deleteNode }: NodeViewProps) {
+export function ComposerThreadNodeView({ node, selected, editor, deleteNode, bot }: NodeViewProps & {
+  /** The bot whose chat the thread is, when the chip names a bot. */
+  readonly bot?: { readonly name: string; readonly identity: BotIdentity | null };
+}) {
   const t = useWebT();
   const threadId = String(node.attrs.threadId ?? "");
   const host = String(node.attrs.host ?? "").trim();
   const machineName = String(node.attrs.machineName ?? "").trim();
-  const title = String(node.attrs.title ?? "") || threadId;
+  const title = bot?.name ?? (String(node.attrs.title ?? "") || threadId);
   const source = String(node.attrs.source ?? "");
-  const accessibleLabel = machineName
+  const accessibleLabel = bot
+    ? t("composer.botChip", { name: title })
+    : machineName
     ? `${t("composer.threadTitle", { title })} · ${machineName}`
     : t("composer.threadTitle", { title });
   return (
@@ -430,7 +459,7 @@ export function ComposerThreadNodeView({ node, selected, editor, deleteNode }: N
       as="span"
       contentEditable={false}
       className={cn(CHIP_WRAPPER_CLASS, selected && CHIP_SELECTED_CLASS)}
-      data-composer-chip="thread"
+      data-composer-chip={bot ? "bot" : "thread"}
       data-composer-chip-source={source}
       data-composer-thread-host={host || undefined}
       data-composer-thread-machine-name={machineName || undefined}
@@ -440,10 +469,10 @@ export function ComposerThreadNodeView({ node, selected, editor, deleteNode }: N
         dir="ltr"
         aria-label={accessibleLabel}
         spellCheck={false}
-        data-composer-thread-chip="true"
+        {...(bot ? { "data-composer-bot-chip": "true" } : { "data-composer-thread-chip": "true" })}
         className={cn(selected && "ring-1 ring-ring")}
       >
-        <MessagesSquareIcon aria-hidden="true" />
+        {bot?.identity ? <BotIdentityFace bot={bot.identity} size={14} /> : <MessagesSquareIcon aria-hidden="true" />}
         <ContextChipLabel>{title}</ContextChipLabel>
         {machineName ? (
           <span
@@ -474,6 +503,13 @@ export function ComposerThreadNodeView({ node, selected, editor, deleteNode }: N
       </ContextChip>
     </NodeViewWrapper>
   );
+}
+
+/** A bot named in a message: the thread chip of its chat, with its still face and current name. */
+function ComposerBotNodeView(props: NodeViewProps) {
+  const { threadId, name } = props.node.attrs;
+  const bot = useBotOfThread(String(threadId ?? "") || null, null);
+  return <ComposerThreadNodeView {...props} bot={{ name: bot?.name ?? (String(name ?? "") || String(threadId ?? "")), identity: bot }} />;
 }
 
 function ComposerAppNodeView({ node, selected }: NodeViewProps) {
@@ -732,6 +768,34 @@ export const ComposerThreadExtension = Node.create({
   },
 });
 
+export const ComposerBotExtension = Node.create({
+  name: "composer-bot",
+  group: "inline",
+  inline: true,
+  atom: true,
+  selectable: true,
+  addAttributes() {
+    return {
+      botId: { default: "" },
+      threadId: { default: "" },
+      name: { default: "" },
+      source: { default: "" },
+    };
+  },
+  parseHTML() {
+    return [{ tag: "span[data-composer-bot]" }];
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ["span", { "data-composer-bot": "", ...HTMLAttributes }];
+  },
+  renderText({ node }) {
+    return String(node.attrs.source ?? "");
+  },
+  addNodeView() {
+    return ReactNodeViewRenderer(ComposerBotNodeView);
+  },
+});
+
 export const ComposerAppExtension = Node.create({
   name: "composer-app",
   group: "inline",
@@ -831,6 +895,7 @@ export const COMPOSER_CHIP_EXTENSIONS: ReadonlyArray<AnyExtension> = [
   ComposerModelExtension,
   ComposerTabExtension,
   ComposerThreadExtension,
+  ComposerBotExtension,
   ComposerAppExtension,
   ComposerCapabilityExtension,
   ComposerChipKeymapExtension,

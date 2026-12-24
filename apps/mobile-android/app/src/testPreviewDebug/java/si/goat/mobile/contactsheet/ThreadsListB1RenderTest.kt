@@ -202,6 +202,7 @@ class ThreadsListB1RenderTest {
             }
         }
         hapticHost.pump(25)
+        hapticHost.click("Threads")
         hapticHost.pullDownList()
         assertEquals("Pull-to-refresh must call refreshWorkspace()", 1, refreshCalls)
         assertTrue(
@@ -222,6 +223,7 @@ class ThreadsListB1RenderTest {
             }
         }
         host.pump(30)
+        host.click("Threads")
         ui.assertShows("Priority (2)")
         ui.assertShows("Threads")
         ui.assertShows("Working (1)")
@@ -229,13 +231,13 @@ class ThreadsListB1RenderTest {
         ui.assertShows("Settled (1)")
         host.click("1 working thread")
         host.click("1 snoozed thread")
-        host.click("1 settled thread")
+        host.click("Settled (1)")
         ui.assertShows("Woke")
         ui.assertShows("Today 18:00")
         // The snoozed slim row retains its project origin on the second line.
         ui.assertShows("goat-docs")
         ui.assertShows("Archived, restores on open")
-        ui.assertShows("2 launched")
+        ui.assertShows("2 threads")
 
         writeShellPng("13-b1-populated-shelves", theme)
         host.close()
@@ -251,12 +253,13 @@ class ThreadsListB1RenderTest {
             }
         }
         host.pump(25)
+        host.click("Threads")
         host.click("Search threads")
         setSearchText("relay")
         host.pump(30)
         ui.assertShows("Relay")
         ui.assertShows("Pen relay reconnect jitter investigation")
-        ui.assertShows("Confirmed relay handshake retry cap at 15s.")
+        ui.assertShows("Mobile transport stability notes")
 
         writeShellPng("14-b1-search-result", theme)
         host.close()
@@ -272,6 +275,7 @@ class ThreadsListB1RenderTest {
             }
         }
         host.pump(30)
+        host.click("Threads")
         ui.assertShows("Show more (5)")
         writeShellPng("15a-b1-show-more", theme)
 
@@ -295,6 +299,7 @@ class ThreadsListB1RenderTest {
             }
         }
         host.pump(25)
+        host.click("Threads")
         host.pullDownList()
         ui.assertShows("Priority (2)")
         writeShellPng("16-b1-pull-to-refresh", theme)

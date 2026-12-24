@@ -84,11 +84,16 @@ public struct ThreadReviewScreen: View {
         .task(id: viewModel.thread) {
             await viewModel.load()
         }
+        .onReceive(
+            NotificationCenter.default.publisher(for: ComposerDraftStore.draftDidChangeNotification).receive(on: DispatchQueue.main)
+        ) { note in
+            viewModel.draftChanged(key: note.userInfo?[ComposerDraftStore.draftKeyUserInfoKey] as? String)
+        }
         .alert(
             bindableModel.alertTitle ?? "",
             isPresented: $bindableModel.isAlertPresented
         ) {
-            Button("OK", role: .cancel) {}
+            Button(GoatL10n.sourceText("OK"), role: .cancel) {}
         } message: {
             Text(bindableModel.alertMessage ?? "")
         }
@@ -139,16 +144,16 @@ public struct ThreadReviewScreen: View {
             ScrollView {
                 GoatErrorStateView(
                     symbolName: "wifi.slash",
-                    title: "\(viewModel.environmentLabel) unavailable",
-                    message: "Reconnect to load review changes for this thread.",
-                    retryTitle: "Retry",
+                    title: GoatL10n.sourceText("\(viewModel.environmentLabel) unavailable"),
+                    message: GoatL10n.sourceText("Reconnect to load review changes for this thread."),
+                    retryTitle: GoatL10n.sourceText("Retry"),
                     onRetry: { Task { await viewModel.refresh() } }
                 )
                 .padding(.top, 24)
             }
             .refreshable { await viewModel.refresh() }
         } else if viewModel.isLoading && !viewModel.hasLoadedOnce {
-            GoatLoadingSkeletonView(label: "Loading diff…", rowCount: 3)
+            GoatLoadingSkeletonView(label: GoatL10n.sourceText("Loading diff…"), rowCount: 3)
         } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
@@ -165,7 +170,7 @@ public struct ThreadReviewScreen: View {
     private var listHeaderBanners: some View {
         if let error = viewModel.errorMessage {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Review unavailable")
+                Text(GoatL10n.sourceText("Review unavailable"))
                     .font(GoatTokens.Typography.sectionTitle)
                     .foregroundStyle(palette.foreground.color)
                 Text(error)
@@ -185,7 +190,7 @@ public struct ThreadReviewScreen: View {
 
         if let notice = viewModel.visibleParsedDiff.notice {
             VStack(alignment: .leading, spacing: 4) {
-                Text("PARTIAL DIFF")
+                Text(GoatL10n.sourceText("PARTIAL DIFF"))
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(palette.warning.color)
                 Text(notice)
@@ -205,15 +210,15 @@ public struct ThreadReviewScreen: View {
 
         if viewModel.allFilesHidden {
             VStack(spacing: 8) {
-                Text("Only test files changed")
+                Text(GoatL10n.sourceText("Only test files changed"))
                     .font(.system(size: 20, weight: .semibold))
                     .foregroundStyle(palette.foreground.color)
                     .multilineTextAlignment(.center)
-                Text("Test files are hidden from this review.")
+                Text(GoatL10n.sourceText("Test files are hidden from this review."))
                     .font(.system(size: 15, weight: .regular))
                     .foregroundStyle(palette.foregroundMuted.color)
                     .multilineTextAlignment(.center)
-                GoatPrimaryButton("Show test files") {
+                GoatPrimaryButton(GoatL10n.sourceText("Show test files")) {
                     viewModel.showAllFiles()
                 }
                 .padding(.top, 12)
@@ -230,10 +235,19 @@ public struct ThreadReviewScreen: View {
             EmptyView()
         } else if let selectedSection = viewModel.selectedSection {
             switch viewModel.visibleParsedDiff {
+            case .empty where viewModel.isSelectedSectionLoading:
+                GoatLoadingSkeletonView(label: ThreadReviewSectionL10n.loadingDiff(locale: effectiveLocale), rowCount: 3)
+
+            case .empty where viewModel.selectedSectionProblem != nil:
+                stateCard(
+                    title: ThreadReviewSectionL10n.unavailableTitle(locale: effectiveLocale),
+                    detail: viewModel.selectedSectionProblem ?? ""
+                )
+
             case .empty:
                 stateCard(
-                    title: "No changes",
-                    detail: selectedSection.subtitle ?? "This diff is empty."
+                    title: GoatL10n.sourceText("No changes"),
+                    detail: selectedSection.subtitle ?? GoatL10n.sourceText("This diff is empty.")
                 )
 
             case .raw(let text, let reason, _):
@@ -262,8 +276,8 @@ public struct ThreadReviewScreen: View {
             }
         } else if viewModel.errorMessage == nil {
             stateCard(
-                title: "No review diffs",
-                detail: "This thread has no ready turn diffs and the worktree diff is empty."
+                title: GoatL10n.sourceText("No review diffs"),
+                detail: GoatL10n.sourceText("This thread has no ready turn diffs and the worktree diff is empty.")
             )
         }
     }
@@ -317,7 +331,7 @@ public struct ThreadReviewScreen: View {
                     Image(systemName: "chevron.left")
                         .foregroundStyle(palette.icon.color)
                 }
-                .accessibilityLabel("Back to chat")
+                .accessibilityLabel(GoatL10n.sourceText("Back to chat"))
             }
         }
 
@@ -344,7 +358,7 @@ public struct ThreadReviewScreen: View {
                         )
                 }
                 .accessibilityLabel(
-                    viewModel.isChangedFilesPresented ? "Hide changed files" : "Show changed files"
+                    viewModel.isChangedFilesPresented ? GoatL10n.sourceText("Hide changed files") : GoatL10n.sourceText("Show changed files")
                 )
             }
         }
@@ -365,7 +379,7 @@ public struct ThreadReviewScreen: View {
 
     private var gitControlsMenu: some View {
         Menu {
-            Section("Git controls") {
+            Section(GoatL10n.sourceText("Git controls")) {
                 Button(action: {}) {
                     Text(viewModel.gitBranchLabel)
                     Text(viewModel.gitStatusSummary)
@@ -403,8 +417,8 @@ public struct ThreadReviewScreen: View {
                 Button {
                     Task { await viewModel.refresh() }
                 } label: {
-                    Text("Review changes")
-                    Text("Turn diffs and worktree changes")
+                    Text(GoatL10n.sourceText("Review changes"))
+                    Text(GoatL10n.sourceText("Turn diffs and worktree changes"))
                     Image(systemName: "text.bubble")
                 }
                 .disabled(!viewModel.isGitRepo)
@@ -413,8 +427,8 @@ public struct ThreadReviewScreen: View {
                     Button {
                         Task { await viewModel.runMergeBack() }
                     } label: {
-                        Text("Merge back to source")
-                        Text("Bring this thread's latest turn into its source")
+                        Text(GoatL10n.sourceText("Merge back to source"))
+                        Text(GoatL10n.sourceText("Bring this thread's latest turn into its source"))
                         Image(systemName: "arrow.triangle.merge")
                     }
                 }
@@ -423,8 +437,8 @@ public struct ThreadReviewScreen: View {
                     Button {
                         navigator?.navigate(.gitOverview(viewModel.thread))
                     } label: {
-                        Text("More")
-                        Text("Commit, files, branches")
+                        Text(GoatL10n.sourceText("More"))
+                        Text(GoatL10n.sourceText("Commit, files, branches"))
                         Image(systemName: "ellipsis")
                     }
                 }
@@ -433,7 +447,7 @@ public struct ThreadReviewScreen: View {
             Image(systemName: "point.topleft.down.curvedto.point.bottomright.up")
                 .foregroundStyle(palette.icon.color)
         }
-        .accessibilityLabel("Git controls")
+        .accessibilityLabel(GoatL10n.sourceText("Git controls"))
     }
 
     private func openExternalPullRequestURL(_ url: URL) {
@@ -446,11 +460,11 @@ public struct ThreadReviewScreen: View {
 
     private var selectDiffMenu: some View {
         Menu {
-            Section("Select diff") {
-                sectionMenuButton(viewModel.sectionMenu.branchChanges, title: "Changes")
-                sectionMenuButton(viewModel.sectionMenu.workingTree, title: "Uncommitted")
+            Section(GoatL10n.sourceText("Select diff")) {
+                branchMenuButton
+                sectionMenuButton(viewModel.sectionMenu.workingTree, title: GoatL10n.sourceText("Uncommitted"))
                 stagedMenuButton
-                sectionMenuButton(viewModel.sectionMenu.latestTurn, title: "Latest turn")
+                sectionMenuButton(viewModel.sectionMenu.latestTurn, title: GoatL10n.sourceText("Latest turn"))
             }
 
             Section {
@@ -460,12 +474,12 @@ public struct ThreadReviewScreen: View {
                         set: { _ in viewModel.toggleHideTestFiles() }
                     )
                 ) {
-                    Label("Hide test files", systemImage: "line.3.horizontal.decrease")
+                    Label(GoatL10n.sourceText("Hide test files"), systemImage: "line.3.horizontal.decrease")
                 }
             }
 
             if !viewModel.sectionMenu.turns.isEmpty {
-                Menu("Turn") {
+                Menu(GoatL10n.sourceText("Turn")) {
                     ForEach(viewModel.sectionMenu.turns) { section in
                         Button {
                             viewModel.selectSection(section.id)
@@ -481,15 +495,49 @@ public struct ThreadReviewScreen: View {
                     }
                 }
             }
+
+            commitMenu
         } label: {
             Image(systemName: "ellipsis")
                 .foregroundStyle(palette.icon.color)
         }
-        .accessibilityLabel("Select diff")
+        .accessibilityLabel(GoatL10n.sourceText("Select diff"))
+    }
+
+    @ViewBuilder private var commitMenu: some View {
+        let title = FilesL10n.text("Commit", ko: "커밋", effectiveLocale)
+        if !viewModel.commits.isEmpty {
+            Menu(title) {
+                ForEach(viewModel.commits) { commit in
+                    Toggle(isOn: Binding(
+                        get: { viewModel.selectedSection?.commitSHA == commit.sha },
+                        set: { _ in viewModel.selectCommit(commit) }
+                    )) {
+                        Text(commit.reviewTitle)
+                        Text(commit.reviewSubtitle)
+                    }
+                }
+            }
+        } else if viewModel.commitsErrorMessage != nil {
+            Button(action: {}) {
+                Text(title)
+                Text(FilesL10n.text("Couldn't read the commits", ko: "커밋을 읽지 못했어요", effectiveLocale))
+            }
+            .disabled(true)
+        }
     }
 
     private func sectionMenuButton(_ section: ThreadReviewSectionPayload?, title: String) -> some View {
         sectionToggle(section) { Text(title) }
+    }
+
+    private var branchMenuButton: some View {
+        sectionToggle(viewModel.sectionMenu.branchChanges) {
+            Text(ThreadReviewSectionL10n.changes(locale: effectiveLocale))
+            if viewModel.branchErrorMessage != nil {
+                Text(ThreadReviewSectionL10n.branchUnavailable(locale: effectiveLocale))
+            }
+        }
     }
 
     private var stagedMenuButton: some View {
@@ -527,7 +575,7 @@ public struct ThreadReviewScreen: View {
 
 // MARK: - Selection Action Bar (RN `ReviewSelectionActionBar`)
 
-private struct ReviewSelectionActionBar: View {
+struct ReviewSelectionActionBar: View {
     @Environment(\.goatPalette) private var palette
     let title: String
     let canOpenComment: Bool
@@ -554,7 +602,7 @@ private struct ReviewSelectionActionBar: View {
                     .contentShape(Circle())
             }
             .buttonStyle(GoatPlainChromeButtonStyle())
-            .accessibilityLabel("Clear selection")
+            .accessibilityLabel(GoatL10n.sourceText("Clear selection"))
         }
         .padding(.horizontal, 18)
         .padding(.bottom, 18)

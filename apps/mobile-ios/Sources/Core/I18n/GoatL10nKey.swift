@@ -349,6 +349,7 @@ public enum GoatL10nKey: String, CaseIterable, Sendable, Hashable {
     case notificationsGenericBotReply = "notifications_generic_bot_reply"
     case notificationsGenericNeedsAttention = "notifications_generic_needs_attention"
     case notificationsGenericTurnFinished = "notifications_generic_turn_finished"
+    case notificationsGenericSealed = "notifications_generic_sealed"
     case notificationsGenericTurnFailed = "notifications_generic_turn_failed"
     case settingsHostSettingNotSaved = "settings_host_setting_not_saved"
     case adaptiveCopyPrFailure = "adaptive_copy_pr_failure"

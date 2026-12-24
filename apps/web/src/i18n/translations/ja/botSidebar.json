@@ -58,6 +58,7 @@
   "botSidebar.pinnedLabel": "ピン留めしたボット",
   "botSidebar.pinnedShowLess": "表示を減らす",
   "botSidebar.pinnedShowMore": "さらに {count} 件を表示",
+  "botSidebar.proactiveUnread": "新しいプロアクティブ通知",
   "botSidebar.returnDismiss": "閉じる",
   "botSidebar.returnTo": "{name} に戻る",
   "botSidebar.returnToLabel": "{name} のチャットに戻る",

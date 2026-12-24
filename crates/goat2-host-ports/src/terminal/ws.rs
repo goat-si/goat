@@ -15,6 +15,7 @@ use super::service::{TerminalCursor, TerminalError, TerminalInfo, TerminalServic
 use crate::api::{CommandError, Reason, WsHost, command_error};
 
 pub mod binary;
+pub mod outbox;
 mod output;
 mod reconnect;
 use output::{Out, stream};
@@ -61,9 +62,6 @@ fn sizes(pending: &PendingSizes) -> MutexGuard<'_, HashMap<String, Parked>> {
     pending.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Frames of terminal output a connection holds for its socket, across all its subscriptions.
-pub const TERMINAL_FRAMES: usize = 64;
-
 /// Per-connection terminal state.
 pub struct Conn {
     input: Option<mpsc::Sender<Input>>,
@@ -84,12 +82,12 @@ pub struct Conn {
     sent: u64,
     /// Resizes parked so far ([Parked::order]).
     parks: u64,
-    /// The connection's bounded queue of terminal output frames ([TERMINAL_FRAMES]).
-    frames: mpsc::Sender<crate::ws::TaggedTerminal>,
+    /// The connection's bounded queue of terminal output frames.
+    frames: outbox::Outbox,
 }
 
 impl Conn {
-    pub fn new(frames: mpsc::Sender<crate::ws::TaggedTerminal>) -> Self {
+    pub fn new(frames: outbox::Outbox) -> Self {
         Self {
             input: None,
             stopped: HashSet::new(),
@@ -366,7 +364,7 @@ pub fn handle(
             });
             let live = Arc::new(AtomicBool::new(true));
             let out = Out {
-                frames: conn.frames.clone(),
+                frames: conn.frames.subscription(),
                 live: live.clone(),
                 sub_id: sub_id.clone(),
                 terminal_id,

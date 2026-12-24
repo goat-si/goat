@@ -20,13 +20,14 @@ import { MemoryD1Database } from "./memoryD1.ts";
 
 export { MemoryD1Database };
 
+// Signature checks finish on another thread, so a count of event-loop turns says nothing about how long they take.
 export async function waitForCondition(
   predicate: () => boolean,
-  maxTicks = 200,
+  timeoutMs = 3_000,
 ): Promise<void> {
   const globalTimers = globalThis as { readonly setImmediate?: (cb: () => void) => unknown };
-  for (let i = 0; i < maxTicks; i += 1) {
-    if (predicate()) return;
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate() && Date.now() < deadline) {
     await new Promise<void>((resolve) => {
       if (typeof globalTimers.setImmediate === "function") {
         globalTimers.setImmediate(resolve);

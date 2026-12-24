@@ -29,10 +29,13 @@ import si.goat.mobile.features.adaptive.resolveThreadCopyTarget
 import si.goat.mobile.features.adaptive.writeThreadCopyTarget
 import si.goat.mobile.features.liveview.overlay.Wave11FThreadSurfaces
 import si.goat.mobile.features.liveview.overlay.resolve
+import si.goat.mobile.features.threads.GoalControlAction
 import si.goat.mobile.features.threads.ThreadControlOperationsClient
 import si.goat.mobile.features.threads.ThreadExtendedActionsClient
 import si.goat.mobile.features.threads.ThreadListItemMetadata
+import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.board.boardMenuSubtitle as localizedBoardMenuSubtitle
+import si.goat.mobile.features.threads.resolveLiveThreadRuntime
 import si.goat.mobile.features.threads.resolveThreadControlOperationsClient
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
@@ -40,6 +43,7 @@ import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.navigation.placeThread
 
 /** Capture the selected machine once, searching all paired and fleet threads by raw id before falling back. */
 internal fun resolveThreadRef(id: String, routeEnvironment: String?, workspace: WorkspaceSnapshot): GoatThreadRef {
@@ -60,9 +64,15 @@ internal fun resolveThreadRef(id: String, routeEnvironment: String?, workspace: 
     return GoatThreadRef(env, rawId)
 }
 
-/** The ref with a bare thread id. A thread list row hands over its own id, which also names the machine. */
+/**
+ * The ref with a bare thread id. A thread list row, and a link to a thread on another machine, hand over an id that also
+ * names the machine. Left as it is, it matches no card, and the thread's files and terminal never show.
+ */
 internal fun GoatThreadRef.withBareThreadId(): GoatThreadRef {
     val scoped = HostScopedThreadId.parse(threadId)
+    val remote = si.goat.mobile.core.rpc.MobileWireFfi.parseRemoteThreadId(scoped.threadId)
+        ?: si.goat.mobile.core.rpc.MobileWireFfi.parseRemoteThreadId(threadId.trim())
+    if (remote != null) return GoatThreadRef(remote.machineNodeId, remote.rawThreadId)
     return if (scoped.environmentId.isBlank()) this else GoatThreadRef(environmentId.ifBlank { scoped.environmentId }, scoped.threadId)
 }
 
@@ -73,19 +83,11 @@ internal fun threadLinkOpener(
 ): ((String) -> Unit)? {
     if (environment.isBlank() || !navigator.canOpen(GoatRouteName.Thread)) return null
     return { id ->
-        val parsed = HostScopedThreadId.parse(id)
-        val resolvedEnv = parsed.environmentId.ifBlank {
-            val raw = parsed.threadId
-            val matches = workspaceProvider()?.threads.orEmpty().filter { summary ->
-                HostScopedThreadId.parse(summary.id, summary.environmentId).threadId == raw
-            }
-            matches.singleOrNull()?.environmentId?.takeIf(String::isNotBlank)
-                ?: matches.firstOrNull { it.environmentId == environment }?.environmentId
-                ?: matches.firstOrNull { it.environmentId.isNotBlank() }?.environmentId
-                ?: environment
+        // An id that other computers have, and not the one of this page, opens nothing: it would be a guess.
+        placeThread(id, workspaceProvider(), nearEnvironmentId = environment)?.let { ref ->
+            val route = GoatRoute.Thread(GoatThreadTarget.Existing(ref))
+            if (navigator.canDraw(route)) navigator.push(route)
         }
-        val route = GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef(resolvedEnv, parsed.threadId)))
-        if (navigator.canDraw(route)) navigator.push(route)
     }
 }
 
@@ -181,37 +183,6 @@ internal fun resolveMergeBackRunId(
 }
 
 /**
- * Resolves the merge-back target thread ID for a forked local operable thread, matching RN
- * `resolveMergeBackTargetThreadId` (`threadRelationships.ts:38-45`), `!remoteThread`,
- * `mergeBackRun !== null` (`ThreadRouteScreen.tsx:488-498, 974-975`), and same-environment scope.
- */
-internal fun resolveMergeBackTarget(
-    ref: GoatThreadRef,
-    state: ThreadUiState,
-    summary: ThreadSummary?,
-    meta: ThreadListItemMetadata?,
-): String? {
-    if (meta == null || meta.isRemoteMachine || !meta.canOperate) return null
-    if (!meta.launchedByKind.equals("fork", ignoreCase = true)) return null
-    if (resolveMergeBackRunId(state, summary, meta) == null) return null
-    val rawTarget = (meta.rawLaunchedByThreadId ?: meta.launchedByThreadId ?: summary?.parentThreadId)
-        ?.trim()
-        ?.takeIf { it.isNotEmpty() }
-        ?: return null
-    val explicitTargetEnv = (
-        meta.rawLaunchedByEnvironmentId
-            ?: meta.launchedByEnvironmentId
-            ?: summary?.parentEnvironmentId
-        )?.trim()?.takeIf { it.isNotEmpty() }
-    val parsed = HostScopedThreadId.parse(rawTarget, explicitTargetEnv ?: ref.environmentId)
-    val resolvedTargetEnv = parsed.environmentId.ifBlank { explicitTargetEnv.orEmpty() }
-    if (ref.environmentId.isNotBlank() && resolvedTargetEnv.isNotBlank() && resolvedTargetEnv != ref.environmentId) {
-        return null
-    }
-    return parsed.threadId.takeIf { it.isNotEmpty() && it != ref.threadId }
-}
-
-/**
  * Pure presentation output for [ThreadRouteHeader], matching RN `ThreadHeader.tsx`,
  * `useSideChatHeader.ts`, and `ThreadRouteScreen.tsx`.
  */
@@ -282,6 +253,7 @@ internal fun headerProjection(
         hasThreadCwd = !summary?.threadCwd.isNullOrBlank(),
         hasWorkspaceRoot = !summary?.workspaceRoot.isNullOrBlank(),
         canOpenTerminal = summary?.canOpenTerminal == true,
+        isComputerOnline = host?.isOnline ?: !state.isOffline,
         canOperateTerminal = meta?.canOperate ?: true,
         liveTerminalCount = liveTerminalCount.coerceAtLeast(0),
         projectScripts = projectScripts,
@@ -289,7 +261,7 @@ internal fun headerProjection(
         board = board,
         sideChat = sideChatRole,
         remoteManagementReason = remoteManagementReason,
-        syncStatus = if (loading) ThreadSyncStatus.SYNCHRONIZING else ThreadSyncStatus.READY,
+        syncStatus = if (loading || state.isSyncing) ThreadSyncStatus.SYNCHRONIZING else ThreadSyncStatus.READY,
         contentKind = if (loading) ThreadContentKind.LOADING else ThreadContentKind.READY,
     )
 }
@@ -555,7 +527,7 @@ internal fun ThreadRouteHeader(
 
     val meta = resolveThreadChromeMetadata(ref, threadMetadata)
     val parentRef = resolveSideChatParentRef(ref, meta, workspace)
-    val loading = presentation == ThreadContentPresentation.Loading
+    val loading = presentation is ThreadContentPresentation.Loading
     val summary = workspace.summaryFor(ref)
     val isBotSession = meta?.isBotSession == true || !summary?.botId.isNullOrBlank()
     var projectScripts by remember(effectiveThreadKey, summary?.workspaceRoot) { mutableStateOf<List<ThreadProjectScript>>(emptyList()) }
@@ -576,6 +548,10 @@ internal fun ThreadRouteHeader(
         ref = ref,
         cwd = workspace.summaryFor(ref)?.threadCwd,
         projectName = baseChrome.projectTitle,
+    )
+    val runScript = routes.runProjectScript
+    val scriptRoutes = if (runScript == null) routes else routes.copy(
+        runProjectScript = { scriptId -> ThreadSavedProjectScripts.stageIfSaved(ref, projectScripts, scriptId); runScript(scriptId) },
     )
     val resolvedBackToMainAction: () -> Unit = {
         navigateBackToMainThread(
@@ -693,7 +669,7 @@ internal fun ThreadRouteHeader(
     val goalActions = resolveDefaultGoalMenuActions(
         canControlGoal = canControlGoal,
         goalState = goalState.takeUnless { it == ThreadGoalMenuState.NONE } ?: operationalCard?.goal?.menuState ?: ThreadGoalMenuState.NONE,
-        onControl = { action -> controlCoordinator?.goalControl(action) },
+        onControl = { action -> if (action == GoalControlAction.CLEAR && operations != null) operations.askToClearGoal() else controlCoordinator?.goalControl(action) },
     )
 
     val model = resolveThreadRouteHeaderModel(
@@ -705,7 +681,7 @@ internal fun ThreadRouteHeader(
         boardSummary = boardSummary,
         projectScripts = projectScripts,
         liveTerminalCount = liveTerminalCount,
-        routes = routes,
+        routes = scriptRoutes,
         copyThread = copy,
         onOpenBoard = binding?.let { { surfaces.openBoard() } },
         onOpenFind = { surfaces.openFind() },
@@ -735,23 +711,33 @@ internal fun ThreadRouteHeader(
     val localizedFindTitle = stringResource(R.string.w11f_find_in_thread)
     val localizedSideChatTitle = stringResource(R.string.w11f_mount_open_side_chat)
     val localizedComputerUseTitle = stringResource(R.string.w11f_mount_computer_use_history)
+    val localizedOpenBrowserTitle = stringResource(R.string.b25_open_browser)
     val localizedMenu = model.menuItems.map { item ->
         when (item.id) {
             "board" -> item.copy(title = localizedBoardTitle, subtitle = localizedBoardSubtitle ?: item.subtitle)
             "find-in-thread" -> item.copy(title = localizedFindTitle)
             "side-chat-open" -> item.copy(title = localizedSideChatTitle)
             "input-history" -> item.copy(title = localizedComputerUseTitle)
+            OPEN_BROWSER_ITEM_ID -> item.copy(title = localizedOpenBrowserTitle)
             "resume-queue" -> if (resumeTarget == ThreadResumeTarget.QUEUE) item else item.copy(title = ThreadOperationalCopy.resumeRun())
             else -> item
         }
     }
 
+    val title = if (baseChrome.sideChat is ThreadSideChatRole.SideChat || baseChrome.isDraft) model.title else {
+        threadDisplayTitle(
+            title = model.title, summary = summary,
+            firstPrompt = if (summary?.title.isNullOrBlank()) loadedFirstPrompt(coreClient, effectiveThreadKey) else null,
+            project = baseChrome.projectTitle, machine = baseChrome.machineLabel,
+        ) ?: stringResource(R.string.b24o_untitled)
+    }
     ThreadHeaderBar(
-        title = model.title,
-        subtitle = model.subtitle,
+        title = title,
+        subtitle = threadLinkSubtitle(presentation.link) ?: model.subtitle,
         onNavigateBack = onBack,
         directActions = model.directActions,
-        menuItems = localizedMenu,
+        // [workspace] only holds this thread and its computer, and the parent can be on another one.
+        menuItems = localizedMenu.withParentThread(resolveThreadParent(ref, meta, coreClient?.workspace?.value ?: workspace), effectiveOnOpenThread),
         compact = WindowInsets.ime.getBottom(LocalDensity.current) > 0,
     )
 }

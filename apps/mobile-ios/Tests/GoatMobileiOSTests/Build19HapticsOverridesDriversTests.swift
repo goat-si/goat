@@ -253,6 +253,8 @@ final class Build19HapticsOverridesDriversTests: XCTestCase {
         hosted.frame = NSRect(x: 0, y: 0, width: 100, height: 100)
         hosted.layoutSubtreeIfNeeded()
         XCTAssertTrue(capture.capturedHaptics === haptics, "Child view must receive non-nil root GoatHaptics")
+        // Mounting applies the machine's own Reduce Motion setting, which is on for some CI images. Set it here.
+        haptics.syncPreferences(isEnabled: true, accessibilityReduceMotion: false)
         capture.capturedHaptics?.selectionTick()
         XCTAssertEqual(driver.triggeredEvents, [.selectionTick])
         #endif

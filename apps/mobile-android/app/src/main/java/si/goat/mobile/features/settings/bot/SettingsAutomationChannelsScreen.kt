@@ -4,7 +4,6 @@ import android.content.Intent
 import androidx.activity.ComponentActivity
 import androidx.annotation.StringRes
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -13,18 +12,14 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -43,12 +38,13 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.util.Consumer
+import androidx.lifecycle.compose.LifecycleStartEffect
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -56,7 +52,6 @@ import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
-import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.settings.AttachedLiveSettings
 import si.goat.mobile.features.settings.SettingsChannel
 import si.goat.mobile.features.settings.SettingsChannelPlatform
@@ -71,7 +66,7 @@ import si.goat.mobile.features.settings.provideraccounts.ChannelPlatformBrandIco
 
 /** One line of feedback. [host] is the computer's own words and wins over [text]. */
 internal data class ChannelNote(
-    @StringRes val text: Int,
+    @param:StringRes val text: Int,
     val args: List<Any> = emptyList(),
     val error: Boolean = false,
     val host: String? = null,
@@ -82,7 +77,7 @@ private fun BotChannelOutcome.Failed.note() = ChannelNote(reason.text, error = t
 /** State and actions of the Channels page for one computer. A note says "done" only for an [BotChannelOutcome.Ok]. */
 internal class BotChannelsController(
     private val client: BotChannelOperationsClient,
-    private val environmentId: String,
+    val environmentId: String,
     private val scope: CoroutineScope,
     private val onChanged: () -> Unit = {},
 ) {
@@ -93,6 +88,8 @@ internal class BotChannelsController(
     private var running by mutableIntStateOf(0)
     private val lock = Mutex()
     val busy: Boolean get() = running > 0
+    val support: ChannelSupport get() = client.supportOf(environmentId)
+    private var recheck: Job? = null
     var waitingForBrowser by mutableStateOf(client.pendingOAuth?.platform)
         private set
     val notes = mutableStateMapOf<String, ChannelNote>()
@@ -209,6 +206,21 @@ internal class BotChannelsController(
             ChannelNote(R.string.b21_channels_binding_saved)
         }
 
+    /** The channels a connection can name, by connection. A connection whose computer cannot list them has none. */
+    val scopes = mutableStateMapOf<String, List<ChannelScopeOption>>()
+
+    /** Asked apart from the queue: a slow platform must not hold the page, where an ID can be typed meanwhile. */
+    suspend fun loadScopes(connection: BotChannelConnection) {
+        if (scopes[connection.connectionId]?.isNotEmpty() == true) return
+        scopes[connection.connectionId] = (client.listScopes(environmentId, connection) as? BotChannelOutcome.Ok)?.value.orEmpty()
+    }
+
+    /** [scopeIds] are the only channels to listen to; null listens to all of them. */
+    fun saveListenScope(connection: BotChannelConnection, scopeIds: List<String>?) =
+        change(connection, { client.updateListenScope(environmentId, connection, scopeIds) }) {
+            ChannelNote(R.string.b25_channels_routing_saved)
+        }
+
     fun saveTools(connection: BotChannelConnection, tools: SlackToolOptIns) = action(connection.connectionId) {
         when (val saved = client.setToolOptIns(environmentId, connection, tools)) {
             is BotChannelOutcome.Failed -> saved.note()
@@ -232,6 +244,7 @@ internal class BotChannelsController(
             is BotChannelOutcome.Failed -> result.note()
             is BotChannelOutcome.Ok -> {
                 connections = connections?.map { if (it.connectionId == result.value.connectionId) result.value else it }
+                recheckWhileSettling()
                 onChanged()
                 done(result.value)
             }
@@ -248,9 +261,32 @@ internal class BotChannelsController(
             is BotChannelOutcome.Ok -> {
                 connections = loaded.value
                 loadError = null
+                recheckWhileSettling()
             }
             is BotChannelOutcome.Failed -> loadError = loaded.note()
         }
+    }
+
+    /** A connection that is still connecting is read again on its own, for at most two minutes. */
+    private fun recheckWhileSettling() {
+        if (recheck?.isActive == true || connections?.none { it.isSettling } != false) return
+        recheck = scope.launch {
+            repeat(MAX_RECHECKS) {
+                delay(RECHECK_INTERVAL_MS)
+                val read = lock.withLock { client.connections(environmentId) }
+                if (read !is BotChannelOutcome.Ok) return@repeat
+                connections = read.value
+                if (read.value.none { it.isSettling }) {
+                    onChanged()
+                    return@launch
+                }
+            }
+        }
+    }
+
+    private companion object {
+        const val RECHECK_INTERVAL_MS = 4_000L
+        const val MAX_RECHECKS = 30
     }
 
     private fun action(key: String, block: suspend () -> ChannelNote?) = run {
@@ -283,7 +319,8 @@ internal fun channelLinkCommand(connection: BotChannelConnection, code: String):
 
 /** The computer Channels run on: the one the page names, so a token never goes to another machine. */
 internal fun channelsEnvironmentId(snapshot: SettingsSuiteSnapshot): String? =
-    SettingsGoatBotLogic.currentHomeEnvironment(snapshot)?.id
+    snapshot.goatBot.channelsHome?.environmentId
+        ?: SettingsGoatBotLogic.currentHomeEnvironment(snapshot)?.id
         ?: snapshot.environments.firstOrNull { it.connected }?.id
         ?: snapshot.environments.firstOrNull()?.id
 
@@ -314,7 +351,11 @@ internal fun SettingsChannelsScreen(
             viewModel.apply(SettingsMutation.Act(SettingsControlIds.CHANNEL_REFRESH))
         }
     }
-    LaunchedEffect(controller) { controller?.refresh() }
+    // Telegram and the browser finish elsewhere, so the list is read again whenever the person comes back.
+    LifecycleStartEffect(controller) {
+        controller?.refresh()
+        onStopOrDispose { }
+    }
     ChannelSignInReturn(controller)
 
     LazyColumn(
@@ -323,9 +364,12 @@ internal fun SettingsChannelsScreen(
     ) {
         if (computer == null || !online) {
             item {
-                Muted(
-                    if (computer == null) stringResource(R.string.b21_channels_no_computer)
-                    else stringResource(R.string.b21_channels_offline, computer),
+                ChannelMuted(
+                    when {
+                        computer == null -> stringResource(R.string.b21_channels_no_computer)
+                        snapshot.goatBot.channelsHome?.paired == false -> stringResource(R.string.b22_channels_home_not_paired, computer)
+                        else -> stringResource(R.string.b21_channels_offline, computer)
+                    },
                 )
             }
             return@LazyColumn
@@ -346,9 +390,9 @@ internal fun SettingsChannelsScreen(
                     )
                     if (connections != null) {
                         val count = connections.count { it.status == SettingsChannelStatus.CONNECTED }
-                        Muted(stringResource(R.string.b21_channels_connected_count, count))
+                        ChannelMuted(stringResource(R.string.b21_channels_connected_count, count))
                     } else if (controller?.loadError == null) {
-                        Muted(stringResource(R.string.b21_channels_loading))
+                        ChannelMuted(stringResource(R.string.b21_channels_loading))
                     }
                 }
                 AutomationPillButton(
@@ -373,7 +417,14 @@ internal fun SettingsChannelsScreen(
                 }
             }
         }
-        SettingsChannelsLogic.visiblePlatforms(state.channelPlatformFilter).forEach { platform ->
+        val support = controller?.support ?: ChannelSupport.UNIFIED
+        if (support == ChannelSupport.NONE) {
+            item(key = "unsupported") { ChannelMuted(stringResource(R.string.b22_channels_unsupported)) }
+            return@LazyColumn
+        }
+        val offered = SettingsChannelsLogic.visiblePlatforms(state.channelPlatformFilter)
+            .filter { support == ChannelSupport.UNIFIED || it == SettingsChannelPlatform.SLACK }
+        offered.forEach { platform ->
             item(key = "platform-${platform.name}") {
                 PlatformCard(platform, computer, connections.orEmpty().filter { it.platform == platform }, controller)
             }
@@ -411,8 +462,8 @@ private fun PlatformCard(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             ChannelPlatformBrandIcon(platform = platform, size = 24.dp)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Strong(name)
-                Muted(
+                ChannelStrong(name)
+                ChannelMuted(
                     stringResource(
                         when (platform) {
                             SettingsChannelPlatform.SLACK -> R.string.b21_channels_slack_detail
@@ -423,7 +474,13 @@ private fun PlatformCard(
                 )
             }
         }
-        if (platform == SettingsChannelPlatform.DISCORD) Muted(stringResource(R.string.b21_channels_discord_intents))
+        if (platform == SettingsChannelPlatform.DISCORD) ChannelMuted(stringResource(R.string.b21_channels_discord_intents))
+        // A computer without the unified channel command keeps sign-in, tokens and Disconnect on its desktop app.
+        if (controller?.support == ChannelSupport.SLACK_ONLY) {
+            connections.forEach { ConnectionCard(it, controller, enabled) }
+            ChannelMuted(stringResource(R.string.b22_channels_slack_desktop))
+            return@Outlined
+        }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             AutomationPillButton(
                 label = stringResource(if (connections.isEmpty()) R.string.b21_channels_connect else R.string.b21_channels_add_another, name),
@@ -438,7 +495,7 @@ private fun PlatformCard(
         NoteText(controller?.notes?.get(platform.name))
         connections.forEach { ConnectionCard(it, controller, enabled) }
         ByobSection(platform, computer, connections.filter { it.byob }, controller, enabled)
-        Muted(stringResource(R.string.b21_channels_desktop_only, computer))
+        ChannelMuted(stringResource(R.string.b21_channels_desktop_only, computer))
     }
 }
 
@@ -450,7 +507,7 @@ private fun ConnectionCard(connection: BotChannelConnection, controller: BotChan
     val statusLabel = rememberStatusLabels()
     var copied by remember(controller?.linkCodes?.get(connection.connectionId)) { mutableStateOf(false) }
     Outlined(colors.screen) {
-        Strong(connection.label())
+        ChannelStrong(connection.label())
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             AutomationStatusBadge(stringResource(if (connection.byob) R.string.b21_channels_mode_byob else R.string.b21_channels_mode_oauth))
             AutomationStatusBadge(
@@ -462,9 +519,9 @@ private fun ConnectionCard(connection: BotChannelConnection, controller: BotChan
                 },
             )
         }
-        Muted(stringResource(if (connection.workspaceAccess) R.string.b21_channels_access_workspace else R.string.b21_channels_access_linked))
+        ChannelConnectionFacts(connection)
         connection.lastError?.let { NoteText(ChannelNote(R.string.b21_channels_error_refused, error = true, host = it)) }
-        connection.remoteRevokeWarning?.let { Muted(it) }
+        connection.remoteRevokeWarning?.let { ChannelMuted(it) }
         if (controller == null) return@Outlined
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             AutomationPillButton(stringResource(R.string.b21_channels_ping), enabled = enabled, onClick = { controller.ping(connection) })
@@ -477,8 +534,8 @@ private fun ConnectionCard(connection: BotChannelConnection, controller: BotChan
         NoteText(controller.notes[connection.connectionId])
         controller.linkCodes[connection.connectionId]?.let { code ->
             val command = channelLinkCommand(connection, code.code)
-            Muted(stringResource(R.string.b21_channels_link_code_ready, code.expiresAt))
-            Strong(command)
+            ChannelMuted(stringResource(R.string.b21_channels_link_code_ready, code.expiresAt))
+            ChannelStrong(command)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 AutomationPillButton(
                     stringResource(R.string.b21_channels_copy), primary = true,
@@ -500,53 +557,19 @@ private fun ConnectionCard(connection: BotChannelConnection, controller: BotChan
             }
             if (copied) NoteText(ChannelNote(R.string.b21_channels_copied))
         }
-        Muted(stringResource(R.string.b21_channels_linked_accounts, connection.linkedUsers.size))
+        ChannelMuted(stringResource(R.string.b21_channels_linked_accounts, connection.linkedUsers.size))
         connection.linkedUsers.forEach { user ->
             val who = user.displayName ?: user.externalUserId
-            LabelledAction(
+            ChannelLabelledAction(
                 who, stringResource(R.string.b21_channels_unlink), stringResource(R.string.b21_channels_unlink_a11y, who), enabled,
             ) { controller.unlink(connection, user) }
         }
-        BindingsSection(connection, controller, enabled)
+        if (!connection.legacySlack) ChannelRoutingSection(connection, controller, enabled)
         if (connection.platform == SettingsChannelPlatform.SLACK && connection.toolOptIns != null) {
             SlackToolsSection(connection, connection.toolOptIns, controller, enabled)
         }
     }
 }
-
-@Composable
-private fun BindingsSection(connection: BotChannelConnection, controller: BotChannelsController, enabled: Boolean) {
-    var open by remember(connection.connectionId) { mutableStateOf(false) }
-    var scopeId by remember(connection.connectionId) { mutableStateOf("") }
-    var botId by remember(connection.connectionId) { mutableStateOf("") }
-    Disclosure(stringResource(R.string.b21_channels_bindings, connection.bindings.size), open) { open = !open }
-    if (!open) return
-    Muted(stringResource(R.string.b21_channels_bindings_detail))
-    connection.bindings.forEach { binding ->
-        val text = "${binding.label ?: binding.scopeId} → ${binding.botId}"
-        LabelledAction(text, stringResource(R.string.b21_channels_remove), stringResource(R.string.b21_channels_remove_a11y, text), enabled) {
-            controller.saveBindings(connection, connection.bindings - binding)
-        }
-    }
-    Field(scopeId, R.string.b21_channels_scope_id, enabled) { scopeId = it }
-    Field(botId, R.string.b21_channels_bot_id, enabled) { botId = it }
-    AutomationPillButton(
-        stringResource(R.string.b21_channels_binding_add), enabled = enabled,
-        onClick = {
-            val target = scopeId.trim().let { if (connection.platform == SettingsChannelPlatform.SLACK) it.uppercase() else it }
-            when {
-                target.isEmpty() || botId.isBlank() -> controller.warn(connection.connectionId, R.string.b21_channels_binding_missing)
-                connection.bindings.any { it.scopeId == target } -> controller.warn(connection.connectionId, R.string.b21_channels_binding_duplicate)
-                else -> controller.saveBindings(connection, connection.bindings + ChannelBotBinding(target, botId.trim())) {
-                    scopeId = ""
-                    botId = ""
-                }
-            }
-        },
-    )
-}
-
-private val SLACK_CHANNEL_ID = Regex("^[CG][A-Z0-9]{8,31}$")
 
 @Composable
 private fun SlackToolsSection(
@@ -558,19 +581,19 @@ private fun SlackToolsSection(
     var open by remember(connection.connectionId) { mutableStateOf(false) }
     var draft by remember(connection.connectionId, saved) { mutableStateOf(saved) }
     var channel by remember(connection.connectionId) { mutableStateOf("") }
-    Disclosure(stringResource(R.string.b21_channels_tools), open) { open = !open }
+    ChannelDisclosure(stringResource(R.string.b21_channels_tools), open) { open = !open }
     if (!open) return
-    Muted(stringResource(R.string.b21_channels_tools_detail))
+    ChannelMuted(stringResource(R.string.b21_channels_tools_detail))
     AutomationToggleRow(stringResource(R.string.b21_channels_tools_members), null, draft.members, enabled) { draft = draft.copy(members = it) }
     AutomationToggleRow(stringResource(R.string.b21_channels_tools_history), null, draft.history, enabled) { draft = draft.copy(history = it) }
     if (draft.history) {
-        if (draft.historyChannelIds.isEmpty()) Muted(stringResource(R.string.b21_channels_tools_history_empty))
+        if (draft.historyChannelIds.isEmpty()) ChannelMuted(stringResource(R.string.b21_channels_tools_history_empty))
         draft.historyChannelIds.forEach { id ->
-            LabelledAction(id, stringResource(R.string.b21_channels_remove), stringResource(R.string.b21_channels_remove_a11y, id), enabled) {
+            ChannelLabelledAction(id, stringResource(R.string.b21_channels_remove), stringResource(R.string.b21_channels_remove_a11y, id), enabled) {
                 draft = draft.copy(historyChannelIds = draft.historyChannelIds - id)
             }
         }
-        Field(channel, R.string.b21_channels_tools_history_add, enabled) { channel = it }
+        ChannelField(channel, R.string.b21_channels_tools_history_add, enabled) { channel = it }
         AutomationPillButton(
             stringResource(R.string.b21_channels_add), enabled = enabled && channel.isNotBlank(),
             onClick = {
@@ -583,7 +606,7 @@ private fun SlackToolsSection(
         )
     }
     AutomationToggleRow(stringResource(R.string.b21_channels_tools_search), null, draft.search, enabled) { draft = draft.copy(search = it) }
-    if (draft.search && !connection.hasUserToken) Muted(stringResource(R.string.b21_channels_tools_search_token))
+    if (draft.search && !connection.hasUserToken) ChannelMuted(stringResource(R.string.b21_channels_tools_search_token))
     AutomationPillButton(
         stringResource(R.string.b21_channels_tools_save), primary = true, enabled = enabled && draft != saved,
         onClick = { controller.saveTools(connection, draft) },
@@ -607,9 +630,9 @@ private fun ByobSection(
     var signingSecret by remember(platform) { mutableStateOf("") }
     val statusLabel = rememberStatusLabels()
     val slack = platform == SettingsChannelPlatform.SLACK
-    Disclosure(stringResource(R.string.b21_channels_byob), open) { open = !open }
+    ChannelDisclosure(stringResource(R.string.b21_channels_byob), open) { open = !open }
     if (open) {
-        if (platform == SettingsChannelPlatform.TELEGRAM) Muted(stringResource(R.string.b21_channels_byob_telegram))
+        if (platform == SettingsChannelPlatform.TELEGRAM) ChannelMuted(stringResource(R.string.b21_channels_byob_telegram))
         if (existing.isNotEmpty()) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 AutomationPillButton(
@@ -625,9 +648,9 @@ private fun ByobSection(
                 }
             }
         }
-        if (slack) Field(appToken, R.string.b21_channels_byob_app_token, enabled, secret = true) { appToken = it }
-        Field(botToken, R.string.b21_channels_byob_bot_token, enabled, secret = true) { botToken = it }
-        if (slack) Field(signingSecret, R.string.b21_channels_byob_signing_secret, enabled, secret = true) { signingSecret = it }
+        if (slack) ChannelField(appToken, R.string.b21_channels_byob_app_token, enabled, secret = true) { appToken = it }
+        ChannelField(botToken, R.string.b21_channels_byob_bot_token, enabled, secret = true) { botToken = it }
+        if (slack) ChannelField(signingSecret, R.string.b21_channels_byob_signing_secret, enabled, secret = true) { signingSecret = it }
         AutomationPillButton(
             stringResource(R.string.b21_channels_byob_save), primary = true, enabled = enabled,
             onClick = {
@@ -690,13 +713,6 @@ private fun NoteText(note: ChannelNote?) {
 }
 
 @Composable
-private fun Muted(text: String) = Text(text, style = MaterialTheme.typography.bodyMedium, color = GoatTheme.colors.foregroundMuted)
-
-@Composable
-private fun Strong(text: String) =
-    Text(text, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold), color = GoatTheme.colors.foreground)
-
-@Composable
 private fun Outlined(
     color: androidx.compose.ui.graphics.Color,
     radius: androidx.compose.ui.unit.Dp = 12.dp,
@@ -710,38 +726,4 @@ private fun Outlined(
     ) {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
     }
-}
-
-@Composable
-private fun Disclosure(label: String, open: Boolean, onToggle: () -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = GoatTokens.MinTouchTarget).clickable(role = Role.Button, onClick = onToggle),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Strong(label)
-        Muted(stringResource(if (open) R.string.b21_channels_hide else R.string.b21_channels_show))
-    }
-}
-
-@Composable
-private fun LabelledAction(text: String, action: String, a11y: String, enabled: Boolean, onClick: () -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = GoatTheme.colors.foreground)
-        AutomationPillButton(action, enabled = enabled, accessibilityLabel = a11y, onClick = onClick)
-    }
-}
-
-@Composable
-private fun Field(value: String, @StringRes label: Int, enabled: Boolean, secret: Boolean = false, onChange: (String) -> Unit) {
-    OutlinedTextField(
-        value = value,
-        onValueChange = onChange,
-        label = { Text(stringResource(label)) },
-        singleLine = true,
-        enabled = enabled,
-        visualTransformation = if (secret) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
-        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = if (secret) KeyboardType.Password else KeyboardType.Text),
-        modifier = Modifier.fillMaxWidth(),
-    )
 }

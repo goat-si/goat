@@ -56,6 +56,8 @@ internal object DirectWave19RoutingAndDeliveryMappers {
         remoteFleetRouting = v.remoteFleetRouting,
         remoteBots = v.remoteBots,
         remoteSkillsMcp = v.remoteSkillsMcp,
+        remoteConversationBranching = v.remoteConversationBranching,
+        multiAccountSettingsSupported = v.multiAccountSettingsSupported,
     )
 
     fun mapGateFlags(v: FfiRemoteCommandGateFlags): RustRemoteCommandGateFlags = RustRemoteCommandGateFlags(
@@ -73,6 +75,8 @@ internal object DirectWave19RoutingAndDeliveryMappers {
         remoteFleetRouting = v.remoteFleetRouting,
         remoteBots = v.remoteBots,
         remoteSkillsMcp = v.remoteSkillsMcp,
+        remoteConversationBranching = v.remoteConversationBranching,
+        multiAccountSettingsSupported = v.multiAccountSettingsSupported,
     )
 
     fun mapCommandBlock(v: FfiRemoteCommandBlock): RustRemoteCommandBlock = RustRemoteCommandBlock(
@@ -284,6 +288,7 @@ internal object DirectWave19RoutingAndDeliveryMappers {
         hasReplayGap = v.hasReplayGap,
         requiresResync = v.requiresResync,
         rawJson = v.rawJson,
+        tabsComplete = v.tabsComplete,
     )
 
     fun toFfiDeliveryInput(v: RustInternalDeliveryInput): FfiInternalDeliveryInput = FfiInternalDeliveryInput(
@@ -294,6 +299,8 @@ internal object DirectWave19RoutingAndDeliveryMappers {
         creationSource = v.creationSource,
         scheduledTaskId = v.scheduledTaskId,
         hasGuest = v.hasGuest,
+        senderBotId = v.senderBotId,
+        senderBotName = v.senderBotName,
     )
 
     fun mapStrippedEnvelope(v: FfiStrippedInternalEnvelope): RustStrippedInternalEnvelope =
@@ -358,6 +365,9 @@ internal object DirectWave19RoutingAndDeliveryMappers {
             remoteReports = v.remoteReports?.let(::mapRemoteReports),
             prWatch = v.prWatch?.let(::mapPrWatchWake),
             boardWake = v.boardWake?.let(::mapBoardWake),
+            senderBotId = v.senderBotId,
+            senderBotName = v.senderBotName,
+            senderIsBot = v.senderIsBot,
         )
 
     fun toFfiCleanViewInput(v: RustBotChatCleanViewInput): FfiBotChatCleanViewInput = FfiBotChatCleanViewInput(
@@ -373,6 +383,8 @@ internal object DirectWave19RoutingAndDeliveryMappers {
         creationSource = v.creationSource,
         scheduledTaskId = v.scheduledTaskId,
         hasGuest = v.hasGuest,
+        senderBotId = v.senderBotId,
+        senderBotName = v.senderBotName,
     )
 
     fun mapCleanViewDecision(v: FfiBotChatCleanViewDecision): RustBotChatCleanViewDecision =

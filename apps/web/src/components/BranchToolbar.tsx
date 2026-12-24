@@ -2,7 +2,7 @@ import type { DraftSshDestination } from "../composerDraftStore";
 import { findSavedSshWorktreeOption, type SavedSshWorktreeOption } from "../lib/sshWorktree";
 import { WorkspaceMenuItems } from "./WorkspaceMenuItems";
 import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
-import { formatFilePathForClipboard } from "@goat2/client-runtime/media-actions";
+import { formatFilePathForClipboard } from "@goat2/client/media-actions";
 import { readLocalApi } from "../localApi";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 import { useWebT, webT } from "~/timeline/webI18n";
@@ -240,8 +240,8 @@ const RunContextSelector = memo(function RunContextSelector({
       activeWorktreePath,
       effectiveEnvMode,
       activeEnvironment,
-    }),
-  });
+    }, t),
+  }, t);
   const isPanel = displayMode === "panel";
   const workspaceModesLocked = envModeLocked || !offersWorkspaceModes;
   const isLocked = envLocked || (workspaceModesLocked && (!isPanel || !showEnvironmentPicker));
@@ -372,7 +372,7 @@ const RunContextSelector = memo(function RunContextSelector({
             envMode={effectiveEnvMode}
             locked={envModeLocked}
             forceNewWorktree={forceNewWorktree}
-            localLabel={resolveCurrentWorkspaceLabel(activeWorktreePath)}
+            localLabel={resolveCurrentWorkspaceLabel(activeWorktreePath, t)}
             sshDestination={sshDestination}
             sshOptions={sshOptions}
             sshDisabledReason={sshDisabledReason}

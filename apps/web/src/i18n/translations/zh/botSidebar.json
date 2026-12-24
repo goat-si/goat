@@ -58,6 +58,7 @@
   "botSidebar.pinnedLabel": "已置顶的机器人",
   "botSidebar.pinnedShowLess": "收起",
   "botSidebar.pinnedShowMore": "再显示 {count} 项",
+  "botSidebar.proactiveUnread": "有新的主动提醒",
   "botSidebar.returnDismiss": "忽略",
   "botSidebar.returnTo": "返回 {name}",
   "botSidebar.returnToLabel": "返回与 {name} 的聊天",

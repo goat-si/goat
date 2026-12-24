@@ -58,7 +58,7 @@ test("areas come from changed paths, most specific rule first", () => {
   ])), ["area:goat-bot", "area:host", "area:mcp", "area:web"]);
   assert.deepEqual(sorted(areaLabelsFromPaths(["crates/goat2-host-cua/src/a.rs", "crates/goat2-phone/src/b.rs", "crates/goat2-fleet/src/c.rs", "crates/goat2-host-memory/src/d.rs", "crates/goat2-engine-acp/src/e.rs"])),
     ["area:cua", "area:fleet", "area:memory", "area:phone-use", "area:providers"]);
-  assert.deepEqual(sorted(areaLabelsFromPaths(["apps/mobile/modules/goat-pen-rs/src/lib.rs"])), ["area:mobile", "area:pen"]);
+  assert.deepEqual(sorted(areaLabelsFromPaths(["native/goat-pen-rs/scripts/build-goat-pen-rs.sh"])), ["area:mobile", "area:pen"]);
   assert.deepEqual(areaLabelsFromPaths(["scripts/release/publish-release.ts", ".github/workflows/goat2-release.yml"]), ["area:release"]);
   assert.deepEqual(areaLabelsFromPaths(["apps/desktop/src/main.ts"]), ["area:desktop"]);
   assert.deepEqual(areaLabelsFromPaths(["pen/internal/daemon/clients.go"]), ["area:pen"]);
@@ -66,8 +66,8 @@ test("areas come from changed paths, most specific rule first", () => {
 
 test("dependency manifests and docs alone add no area", () => {
   assert.deepEqual(areaLabelsFromPaths(["Cargo.lock"]), []);
-  assert.deepEqual(areaLabelsFromPaths(["apps/mobile/package.json", "apps/web/package.json", "pnpm-lock.yaml", "tools/oxlint-plugin-goat2/package.json"]), []);
-  assert.deepEqual(areaLabelsFromPaths(["apps/mobile/modules/goat-pen/go/go.mod", "pen/go.sum"]), []);
+  assert.deepEqual(areaLabelsFromPaths(["apps/desktop/package.json", "apps/web/package.json", "pnpm-lock.yaml", "tools/oxlint-plugin-goat2/package.json"]), []);
+  assert.deepEqual(areaLabelsFromPaths(["pen/go.sum"]), []);
   assert.deepEqual(areaLabelsFromPaths(["docs/design/devlog/a.md", "README.md"]), []);
 });
 
@@ -83,21 +83,21 @@ test("OS labels come from platform path segments", () => {
   assert.deepEqual(osLabelsFromPaths(["scripts/release/windows-signing.ts", "pen/install/install.ps1"]), ["os:windows"]);
   assert.deepEqual(osLabelsFromPaths(["scripts/release/package-mac-release.ts"]), ["os:macos"]);
   assert.deepEqual(osLabelsFromPaths(["scripts/release/linux-desktop-wrapper.test.ts", "pen/install/pen.service"]), ["os:linux"]);
-  assert.deepEqual(sorted(osLabelsFromPaths(["apps/mobile/modules/goat-review-diff/ios/View.swift", "apps/mobile/modules/goat-review-diff/android/View.kt"])), ["os:android", "os:ios"]);
+  assert.deepEqual(sorted(osLabelsFromPaths(["native/ios/Packages/GoatMobileKit/Package.swift", "apps/mobile-android/app/src/main/java/si/goat/mobile/MainActivity.kt"])), ["os:android", "os:ios"]);
   assert.deepEqual(osLabelsFromPaths(["apps/web/src/Machines.tsx", "crates/goat2-host/src/windowing.rs"]), []);
 });
 
 test("planPrLabels syncs a bot-owned type and adds areas", () => {
   const plan = planPrLabels({
     title: "fix(mobile): keep parentheses on the line of a long thread-link pill",
-    files: ["apps/mobile/src/ThreadPill.tsx", "scripts/check-x.ts"],
+    files: ["apps/mobile-ios/Sources/ThreadPill.swift", "scripts/check-x.ts"],
     currentLabels: ["enhancement", "ci:mobile"],
     events: [{ event: "labeled", label: { name: "enhancement" }, actor: { login: "github-actions[bot]" } }],
   });
   assert.equal(plan.type, "bug");
-  assert.deepEqual(sorted(plan.add), ["area:ci", "area:mobile", "bug"]);
+  assert.deepEqual(sorted(plan.add), ["area:ci", "area:mobile", "bug", "os:ios"]);
   assert.deepEqual(plan.remove, ["enhancement"]);
-  const again = planPrLabels({ title: "fix(mobile): keep parentheses", files: ["apps/mobile/src/ThreadPill.tsx", "scripts/check-x.ts"], currentLabels: ["ci:mobile", ...plan.add], events: [] });
+  const again = planPrLabels({ title: "fix(mobile): keep parentheses", files: ["apps/mobile-ios/Sources/ThreadPill.swift", "scripts/check-x.ts"], currentLabels: ["ci:mobile", ...plan.add], events: [] });
   assert.deepEqual(again.add, []);
   assert.deepEqual(again.remove, []);
 });
@@ -168,7 +168,7 @@ const context = { repo: { owner: "goat-si", repo: "goat" }, payload: { pull_requ
 
 test("runPrLabeler uses the live title and file list and applies the plan", async () => {
   const pr = { number: 12, title: "fix(mobile): pill wraps", labels: [{ name: "chore" }] };
-  const { github, core, calls } = fakeGithub({ pr, files: ["apps/mobile/src/Pill.tsx", "apps/mobile/ios/App/Info.plist"], events: [{ event: "labeled", label: { name: "chore" }, actor: { login: "github-actions[bot]" } }], existingLabels: ["bug", "area:mobile"] });
+  const { github, core, calls } = fakeGithub({ pr, files: ["apps/mobile-ios/Sources/Pill.swift", "apps/mobile-ios/SupportingFiles/Info.plist"], events: [{ event: "labeled", label: { name: "chore" }, actor: { login: "github-actions[bot]" } }], existingLabels: ["bug", "area:mobile"] });
   await runPrLabeler({ github, core, context });
   assert.deepEqual(sorted(calls.added), ["area:mobile", "bug", "os:ios"]);
   assert.equal(calls.addCalls, 1, "every label goes in one call");

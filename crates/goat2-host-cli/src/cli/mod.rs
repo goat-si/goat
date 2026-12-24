@@ -10,9 +10,11 @@ pub mod client;
 pub mod computer_use_cmd;
 pub mod domains;
 mod entry;
+pub mod host_cmd;
 pub mod output;
 pub mod service_cmd;
 pub mod slot;
+pub mod uninstall_cmd;
 pub mod update_cmd;
 
 pub use entry::{CLI_STACK_BYTES, run_main};
@@ -103,6 +105,14 @@ pub async fn run_args(argv: Vec<String>) -> CliOutput {
         };
     }
 
+    if let args::CliCommand::Provider(args::ProviderCommand::Help { topic }) = &parsed.command {
+        return CliOutput {
+            stdout: args::provider_help(topic.as_deref()),
+            stderr: String::new(),
+            exit_code: EXIT_OK,
+        };
+    }
+
     if matches!(parsed.command, args::CliCommand::Version) {
         let version = goat2_host_kit::build_info::version();
         let stdout = if parsed.json {
@@ -148,6 +158,14 @@ pub async fn run_args(argv: Vec<String>) -> CliOutput {
         return domains::board_cmd::execute_output(&data_dir, board_cmd, parsed.json).await;
     }
 
+    if let args::CliCommand::Cloud(cloud_cmd) = &parsed.command {
+        return domains::cloud_cmd::execute_output(&data_dir, cloud_cmd, parsed.json).await;
+    }
+
+    if let args::CliCommand::Uninstall(uninstall) = &parsed.command {
+        return uninstall_cmd::execute_output(&data_dir, uninstall, parsed.json).await;
+    }
+
     let outcome = match &parsed.command {
         args::CliCommand::SlotRun(slot_args) => slot::execute(&data_dir, slot_args).await,
         args::CliCommand::Storage(storage_cmd) => {
@@ -157,6 +175,9 @@ pub async fn run_args(argv: Vec<String>) -> CliOutput {
         | args::CliCommand::ServiceUninstall { .. }
         | args::CliCommand::ServiceStatus { .. } => {
             service_cmd::execute(&data_dir, &parsed.command).await
+        }
+        args::CliCommand::HostRestart { force } => {
+            host_cmd::execute_restart(&data_dir, *force).await
         }
         args::CliCommand::UpdateCheck { .. } | args::CliCommand::UpdateApply { .. } => {
             update_cmd::execute(&data_dir, &parsed.command).await
@@ -182,6 +203,9 @@ pub async fn run_args(argv: Vec<String>) -> CliOutput {
                 *read_only,
             )
             .await
+        }
+        args::CliCommand::Provider(cmd) => {
+            Box::pin(domains::provider_cmd::execute(&data_dir, cmd, parsed.json)).await
         }
         args::CliCommand::Ssh(cmd @ args::SshCommand::Add { .. }) => {
             use std::io::IsTerminal as _;

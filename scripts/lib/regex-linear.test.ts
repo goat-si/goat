@@ -111,10 +111,9 @@ test("parses the syntax production regexes use", () => {
 
 test("scope covers rich-content text modules and skips tests", () => {
   for (const file of [
-    "apps/mobile/src/lib/markdownDocument.ts", "apps/mobile/src/features/threads/screenCellPresentation.ts",
     "apps/web/src/components/chat/markdownStreamBlocks.ts", "apps/web/src/speech/markdownToSpeech.ts",
     "packages/goat2-client/src/shared/path.ts", "packages/shared/src/markdownPipeline.ts", "packages/shared/src/composerContextLegacy.ts",
-    "apps/mobile/src/features/conversation-find/conversationFindMatches.ts", "apps/web/src/components/chat/ChatMarkdownMedia.tsx",
+    "apps/web/src/components/chat/ChatMarkdownMedia.tsx",
   ]) assert.ok(isRegexLinearSource(file), file);
   for (const file of ["packages/shared/src/markdownPipeline.test.ts", "apps/web/src/settings/SettingsPage.tsx", "packages/shared/src/dpop.ts"]) {
     assert.ok(!isRegexLinearSource(file), file);

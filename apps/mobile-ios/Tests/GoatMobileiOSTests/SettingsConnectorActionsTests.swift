@@ -5,13 +5,15 @@ import Testing
 @MainActor
 @Suite("Settings connector actions")
 struct SettingsConnectorActionsTests {
-    @Test func builtInDestinationsAreGatedIndependently() {
+    @Test func channelsOpenOnlyWhereTheirPageExists() {
         var opened: [SettingsRouteRequest] = []
+        let closed = SettingsBotConnectorsModel(load: { .noComputer }, canOpen: { _ in false }, onOpen: { opened.append($0) })
+        #expect(!closed.canOpenChannels)
+        closed.openChannels()
+        #expect(opened.isEmpty)
         let model = SettingsBotConnectorsModel(load: { .noComputer }, canOpen: { $0 == .settingsChannels }, onOpen: { opened.append($0) })
-        #expect(model.canOpenBuiltIn(platform: "slack"))
-        #expect(!model.canOpenBuiltIn(platform: "github"))
-        model.openBuiltIn(platform: "github")
-        model.openBuiltIn(platform: "slack")
+        #expect(model.canOpenChannels)
+        model.openChannels()
         #expect(opened == [SettingsRouteRequest(.settingsChannels)])
     }
 
@@ -54,7 +56,7 @@ extension SettingsConnectorActionsTests {
         let client = PreviewGoatCoreClient()
         try await client.setBotSettingsConnectorEnabled(id: "mail", enabled: false)
         _ = try await client.performSettingsConnectorAction(.setBotAccess(botID: "bot", connectorID: "mail", access: .readOnly))
-        guard case let .detailed(connectors, bots, _, _, _) = try await client.loadBotSettingsConnectors() else {
+        guard case let .detailed(connectors, bots, _, _, _, _) = try await client.loadBotSettingsConnectors() else {
             Issue.record("Expected preview connector details")
             return
         }
@@ -175,7 +177,7 @@ extension SettingsConnectorActionsTests {
             _ = try await client.performSettingsConnectorAction(.reconsent(id: "mail", expectedSurfaceHash: "wrong"))
         }
         _ = try await client.performSettingsConnectorAction(.reconsent(id: "mail", expectedSurfaceHash: "fixture-hash"))
-        guard case let .detailed(connectors, _, _, _, _) = try await client.loadBotSettingsConnectors() else {
+        guard case let .detailed(connectors, _, _, _, _, _) = try await client.loadBotSettingsConnectors() else {
             Issue.record("Expected preview connectors")
             return
         }
@@ -199,7 +201,7 @@ extension SettingsConnectorActionsTests {
     @Test func previewSignOutChangesConnectorToNeedsAuthentication() async throws {
         let client = PreviewGoatCoreClient()
         _ = try await client.performSettingsConnectorAction(.revokeOAuth(server: "mail"))
-        guard case let .detailed(connectors, _, _, _, _) = try await client.loadBotSettingsConnectors() else {
+        guard case let .detailed(connectors, _, _, _, _, _) = try await client.loadBotSettingsConnectors() else {
             Issue.record("Expected preview connectors")
             return
         }

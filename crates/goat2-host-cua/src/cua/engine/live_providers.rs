@@ -80,6 +80,10 @@ impl crate::cua::live_frames::LiveControlProvider for EngineLiveControlProvider 
         self.0.live_frames_signal.clone()
     }
 
+    fn window_closed(&self, thread: &ThreadId, pid: u32, window_id: u64) {
+        self.0.remove_live_target(thread, pid, window_id);
+    }
+
     fn target_viewport_size(
         &self,
         watch: &crate::cua::live_frames::PreviewFrameWatch,
@@ -487,6 +491,13 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
             window_yield: engine.window_yield.clone(),
         };
         let session = host_cursor_session_for_generation(inner.generation);
+        for bound in inner
+            .bound
+            .values_mut()
+            .filter(|b| b.pid == u64::from(target.pid))
+        {
+            bound.frames_outdated = true;
+        }
         let Some(driver) = inner.driver.as_ref() else {
             drop(span);
             return Err(LiveViewControlError::new(

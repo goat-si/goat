@@ -259,8 +259,15 @@ public struct NoteConflictView: View {
         entry: GoatNoteOutboxEntry,
         current: GoatNoteDocument,
         client: any GoatCoreClientProtocol,
-        outbox: GoatNotesOutboxStore
+        outbox: GoatNotesOutboxStore,
+        coordinator: NotesDeliveryCoordinator? = nil
     ) async -> ResolutionOutcome {
+        // Holding the note tells the outbox worker that this send is alive, so a drain leaves its mark alone.
+        let coordinator = coordinator ?? .shared
+        let key = NoteDeliveryKey(environmentID: environmentID, path: path)
+        await coordinator.acquire(key)
+        defer { coordinator.release(key) }
+
         let inFlightEntry: GoatNoteOutboxEntry
         var clearedConflict = false
         do {
@@ -280,6 +287,9 @@ public struct NoteConflictView: View {
                 clearedConflict = true
             } else if liveEntry == nil {
                 return .failed(entry: nil, message: NotesL10n.noUnresolvedConflictError())
+            } else if liveEntry?.inFlight == true {
+                // Nobody else holds the note, so the request that set this mark is gone.
+                try outbox.releaseInFlight(environmentID: environmentID, path: path)
             }
             inFlightEntry = try outbox.markInFlight(environmentID: environmentID, path: path)
         } catch {
@@ -299,36 +309,19 @@ public struct NoteConflictView: View {
             )
             switch outcome {
             case .saved(let doc):
-                let trimmedRev = doc.revision?.trimmingCharacters(in: .whitespacesAndNewlines)
                 do {
-                    let remaining: GoatNoteOutboxEntry?
-                    if let realRev = trimmedRev, !realRev.isEmpty {
-                        remaining = try outbox.ack(
-                            environmentID: environmentID,
-                            path: path,
-                            sentUpdatedAtMs: inFlightEntry.localUpdatedAtMs,
-                            newRevision: realRev
-                        )
-                    } else {
-                        let live = outbox.entry(environmentID: environmentID, path: path)
-                        if live == nil || live?.localUpdatedAtMs == inFlightEntry.localUpdatedAtMs {
-                            _ = try outbox.removeNoteOutbox(environmentID: environmentID, path: path)
-                            remaining = nil
-                        } else {
-                            remaining = live
-                        }
-                    }
-                    if let remaining {
+                    if let remaining = try outbox.settleDelivery(of: inFlightEntry, savedRevision: doc.revision) {
                         return .failed(entry: remaining, message: NotesL10n.newerLocalEditPendingError())
                     }
                     return .resolved
                 } catch {
-                    return .failed(entry: outbox.entry(environmentID: environmentID, path: path), message: error.localizedDescription)
+                    let kept = try? outbox.releaseInFlight(environmentID: environmentID, path: path)
+                    return .failed(entry: kept, message: error.localizedDescription)
                 }
             case .conflict(let newer):
                 let msg = NotesL10n.hubChangedAgainWhileSavingError()
                 do {
-                    let updated = try outbox.markConflict(
+                    let updated = try outbox.recordConflict(
                         environmentID: environmentID,
                         path: path,
                         remote: newer
@@ -342,10 +335,11 @@ public struct NoteConflictView: View {
             let isRevoked = (try? client.isNotesEnvironmentRevoked(environmentID: environmentID)) == true
                 || (try? outbox.isRevokedEnv(environmentID: environmentID)) == true
             if isRevoked {
+                _ = try? outbox.releaseInFlight(environmentID: environmentID, path: path)
                 return .failed(entry: nil, message: NotesL10n.revokedConflictResolveError())
             }
             do {
-                let restored = try outbox.markConflict(
+                let restored = try outbox.recordConflict(
                     environmentID: environmentID,
                     path: path,
                     remote: current

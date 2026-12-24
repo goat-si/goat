@@ -4,8 +4,6 @@ import {
   normalizeThemeId,
   normalizeThemePreference,
   RESERVED_THEME_IDS,
-  deriveSemanticColors,
-  deriveSemanticColorsFrom,
   mixOklab,
   GOAT_LIGHT_THEME_COLORS,
   GOAT_DARK_THEME_COLORS,
@@ -37,64 +35,6 @@ describe("semantic colors", () => {
   ] as const)("mixes %s with %s at %s", (first, second, weight, expected) => {
     expectHexClose(mixOklab(first, second, weight), expected);
   });
-
-  it("derives from text, canvas, mutedForeground, messageAction and solid error roles", () => {
-    const semantic = deriveSemanticColors(
-      {
-        ...GOAT_LIGHT_THEME_COLORS,
-        text: "#ffffff",
-        canvas: "#000000",
-        mutedForeground: "#000000",
-        messageAction: "#ffffff",
-        error: "#ffffff",
-        errorForeground: "#ffffff",
-      },
-      "light",
-    );
-    expectHexClose(semantic.prClosed, "#717171");
-    expectHexClose(semantic.composerSend, "#d1d1d1");
-    expectHexClose(semantic.composerStop, "#d1d1d1");
-    expectHexClose(semantic.goatAvatar, "#010101");
-    expectHexClose(semantic.goatAvatarBorder, "#060606");
-    expectHexClose(semantic.goatAvatarForeground, "#c4c4c4");
-  });
-
-  it("omits composerStop when effective colors offer no solid error", () => {
-    const semantic = deriveSemanticColorsFrom({
-      text: "#ffffff",
-      canvas: "#000000",
-      mutedForeground: "#000000",
-      messageAction: "#ffffff",
-      errorForeground: "#ffffff",
-      appearance: "dark",
-    });
-    expect(semantic).not.toHaveProperty("composerStop");
-    expectHexClose(semantic.composerSend, "#d1d1d1");
-  });
-
-  it.each(["light", "dark"] as const)(
-    "retains PR hues and deepens GOAT %s actions",
-    (appearance) => {
-      const colors = appearance === "light" ? GOAT_LIGHT_THEME_COLORS : GOAT_DARK_THEME_COLORS;
-      const semantic = deriveSemanticColors(colors, appearance);
-      const muted = channels(colors.mutedForeground);
-      const open = channels(semantic.prOpen);
-      const closed = channels(semantic.prClosed);
-      const merged = channels(semantic.prMerged);
-      expect(open[1]! - open[0]!).toBeGreaterThan(muted[1]! - muted[0]!);
-      expect(closed[0]! - closed[1]!).toBeGreaterThan(muted[0]! - muted[1]!);
-      expect(merged[0]! - merged[1]!).toBeGreaterThan(muted[0]! - muted[1]!);
-      expect(merged[2]! - merged[1]!).toBeGreaterThan(muted[2]! - muted[1]!);
-      for (const [derived, source] of [
-        [semantic.composerSend, colors.messageAction],
-        [semantic.composerStop, colors.error],
-      ]) {
-        channels(derived!).forEach((channel, index) =>
-          expect(channel).toBeLessThan(channels(source!)[index]!),
-        );
-      }
-    },
-  );
 });
 
 describe("persisted theme ids", () => {

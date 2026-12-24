@@ -398,27 +398,12 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
         throw GoatCoreError.rpcFailure(message: "This bot is no longer available on that computer.")
     }
 
-    public func goatBotLoadChat(botID: String, chatID: String) async throws -> GoatBotChatSnapshot {
+    /// One read of the chat's newest page and what goes with it.
+    func readBotChat(botID: String, chatID: String, feed: LiveBotChatFeed) async throws -> GoatBotChatSnapshot {
         let target = try confirmedBotTarget(botID, thread: chatID)
-        ensureBotThreadSubscribed(target: target)
-        var params: [String: Any] = [
-            "threadId": chatID,
-            "before": UInt64(LiveGoatCoreClientProjections.maxSafeWireInteger),
-            "limit": ThreadHistoryPageMerger.defaultPageLimit,
-        ]
-        if let machine = target.remoteMachine?.wireObject {
-            params["machine"] = machine
-        }
-        let pageJSON = try await performCanonicalRPC(
-            environmentID: target.transportEnvironmentID,
-            method: "read_page",
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params)
-        )
+        let pageJSON = try await loadBotPage(target, chatID: chatID, feed: feed)
         let confirmed = try confirmedBotTarget(botID, thread: chatID)
-        let activeMarkdown = bridge.activeMarkdownSnapshot(environmentID: confirmed.transportEnvironmentID, threadID: chatID)
-            ?? (confirmed.botEnvironmentID != confirmed.transportEnvironmentID
-                ? bridge.activeMarkdownSnapshot(environmentID: confirmed.botEnvironmentID, threadID: chatID)
-                : nil)
+        feed.setTarget(confirmed)
         let envSnap = frames.botSettings.snapshot(for: confirmed.transportEnvironmentID)
         let canOperate = envSnap.canOperate(connected: true)
         if let pageJSON {
@@ -431,10 +416,14 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
         }
         let projected = GoatBotPageProjection.project(
             pageJSON: pageJSON,
-            activeMarkdownOverride: activeMarkdown,
+            activeMarkdownOverride: feed.replyText(),
             botID: botID,
             chatID: chatID,
-            canOperate: canOperate
+            canOperate: canOperate,
+            runningItems: frames.botSettings.runtimeStore.runningToolItems(environmentID: confirmed.botEnvironmentID, rawThreadID: chatID),
+            cardRun: botCardRun(confirmed, chatID: chatID),
+            earlierLines: savedBotLines(confirmed, chatID: chatID),
+            peerBot: peerBots(ofBot: botID, environmentID: confirmed.botEnvironmentID)
         )
         let catalogModels = resolvedBotModels(for: confirmed.transportEnvironmentID)
         let isRemote = confirmed.remoteMachine != nil
@@ -500,7 +489,10 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             activeWork: projected.activeWork,
             lastVisitedAt: readState.lastVisitedAt,
             hasUnreadAtOpen: readState.hasUnreadAtOpen,
-            activityPlacement: projected.activityPlacement
+            activityPlacement: projected.activityPlacement,
+            personRequests: projected.personRequests,
+            hidesLiveReply: projected.hidesLiveReply,
+            lastRunEnd: projected.turnRunning ? nil : projected.lastRunEnd ?? botCardRunEnd(confirmed, chatID: chatID)
         )
     }
 
@@ -531,34 +523,9 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             activeMarkdownOverride: nil,
             botID: botID,
             chatID: chatID,
-            canOperate: canOperate
+            canOperate: canOperate,
+            peerBot: peerBots(ofBot: botID, environmentID: confirmed.botEnvironmentID)
         )
-    }
-
-    private func ensureBotThreadSubscribed(target: ConfirmedBotTarget) {
-        guard let remote = target.remoteMachine else {
-            ensureThreadSubscribed(environmentID: target.transportEnvironmentID, rawThreadID: target.threadID)
-            return
-        }
-        let subKey = "\(remote.nodeID)::\(target.threadID)"
-        let socketID: String? = lock.withLock {
-            guard let sock = socketIDByEnv[target.transportEnvironmentID] else { return nil }
-            guard subscribedThreadsByEnv[target.transportEnvironmentID, default: []].insert(subKey).inserted else { return nil }
-            return sock
-        }
-        if let socketID {
-            let params = LiveGoatCoreClientProjections.encodeJSON([
-                "threadId": target.threadID,
-                "machine": remote.wireObject,
-            ])
-            try? bridge.subscribeTopic(
-                socketID: socketID,
-                environmentID: target.transportEnvironmentID,
-                topic: "subscribe_thread",
-                paramsJSON: params,
-                cursor: nil
-            )
-        }
     }
 
     public func goatBotSend(
@@ -567,6 +534,17 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
         text: String,
         attachments: [ComposerAttachmentItem],
         clientKey: String
+    ) async throws {
+        try await goatBotSend(botID: botID, chatID: chatID, text: text, attachments: attachments, clientKey: clientKey, mode: nil)
+    }
+
+    public func goatBotSend(
+        botID: String,
+        chatID: String,
+        text: String,
+        attachments: [ComposerAttachmentItem],
+        clientKey: String,
+        mode: String?
     ) async throws {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty else {
@@ -631,6 +609,8 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             expectedPoolOwner: confirmed.expectedPoolOwner,
             uploadedAttachments: uploadedWire,
             botTarget: botTarget,
+            // Another bot starts its own turn, so there is nothing to steer.
+            mode: botTarget == nil ? mode ?? "followup" : "followup",
             remoteMachineForThread: { rawThreadID in
                 for (_, card) in self.frames.threadList.allLifecycleRecords() where card.rawThreadID == rawThreadID {
                     let transportLabel = self.frames.hostLabel(for: card.transportEnvironmentID)
@@ -671,6 +651,7 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
         expectedPoolOwner: [String: Any]?,
         uploadedAttachments: [[String: Any]],
         botTarget: GoatBotComposerTarget?,
+        mode: String = "followup",
         remoteMachineForThread: (String) -> ComposerContextWireMachine? = { _ in nil }
     ) -> [String: Any] {
         let prepared = ComposerContextWireSerializer.prepareForSend(
@@ -681,7 +662,7 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
         var payload: [String: Any] = [
             "threadId": chatID,
             "text": prepared.text.trimmingCharacters(in: .whitespacesAndNewlines),
-            "mode": "followup",
+            "mode": mode,
         ]
         if let remoteMachine {
             payload["machine"] = remoteMachine
@@ -759,19 +740,13 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
         decision: GoatBotApprovalDecision
     ) async throws {
         let target = try confirmedBotTarget(botID, thread: chatID)
-        let outcome: String = switch decision {
-        case .accept: "accept"
-        case .acceptForSession: "acceptForSession"
-        case .decline: "decline"
-        case .cancel: "cancel"
-        }
         let clientReqID = UUID().uuidString
         let paramsJSON = try frames.botSettings.sessionStore.buildRespondApprovalParamsJSON(
             reqID: clientReqID,
             clientRequestID: clientReqID,
             threadID: chatID,
             requestID: requestID,
-            decision: outcome,
+            decision: decision.rawValue,
             machine: target.remoteMachine?.wireObject
         )
         _ = try await performCanonicalRPC(

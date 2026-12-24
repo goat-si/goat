@@ -198,7 +198,7 @@ final class WaveArchIOSCoreSlimTests: XCTestCase {
             hotShellStore: NativeHotShellSnapshotStore(fileURL: nil)
         )
         XCTAssertEqual(client.reconnectQueue.label, "si.goat.native.live-client.reconnect")
-        XCTAssertEqual(client.workspaceBurstCoalesceNanoseconds, 60_000_000)
+        XCTAssertEqual(client.workspaceBurstCoalesceNanoseconds, 250_000_000)
         XCTAssertEqual(LiveGoatCoreClient.offlineShellSummaryTTLSeconds, 5.0)
         XCTAssertEqual(LiveGoatCoreClient.maxConcurrentBotRefreshes, 3)
     }

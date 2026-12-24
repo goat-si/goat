@@ -1,5 +1,5 @@
-// Platform-neutral GOAT 2 wire frame helpers, size limits, host frame registry, and phone_hello decoder shared by
-// Web (apps/web/src/host/wire.ts) and Mobile runtime (packages/client-runtime/src/goat2/frames.ts + wire.ts).
+// Platform-neutral GOAT 2 wire frame helpers, size limits, host frame registry, and phone_hello decoder of
+// Web (apps/web/src/host/wire.ts).
 import {
   HOST_FRAME_MAX_BYTES,
   type ClientFrame,
@@ -21,7 +21,7 @@ export type ClientRequestCommandBody<T extends ClientRequestCommandType = Client
 /** The frames HostClient.command sends: every ClientFrame except subscriptions, streams and reads with their own path. */
 export type CommandFrame = Exclude<
   ClientFrame,
-  { type: "subscribe_cards" | "subscribe_thread" | "subscribe_terminal" | "subscribe_projects" | "subscribe_project_clones" | "subscribe_host_status" | "subscribe_workspace" | "subscribe_fleet" | "subscribe_phones" | "subscribe_pull_request" | "subscribe_pull_request_refreshes" | "subscribe_memory" | "subscribe_usage" | "subscribe_preview_frames" | "subscribe_board" | "unsubscribe_board" | "query_usage" | "terminal_input" | "terminal_resize" | "unsubscribe" | "read_page" | "history_backfill" | "find_in_thread" | "vcs_commits" | "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents" | "checkpoint_restore" | "checkpoint_redo" | "resync_item" | "pong" | "set_client_presence" }
+  { type: "subscribe_cards" | "subscribe_thread" | "subscribe_terminal" | "subscribe_projects" | "subscribe_project_clones" | "subscribe_host_status" | "subscribe_workspace" | "subscribe_fleet" | "subscribe_phones" | "subscribe_pull_request" | "subscribe_pull_request_refreshes" | "subscribe_memory" | "subscribe_usage" | "subscribe_preview_frames" | "subscribe_board" | "unsubscribe_board" | "query_usage" | "terminal_input" | "terminal_resize" | "unsubscribe" | "read_page" | "history_backfill" | "find_in_thread" | "vcs_commits" | "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents" | "checkpoint_restore" | "checkpoint_redo" | "resync_item" | "pong" | "set_client_presence" | "push_seal_key" }
 >;
 export type CommandType = CommandFrame["type"];
 /** A command without the correlation ids; the client adds reqId and clientRequestId. */
@@ -120,12 +120,16 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   thread_find_matches: true,
   notification_dismissed: true,
   phone_alert: true,
+  push_seal_key: true,
   page: true,
   phone_pairing: true,
   phone_pairing_ended: true,
   phone_invite_ended: true,
+  machine_check_code: true,
+  machine_check_ended: true,
   phones: true,
   ping: true,
+  client_pong: true,
   preview_frame: true,
   project_clones: true,
   projects: true,

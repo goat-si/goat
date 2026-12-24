@@ -116,6 +116,7 @@ const actions: MediaGalleryActions = {
 async function flush(): Promise<void> {
   for (let i = 0; i < 40; i += 1) {
     await act(async () => {
+      // discipline-allow: test-fixed-sleep 0 ms: flushes queued macrotasks, no child process or deadline
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
   }

@@ -54,7 +54,8 @@ pub const WRITE_TIMEOUT_MS: u64 = 5_000;
 /// The answer to a line that is not a request (control.go:283-285).
 pub const BAD_REQUEST_LINE: &[u8] = b"{\"error\":\"bad request\"}\n";
 
-/// Rust switch contract: operations allowed before the connection is verified.
+/// Rust switch contract: operations without side effects. Until Phase 4b the only ones a daemon served to a connection
+/// that had not made the implementation check.
 /// See `docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md:298`.
 pub fn side_effect_free(op: &str) -> bool {
     matches!(
@@ -63,7 +64,7 @@ pub fn side_effect_free(op: &str) -> bool {
     )
 }
 
-/// Refusal emitted before running an unverified side effect (switch contract, line 300).
+/// What a Rust daemon from before Phase 4b answers to a side effect on an unverified connection; this one serves it.
 pub const IMPL_UNVERIFIED: &[u8] =
     b"{\"error\":\"pen impl: unverified client\",\"code\":\"impl_unverified\"}\n";
 
@@ -71,6 +72,17 @@ pub const IMPL_UNVERIFIED: &[u8] =
 pub fn error_line(message: &str) -> Vec<u8> {
     let mut error = std::collections::BTreeMap::new();
     error.insert("error", message);
+    goencode::encoder_line(&error)
+}
+
+/// A control error with a code beside its text (Go's `codedError`); no code encodes as [`error_line`].
+pub fn coded_error_line(message: &str, code: &str) -> Vec<u8> {
+    if code.is_empty() {
+        return error_line(message);
+    }
+    let mut error = std::collections::BTreeMap::new();
+    error.insert("error", message);
+    error.insert("code", code);
     goencode::encoder_line(&error)
 }
 
@@ -123,6 +135,8 @@ pub const GO_OPS: &[&str] = &[
     "account.approve",
     "deny",
     "account.deny",
+    "account.denied",
+    "account.undeny",
     "account.join.cancel",
     "account.join.qr.refresh",
     "account.qr.inspect",
@@ -140,6 +154,7 @@ pub const GO_OPS: &[&str] = &[
     "account.status",
     "account.login",
     "account.login.complete",
+    "account.fleet.reset.complete",
     "account.logout",
     "entitlement.set",
     "account.early_access.redeem",

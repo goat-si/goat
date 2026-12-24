@@ -30,6 +30,10 @@ impl UdsRequest {
 pub struct UdsError {
     pub code: String,
     pub message: String,
+    /// Whether the sidecar had started sending input when it failed. Only an explicit
+    /// false proves nothing was sent; an absent value (older sidecars) proves nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatched: Option<bool>,
 }
 
 /// NDJSON response envelope matching `agent-iphone`'s `uds.rs` wire protocol.

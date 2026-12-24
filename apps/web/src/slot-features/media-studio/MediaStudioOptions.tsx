@@ -183,7 +183,8 @@ function fitModeSegments(group: HTMLDivElement | null): (() => void) | undefined
     }
   };
   check();
-  return observeResize(group, check);
+  // The segments too: the chosen label is heavier, so a pick can widen a segment while the group keeps its width.
+  return observeResize([group, ...group.children], check);
 }
 
 export function ModePicker({ mode, onChange }: { readonly mode: MediaStudioMode; readonly onChange: OptionPick<MediaStudioMode> }) {
@@ -191,7 +192,8 @@ export function ModePicker({ mode, onChange }: { readonly mode: MediaStudioMode;
   return (
     <div
       ref={fitModeSegments}
-      className="ms-seg"
+      className="goat2-segmented"
+      data-fill=""
       role="radiogroup"
       aria-label={t("mediaGen.studio.mode")}
       data-media-mode-picker=""
@@ -204,7 +206,7 @@ export function ModePicker({ mode, onChange }: { readonly mode: MediaStudioMode;
           role="radio"
           aria-checked={mode === m}
           tabIndex={tabStop(mode === m, i, true)}
-          className="ms-seg-btn"
+          className="goat2-segment"
           data-media-mode={m}
           onClick={() => onChange(m, false)}
         >

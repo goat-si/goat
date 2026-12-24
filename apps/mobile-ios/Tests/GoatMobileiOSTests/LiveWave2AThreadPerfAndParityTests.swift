@@ -419,6 +419,8 @@ final class LiveWave2AThreadPerfAndParityTests: XCTestCase {
         }
         defer { NotificationCenter.default.removeObserver(token) }
 
+        // Offline, because a message queued while connected is sent at once and could be gone before the cancel.
+        _ = client.lock.withLock { client.socketIDByEnv.removeValue(forKey: "env-1") }
         let entry = try await client.queueOutboxMessage(threadID: "env-1::thr-42", text: "queued hello", attachments: [])
         try await client.cancelOutboxMessage(entryID: entry.id)
 
@@ -667,7 +669,8 @@ final class LiveWave2AThreadPerfAndParityTests: XCTestCase {
         XCTAssertTrue(vm.canForkThread)
         XCTAssertTrue(vm.canClearSession)
 
-        // Queue a message and begin editing it
+        // Queue a message and begin editing it. Offline, because a message queued while connected is sent at once.
+        let socketID = client.lock.withLock { client.socketIDByEnv.removeValue(forKey: "env-1") }
         vm.draftText = "initial queued"
         await vm.queueCurrentDraftToOutbox()
         let entry = try XCTUnwrap(vm.outboxEntries.first)
@@ -682,6 +685,7 @@ final class LiveWave2AThreadPerfAndParityTests: XCTestCase {
         XCTAssertNil(vm.editingQueuedEntry)
         XCTAssertEqual(vm.draftText, "")
         XCTAssertEqual(vm.outboxEntries.first?.text, "updated queued")
+        client.lock.withLock { client.socketIDByEnv["env-1"] = socketID }
 
         // Fork and clear session
         let forked = await vm.forkThread(runID: "r1")
@@ -695,6 +699,8 @@ final class LiveWave2AThreadPerfAndParityTests: XCTestCase {
 
         // Cancelling a queued entry while editing clears `editingQueuedEntry` and restores stashed draft;
         // draining via `applyLoadedDetail` also clears `editingQueuedEntry` without zombie re-insertion.
+        // Offline again, so the message is still waiting when it is cancelled.
+        let secondSocketID = client.lock.withLock { client.socketIDByEnv.removeValue(forKey: "env-1") }
         vm.draftText = "unsent draft"
         await vm.queueCurrentDraftToOutbox()
         let q2 = try XCTUnwrap(vm.outboxEntries.last)
@@ -705,6 +711,7 @@ final class LiveWave2AThreadPerfAndParityTests: XCTestCase {
         await vm.cancelOutboxEntry(id: q2.id)
         XCTAssertNil(vm.editingQueuedEntry)
         XCTAssertEqual(vm.draftText, "keep my wip")
+        client.lock.withLock { client.socketIDByEnv["env-1"] = secondSocketID }
 
         // Scoped remote thread (`env-1::goat2-remote:peer-2:thr-r`) must have `canClearSession == false`
         let remoteVM = ThreadDetailViewModel(

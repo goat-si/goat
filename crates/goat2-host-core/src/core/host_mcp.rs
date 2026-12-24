@@ -9,6 +9,7 @@ use super::*;
 /// them. The rest of the crate goes through the accessors.
 pub struct McpState {
     mcp_url: OnceLock<String>,
+    agent_mcp_url: OnceLock<String>,
     tokens: Mutex<HashMap<String, McpGrant>>,
     /// Opt-in Remote MCP Connect (`mcp.trygoat.ai`) controller and outbound WS bridge.
     remote_mcp: Arc<remote_mcp_tunnel::RemoteMcpController>,
@@ -39,6 +40,8 @@ pub struct McpState {
     keys: Mutex<Option<crate::mcp::keys::KeysHandle>>,
     /// The last reason the keys store was refused, so the host reports each reason once.
     keys_refusal: Mutex<Option<String>>,
+    /// Threads whose cells may hold an answer that stays out of files ([Self::mark_private_cells]).
+    private_cells: Mutex<std::collections::HashSet<ThreadId>>,
     /// Host-managed asynchronous background processes (`process.run` / `read` / `list` / `stop`).
     bg_processes: Arc<goat2_host_terminal::bg_process::BgProcessManager>,
     /// Outbound webhooks (B-07), fed board alerts by its listener on [Self::board]'s effect hub.
@@ -60,6 +63,7 @@ impl McpState {
         Self {
             outbound,
             mcp_url: OnceLock::new(),
+            agent_mcp_url: OnceLock::new(),
             tokens: Mutex::new(HashMap::new()),
             remote_mcp,
             code_mode_probes: Arc::new(crate::mcp::code_mode::CodeModeProbeStore::new()),
@@ -70,6 +74,7 @@ impl McpState {
             reply_inbox_clock: Instant::now(),
             external_mailboxes,
             cell_recovery: Default::default(),
+            private_cells: Default::default(),
             mcp_servers,
             oauth,
             connectors,
@@ -94,6 +99,16 @@ impl McpState {
     /// This host's MCP endpoint URL, set once when the server starts.
     pub(super) fn mcp_url(&self) -> &OnceLock<String> {
         &self.mcp_url
+    }
+
+    /// The MCP endpoint of agent sessions: the listener that serves only agents. Tests without one get the main one.
+    pub(super) fn agent_mcp_url(&self) -> &str {
+        let url = self.agent_mcp_url.get().or_else(|| self.mcp_url.get());
+        url.map_or("", String::as_str)
+    }
+
+    pub(super) fn set_agent_mcp_url(&self, url: String) {
+        let _ = self.agent_mcp_url.set(url);
     }
 
     /// Replaces the thread's MCP grants with `grant`, filed under `token`.
@@ -162,6 +177,22 @@ impl McpState {
         f(&mut inbox)
     }
 
+    /// From now until this host stops, no cell answer of the thread goes to a file
+    /// ([crate::api::McpHost::mark_private_cells]).
+    pub fn mark_private_cells(&self, thread: &ThreadId) {
+        self.private_cells
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(thread.clone());
+    }
+
+    pub fn has_private_cells(&self, thread: &ThreadId) -> bool {
+        self.private_cells
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(thread)
+    }
+
     /// The clock the reply inboxes run on.
     pub fn reply_inbox_clock(&self) -> &Instant {
         &self.reply_inbox_clock
@@ -194,7 +225,7 @@ impl McpState {
         spec_url: &'a str,
     ) -> goat2_host_mcp::oauth::GatewaySession<'a> {
         let mcp_url = if spec_url.is_empty() {
-            self.mcp_url.get().map(String::as_str).unwrap_or("")
+            self.agent_mcp_url()
         } else {
             spec_url
         };

@@ -22,6 +22,11 @@ pub enum ThreadCommandKind {
     /// answer_secret_request: `ui_thread_control.secret_answers/1`. The sending host forwards it
     /// before its dedupe cache and log, like the owner's own secret path.
     SecretAnswer,
+    /// open_secret_intake, answer_secret_envelope: `ui_thread_control.secret_envelopes/1`. Forwarded like a
+    /// secret answer, with the phone it came from.
+    SecretEnvelope,
+    /// remote_vault: `remote_vault/1`. The sending host keeps no receipt and writes no log.
+    RemoteVault,
     /// A side chat start (start_thread with sideChatOf) and fork_thread:
     /// `ui_thread_control.side_chat_fork/1`. The owner creates the side chat or fork next to the
     /// thread and keeps its own receipt; the sending host keeps none.
@@ -32,6 +37,9 @@ pub enum ThreadCommandKind {
     Workspace,
     /// Managed worktree removal requires owner trust.
     RemoveWorktree,
+    /// offload_thread: `ui_thread_control.offload/1`; the owner also needs ManageThreads, since a
+    /// move stops and archives the thread there.
+    Offload,
     /// Person merge and fresh memory receipt reads.
     MergeReceipts,
     /// approve_worktree_script: `ui_thread_control.worktree_scripts/1`; the owner also needs the
@@ -40,6 +48,9 @@ pub enum ThreadCommandKind {
     /// mcp_app_request: `ui_thread_control.mcp_apps/1`. The owner answers it as its own command,
     /// under a request key scoped to the sending peer.
     McpApp,
+    /// rewind_branch, switch_branch: `ui_thread_control.branch/1`. The owner keeps the receipt under
+    /// a key scoped to the sending peer.
+    Branch,
 }
 
 /// Person controls that also require ManageThreads on the owner, before receipt lookup.
@@ -50,6 +61,7 @@ pub fn requires_manage_threads(frame: &ClientFrame) -> bool {
             | ClientFrame::ArchiveThread { .. }
             | ClientFrame::SetThreadParent { .. }
             | ClientFrame::RemoveWorktree { .. }
+            | ClientFrame::OffloadThread { .. }
             | ClientFrame::ApproveWorktreeScript { .. }
     )
 }
@@ -114,11 +126,19 @@ macro_rules! forwarded {
             ClientFrame::RemoveWorktree { machine: $bind, .. } => {
                 $body(ThreadCommandKind::RemoveWorktree)
             }
+            ClientFrame::OffloadThread { machine: $bind, .. } => $body(ThreadCommandKind::Offload),
             ClientFrame::ApproveWorktreeScript { machine: $bind, .. } => {
                 $body(ThreadCommandKind::WorktreeScript)
             }
             ClientFrame::AnswerSecretRequest { machine: $bind, .. } => {
                 $body(ThreadCommandKind::SecretAnswer)
+            }
+            ClientFrame::OpenSecretIntake { machine: $bind, .. }
+            | ClientFrame::AnswerSecretEnvelope { machine: $bind, .. } => {
+                $body(ThreadCommandKind::SecretEnvelope)
+            }
+            ClientFrame::RemoteVault { machine: $bind, .. } => {
+                $body(ThreadCommandKind::RemoteVault)
             }
             // A start names a machine for a launch too (UiStartThread); only a side chat start is a
             // command on an existing thread of that machine.
@@ -149,6 +169,8 @@ macro_rules! forwarded {
                 $body(ThreadCommandKind::MergeReceipts)
             }
             ClientFrame::McpAppRequest { machine: $bind, .. } => $body(ThreadCommandKind::McpApp),
+            ClientFrame::RewindBranch { machine: $bind, .. }
+            | ClientFrame::SwitchBranch { machine: $bind, .. } => $body(ThreadCommandKind::Branch),
             _ => $none,
         }
     };
@@ -157,6 +179,12 @@ macro_rules! forwarded {
 /// The machine a person's thread command names, when it is one this host forwards to that machine.
 pub fn thread_command_machine(frame: &ClientFrame) -> Option<(&MachineRef, ThreadCommandKind)> {
     forwarded!(frame, machine => |kind| machine.as_ref().map(|m| (m, kind)), None)
+}
+
+/// The kind of a forwarded thread command, whether or not it still names a machine (the owner gets
+/// it without one).
+pub fn forwarded_kind(frame: &ClientFrame) -> Option<ThreadCommandKind> {
+    forwarded!(frame, _machine => Some, None)
 }
 
 /// Clears the machine before the frame goes to its owner (the owner runs it as a local command). Returns the
@@ -210,6 +238,10 @@ mod tests {
                 ThreadCommandKind::SecretAnswer,
             ),
             (
+                serde_json::json!({"type": "open_secret_intake", "reqId": "r", "clientRequestId": "c", "threadId": "t", "machine": machine, "requestId": "q"}),
+                ThreadCommandKind::SecretEnvelope,
+            ),
+            (
                 serde_json::json!({"type": "start_thread", "reqId": "r", "clientRequestId": "c", "kind": "user", "title": "Side 1", "sideChatOf": "t", "machine": machine}),
                 ThreadCommandKind::SideChatFork,
             ),
@@ -236,6 +268,10 @@ mod tests {
             (
                 serde_json::json!({"type":"change_thread_workspace","reqId":"r","clientRequestId":"c","threadId":"t","machine":machine,"workspaceStrategy":{"type":"root"}}),
                 ThreadCommandKind::Workspace,
+            ),
+            (
+                serde_json::json!({"type":"offload_thread","reqId":"r","clientRequestId":"c","threadId":"t","machine":machine,"sourceNodeId":"mbp-hub"}),
+                ThreadCommandKind::Offload,
             ),
             (
                 serde_json::json!({"type":"handoff_worktree","reqId":"r","clientRequestId":"c","threadId":"t","machine":machine,"branch":"topic"}),
@@ -276,6 +312,14 @@ mod tests {
             (
                 serde_json::json!({"type":"mcp_app_request","reqId":"r","clientRequestId":"c","threadId":"t","itemId":"i","machine":machine,"request":{"op":"call_tool","name":"n","arguments":{}}}),
                 ThreadCommandKind::McpApp,
+            ),
+            (
+                serde_json::json!({"type":"rewind_branch","reqId":"r","clientRequestId":"c","threadId":"t","targetRunId":"run","machine":machine}),
+                ThreadCommandKind::Branch,
+            ),
+            (
+                serde_json::json!({"type":"switch_branch","reqId":"r","clientRequestId":"c","threadId":"t","targetRunId":"run","machine":machine}),
+                ThreadCommandKind::Branch,
             ),
         ] {
             let mut f = frame(json);

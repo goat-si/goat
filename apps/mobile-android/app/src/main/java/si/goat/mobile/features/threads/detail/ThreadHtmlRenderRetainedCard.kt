@@ -1,5 +1,7 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.features.artifacts.SavableVisualKind
+import si.goat.mobile.features.artifacts.SavableVisualCard
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -544,16 +546,23 @@ internal fun ThreadHtmlRenderRetainedCard(
 
     when (val state = resolution) {
         is ThreadHtmlRenderResolution.Ready -> {
-            LiveVisualCard(
-                id = "html-render:${row.runId.orEmpty()}:${row.itemId}:${state.attachmentId}",
-                html = state.htmlFragment,
-                isFinal = true,
+            SavableVisualCard(
+                kind = SavableVisualKind.HTML,
+                source = state.htmlFragment,
                 title = state.title.ifBlank { effectiveFallbackTitle },
-                initialHeightDp = state.initialHeightDp,
-                maxBytes = HTML_RENDER_MAX_FRAGMENT_BYTES,
-                onRequestFix = scope.onRequestVisualFix,
+                isFinal = true,
                 modifier = modifier,
-            )
+            ) {
+                LiveVisualCard(
+                    id = "html-render:${row.runId.orEmpty()}:${row.itemId}:${state.attachmentId}",
+                    html = state.htmlFragment,
+                    isFinal = true,
+                    title = state.title.ifBlank { effectiveFallbackTitle },
+                    initialHeightDp = state.initialHeightDp,
+                    maxBytes = HTML_RENDER_MAX_FRAGMENT_BYTES,
+                    onRequestFix = scope.onRequestVisualFix,
+                )
+            }
         }
 
         ThreadHtmlRenderResolution.NotApplicable -> Unit

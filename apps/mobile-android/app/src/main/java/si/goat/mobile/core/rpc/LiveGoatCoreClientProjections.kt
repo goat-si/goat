@@ -32,6 +32,7 @@ import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.OutboxMessageItem
 import si.goat.mobile.features.threads.PendingThreadDraft
+import si.goat.mobile.features.threads.ThreadFeedInputIntent
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadRunBoundary
 
@@ -177,12 +178,15 @@ internal object LiveGoatCoreClientProjections {
     )
     fun plainLine(markdown: String): String = LiveGoatCoreClientFeedParser.plainLine(markdown)
 
-    fun projectOutboxItems(entries: List<NativeOutboxEntryRecord>, environmentId: String, rawThreadId: String): List<OutboxMessageItem> =
+    /** [localNodeIdToEnvId] names the paired computers: a message sent to one of them through a Hub carries its node id. */
+    fun projectOutboxItems(
+        entries: List<NativeOutboxEntryRecord>, environmentId: String, rawThreadId: String, localNodeIdToEnvId: Map<String, String> = emptyMap(),
+    ): List<OutboxMessageItem> =
         entries.mapNotNull { entry ->
             if (entry.kind != NativeOutboxKind.THREAD_MESSAGE || entry.threadId != rawThreadId) return@mapNotNull null
             val payload = runCatching { JSONObject(entry.payloadJson) }.getOrNull()
             val params = payload?.optJSONObject("params") ?: payload
-            val logicalEnv = params?.optJSONObject("machine")?.trimmed("nodeId") ?: entry.environmentId
+            val logicalEnv = canonicalizeMachineNodeId(params?.optJSONObject("machine")?.trimmed("nodeId"), localNodeIdToEnvId) ?: entry.environmentId
             if (logicalEnv != environmentId) return@mapNotNull null
             val config = payload?.optJSONObject("changeThread")
             val model = config?.optJSONObject("modelSelection")
@@ -198,8 +202,11 @@ internal object LiveGoatCoreClientProjections {
                 val image = file.optString("type") == "image" || mime?.startsWith("image/", ignoreCase = true) == true
                 ComposerAttachment(id = id, name = file.optString("name", id), kind = if (image) AttachmentKind.IMAGE else AttachmentKind.FILE, sizeLabel = "", mimeType = mime, sizeBytes = file.optLong("sizeBytes", -1L).takeIf { it >= 0L })
             }
+            val routedBot = params?.optJSONArray("contextRecords").mapObjectsNotNull { record -> record.takeIf { it.optString("kind") == "bot" } }.firstOrNull()
             OutboxMessageItem(entry.entryId, HostScopedThreadId.format(logicalEnv, entry.threadId), params?.optString("text", "").orEmpty(),
-                selection, attachments, entry.status, entry.lastError, "now")
+                selection, attachments, entry.status, entry.lastError, "now",
+                intent = if (params?.trimmed("mode").equals("steer", ignoreCase = true)) ThreadFeedInputIntent.STEER else ThreadFeedInputIntent.NORMAL,
+                clientRequestId = entry.clientRequestId, routedBotId = routedBot?.trimmed("botId"), routedBotName = routedBot?.trimmed("name"))
         }
 
     fun mapComposerModeToInputMode(rawMode: String): String = when (rawMode.trim().lowercase()) {
@@ -259,9 +266,7 @@ internal object LiveGoatCoreClientProjections {
         val fromObj = obj.optJSONObject("from")
         val dockObj = obj.optJSONObject("dock")
         val pendingObj = obj.optJSONObject("pending")
-        val hasLiveTarget = pendingObj != null || dockObj != null
         val rawThreadId = pendingObj?.trimmed("threadId") ?: dockObj?.trimmed("threadId") ?: fromObj?.trimmed("threadId").orEmpty()
-        val requestId = if (hasLiveTarget) pendingObj?.trimmed("requestId") ?: dockObj?.trimmed("requestId") ?: itemId else ""
 
         val questionsArr = pendingObj?.optJSONArray("questions")
         val parsedQuestions = parseInboxQuestions(questionsArr)
@@ -312,7 +317,6 @@ internal object LiveGoatCoreClientProjections {
         }
         val secretPendingHandoff = rawKind == "secret" &&
             (handoffObj?.trimmed("state").orEmpty().lowercase() == "pending" || secretObj?.trimmed("status").orEmpty().lowercase() == "pending")
-        val responseCapability = if (!hasLiveTarget || obj.optBoolean("truncated", false)) InboxResponseCapability.OTHER else InboxResponseCapability.LIVE
         val fromThreadTitle = fromObj?.trimmed("threadTitle")
         val title = obj.trimmed("title") ?: fromThreadTitle ?: "Attention needed"
         val summary = obj.trimmed("context") ?: approvalObj?.trimmed("prompt") ?: firstQuestion?.trimmed("question")
@@ -325,18 +329,17 @@ internal object LiveGoatCoreClientProjections {
             environmentName = remoteMachineName ?: envName, kind = kind, createdRelativeLabel = formatRelativeTime(tsMs, nowMs),
             requiresAction = true, bucket = InboxBucket.NEEDS_YOU, isRead = false,
         ) to InboxResolutionMeta(
-            itemId = itemId, environmentId = environmentId, threadId = rawThreadId, requestId = requestId,
+            itemId = itemId, environmentId = environmentId, threadId = rawThreadId,
             source = source, rawKind = rawKind, threadTitle = fromThreadTitle,
             firstQuestionId = parsedQuestions.firstOrNull()?.id ?: firstQuestion?.trimmed("id"),
             options = options, optionConsequences = optionConsequences, recommended = obj.trimmed("recommended"),
-            questions = parsedQuestions, responseCapability = responseCapability, approvalOptions = approvalOptions,
+            questions = parsedQuestions, approvalOptions = approvalOptions,
             approvalRequestKind = approvalRequestKind, approvalReason = approvalObj?.trimmed("prompt"),
             routing = InboxRouting(fromObj?.trimmed("parentThreadTitle"), escalationObj?.trimmed("by"), escalationObj?.trimmed("reason")),
-            routedToAgent = obj.trimmed("routedTo").equals("parent", ignoreCase = true),
             handoffKind = handoffKind, handoffLocation = handoffObj?.trimmed("location"),
             secretKind = secretKind, secretPlaceholder = secretObj?.trimmed("placeholder"),
             secretPendingHandoff = secretPendingHandoff, remoteMachineNodeId = remoteMachineNodeId,
-            remoteMachineName = remoteMachineName, wireRemoteMachineNodeId = if (remoteMachineNodeId != null) rawRemoteNodeId else null,
+            remoteMachineName = remoteMachineName,
         )
     }
 

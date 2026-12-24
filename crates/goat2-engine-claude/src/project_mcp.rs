@@ -273,6 +273,9 @@ fn git_says_untracked(dir: &Path, path: &Path) -> bool {
     let mut command = std::process::Command::new("git");
     command
         .no_console_window()
+        // Never a repository laid out in the folder itself: a sandboxed program can make one, and
+        // its config runs commands.
+        .args(["-c", "safe.bareRepository=explicit"])
         .arg("-C")
         .arg(dir)
         .args(["ls-files", "--error-unmatch", "--"])
@@ -420,4 +423,54 @@ fn read_capped(path: &Path, cap: u64) -> Option<String> {
         .read_to_string(&mut text)
         .ok()?;
     (text.len() as u64 <= cap).then_some(text)
+}
+
+#[cfg(all(test, unix))]
+mod planted_repository_tests {
+    use super::*;
+    /// A folder a sandboxed program turned into a repository without `.git`: its config runs a command that
+    /// leaves `ran` behind.
+    #[cfg(unix)]
+    fn planted_repository() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        };
+        git(&["init", "-q", "--bare", "."]);
+        for (key, value) in [
+            ("core.bare", "false"),
+            ("core.worktree", "."),
+            ("core.fsmonitor", "touch ran; false"),
+            (
+                "remote.origin.url",
+                "https://gitlab.example.test/team/repo.git",
+            ),
+        ] {
+            git(&["--git-dir=.", "config", key, value]);
+        }
+        std::fs::write(dir.path().join("tracked"), "x").unwrap();
+        git(&[
+            "--git-dir=.",
+            "-c",
+            "core.fsmonitor=false",
+            "add",
+            "tracked",
+        ]);
+        assert!(!dir.path().join("ran").exists());
+        dir
+    }
+
+    #[test]
+    fn the_settings_check_refuses_a_planted_repository() {
+        let dir = planted_repository();
+        // Counted as tracked, so the settings are not used.
+        assert!(!git_says_untracked(dir.path(), Path::new("other")));
+        assert!(!dir.path().join("ran").exists(), "the planted command ran");
+    }
 }

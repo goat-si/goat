@@ -27,7 +27,7 @@ func relayMcp(
     }
   }
   pump(FileHandle.standardInput, toDriver, tail: false, handle: native.map { owner in { try owner.fromProvider($0) } }) {
-    native?.endInput()
+    native?.finishInput()
     try? toDriver.close()
   }
   pump(fromDriver, FileHandle.standardOutput, tail: true, handle: native.map { owner in { try owner.fromDriver($0) } }) {
@@ -110,6 +110,7 @@ func runMcp() -> Never {
   let native = McpNativeSession(
     driver: driverWire, provider: providerWire,
     manifest: readNativeManifest(arguments[flag + 1]),
+    readManifest: { readNativeManifest(arguments[flag + 1]) },
     flags: modeFlags, fail: { terminate($0, $1) })
   let outputDrained = relayMcp(
     toDriver: launched.input, fromDriver: launched.output,

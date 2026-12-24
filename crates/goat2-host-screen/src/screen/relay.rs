@@ -22,7 +22,7 @@ use goat2_contracts::screen_relay::{
     ScreenTabReset,
 };
 use goat2_contracts::subscribe::{BrowserTabOwner, HostFrame};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
@@ -55,6 +55,11 @@ pub const PERMISSION_GUIDE_CAPABILITY: &str = "permission_guide";
 /// The desktop's capability to enforce the blocked browser hosts each request carries (Track 6A-2). While the list is
 /// non-empty, an attachment without it gets no tab request (refused blocked_hosts_unsupported, nothing sent).
 pub const BLOCKED_HOSTS_CAPABILITY: &str = "blocked_browser_hosts";
+
+/// Advertised by an attached desktop when it cannot host or bootstrap browser tabs (e.g. quitting or hidden-window
+/// bootstrap failed; #7090). `is_attached()` stays true for non-tab capabilities like permission guides, while
+/// `tabs_available()` returns false so `availability.tab` never falsely reports available.
+pub const TABS_UNAVAILABLE_CAPABILITY: &str = "tabs_unavailable";
 
 /// Local environment id shared by host screen_relay and web's right-panel preview (`GOAT2_ENVIRONMENT_ID`).
 pub const LOCAL_SCREEN_ENVIRONMENT_ID: &str = "goat2-local";
@@ -150,6 +155,21 @@ pub trait TabPort: Send + Sync {
     /// Notifies connected external browser engines (such as Chrome MV3) that an agent turn ended
     /// so idle debugger attachments can release cleanly.
     async fn notify_turn_ended(&self, _thread: &ThreadId) {}
+    /// Which browser serves the thread's tab `tab_id` (or its next tab, without one), when this port knows.
+    fn backend_of(
+        &self,
+        _thread: &ThreadId,
+        _tab_id: Option<&str>,
+    ) -> Option<goat2_contracts::EngineBackend> {
+        None
+    }
+    /// A run of the thread finished: from now on it claims no tab. Answers the last request numbered so far when
+    /// the thread may hold claimed tabs, for [Self::release_claims].
+    fn finish_run(&self, _thread: &ThreadId, _run_id: &str) -> Option<ScreenRelayRequestId> {
+        None
+    }
+    /// Gives the person back the tabs of the thread claimed up to `through`; closes none.
+    async fn release_claims(&self, _thread: &ThreadId, _through: ScreenRelayRequestId) {}
     /// Returns the host's Chrome MV3 Native Messaging broker handle, when configured.
     fn chrome_bridge_broker(
         &self,
@@ -338,6 +358,8 @@ struct Attachment {
     guide: bool,
     /// The attach listed [BLOCKED_HOSTS_CAPABILITY].
     blocked_hosts: bool,
+    /// False when the attach listed [TABS_UNAVAILABLE_CAPABILITY] (#7090).
+    tabs_available: bool,
     /// Guides this attachment may still show (shown or unanswered), each closed at most once.
     open_guides: VecDeque<String>,
 }
@@ -367,6 +389,43 @@ struct State {
     owners: HashMap<TabKey, TabOwner>,
     owner_sequence: u64,
     owners_poisoned: bool,
+    claims: Claims,
+    list: tab_list::ListState,
+}
+
+/// How often, and how long each time, a release waits for the desktop's answer.
+const RELEASE_ATTEMPTS: usize = 3;
+const RELEASE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Runs whose finish is remembered; a claim of a run that ended longer ago has lost its cell long since.
+const FINISHED_RUNS_KEPT: usize = 512;
+
+/// Which threads borrowed a tab of the person's Desktop browser since their last run ended, and the runs that
+/// may not borrow one any more (claim_run.rs).
+#[derive(Default)]
+struct Claims {
+    threads: std::collections::HashSet<String>,
+    finished: VecDeque<String>,
+}
+
+impl Claims {
+    /// Admits one claim, under the lock that numbers it: a claim numbered now is seen by [Self::finish].
+    fn admit(&mut self, thread_key: &str, run: Option<&str>) -> bool {
+        let live = run.is_some_and(|run| !self.finished.iter().any(|r| r == run));
+        if live {
+            self.threads.insert(thread_key.to_owned());
+        }
+        live
+    }
+
+    /// Ends the run; whether its thread may hold a claimed tab.
+    fn finish(&mut self, thread_key: &str, run: &str) -> bool {
+        if self.finished.len() >= FINISHED_RUNS_KEPT {
+            self.finished.pop_front();
+        }
+        self.finished.push_back(run.to_owned());
+        self.threads.remove(thread_key)
+    }
 }
 
 /// Latest live tab ownership, scoped to the desktop's thread key.
@@ -477,6 +536,9 @@ pub struct TabRelay {
     environment: OnceLock<String>,
     state: Arc<Mutex<State>>,
     owners_tx: tokio::sync::broadcast::Sender<TabOwner>,
+    /// Counts the lists attached desktops finished ([TabRelay::list_changes]).
+    list_changed: tokio::sync::watch::Sender<u64>,
+    started_at: Instant,
     /// Synchronous gate-generation signal bumped immediately on local human takeover, tab close,
     /// or indeterminate owner transitions so mid-flight/queued live browser JPEGs are fenced
     /// without waiting for an async broadcast consumer.
@@ -518,7 +580,7 @@ fn tab_key(tab: &ScreenTabRef) -> TabKey {
 
 fn request_tab(request: &ScreenTabRequest) -> Option<&ScreenTabRef> {
     match request {
-        ScreenTabRequest::Close { tab_ref }
+        ScreenTabRequest::Close { tab_ref, .. }
         | ScreenTabRequest::Navigate { tab_ref, .. }
         | ScreenTabRequest::History { tab_ref, .. }
         | ScreenTabRequest::Observe { tab_ref, .. }
@@ -554,6 +616,7 @@ fn request_tab(request: &ScreenTabRequest) -> Option<&ScreenTabRef> {
         | ScreenTabRequest::WsFrames { tab_ref, .. }
         | ScreenTabRequest::Analyze { tab_ref }
         | ScreenTabRequest::WaitForFunction { tab_ref, .. }
+        | ScreenTabRequest::DomSettle { tab_ref, .. }
         | ScreenTabRequest::WaitForDownload { tab_ref, .. }
         | ScreenTabRequest::Pdf { tab_ref, .. }
         | ScreenTabRequest::ExportHar { tab_ref, .. }
@@ -568,6 +631,7 @@ fn request_tab(request: &ScreenTabRequest) -> Option<&ScreenTabRef> {
         | ScreenTabRequest::OpenInEngine { .. }
         | ScreenTabRequest::ListTabs {}
         | ScreenTabRequest::ListEngineTabs { .. }
+        | ScreenTabRequest::ReleaseClaimedTabs { .. }
         | ScreenTabRequest::ClaimExternalTab { .. }
         | ScreenTabRequest::SelectTab { .. }
         | ScreenTabRequest::Receipt { .. }
@@ -632,7 +696,10 @@ impl Drop for PendingGuard<'_> {
     }
 }
 
+mod tab_list;
 mod tab_relay;
+
+pub use tab_list::{DesktopCaps, TAB_LIST_CAPABILITY, TABS_LISTED_CAPABILITY, TabList};
 
 impl Default for TabRelay {
     fn default() -> Self {
@@ -658,6 +725,47 @@ impl TabPort for TabRelay {
         let (stored_origin, hash) =
             map.get(&(thread_key.as_str().to_owned(), tab_id.to_owned()))?;
         (stored_origin == &origin).then(|| hash.clone())
+    }
+
+    fn finish_run(&self, thread: &ThreadId, run_id: &str) -> Option<ScreenRelayRequestId> {
+        let thread_key = self.thread_key(thread)?;
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.claims.finish(thread_key.as_str(), run_id) {
+            return None;
+        }
+        // Without an attachment there is nothing to release: a desktop ends its claims with its connection.
+        let current = state.current.as_ref()?;
+        self.request_id(current, current.next_request)
+    }
+
+    async fn release_claims(&self, thread: &ThreadId, through: ScreenRelayRequestId) {
+        // The answer counts: until the desktop says so the tabs may still be borrowed. Repeating it is harmless,
+        // and a desktop that attached since ignores it (it holds no claim of the earlier attachment).
+        for _ in 0..RELEASE_ATTEMPTS {
+            let request = ScreenTabRequest::ReleaseClaimedTabs {
+                through: through.clone(),
+            };
+            match self
+                .send(thread, request, Instant::now() + RELEASE_DEADLINE)
+                .await
+            {
+                TabSend::NoAnswer | TabSend::NotSent => {}
+                // An older desktop cannot claim either.
+                TabSend::Answered(
+                    ScreenTabOutcome::Ok { .. }
+                    | ScreenTabOutcome::Refused {
+                        reason: ScreenTabRefusalReason::UnsupportedOp,
+                        ..
+                    },
+                ) => return,
+                TabSend::Answered(_) | TabSend::Unavailable => break,
+            }
+        }
+        // Not confirmed: the end of the thread's next run releases again, up to its own last request.
+        if let Some(thread_key) = self.thread_key(thread) {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.claims.threads.insert(thread_key.as_str().to_owned());
+        }
     }
 
     async fn send(
@@ -690,8 +798,14 @@ impl TabPort for TabRelay {
         // Track 6A-2: the policy this frame carries; a restrictive one never goes to a desktop that cannot enforce
         // it (closing a tab stays allowed, so an old desktop's agent tabs can still be torn down).
         let policy = self.browser_policy();
-        let unsupported =
-            policy.is_restrictive() && !matches!(request, ScreenTabRequest::Close { .. });
+        let unsupported = policy.is_restrictive()
+            && !matches!(
+                request,
+                ScreenTabRequest::Close { .. } | ScreenTabRequest::ReleaseClaimedTabs { .. }
+            );
+        let claims = matches!(request, ScreenTabRequest::ClaimExternalTab { .. });
+        let claim_run = claims.then(super::claim_run::current).flatten();
+        let claim_thread = thread_key.as_str().to_owned();
         let queued = self
             .queue_and_wait(
                 deadline,
@@ -700,9 +814,16 @@ impl TabPort for TabRelay {
                 Kind::Tab,
                 // Checked under the lock that admits the send: an event that lands meanwhile is
                 // seen either here or not at all before this request is queued.
-                |state, current| {
+                |state| {
+                    let current = state.current.as_ref();
+                    if current.is_some_and(|a| !a.tabs_available) {
+                        return Some(TabSend::Unavailable);
+                    }
                     if unsupported && current.is_some_and(|a| !a.blocked_hosts) {
                         return Some(refused(ScreenTabRefusalReason::BlockedHostsUnsupported));
+                    }
+                    if claims && !state.claims.admit(&claim_thread, claim_run.as_deref()) {
+                        return Some(refused(ScreenTabRefusalReason::Expired));
                     }
                     tab.as_ref().and_then(|t| state.refusal(t)).map(refused)
                 },
@@ -732,5 +853,7 @@ impl TabPort for TabRelay {
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake;
 
+#[cfg(test)]
+mod tab_list_tests;
 #[cfg(test)]
 mod tests;

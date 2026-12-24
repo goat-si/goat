@@ -44,7 +44,7 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(list.locator('[data-provider-row="codex"]')).toBeFocused();
     await page.screenshot({ path: test.info().outputPath(`providers-768-list-${scheme}.png`) });
 
-    await list.locator('[data-provider-row="codexWork"], [data-provider-row]').nth(1).click();
+    await list.locator('[data-provider-row]').nth(1).click();
     await expect(list).toBeHidden();
     await expect(page.getByRole("button", { name: "Back to Providers" })).toBeFocused();
     // History keeps the selection: Back in the browser returns to the list.
@@ -130,6 +130,19 @@ test("Back keeps the provider that was open: the list marks and focuses it", asy
   await expect(list).toBeVisible();
   await expect(list.locator(`[data-provider-row="${id}"]`)).toHaveAttribute("aria-current", "page");
   await expect(list.locator(`[data-provider-row="${id}"]`)).toBeFocused();
+});
+
+test("Back from a provider's second account marks its row, and the row opens that account again", async ({ page }) => {
+  await page.setViewportSize({ width: 768, height: 900 });
+  await page.goto("/?fake=1PBB-2");
+  await page.locator('[data-account-card="codex-2"] [data-account-name]').click();
+  await expect(page.locator('[data-provider-detail="codex-2"]')).toBeVisible();
+  await page.getByRole("button", { name: "Back to Providers" }).click();
+  const row = page.locator('[data-provider-row="codex"]');
+  await expect(row).toHaveAttribute("aria-current", "page");
+  await expect(row).toBeFocused();
+  await row.click();
+  await expect(page.locator('[data-provider-detail="codex-2"]')).toBeVisible();
 });
 
 test("Machines at 768 px with no machine to list keeps its status in view", async ({ page }) => {

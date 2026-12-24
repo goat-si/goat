@@ -154,6 +154,7 @@ pub(super) const KNOWN_PEER_RPC_OPS: &[&str] = &[
     "ui_settings",
     "ui_projects",
     "ui_patch_provider_instance",
+    "ui_patch_provider_accounts",
     "ui_provider_flow",
     "opencodex_child_sync",
     "opencodex_child_link",
@@ -338,6 +339,7 @@ pub(super) fn is_mutating_peer_rpc(body: &crate::mcp::remote_dispatch::PeerRpcBo
         PeerRpcBody::UiStartThread { .. }
         | PeerRpcBody::UiThreadControl { .. }
         | PeerRpcBody::UiPatchProviderInstance { .. }
+        | PeerRpcBody::UiPatchProviderAccounts { .. }
         // A chunk hands bytes to an upload in progress: it finishes (bounded by its own timeouts)
         // so the transfer it belongs to ends with its PUT, never left waiting for its idle timeout
         // by a stream that closed under it.
@@ -432,6 +434,7 @@ pub(super) fn is_mutating_peer_rpc(body: &crate::mcp::remote_dispatch::PeerRpcBo
         // A board write commits in one store step; letting it finish keeps the asker's retry key
         // honest. A push wake always finishes, so its receipt is written once the thread has it.
         PeerRpcBody::BoardCall { call, .. } => call.writes(),
+        PeerRpcBody::VaultPeer { call } => call.writes(),
         PeerRpcBody::BoardPushWake { .. } => true,
     }
 }

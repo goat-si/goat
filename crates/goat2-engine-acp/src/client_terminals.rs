@@ -13,17 +13,25 @@
 //! GOAT 2 spawns through [crate::process] like the agent itself: posix_spawn only, the program
 //! resolved first, its own process group at lower priority, ETXTBSY retried, no Node inspector, and
 //! the whole group ended. Differences from v1: stdin is closed at once (v1 left an unused pipe
-//! open), and Windows shell source is refused (v1 ran it in Git Bash).
+//! open), Windows shell source is refused (v1 ran it in Git Bash), and an agent that names no output
+//! limit gets a long output's start and end with the path of a file for the rest (v1 sent up to 4 MiB
+//! into the agent's context).
 
-use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Arc, Mutex, Weak};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
+use goat2_contracts::ThreadId;
+use goat2_engine_api::output_cap::ToolOutputSink;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{OnceCell, mpsc, watch};
 
 use crate::process::{ChildProcess, Launch};
+use crate::tool_redaction::ToolRedaction;
+
+mod output;
+use output::{ANSWER_HEAD_BYTES, OutputBuffer, OutputFiles, answer};
 
 pub const MAX_LIVE_TERMINALS: usize = 16;
 pub const MAX_UNRELEASED_TERMINALS: usize = 64;
@@ -61,76 +69,6 @@ fn internal(message: impl Into<String>) -> TerminalError {
 
 fn invalid(message: impl Into<String>) -> TerminalError {
     (INVALID_PARAMS, message.into())
-}
-
-/// v1 `OutputBufferState` with `appendOutput`, `trimOutputStart` and `readOutput` (:36-78).
-#[derive(Debug)]
-struct OutputBuffer {
-    chunks: VecDeque<Vec<u8>>,
-    bytes: usize,
-    truncated: bool,
-    limit: usize,
-}
-
-impl OutputBuffer {
-    fn new(limit: usize) -> Self {
-        Self {
-            chunks: VecDeque::new(),
-            bytes: 0,
-            truncated: false,
-            limit,
-        }
-    }
-
-    fn append(&mut self, chunk: Vec<u8>) {
-        if chunk.is_empty() {
-            return;
-        }
-        self.bytes += chunk.len();
-        self.chunks.push_back(chunk);
-        // The spec truncates from the beginning of the output.
-        if self.bytes > self.limit {
-            self.trim_start(self.bytes - self.limit);
-        }
-    }
-
-    /// Drops up to `count` bytes from the start; returns how many went.
-    fn trim_start(&mut self, count: usize) -> usize {
-        let mut remaining = count.min(self.bytes);
-        let removed = remaining;
-        while remaining > 0 {
-            let Some(head) = self.chunks.front_mut() else {
-                break;
-            };
-            if head.len() <= remaining {
-                remaining -= head.len();
-                self.bytes -= head.len();
-                self.chunks.pop_front();
-            } else {
-                head.drain(..remaining);
-                self.bytes -= remaining;
-                remaining = 0;
-            }
-            self.truncated = true;
-        }
-        removed
-    }
-
-    /// The output as text; a truncated start begins at a UTF-8 character boundary.
-    fn read(&self) -> String {
-        let mut all = Vec::with_capacity(self.bytes);
-        for chunk in &self.chunks {
-            all.extend_from_slice(chunk);
-        }
-        let start = if self.truncated {
-            all.iter()
-                .take_while(|b| (**b & 0b1100_0000) == 0b1000_0000)
-                .count()
-        } else {
-            0
-        };
-        String::from_utf8_lossy(&all[start..]).into_owned()
-    }
 }
 
 /// One pipe's streaming UTF-8 decoder (v1 `Channel.decodeText("utf-8", {ignoreBOM: true})` then
@@ -199,6 +137,10 @@ struct Terminal {
     exit: watch::Receiver<Option<Value>>,
     control: mpsc::UnboundedSender<Control>,
     released: bool,
+    /// The agent named its own `outputByteLimit`: its answer is the end of the output, as ACP says.
+    agent_limit: bool,
+    /// The file with the whole output, written once the command exited. None inside: not kept.
+    saved: Arc<OnceCell<Option<String>>>,
 }
 
 #[derive(Default)]
@@ -270,6 +212,12 @@ impl Inner {
     }
 }
 
+/// Locks the session's terminals. Each change leaves every terminal usable at each step, so a panic
+/// while they were locked does not strand the other commands or the agents waiting for them.
+fn locked(inner: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
+    inner.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 fn text<'a>(request: &'a Value, field: &str) -> Option<&'a str> {
     request.get(field).and_then(Value::as_str)
 }
@@ -331,7 +279,7 @@ async fn pump(inner: Weak<Mutex<Inner>>, number: u64, mut pipe: impl AsyncRead +
             Ok(read) => (decoder.push(&chunk[..read]), false),
         };
         if let Some(inner) = inner.upgrade() {
-            inner.lock().expect("terminals").append(number, decoded);
+            locked(&inner).append(number, decoded);
         }
         if ended {
             return;
@@ -368,13 +316,14 @@ async fn supervise(
             pump.abort();
         }
         if let Some(inner) = inner.upgrade()
-            && let Some(terminal) = inner.lock().expect("terminals").terminals.get_mut(&number)
+            && let Some(terminal) = locked(&inner).terminals.get_mut(&number)
         {
             terminal.buffer.truncated = true;
+            terminal.buffer.incomplete = true;
         }
     }
     if let Some(inner) = inner.upgrade()
-        && let Some(terminal) = inner.lock().expect("terminals").terminals.get_mut(&number)
+        && let Some(terminal) = locked(&inner).terminals.get_mut(&number)
     {
         terminal.exit_status = Some(status.clone());
     }
@@ -397,6 +346,7 @@ pub struct ClientTerminals {
     /// The session agent's memory-limited scope (PERF-P1-07); each terminal command gets its own
     /// scope bound to it.
     agent_scope: Arc<std::sync::OnceLock<goat2_engine_api::agent_memory_limit::AgentScope>>,
+    files: Option<OutputFiles>,
 }
 
 impl ClientTerminals {
@@ -411,7 +361,26 @@ impl ClientTerminals {
             default_cwd,
             environment: Arc::new(environment),
             agent_scope: Arc::default(),
+            files: None,
         }
+    }
+
+    /// Keep the whole output of a finished command in a file of the thread when the agent's answer is
+    /// cut.
+    pub fn with_output_files(
+        mut self,
+        thread: ThreadId,
+        sink: ToolOutputSink,
+        redaction: Arc<ToolRedaction>,
+    ) -> Self {
+        let session = uuid::Uuid::new_v4().simple().to_string()[..12].to_owned();
+        self.files = Some(OutputFiles {
+            thread,
+            sink,
+            redaction,
+            session,
+        });
+        self
     }
 
     /// Terminal commands started from now on each get a memory-limited scope of their own that stops
@@ -495,15 +464,14 @@ impl ClientTerminals {
             .filter_map(|v| Some((text(v, "name")?.to_owned(), text(v, "value")?.to_owned())))
             .collect();
         let cwd = text(request, "cwd").unwrap_or(&self.default_cwd).to_owned();
-        let limit = request
-            .get("outputByteLimit")
-            .and_then(Value::as_u64)
+        let agent_limit = request.get("outputByteLimit").and_then(Value::as_u64);
+        let limit = agent_limit
             .map_or(DEFAULT_OUTPUT_BYTE_LIMIT, |n| {
                 usize::try_from(n).unwrap_or(usize::MAX)
             })
             .min(MAX_OUTPUT_BYTE_LIMIT);
 
-        let mut inner = self.inner.lock().expect("terminals");
+        let mut inner = locked(&self.inner);
         let unreleased = inner.terminals.values().filter(|t| !t.released).count();
         let live = inner
             .terminals
@@ -541,7 +509,12 @@ impl ClientTerminals {
                 id: id.clone(),
                 session_id,
                 command_line,
-                buffer: OutputBuffer::new(limit),
+                buffer: match agent_limit {
+                    Some(_) => OutputBuffer::new(limit),
+                    None => OutputBuffer::new(limit).keeping_head(ANSWER_HEAD_BYTES),
+                },
+                agent_limit: agent_limit.is_some(),
+                saved: Arc::default(),
                 exit_status: None,
                 exit: exit_rx,
                 control: control_tx,
@@ -582,28 +555,44 @@ impl ClientTerminals {
         Ok((session, id))
     }
 
-    /// `terminal/output` (v1 :399-406).
-    pub fn output(&self, request: &Value) -> Result<Value, TerminalError> {
+    /// `terminal/output` (v1 :399-406). Without a limit of the agent's own, a long output is answered
+    /// as its start and end around a marker, and the whole of a finished command goes to a file the
+    /// marker names. The terminal is read before this returns, so a release sent right behind the
+    /// request cannot win; the future does the slow part.
+    pub fn output(
+        &self,
+        request: &Value,
+    ) -> Result<impl Future<Output = Value> + Send + 'static, TerminalError> {
         let (session, id) = Self::ids(request)?;
-        let mut inner = self.inner.lock().expect("terminals");
+        let mut inner = locked(&self.inner);
         let terminal = inner.require(session, id, "terminal/output")?;
-        let mut out = json!({
-            "output": terminal.buffer.read(),
-            "truncated": terminal.buffer.truncated,
-        });
-        if let Some(status) = &terminal.exit_status {
-            out["exitStatus"] = status.clone();
-        }
-        Ok(out)
+        let truncated = terminal.buffer.truncated;
+        let exit_status = terminal.exit_status.clone();
+        let saved = Arc::clone(&terminal.saved);
+        let whole = (!terminal.agent_limit).then(|| terminal.buffer.held());
+        let plain = whole.is_none().then(|| terminal.buffer.read());
+        let number = id.rsplit('-').next().unwrap_or_default().to_owned();
+        drop(inner);
+        let files = self.files.clone();
+        Ok(async move {
+            let (output, cut) = match (plain, whole) {
+                (None, Some(held)) => {
+                    answer(held, exit_status.is_some(), files, &saved, &number).await
+                }
+                (plain, _) => (plain.unwrap_or_default(), false),
+            };
+            let mut out = json!({"output": output, "truncated": truncated || cut});
+            if let Some(status) = exit_status {
+                out["exitStatus"] = status;
+            }
+            out
+        })
     }
 
     /// `terminal/wait_for_exit` (v1 :408-411).
     pub async fn wait_for_exit(&self, request: &Value) -> Result<Value, TerminalError> {
         let (session, id) = Self::ids(request)?;
-        let mut exit = self
-            .inner
-            .lock()
-            .expect("terminals")
+        let mut exit = locked(&self.inner)
             .require(session, id, "terminal/wait_for_exit")?
             .exit
             .clone();
@@ -618,7 +607,7 @@ impl ClientTerminals {
     /// `terminal/kill` (v1 :413-417): TERM, then KILL after 5 s; the terminal stays.
     pub fn kill(&self, request: &Value) -> Result<Value, TerminalError> {
         let (session, id) = Self::ids(request)?;
-        let mut inner = self.inner.lock().expect("terminals");
+        let mut inner = locked(&self.inner);
         let terminal = inner.require(session, id, "terminal/kill")?;
         let _ = terminal.control.send(Control::Kill);
         Ok(json!({}))
@@ -629,20 +618,20 @@ impl ClientTerminals {
     pub async fn release(&self, request: &Value) -> Result<Value, TerminalError> {
         let (session, id) = Self::ids(request)?;
         let mut exit = {
-            let mut inner = self.inner.lock().expect("terminals");
+            let mut inner = locked(&self.inner);
             let terminal = inner.require(session, id, "terminal/release")?;
             terminal.released = true;
             let _ = terminal.control.send(Control::Dispose);
             terminal.exit.clone()
         };
         let _ = exit.wait_for(Option::is_some).await;
-        self.inner.lock().expect("terminals").prune_released();
+        locked(&self.inner).prune_released();
         Ok(json!({}))
     }
 
     /// v1 `readOutputSnapshot` (:435-443): a terminal's output, released ones included.
     pub fn snapshot(&self, session: &str, id: &str) -> Option<String> {
-        let inner = self.inner.lock().expect("terminals");
+        let inner = locked(&self.inner);
         inner
             .terminals
             .values()
@@ -652,7 +641,7 @@ impl ClientTerminals {
 
     /// v1 `readCommandLine` (:445-446).
     pub fn command_line(&self, id: &str) -> Option<String> {
-        let inner = self.inner.lock().expect("terminals");
+        let inner = locked(&self.inner);
         inner
             .terminals
             .values()
@@ -663,7 +652,7 @@ impl ClientTerminals {
     /// True while an unreleased terminal's command has not exited (Part 4 P4-D: stopping the
     /// session would end it).
     pub fn has_running(&self) -> bool {
-        let inner = self.inner.lock().expect("terminals");
+        let inner = locked(&self.inner);
         inner
             .terminals
             .values()
@@ -673,7 +662,7 @@ impl ClientTerminals {
     /// v1 `disposeAll` (:448-459): the session ends, so every command does.
     pub async fn dispose_all(&self) {
         let exits: Vec<watch::Receiver<Option<Value>>> = {
-            let mut inner = self.inner.lock().expect("terminals");
+            let mut inner = locked(&self.inner);
             inner
                 .terminals
                 .values_mut()
@@ -687,7 +676,7 @@ impl ClientTerminals {
         for mut exit in exits {
             let _ = exit.wait_for(Option::is_some).await;
         }
-        self.inner.lock().expect("terminals").prune_released();
+        locked(&self.inner).prune_released();
     }
 }
 
@@ -766,6 +755,35 @@ mod tests {
         terminals.dispose_all().await;
     }
 
+    /// A panic while the terminals were locked: a running command still ends and reports its exit.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_panic_under_the_lock_does_not_strand_a_running_command() {
+        let terminals = ClientTerminals::new(
+            ClientTerminalOptions::default(),
+            std::env::temp_dir().to_string_lossy().into_owned(),
+            TerminalEnvironment::default(),
+        );
+        let command = terminals
+            .create(
+                &json!({"sessionId": "s", "command": "/bin/sh", "args": ["-c", "exec sleep 30"]}),
+            )
+            .expect("terminal");
+        let command = json!({"sessionId": "s", "terminalId": command["terminalId"]});
+        let inner = Arc::clone(&terminals.inner);
+        std::thread::spawn(move || {
+            let _inner = inner.lock().unwrap();
+            panic!("terminal request failed");
+        })
+        .join()
+        .unwrap_err();
+        terminals.kill(&command).expect("kill");
+        let status = terminals.wait_for_exit(&command).await.expect("exit");
+        assert_eq!(status["signal"], "SIGTERM");
+        terminals.release(&command).await.expect("release");
+        assert!(!terminals.has_running());
+    }
+
     /// PERF-P1-07: once the session agent has a memory-limited scope, each terminal command gets its
     /// own, bound to it. Releasing the terminal ends that scope, detached processes included, and
     /// leaves the agent running. Without a scope commands start as before (a failure when
@@ -819,8 +837,9 @@ mod tests {
         let id = json!({"sessionId": "s", "terminalId": created["terminalId"]});
         let mut pids = Vec::new();
         eventually(|| {
-            let output = terminals.output(&id).expect("output");
-            let line = output["output"].as_str().and_then(|t| t.split_once('\n'));
+            let terminal = id["terminalId"].as_str().unwrap_or_default();
+            let output = terminals.snapshot("s", terminal).unwrap_or_default();
+            let line = output.split_once('\n');
             pids = line
                 .map(|(pids, _)| pids.split(' ').filter_map(|p| p.parse().ok()).collect())
                 .unwrap_or_default();
@@ -899,6 +918,8 @@ mod tests {
                     exit,
                     control,
                     released: number == 1,
+                    agent_limit: false,
+                    saved: Arc::default(),
                 },
             );
         }

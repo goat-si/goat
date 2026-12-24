@@ -52,6 +52,7 @@ internal class LiveGoatCoreClientReconnect(
     private val onHubFailoverChanged: ((RustHubFailoverState) -> Unit)? = null,
     internal val pendingDialTimeoutMs: Long = DEFAULT_PENDING_DIAL_TIMEOUT_MS,
     private val offlineWatchdogIntervalMs: Long = DEFAULT_OFFLINE_WATCHDOG_INTERVAL_MS,
+    private val isRelayed: (String) -> Boolean = { false },
 ) {
     internal data class SocketMonitor(
         val environmentId: String,
@@ -289,9 +290,12 @@ internal class LiveGoatCoreClientReconnect(
         }
     }
 
+    private fun isOverCap(state: SupervisorHostState): Boolean =
+        (state as? SupervisorHostState.CircuitOpen)?.reason == OVER_CAP_ERROR || (state as? SupervisorHostState.Backoff)?.lastError == OVER_CAP_ERROR
+
     private fun isBlockedByFloorOrCircuit(state: SupervisorHostState, now: Long): Boolean =
         (state is SupervisorHostState.CircuitOpen && state.cooldownUntilMs > now) ||
-            (state is SupervisorHostState.Backoff && state.lastError == "ERR_PEN_OVER_CAP" && state.retryAtMs > now)
+            (state is SupervisorHostState.Backoff && state.lastError == OVER_CAP_ERROR && state.retryAtMs > now)
 
     private fun eligible(id: String, supersedePending: Boolean = true): Boolean =
         foreground && hostLookup(id)?.isEnabled == true && !isConnected(id) &&
@@ -390,9 +394,14 @@ internal class LiveGoatCoreClientReconnect(
         offlineWatchdogDeadlineMs = Long.MAX_VALUE
     }
     fun resetBackoff(environmentId: String) { cancelPendingTimer(environmentId); supervisor.clearHostForManualRetry(environmentId) }
+    /** Ends the retry pause but keeps the host known: removing it would hand its hub role to a standby at once. */
+    private fun endRetryPause(environmentId: String) { cancelPendingTimer(environmentId); supervisor.requestDisconnect(environmentId) }
     fun hasPendingTimer(environmentId: String): Boolean = reconnectJobs[environmentId]?.isActive == true
 
     fun scheduleBackoffIfEligible(environmentId: String, closeCode: Int? = null, reason: String = "transport_closed", nowMs: Long = nowMs()) {
+        if (!foreground && hostLookup(environmentId) != null && !isConnected(environmentId) && !hasPendingSocket(environmentId) &&
+            !isRevoked(environmentId) && !isUserDisconnected(environmentId)
+        ) supervisor.onSocketClosed(environmentId, closeCode, reason, nowMs) // No timer in the background, but the slot is free again.
         if (!eligible(environmentId) || isConnected(environmentId) || hasPendingSocket(environmentId) ||
             hasPendingTimer(environmentId) || hostLookup(environmentId) == null
         ) { armOfflineWatchdog(nowMs); return }
@@ -407,6 +416,29 @@ internal class LiveGoatCoreClientReconnect(
         ) { armOfflineWatchdog(nowMs); return }
         scheduleFromSupervisorState(environmentId, supervisor.hostState(environmentId), nowMs)
         armOfflineWatchdog(nowMs)
+    }
+
+    /** Dials again after a fixed wait without counting a failure: the host answered, GOAT there is just not up yet. */
+    internal fun scheduleRecheck(environmentId: String, waitMs: Long, nowMs: Long = nowMs()) {
+        endRetryPause(environmentId)
+        syncCatalog()
+        if (eligible(environmentId, supersedePending = false)) armRetryTimer(environmentId, waitMs, "recheck")
+        armOfflineWatchdog(nowMs)
+    }
+
+    internal fun isRetryBlocked(environmentId: String): Boolean = isBlockedByFloorOrCircuit(supervisor.hostState(environmentId), nowMs())
+
+    /** Dials at once, skipping backoff and circuit breaker. Only the relay's own 4430 limit still has to run out. */
+    internal fun redialNow(environmentId: String) {
+        val now = nowMs()
+        val state = supervisor.hostState(environmentId)
+        if (isOverCap(state) && isBlockedByFloorOrCircuit(state, now)) {
+            if (!hasPendingTimer(environmentId)) scheduleFromSupervisorState(environmentId, state, now)
+            return
+        }
+        endRetryPause(environmentId)
+        syncCatalog()
+        retry(environmentId)
     }
 
     internal fun ensureRecoveryArmed(environmentId: String, nowMs: Long = nowMs()) {
@@ -431,6 +463,10 @@ internal class LiveGoatCoreClientReconnect(
             is SupervisorHostState.CircuitOpen -> (state.cooldownUntilMs - nowMs).coerceAtLeast(0L) to "circuit_open(${state.consecutiveFailures})"
             else -> return
         }
+        armRetryTimer(environmentId, delayMs, attemptLabel)
+    }
+
+    private fun armRetryTimer(environmentId: String, delayMs: Long, attemptLabel: String) {
         reconnectJobs.remove(environmentId)?.cancel()
         val job = scope.launch {
             delay(delayMs)
@@ -477,7 +513,21 @@ internal class LiveGoatCoreClientReconnect(
                 evictExpiredDirectIdlePeers(afterDelay)
                 if (socketMonitors.isEmpty()) break
                 tickSupervisor(afterDelay)
+                recoverUnconnectedHosts(afterDelay)
             }
+        }
+    }
+
+    /** While another machine is connected the offline watchdog rests: replace hung dials and keep the selected machine retrying. */
+    private fun recoverUnconnectedHosts(now: Long) {
+        reapStalledPendingSockets(now)
+        val id = activeEnvironmentIdProvider()?.takeIf { it.isNotBlank() } ?: return
+        if (!eligible(id, supersedePending = false) || hasPendingTimer(id)) return
+        val state = supervisor.hostState(id)
+        if (isBlockedByFloorOrCircuit(state, now) || (state is SupervisorHostState.Backoff && state.retryAtMs > now)) {
+            scheduleFromSupervisorState(id, state, now)
+        } else {
+            scope.launch { retry(id, supersedePending = false) }
         }
     }
 
@@ -491,7 +541,7 @@ internal class LiveGoatCoreClientReconnect(
      * tracks an absolute [offlineWatchdogDeadlineMs] so repeated calls never starve earlier
      * deadlines, cancels cleanly when nothing needs recovery, and self-rearms after every pass.
      */
-    private fun armOfflineWatchdog(now: Long = nowMs()) = synchronized(tickerLock) {
+    internal fun armOfflineWatchdog(now: Long = nowMs()) = synchronized(tickerLock) {
         if (!foreground || hasAnyConnectedHost() || !hasAnyOfflineEligibleHost()) {
             offlineWatchdogJob?.cancel()
             offlineWatchdogJob = null
@@ -651,6 +701,11 @@ internal class LiveGoatCoreClientReconnect(
             tracked.directIdleDeadlineMs?.let { minWait = minOf(minWait, (it - now).coerceAtLeast(1L)) }
         }
         supervisor.hubFailoverNextDeadlineMs(now)?.let { if (it > now) minWait = minOf(minWait, (it - now).coerceAtLeast(1L)) }
+        for (h in allHostsProvider()) {
+            val id = h.environmentId
+            val openedAt = if (h.isEnabled && !isConnected(id) && hasPendingSocket(id)) pendingSocketOpenedAtMs(id) else null
+            if (openedAt != null) minWait = minOf(minWait, openedAt + pendingDialTimeoutMs - now)
+        }
         if (hasDirectPeer) minWait = minOf(minWait, DIRECT_MONITOR_STEP_MS)
         return minWait.coerceAtLeast(1L)
     }
@@ -664,11 +719,19 @@ internal class LiveGoatCoreClientReconnect(
         if (reason == "network") {
             dispatchSupervisorActions(supervisor.onNetworkPathChanged(now), now)
             resetHubFailoverFailures(now)
+        } else if (reason == "foreground") {
+            // Opening the app is a request to connect: a circuit opened while the host was down must not hold it up.
+            for (h in allHostsProvider()) {
+                val state = supervisor.hostState(h.environmentId)
+                if (state is SupervisorHostState.CircuitOpen && !isOverCap(state) && !isRevoked(h.environmentId)) endRetryPause(h.environmentId)
+            }
+            syncCatalog()
         }
         val activeId = activeEnvironmentIdProvider()?.trim()?.takeIf { it.isNotEmpty() }
         val homeId = currentHomeHostId()
         val eligibleHosts = allHostsProvider()
-            .filter { it.isEnabled }.map { it.environmentId }.filter { eligible(it, supersedePending) }
+            .filter { it.isEnabled }.map { it.environmentId }
+            .filter { eligible(it, supersedePending) && (it == homeId || it == activeId || !isRelayed(it)) }
             .sortedWith(compareByDescending<String> { it == homeId }.thenByDescending { it == activeId })
             .take(MAX_ACTIVE_MOBILE_SOCKETS)
         if (eligibleHosts.isEmpty()) { armOfflineWatchdog(now); return }
@@ -705,6 +768,7 @@ internal class LiveGoatCoreClientReconnect(
         const val SUPERVISOR_MAX_DELAY_MS: Long = 30_000L
         const val SUPERVISOR_HEALTHY_RESET_MS: Long = 30_000L
         const val WS_CLOSE_OVER_CAP: Int = 4430
+        private const val OVER_CAP_ERROR: String = "ERR_PEN_OVER_CAP"
         const val OVER_CAP_FLOOR_MS: Long = 60_000L
         const val DEFAULT_CIRCUIT_FAILURE_THRESHOLD: Int = 5
         const val DEFAULT_CIRCUIT_COOLDOWN_MS: Long = 60_000L

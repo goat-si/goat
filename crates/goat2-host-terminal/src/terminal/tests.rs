@@ -37,7 +37,7 @@ async fn next_output(events: &mut broadcast::Receiver<TerminalEvent>) -> String 
 
 async fn until_exited(events: &mut broadcast::Receiver<TerminalEvent>) -> serde_json::Value {
     loop {
-        if let TerminalEvent::Exited { reason } = next_event(events).await {
+        if let TerminalEvent::Exited { reason, .. } = next_event(events).await {
             return reason;
         }
     }
@@ -437,10 +437,11 @@ async fn restart_runs_the_terminal_again_under_a_new_address() {
         .await
         .unwrap();
     assert!(!deduped);
-    assert_eq!(
-        core.run_envs().last(),
-        Some(&json!({"GOAT_PROJECT_ROOT": "/p/thr_1"}))
-    );
+    let env = core.run_envs().last().cloned().unwrap();
+    assert_eq!(env["GOAT_PROJECT_ROOT"], "/p/thr_1");
+    if cfg!(unix) && std::env::var_os("HC_SOCKET").is_none() {
+        assert_eq!(env["HC_SOCKET"], "", "the core's own address stays out");
+    }
     assert_ne!(new.address, info.address);
     assert_eq!(
         (&*new.thread_id, &*new.cwd, &new.argv),
@@ -681,6 +682,11 @@ async fn real_hc_keeps_history_across_a_host_restart_and_never_touches_foreign_t
             .await
             .unwrap();
         shown_until(&mut sub, "goat2-42-smoke").await;
+        terminals
+            .write(&info.address, b"echo \"socket=[$HC_SOCKET]\"\r")
+            .await
+            .unwrap();
+        shown_until(&mut sub, "socket=[]").await;
         let listed = terminals.list("thr_1").await.unwrap();
         assert_eq!(
             listed

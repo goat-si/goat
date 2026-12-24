@@ -70,7 +70,9 @@ impl Actor {
             && ((self.held && self.start_only.is_none())
                 || self.resend_blocked()
                 || self.batch_from(&self.pending()).is_empty()))
+            || (for_goal && self.archived())
             || self.is_fenced()
+            || self.host.purge_fences(&self.id)
         {
             // A queued start's pick that cannot start now (its input left the queue while it
             // waited, the fence, a resend hold) does not happen: the thread is stopped again.
@@ -432,14 +434,7 @@ impl Actor {
                 card.engine_ref.clone()
             },
             mcp: McpEndpoint {
-                url: self
-                    .host
-                    .inner
-                    .mcp
-                    .mcp_url()
-                    .get()
-                    .cloned()
-                    .unwrap_or_default(),
+                url: self.host.inner.mcp.agent_mcp_url().to_owned(),
                 bearer_token: String::new(),
             },
             host_generation: self.host.inner.opts.host_generation,

@@ -44,6 +44,8 @@ class DiffViewerViewModel(
     private val fileFilter: PullRequestFileFilterPreferences = PullRequestFileFilterPreferences.Shared,
 ) : ViewModel() {
 
+    private class OpenedDiffFile(val detail: DiffFileDetail, val lines: DiffFileLines? = null)
+
     private data class IssuedDiffRange(val from: String, val to: String, val filesByPath: Map<String, DiffFileSummaryItem>)
 
     @Volatile
@@ -230,10 +232,15 @@ class DiffViewerViewModel(
         }
     }
 
-    private suspend fun fetchDiffFile(scope: DiffScope, path: String, runId: String?, commitSha: String?): CoreValueResult<DiffFileDetail> {
+    private suspend fun fetchDiffFile(scope: DiffScope, path: String, runId: String?, commitSha: String?): CoreValueResult<OpenedDiffFile> {
         val liveRpc = activeClient as? LiveViewHostRpc
         val rawTid = rawThreadId()
-        if (liveRpc == null || rawTid.isNullOrBlank()) return activeClient.loadDiffFile(scopedThreadKey() ?: threadId, scope, path)
+        if (liveRpc == null || rawTid.isNullOrBlank()) {
+            return when (val res = activeClient.loadDiffFile(scopedThreadKey() ?: threadId, scope, path)) {
+                is CoreValueResult.Failure -> res
+                is CoreValueResult.Success -> CoreValueResult.Success(OpenedDiffFile(res.value))
+            }
+        }
         val cacheKey = rangeCacheKey(scope, runId, commitSha)
 
         suspend fun resolveRange(forceRefresh: Boolean): CoreValueResult<IssuedDiffRange> {
@@ -249,9 +256,9 @@ class DiffViewerViewModel(
             }
         }
 
-        suspend fun requestContents(range: IssuedDiffRange): CoreValueResult<DiffFileDetail> {
+        suspend fun requestContents(range: IssuedDiffRange): CoreValueResult<OpenedDiffFile> {
             val fileMeta = range.filesByPath[path]
-            if (fileMeta?.isBinary == true) return CoreValueResult.Success(DiffFileDetail(summary = fileMeta, hunks = emptyList()))
+            if (fileMeta?.isBinary == true) return CoreValueResult.Success(OpenedDiffFile(DiffFileDetail(summary = fileMeta, hunks = emptyList())))
             val oldPath = fileMeta?.oldPath?.takeIf { it.isNotBlank() } ?: path
             val changeType = fileMeta?.resolvedWireChangeType ?: "change"
             val (transportEnv, machineRef) = resolveTransportAndMachine(resolvedEnvironmentId())
@@ -263,7 +270,10 @@ class DiffViewerViewModel(
             return when (val res = liveRpc.performLiveViewRpc(transportEnv, LiveGoatCoreClientDevSurfaces.METHOD_VCS_DIFF_FILE_CONTENTS, params, null)) {
                 is CoreValueResult.Failure -> res
                 is CoreValueResult.Success -> CoreValueResult.Success(
-                    LiveGoatCoreClientDevParsers.parseDiffFileDetail(res.value, path, oldPath.takeIf { it != path }, changeType),
+                    OpenedDiffFile(
+                        LiveGoatCoreClientDevParsers.parseDiffFileDetail(res.value, path, oldPath.takeIf { it != path }, changeType),
+                        DiffFileLines.parse(res.value),
+                    ),
                 )
             }
         }
@@ -400,7 +410,7 @@ class DiffViewerViewModel(
     fun loadFile(path: String) {
         val gen = ++fileGeneration
         val s = _uiState.value
-        _uiState.update { it.copy(selectedFilePath = path, collapsedHunkIds = emptySet(), fileState = DiffFileLoadState.Loading, rangeSelection = null) }
+        _uiState.update { it.copy(selectedFilePath = path, collapsedHunkIds = emptySet(), fileState = DiffFileLoadState.Loading, rangeSelection = null, fileLines = null, revealedContext = emptyMap()) }
         activeScope.launch {
             val fileResult = fetchDiffFile(s.selectedScope, path, s.selectedRunId, s.selectedCommitSha)
             val comments = fetchCommentsForFile(path)
@@ -409,8 +419,9 @@ class DiffViewerViewModel(
                 it.copy(
                     fileState = when (fileResult) {
                         is CoreValueResult.Failure -> DiffFileLoadState.Failed(fileResult.message)
-                        is CoreValueResult.Success -> DiffFileLoadState.Loaded(fileResult.value)
+                        is CoreValueResult.Success -> DiffFileLoadState.Loaded(fileResult.value.detail)
                     },
+                    fileLines = (fileResult as? CoreValueResult.Success)?.value?.lines,
                     reviewComments = comments,
                 )
             }
@@ -547,6 +558,13 @@ class DiffViewerViewModel(
     fun setAllHunksExpanded(expanded: Boolean) {
         val hunks = _uiState.value.selectedFileDetail?.hunks ?: return
         _uiState.update { it.copy(collapsedHunkIds = if (expanded) emptySet() else hunks.mapTo(mutableSetOf()) { h -> h.id }) }
+    }
+
+    /** Shows [after] more unchanged lines below the hunk above gap [index] and [before] more above the hunk below it. */
+    fun revealContext(index: Int, after: Int, before: Int) = _uiState.update { state ->
+        val shown = state.revealedContext[index] ?: DiffContextReveal()
+        val next = DiffContextReveal(shown.afterPrevious + after, shown.beforeNext + before)
+        state.copy(revealedContext = state.revealedContext + (index to next))
     }
 
     fun copySelectedFileDiff(): String? {

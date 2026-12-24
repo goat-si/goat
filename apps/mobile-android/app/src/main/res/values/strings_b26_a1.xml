@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b26_terminal_close_row_a11y">Close terminal %1$s</string>
+    <string name="b26_terminal_close_title">Close the terminal “%1$s”?</string>
+    <string name="b26_terminal_close_body">The running process stops and its history is cleared.</string>
+    <string name="b26_terminal_close_exited">Close all exited terminals (%1$d)</string>
+    <string name="b26_terminal_close_exited_title">Close all exited terminals (%1$d)?</string>
+    <string name="b26_terminal_close_exited_body">Their history is cleared.</string>
+    <string name="b26_terminal_close_exited_body_machines">Their history on %1$s is cleared.</string>
+    <string name="b26_terminal_close_not_allowed">This phone may only look at terminals on %1$s. Allow terminal control there to close them.</string>
+    <string name="b26_terminal_close_not_allowed_here">This phone may only look at terminals on this computer. Allow terminal control there to close them.</string>
+    <string name="b26_terminal_close_failed">%1$s could not be closed. %2$s</string>
+    <string name="b26_terminal_close_some_failed">Terminals that could not be closed: %1$d</string>
+    <string name="b26_terminal_link_refused">GOAT does not open pairing or approval links from a terminal.</string>
+    <string name="b26_that_computer">its computer</string>
+    <string name="b26_live_no_tabs">No open tabs</string>
+    <string name="b26_live_no_window">No open window</string>
+    <string name="b26_live_no_window_detail">When the agent opens one, it shows here.</string>
+    <string name="b26_live_finished">The agent has finished.</string>
+    <string name="b26_live_controls_browser">Controlling the browser</string>
+    <string name="b26_live_controls_desktop">Controlling the screen</string>
+    <string name="b26_live_controls_phone">Controlling a device</string>
+    <string name="b26_live_unreachable">The computer cannot be reached right now.</string>
+    <string name="b26_device_remove_from_thread">Remove from thread</string>
+    <string name="b26_device_remove_unsupported">This computer’s GOAT cannot remove a device from a thread yet. Update it, or remove the device there.</string>
+    <string name="b26_device_remove_failed">The device could not be removed from this thread.</string>
+    <string name="b26_task_app_event">App event</string>
+    <string name="b26_task_unknown_trigger">A trigger this app does not know</string>
+    <string name="b26_task_read_only">Set up on the computer. Here you can only pause and resume it.</string>
+    <string name="b26_task_bot">Bot</string>
+    <string name="b26_task_no_bot">No bot</string>
+    <string name="b26_task_bot_footer">Give the task to a bot, and it answers in its own chat.</string>
+    <string name="b26_live_no_history">No computer use in this thread yet.</string>
+    <string name="b26_device_input_needs_stream">Touches and buttons do not reach this device right now.</string>
+    <string name="b26_device_no_picture">No picture from the device yet.</string>
+    <string name="b26_device_unsupported">This computer’s GOAT cannot do that for a phone yet. Update it, or use the device there.</string>
+    <string name="b26_device_list_failed">The devices could not be loaded.</string>
+</resources>

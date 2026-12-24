@@ -184,3 +184,17 @@ measured 22,533 B and 2,959,338 B. The limits stay as they are; code that is not
 | First frame, threads with a terminal drawer | 2,959,338 | 2,960,546 | 2,959,116 | 2,960,000 |
 
 The studio chunk has 72 B left under its limit.
+## Merge with goat2 after #7054, #7063 and #7249 (2026-12-24)
+
+Merged the updated PR3 branch, which contains `goat2` ad85f5ca06, into 225661425b (a merge, no rebase). Text conflicts:
+`hosted/hostedHttp.ts`, `media-gen/media-studio.css` and `slot-features/media-studio/MediaGallery.tsx`.
+
+- Hosted blobs: #7254 added `/api/appearance/themes/` to the allowed paths in `hostedHttp.ts`, in the block this PR had moved to
+  `hostedBlobCache.ts`. The prefix moved with it. Without it a hosted window drops the theme's background image:
+  `hostedAssetPath.test.ts` failed until the prefix was there. That test now imports from `hostedBlobCache.ts`.
+- The gallery and the state notices use #7249's `EmptyState`. Before / After uses the shared segmented control. The 44 px
+  touch rule follows it, and the Chromium test now measures it at 390 px.
+- The lightbox frame, the status label and the focus rings of this PR use the corner and focus tokens. The status label is
+  no longer a capsule (DESIGN.md 2.3).
+- `check-discipline` reported 11 fixed waits in this PR's tests. The screenshot waits now wait for pictures and animations.
+  The two quiet windows that prove no further request follows, and the 0 ms flushes, carry a reason.

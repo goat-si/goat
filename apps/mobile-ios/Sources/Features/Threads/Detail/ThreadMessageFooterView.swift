@@ -87,8 +87,13 @@ struct ThreadMessageFooterView: View {
     let timestampLabel: String
     /// The reply a Read button opens in the reader; nil hides the button (RN `canReadResponse`).
     var readText: String? = nil
+    var steer: ThreadMessageSteer? = nil
+    @Environment(\.locale) private var locale
     @State private var didCopy: Bool = false
     @State private var isReading = false
+
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+    private func localized(_ english: GoatL10nSourceText) -> String { GoatL10n.sourceText(english, locale: effectiveLocale) }
 
     private var hasCopyableText: Bool {
         !copyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -99,7 +104,7 @@ struct ThreadMessageFooterView: View {
     }
 
     var body: some View {
-        if hasCopyableText || hasTimestamp || (alignment == .trailing && editQueuedAction != nil) || (alignment == .leading && forkAction != nil) {
+        if hasCopyableText || hasTimestamp || steer != nil || (alignment == .trailing && editQueuedAction != nil) || (alignment == .leading && forkAction != nil) {
             let iconColor = ThreadRNFeedStyle.footerIconSubtle(for: palette).color
             let metaColor = ThreadRNFeedStyle.footerSecondaryInk(for: palette).color
 
@@ -107,6 +112,8 @@ struct ThreadMessageFooterView: View {
                 if alignment == .trailing {
                     Spacer(minLength: 0)
                 }
+
+                if alignment == .trailing, let steer { ThreadSteerBadgeView(steer: steer) }
 
                 // RN user row reads time, edit (when queued), then copy (`thread-feed/renderMessageEntry.tsx:527-583`).
                 if alignment == .trailing, hasTimestamp {
@@ -125,28 +132,28 @@ struct ThreadMessageFooterView: View {
                             .contentShape(Rectangle().inset(by: -7))
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Edit pending message")
+                    .accessibilityLabel(localized("Edit pending message"))
                     .contextMenu {
                         if let promoteQueuedAction {
-                            Button("Steer now", systemImage: "arrow.turn.left.up") {
+                            Button(localized("Steer now"), systemImage: "arrow.turn.left.up") {
                                 haptics?.selectionTick()
                                 promoteQueuedAction()
                             }
                         }
                         if let moveQueuedUpAction {
-                            Button("Move up", systemImage: "chevron.up") {
+                            Button(localized("Move up"), systemImage: "chevron.up") {
                                 haptics?.selectionTick()
                                 moveQueuedUpAction()
                             }
                         }
                         if let moveQueuedDownAction {
-                            Button("Move down", systemImage: "chevron.down") {
+                            Button(localized("Move down"), systemImage: "chevron.down") {
                                 haptics?.selectionTick()
                                 moveQueuedDownAction()
                             }
                         }
                         if let cancelQueuedAction {
-                            Button("Cancel queued message", systemImage: "trash", role: .destructive) {
+                            Button(localized("Cancel queued message"), systemImage: "trash", role: .destructive) {
                                 haptics?.selectionTick()
                                 cancelQueuedAction()
                             }
@@ -168,18 +175,18 @@ struct ThreadMessageFooterView: View {
                             .contentShape(Rectangle().inset(by: -7))
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(didCopy ? "Copied message" : "Copy message")
+                    .accessibilityLabel(didCopy ? localized("Copied message") : localized("Copy message"))
                     // A user prompt's copy button also offers "Copy prompt link" on long-press when the prompt fits
                     // (RN UserMessageCopyButton.tsx:30-45); tap still copies the text.
                     .contextMenu {
                         if alignment == .trailing, let link = ThreadPromptLink.link(forMessage: copyText) {
-                            Button("Copy prompt link", systemImage: "link") {
+                            Button(localized("Copy prompt link"), systemImage: "link") {
                                 copyToClipboard(link)
                                 haptics?.selectionTick()
                             }
                         }
                         if alignment == .trailing, let cancelQueuedAction {
-                            Button("Cancel queued message", systemImage: "trash", role: .destructive) {
+                            Button(localized("Cancel queued message"), systemImage: "trash", role: .destructive) {
                                 haptics?.selectionTick()
                                 cancelQueuedAction()
                             }
@@ -208,7 +215,7 @@ struct ThreadMessageFooterView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(isForkBusy)
-                    .accessibilityLabel("Fork from this response")
+                    .accessibilityLabel(localized("Fork from this response"))
                 }
 
                 if let readText {
@@ -220,8 +227,8 @@ struct ThreadMessageFooterView: View {
                             .contentShape(Rectangle().inset(by: -7))
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Read")
-                    .accessibilityHint("Opens the response in a reader")
+                    .accessibilityLabel(localized("Read"))
+                    .accessibilityHint(localized("Opens the response in a reader"))
                     .threadResponseReader(isPresented: $isReading, text: readText)
                 }
 
@@ -260,7 +267,8 @@ struct ThreadMessageFooterView: View {
 
 /// Shared pasteboard helper for thread message footers and bubble `.contextMenu` actions.
 enum ThreadMessageClipboard {
-    static func copy(_ value: String) {
+    static func copy(_ source: String) {
+        let value = InlineMarkScanner.strip(source)
         #if canImport(UIKit)
         UIPasteboard.general.string = value
         #elseif canImport(AppKit)

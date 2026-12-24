@@ -15,11 +15,10 @@ use crate::core::actor::{Msg, Resolution};
 pub async fn sweep(host: &Host) -> usize {
     let due: Vec<_> = host
         .store()
-        .cards()
-        .into_iter()
         // Only threads whose card shows an open ask can hold one: idle threads are never folded
         // (start time must not grow with them, core test host_start_reads_no_log_of_an_idle_thread).
-        .filter(|c| c.open_asks > 0)
+        .cards_where(&mut |c| c.open_asks > 0)
+        .into_iter()
         .filter_map(|c| host.store().fold(&c.id).map(|f| (c.id, f.open_requests)))
         .flat_map(|(thread, open)| {
             let active = host.runtime_of(&thread).and_then(|rt| rt.active_run);
@@ -62,7 +61,7 @@ pub fn start(host: &Host) {
         let work = || {
             h.options().bot_proposals_enabled
                 || dir_has_extension(&dir, "json")
-                || h.store().cards().iter().any(|c| c.open_asks > 0)
+                || h.store().any_card(&mut |c| c.open_asks > 0)
         };
         let (mut armed, mut sweep_at) = (work(), None); // the first sweep waits one tick
         loop {

@@ -439,3 +439,20 @@ fn repeated_pem_header_with_midline_authorization_stays_linear() {
         "12k PEM+Authorization merge work exceeded O(N log N) scaling: 1.5k={stats_n:?}, 12k={full:?}"
     );
 }
+
+#[test]
+fn a_public_webhook_token_is_redacted_in_an_address() {
+    let token = format!("whpub_{}", "aB3-_x9Z".repeat(5) + "abc");
+    for text in [
+        format!("https://relay.example/v1/hooks/{token}"),
+        format!("https://relay.example/v1/hooks/{token}/more"),
+        format!("{{\"opaqueToken\":\"{token}\"}}"),
+        token.clone(),
+    ] {
+        assert!(!crate::redact_text(&text).contains(&token), "{text}");
+    }
+    assert_eq!(
+        crate::redact_text("tokens start with whpub_ and 43 characters"),
+        "tokens start with whpub_ and 43 characters"
+    );
+}

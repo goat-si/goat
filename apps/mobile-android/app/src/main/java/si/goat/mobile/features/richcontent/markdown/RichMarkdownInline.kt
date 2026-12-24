@@ -8,6 +8,12 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import si.goat.mobile.designsystem.theme.GoatMarkTheme
+import si.goat.mobile.features.richcontent.marks.InlineMark
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
+import si.goat.mobile.features.richcontent.marks.isMarkBracket
+import si.goat.mobile.features.richcontent.marks.isMarkSyntaxInFormula
+import si.goat.mobile.features.richcontent.marks.withInlineMarks
 import si.goat.mobile.features.richcontent.math.INLINE_MATH_ID_PREFIX
 import si.goat.mobile.features.richcontent.math.isRenderableInlineMath
 import si.goat.mobile.features.richcontent.math.matchInlineMath
@@ -18,6 +24,8 @@ data class InlineMarkdownColors(
     val link: Color,
     val code: Color,
     val codeBackground: Color,
+    /** How a mark is drawn. Null reads as plain text. */
+    val markLook: (InlineMark) -> GoatMarkTheme.Look? = { null },
 )
 
 /** An inline image in a paragraph (`![alt](src "title")`), with its place in the text. */
@@ -76,8 +84,8 @@ fun inlineMarkdown(
         mathEnabled = mathEnabled,
     )?.let { return it }
     val builder = AnnotatedString.Builder()
-    appendInline(builder, text, colors, LinkRules(allowFileLinks, canOpenAppLink, canOpenThreadLink, mathEnabled))
-    return builder.toAnnotatedString()
+    appendInline(builder, InlineMarkScanner.guardingEscapes(text), colors, LinkRules(allowFileLinks, canOpenAppLink, canOpenThreadLink, mathEnabled))
+    return builder.toAnnotatedString().withInlineMarks(colors.markLook)
 }
 
 const val LINK_TAG = "rich-link"
@@ -108,10 +116,9 @@ fun isOpenableMarkdownHref(
     canOpenAppLink: (GoatDeepLink) -> Boolean = { false },
     canOpenThreadLink: (String) -> Boolean = { false },
 ): Boolean =
-    href.startsWith("http://", ignoreCase = true) ||
-        href.startsWith("https://", ignoreCase = true) ||
+    ((href.startsWith("http://", ignoreCase = true) || href.startsWith("https://", ignoreCase = true)) && !isWebLinkNeverFromAMessage(href)) ||
         parseThreadLinkHref(href)?.let(canOpenThreadLink) == true ||
-        GoatDeepLink.parse(href)?.let(canOpenAppLink) == true ||
+        messageAppLink(href)?.let(canOpenAppLink) == true ||
         (allowFileLinks && parseMarkdownFileLink(href)?.let { resolveFileLinkPath(it.path) } != null)
 
 private fun appendInline(
@@ -162,8 +169,8 @@ private fun appendInline(
             i += ticks
             continue
         }
-        if (c == '[' && !rules.insideLink) {
-            val link = matchLink(text, i)
+        if (c == '[' && !rules.insideLink && !isMarkBracket(text, i)) {
+            val link = matchLink(text, i)?.let { it.copy(label = InlineMarkScanner.strip(it.label)) }
             if (link != null) {
                 flush()
                 val threadId = parseThreadLinkHref(link.href)
@@ -209,13 +216,17 @@ private fun appendInline(
             if (angle != null) {
                 flush()
                 val href = angle.groupValues[1]
+                i = angle.range.last + 1
+                if (isWebLinkNeverFromAMessage(href)) {
+                    builder.append(href)
+                    continue
+                }
                 builder.pushStringAnnotation(LINK_TAG, href)
                 builder.pushStyle(SpanStyle(color = colors.link))
                 appendSourceControlLinkIcon(builder, href)
                 builder.append(href)
                 builder.pop()
                 builder.pop()
-                i = angle.range.last + 1
                 continue
             }
         }
@@ -224,13 +235,17 @@ private fun appendInline(
             if (bareEnd > i) {
                 flush()
                 val href = text.substring(i, bareEnd)
+                i = bareEnd
+                if (isWebLinkNeverFromAMessage(href)) {
+                    builder.append(href)
+                    continue
+                }
                 builder.pushStringAnnotation(LINK_TAG, href)
                 builder.pushStyle(SpanStyle(color = colors.link))
                 appendSourceControlLinkIcon(builder, href)
                 builder.append(href)
                 builder.pop()
                 builder.pop()
-                i = bareEnd
                 continue
             }
         }
@@ -251,7 +266,7 @@ private fun appendInline(
         if (c == '$' && rules.mathEnabled) {
             // RN md4c latexMath (EnrichedMarkdownText.tsx:314-317): inline formulas when math rendering is on (N9-104).
             val span = matchInlineMath(text, i)
-            if (span != null && isRenderableInlineMath(span.tex)) {
+            if (span != null && isRenderableInlineMath(span.tex) && !isMarkSyntaxInFormula(span.tex)) {
                 flush()
                 builder.pushStringAnnotation(INLINE_MATH_TAG, span.tex)
                 builder.appendInlineContent(INLINE_MATH_ID_PREFIX + span.tex, span.tex)

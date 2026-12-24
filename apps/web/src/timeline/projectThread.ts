@@ -13,13 +13,13 @@
 // item inspector (Part 2, details by engine locator), and GOAT 2 has no item before item.completed to hang it on. The
 // host store keeps them out of ThreadView.streaming (HostState.toolOutput, batched 100ms, P3-R), so they never reach here.
 // unknown has no v1 rendering.
-import { workspacePreparationLog } from "@goat2/client-runtime/state/turn-item-presentation";
+import { workspacePreparationLog } from "@goat2/client/runtime/state/turnItemPresentation";
 import type { ChatAttachment } from "@goat2/contracts-rs";
 import { ItemIdOwners } from "./itemKeys.ts";
 import type { FirstSeen } from "../host/firstSeen.ts";
 import { ORCHESTRATION_V2_MAX_COMMAND_ACTIONS, ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE, type OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
 import { isKnownTurnItem, type TurnItemKnown } from "@goat2/contracts-rs";
-import { botInputNotice, botNoticeText } from "@goat2/client/bot-input-notice";
+import { botInputNotice, botNoticeText, hasSenderNote } from "@goat2/client/bot-input-notice";
 import { webT } from "../i18n/index.ts";
 import type { ContentStreamKind, LineOf, LogLine, RequestOpened, TurnItem } from "../host/wire.ts";
 import { askAnswer } from "../host/askAnswer.ts";
@@ -147,6 +147,37 @@ function withExtractedCapabilityContext<T extends Record<string, unknown>>(item:
   };
 }
 
+/**
+ * Who wrote an accepted input. The host logs an agent's thread.send as a system input written by an agent, so the author
+ * it recorded wins over the source, and an input that names a sending thread is never the person's own.
+ */
+function inputAuthor(source: string, createdBy: string | undefined, senderThreadId: string | undefined): "agent" | "system" | "user" {
+  if (source === "child" || createdBy === "agent" || senderThreadId) return "agent";
+  return source === "system" || createdBy === "system" ? "system" : "user";
+}
+
+type UserMessageItem = Extract<TurnItemKnown, { type: "user_message" }>;
+
+/**
+ * An engine's echo of another agent's message, with the sender the host logged for that input. Where the input line is
+ * before the replayed part, an engine-written echo that opens with GOAT's own sender note is still not the person's; it
+ * then names no sender, since the note's thread id is only text.
+ */
+function withAgentSender(
+  item: UserMessageItem,
+  input: { readonly createdBy?: string | undefined; readonly senderThreadId?: string | undefined } | undefined,
+): UserMessageItem {
+  if (input?.createdBy === "agent") {
+    if (item.createdBy === "agent" && (item.senderThreadId ?? undefined) === input.senderThreadId) return item;
+    return { ...item, createdBy: "agent", ...(input.senderThreadId ? { senderThreadId: input.senderThreadId } : {}) };
+  }
+  if (item.createdBy === "agent" || input !== undefined) return item;
+  if (item.senderThreadId || (item.creationSource === "provider" && hasSenderNote(item.text))) {
+    return { ...item, createdBy: "agent" };
+  }
+  return item;
+}
+
 function fromTurnItem(item: TurnItemKnown, lineRunId: string | null = null): Encoded {
   if (item.type === "command_execution" && Array.isArray(item.commandActions)) {
     return { ...item, commandActions: commandActionsForV1(item.commandActions), nodeId: null } as unknown as Encoded;
@@ -269,11 +300,6 @@ export interface ProjectedLines extends ProjectedThread {
   readonly botThread?: boolean | undefined;
   /** Bot threads: runs whose result already reached the person; their live assistant text is turn-closing chatter. */
   readonly postResultRunIds?: ReadonlySet<string> | undefined;
-}
-
-/** A whole thread: its lines, then the items still streaming. */
-export function projectGoat2Thread(input: Goat2ThreadInput): ProjectedThread {
-  return withStreaming(projectGoat2Lines(input.threadId, input.lines, input.childCards, undefined, input.isBotThread, input.botResultSeed), input);
 }
 
 export interface HistoryAddress {
@@ -516,6 +542,9 @@ export function projectGoat2Lines(
     const notice = botInputNotice(input);
     if (!notice) return false;
     if (notice.kind === "hidden") return true;
+    // Another thread's own words keep their sender: the row shows who wrote them (CrossThreadRow.tsx), and the bot chat
+    // keeps only the ones from another bot (botChatRows.ts).
+    if (notice.kind === "update" && input.senderThreadId != null) return false;
     const message = botNoticeText(notice, {
       answered: webT("botChat.answered"),
       update: webT("botChat.threadUpdate"),
@@ -542,7 +571,7 @@ export function projectGoat2Lines(
     // person's message: owner rule, a quiet system line, which in v1 is a system_notice event row.
     // A pull request watch update (goat2-host-core core/pr_watch.rs) is a system input too, but it shows as the same
     // folded event row as its engine echo (PrWatchEventRow), so it reads the same whether the engine echoed it or not.
-    if (a.from === "system" && parsePrWatchWake(a.text) === null) {
+    if (a.createdBy !== "agent" && a.from === "system" && parsePrWatchWake(a.text) === null) {
       order.push({ ...base(threadId, `input:${inputId}`, runId, a.at, "completed", ordinal++), type: "system_notice", message: a.text, severity: "info" });
       return;
     }
@@ -584,8 +613,10 @@ export function projectGoat2Lines(
       withExtractedCapabilityContext({
         ...base(threadId, `input:${inputId}`, runId, a.at, "completed", ordinal++),
         type: "user_message",
-        createdBy: a.from === "child" ? "agent" : a.from === "system" ? "system" : "user",
-        creationSource: "web",
+        // Another agent's message is never drawn as the person's own, also before (or without) the engine's echo.
+        createdBy: a.createdBy ?? "user",
+        creationSource: a.from !== "child" && a.createdBy === "agent" ? a.creationSource ?? "mcp" : "web",
+        ...(a.senderThreadId ? { senderThreadId: a.senderThreadId } : {}),
         messageId: a.clientRequestId ? userMessageIdForRequest(a.clientRequestId) : inputId,
         inputIntent: intent,
         text: a.text,
@@ -619,7 +650,7 @@ export function projectGoat2Lines(
               text: q.text,
               at: line.at,
               from: q.source.kind,
-              createdBy: q.source.kind === "system" ? "system" : q.source.kind === "child" ? "agent" : q.createdBy ?? "user",
+              createdBy: inputAuthor(q.source.kind, q.createdBy, q.senderThreadId),
               senderThreadId: q.senderThreadId,
               creationSource: q.creationSource,
               childThreadId: q.source.kind === "child" ? q.source.threadId : undefined,
@@ -644,7 +675,7 @@ export function projectGoat2Lines(
           text: line.text,
           at: line.at,
           from: line.from.kind,
-          createdBy: line.from.kind === "system" ? "system" : line.from.kind === "child" ? "agent" : line.createdBy ?? "user",
+          createdBy: inputAuthor(line.from.kind, line.createdBy, line.senderThreadId),
           senderThreadId: line.senderThreadId,
           creationSource: line.creationSource,
           clientRequestId: line.clientRequestId || undefined,
@@ -728,7 +759,8 @@ export function projectGoat2Lines(
           echoed.add(item.messageId);
           if (botThread && showBotNotice(item.messageId, line.runId, line.at, acceptedInput ?? item, acceptedInput?.clientRequestId)) break;
           // The echo of GOAT's own input (a pull request watch update) stays GOAT's, as the input row would be.
-          const echo = acceptedInput?.from === "system" ? { ...item, createdBy: "system" as const } : item;
+          const echo = acceptedInput?.createdBy !== "agent" && acceptedInput?.from === "system"
+            ? { ...item, createdBy: "system" as const } : withAgentSender(item, acceptedInput);
           if (acceptedInput?.from === "system" && !acceptedInput.clientRequestId) {
             place(keyed(fromTurnItem(echo), owners, line.runId, owners.claim(item.id, line.runId)));
             break;
@@ -736,6 +768,10 @@ export function projectGoat2Lines(
           if (acceptedInput?.clientRequestId) {
             const rewritten = { ...echo, messageId: userMessageIdForRequest(acceptedInput.clientRequestId) };
             place(keyed(fromTurnItem(rewritten), owners, line.runId, owners.claim(item.id, line.runId)));
+            break;
+          }
+          if (echo !== item) {
+            place(keyed(fromTurnItem(echo), owners, line.runId, owners.claim(item.id, line.runId)));
             break;
           }
         }
@@ -765,6 +801,11 @@ export function projectGoat2Lines(
         // routine firing missed while GOAT was off) are quiet system lines, never the bot's reply.
         if (botThread && line.kind === "notice" && (line.source === "watchdog" || line.source === "routine")) {
           place({ ...base(threadId, `notify:${line.seq}`, line.runId, line.at, "completed", ordinal++), type: "system_notice", message: line.text, severity: "info" } as Encoded);
+          break;
+        }
+        // The host's word about the thread itself (a move to another machine that was not confirmed).
+        if (!botThread && line.kind === "notice" && line.source === "fixed") {
+          place({ ...base(threadId, `notify:${line.seq}`, line.runId, line.at, "completed", ordinal++), type: "system_notice", message: line.text, severity: "warning" } as Encoded);
           break;
         }
         if (!botThread || ((line.kind === "result" || line.kind === "ack") && isSuppressedBotAssistantReply(line.text))) break;

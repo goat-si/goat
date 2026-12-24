@@ -25,6 +25,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
@@ -49,6 +51,9 @@ import si.goat.mobile.features.pairing.pairing.AccountSessionSnapshot
 import si.goat.mobile.features.pairing.pairing.AccountSessionStatus
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.settings.about.LegalDocumentUrl
+import si.goat.mobile.features.threads.openWebPage
+import si.goat.mobile.designsystem.l10n.appCopy
 
 private val InnerCardShape = RoundedCornerShape(16.dp)
 private val ActionButtonShape = RoundedCornerShape(12.dp)
@@ -153,11 +158,12 @@ private fun AccountHeaderRow(
     identity: String?,
     roomState: AccountRoomState,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val subtitle = if (hasAccount) {
         identity
     } else {
-        "Find your signed-in machines automatically"
+        tr("Find your signed-in machines automatically")
     }
 
     Row(
@@ -187,7 +193,7 @@ private fun AccountHeaderRow(
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (hasAccount) "GOAT Account" else "Connect with Google",
+                    text = if (hasAccount) "GOAT Account" else tr("Connect with Google"),
                     style = PairingText.baseSemibold,
                     color = colors.foreground,
                     modifier = Modifier.semantics { heading() },
@@ -211,7 +217,7 @@ private fun AccountHeaderRow(
                 .padding(horizontal = 10.dp, vertical = 4.dp),
         ) {
             Text(
-                text = roomPillLabel(roomState),
+                text = tr(roomPillLabel(roomState)),
                 style = RoomPillTextStyle,
                 color = colors.foregroundMuted,
                 maxLines = 1,
@@ -224,6 +230,7 @@ private fun AccountHeaderRow(
 private fun PendingApprovalSection(
     pending: AccountPendingApproval,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     Column(
         modifier = Modifier
@@ -236,12 +243,12 @@ private fun PendingApprovalSection(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
-            text = "Approve on ${pending.machineName}",
+            text = tr("Approve on ${pending.machineName}"),
             style = PairingText.smMedium,
             color = colors.foreground,
         )
         Text(
-            text = "Match this 6-digit code on your computer and click Approve.",
+            text = tr("Match this 6-digit code on your computer and click Approve."),
             style = RelaxedCaptionStyle,
             color = colors.foregroundMuted,
         )
@@ -265,6 +272,7 @@ private fun BrowserFlowSection(
     onTryAgain: () -> Unit,
     onCancelSignIn: () -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     Column(
         modifier = Modifier
@@ -282,7 +290,7 @@ private fun BrowserFlowSection(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = if (paused) "Sign-in isn't finished" else "Finish sign-in in your browser",
+                text = if (paused) tr("Sign-in isn't finished") else tr("Finish sign-in in your browser"),
                 style = PairingText.smMedium,
                 color = colors.foreground,
                 modifier = Modifier.weight(1f),
@@ -297,7 +305,7 @@ private fun BrowserFlowSection(
         }
         if (paused) {
             Text(
-                text = "You came back to GOAT before sign-in finished. Continue where you left off, or cancel.",
+                text = tr("You came back to GOAT before sign-in finished. Continue where you left off, or cancel."),
                 style = RelaxedCaptionStyle,
                 color = colors.foregroundMuted,
             )
@@ -308,13 +316,13 @@ private fun BrowserFlowSection(
                     .testTag("mobile-account-continue-signin")
                     .clip(ActionButtonShape)
                     .background(colors.foreground)
-                    .semantics { contentDescription = "Continue signing in" }
+                    .semantics { contentDescription = tr("Continue signing in") }
                     .clickable(role = Role.Button, onClick = onContinueSignIn)
                     .padding(horizontal = 16.dp, vertical = 10.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = "Continue signing in",
+                    text = tr("Continue signing in"),
                     style = ActionSemiboldStyle,
                     color = colors.screen,
                 )
@@ -352,7 +360,7 @@ private fun BrowserFlowSection(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = "Cancel",
+                    text = tr("Cancel"),
                     style = PairingText.smMedium,
                     color = colors.foregroundMuted,
                 )
@@ -368,7 +376,10 @@ private fun SignedInMachinesSection(
     onConnectMachine: (String) -> Unit,
     onSignOut: () -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
+    val context = LocalContext.current
+    val browser = LocalUriHandler.current
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -385,7 +396,7 @@ private fun SignedInMachinesSection(
             }
         } else {
             Text(
-                text = "No online machines found on this account yet. Sign into GOAT Desktop with the same account or scan a QR code below.",
+                text = tr("No online machines found on this account yet. Sign into GOAT Desktop with the same account or scan a QR code below."),
                 style = RelaxedCaptionStyle,
                 color = colors.foregroundMuted,
             )
@@ -402,9 +413,26 @@ private fun SignedInMachinesSection(
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                text = "Sign out",
+                text = tr("Sign out"),
                 style = PairingText.xsMedium,
                 color = colors.foregroundMuted,
+            )
+        }
+        // Settings deletes an account through a paired computer. This way is open without one.
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = GoatTokens.MinTouchTarget)
+                .testTag("mobile-account-delete")
+                .clip(ActionButtonShape)
+                .clickable(role = Role.Button) { openWebPage(context, browser, LegalDocumentUrl.ACCOUNT_DELETION_URL) }
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = stringResource(R.string.settings_suite_route_account_delete),
+                style = PairingText.xsMedium,
+                color = colors.danger,
             )
         }
     }
@@ -416,13 +444,14 @@ private fun AccountMachineRow(
     busyMachineId: String?,
     onConnect: () -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val isBusy = busyMachineId == machine.nodeId
     val connectEnabled = busyMachineId == null && machine.online
     val statusLabel = when {
-        machine.revoked -> "Removed from machine"
-        machine.online -> "Online on your account"
-        else -> "Offline"
+        machine.revoked -> tr("Removed from machine")
+        machine.online -> tr("Online on your account")
+        else -> tr("Offline")
     }
 
     Row(
@@ -464,7 +493,7 @@ private fun AccountMachineRow(
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                text = if (isBusy) "Requesting\u2026" else "Connect",
+                text = if (isBusy) tr("Requesting\u2026") else tr("Connect"),
                 style = PairingText.xsMedium,
                 color = colors.screen,
             )
@@ -478,6 +507,7 @@ private fun SignedOutSection(
     disabled: Boolean,
     onContinueWithGoogle: () -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val buttonEnabled = !disabled && !isSigningIn
 
@@ -493,7 +523,7 @@ private fun SignedOutSection(
                 .alpha(if (buttonEnabled) 1f else 0.6f)
                 .clip(PrimarySignInShape)
                 .background(colors.foreground)
-                .semantics { contentDescription = "Continue with Google" }
+                .semantics { contentDescription = tr("Continue with Google") }
                 .clickable(enabled = buttonEnabled, role = Role.Button, onClick = onContinueWithGoogle)
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
@@ -514,13 +544,13 @@ private fun SignedOutSection(
                 )
             }
             Text(
-                text = if (isSigningIn) "Opening browser\u2026" else "Continue with Google",
+                text = if (isSigningIn) tr("Opening browser\u2026") else tr("Continue with Google"),
                 style = ActionSemiboldStyle,
                 color = colors.screen,
             )
         }
         Text(
-            text = "Opens a secure browser sign-in and returns you to GOAT when it finishes. New phones require 1-click approval on Desktop. QR pairing below always works without an account.",
+            text = tr("Opens a secure browser sign-in and returns you to GOAT when it finishes. New phones require 1-click approval on Desktop. QR pairing below always works without an account."),
             style = RelaxedCaptionStyle,
             color = colors.foregroundMuted,
         )

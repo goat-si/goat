@@ -60,6 +60,7 @@ const READ_ONLY_TOOLS: &[&str] = &[
 /// v1 SEMANTIC_TOOLS: accessibility, window management or a signal; no keyboard or pointer.
 const SEMANTIC_TOOLS: &[&str] = &[
     "invoke_menu",
+    "select_option",
     "bring_to_front",
     "launch_app",
     "kill_app",

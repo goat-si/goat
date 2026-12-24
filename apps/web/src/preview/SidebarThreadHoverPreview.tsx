@@ -42,6 +42,7 @@ import {
 } from "./spacePreviewModel";
 import { ThreadHoverPreviewCard, type HoverAnchorRect } from "./ThreadHoverPreviewCard";
 import { useHoverPreviewIntent } from "./useHoverPreviewIntent";
+import { escapeAttr } from "~/lib/cssEscape.ts";
 
 export interface SidebarThreadHoverPreviewProps {
   readonly threadId: string;
@@ -60,11 +61,6 @@ export interface SidebarThreadHoverPreviewProps {
 }
 
 const EMPTY_SURFACES: ReadonlyArray<RightPanelSurface> = [];
-
-function escapeAttr(value: string): string {
-  if (typeof CSS !== "undefined" && typeof CSS.escape === "function") return CSS.escape(value);
-  return value.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
-}
 
 function isNestedPreviewTarget(target: EventTarget | null, host: HTMLElement | null): boolean {
   if (!host || !(target instanceof Element)) return false;

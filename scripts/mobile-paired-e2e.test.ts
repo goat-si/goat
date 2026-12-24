@@ -21,7 +21,7 @@ import {
   scratchProviderInstances,
   stopProcess,
 } from "./mobile-paired-e2e.ts";
-import { mockScreenshotPng, replayScript, SEED_BOT_PROMPT, SEED_THREADS, LIVE_TURN_PROMPT } from "./lib/mobile-e2e/fixtures.ts";
+import { mockScreenshotPng, replayScript, SEED_BOT_PROMPT, SEED_GALLERY, SEED_THREADS, LIVE_TURN_PROMPT } from "./lib/mobile-e2e/fixtures.ts";
 import { pickTurn, runAgent } from "./lib/mobile-e2e/replay-acp-agent.ts";
 import { controlStatus, firstLineCollector, penImplProblem } from "./lib/mobile-e2e/pen-impl.ts";
 import * as net from "node:net";
@@ -197,6 +197,15 @@ describe("board seed", () => {
     );
     assert.ok(text.endsWith("\n\nThat is all 40 checks."));
   });
+
+  it("shows every gallery image in one message, each a different picture", () => {
+    const gallery = SEED_THREADS.find((t) => t.key === "gallery");
+    const turn = pickTurn(replayScript(), gallery!.prompt);
+    assert.equal(turn.match, "[seed:gallery]");
+    const text = turn.steps.map((step) => ("text" in step ? step.text : "")).join("");
+    assert.deepEqual([...text.matchAll(/!\[[^\]]*\]\(([^)]+)\)/g)].map((image) => image[1]), SEED_GALLERY.map((image) => image.path));
+    assert.equal(new Set(SEED_GALLERY.map((_, index) => mockScreenshotPng(40, 320, index).toString("base64"))).size, SEED_GALLERY.length);
+  });
 });
 
 describe("usage-limit Codex fixture", () => {
@@ -337,8 +346,8 @@ describe("decodePairLink", () => {
 describe("hostEnv", () => {
   it("starts the scratch host on Rust Pen only for --pen rust, never from the parent's GOAT_PEN_IMPL (C-1)", () => {
     const parent = { HOME: "/Users/e2e", GOAT_PEN_IMPL: "rust" };
-    assert.equal(hostEnv(parent, "/scratch/.goat2-dev").GOAT_PEN_IMPL, undefined);
-    assert.equal(hostEnv(parent, "/scratch/.goat2-dev", "go").GOAT_PEN_IMPL, undefined);
+    assert.equal(hostEnv(parent, "/scratch/.goat2-dev").GOAT_PEN_IMPL, "go");
+    assert.equal(hostEnv(parent, "/scratch/.goat2-dev", "go").GOAT_PEN_IMPL, "go");
     assert.equal(hostEnv({ HOME: "/Users/e2e" }, "/scratch/.goat2-dev", "rust").GOAT_PEN_IMPL, "rust");
   });
 
@@ -356,6 +365,7 @@ describe("hostEnv", () => {
       GOAT2_DATA_DIR: "/scratch/.goat2-dev",
       GOAT2_HOST_PORT: "0",
       GOAT2_HOST_OWNER: "service",
+      GOAT_PEN_IMPL: "go",
     });
   });
 });

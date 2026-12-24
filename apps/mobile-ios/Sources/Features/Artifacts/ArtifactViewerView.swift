@@ -46,7 +46,10 @@ public struct ArtifactViewerView: View {
             } else if model.artifact == nil {
                 gateScroll { gate }
             } else {
-                viewerScroll
+                switch model.previewLayout {
+                case .page: pagePreview
+                case .card: viewerScroll
+                }
                 bottomBar
             }
         }
@@ -57,8 +60,14 @@ public struct ArtifactViewerView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .sheet(item: $model.sheet) { sheet in
-            ArtifactViewerSheet(model: model, sheet: sheet, onDeleted: onDeleted)
-                .environment(\.goatPalette, palette)
+            Group {
+                if sheet == .edit {
+                    ArtifactEditorSheet(model: model)
+                } else {
+                    ArtifactViewerSheet(model: model, sheet: sheet, onDeleted: onDeleted)
+                }
+            }
+            .environment(\.goatPalette, palette)
         }
         .task(id: ConnectionKey(connected: connected, connecting: connecting)) {
             await model.start(connected: connected, connecting: connecting)
@@ -82,12 +91,12 @@ public struct ArtifactViewerView: View {
         if model.gateStatus == .waiting {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text("Waiting for connection…")
+                Text(GoatL10n.sourceText("Waiting for connection…"))
                     .font(.subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
         } else {
-            Text(model.gateStatus == .failed ? "Could not load artifacts" : "Opening artifact...")
+            Text(model.gateStatus == .failed ? GoatL10n.sourceText("Could not load artifacts") : GoatL10n.sourceText("Opening artifact..."))
                 .foregroundStyle(palette.foreground.color)
         }
         if model.gateStatus == .failed, model.offersRetry(connected: connected) {
@@ -100,19 +109,35 @@ public struct ArtifactViewerView: View {
     /// The browser's list error after a denial or a missing artifact (`ArtifactsBrowser.tsx:847-872`).
     private var closedCard: some View {
         LibraryMessageCard(
-            title: connected ? "Could not load artifacts" : "Connect to \(model.route.machineLabel) to browse artifacts",
-            message: connected ? "Try again in a moment." : "Artifacts you open while connected stay readable here offline."
+            title: connected ? GoatL10n.sourceText("Could not load artifacts") : GoatL10n.sourceText("Connect to \(model.route.machineLabel) to browse artifacts"),
+            message: connected ? GoatL10n.sourceText("Try again in a moment.") : GoatL10n.sourceText("Artifacts you open while connected stay readable here offline.")
         ) {
             if model.offersRetry(connected: connected) {
                 LibraryCapsuleButton(
                     GoatL10n.string(.actionRetry, locale: effectiveLocale),
-                    accessibilityLabel: "Retry loading artifacts",
+                    accessibilityLabel: GoatL10n.sourceText("Retry loading artifacts"),
                     isPrimary: true
                 ) {
                     Task { await model.start(connected: connected, connecting: connecting) }
                 }
             }
         }
+    }
+
+    /// An HTML artifact from edge to edge. Only a copy read without its machine keeps the version line above it.
+    private var pagePreview: some View {
+        VStack(spacing: 0) {
+            if !connected, case .ready(_, .cached) = model.text {
+                metaRow
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            ArtifactContentView(model: model, connected: connected, connecting: connecting)
+                .opensLinksInApp(from: InAppWebLinkContext(environmentID: model.route.machineID))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .accessibilityIdentifier("artifact-viewer-page")
     }
 
     private var viewerScroll: some View {
@@ -173,7 +198,7 @@ public struct ArtifactViewerView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Version \(version.version)")
+                    .accessibilityLabel(GoatL10n.sourceText("Version \(version.version)"))
                     .accessibilityAddTraits(active ? .isSelected : [])
                 }
             }
@@ -189,7 +214,7 @@ public struct ArtifactViewerView: View {
         if let current = model.currentVersion, let toggle = model.currentPinToggle {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
-                    Text("Version \(current.version) · \(current.change) · \(current.createdAt.formatted(date: .numeric, time: .standard))")
+                    Text(GoatL10n.sourceText("Version \(current.version) · \(current.change) · \(current.createdAt.formatted(date: .numeric, time: .standard))"))
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -214,12 +239,12 @@ public struct ArtifactViewerView: View {
                     .buttonStyle(.plain)
                     .disabled(toggle.disabled || model.pinBusy)
                     .opacity(toggle.disabled || model.pinBusy ? 0.45 : 1)
-                    .accessibilityLabel(toggle.action == .pin ? "Pin this version" : "Unpin this version")
+                    .accessibilityLabel(toggle.action == .pin ? GoatL10n.sourceText("Pin this version") : GoatL10n.sourceText("Unpin this version"))
                 }
                 if toggle.disabled {
                     Text(toggle.reason == .limit
-                        ? "\(ArtifactsModel.maxPinnedVersions) versions are pinned, the most an artifact keeps. Unpin one to pin this one."
-                        : "Connect to \(model.route.machineLabel) to change pins.")
+                        ? GoatL10n.sourceText("\(ArtifactsModel.maxPinnedVersions) versions are pinned, the most an artifact keeps. Unpin one to pin this one.")
+                        : GoatL10n.sourceText("Connect to \(model.route.machineLabel) to change pins."))
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
@@ -232,8 +257,10 @@ public struct ArtifactViewerView: View {
 
     @ViewBuilder
     private var contentCard: some View {
-        let isBareChart = model.mode == .chart && !model.showSource
+        // A chart and a diagram bring a card of their own.
+        let isBareChart = (model.mode == .chart || model.mode == .mermaid) && !model.showSource
         ArtifactContentView(model: model, connected: connected, connecting: connecting)
+            .opensLinksInApp(from: InAppWebLinkContext(environmentID: model.route.machineID))
             .padding(isBareChart ? EdgeInsets(top: 16, leading: 0, bottom: 16, trailing: 0) : EdgeInsets(top: 16, leading: 16, bottom: 16, trailing: 16))
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(isBareChart ? Color.clear : palette.card.color)
@@ -251,22 +278,22 @@ public struct ArtifactViewerView: View {
             } label: {
                 HStack(spacing: 0) {
                     segment(previewLabel, active: !model.showSource)
-                    segment("Source", active: model.showSource)
+                    segment(GoatL10n.sourceText("Source"), active: model.showSource)
                 }
                 .padding(4)
                 .background(palette.groupedCard.color)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(model.showSource ? previewLabel : "Source")
+            .accessibilityLabel(model.showSource ? previewLabel : GoatL10n.sourceText("Source"))
             Spacer()
-            barButton("Versions", symbol: "list.bullet") { model.actionError = nil; model.sheet = .versions }
+            barButton(GoatL10n.sourceText("Versions"), symbol: "list.bullet") { model.actionError = nil; model.sheet = .versions }
             Spacer()
             barButton(shareLabel, symbol: "square.and.arrow.up") { model.actionError = nil; model.sheet = .share }
                 .disabled(!textReady)
                 .opacity(textReady ? 1 : 0.45)
             Spacer()
-            barButton("More", symbol: "ellipsis") { model.actionError = nil; model.sheet = .more }
+            barButton(GoatL10n.sourceText("More"), symbol: "ellipsis") { model.actionError = nil; model.sheet = .more }
         }
         .padding(12)
         .background(palette.screen.color)

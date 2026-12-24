@@ -32,8 +32,10 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Book
+import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.LaptopMac
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -47,7 +49,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -76,13 +77,22 @@ import si.goat.mobile.features.devtools.worktrees.LiveWorktreeInventoryCalls
 import si.goat.mobile.features.devtools.worktrees.WorktreeInventoryScreen
 import si.goat.mobile.features.devtools.worktrees.WorktreeInventoryStrings
 import si.goat.mobile.features.devtools.worktrees.WorktreeInventoryViewModel
+import si.goat.mobile.features.settings.machines.cloudagents.CloudAgentsHeldSteps
+import si.goat.mobile.features.settings.machines.cloudagents.CloudAgentsScreen
+import si.goat.mobile.features.settings.machines.cloudagents.CloudAgentsViewModel
+import si.goat.mobile.features.settings.machines.cloudagents.rememberCloudAgentsStrings
+import si.goat.mobile.features.threads.list.ThreadHostAccessStore
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.settings.bot.AutomationPillButton
 import si.goat.mobile.features.settings.SettingsActions
 import si.goat.mobile.features.settings.SettingsHub
 import si.goat.mobile.features.settings.SettingsRoute
 import si.goat.mobile.features.settings.SettingsTarget
+import si.goat.mobile.features.settings.localizedSettingsText
 import si.goat.mobile.features.settings.routeFor
+import si.goat.mobile.features.settings.pages.SettingsSwitch
+import si.goat.mobile.features.settings.secretproviders.offersSecretProviders
+import si.goat.mobile.features.settings.secretproviders.rememberSecretProvidersText
 
 /**
  * Environment detail route screen (RN features/settings/SettingsEnvironmentDetailRouteScreen.tsx:55-598).
@@ -108,7 +118,11 @@ fun SettingsEnvironmentDetailScreen(
     val worktrees = rememberWorktreeInventory(environmentId, coreClient)
     val computerUse = rememberComputerUseReadiness(environmentId, coreClient)
     var worktreesOpen by rememberSaveable(environmentId) { mutableStateOf(false) }
-    if (worktrees != null && worktreesOpen) {
+    val cloudAgents = rememberCloudAgents(environmentId, coreClient)
+    var cloudAgentsOpen by rememberSaveable(environmentId) { mutableStateOf(false) }
+    if (cloudAgents != null && cloudAgentsOpen) {
+        CloudAgentsScreen(viewModel = cloudAgents, onNavigateBack = { cloudAgentsOpen = false }, modifier = modifier)
+    } else if (worktrees != null && worktreesOpen) {
         BackHandler { worktreesOpen = false }
         WorktreeInventoryScreen(viewModel = worktrees, onNavigateBack = { worktreesOpen = false }, modifier = modifier)
     } else {
@@ -117,12 +131,14 @@ fun SettingsEnvironmentDetailScreen(
             actions = actions,
             modifier = modifier,
             computerUse = computerUse,
+            offersSecretProviders = { offersSecretProviders(coreClient, environmentId) },
             onOpenWorktrees = worktrees?.let { inventory ->
                 {
                     if (inventory.uiState.value.inventory != null) inventory.load()
                     worktreesOpen = true
                 }
             },
+            onOpenCloudAgents = cloudAgents?.let { { cloudAgentsOpen = true } },
         )
     }
 }
@@ -150,6 +166,24 @@ private fun rememberComputerUseReadiness(environmentId: String, coreClient: Goat
     )
 }
 
+/** Null for a machine that does not run cloud agents, and for one this phone does not reach itself. */
+@Composable
+private fun rememberCloudAgents(environmentId: String, coreClient: GoatCoreClient): CloudAgentsViewModel? {
+    val hosts by ThreadHostAccessStore.snapshot.collectAsStateWithLifecycle()
+    val hostRpc = directHostRpc(environmentId, coreClient) ?: return null
+    if (hosts.byEnvironment[environmentId]?.runsCloudAgents != true) return null
+    return viewModel(
+        key = "cloud-agents-$environmentId",
+        factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST") // Builds only CloudAgentsViewModel.
+            override fun <T : ViewModel> create(modelClass: Class<T>): T = CloudAgentsViewModel(
+                send = { method, params, requestId -> hostRpc.performLiveViewRpc(environmentId, method, params, requestId) },
+                held = CloudAgentsHeldSteps.of(environmentId),
+            ) as T
+        },
+    )
+}
+
 @Composable
 private fun rememberWorktreeInventory(environmentId: String, coreClient: GoatCoreClient): WorktreeInventoryViewModel? {
     val hostRpc = directHostRpc(environmentId, coreClient) ?: return null
@@ -170,6 +204,8 @@ internal fun SettingsEnvironmentDetailContent(
     modifier: Modifier = Modifier,
     computerUse: ComputerUseReadinessViewModel? = null,
     onOpenWorktrees: (() -> Unit)? = null,
+    onOpenCloudAgents: (() -> Unit)? = null,
+    offersSecretProviders: suspend () -> Boolean = { false },
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GoatTheme.colors
@@ -178,6 +214,8 @@ internal fun SettingsEnvironmentDetailContent(
     // Asked on opening and again on every reconnect: a restarted machine may have changed its answer.
     val canAskReadiness = state.isConnected && state.detail?.canRead == true
     LaunchedEffect(computerUse, canAskReadiness) { if (canAskReadiness) computerUse?.load() }
+    var showsSecretProviders by remember(viewModel) { mutableStateOf(false) }
+    LaunchedEffect(viewModel, canAskReadiness) { if (canAskReadiness) showsSecretProviders = offersSecretProviders() }
 
     Column(
         modifier
@@ -194,9 +232,11 @@ internal fun SettingsEnvironmentDetailContent(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = actions.back) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = colors.foreground)
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = localizedSettingsText("Back"), tint = colors.foreground)
             }
-            Text(state.title, style = MaterialTheme.typography.titleLarge, color = colors.foreground)
+            // A saved label is the person's own text; only the fallback title is translated.
+            val title = if (state.detail?.label.isNullOrBlank()) localizedSettingsText(state.title) else state.title
+            Text(title, style = MaterialTheme.typography.titleLarge, color = colors.foreground)
         }
 
         LazyColumn(
@@ -212,18 +252,18 @@ internal fun SettingsEnvironmentDetailContent(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         CircularProgressIndicator()
-                        Text("Loading environment\u2026", style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+                        Text(localizedSettingsText("Loading environment\u2026"), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
                     }
                 }
                 state.loadError != null && state.detail == null -> item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(state.loadError!!, style = MaterialTheme.typography.bodyMedium, color = colors.danger)
-                        TextButton(onClick = viewModel::load) { Text("Retry") }
+                        Text(localizedSettingsText(state.loadError!!), style = MaterialTheme.typography.bodyMedium, color = colors.danger)
+                        TextButton(onClick = viewModel::load) { Text(localizedSettingsText("Retry")) }
                     }
                 }
                 state.isMissing -> item {
                     Text(
-                        "This environment is no longer saved on this device.",
+                        localizedSettingsText("This environment is no longer saved on this device."),
                         style = MaterialTheme.typography.bodyLarge,
                         color = colors.foregroundMuted,
                     )
@@ -249,7 +289,7 @@ internal fun SettingsEnvironmentDetailContent(
                     EnvironmentStatusCopy(state, detail)?.let { statusCopy ->
                         item {
                             Text(
-                                statusCopy,
+                                localizedSettingsText(statusCopy),
                                 modifier = Modifier.padding(horizontal = 8.dp),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.foregroundMuted,
@@ -259,20 +299,20 @@ internal fun SettingsEnvironmentDetailContent(
                     state.error?.let { err ->
                         item {
                             SelectionContainer {
-                                Text(err, modifier = Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.bodyMedium, color = colors.danger)
+                                Text(localizedSettingsText(err), modifier = Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.bodyMedium, color = colors.danger)
                             }
                         }
                     }
                     state.notice?.let { note ->
                         item {
-                            Text(note, modifier = Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+                            Text(localizedSettingsText(note), modifier = Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
                         }
                     }
                     if (detail.hasConfig && !detail.outdated) {
                         val memoryTarget = SettingsTarget.Page(SettingsRoute.MEMORY, detail.environmentId)
                         if (detail.memoryReachable && actions.canOpen(memoryTarget)) {
                             item {
-                                DetailSectionCard("Memory") {
+                                DetailSectionCard(localizedSettingsText("Memory")) {
                                     Row(
                                         Modifier
                                             .fillMaxWidth()
@@ -289,7 +329,7 @@ internal fun SettingsEnvironmentDetailContent(
                                             modifier = Modifier.size(20.dp),
                                         )
                                         Text(
-                                            SettingsHub.memoryLabel(detail.label),
+                                            localizedSettingsText(SettingsHub.memoryLabel(detail.label)),
                                             Modifier.weight(1f),
                                             style = MaterialTheme.typography.bodyLarge,
                                             color = colors.foreground,
@@ -299,8 +339,19 @@ internal fun SettingsEnvironmentDetailContent(
                                 }
                             }
                         }
+                        val accountsTarget = SettingsTarget.SecretProviders(detail.environmentId)
+                        if (showsSecretProviders && actions.canOpen(accountsTarget)) {
+                            item(key = "secret-providers") {
+                                DetailSectionCard(rememberSecretProvidersText().title) {
+                                    DetailActionRow(rememberSecretProvidersText().manage, leadingIcon = Icons.Outlined.Key) { actions.open(accountsTarget) }
+                                }
+                            }
+                        }
                         if (onOpenWorktrees != null && detail.connected && detail.canRead) {
                             item { EnvironmentWorktreesSection(onOpenWorktrees) }
+                        }
+                        if (onOpenCloudAgents != null && detail.connected && detail.canRead) {
+                            item(key = "cloud-agents") { EnvironmentCloudAgentsSection(onOpenCloudAgents) }
                         }
                         if (detail.capabilities.storageCleanup) {
                             item { WorktreeCleanupSectionContent(detail, viewModel) }
@@ -313,7 +364,7 @@ internal fun SettingsEnvironmentDetailContent(
                         ).filter { (route, _) -> actions.canOpen(SettingsTarget.Page(route, detail.environmentId)) }
                         if (hostControlRoutes.isNotEmpty()) {
                             item {
-                                DetailSectionCard("Host controls") {
+                                DetailSectionCard(localizedSettingsText("Host controls")) {
                                     hostControlRoutes.forEachIndexed { idx, (route, label) ->
                                         if (idx > 0) HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
                                         Row(
@@ -325,7 +376,7 @@ internal fun SettingsEnvironmentDetailContent(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                                         ) {
-                                            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+                                            Text(localizedSettingsText(label), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
                                             Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = colors.foregroundTertiary)
                                         }
                                     }
@@ -343,10 +394,15 @@ internal fun SettingsEnvironmentDetailContent(
     state.pendingHubConfirm?.let { confirm ->
         AlertDialog(
             onDismissRequest = viewModel::dismissHubConfirm,
-            title = { Text(confirm.title) },
-            text = { Text(confirm.message) },
-            confirmButton = { TextButton(onClick = viewModel::confirmSetAsHub) { Text(confirm.confirmLabel) } },
-            dismissButton = { TextButton(onClick = viewModel::dismissHubConfirm) { Text(confirm.cancelLabel) } },
+            title = { Text(localizedSettingsText(confirm.title)) },
+            text = {
+                // The message is a routing sentence, plus the laptop warning as a second paragraph.
+                val unnamedHub = localizedSettingsText("your current Hub")
+                val paragraphs = confirm.message.split("\n\n").map { localizedSettingsText(it).replace("your current Hub", unnamedHub) }
+                Text(paragraphs.joinToString("\n\n"))
+            },
+            confirmButton = { TextButton(onClick = viewModel::confirmSetAsHub) { Text(localizedSettingsText(confirm.confirmLabel)) } },
+            dismissButton = { TextButton(onClick = viewModel::dismissHubConfirm) { Text(localizedSettingsText(confirm.cancelLabel)) } },
             containerColor = colors.card,
         )
     }
@@ -354,10 +410,10 @@ internal fun SettingsEnvironmentDetailContent(
     state.pendingServerUpdateConfirm?.let { confirm ->
         AlertDialog(
             onDismissRequest = viewModel::dismissServerUpdateConfirm,
-            title = { Text(confirm.title) },
-            text = { Text(confirm.message) },
-            confirmButton = { TextButton(onClick = viewModel::confirmServerUpdate) { Text(confirm.confirmLabel) } },
-            dismissButton = { TextButton(onClick = viewModel::dismissServerUpdateConfirm) { Text(confirm.cancelLabel) } },
+            title = { Text(localizedSettingsText(confirm.title)) },
+            text = { Text(localizedSettingsText(confirm.message)) },
+            confirmButton = { TextButton(onClick = viewModel::confirmServerUpdate) { Text(localizedSettingsText(confirm.confirmLabel)) } },
+            dismissButton = { TextButton(onClick = viewModel::dismissServerUpdateConfirm) { Text(localizedSettingsText(confirm.cancelLabel)) } },
             containerColor = colors.card,
         )
     }
@@ -365,12 +421,12 @@ internal fun SettingsEnvironmentDetailContent(
     if (state.pendingRemoveConfirm) {
         AlertDialog(
             onDismissRequest = viewModel::dismissRemoveConfirm,
-            title = { Text("Remove ${state.title}?") },
-            text = { Text("This removes the saved connection from this device. Files on that machine are not affected.") },
+            title = { Text(localizedSettingsText("Remove ${state.title}?")) },
+            text = { Text(localizedSettingsText("This removes the saved connection from this device. Files on that machine are not affected.")) },
             confirmButton = {
-                TextButton(onClick = viewModel::confirmRemove) { Text("Remove", color = colors.danger) }
+                TextButton(onClick = viewModel::confirmRemove) { Text(localizedSettingsText("Remove"), color = colors.danger) }
             },
-            dismissButton = { TextButton(onClick = viewModel::dismissRemoveConfirm) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = viewModel::dismissRemoveConfirm) { Text(localizedSettingsText("Cancel")) } },
             containerColor = colors.card,
         )
     }
@@ -402,7 +458,7 @@ private fun EnvironmentConnectionSection(
     var draftLabel by remember(detail.environmentId, detail.label) { mutableStateOf(detail.label) }
     var draftUrl by remember(detail.environmentId, detail.displayUrl) { mutableStateOf(detail.displayUrl.orEmpty()) }
 
-    DetailSectionCard("Connection") {
+    DetailSectionCard(localizedSettingsText("Connection")) {
         Row(
             Modifier
                 .fillMaxWidth()
@@ -432,7 +488,7 @@ private fun EnvironmentConnectionSection(
                     if (showHubBadge) HubPillBadge()
                 }
                 Text(
-                    text = statusText,
+                    text = localizedSettingsText(statusText),
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
                     color = colors.foregroundMuted,
                 )
@@ -444,14 +500,14 @@ private fun EnvironmentConnectionSection(
                     )
                 }
             }
-            Switch(
+            SettingsSwitch(
                 checked = detail.enabled,
                 enabled = state.pendingAction != "enable",
                 onCheckedChange = { viewModel.setEnabled(it) },
             )
             Icon(
                 if (state.connectionExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                contentDescription = if (state.connectionExpanded) "Collapse connection actions" else "Expand connection actions",
+                contentDescription = localizedSettingsText(if (state.connectionExpanded) "Collapse connection actions" else "Expand connection actions"),
                 tint = colors.foregroundMuted,
             )
         }
@@ -464,7 +520,7 @@ private fun EnvironmentConnectionSection(
                 OutlinedTextField(
                     value = draftLabel,
                     onValueChange = { draftLabel = it },
-                    label = { Text("Label") },
+                    label = { Text(localizedSettingsText("Label")) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -478,7 +534,7 @@ private fun EnvironmentConnectionSection(
                     )
                 } else {
                     Text(
-                        text = "Managed over GOAT relay.",
+                        text = localizedSettingsText("Managed over GOAT relay."),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                     )
@@ -515,7 +571,7 @@ private fun EnvironmentConnectionSection(
 @Composable
 private fun EnvironmentWorktreesSection(onOpen: () -> Unit) {
     val colors = GoatTheme.colors
-    DetailSectionCard("Storage") {
+    DetailSectionCard(localizedSettingsText("Storage")) {
         Row(
             Modifier
                 .fillMaxWidth()
@@ -532,13 +588,34 @@ private fun EnvironmentWorktreesSection(onOpen: () -> Unit) {
 }
 
 @Composable
+private fun EnvironmentCloudAgentsSection(onOpen: () -> Unit) {
+    val colors = GoatTheme.colors
+    val title = rememberCloudAgentsStrings().title
+    DetailSectionCard(title) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+                .clickable(role = Role.Button, onClick = onOpen)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(Icons.Outlined.Cloud, contentDescription = null, tint = colors.foreground, modifier = Modifier.size(20.dp))
+            Text(rememberCloudAgentsStrings().sessions, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = colors.foregroundTertiary)
+        }
+    }
+}
+
+@Composable
 private fun EnvironmentRoutesCard(
     detail: EnvironmentDetailData,
     actions: SettingsActions,
 ) {
     val colors = GoatTheme.colors
     var permissionsOpen by remember(detail.environmentId) { mutableStateOf(false) }
-    DetailSectionCard("Routes") {
+    DetailSectionCard(localizedSettingsText("Routes")) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -548,7 +625,7 @@ private fun EnvironmentRoutesCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "Your permissions",
+                text = localizedSettingsText("Your permissions"),
                 style = MaterialTheme.typography.bodyLarge,
                 color = colors.foreground,
                 modifier = Modifier.weight(1f),
@@ -565,10 +642,9 @@ private fun EnvironmentRoutesCard(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                PermissionScopeRow("Read threads & workspace", detail.canRead)
-                PermissionScopeRow("Update host settings", detail.canUpdateSettings)
-                PermissionScopeRow("Manage providers", detail.canManageProviders)
-                PermissionScopeRow("Host maintenance", detail.canMaintain)
+                PhonePermission.entries.forEach { permission ->
+                    PermissionScopeRow(permission.label, detail.permissions?.contains(permission))
+                }
             }
         }
         HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
@@ -590,7 +666,7 @@ private fun EnvironmentRoutesCard(
                 modifier = Modifier.size(20.dp),
             )
             Text(
-                text = "Add route",
+                text = localizedSettingsText("Add route"),
                 style = MaterialTheme.typography.bodyLarge,
                 color = colors.foreground,
             )
@@ -599,16 +675,22 @@ private fun EnvironmentRoutesCard(
 }
 
 @Composable
-private fun PermissionScopeRow(label: String, granted: Boolean) {
+private fun PermissionScopeRow(label: String, granted: Boolean?) {
     val colors = GoatTheme.colors
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, style = MaterialTheme.typography.bodySmall, color = colors.foreground)
+        Text(localizedSettingsText(label), style = MaterialTheme.typography.bodySmall, color = colors.foreground)
         Text(
-            text = if (granted) "Allowed" else "Not granted",
+            text = localizedSettingsText(
+                when (granted) {
+                    true -> "Allowed"
+                    false -> "Not granted"
+                    null -> "Unknown"
+                },
+            ),
             style = MaterialTheme.typography.bodySmall,
             color = colors.foregroundMuted,
         )
@@ -630,24 +712,24 @@ private fun EnvironmentHubRoleSection(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    if (candidate.isCurrentHub) stringResource(R.string.settings_suite_current_hub) else "Secondary machine",
+                    if (candidate.isCurrentHub) stringResource(R.string.settings_suite_current_hub) else localizedSettingsText("Secondary machine"),
                     style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold),
                     color = colors.foreground,
                 )
                 if (candidate.isCurrentHub) HubPillBadge()
             }
             Text(
-                "Always-on primary machine that coordinates your fleet, mobile sync, and bots.",
+                localizedSettingsText("Always-on primary machine that coordinates your fleet, mobile sync, and bots."),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.foregroundMuted,
             )
             if (!candidate.isCurrentHub) {
                 if (candidate.sleepProne && candidate.canSetAsHub) {
-                    Text(HUB_LAPTOP_WARNING, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                    Text(localizedSettingsText(HUB_LAPTOP_WARNING), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                 }
                 if (!candidate.canSetAsHub && candidate.disabledReason != null) {
                     Text(
-                        hubDisabledReasonCopy(candidate.disabledReason),
+                        localizedSettingsText(hubDisabledReasonCopy(candidate.disabledReason)),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                     )
@@ -693,11 +775,7 @@ private fun EnvironmentStatusCopy(
     detail: EnvironmentDetailData,
 ): String? = when {
     detail.outdated -> "Update GOAT on this machine."
-    !state.isConnected -> if (detail.connectUnavailable) {
-        "GOAT Connect \u00b7 Coming soon. Connect with Tailscale for now."
-    } else {
-        "Connect this environment to manage it."
-    }
+    !state.isConnected -> "Connect this environment to manage it."
     !state.isAllowed -> if (detail.sessionFailed || !detail.sessionAuthenticated) {
         sessionPermissionsUnavailableMessage(
             connected = state.isConnected,

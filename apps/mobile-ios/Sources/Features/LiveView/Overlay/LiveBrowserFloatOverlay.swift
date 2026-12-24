@@ -19,13 +19,12 @@ public final class LiveBrowserFloatFeeder {
     private var started = false
 
     public init(service: any RemoteBrowserServiceProtocol, threadId: String,
-                isFocused: Bool = true, isForeground: Bool = true, hasBrowserWork: Bool = false) {
+                isFocused: Bool = true, isForeground: Bool = true) {
         self.service = service
         self.threadId = threadId
         input = RemoteBrowserThreadFloatInput(threadKey: threadId)
         input.focused = isFocused
         input.foreground = isForeground
-        input.hasBrowserWork = hasBrowserWork
         input.canRead = false
     }
 
@@ -60,12 +59,12 @@ public final class LiveBrowserFloatFeeder {
         generation = nil
         model = RemoteBrowserThreadFloatModel()
         input.tabs = []; input.frames = [:]; input.unavailable = [:]; input.errors = [:]; lastSequences = [:]
-        input.canRead = false; input.connected = true; input.ready = false
+        input.canRead = false; input.canClose = false; input.connected = true; input.ready = false
+        input.closing = []; input.closeErrors = [:]
     }
 
     public func setFocused(_ focused: Bool) { input.focused = focused; applyTabs(input.tabs) }
     public func setForeground(_ foreground: Bool) { input.foreground = foreground; applyTabs(input.tabs) }
-    public func setHasBrowserWork(_ hasWork: Bool) { input.hasBrowserWork = hasWork; update() }
 
     public func release(tabId: String) async {
         do {
@@ -75,6 +74,23 @@ public final class LiveBrowserFloatFeeder {
             input.errors[tabId] = (error as? RemoteBrowserServiceError)?.message ?? error.localizedDescription
         }
         update()
+    }
+
+    /// Closes the tab on the computer. A refused close keeps the card and says why.
+    public func close(tabId: String) async {
+        guard input.canClose, !input.closing.contains(tabId) else { return }
+        input.closing.insert(tabId)
+        input.closeErrors[tabId] = nil
+        update()
+        do {
+            try await service.closeTab(threadId: threadId, tabId: tabId)
+            input.closing.remove(tabId)
+            applyTabs(input.tabs.filter { $0.id != tabId })
+        } catch {
+            input.closing.remove(tabId)
+            input.closeErrors[tabId] = RemoteBrowserL10n.closeTabFailed(error: error)
+            update()
+        }
     }
 
     private func sessionChanged(_ state: RemoteBrowserSessionState) {
@@ -117,6 +133,7 @@ public final class LiveBrowserFloatFeeder {
                 let tabs = try await service.listTabs(threadId: threadId)
                 guard let self, !Task.isCancelled, self.started, self.epoch == current else { return }
                 self.input.canRead = capabilities.previewFrames && access != .off
+                self.input.canClose = capabilities.liveControl && capabilities.canOperate && access == .watchAndControl
                 self.input.ready = true
                 self.applyTabs(tabs)
             } catch {
@@ -128,8 +145,9 @@ public final class LiveBrowserFloatFeeder {
     }
 
     private func applyTabs(_ tabs: [RemoteBrowserTab]) {
-        input.tabs = RemoteBrowserTabs.sorted(tabs)
-        let ids = Set(tabs.map(\.id))
+        input.tabs = RemoteBrowserTabs.sorted(RemoteBrowserTabs.shown(tabs))
+        let ids = Set(input.tabs.map(\.id))
+        input.closeErrors = input.closeErrors.filter { ids.contains($0.key) }
         for id in frameTasks.keys where !ids.contains(id) || !input.canRead || !input.focused || !input.foreground {
             frameTasks.removeValue(forKey: id)?.cancel()
             input.frames[id] = nil; input.unavailable[id] = nil; input.errors[id] = nil
@@ -176,15 +194,12 @@ public struct LiveBrowserFloatOverlay: View {
     @State private var feeder: LiveBrowserFloatFeeder
     private let actions: LiveSurfaceActions
     private let isFocused: Bool
-    private let hasBrowserWork: Bool
 
     public init(ref: GoatThreadRef, service: any RemoteBrowserServiceProtocol, actions: LiveSurfaceActions,
-                isFocused: Bool, hasBrowserWork: Bool) {
-        _feeder = State(initialValue: LiveBrowserFloatFeeder(service: service, threadId: ref.threadId,
-                                                             isFocused: isFocused, hasBrowserWork: hasBrowserWork))
+                isFocused: Bool) {
+        _feeder = State(initialValue: LiveBrowserFloatFeeder(service: service, threadId: ref.threadId, isFocused: isFocused))
         self.actions = actions
         self.isFocused = isFocused
-        self.hasBrowserWork = hasBrowserWork
     }
 
     public var body: some View {
@@ -192,6 +207,8 @@ public struct LiveBrowserFloatOverlay: View {
             actions.openLiveView(sourceThreadId: nil, tabId: tabId)
         }, onRelease: { tabId in
             Task { await feeder.release(tabId: tabId) }
+        }, onClose: { tabId in
+            Task { await feeder.close(tabId: tabId) }
         })
         // Opening a thumbnail is not a tap on the feed, which would drop the composer's keyboard.
         .threadFeedTapExcluded()
@@ -200,6 +217,5 @@ public struct LiveBrowserFloatOverlay: View {
         .onDisappear { feeder.stop() }
         .onChange(of: scenePhase) { _, phase in feeder.setForeground(phase == .active) }
         .onChange(of: isFocused) { _, value in feeder.setFocused(value) }
-        .onChange(of: hasBrowserWork) { _, value in feeder.setHasBrowserWork(value) }
     }
 }

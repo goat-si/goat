@@ -66,6 +66,17 @@ it("lets administrators disable agent theme publication", () => {
   );
 });
 
+it("moves work between accounts by default and keeps a person's off", () => {
+  expect(decodeServerSettings({}).automaticAccountSwitching).toBe(true);
+  expect(
+    decodeServerSettings({ automaticAccountSwitching: false }).automaticAccountSwitching,
+  ).toBe(false);
+  expect(decodeServerSettingsPatch({})).not.toHaveProperty("automaticAccountSwitching");
+  expect(decodeServerSettingsPatch({ automaticAccountSwitching: false })).toEqual({
+    automaticAccountSwitching: false,
+  });
+});
+
 it("defaults blocked browser hosts to empty and normalizes valid writes", () => {
   expect(decodeServerSettings({}).blockedBrowserHosts).toEqual([]);
   expect(

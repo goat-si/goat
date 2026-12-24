@@ -5,6 +5,7 @@
 //! window again. Input to other windows, and every read, keeps going.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::screen::app_port::AppError;
 #[cfg(test)]
@@ -62,6 +63,8 @@ pub(super) struct WindowYield {
     board: Mutex<CollabBoard<String>>,
     windows: Mutex<AgentWindows>,
     now_override: Mutex<Option<u64>>,
+    /// Inputs by a person, whichever window they were counted against.
+    person_inputs: AtomicU64,
 }
 
 impl Default for WindowYield {
@@ -70,6 +73,7 @@ impl Default for WindowYield {
             board: Mutex::new(CollabBoard::default()),
             windows: Mutex::new(AgentWindows::default()),
             now_override: Mutex::new(None),
+            person_inputs: AtomicU64::new(0),
         }
     }
 }
@@ -129,7 +133,14 @@ impl WindowYield {
             .unwrap_or_else(|| ALL_WINDOWS.to_owned())
     }
 
+    /// The person's input is counted against the window the agent last drove, which may not be the
+    /// one they used. This count changes with any of it.
+    pub(super) fn person_inputs(&self) -> u64 {
+        self.person_inputs.load(Ordering::SeqCst)
+    }
+
     pub(super) fn note_human(&self, kind: HumanInputKind) {
+        self.person_inputs.fetch_add(1, Ordering::SeqCst);
         let key = self.yield_key();
         let now = self.now();
         self.lock_board().note_human_input(key, now, kind);

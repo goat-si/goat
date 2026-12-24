@@ -30,7 +30,9 @@ struct FilePresentation: Equatable {
         delimiter = filePreviewDelimiter(name: path)
         self.line = line.flatMap { $0 > 0 ? $0 : nil }
         let previewable = isMarkdown || isImage || isBrowser || isVideo || isAudio || delimiter != nil
-        mode = previewable && !(self.line != nil && (isMarkdown || delimiter != nil)) ? .preview : .source
+        // A line points at the text, so a file that is text opens as such.
+        let isText = isMarkdown || isSVG || delimiter != nil || (isBrowser && !isPDF)
+        mode = previewable && !(self.line != nil && isText) ? .preview : .source
     }
 
     /// Exact RN `fileHeaderSubtitle(projectName, relativePath)` (`filePath.ts:171-177`):

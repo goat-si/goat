@@ -5,9 +5,10 @@
 // P3-F: a Files tab's viewer mints its images, PDFs and large-file pages here, with the tab's folder.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import type { AssetResource, EnvironmentId } from "@goat2/contracts";
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { clearHostedAssetBlobs, onClearHostedAssetBlobs } from "../hosted/hostedHttp.ts";
+import { registerIdleReclaimer } from "../lib/idleMemoryReclaim.ts";
 import { useRenderPhase } from "../lib/renderPhase.ts";
 import { threadKey, threadKeyParts } from "../host/threadIdentity.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
@@ -97,6 +98,12 @@ function evictOldestUnheld(justWritten: string): void {
     assetUrlCache.delete(candidate);
   }
 }
+
+// Only what nothing on screen holds goes, so no consumer has to hear of it. The epoch stays: a read in flight still lands.
+registerIdleReclaimer(({ reason }) => {
+  if (reason !== "memory-watchdog" && reason !== "window-hidden" && globalThis.document?.visibilityState !== "hidden") return;
+  for (const key of assetUrlCache.keys()) if (!heldKeys.has(key)) assetUrlCache.delete(key);
+});
 
 function clearAssetUrlCacheEntries(): void {
   cacheEpoch += 1;
@@ -360,19 +367,16 @@ export function useAssetUrls(
     }
   }, [client, open]);
 
-  const keys = useMemo(
-    () =>
-      resources.map((resource) =>
-        isSupportedResource(resource)
-          ? resourceCacheKey(
-              environmentId,
-              resource,
-              resolveResourceThreadId(resource, timelineThreadId, environmentId),
-              resolveResourceCwd(resource, null, timelineCwd),
-            )
-          : null,
-      ),
-    [environmentId, resources, timelineThreadId, timelineCwd],
+  // React Compiler caches the keys on environmentId, resources, timelineThreadId and timelineCwd.
+  const keys = resources.map((resource) =>
+    isSupportedResource(resource)
+      ? resourceCacheKey(
+          environmentId,
+          resource,
+          resolveResourceThreadId(resource, timelineThreadId, environmentId),
+          resolveResourceCwd(resource, null, timelineCwd),
+        )
+      : null,
   );
   const signature = keys.join("\u0000");
 
@@ -436,7 +440,8 @@ export function useAssetUrlRefresh(
   const client = useOptionalHostClient();
   const timelineThreadId = useTimelineThreadId();
   const timelineCwd = useTimelineWorkspaceRoot();
-  return useCallback(async () => {
+  // Effects re-run on this function's identity (AttachmentFilePreview): React Compiler caches it on the values it reads.
+  return async () => {
     if (environmentId === null || resource === null || !isSupportedResource(resource) || client === null) {
       return null;
     }
@@ -459,5 +464,5 @@ export function useAssetUrlRefresh(
     }
     writeFailed(key, epoch, fileFailure);
     return null;
-  }, [environmentId, resource, client, timelineThreadId, timelineCwd, workspaceRootOverride, revision]);
+  };
 }

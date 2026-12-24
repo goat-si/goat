@@ -32,11 +32,15 @@ function createHarness(overrides: {
   readonly resolveProcessIdentity?: (pid: number) => MacQuitSenderIdentity | null;
   readonly isMacTccPermissionGuideOpen?: () => boolean;
   readonly hasFocusedWindow?: () => boolean;
+  /** The app is attached to a host it did not start in this run. */
+  readonly attached?: { readonly stop: "stopped" | "busy" | "refused" | "none" };
+  readonly installOnQuitVersion?: string;
 } = {}) {
   const listeners = new Map<string, Array<(event: Electron.Event) => void>>();
   const logs: string[] = [];
   let dialogCalls = 0;
   let hostStopCalls = 0;
+  const hostUpdateStops: unknown[] = [];
   let shellStopCalls = 0;
   let installOnQuitCalls = 0;
   let cancelHandOffCalls = 0;
@@ -75,13 +79,19 @@ function createHarness(overrides: {
   } as unknown as MainQuitContext["dialog"];
 
   const supervisor = {
-    state: { phase: "ready", mode: "owned", pid: 4242 },
+    state: { phase: "ready", mode: overrides.attached ? "attached" : "owned", pid: 4242 } as { phase: string; mode: string | null; pid: number | null },
+    stopForUpdate: async (version: string, force: boolean) => {
+      hostUpdateStops.push([version, force]);
+      const kind = overrides.attached?.stop ?? "none";
+      if (kind === "stopped") supervisor.state = { phase: "restarting", mode: null, pid: null };
+      return { kind };
+    },
     workStatus: async () => ({ busyThreads: overrides.busyThreads ?? 2 }),
     detachAndRelease: async () => true,
     stop: async () => {
       hostStopCalls += 1;
     },
-  } as unknown as HostSupervisor;
+  };
 
   const powerGuard = { releaseAll() {} } as unknown as DesktopPowerGuard;
 
@@ -103,7 +113,7 @@ function createHarness(overrides: {
     log: (line) => logs.push(line),
     isInstalled: () => true,
     abandonSubsystems: () => {},
-    supervisor,
+    supervisor: supervisor as unknown as HostSupervisor,
     mainWindow: () => undefined,
     powerGuard,
     backgroundThrottling: { releaseAll() {} },
@@ -115,6 +125,7 @@ function createHarness(overrides: {
       isQuittingForUpdate: () => false,
       preservedHost: () => null,
       dispose() {},
+      installOnQuitVersion: () => overrides.installOnQuitVersion ?? null,
       installOnQuit: async () => {
         installOnQuitCalls += 1;
         return true;
@@ -147,6 +158,7 @@ function createHarness(overrides: {
     mainQuit,
     emitBeforeQuit,
     logs,
+    hostUpdateStops,
     counts: () => ({
       dialogCalls,
       hostStopCalls,
@@ -364,5 +376,37 @@ describe("mainQuit macOS System Settings TCC quit filter", () => {
     assert.equal(c.installOnQuitCalls, 0);
     assert.deepEqual(c.exitCodes, [0]);
     assert.ok(h.logs.some((l) => l.includes("trigger=restart") && l.includes("phase=will-quit")));
+  });
+});
+
+describe("install on quit with an attached host", () => {
+  const quit = async (h: ReturnType<typeof createHarness>) => {
+    h.emitBeforeQuit(makeQuitEvent());
+    const deadline = Date.now() + 5_000;
+    while (h.counts().exitCodes.length === 0 && Date.now() < deadline) await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(h.counts().exitCodes, [0]);
+  };
+
+  it("stops this app's idle host first, so the quit installs app and host", async () => {
+    const h = createHarness({ attached: { stop: "stopped" }, installOnQuitVersion: "1.2.0" });
+    await quit(h);
+    assert.deepEqual(h.hostUpdateStops, [["1.2.0", false]]);
+    assert.equal(h.counts().installOnQuitCalls, 1);
+  });
+
+  for (const stop of ["busy", "refused", "none"] as const) {
+    it(`keeps app and host together when the host stays (${stop}), and says so in the log`, async () => {
+      const h = createHarness({ attached: { stop }, installOnQuitVersion: "1.2.0" });
+      await quit(h);
+      assert.equal(h.counts().installOnQuitCalls, 0);
+      assert.ok(h.logs.some((line) => line.includes("kept, " + stop) && line.includes("1.2.0")));
+    });
+  }
+
+  it("leaves an attached host alone when the quit installs nothing", async () => {
+    const h = createHarness({ attached: { stop: "stopped" } });
+    await quit(h);
+    assert.deepEqual(h.hostUpdateStops, []);
+    assert.equal(h.counts().installOnQuitCalls, 0);
   });
 });

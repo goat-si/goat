@@ -49,6 +49,7 @@ public extension LiveVoiceV2TargetRefBuilder {
 /// One thing the agent did or asks for during a call (RN `LiveActivityRow.tsx`).
 struct LiveVoiceV2WorkCardView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let work: LiveVoiceV2Work
     let canType: Bool
     let onOpenThread: ((String) -> Void)?
@@ -57,6 +58,7 @@ struct LiveVoiceV2WorkCardView: View {
 
     @State private var showsFullText = false
 
+    private var t: LiveVoiceL10n { LiveVoiceL10n(locale) }
     private var needsYou: Bool { work.state == .needsConfirmation || work.state == .needsInput }
 
     /// Approving takes the whole request on screen (RN `canApprove`); a cut one is opened with Show all first.
@@ -73,7 +75,7 @@ struct LiveVoiceV2WorkCardView: View {
                     Circle()
                         .fill(palette.attention.color)
                         .frame(width: GoatTokens.Layout.attentionDotSize, height: GoatTokens.Layout.attentionDotSize)
-                        .accessibilityLabel("Needs you")
+                        .accessibilityLabel(t("Needs you"))
                 }
                 Text(work.title)
                     .font(GoatTokens.Typography.rowTitle)
@@ -87,7 +89,7 @@ struct LiveVoiceV2WorkCardView: View {
                     .foregroundStyle(palette.foregroundMuted.color)
                     .fixedSize(horizontal: false, vertical: true)
                 if preview.isTruncated {
-                    Button(showsFullText ? "Show less" : "Show all") { showsFullText.toggle() }
+                    Button(t(showsFullText ? "Show less" : "Show all")) { showsFullText.toggle() }
                         .font(GoatTokens.Typography.pill)
                         .foregroundStyle(palette.foreground.color)
                         .goatMinTouchTarget()
@@ -118,11 +120,11 @@ struct LiveVoiceV2WorkCardView: View {
         }
         if work.asksForReply {
             cardButton("Type", isEnabled: canType, action: onType)
-                .accessibilityLabel("Type a reply about \(work.title)")
+                .accessibilityLabel(t.replyAbout(work.title))
         }
         if let onOpenThread, let threadID = work.openableThreadID {
             cardButton("Open thread") { onOpenThread(threadID) }
-                .accessibilityHint("Keeps the call running")
+                .accessibilityHint(t("Keeps the call running"))
         }
     }
 
@@ -136,7 +138,7 @@ struct LiveVoiceV2WorkCardView: View {
         let fill = isEnabled ? (isPrimary ? palette.primary : palette.groupedCard) : style.sendDisabledBackground
         let ink = isEnabled ? (isPrimary ? palette.primaryForeground : palette.foreground) : style.sendDisabledForeground
         return Button(action: action) {
-            Text(title)
+            Text(t(title))
                 .font(GoatTokens.Typography.pill)
                 .foregroundStyle(ink.color)
                 .lineLimit(1)

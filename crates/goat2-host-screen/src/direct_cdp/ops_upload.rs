@@ -188,13 +188,14 @@ async fn upload_via_file_chooser(
             return Err(lost_channel());
         }
         let delivered = handle
-            .cdp(
+            .cdp_raw(
                 "DOM.setFileInputFiles",
                 json!({"backendNodeId": ev.backend_node_id, "files": paths}),
+                handle.deadline,
             )
             .await;
-        if delivered.is_err() {
-            return Err(lost_channel());
+        if let Err(err) = delivered {
+            return Err(delivery_failure(&err));
         }
         keep_staged(handle, staged);
         Ok(dispatched_ok(&handle.request_id, None))
@@ -216,18 +217,21 @@ pub(crate) async fn run(
     let Some(target) = super::ops_input::parse_target(request.get("target")) else {
         return refused("params_not_allowed");
     };
-    // Fail closed BEFORE staging if the target points at an OOPIF child frame session
-    // (`ScreenTabTarget::Ref` carries `target.elementRef.frameId`).
-    if let Some(frame_id) = request
+    // Fail closed BEFORE staging if the target points into an OOPIF child frame (`ScreenTabTarget::Ref`
+    // carries `target.elementRef.frameId`) whose elements were not handed out by an observation. The
+    // Chrome extension forwards no upload to a child frame at all.
+    let names_child_frame = request
         .get("target")
         .and_then(|t| {
             t.pointer("/elementRef/frameId")
                 .or_else(|| t.get("frameId"))
         })
         .and_then(Value::as_str)
-        && handle
-            .with_tab(|t| t.frame_sessions.contains_key(frame_id))
-            .unwrap_or(false)
+        .is_some_and(|frame_id| super::oopif::is_child_frame(handle, frame_id));
+    let is_child_element =
+        matches!(target, super::ops_input::Target::Ref(id) if id >= super::oopif::OOPIF_ID_OFFSET);
+    if (names_child_frame && !is_child_element)
+        || (is_child_element && handle.external_tab_id.is_some())
     {
         return refused("unsupported_oopif_upload");
     }
@@ -253,6 +257,15 @@ pub(crate) async fn run(
         Ok(node) => node,
         Err(refusal) => return refusal,
     };
+    let (on, node) = match super::oopif::localize(handle, node).await {
+        Ok(found) => found,
+        Err(refusal) => return refusal,
+    };
+    let handle = &on;
+    let in_child_frame = handle.frame.is_some();
+    if in_child_frame && handle.external_tab_id.is_some() {
+        return refused("unsupported_oopif_upload");
+    }
     if tokio::time::Instant::now() >= handle.deadline {
         return refused("expired");
     }
@@ -283,15 +296,15 @@ pub(crate) async fn run(
                 .iter()
                 .map(|s| s.path.to_string_lossy().into_owned())
                 .collect();
-            if handle
-                .cdp(
+            let delivered = handle
+                .cdp_raw(
                     "DOM.setFileInputFiles",
                     json!({"backendNodeId": raw_bid, "files": paths}),
+                    handle.deadline,
                 )
-                .await
-                .is_err()
-            {
-                return lost_channel();
+                .await;
+            if let Err(err) = delivered {
+                return delivery_failure(&err);
             }
             keep_staged(handle, staged);
             return dispatched_ok(&handle.request_id, None);
@@ -322,6 +335,10 @@ pub(crate) async fn run(
     let object_id = match (result["subtype"].as_str(), result["objectId"].as_str()) {
         (Some("node"), Some(object_id)) => object_id.to_owned(),
         _ => match result["value"].as_str() {
+            // The chooser is only intercepted for the main frame (upload_via_file_chooser).
+            Some("not_file_input") if in_child_frame => {
+                return refused("unsupported_oopif_upload");
+            }
             Some("not_file_input") => {
                 return upload_via_file_chooser(handle, &target, staged, file_count).await;
             }
@@ -344,14 +361,21 @@ pub(crate) async fn run(
         .cdp("Runtime.releaseObject", json!({"objectId": object_id}))
         .await;
     if let Err(err) = set {
-        if is_file_access_not_enabled(&err) {
-            return refused("file_access_not_enabled");
-        }
-        return lost_channel();
+        return delivery_failure(&err);
     }
     // The browser reads the copies when the page asks for the files: keep them while the tab lives.
     keep_staged(handle, staged);
     dispatched_ok(&handle.request_id, None)
+}
+
+/// The outcome of a DOM.setFileInputFiles that failed: Chrome's file access refusal attached nothing and
+/// names what the person must turn on; after any other failure the files may be attached.
+fn delivery_failure(err: &CdpError) -> Value {
+    if is_file_access_not_enabled(err) {
+        refused("file_access_not_enabled")
+    } else {
+        lost_channel()
+    }
 }
 
 /// Returns true when Chrome CDP refused `DOM.setFileInputFiles` because "Allow access to file URLs"

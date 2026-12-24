@@ -90,8 +90,7 @@ enum AXStructuredTextReader {
     let (app, releaseLease) = AXPidRefcountPool.shared.acquireApplication(pid: pid)
     defer { releaseLease() }
     var focusedRef: CFTypeRef?
-    let focusErr = AXUIElementCopyAttributeValue(
-      app, kAXFocusedUIElementAttribute as CFString, &focusedRef)
+    let focusErr = AXIPC.copy(app, kAXFocusedUIElementAttribute, &focusedRef)
     guard focusErr == .success, let focusedRef,
       CFGetTypeID(focusedRef) == AXUIElementGetTypeID()
     else {
@@ -176,7 +175,7 @@ enum AXStructuredTextReader {
         truncated: truncated))
   }
 
-  private static func isOSSecureInputActive() -> Bool {
+  static func isOSSecureInputActive() -> Bool {
     // Fail closed when session dictionary cannot be read or console screen is locked.
     guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return true }
     if (session["CGSSessionScreenIsLocked"] as? Bool) == true
@@ -202,12 +201,13 @@ enum AXStructuredTextReader {
       visited.append(node)
 
       var roleRef: CFTypeRef?
-      let roleErr = AXUIElementCopyAttributeValue(node, kAXRoleAttribute as CFString, &roleRef)
+      let roleErr = AXIPC.copy(node, kAXRoleAttribute, &roleRef)
       guard roleErr == .success, let role = roleRef as? String else { return .roleUnknown }
 
       var subroleRef: CFTypeRef?
-      let subroleErr = AXUIElementCopyAttributeValue(
-        node, kAXSubroleAttribute as CFString, &subroleRef)
+      let subroleErr = AXIPC.copy(node, kAXSubroleAttribute, &subroleRef)
+      // A read that ran out of time says nothing about whether the element is secure.
+      guard subroleErr != .cannotComplete else { return .roleUnknown }
       let subroleReadable = (subroleErr == .success || subroleErr == .noValue || subroleErr == .attributeUnsupported)
       let subrole = (subroleErr == .success) ? (subroleRef as? String) : nil
 
@@ -216,7 +216,7 @@ enum AXStructuredTextReader {
       }
 
       var parentRef: CFTypeRef?
-      let parentErr = AXUIElementCopyAttributeValue(node, kAXParentAttribute as CFString, &parentRef)
+      let parentErr = AXIPC.copy(node, kAXParentAttribute, &parentRef)
       // Fail closed on detached/missing AXParent before reaching the AXApplication root so an
       // element cannot escape secure-ancestor verification.
       guard parentErr == .success, let parentRef,
@@ -229,7 +229,7 @@ enum AXStructuredTextReader {
 
   private static func copyString(_ element: AXUIElement, _ attr: String) -> String? {
     var value: CFTypeRef?
-    guard AXUIElementCopyAttributeValue(element, attr as CFString, &value) == .success,
+    guard AXIPC.copy(element, attr, &value) == .success,
       let str = value as? String
     else { return nil }
     return str
@@ -237,7 +237,7 @@ enum AXStructuredTextReader {
 
   private static func copyInt(_ element: AXUIElement, _ attr: String) -> Int? {
     var value: CFTypeRef?
-    guard AXUIElementCopyAttributeValue(element, attr as CFString, &value) == .success,
+    guard AXIPC.copy(element, attr, &value) == .success,
       let num = value as? NSNumber,
       CFGetTypeID(num) != CFBooleanGetTypeID()
     else { return nil }
@@ -246,7 +246,7 @@ enum AXStructuredTextReader {
 
   private static func copyCFRange(_ element: AXUIElement, _ attr: String) -> CFRange? {
     var value: CFTypeRef?
-    guard AXUIElementCopyAttributeValue(element, attr as CFString, &value) == .success,
+    guard AXIPC.copy(element, attr, &value) == .success,
       let value, CFGetTypeID(value) == AXValueGetTypeID()
     else { return nil }
     var range = CFRange(location: 0, length: 0)
@@ -261,8 +261,7 @@ enum AXStructuredTextReader {
     guard let axRange = AXValueCreate(.cfRange, &mutableRange) else { return nil }
     var value: CFTypeRef?
     guard
-      AXUIElementCopyParameterizedAttributeValue(
-        element, kAXStringForRangeParameterizedAttribute as CFString, axRange, &value) == .success,
+      AXIPC.copyParameterized(element, kAXStringForRangeParameterizedAttribute, axRange, &value) == .success,
       let str = value as? String
     else { return nil }
     return str
@@ -275,8 +274,7 @@ enum AXStructuredTextReader {
     guard let axRange = AXValueCreate(.cfRange, &mutableRange) else { return nil }
     var value: CFTypeRef?
     guard
-      AXUIElementCopyParameterizedAttributeValue(
-        element, kAXAttributedStringForRangeParameterizedAttribute as CFString, axRange, &value)
+      AXIPC.copyParameterized(element, kAXAttributedStringForRangeParameterizedAttribute, axRange, &value)
         == .success,
       let attr = value as? NSAttributedString
     else { return nil }
@@ -455,7 +453,7 @@ enum AXMenubarShortcuts {
     defer { releaseLease() }
     var menuBarRef: CFTypeRef?
     guard
-      AXUIElementCopyAttributeValue(app, kAXMenuBarAttribute as CFString, &menuBarRef) == .success,
+      AXIPC.copy(app, kAXMenuBarAttribute, &menuBarRef) == .success,
       let menuBarRef, CFGetTypeID(menuBarRef) == AXUIElementGetTypeID()
     else {
       return .failure(.elementUnavailable)
@@ -479,7 +477,7 @@ enum AXMenubarShortcuts {
     guard depth < maxDepth, out.count < maxItems, visited < maxVisitedNodes else { return }
     var childrenRef: CFTypeRef?
     guard
-      AXUIElementCopyAttributeValue(container, kAXChildrenAttribute as CFString, &childrenRef)
+      AXIPC.copy(container, kAXChildrenAttribute, &childrenRef)
         == .success,
       let list = childrenRef as? [CFTypeRef]
     else { return }
@@ -491,10 +489,14 @@ enum AXMenubarShortcuts {
       visited += 1
       let el = unsafeBitCast(raw, to: AXUIElement.self)
       var roleRef: CFTypeRef?
-      _ = AXUIElementCopyAttributeValue(el, kAXRoleAttribute as CFString, &roleRef)
+      if AXIPC.copy(el, kAXRoleAttribute, &roleRef) == .cannotComplete {
+        // The app stopped answering: end the walk, or every remaining item would wait out its limit too.
+        visited = maxVisitedNodes
+        return
+      }
       let role = (roleRef as? String) ?? ""
       var titleRef: CFTypeRef?
-      _ = AXUIElementCopyAttributeValue(el, kAXTitleAttribute as CFString, &titleRef)
+      _ = AXIPC.copy(el, kAXTitleAttribute, &titleRef)
       let title = ((titleRef as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 
       // Skip Apple system menu ( / "Apple") at top level.
@@ -508,14 +510,14 @@ enum AXMenubarShortcuts {
       let nextPath = title.isEmpty ? prefix : prefix + [title]
       if role == "AXMenuItem" && !title.isEmpty {
         var enabledRef: CFTypeRef?
-        _ = AXUIElementCopyAttributeValue(el, kAXEnabledAttribute as CFString, &enabledRef)
+        _ = AXIPC.copy(el, kAXEnabledAttribute, &enabledRef)
         let enabled = (enabledRef as? NSNumber)?.boolValue ?? true
         var cmdCharRef: CFTypeRef?
-        _ = AXUIElementCopyAttributeValue(el, "AXMenuItemCmdChar" as CFString, &cmdCharRef)
+        _ = AXIPC.copy(el, "AXMenuItemCmdChar", &cmdCharRef)
         var cmdModsRef: CFTypeRef?
-        _ = AXUIElementCopyAttributeValue(el, "AXMenuItemCmdModifiers" as CFString, &cmdModsRef)
+        _ = AXIPC.copy(el, "AXMenuItemCmdModifiers", &cmdModsRef)
         var cmdVkRef: CFTypeRef?
-        _ = AXUIElementCopyAttributeValue(el, "AXMenuItemCmdVirtualKey" as CFString, &cmdVkRef)
+        _ = AXIPC.copy(el, "AXMenuItemCmdVirtualKey", &cmdVkRef)
         let (shortcut, mods, key) = formatChord(
           cmdChar: cmdCharRef as? String,
           modifiersBits: (cmdModsRef as? NSNumber)?.intValue,

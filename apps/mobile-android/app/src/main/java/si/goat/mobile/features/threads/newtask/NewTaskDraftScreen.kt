@@ -1,16 +1,13 @@
 package si.goat.mobile.features.threads.newtask
 
-import android.content.Context
+import si.goat.mobile.features.threads.composer.rememberMentionLabels
+import si.goat.mobile.features.threads.composer.ComposerMentionLinks
 import android.net.Uri
-import android.provider.OpenableColumns
 import androidx.compose.ui.platform.LocalContext
-import java.util.UUID
 import si.goat.mobile.core.models.NewTaskCatalog
 import si.goat.mobile.core.models.NewTaskEnvironment
 import si.goat.mobile.features.adaptive.keyboard.HardwareKeyboardCommand
 import si.goat.mobile.features.adaptive.keyboard.HardwareKeyboardCommandEffect
-import si.goat.mobile.features.threads.AttachmentKind
-import si.goat.mobile.features.threads.attach.formatComposerAttachmentSize
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
 
@@ -61,7 +58,6 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.NewTaskConnectionPhase
 import si.goat.mobile.core.models.NewTaskProject
 import si.goat.mobile.core.models.NewTaskWorkspaceMode
-import si.goat.mobile.features.usage.ProviderSlashCommandParser
 import si.goat.mobile.navigation.GoatFilesScope
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
@@ -84,6 +80,8 @@ import si.goat.mobile.designsystem.components.GoatSecondaryButton
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.threads.detail.WorktreePreparingHeader
+import si.goat.mobile.features.threads.detail.modelBlockText
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /**
  * RN `Thread` with draft params (NewTaskDraftRouteScreen.tsx, NewTaskDraftScreen.tsx): the new-thread draft the
@@ -98,6 +96,7 @@ fun NewTaskDraftScreen(
     flow: NewTaskFlow,
     onThreadStarted: ((GoatThreadRef) -> Unit)? = null,
 ) {
+    val tr = appCopy()
     val navigator = LocalGoatNavigator.current
     val colors = GoatTheme.colors
     // RN Thread draft canvas is clean white in Light mode and obsidian screen in Dark mode.
@@ -131,7 +130,8 @@ fun NewTaskDraftScreen(
         }
     }
     // Also when the machine returns and sends its providers: an offline one may have listed no models.
-    val providersVersion by ProviderSlashCommandParser.version.collectAsStateWithLifecycle()
+    val providersVersion by NewTaskModelLists.version.collectAsStateWithLifecycle()
+    RelayedModelRecovery(coreClient, state, project, catalog)
     LaunchedEffect(project?.ref, providersVersion, catalog.connectionOf(catalog.environment(project?.environmentId.orEmpty()))?.phase) {
         val ready = project ?: return@LaunchedEffect
         if (state.project != ready.ref) store.update(requestId) { it.copy(project = ready.ref) }
@@ -139,9 +139,13 @@ fun NewTaskDraftScreen(
         // RN useRememberThreadProject: a registered project becomes the next New thread's default.
         if (catalog.project(ready.ref) != null) coreClient.rememberNewTaskProject(ready.ref)
     }
+    // The project's or the computer's settings may arrive, or change, while the draft is open.
+    LaunchedEffect(project?.ref, project?.defaultWorkspaceMode, catalog.environment(project?.environmentId)?.worktreesStartFromRemote) {
+        project?.let { controller.applyDefaults(requestId, it) }
+    }
     LaunchedEffect(state.pendingNotice) {
         val notice = state.pendingNotice?.takeIf { it.isReady } ?: return@LaunchedEffect
-        alert = NewTaskAlert("Prompt from a link", notice.text)
+        alert = NewTaskAlert(tr("Prompt from a link"), notice.text)
         controller.consumeNotice(requestId)
     }
     // The send runs in the flow's scope; its outcome opens the thread in place or shows RN's refusal.
@@ -204,12 +208,12 @@ fun NewTaskDraftScreen(
     }
     val context = LocalContext.current
     val pasteImages: (List<Uri>) -> Unit = { uris ->
-        val images = pastedImageAttachments(context, uris)
-        val overflow = controller.addAttachments(requestId, images)
-        alert = when {
-            images.size < uris.size -> NewTaskAlert("Could not paste image", "Images can be PNG, JPEG, GIF, WebP or HEIC, up to 10 MB.")
-            overflow > 0 -> NewTaskAlert("Too many attachments", "Remove attachments until there are at most $NEW_TASK_MAX_ATTACHMENTS.")
-            else -> alert
+        controller.addPastedImages(requestId, read = { pastedImageAttachments(context, uris) }) { images, overflow ->
+            alert = when {
+                images < uris.size -> NewTaskAlert(tr("Could not paste image"), tr("Images can be PNG, JPEG, GIF, WebP, HEIC, AVIF, BMP, TIFF or SVG, up to 10 MB."))
+                overflow > 0 -> NewTaskAlert(tr("Too many attachments"), tr("Remove attachments until there are at most $NEW_TASK_MAX_ATTACHMENTS."))
+                else -> alert
+            }
         }
     }
     // RN usePreventRemove while the first message is being saved.
@@ -222,7 +226,7 @@ fun NewTaskDraftScreen(
     val canOpenProjectFiles = navigator.canOpen(GoatRouteName.ProjectFiles)
     val canOpenFiles = project != null && draftCwd != null && (canOpenThreadFiles || canOpenProjectFiles)
     val requiresSavedThread = {
-        alert = NewTaskAlert("Available after the first message", "This action needs a saved thread.")
+        alert = NewTaskAlert(tr("Available after the first message"), tr("This action needs a saved thread."))
     }
 
     Column(Modifier.fillMaxSize().background(draftCanvas).navigationBarsPadding().imePadding()) {
@@ -272,8 +276,8 @@ fun NewTaskDraftScreen(
                                 onClick = {
                                     if (state.workspaceMode == NewTaskWorkspaceMode.WORKTREE) {
                                         alert = NewTaskAlert(
-                                            "Available after the first message",
-                                            "Start the worktree thread before changing Git.",
+                                            tr("Available after the first message"),
+                                            tr("Start the worktree thread before changing Git."),
                                         )
                                     } else {
                                         requiresSavedThread()
@@ -287,6 +291,7 @@ fun NewTaskDraftScreen(
                 null
             },
         )
+        ParkedShareNotice(requestId, flow, enabled = project != null && !state.submitting)
         if (project == null) {
             // RN keeps the surface empty until the draft's project is known.
             Spacer(Modifier.weight(1f))
@@ -300,10 +305,12 @@ fun NewTaskDraftScreen(
         val chooseProject = { if (!state.submitting) navigator.navigate(GoatRoute.NewTaskProject()) }
         val environmentControl: @Composable () -> Unit = {
             NewTaskInlineControl(
-                label = "on $environmentLabel",
-                accessibilityLabel = draftEnvironmentAccessibilityLabel(
-                    environmentLabel,
-                    if (connected) NewTaskConnectionPhase.CONNECTED else NewTaskConnectionPhase.OFFLINE,
+                label = stringResource(R.string.b29_new_task_on_machine, environmentLabel),
+                accessibilityLabel = tr(
+                    draftEnvironmentAccessibilityLabel(
+                        environmentLabel,
+                        if (connected) NewTaskConnectionPhase.CONNECTED else NewTaskConnectionPhase.OFFLINE,
+                    ),
                 ),
                 icon = Icons.Outlined.Dns,
                 enabled = !state.submitting && navigator.canOpen(GoatRouteName.NewTaskEnvironment),
@@ -315,7 +322,7 @@ fun NewTaskDraftScreen(
         val effectiveSelection = state.resolveSendSelection(project.ref, deferred = isNewTaskDeliveryDeferred(environment?.fleet != null, connected))
         val modelsSettled = modelsForProject && (state.models is NewTaskLoad.Loaded || state.models is NewTaskLoad.Failed)
         val uploadEnvironmentId = environment?.fleet?.transportEnvironmentId ?: project.environmentId
-        if (effectiveSelection == null && modelsSettled) {
+        if (effectiveSelection == null && modelsSettled && state.missingSelection(project.ref) == null) {
             NoModelDraft(
                 requestId = requestId,
                 uploadEnvironmentId = uploadEnvironmentId,
@@ -323,11 +330,12 @@ fun NewTaskDraftScreen(
                 text = state.text,
                 attachments = state.attachments,
                 submitting = state.submitting,
-                message = newTaskModelUnavailableMessage(connected, environmentLabel),
+                message = tr(newTaskModelUnavailableMessage(connected, environmentLabel)),
                 environmentControl = environmentControl,
                 onTextChange = { if (!state.submitting) controller.setText(requestId, it) },
                 onAttachmentsAdded = { controller.addAttachments(requestId, it) },
                 onRemoveAttachment = { if (!state.submitting) controller.removeAttachment(requestId, it) },
+                onOpenAttachment = { navigator.navigate(newTaskAttachmentRoute(it)) },
                 onPasteImageUris = pasteImages,
             )
             return@Column
@@ -365,12 +373,14 @@ fun NewTaskDraftScreen(
         }
         // RN disables Send while a guard blocks the start and says why (review finding 8, pass 6 N7-201).
         val sendGate = newTaskSendGate(state, project, catalog)
-        sendGate.reason?.let { reason ->
-            Text(reason, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp))
+        val sendBlockedReason = sendGate.reason ?: sendGate.blockedModel?.let { modelBlockText(it) ?: stringResource(R.string.b25a1_model_unavailable, it.provider) }
+            ?: sendGate.missingModel?.let { stringResource(R.string.b25a1_model_not_offered, it.modelLabel.ifBlank { it.modelId }) }
+        sendBlockedReason?.let { reason ->
+            Text(tr.message(reason), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp))
         }
         val warning = state.deliveryError ?: MAYBE_STARTED.takeIf { state.sent != null && state.queued == null && !state.submitting }
         warning?.let { reason ->
-            Text(reason, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp))
+            Text(tr.message(reason), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp))
         }
         val canSend = (state.text.isNotBlank() || state.attachments.isNotEmpty()) &&
             !state.submitting &&
@@ -383,12 +393,12 @@ fun NewTaskDraftScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
             ) {
                 GoatSecondaryButton(
-                    text = "Cancel setup",
+                    text = tr("Cancel setup"),
                     destructive = true,
                     onClick = { controller.cancelWorktreeSetup(requestId) },
                 )
                 GoatSecondaryButton(
-                    text = "Work locally",
+                    text = tr("Work locally"),
                     onClick = {
                         controller.cancelWorktreeSetup(requestId)
                         controller.setWorkspaceMode(requestId, NewTaskWorkspaceMode.LOCAL)
@@ -396,7 +406,7 @@ fun NewTaskDraftScreen(
                 )
             }
         }
-        val activeSelection = effectiveSelection ?: ComposerSelection()
+        val activeSelection = effectiveSelection ?: sendGate.missingModel ?: ComposerSelection()
         val availableModels = if (modelsForProject) state.availableModels else emptyList()
         val isFleetTarget = environment?.fleet != null
         NewTaskDraftComposerBar(
@@ -408,7 +418,7 @@ fun NewTaskDraftScreen(
             submitting = state.submitting,
             connected = connected,
             canSend = canSend,
-            sendBlockedReason = sendGate.reason,
+            sendBlockedReason = sendBlockedReason,
             selection = activeSelection,
             model = si.goat.mobile.features.threads.ComposerModelOption.resolve(
                 models = availableModels,
@@ -419,6 +429,7 @@ fun NewTaskDraftScreen(
             onTextChange = { if (!state.submitting) controller.setText(requestId, it) },
             onAttachmentsAdded = { controller.addAttachments(requestId, it) },
             onRemoveAttachment = { if (!state.submitting) controller.removeAttachment(requestId, it) },
+            onOpenAttachment = { navigator.navigate(newTaskAttachmentRoute(it)) },
             onOpenModelPicker = { if (!state.submitting) navigator.navigate(GoatRoute.NewTaskThreadSettings) },
             onSend = { controller.send(requestId, project) },
             isFleetTarget = isFleetTarget,
@@ -433,9 +444,12 @@ fun NewTaskDraftScreen(
     alert?.let { NewTaskAlertDialog(it) { alert = null } }
 }
 
+private const val NAME_MARK = "\u0000"
+
 /** RN hero (NewTaskDraftScreen.tsx:1052-1110): "What should we build in {project}?" or, with no project, "What should we work on?". */
 @Composable
 private fun DraftHero(project: NewTaskProject, enabled: Boolean, onChooseProject: () -> Unit, environmentControl: @Composable () -> Unit) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val heroStyle = MaterialTheme.typography.headlineSmall.copy(
         fontSize = 24.sp,
@@ -450,7 +464,7 @@ private fun DraftHero(project: NewTaskProject, enabled: Boolean, onChooseProject
         verticalArrangement = Arrangement.spacedBy(if (project.isScratch) 8.dp else 20.dp),
     ) {
         if (project.isScratch) {
-            Text("What should we work on?", style = heroStyle, color = colors.foreground, textAlign = TextAlign.Center)
+            Text(tr("What should we work on?"), style = heroStyle, color = colors.foreground, textAlign = TextAlign.Center)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val noProjectLabel = stringResource(R.string.threads_no_project)
                 NewTaskInlineControl(label = noProjectLabel, accessibilityLabel = noProjectLabel, icon = Icons.Outlined.Folder, enabled = enabled, onClick = onChooseProject)
@@ -458,9 +472,11 @@ private fun DraftHero(project: NewTaskProject, enabled: Boolean, onChooseProject
             }
         } else {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("What should we build", style = heroStyle, color = colors.foreground, textAlign = TextAlign.Center)
+                Text(tr("What should we build"), style = heroStyle, color = colors.foreground, textAlign = TextAlign.Center)
+                // The words around the project's name differ by language: "in goat?", "goat에서?".
+                val (before, after) = stringResource(R.string.b29_new_task_in_project, NAME_MARK).split(NAME_MARK)
                 Row {
-                    Text("in ", style = heroStyle, color = colors.foreground, modifier = Modifier.alignByBaseline())
+                    Text(before, style = heroStyle, color = colors.foreground, modifier = Modifier.alignByBaseline())
                     Text(
                         text = project.title,
                         style = heroStyle,
@@ -471,7 +487,7 @@ private fun DraftHero(project: NewTaskProject, enabled: Boolean, onChooseProject
                             .alignByBaseline()
                             .widthIn(max = 250.dp)
                             .semantics { contentDescription = project.title }
-                            .clickable(enabled = enabled, role = Role.Button, onClickLabel = "Opens the project picker", onClick = onChooseProject)
+                            .clickable(enabled = enabled, role = Role.Button, onClickLabel = tr("Opens the project picker"), onClick = onChooseProject)
                             .drawBehind {
                                 val strokePx = 1.dp.toPx()
                                 val y = size.height + 1.dp.toPx()
@@ -483,7 +499,7 @@ private fun DraftHero(project: NewTaskProject, enabled: Boolean, onChooseProject
                                 )
                             },
                     )
-                    Text("?", style = heroStyle, color = colors.foreground, modifier = Modifier.alignByBaseline())
+                    Text(after, style = heroStyle, color = colors.foreground, modifier = Modifier.alignByBaseline())
                 }
             }
             environmentControl()
@@ -500,12 +516,13 @@ private fun WorkspaceControls(
     onWorkspaceMode: (NewTaskWorkspaceMode) -> Unit,
     onChooseBranch: () -> Unit,
 ) {
+    val tr = appCopy()
     val workspaceLabel = newTaskWorkspaceLabel(state.workspaceMode, state.worktreePath)
     val loading = connected && state.branches is NewTaskLoad.Loading && state.availableBranches.isEmpty()
     val branch = state.effectiveBranch
     val branchLabel = when {
         loading -> stringResource(R.string.a8_git_loading_branches)
-        branch == null -> "Choose branch"
+        branch == null -> tr("Choose branch")
         else -> newTaskBranchLabel(branch, state.startFromOrigin, state.workspaceMode, state.pullRequestReference)
     }
     Row(
@@ -514,8 +531,8 @@ private fun WorkspaceControls(
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         NewTaskInlineControl(
-            label = workspaceLabel,
-            accessibilityLabel = workspaceLabel,
+            label = tr.phrase(workspaceLabel),
+            accessibilityLabel = tr.phrase(workspaceLabel),
             leading = { tint -> NewTaskWorkspaceIcon(state.workspaceMode, state.worktreePath, tint) },
             showChevron = false,
             enabled = !state.submitting,
@@ -524,11 +541,11 @@ private fun WorkspaceControls(
             },
         )
         NewTaskInlineControl(
-            label = branchLabel,
+            label = tr(branchLabel),
             accessibilityLabel = when {
                 loading -> branchLabel
-                state.workspaceMode == NewTaskWorkspaceMode.WORKTREE -> "Base branch: $branchLabel"
-                else -> "Branch: $branchLabel"
+                state.workspaceMode == NewTaskWorkspaceMode.WORKTREE -> tr("Base branch: $branchLabel")
+                else -> tr("Branch: $branchLabel")
             },
             icon = Icons.AutoMirrored.Rounded.CallSplit,
             enabled = !state.submitting && canOpenBranches,
@@ -552,8 +569,10 @@ private fun NoModelDraft(
     onTextChange: (String) -> Unit,
     onAttachmentsAdded: (List<ComposerAttachment>) -> Int,
     onRemoveAttachment: (String) -> Unit,
+    onOpenAttachment: (ComposerAttachment) -> Unit,
     onPasteImageUris: (List<Uri>) -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val draftAttachHostCalls = remember(coreClient) {
         object : ComposerAttachHostCalls by coreClient {
@@ -570,7 +589,7 @@ private fun NoModelDraft(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Box { environmentControl() }
-            Text(message, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+            Text(tr.message(message), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
         }
         Box(
             modifier = Modifier
@@ -601,6 +620,8 @@ private fun NoModelDraft(
                             ComposerAttachmentStrip(
                                 attachments = attachments,
                                 onRemove = { id -> if (!submitting) onRemoveAttachment(id) },
+                                onOpen = onOpenAttachment,
+                                canRemove = !submitting,
                             )
                         }
                     }
@@ -608,8 +629,10 @@ private fun NoModelDraft(
                 field = {
                     GoatComposerFieldText(
                         value = text,
+                        visualTransformation = rememberMentionLabels(),
+                        reviseEdit = ComposerMentionLinks::keepWhole,
                         onValueChange = onTextChange,
-                        placeholder = "Ask anything",
+                        placeholder = stringResource(R.string.b29_composer_ask_anything),
                         enabled = !submitting,
                         onPasteImageUris = onPasteImageUris.takeIf { !submitting },
                         modifier = Modifier.adaptiveComposerInput(),
@@ -621,7 +644,7 @@ private fun NoModelDraft(
                         isRunning = false,
                         onSend = {},
                         onStop = {},
-                        sendContentDescription = "Send message",
+                        sendContentDescription = tr("Send message"),
                     )
                 },
             )
@@ -636,33 +659,3 @@ internal fun cyclableEnvironments(catalog: NewTaskCatalog): List<NewTaskEnvironm
 /** RN nextEnvironmentId (hardwareKeyboardCommands.ts:98-105). */
 internal fun nextEnvironment(environments: List<NewTaskEnvironment>, currentId: String): NewTaskEnvironment? =
     if (environments.size < 2) null else environments[(environments.indexOfFirst { it.environmentId == currentId } + 1) % environments.size]
-
-private const val MAX_PASTED_IMAGE_BYTES = 10L * 1024L * 1024L
-
-private val PASTEABLE_IMAGE_TYPES = setOf("image/png", "image/jpeg", "image/gif", "image/webp", "image/heic", "image/heif")
-
-/** Pasted images as draft attachments; a type or size the host cannot take is left out. */
-internal fun pastedImageAttachments(context: Context, uris: List<Uri>): List<ComposerAttachment> = uris.mapNotNull { uri ->
-    val type = runCatching { context.contentResolver.getType(uri) }.getOrNull()?.lowercase()?.replace("image/jpg", "image/jpeg")
-    if (type !in PASTEABLE_IMAGE_TYPES) return@mapNotNull null
-    var name: String? = null
-    var size = 0L
-    runCatching {
-        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { row ->
-            if (row.moveToFirst()) {
-                name = row.getString(0)
-                size = if (row.isNull(1)) 0L else row.getLong(1)
-            }
-        }
-    }
-    if (size > MAX_PASTED_IMAGE_BYTES) return@mapNotNull null
-    ComposerAttachment(
-        id = "paste-${UUID.randomUUID()}",
-        name = name?.takeIf { it.isNotBlank() } ?: "pasted-image.${type!!.substringAfter('/')}",
-        kind = AttachmentKind.IMAGE,
-        sizeLabel = if (size > 0L) formatComposerAttachmentSize(size) else "",
-        uriString = uri.toString(),
-        mimeType = type,
-        sizeBytes = size,
-    )
-}

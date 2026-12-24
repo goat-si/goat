@@ -1,4 +1,5 @@
 // GOAT 2 seam (lane F, docs/PROVENANCE.md bridge table): v1 components/chat/ThreadAutomationsPanel.tsx @916b5ccc1b2.
+import "../../i18n/groups/automations.ts";
 import { useState, useSyncExternalStore, type Dispatch, type SetStateAction } from "react";
 import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
@@ -13,6 +14,7 @@ import {
   THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
 } from "./threadDetailsPanelStyles";
 import { cn } from "../../lib/utils";
+import { asRecord, asNonEmptyString as readString } from "~/lib/records.ts";
 
 export type ThreadAutomationStatus = "idle" | "running" | "success" | "error" | "paused";
 
@@ -44,16 +46,6 @@ const listeners = new Set<() => void>();
 
 const GOAT_CALL_TOOL_RE =
   /^(?:(?:mcp[-_]{1,2})?goat(?:__|[-_.:/ ]|\s*·\s*)|goat-\S+_)?goat[._]call$/iu;
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
-function readString(value: unknown): string | null {
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
-}
 
 function formatCadence(rawSchedule: unknown, fallbackCadence: string | null): string {
   if (fallbackCadence) return fallbackCadence;

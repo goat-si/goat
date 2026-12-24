@@ -137,6 +137,7 @@ fn rejects_dangerous_env_override_keys_fail_closed() {
         workspace_root: ws.path().to_path_buf(),
         allow_workspace_write: false,
         network: WorkflowNetworkMode::Deny,
+        extra_access: Default::default(),
         timeout: Duration::from_secs(5),
         limits: WorkflowResourceLimits::default(),
         launcher_bin: None,
@@ -192,4 +193,144 @@ fn rejects_intermediate_parent_symlink_escape_in_workspace() {
     .err()
     .expect("FIFO scriptPath must fail closed without blocking");
     assert_eq!(err.code(), ERR_WORKFLOW_SYMLINK_REJECTED);
+}
+
+#[cfg(unix)]
+#[test]
+fn asked_paths_ports_and_scratch_reach_the_policy() {
+    use crate::sandbox::{
+        FilesystemAccessDecision, FilesystemAskAccess, FilesystemAskGrant, FilesystemAskOutcome,
+        FilesystemAskRule,
+    };
+    use crate::workflow_access::{
+        MAX_WORKFLOW_ASKS, evaluate_workflow_asks, resolve_workflow_asks,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    for name in ["ws", "data"] {
+        std::fs::create_dir(base.join(name)).unwrap();
+    }
+    std::os::unix::fs::symlink(base.join("data"), base.join("link")).unwrap();
+    let ask = |name: &str, access, recursive| FilesystemAskRule {
+        path: base.join(name),
+        access,
+        recursive,
+    };
+    let ws = base.join("ws");
+    // The card names the real folder, not the link to it.
+    let asks = resolve_workflow_asks(&[ask("link", FilesystemAskAccess::Read, true)]);
+    assert_eq!(asks[0].path, base.join("data"));
+    let mut decisions = evaluate_workflow_asks(&ws, false, &asks).unwrap();
+    assert!(matches!(decisions[0], FilesystemAccessDecision::Ask { .. }));
+    // A path that became a link after it was resolved is not what the person saw.
+    let swapped = [ask("link", FilesystemAskAccess::Read, true)];
+    let late = evaluate_workflow_asks(&ws, false, &swapped).unwrap();
+    assert!(
+        matches!(late[0], FilesystemAccessDecision::Deny { .. }),
+        "{late:?}"
+    );
+    let in_workspace = [ask("ws", FilesystemAskAccess::Write, true)];
+    let decide = |write| {
+        evaluate_workflow_asks(&ws, write, &in_workspace)
+            .unwrap()
+            .remove(0)
+    };
+    assert_eq!(decide(true), FilesystemAccessDecision::Allow);
+    assert!(matches!(
+        decide(false),
+        FilesystemAccessDecision::Ask { .. }
+    ));
+    let many = vec![asks[0].clone(); MAX_WORKFLOW_ASKS + 1];
+    assert!(evaluate_workflow_asks(&ws, false, &many).is_err());
+
+    let grant = FilesystemAskGrant::from_answer(
+        decisions.remove(0),
+        FilesystemAskOutcome::ApprovedByPerson,
+    );
+    let mut req = WorkflowRunRequest {
+        interpreter: PathBuf::from("/bin/sh"),
+        interpreter_args: Vec::new(),
+        script: WorkflowScriptSource::Inline {
+            content: "echo ok".into(),
+            expected_sha256: None,
+            extension: Some("sh".into()),
+        },
+        payload: json!({}),
+        workspace_root: ws,
+        allow_workspace_write: false,
+        network: WorkflowNetworkMode::LoopbackOnly,
+        extra_access: WorkflowExtraAccess {
+            allow_local_ports: vec![3000],
+            filesystem: vec![grant.unwrap().unwrap()],
+        },
+        timeout: Duration::from_secs(5),
+        limits: WorkflowResourceLimits::default(),
+        launcher_bin: None,
+        env_overrides: Vec::new(),
+    };
+    let staged = verify_and_stage_workflow(&req.script, &req.payload).unwrap();
+    let scratch = SandboxTempDir::create().unwrap();
+    let policy = build_workflow_sandbox_policy(&req, &staged, &scratch).unwrap();
+    assert!(policy.read_paths.contains(&base.join("data")));
+    assert!(!policy.write_paths.contains(&base.join("data")));
+    assert_eq!(policy.scratch_paths, [scratch.path()]);
+    let ports = NetworkPolicy::LoopbackOnly {
+        allow_local_ports: vec![3000],
+    };
+    assert_eq!(policy.network, ports);
+    req.extra_access.allow_local_ports = vec![0];
+    assert!(build_workflow_sandbox_policy(&req, &staged, &scratch).is_err());
+}
+
+#[tokio::test]
+async fn a_secret_split_between_two_reads_of_a_pipe_is_redacted() {
+    use tokio::io::AsyncWriteExt;
+
+    const LIVE: &str = "live-split-Zt93kQ";
+    const OVERRIDE: &str = "override-split-81Lm";
+    const TOKEN: &str = "ghp_0123456789abcdefghijABCDEFGHIJ";
+    let _live = goat2_secret_redaction::live::register_live_secret(LIVE).unwrap();
+    let overrides = [
+        ("DEPLOY_TOKEN".to_owned(), OVERRIDE.to_owned()),
+        ("GREETING".to_owned(), "hello-there".to_owned()),
+    ];
+    let (mut writer, reader) = tokio::io::duplex(64 * 1024);
+    let total = Arc::new(AtomicUsize::new(0));
+    let reading = tokio::spawn(drain_bounded(
+        reader,
+        captured_output_redactor(&overrides),
+        Arc::clone(&total),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(tokio::sync::Notify::new()),
+    ));
+    let mut sent = 0;
+    for round in 0..40 {
+        for secret in [LIVE, OVERRIDE, TOKEN] {
+            let line = format!("{}é{secret}é hello-there\n", "x".repeat(round * 7));
+            let at = line.find(secret).unwrap() + 1 + round % (secret.len() - 1);
+            for part in [&line.as_bytes()[..at], &line.as_bytes()[at..]] {
+                writer.write_all(part).await.unwrap();
+                writer.flush().await.unwrap();
+                tokio::task::yield_now().await;
+                sent += part.len();
+            }
+        }
+    }
+    drop(writer);
+    let out = String::from_utf8(reading.await.unwrap()).unwrap();
+    for secret in [LIVE, OVERRIDE, TOKEN] {
+        assert!(!out.contains(secret), "{secret} leaked");
+    }
+    assert_eq!(out.matches("[REDACTED]").count(), 120);
+    assert_eq!(
+        out.matches("hello-there").count(),
+        120,
+        "only secret names count"
+    );
+    assert_eq!(
+        total.load(Ordering::Acquire),
+        sent,
+        "the cap counts what was read"
+    );
 }

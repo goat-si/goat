@@ -1,7 +1,9 @@
 package si.goat.mobile.features.threads.list
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -31,7 +34,9 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -56,11 +61,16 @@ import si.goat.mobile.features.threads.ThreadsTerminalSummary
 import si.goat.mobile.designsystem.components.GoatCountFilterChip
 import si.goat.mobile.designsystem.components.GoatEmptyState
 import si.goat.mobile.designsystem.components.GoatEmptyStateVariant
+import si.goat.mobile.designsystem.components.GoatMenu
+import si.goat.mobile.designsystem.components.GoatMenuAction
 import si.goat.mobile.designsystem.components.GoatPrimaryPillButton
 import si.goat.mobile.designsystem.components.GoatSecondaryPillButton
 import si.goat.mobile.designsystem.components.GoatSurfaceCard
+import si.goat.mobile.designsystem.components.GoatSwipeActionRow
+import si.goat.mobile.designsystem.components.GoatSwipeActionSpec
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.devtools.terminal.TerminalKey
 
 /**
  * Threads tab Terminals roster replacing the thread list while the Terminals chip is on
@@ -82,8 +92,10 @@ internal fun ThreadsTerminalsView(
     isRefreshing: Boolean = false,
     onRefresh: (() -> Unit)? = null,
     scrollToTopNonce: Int = 0,
+    close: TerminalCloseActions? = null,
 ) {
     val colors = GoatTheme.colors
+    var revealedRow by remember { mutableStateOf<TerminalKey?>(null) }
     var statusFilter by rememberSaveable { mutableStateOf(TerminalStatusFilter.ALL) }
     val listState = rememberLazyListState()
     LaunchedEffect(scrollToTopNonce) {
@@ -113,12 +125,30 @@ internal fun ThreadsTerminalsView(
                 )
             }
 
+            close?.notice?.let { notice ->
+                item(key = "terminals-close-notice", contentType = "terminals-close-notice") {
+                    TerminalCloseNoticeBanner(notice, connectedMachines, close)
+                }
+            }
+
             if (terminals.isNotEmpty()) {
                 item(key = "terminals-filter-chips", contentType = "terminals-filter-chips") {
                     TerminalsStatusFilterStrip(
                         selected = statusFilter,
                         counts = counts,
                         onSelect = { statusFilter = it },
+                    )
+                }
+            }
+
+            val exited = if (close == null) 0 else terminals.count { it.hasExited }
+            if (exited > 0) {
+                item(key = "terminals-close-exited", contentType = "terminals-close-exited") {
+                    GoatSecondaryPillButton(
+                        label = stringResource(R.string.b26_terminal_close_exited, exited),
+                        compact = true,
+                        onClick = { close?.onCloseExited?.invoke() },
+                        modifier = Modifier.testTag("threads-terminals-close-exited"),
                     )
                 }
             }
@@ -178,6 +208,9 @@ internal fun ThreadsTerminalsView(
                             group = group,
                             threadTitles = threadTitles,
                             onOpenTerminal = onOpenTerminal,
+                            close = close,
+                            revealedRow = revealedRow,
+                            onRevealRow = { revealedRow = it },
                         )
                     }
                 }
@@ -371,6 +404,9 @@ private fun TerminalsMachineSection(
     group: TerminalMachineGroup,
     threadTitles: Map<String, String>,
     onOpenTerminal: ((ThreadsTerminalSummary) -> Unit)?,
+    close: TerminalCloseActions?,
+    revealedRow: TerminalKey?,
+    onRevealRow: (TerminalKey?) -> Unit,
 ) {
     val colors = GoatTheme.colors
     Column(
@@ -413,27 +449,100 @@ private fun TerminalsMachineSection(
                 if (index > 0) {
                     HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.border)
                 }
-                TerminalRosterRow(
-                    summary = summary,
-                    threadTitles = threadTitles,
-                    onClick = onOpenTerminal?.let { open -> { open(summary) } },
-                )
+                key(summary.key) {
+                    TerminalRosterRow(
+                        summary = summary,
+                        threadTitles = threadTitles,
+                        onClick = onOpenTerminal?.let { open -> { open(summary) } },
+                        close = close,
+                        revealed = revealedRow == summary.key,
+                        onRevealedChange = { onRevealRow(if (it) summary.key else null) },
+                    )
+                }
             }
         }
     }
 }
 
+/** Opens with a tap. The close button, a swipe to the left and a long press all offer to close it. */
 @Composable
 private fun TerminalRosterRow(
     summary: ThreadsTerminalSummary,
     threadTitles: Map<String, String>,
     onClick: (() -> Unit)?,
+    close: TerminalCloseActions?,
+    revealed: Boolean,
+    onRevealedChange: (Boolean) -> Unit,
+) {
+    val name = terminalRowHeadline(summary, threadTitles, fallbackTitle = stringResource(R.string.threads_terminals_fallback_thread))
+    if (close == null) return TerminalRosterRowContent(summary, name, onClick, onLongPress = null)
+    var menuOpen by remember { mutableStateOf(false) }
+    val closeLabel = stringResource(R.string.action_close)
+    val closeRow = {
+        onRevealedChange(false)
+        close.onClose(summary, name)
+    }
+    // Only the tray button closes. There is no full swipe, so a running terminal never ends by a flick.
+    GoatSwipeActionRow(
+        enabled = summary.environmentId !in close.readOnlyMachines,
+        primaryAction = null,
+        secondaryAction = GoatSwipeActionSpec(
+            label = closeLabel,
+            icon = Icons.Rounded.Close,
+            accessibilityLabel = stringResource(R.string.b26_terminal_close_row_a11y, name),
+            destructive = true,
+            isPrimary = false,
+            onClick = closeRow,
+        ),
+        compact = false,
+        revealed = revealed,
+        onRevealedChange = onRevealedChange,
+        onFullSwipeCommit = {},
+    ) {
+        Row(modifier = Modifier.fillMaxWidth().background(GoatTheme.colors.card), verticalAlignment = Alignment.CenterVertically) {
+            Box(modifier = Modifier.weight(1f)) {
+                TerminalRosterRowContent(
+                    summary = summary,
+                    headline = name,
+                    onClick = if (revealed) ({ onRevealedChange(false) }) else onClick,
+                    onLongPress = { onRevealedChange(false); menuOpen = true },
+                )
+                GoatMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false },
+                    items = listOf(
+                        GoatMenuAction(
+                            id = "close",
+                            title = closeLabel,
+                            icon = Icons.Rounded.Close,
+                            destructive = true,
+                            onClick = closeRow,
+                        ),
+                    ),
+                    title = name,
+                )
+            }
+            TerminalRowCloseButton(
+                name = name,
+                allowed = summary.environmentId !in close.readOnlyMachines,
+                onClick = closeRow,
+                modifier = Modifier.testTag("threads-terminal-close-${summary.environmentId}-${summary.sessionId}"),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun TerminalRosterRowContent(
+    summary: ThreadsTerminalSummary,
+    headline: String,
+    onClick: (() -> Unit)?,
+    onLongPress: (() -> Unit)?,
 ) {
     val colors = GoatTheme.colors
     val badge = terminalRowStatusBadge(summary)
     val ended = badge.kind == TerminalRosterStatus.EXITED
-    val fallbackThread = stringResource(R.string.threads_terminals_fallback_thread)
-    val headline = terminalRowHeadline(summary, threadTitles, fallbackTitle = fallbackThread)
     val folder = terminalBasename(summary.cwd) ?: summary.cwd
     val detail = terminalRowDetail(summary)
     val a11yLabel = stringResource(R.string.threads_terminals_row_a11y, headline, folder)
@@ -445,9 +554,13 @@ private fun TerminalRosterRow(
         .testTag("threads-terminal-${summary.sessionId}")
         .semantics(mergeDescendants = true) { contentDescription = a11yLabel }
         .let { base ->
-            if (onClick != null) base.clickable(role = Role.Button, onClick = onClick) else base
+            when {
+                onLongPress != null -> base.combinedClickable(role = Role.Button, onLongClick = onLongPress, onClick = onClick ?: {})
+                onClick != null -> base.clickable(role = Role.Button, onClick = onClick)
+                else -> base
+            }
         }
-        .padding(horizontal = 12.dp, vertical = 10.dp)
+        .padding(start = 12.dp, end = if (onLongPress == null) 12.dp else 0.dp, top = 10.dp, bottom = 10.dp)
 
     Row(
         modifier = rowModifier,

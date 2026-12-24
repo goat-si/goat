@@ -13,17 +13,27 @@ public struct ThreadsAlert: Identifiable, Equatable, Sendable {
     }
 }
 
-/// RN `thread-undo-notice.ts`: "Settled thread", "Snoozed thread" or "Unpinned thread" with Undo for 5 seconds.
+/// RN `thread-undo-notice.ts`: "Settled thread", "Snoozed thread" or "Unpinned thread" with Undo for 5 seconds, and
+/// Web's Undo after a delete.
 public struct ThreadsUndoNotice: Identifiable, Equatable, Sendable {
-    public enum Kind: String, Sendable { case settled = "Settled", snoozed = "Snoozed", unpinned = "Unpinned" }
+    public enum Kind: Sendable { case settled, snoozed, unpinned, deleted }
 
     public let id = UUID()
     public let kind: Kind
     public let threadID: String
     let restorePin: Bool
     let restoreSnooze: Date?
+    /// The computer that keeps the deleted thread's receipt.
+    var receiptEnvironmentID: String?
 
-    public var message: String { "\(kind.rawValue) thread" }
+    public var message: String {
+        switch kind {
+        case .settled: GoatL10n.sourceText("Settled thread")
+        case .snoozed: GoatL10n.sourceText("Snoozed thread")
+        case .unpinned: GoatL10n.sourceText("Unpinned thread")
+        case .deleted: GoatL10n.sourceText("Deleted thread")
+        }
+    }
 
     public static func == (lhs: ThreadsUndoNotice, rhs: ThreadsUndoNotice) -> Bool { lhs.id == rhs.id }
 }
@@ -93,7 +103,8 @@ public final class ThreadsViewModel {
     /// Bumped when the workspace's threads change, so the page follows the host (RN `storeRevision`).
     public internal(set) var hostRevision: UInt64 = 0
     @ObservationIgnored var workspaceThreads: [ThreadSummary]?
-    public private(set) var terminalSessions: [TerminalSessionItem] = []
+    public internal(set) var terminalSessions: [TerminalSessionItem] = []
+    public let terminalCloses = ThreadsTerminalCloseModel()
     /// Each listed thread's linked pull requests, loaded per thread (`FfiThreadSummary` has none); a thread whose load
     /// failed has no entry and shows no badge.
     public internal(set) var linkedPullRequests: [String: [ThreadLinkedPullRequestRecord]] = [:]
@@ -132,7 +143,8 @@ public final class ThreadsViewModel {
     /// Per-pager-instance single-shot initial auto-read tracker for saved/route-expanded groups (OPT-19).
     @ObservationIgnored internal var launchGroupAutoReadTracker = ThreadLaunchGroupAutoReadTracker()
     /// Cross-machine canonical `repositoryIdentity` catalog loaded from the host project catalog (PR #6936).
-    public internal(set) var projectRepositoryCatalog: ThreadProjectRepositoryCatalog = .empty
+    var loadedProjectRepositoryCatalog: ThreadProjectRepositoryCatalog = .empty
+    @ObservationIgnored var groupedProjectRepositoryCatalog: ThreadProjectRepositoryCatalog = .empty
     @ObservationIgnored internal var projectCatalogGeneration: UInt64 = 0
     @ObservationIgnored var navigationDepth = (presentations: 0, path: 0)
     public private(set) var terminalsLoaded = false
@@ -146,11 +158,12 @@ public final class ThreadsViewModel {
 
     /// Whether RN's collapsible `> Bots · N running` section above Priority is expanded (defaults collapsed).
     public var isBotsFoldExpanded = false
+    var botsFoldHold = ThreadBotsFoldHold()
     /// Bumped when the earliest snooze ends, so the list repartitions then (RN `HomeScreen.tsx:525-540`).
     public internal(set) var clockTick: UInt64 = 0
 
     @ObservationIgnored private var lifecycleGeneration: UInt64 = 0
-    @ObservationIgnored private var terminalGeneration: UInt64 = 0
+    @ObservationIgnored var terminalGeneration: UInt64 = 0
     /// Per-thread action generation: a newer action on a thread retires its undo (RN `ThreadUndo.invalidate`).
     @ObservationIgnored var actionGenerations: [String: UInt64] = [:]
     /// Global claim: only the most recently started thread action may show the undo notice (RN `claim.isCurrent`).
@@ -239,6 +252,7 @@ public final class ThreadsViewModel {
         self.appPreferences = appPreferences ?? .app
         self.effects = effects
         self.now = now
+        connectTerminalCloses()
     }
 
     // MARK: Filters
@@ -381,7 +395,7 @@ public final class ThreadsViewModel {
             searchQuery: query,
             machineID: selectedMachineID,
             projectName: resolvedProject,
-            shelves: preferences.shelves,
+            shelves: shelves,
             selectedThreadID: selectedThreadID,
             priorityHolds: priorityHolds,
             hidesGoatBotThreads: hidesBots,
@@ -401,7 +415,7 @@ public final class ThreadsViewModel {
         if let hit = cachedLayouts.first(where: { entry in
             guard entry.key == cacheKey else { return false }
             if let lower = entry.lowerSnoozeBound, currentNow < lower { return false }
-            if let upper = entry.upperSnoozeBound, currentNow >= upper { return false }
+            if let upper = entry.upperSnoozeBound, !(currentNow < upper) { return false }
             return true
         }) {
             return hit.layout
@@ -412,7 +426,7 @@ public final class ThreadsViewModel {
         input.searchQuery = query
         input.machineID = selectedMachineID
         input.projectName = resolvedProject
-        input.preferences = preferences.shelves
+        input.preferences = shelves
         input.selectedThreadID = selectedThreadID
         input.priorityHolds = priorityHolds
         input.hidesGoatBotThreads = hidesBots
@@ -434,7 +448,7 @@ public final class ThreadsViewModel {
         var upperBound: Date?
         for thread in threads {
             guard let snooze = lifecycle.lifecycle(for: thread.id).snoozedUntil else { continue }
-            if snooze <= currentNow {
+            if !(currentNow < snooze) {
                 if lowerBound == nil || snooze > lowerBound! { lowerBound = snooze }
             } else {
                 if upperBound == nil || snooze < upperBound! { upperBound = snooze }
@@ -580,7 +594,7 @@ public final class ThreadsViewModel {
                 let life = lifecycle.lifecycle(for: id)
                 let rank = effectiveUnheldRank(for: id, thread: thread, life: life)
                 guard rank == 2 else { continue }
-                let ownUnread = thread.unreadCount > 0 || life.isWoke
+                let ownUnread = thread.unreadCount > 0 || life.isWoke || life.isMarkedUnread
                 let foldedUnseen = (currentLayout.foldedUnseenByParentID[id] ?? []).filter {
                     lifecycle.lifecycle(for: $0).canOperate
                 }
@@ -620,7 +634,7 @@ public final class ThreadsViewModel {
         for id in currentLayout.priorityThreadIDs {
             guard let thread = threadsByID[id] else { continue }
             let life = lifecycle.lifecycle(for: id)
-            let ownUnread = life.canOperate && (thread.unreadCount > 0 || life.isWoke)
+            let ownUnread = life.canOperate && (thread.unreadCount > 0 || life.isWoke || life.isMarkedUnread)
             let foldedUnseen = (currentLayout.foldedUnseenByParentID[id] ?? []).filter {
                 lifecycle.lifecycle(for: $0).canOperate
             }
@@ -672,8 +686,8 @@ public final class ThreadsViewModel {
                 anyVisited = true
             } catch {
                 priorityHolds[id] = released[id] ?? lifecycle.lifecycle(for: id).settled
-                let message = GoatCoreError.userFacingMessage(for: error, fallback: "Try again.")
-                alert = ThreadsAlert(title: "Mark thread as read", message: message)
+                let message = GoatCoreError.userFacingMessage(for: error, fallback: ThreadOrganizeCopy.tryAgain)
+                alert = ThreadsAlert(title: GoatL10n.sourceText("Mark thread as read"), message: message)
                 if GoatCoreError.isTransportBackpressure(error) {
                     haltedForBackpressure = true
                 }
@@ -741,7 +755,7 @@ public final class ThreadsViewModel {
         do {
             let snapshot = try await client.loadTerminalSnapshot(threadID: nil)
             guard generation == terminalGeneration else { return }
-            terminalSessions = snapshot.sessions
+            terminalSessions = Self.withProgramStates(snapshot.sessions, client: client)
         } catch {
             guard generation == terminalGeneration else { return }
             terminalSessions = []
@@ -761,7 +775,7 @@ public final class ThreadsViewModel {
     public func scopedTerminalSessions(connectedMachineIDs: Set<String>) -> [TerminalSessionItem] {
         terminalSessions.filter { session in
             connectedMachineIDs.contains(session.environmentID)
-                && (selectedMachineID == nil || session.environmentID == selectedMachineID)
+                && (selectedMachineID == nil || session.environmentID == selectedMachineID) && !terminalCloses.isClosing(session)
         }
     }
 

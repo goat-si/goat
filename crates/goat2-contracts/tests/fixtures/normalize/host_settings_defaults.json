@@ -121,7 +121,7 @@
         "muteExemptNeedsYou": true
       },
       "proactiveBot": {
-        "enabled": false,
+        "enabled": true,
         "proactivityLevel": "balanced",
         "morningBriefingEnabled": true,
         "morningBriefingTime": "08:30",

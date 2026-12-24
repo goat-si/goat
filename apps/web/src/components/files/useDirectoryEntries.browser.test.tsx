@@ -22,7 +22,7 @@ class FailingFolderHost implements Transport {
   send(frame: ClientFrame) {
     queueMicrotask(() => this.answer(frame));
   }
-  private emit(frame: HostFrame) {
+  emit(frame: HostFrame) {
     for (const cb of this.cbs) cb(frame);
   }
   private answer(frame: ClientFrame) {
@@ -103,4 +103,45 @@ it("reads a failing folder once: entries and load keep their identity while only
   expect(seen.load.size).toBe(1);
   // One array before the root is listed, one after; the failed read only changes `errors`.
   expect(seen.entries.size).toBeLessThanOrEqual(2);
+});
+
+it("says when git left new files out, and not once a later answer is whole", async () => {
+  const host = new FailingFolderHost();
+  let degradedReason: string | undefined = "wsl_cross_mount_slow";
+  const answers: boolean[] = [];
+  let refresh = () => {};
+  const send = host.send.bind(host);
+  host.send = (frame) => {
+    if (frame.type !== "workspace_git_status") return send(frame);
+    queueMicrotask(() => host.emit({
+      type: "command_result", reqId: frame.reqId, ok: true,
+      value: { workspaceGitStatus: { entries: [{ path: "a.txt", status: "modified" }], truncated: false, ...(degradedReason ? { degradedReason } : {}) } },
+    } as HostFrame));
+  };
+  function Status() {
+    const tree = useDirectoryEntries(GOAT2_ENVIRONMENT_ID, "/slow");
+    useEffect(() => {
+      refresh = tree.refresh;
+      if (tree.gitStatus.length > 0) answers.push(tree.gitStatusPartial);
+    });
+    return null;
+  }
+  const box = document.createElement("div");
+  document.body.append(box);
+  const root = createRoot(box);
+  const client = new HostClient(host, { outbox: memoryStorage(), cache: null, demo: "test" });
+  root.render(
+    <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+      <Status />
+    </HostProvider>,
+  );
+  cleanups.push(() => {
+    root.unmount();
+    box.remove();
+    client.close();
+  });
+  await expect.poll(() => answers.at(-1)).toBe(true);
+  degradedReason = undefined;
+  refresh();
+  await expect.poll(() => answers.at(-1)).toBe(false);
 });

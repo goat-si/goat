@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b23_branch_edit">Edit message</string>
+    <string name="b23_branch_switch">Switch branch</string>
+    <string name="b23_branch_fork">Fork</string>
+    <string name="b23_branch_fork_first">Not available on the first message</string>
+    <string name="b23_branch_fork_not_loaded">Load the earlier messages to fork here</string>
+    <string name="b23_branch_fork_failed">Could not fork the conversation</string>
+    <string name="b23_branch_placeholder">Edit your message…</string>
+    <string name="b23_branch_previous">Previous branch</string>
+    <string name="b23_branch_next">Next branch</string>
+    <string name="b23_branch_position">Branch %1$d of %2$d</string>
+    <string name="b23_branch_rewound">Rewound to an earlier point. Send a message to start a new branch.</string>
+    <string name="b23_branch_not_loaded">The selected branch is further back and is not loaded. These messages are from another branch.</string>
+    <string name="b23_branch_return">Return</string>
+    <string name="b23_branch_notice">This starts a new branch from here. The current one is kept. Files and external actions (git push, pull requests, emails, remote API calls) are not undone.</string>
+    <string name="b23_branch_notice_files">This starts a new branch from here. The current one is kept. External actions (git push, pull requests, emails, remote API calls) are not undone.</string>
+    <string name="b23_branch_resend">Resend</string>
+    <string name="b23_branch_restore_and_resend">Restore files &amp; resend</string>
+    <string name="b23_branch_sending">Rewinding…</string>
+    <string name="b23_branch_cancel">Cancel</string>
+    <string name="b23_branch_turn_running">Stop the current turn before you resend.</string>
+    <string name="b23_branch_unavailable">This computer can\'t branch the conversation right now. Your text stays here.</string>
+    <string name="b23_branch_restore_files">Also restore changed files to this point</string>
+    <string name="b23_branch_plan_loading">Preparing a preview of the file changes…</string>
+    <string name="b23_branch_plan_none">No files change: the workspace already matches this checkpoint.</string>
+    <string name="b23_branch_plan_summary">%1$d new · %2$d changed · %3$d removed</string>
+    <string name="b23_branch_plan_overwrites">Files edited outside GOAT that will be overwritten: %1$d</string>
+    <string name="b23_branch_plan_renewed">Files changed since the preview. This is the updated plan.</string>
+    <string name="b23_branch_plan_refused">The files can\'t be restored: %1$s You can still resend without them.</string>
+    <string name="b23_branch_plan_failed">Couldn\'t prepare the preview.</string>
+    <string name="b23_branch_rewind_failed">Could not rewind conversation</string>
+    <string name="b23_branch_switch_failed">Could not switch branch</string>
+    <string name="b23_branch_already_replaced">This message already has a newer version, so it can\'t be sent again from here. Copy your text or close this.</string>
+</resources>

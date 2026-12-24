@@ -390,6 +390,7 @@ impl CuaDriver {
             }),
             manifest_state_dir: Some(launch.state_dir.clone()),
             advertised_tool_params: tokio::sync::OnceCell::new(),
+            ax_revision_reads: tokio::sync::OnceCell::new(),
             pid,
             version,
             helper,

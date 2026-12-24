@@ -62,5 +62,6 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Network
 
 [dev-dependencies]
 # The differential harness (D8): fresh scratch homes.
+base64.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

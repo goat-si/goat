@@ -283,7 +283,8 @@ internal fun archived(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi): Sett
             id = SettingsControlIds.ARCHIVED_UNARCHIVE_PREFIX + thread.id,
             label = thread.title,
             subtitle = subtitle,
-            enabled = thread.canOperate && !thread.isRemoteMachine,
+            enabled = thread.isOperable,
+            labelIsName = true,
         )
     }
     return page(SettingsRoute.ARCHIVED_THREADS, listOf(section(*controls.toTypedArray())))

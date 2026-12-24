@@ -58,6 +58,7 @@ import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.designsystem.components.GoatSearchField
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.cardAlt
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /** RN BRANCH_SEARCH_DEBOUNCE_MS (NewTaskContextPickerScreens.tsx:70). */
 private const val BRANCH_SEARCH_DEBOUNCE_MS = 150L
@@ -86,6 +87,7 @@ internal fun NewTaskConnectionPhase.statusText(): String = when (this) {
 /** RN NewTaskBranchPickerRouteScreen + BranchPickerScreen (NewTaskContextPickerScreens.tsx:332-635). */
 @Composable
 fun NewTaskBranchScreen(coreClient: GoatCoreClient, flow: NewTaskFlow) {
+    val tr = appCopy()
     val navigator = LocalGoatNavigator.current
     val colors = GoatTheme.colors
     val store = flow.store
@@ -116,6 +118,8 @@ fun NewTaskBranchScreen(coreClient: GoatCoreClient, flow: NewTaskFlow) {
     val checkingOut = draft != null && state?.branchCheckout is BranchCheckout.Running && controller.isCheckingOut(draft.requestId)
     val switching = (state?.branchCheckout as? BranchCheckout.Running)?.branch?.takeIf { checkingOut }
     BackHandler(enabled = checkingOut) {}
+    val createFailed = stringResource(R.string.b25a1_create_branch_failed)
+    val newBranch = newBranchName(query, search, state?.workspaceMode, catalog.environment(project?.environmentId))
     LaunchedEffect(state?.branchCheckout) {
         val requestId = draft?.requestId ?: return@LaunchedEffect
         when (val checkout = state?.branchCheckout) {
@@ -125,7 +129,7 @@ fun NewTaskBranchScreen(coreClient: GoatCoreClient, flow: NewTaskFlow) {
             }
             is BranchCheckout.Failed -> {
                 controller.consumeCheckout(requestId)
-                if (checkout.sessionToken == pickerSession) alert = NewTaskAlert("Could not switch branch", checkout.message)
+                if (checkout.sessionToken == pickerSession) alert = NewTaskAlert(if (checkout.creating) createFailed else tr("Could not switch branch"), checkout.message)
             }
             else -> Unit
         }
@@ -147,7 +151,7 @@ fun NewTaskBranchScreen(coreClient: GoatCoreClient, flow: NewTaskFlow) {
                             .heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("Start from remote", style = MaterialTheme.typography.bodyLarge, color = colors.foreground, modifier = Modifier.weight(1f))
+                        Text(tr("Start from remote"), style = MaterialTheme.typography.bodyLarge, color = colors.foreground, modifier = Modifier.weight(1f))
                         Switch(
                             checked = state.startFromOrigin,
                             onCheckedChange = { controller.setStartFromOrigin(state.requestId, it) },
@@ -156,6 +160,14 @@ fun NewTaskBranchScreen(coreClient: GoatCoreClient, flow: NewTaskFlow) {
                     }
                 }
                 item("origin-gap") { Spacer(Modifier.height(12.dp)) }
+            }
+            if (newBranch != null && draft != null && project != null) {
+                item("create") {
+                    CreateBranchCard(newBranch, creating = switching == newBranch, enabled = !checkingOut) {
+                        controller.createBranch(draft.requestId, project, newBranch, pickerSession)
+                    }
+                }
+                item("create-gap") { Spacer(Modifier.height(12.dp)) }
             }
             if (branches.isEmpty()) {
                 item("empty") {
@@ -178,7 +190,7 @@ fun NewTaskBranchScreen(coreClient: GoatCoreClient, flow: NewTaskFlow) {
                         if (index > 0) NewTaskRowDivider()
                         NewTaskSelectionRow(
                             title = branch.name,
-                            subtitle = newTaskBranchBadge(branch, project?.workspaceRoot),
+                            subtitle = newTaskBranchBadge(branch, project?.workspaceRoot)?.let { tr.phrase(it) },
                             selected = branch.name == selectedName,
                             // RN returns at once for a checkout this device may not write; the row says so by being off.
                             enabled = !checkingOut && pick != BranchPick.NotAllowed,
@@ -192,8 +204,8 @@ fun NewTaskBranchScreen(coreClient: GoatCoreClient, flow: NewTaskFlow) {
                                 if (draft == null || project == null) return@NewTaskSelectionRow
                                 when (pick) {
                                     is BranchPick.FleetStaysOnBranch -> alert = NewTaskAlert(
-                                        "${pick.machineLabel} stays on its branch",
-                                        "Start in a new worktree from this branch, or switch branches on ${pick.machineLabel} first.",
+                                        tr("${pick.machineLabel} stays on its branch"),
+                                        tr("Start in a new worktree from this branch, or switch branches on ${pick.machineLabel} first."),
                                     )
                                     BranchPick.Select, BranchPick.Checkout -> controller.checkoutBranch(draft.requestId, project, branch, pickerSession)
                                     BranchPick.NotAllowed, null -> Unit
@@ -221,7 +233,7 @@ fun NewTaskBranchScreen(coreClient: GoatCoreClient, flow: NewTaskFlow) {
         ) {
             GoatSearchField(
                 query = query,
-                placeholder = "Find a branch",
+                placeholder = tr("Find a branch"),
                 onQueryChange = { query = it },
             )
         }
@@ -231,6 +243,7 @@ fun NewTaskBranchScreen(coreClient: GoatCoreClient, flow: NewTaskFlow) {
 
 @Composable
 private fun BranchEmptyState(load: NewTaskLoad<*>?, searching: Boolean, onRetry: () -> Unit) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     Column(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 48.dp),
@@ -242,10 +255,10 @@ private fun BranchEmptyState(load: NewTaskLoad<*>?, searching: Boolean, onRetry:
         val message = when {
             loading -> stringResource(R.string.a8_git_loading_branches)
             load is NewTaskLoad.Failed -> load.message
-            searching -> "No matching branches"
-            else -> "No branches available"
+            searching -> tr("No matching branches")
+            else -> tr("No branches available")
         }
-        Text(message, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted, textAlign = TextAlign.Center)
+        Text(tr.message(message), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted, textAlign = TextAlign.Center)
         if (load is NewTaskLoad.Failed) {
             Button(onClick = onRetry, colors = ButtonDefaults.buttonColors(containerColor = colors.groupedCard, contentColor = colors.foreground)) {
                 Text(stringResource(R.string.bot_roster_retry))

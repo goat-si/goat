@@ -118,6 +118,7 @@ fn all_privileged_peer_rpc_requests(cwd: &str) -> Vec<(&'static str, PeerRpcRequ
                 PeerRpcBody::UiThreadControl {
                     frame: ui_thread_control_frame,
                     from_phone: false,
+                    device: None,
                 },
             ),
         ),
@@ -306,6 +307,20 @@ fn all_privileged_peer_rpc_requests(cwd: &str) -> Vec<(&'static str, PeerRpcRequ
                     instance_id: ProviderInstanceId::from("codex"),
                     enabled: Some(true),
                     code_mode: None,
+                },
+            ),
+        ),
+        (
+            "ui_patch_provider_accounts",
+            PeerRpcRequest::new(
+                "req-ui-patch-accounts",
+                PeerRpcBody::UiPatchProviderAccounts {
+                    client_request_id: "cid-patch-accounts".into(),
+                    driver: "codex".into(),
+                    edit: goat2_contracts::ProviderAccountEdit::SetPaused {
+                        instance_id: ProviderInstanceId::from("codex"),
+                        paused: true,
+                    },
                 },
             ),
         ),
@@ -653,6 +668,7 @@ async fn peer_rpc_handoff_take_over_and_remote_cua_enforce_acl_and_execute() {
                     PeerRpcBody::UiThreadControl {
                         frame: frame.clone(),
                         from_phone: false,
+                        device: None,
                     },
                 ),
                 Some(&access),
@@ -679,6 +695,7 @@ async fn peer_rpc_handoff_take_over_and_remote_cua_enforce_acl_and_execute() {
             PeerRpcBody::UiThreadControl {
                 frame: take_over_frame.clone(),
                 from_phone: false,
+                device: None,
             },
         ),
         Some(&access),
@@ -714,6 +731,7 @@ async fn peer_rpc_handoff_take_over_and_remote_cua_enforce_acl_and_execute() {
             PeerRpcBody::UiThreadControl {
                 frame: stop_frame.clone(),
                 from_phone: false,
+                device: None,
             },
         ),
         Some(&access),
@@ -742,6 +760,7 @@ async fn peer_rpc_handoff_take_over_and_remote_cua_enforce_acl_and_execute() {
             PeerRpcBody::UiThreadControl {
                 frame: resume_frame.clone(),
                 from_phone: false,
+                device: None,
             },
         ),
         Some(&access),
@@ -1054,12 +1073,12 @@ async fn ui_thread_control_forwards_send_input_with_context_records_and_model_ov
         node_id: RECEIVER_ID.into(),
         name: "cc-09".into(),
     };
-    let sample_context = vec![ComposerContextRecord::Thread {
-        mention_id: "m_1".into(),
-        thread_id: thread_id.as_str().to_owned(),
-        title: Some("Remote thread".into()),
-        machine: Some(remote_machine.clone()),
-    }];
+    let sample_context = vec![ComposerContextRecord::thread(
+        "m_1",
+        thread_id.as_str().to_owned(),
+        Some("Remote thread"),
+        Some(remote_machine.clone()),
+    )];
     let sample_override = Box::new(ReplyModelOverride {
         selection: ModelSelection {
             instance_id: "fake".into(),
@@ -1556,4 +1575,85 @@ async fn opencodex_child_link_restore_wait_lets_go_of_the_host_at_shutdown() {
         0,
         "the wait still holds the host after shutdown"
     );
+}
+
+/// A send to a Hub's bot is bound to the exact Hub owner. A rewind names none, so a peer cannot edit or switch
+/// such a chat, while the same command on a user thread reaches the actor.
+#[tokio::test]
+async fn a_peer_never_rewinds_the_chat_of_a_hub_managed_bot() {
+    let tmp = tempfile::tempdir().unwrap();
+    let card: goat2_contracts::ThreadCard = serde_json::from_str(include_str!(
+        "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+    ))
+    .unwrap();
+    {
+        let (store, _) = LaneAStore::open(tmp.path()).unwrap();
+        for (id, kind) in [
+            ("thr-bot", goat2_contracts::ThreadKind::Bot),
+            ("thr-user", goat2_contracts::ThreadKind::User),
+        ] {
+            crate::store::ThreadStore::create(
+                &store,
+                &ThreadId::new(id),
+                goat2_contracts::ThreadCreated {
+                    capability_ceiling: None,
+                    kind,
+                    title: id.into(),
+                    project_id: None,
+                    bot_id: None,
+                    parent: None,
+                    launched_by: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: None,
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
+                    engine: card.engine.clone(),
+                    follow_up_mode: goat2_contracts::FollowUpMode::Followup,
+                    bot_work_kind: None,
+                },
+            )
+            .unwrap();
+        }
+    }
+    std::fs::write(tmp.path().join("fleet-assignment.json"), "{}").unwrap();
+    let host = open_test_host(tmp.path()).await;
+    assert!(host.hub_managed());
+    let access = build_access("worker-node", "full-peer");
+    let full = Peer {
+        node_id: "full-peer".into(),
+        name: "Travel Mac".into(),
+    };
+    for (kind, thread, reason) in [
+        ("rewind_branch", "thr-bot", "not_available"),
+        ("switch_branch", "thr-bot", "not_available"),
+        ("rewind_branch", "thr-user", "invalid_request"),
+    ] {
+        let request: PeerRpcRequest = serde_json::from_value(json!({
+            "reqId": kind,
+            "body": {"op": "ui_thread_control", "frame": {
+                "type": kind, "reqId": "r", "clientRequestId": format!("{kind}-{thread}"),
+                "threadId": thread, "targetRunId": "run-gone"
+            }}
+        }))
+        .unwrap();
+        let response = handle_peer_rpc_with_access(&host, &full, request, Some(&access)).await;
+        let reply: crate::api::CommandReply =
+            serde_json::from_value(response.value.expect("value")).unwrap();
+        let refused = reply.unwrap_err();
+        assert_eq!(
+            refused.reason, reason,
+            "{kind} {thread}: {}",
+            refused.message
+        );
+        if thread == "thr-bot" {
+            assert!(
+                refused.message.contains("on its own machine"),
+                "{}",
+                refused.message
+            );
+        }
+    }
+    host.shutdown().await;
 }

@@ -22,6 +22,10 @@ import si.goat.mobile.features.library.memory.LibrarySearchState
 import si.goat.mobile.features.library.memory.LibrarySegment
 import si.goat.mobile.features.library.memory.LibraryTabHeaderTrailing
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.navigation.GoatDestinationRegistry
+import si.goat.mobile.navigation.GoatNavigationHost
+import si.goat.mobile.navigation.GoatNavigationState
+import si.goat.mobile.navigation.GoatNavigator
 
 /** RN features/workspace/LibraryTabScreen.tsx:325-448,547-627. */
 @RunWith(RobolectricTestRunner::class)
@@ -48,12 +52,15 @@ class LibraryContactSheetTest {
     private fun capture(name: String, dark: Boolean, client: GoatCoreClient, search: LibrarySearchState, expected: String) {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val activity = controller.get()
+        val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry())
         activity.setContent {
             GoatNativeTheme(darkTheme = dark) {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    Column {
-                        LibraryTabHeaderTrailing(search)
-                        LibraryScreen(coreClient = client, search = search, onOpenPairing = {}, onOpenArtifact = { _, _, _, _ -> })
+                GoatNavigationHost(navigator) {
+                    Surface(modifier = Modifier.fillMaxSize()) {
+                        Column {
+                            LibraryTabHeaderTrailing(search)
+                            LibraryScreen(coreClient = client, search = search, onOpenPairing = {}, onOpenArtifact = { _, _, _, _ -> })
+                        }
                     }
                 }
             }

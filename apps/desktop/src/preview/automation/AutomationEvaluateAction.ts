@@ -34,14 +34,8 @@ export function createEvaluateAndFetchActions(
       if (typeof expression !== "string" || expression.length === 0 || expression.length > MAX_EVALUATE_CHARS) {
         return { receipt: refusal("params_not_allowed", "evaluate expression must be 1..16384 characters.") };
       }
-      if (checkBlockedEvaluateExpression(expression).blocked) {
-        return {
-          receipt: refusal(
-            "redaction_refused",
-            "evaluate cannot read or modify browser cookies, storage, or credential APIs (document.cookie / cookieStore / localStorage / sessionStorage).",
-          ),
-        };
-      }
+      const verdict = checkBlockedEvaluateExpression(expression);
+      if (verdict.blocked) return { receipt: refusal("redaction_refused", verdict.reason) };
       if (!ctx.tabs.evaluateExpression) return { receipt: refusal("unavailable", "evaluate is not wired on this desktop build.") };
       const initialOrigin = liveOriginOf(checked.state, checked.tab.url);
       return ctx.fence.withOriginGate(ctx.threadKey, initialOrigin, async () => {
@@ -102,6 +96,9 @@ export function createEvaluateAndFetchActions(
         try {
           const evalFn = ctx.tabs.evaluateExpression;
           if (!evalFn) return unknownAfterDispatch();
+          // The documents above were read one after another: the tab may have gone back to the person meanwhile.
+          const last = ctx.live(ref);
+          if ("kind" in last) return { receipt: ctx.ledger().settle(requestId, last) };
           const prevEffectStartedAt = rechecked.tab.lastEffectStartedAt;
           const evalStartedAt = ctx.now();
           rechecked.tab.lastEffectAt = evalStartedAt;
@@ -185,6 +182,8 @@ export function createEvaluateAndFetchActions(
         const preRefresh = await refreshSecrets(ref);
         if (preRefresh) return preRefresh;
         const remainingMs = options?.deadlineAt !== undefined ? Math.max(100, Math.floor(options.deadlineAt - deadlineClock())) : MAX_FETCH_TIMEOUT_MS;
+        const last = ctx.live(ref);
+        if ("kind" in last) return last;
         const fetchFn = ctx.tabs.fetchInTab;
         if (!fetchFn) return refusal("unavailable", "fetch is not wired on this desktop build.");
         const fetched = await fetchFn(ref.tabId, parsed.toString(), { format, timeoutMs: Math.min(MAX_FETCH_TIMEOUT_MS, remainingMs) });

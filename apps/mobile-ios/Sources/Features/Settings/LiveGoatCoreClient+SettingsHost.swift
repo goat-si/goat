@@ -331,11 +331,11 @@ extension LiveGoatCoreClient {
             return envID
         }()
 
-        var choices: [SettingsHostExecutionChoice] = [SettingsHostExecutionChoice(id: SettingsMachineCopy.lastUsedID, label: "Last used")]
+        var choices: [SettingsHostExecutionChoice] = [SettingsHostExecutionChoice(id: SettingsMachineCopy.lastUsedID, label: SettingsMachineCopy.lastUsed)]
         if snap.fleetHomeNodeID != nil || !snap.fleetPeers.isEmpty {
-            choices.append(SettingsHostExecutionChoice(id: "hub", label: "Hub"))
+            choices.append(SettingsHostExecutionChoice(id: "hub", label: SettingsMachineCopy.hubBadge))
         }
-        choices.append(SettingsHostExecutionChoice(id: localChoiceID, label: "\(localName) (This computer)"))
+        choices.append(SettingsHostExecutionChoice(id: localChoiceID, label: SettingsMachineCopy.thisComputer(localName)))
 
         var localAliases: Set<String> = [localChoiceID, envID]
         if let catalogNode, !catalogNode.isEmpty { localAliases.insert(catalogNode) }
@@ -426,13 +426,8 @@ extension LiveGoatCoreClient {
 
     // MARK: - Host Appearance (`read_appearance` / `update_appearance`)
 
-    public struct LiveHostAppearanceReading: Equatable, Sendable {
-        public let appearance: SettingsHostAppearance
-        public let themeMode: SettingsThemeMode?
-        public let paletteID: GoatThemePaletteID?
-    }
-
-    public func readHostAppearance(environmentID: String) async throws -> LiveHostAppearanceReading {
+    /// The computer's appearance as it sent it (`HostLook` reads it).
+    func readHostAppearanceJSON(environmentID: String) async throws -> String? {
         let (envID, _) = try requireConnectedSettingsHost(environmentID)
         let reqID = UUID().uuidString
         _ = try? RustSettingsSuiteStore.shared.buildReadAppearance(reqID: reqID, clientRequestID: reqID)
@@ -440,26 +435,41 @@ extension LiveGoatCoreClient {
         if let raw {
             _ = try? RustSettingsSuiteStore.shared.hydrateSectionJSON(environmentID: envID, section: .appearance, payloadJSON: raw)
         }
+        return raw
+    }
+
+    public func readHostAppearance(environmentID: String) async throws -> SettingsHostAppearance {
+        let raw = try await readHostAppearanceJSON(environmentID: environmentID)
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
         let appearanceObj = (root["appearance"] as? [String: Any]) ?? root
         let themeID = (appearanceObj["themeId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let envThemeID = ((appearanceObj["environmentTheme"] as? [String: Any])?["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasLayout = appearanceObj["layout"] != nil && !(appearanceObj["layout"] is NSNull)
-        let modeRaw = (appearanceObj["themeMode"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return LiveHostAppearanceReading(
-            appearance: SettingsHostAppearance(themeID: themeID?.isEmpty == false ? themeID : nil, environmentThemeID: envThemeID?.isEmpty == false ? envThemeID : nil, hasLayout: hasLayout),
-            themeMode: modeRaw.flatMap(SettingsThemeMode.init(rawValue:)),
-            paletteID: themeID.flatMap { GoatThemePaletteID(rawValue: $0.lowercased()) }
-        )
+        return SettingsHostAppearance(themeID: themeID?.isEmpty == false ? themeID : nil, environmentThemeID: envThemeID?.isEmpty == false ? envThemeID : nil, hasLayout: hasLayout)
     }
 
     public func resetHostAgentTheme(environmentID: String) async throws {
+        _ = try await sendHostThemeAction(
+            ["kind": "resetToDefault"], environmentID: environmentID,
+            refusal: "This phone does not have permission to reset the host theme."
+        )
+    }
+
+    /// Keep or Undo for the agent theme under review. Returns the appearance the computer has afterwards.
+    func answerHostThemeReview(environmentID: String, generation: Int, keep: Bool) async throws -> String? {
+        try await sendHostThemeAction(
+            ["kind": keep ? "keep" : "revert", "generation": generation], environmentID: environmentID,
+            refusal: SettingsL10n.pair(en: "These settings are read-only here. Change them in GOAT on the computer.", ko: "여기서는 읽기만 할 수 있습니다. 컴퓨터의 GOAT에서 변경하세요.")
+        )
+    }
+
+    private func sendHostThemeAction(_ action: [String: Any], environmentID: String, refusal: String) async throws -> String? {
         let (envID, _) = try requireConnectedSettingsHost(environmentID)
         guard frames.botSettings.snapshot(for: envID).canWriteSettings(connected: true) else {
-            throw GoatCoreError.rpcFailure(message: "This phone does not have permission to reset the host theme.")
+            throw GoatCoreError.rpcFailure(message: refusal)
         }
-        let params = LiveGoatCoreClientProjections.encodeJSON(["themeAction": ["kind": "resetToDefault"]])
-        _ = try await performCanonicalRPC(environmentID: envID, method: "update_appearance", paramsJSON: params, clientRequestID: UUID().uuidString)
+        let params = LiveGoatCoreClientProjections.encodeJSON(["themeAction": action])
+        return try await performCanonicalRPC(environmentID: envID, method: "update_appearance", paramsJSON: params, clientRequestID: UUID().uuidString)
     }
 
     // MARK: - Paired Hosts Diagnostics Enrichment (`P1-27`)
@@ -494,14 +504,18 @@ extension LiveGoatCoreClient {
                     ("Pen relay", "cloud", record.isOnline ? "Connected via Pen relay" : "Pen relay offline",
                      directEntries.isEmpty ? "Encrypted relay connection. Add a LAN or Tailnet address for direct transport." : "Relay fallback active while direct addresses are configured.")
                 }
+                let lan = frames.threadList.hostStatus(for: record.id).lanConnections
                 record.directConnection = SettingsDirectConnectionInfo(
                     symbol: symbol, title: title, detail: detail,
                     zeroDirectExplanation: directEntries.isEmpty ? "No direct LAN or Tailnet addresses saved yet." : nil,
                     activePathLabel: pathLabel,
                     relaysSummary: persisted.relays.isEmpty ? nil : persisted.relays.joined(separator: ", "),
                     canTryDirect: true,
-                    directMode: directEntries.isEmpty ? .off : .lanAndTailnet,
-                    directModeUnavailableText: "Direct listener mode is configured on GOAT desktop.",
+                    directMode: lan?.mode,
+                    directModeNotes: lan?.notes(machine: record.label) ?? [],
+                    directModeUnavailableText: lan == nil
+                        ? SettingsL10n.pair(en: "This computer has not reported its direct mode.", ko: "이 컴퓨터가 직접 연결 모드를 아직 알리지 않았습니다.")
+                        : SettingsL10n.pair(en: "Direct mode is not set yet. Choose it in GOAT on this computer.", ko: "직접 연결 모드가 아직 정해지지 않았습니다. 이 컴퓨터의 GOAT에서 선택하세요."),
                     directAddresses: directEntries
                 )
             }
@@ -609,17 +623,16 @@ public protocol SettingsHostAppearanceResetReporting: SettingsHostAppearanceServ
     func resetToDefaultThrowing() async throws
 }
 
-/// Live `SettingsHostAppearanceServing` backed by `read_appearance` / `update_appearance` and mirrored into Rust `PreferencesStoreHandle`.
+/// Live `SettingsHostAppearanceServing` backed by `read_appearance` / `update_appearance`. It only reports the computer's
+/// look. The phone's own mode and theme are never written from here; `HostThemeStore` lays the computer's colors over them.
 @MainActor
 final class LiveHostAppearanceService: SettingsHostAppearanceResetReporting {
     private let client: any GoatCoreClientProtocol
-    private let preferences: SettingsPreferences
     private let machines: @MainActor () -> [SettingsMachineRecord]
     private(set) var lastResetError: String?
 
-    init(client: any GoatCoreClientProtocol, preferences: SettingsPreferences, machines: @escaping @MainActor () -> [SettingsMachineRecord]) {
+    init(client: any GoatCoreClientProtocol, preferences _: SettingsPreferences, machines: @escaping @MainActor () -> [SettingsMachineRecord]) {
         self.client = client
-        self.preferences = preferences
         self.machines = machines
     }
 
@@ -629,10 +642,8 @@ final class LiveHostAppearanceService: SettingsHostAppearanceResetReporting {
     }
 
     func current() async -> SettingsHostAppearance? {
-        guard let envID = primaryEnvironmentID(), let live = try? await mobileLiveClient(client),
-              let reading = try? await live.readHostAppearance(environmentID: envID) else { return nil }
-        if preferences.document.resolvedSyncHostTheme { applySyncedThemeIfPresent(reading) }
-        return reading.appearance
+        guard let envID = primaryEnvironmentID(), let live = try? await mobileLiveClient(client) else { return nil }
+        return try? await live.readHostAppearance(environmentID: envID)
     }
 
     func resetToDefaultThrowing() async throws {
@@ -656,19 +667,6 @@ final class LiveHostAppearanceService: SettingsHostAppearanceResetReporting {
             try await resetToDefaultThrowing()
         } catch {
             lastResetError = SettingsHostErrorText.message(error)
-        }
-    }
-
-    func applySyncedThemeIfPresent(_ reading: LiveGoatCoreClient.LiveHostAppearanceReading) {
-        guard reading.themeMode != nil || reading.paletteID != nil else { return }
-        preferences.update { doc in
-            if let mode = reading.themeMode { doc.themeMode = mode }
-            if let palette = reading.paletteID {
-                doc.themeId = palette.rawValue; doc.lightThemeId = palette.rawValue; doc.darkThemeId = palette.rawValue
-            }
-        }
-        if let mode = reading.themeMode {
-            RustPreferencesStore.shared.applyPatch(["theme": mode.rawValue])
         }
     }
 }

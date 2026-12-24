@@ -27,30 +27,8 @@
   min-height: 0;
 }
 
-.goat-mux-divider {
-  position: relative;
-  flex: 0 0 1px;
-  background-color: var(--border-subtle);
-  touch-action: none;
-}
-
-.goat-mux-divider::after {
-  content: "";
-  position: absolute;
-  inset: 0 -4px;
-  z-index: 2;
-}
-
-.goat-mux-split[data-direction="horizontal"] > .goat-mux-divider { cursor: col-resize; }
-.goat-mux-split[data-direction="vertical"] > .goat-mux-divider { cursor: row-resize; }
-.goat-mux-split[data-direction="vertical"] > .goat-mux-divider::after { inset: -4px 0; }
-
-.goat-mux-divider:hover,
-.goat-mux-divider[data-dragging="true"] {
-  background-color: var(--border-strong);
-  transition: background-color 0ms 55ms;
-}
-
+/* Never put transform, opacity, filter, isolation or contain on a pane: its terminal draws on a WebGL canvas and its chat
+   raises a composer above the stage, and each of those would trap both in a layer of their own. */
 .goat-mux-pane {
   display: flex;
   flex: 1;
@@ -65,9 +43,11 @@
   flex-shrink: 0;
   align-items: center;
   gap: 6px;
-  height: 28px;
-  padding: 0 4px 0 10px;
+  box-sizing: border-box;
+  height: var(--chrome-pane-bar-h);
+  padding: 0 2px 0 10px;
   border-bottom: 1px solid var(--border-subtle);
+  background-color: var(--pane-header-idle-bg);
   color: var(--fg-muted);
   font-size: 12px;
   font-weight: 500;
@@ -76,7 +56,12 @@
   user-select: none;
 }
 
-.goat-mux-pane[data-focused="true"] > .goat-mux-pane-header { color: var(--fg-primary); }
+.goat-mux-pane[data-focused="true"] > .goat-mux-pane-header {
+  background-color: var(--pane-header-active-bg);
+  box-shadow: var(--pane-header-active-shadow);
+  color: var(--fg-primary);
+}
+.goat-mux-pane[data-focused="true"]:not([data-single-terminal]) > .goat-mux-pane-header .goat-mux-pane-title { font-weight: 600; }
 
 .goat-mux-pane-title {
   min-width: 0;
@@ -86,7 +71,7 @@
   white-space: nowrap;
 }
 
-[data-single-terminal] > .goat-mux-pane-header { cursor: default; }
+[data-single-terminal] > .goat-mux-pane-header { background-color: transparent; box-shadow: none; cursor: default; }
 [data-single-terminal] .goat-mux-pane-title:first-child { flex: 0 1 auto; max-width: 40%; }
 [data-single-terminal] .goat-mux-location { color: var(--fg-muted); }
 
@@ -95,38 +80,23 @@
   padding: 0 8px;
   border: 1px solid var(--border-subtle);
   border-radius: 999px;
+  background-color: transparent;
   color: var(--fg-muted);
+  font: inherit;
   font-size: 12px;
   font-weight: 400;
   line-height: 18px;
   font-variant-numeric: tabular-nums;
-}
-
-.goat-mux-icon-button {
-  display: inline-flex;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  border: 0;
-  border-radius: 6px;
-  background-color: transparent;
-  color: var(--fg-muted);
   cursor: pointer;
   transition: background-color 90ms ease-out, color 90ms ease-out;
 }
+.goat-mux-zoom-pill:hover { background-color: var(--surface-row-hover); color: var(--fg-primary); transition-duration: 0ms; }
 
-.goat-mux-icon-button:hover {
-  background-color: var(--surface-row-hover);
-  color: var(--fg-primary);
-  transition-duration: 0ms;
-}
-
-.goat-mux-icon-button:focus-visible,
 .goat-mux-ghost:focus-visible,
-.goat-mux-row:focus-visible {
-  outline: 2px solid var(--fg-primary);
+.goat-mux-row:focus-visible,
+.goat-mux-zoom-pill:focus-visible,
+.goat-mux-strip-tab:focus-visible {
+  outline: 2px solid var(--goat2-focus-ring);
   outline-offset: -2px;
 }
 
@@ -169,7 +139,7 @@
   z-index: 40;
   box-sizing: border-box;
   border: 1px solid var(--fg-secondary);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   background-color: color-mix(in srgb, var(--fg-primary) 8%, transparent);
   pointer-events: none;
 }
@@ -190,7 +160,7 @@
   z-index: 40;
   box-sizing: border-box;
   border: 2px solid var(--fg-primary);
-  border-radius: 14px;
+  border-radius: var(--radius-composer);
   pointer-events: none;
 }
 
@@ -205,7 +175,7 @@
   max-width: calc(100% - 32px);
   padding: 6px 6px 6px 12px;
   border: 1px solid var(--border-bevel-inner);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   background-color: var(--surface-popover);
   color: var(--fg-secondary);
   font-size: 13px;
@@ -222,7 +192,7 @@
   height: 26px;
   padding: 0 8px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   background-color: transparent;
   color: var(--fg-muted);
   font: inherit;
@@ -272,7 +242,7 @@
   min-height: 30px;
   padding: 0 4px 0 8px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   background-color: transparent;
   color: var(--fg-secondary);
   font: inherit;
@@ -302,8 +272,9 @@
 
 .goat-mux-row-action { visibility: hidden; }
 .goat-mux-row-wrap { position: relative; display: flex; align-items: center; }
-.goat-mux-row-wrap:hover .goat-mux-row-action,
 .goat-mux-row-wrap:focus-within .goat-mux-row-action { visibility: visible; }
+@media (hover: hover) { .goat-mux-row-wrap:hover .goat-mux-row-action { visibility: visible; } }
+@media (hover: none) { .goat-mux-row[aria-current="true"] + .goat-mux-row-action { visibility: visible; } }
 .goat-mux-row-wrap > .goat-mux-row-action { position: absolute; right: 4px; }
 
 .goat-mux-rename {
@@ -312,7 +283,7 @@
   height: 26px;
   padding: 0 8px;
   border: 1px solid var(--border-bevel-inner);
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   background-color: var(--surface-bevel-inner);
   color: var(--fg-primary);
   font: inherit;
@@ -397,8 +368,7 @@
 }
 
 .goat-mux-terminals .goat-mux-row[aria-current="true"] {
-  background-color: var(--surface-row-active);
-  box-shadow: inset 0 0 0 1px var(--border-bevel-inner);
+  background-color: var(--surface-row-selected);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -444,7 +414,7 @@
   width: 32px;
   height: 32px;
   border: 1px solid var(--border-bevel-inner);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   background-color: var(--surface-bevel-inner);
   box-shadow: inset 0 1px 0 var(--bevel-highlight), 0 1px 2px var(--bevel-contact-shadow);
   /* Same weight as + New chat beside it: a 14px glyph in secondary ink (the 16px primary-ink glyph read bold). */
@@ -498,7 +468,7 @@
   border: 1.5px solid var(--border-subtle);
   border-top-color: var(--fg-secondary);
   border-radius: 999px;
-  animation: goat-mux-spin 0.8s linear infinite;
+  animation: goat-mux-spin 1.2s steps(12, end) infinite;
   animation-play-state: var(--visible-animation-state, paused);
 }
 @keyframes goat-mux-spin { to { transform: rotate(360deg); } }
@@ -521,7 +491,7 @@
   transition: color 90ms ease-out;
 }
 .goat-mux-new-output:hover { color: var(--fg-primary); transition-duration: 0ms; }
-.goat-mux-new-output:focus-visible { outline: 2px solid var(--fg-primary); outline-offset: 2px; }
+.goat-mux-new-output:focus-visible { outline: 2px solid var(--goat2-focus-ring); outline-offset: 2px; }
 .goat-mux-needs-you {
   flex-shrink: 0;
   width: 6px;
@@ -535,17 +505,16 @@
   height: 20px;
   padding: 0 6px;
   border: 1px solid var(--border-strong);
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   background-color: var(--surface-well);
   color: var(--fg-primary);
   font: inherit;
   font-size: 12px;
 }
-.goat-mux-icon-button[aria-pressed="true"] { color: var(--fg-primary); }
 
 /* MUX-4: the Pane Switcher Strip of a narrow window (< 880px); the panes keep their split and only hide. */
 .goat-mux-stage[data-mux-strip="true"] {
-  padding-top: 36px;
+  padding-top: var(--chrome-tabbar-h);
 }
 
 .goat-mux-strip {
@@ -558,8 +527,8 @@
   align-items: center;
   gap: 6px;
   box-sizing: border-box;
-  height: 36px;
-  padding: 0 6px;
+  height: var(--chrome-tabbar-h);
+  padding: 0 8px;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--surface-well);
   color: var(--fg-secondary);
@@ -586,31 +555,37 @@
   flex: 0 1 auto;
   min-width: 0;
   max-width: 180px;
+  box-sizing: border-box;
   height: 26px;
-  padding: 0 10px;
+  padding: 0 9px;
   overflow: hidden;
-  border: 0;
-  border-radius: 6px;
+  border: 1px solid transparent;
+  border-radius: var(--chrome-radius-tab);
   background: transparent;
-  color: var(--fg-secondary);
+  color: var(--fg-muted);
   font-size: 12px;
+  font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
   cursor: pointer;
+  transition: background-color 90ms ease-out, color 90ms ease-out;
 }
 
 .goat-mux-strip-tab:hover {
   background: var(--surface-row-hover);
-  transition: background 90ms;
+  color: var(--fg-primary);
+  transition-duration: 0ms;
 }
 
 .goat-mux-strip-tab[aria-selected="true"] {
-  background: var(--surface-row-selected);
+  border-color: var(--border-bevel-inner);
+  background: var(--surface-bevel-inner);
+  box-shadow: inset 0 1px 0 var(--bevel-highlight), 0 1px 2px var(--bevel-contact-shadow);
   color: var(--fg-primary);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .goat-mux-strip-tab:hover {
+  .goat-mux-strip-tab {
     transition: none;
   }
 }

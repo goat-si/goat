@@ -300,6 +300,8 @@ final class LiveWave2CTransportThreadsPerfTests: XCTestCase {
         let hubA = envIDs[0]
         let envB = envIDs[1]
         _ = try await client.loadWorkspaceSnapshot()
+        // Only the home machine dials on load (two-socket governor); connecting another one is an explicit user action.
+        _ = try await client.reconnectMachine(id: envB)
         Self.connectEnv(hubA, nodeID: "node-hub-a", label: "Hub A", bridge: bridge)
         Self.connectEnv(envB, nodeID: "node-mac-b", label: "Mac B", bridge: bridge)
 
@@ -374,6 +376,8 @@ final class LiveWave2CTransportThreadsPerfTests: XCTestCase {
         let env1 = envIDs[0]
         let env2 = envIDs[1]
         _ = try await client.loadWorkspaceSnapshot()
+        // Only the home machine dials on load (two-socket governor); connecting another one is an explicit user action.
+        _ = try await client.reconnectMachine(id: env2)
         Self.connectEnv(env1, label: "Mac One", bridge: bridge)
         Self.connectEnv(env2, label: "Mac Two", bridge: bridge)
 
@@ -644,15 +648,15 @@ final class LiveWave2CTransportThreadsPerfTests: XCTestCase {
                 )
             }
         }
-        for _ in 0..<50 where bridge.recordedRPCs.filter({ $0.method == "query_usage" }).isEmpty {
-            await Task.yield()
-        }
+        // Wait until every caller has joined the shared request. One that starts after the response would send its own.
+        func waiterCount() -> Int { client.lock.withLock { client.inFlightReadRPCs.values.reduce(0) { $0 + $1.waiters.count } } }
+        await waitUntilPolled("10 callers joining one request") { waiterCount() == 10 }
         let sentCount = bridge.recordedRPCs.filter { $0.method == "query_usage" }.count
         XCTAssertEqual(sentCount, 1, "10 concurrent identical read RPCs must coalesce into 1 wire request")
 
         // Cancel 1 waiter; remaining 9 must still receive the response cleanly!
         tasks[0].cancel()
-        for _ in 0..<10 { await Task.yield() }
+        await waitUntilPolled("the cancelled caller leaving") { waiterCount() == 9 }
 
         let reqIdx = try XCTUnwrap(bridge.recordedRPCs.lastIndex(where: { $0.method == "query_usage" }))
         bridge.triggerWake(with: NativeChangeBatch(
@@ -683,9 +687,7 @@ final class LiveWave2CTransportThreadsPerfTests: XCTestCase {
         let write2 = Task {
             try await client.performCanonicalRPC(environmentID: env1, method: "archive_thread", paramsJSON: #"{"threadId":"t1","archived":true}"#)
         }
-        for _ in 0..<50 where bridge.recordedRPCs.filter({ $0.method == "archive_thread" }).count < 2 {
-            await Task.yield()
-        }
+        await waitUntilPolled("both writes") { bridge.recordedRPCs.filter { $0.method == "archive_thread" }.count == 2 }
         XCTAssertEqual(bridge.recordedRPCs.filter { $0.method == "archive_thread" }.count, 2, "Write RPCs must never coalesce")
         write1.cancel()
         write2.cancel()
@@ -710,6 +712,8 @@ final class LiveWave2CTransportThreadsPerfTests: XCTestCase {
     func testUsageReusesCachedLedgerAcrossRangeSwitches() async throws {
         let (client, bridge, envIDs) = try Self.makePairedClient(machineCount: 2)
         _ = try await client.loadWorkspaceSnapshot()
+        // Only the home machine dials on load (two-socket governor); connecting another one is an explicit user action.
+        _ = try await client.reconnectMachine(id: envIDs[1])
         for envID in envIDs {
             Self.connectEnv(envID, label: "Host \(envID)", bridge: bridge)
         }
@@ -1312,19 +1316,17 @@ final class LiveWave2CTransportThreadsPerfTests: XCTestCase {
         let sigNone = LiveGoatCoreClient.SingleShotSignal()
         XCTAssertFalse(client.enqueueBotHydration(envIDs: envIDs, fromConnect: false, completionSignal: sigNone))
 
-        // Advertise a remote Pool Hub so enqueueBotHydration schedules one Pen-safe `list_bots { machine }` RPC.
+        // Record a remote Pool Hub so enqueueBotHydration schedules one Pen-safe `list_bots { machine }` RPC. This goes
+        // to the catalog directly because a `host_status` frame starts the hydration by itself (checked below).
         let env1 = envIDs[0]
-        let sock1 = Self.socketID(for: env1, bridge: bridge)
-        client.frames.handleInboundFrame(
-            environmentID: env1,
-            socketID: sock1,
-            rawJSON: LiveGoatCoreClientProjections.encodeJSON([
+        func poolStatus(rosterRevision: Int) -> [String: Any] {
+            [
                 "type": "host_status",
-                "poolOwner": ["v": 1, "phase": "ready", "nodeId": "hub-remote-dedup", "generation": 1, "rosterRevision": 1],
+                "poolOwner": ["v": 1, "phase": "ready", "nodeId": "hub-remote-dedup", "generation": 1, "rosterRevision": rosterRevision],
                 "poolMain": ["nodeId": "hub-remote-dedup", "botId": "bot-hub-dedup"],
-            ]),
-            machineNameLookup: { $0 }
-        )
+            ]
+        }
+        XCTAssertTrue(client.frames.catalog.updatePoolOwner(from: poolStatus(rosterRevision: 1), environmentID: env1))
 
         let sig1 = LiveGoatCoreClient.SingleShotSignal()
         let started = client.enqueueBotHydration(envIDs: [env1], fromConnect: false, completionSignal: sig1)
@@ -1337,9 +1339,8 @@ final class LiveWave2CTransportThreadsPerfTests: XCTestCase {
 
         // Wait for the single remote Pool Hub `list_bots { machine }` RPC to hit the wire, then resolve it.
         let sig1Wait = Task { await sig1.wait() }
-        for _ in 0..<200 {
-            if bridge.recordedRPCs.contains(where: { $0.method == "list_bots" }) { break }
-            await Task.yield()
+        await waitUntilPolled("the Pool Hub list_bots request") {
+            bridge.recordedRPCs.contains(where: { $0.method == "list_bots" })
         }
         let remoteIdx = try XCTUnwrap(bridge.recordedRPCs.firstIndex(where: { $0.method == "list_bots" }))
         XCTAssertTrue(bridge.recordedRPCs[remoteIdx].paramsJSON.contains("\"machine\""))
@@ -1357,6 +1358,18 @@ final class LiveWave2CTransportThreadsPerfTests: XCTestCase {
         await client.waitForDrainIdle()
         await sig1Wait.value
         XCTAssertEqual(bridge.recordedRPCs.filter { $0.method == "list_bots" }.count, 1)
+
+        // A newer roster in a `host_status` frame starts exactly one more hydration without any caller asking.
+        bridge.emitInboundFrame(
+            environmentID: env1,
+            socketID: Self.socketID(for: env1, bridge: bridge),
+            rawJSON: LiveGoatCoreClientProjections.encodeJSON(poolStatus(rosterRevision: 2))
+        )
+        await waitUntilPolled("hydration for the new roster") {
+            bridge.recordedRPCs.filter { $0.method == "list_bots" }.count == 2
+        }
+        XCTAssertFalse(client.enqueueBotHydration(envIDs: [env1], fromConnect: false))
+        XCTAssertEqual(bridge.recordedRPCs.filter { $0.method == "list_bots" }.count, 2)
     }
 
     func testCGateP0SingleFlightReadRPCErrorAndEarlyCancelSafety() async throws {

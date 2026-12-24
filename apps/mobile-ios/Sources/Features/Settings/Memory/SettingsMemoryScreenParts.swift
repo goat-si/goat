@@ -4,17 +4,17 @@ import SwiftUI
 public enum SettingsMemoryScreenParts {
     public static func operationID() -> String { UUID().uuidString.lowercased() }
 
-    public static func failureMessage(_ error: any Error, fallback: String = "The request could not be completed.") -> String {
+    public static func failureMessage(_ error: any Error, fallback: String? = nil) -> String {
         let trimmed = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? fallback : trimmed
+        return trimmed.isEmpty ? fallback ?? GoatL10n.sourceText("The request could not be completed.") : trimmed
     }
 
     public static func scopeLabel(_ scope: GoatCoreLegacyMemoryScope) -> String {
         // packages/goat2-client/src/shared/memoryBrowsing.ts:36-38
         switch scope {
-        case .user: return "User"
-        case .project: return "Project"
-        case .thread: return "Thread"
+        case .user: return GoatL10n.sourceText("User")
+        case .project: return GoatL10n.sourceText("Project")
+        case .thread: return GoatL10n.sourceText("Thread")
         }
     }
 }
@@ -96,7 +96,7 @@ struct SettingsMemoryConfirmationModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content.alert(title, isPresented: $isPresented) {
-            Button("Cancel", role: .cancel) { isPresented = false }
+            Button(GoatL10n.sourceText("Cancel"), role: .cancel) { isPresented = false }
             Button(confirmLabel, role: .destructive) {
                 isPresented = false
                 onConfirm()

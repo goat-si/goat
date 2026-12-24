@@ -174,6 +174,7 @@ impl RelayFactory for Factory {
             parts.entitlements.clone(),
         ));
         Ok(BuiltRelay {
+            webhooks: None,
             service: self.core.clone(),
             admission: Arc::new(PerIp {
                 max: self.max_per_ip,

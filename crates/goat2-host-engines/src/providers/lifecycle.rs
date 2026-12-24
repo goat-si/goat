@@ -61,7 +61,7 @@ impl Providers {
         Arc::clone(
             self.lifecycle_gates
                 .lock()
-                .expect("lifecycle gates")
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .entry(driver.to_owned())
                 .or_default(),
         )
@@ -69,7 +69,10 @@ impl Providers {
 
     /// Whether `driver`'s CLI is being removed.
     pub(super) fn is_removing(&self, driver: &str) -> bool {
-        self.removing.lock().expect("removing").contains(driver)
+        self.removing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(driver)
     }
 
     /// The npm prefix of `driver`'s CLI when this host installed it and the check (`probe`) still finds
@@ -80,7 +83,7 @@ impl Providers {
         let recorded = self
             .managed
             .lock()
-            .expect("managed installs")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(driver)
             .cloned()?;
         (recorded == found).then_some(found)
@@ -129,7 +132,10 @@ impl Providers {
         }) else {
             return;
         };
-        let mut managed = self.managed.lock().expect("managed installs");
+        let mut managed = self
+            .managed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let changed = managed.insert(driver.to_owned(), prefix.clone()) != Some(prefix);
         if changed && settings::save_private(&self.managed_path, &*managed).is_err() {
             tracing::warn!(%driver, "the provider install record could not be saved");
@@ -147,7 +153,11 @@ impl Providers {
         let Some(recipe) = self.install_recipe(&instance, factory.as_ref()) else {
             return Err(ProviderRefusal::NotAvailable(NO_UPDATE.into()));
         };
-        let installed = (self.state.lock().expect("providers").probes)
+        let installed = (self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .probes)
             .get(instance_id)
             .is_some_and(|p| p.installed);
         if !installed {
@@ -202,7 +212,10 @@ impl Providers {
                 )));
             }
             let (running, probe, programs) = {
-                let state = self.state.lock().expect("providers");
+                let state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let running = (state.installs.get(&instance.driver))
                     .is_some_and(|s| install_running(&s.phase));
                 let programs: Vec<String> = (state.instances.iter())
@@ -227,7 +240,7 @@ impl Providers {
             }
             self.removing
                 .lock()
-                .expect("removing")
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .insert(instance.driver.clone());
             let removing = Removing {
                 set: &self.removing,
@@ -239,7 +252,10 @@ impl Providers {
             .await
             .map_err(ProviderRefusal::Internal)?;
         {
-            let mut managed = self.managed.lock().expect("managed installs");
+            let mut managed = self
+                .managed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if managed.remove(&instance.driver).is_some()
                 && settings::save_private(&self.managed_path, &*managed).is_err()
             {
@@ -291,6 +307,7 @@ impl Providers {
         callback_url: &str,
     ) -> Result<ProviderAuthState, ProviderRefusal> {
         let (instance, factory) = self.lookup(instance_id)?;
+        self.refuse_answer_during_check(instance_id, flow_id)?;
         // One credential change of the instance at a time ([Self::auth_gate]).
         let _change = self.auth_gate(instance_id).lock_owned().await;
         let completion_key = (instance_id.to_owned(), flow_id.to_owned());
@@ -376,9 +393,14 @@ impl Providers {
                 "the driver answered for another sign-in flow".into(),
             ));
         }
-        let stored = self.record_auth_if(host, instance_id, state.clone(), |current| {
+        let recorded = self.settle_sign_in(host, instance_id, state.clone(), |current| {
             current.is_some_and(|c| c.flow_id.as_deref() == Some(flow_id) && auth_running(&c.phase))
         })?;
+        // A check owns the flow's barrier and its re-probe from here.
+        if let Some(checking) = recorded.checking {
+            return Ok(checking);
+        }
+        let stored = recorded.stored;
         if recycles && (auth_terminal(&state.phase) || (!stored && acquired_here)) {
             let _ = self
                 .release_flow_auth_barrier(host, instance_id, Some(flow_id))
@@ -394,7 +416,11 @@ impl Providers {
             );
             self.reprobe_after_sign_in(host, instance_id);
         }
-        Ok(state)
+        Ok(if stored {
+            state
+        } else {
+            self.end_shown(instance_id, state)
+        })
     }
 
     /// Run a provider setup command (sign-in start, answer, pasted address, cancel; install, cancel,

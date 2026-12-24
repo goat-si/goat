@@ -1,12 +1,13 @@
 // HostClient layer 3: thread views and history pages, VCS reads, terminal opens, remote capability getters, agent cursors and browser tab owners.
 // The thread operations themselves live in @goat2/client threadCommands; this layer hands them its state and socket.
 import { acquireThreadWatch, attachmentUploadUrlAnswer, attachmentUploadUrlCommand, clearAllAgentCursors, clearBrowserOwners, clearThreadAgentCursors, closeThreadView, notifyThreadAgentCursor, planReadOlder, releaseThreadWatch, requestHistoryPage, requestVcs, subscribeAgentCursor, subscribeAgentCursorReset, subscribeBrowserOwners, subscribeThreadAgentCursor, threadAgentCursor, threadAgentCursors, uploadHttpBase, vcsAnswerValue, vcsRequestFrame, withThreadTarget, type AgentCursorRegistry, type BrowserOwnerRegistry, type ThreadTarget, type VcsAnswerValue, type VcsRequestInput, type VcsRequestType } from "../threadCommands.ts";
-import { dropToolOutput, emptyThread, expandFoldedTurn, foldedTurnsToLoad } from "../hostStore.ts";
+import { dropToolOutput, emptyThread, expandFoldedTurn, foldedTurnsToLoad, releaseOlderLines, type HostState } from "../hostStore.ts";
 import type { CommandBody, FrameOf } from "../wire.ts";
+import { remoteThreadOp, remoteThreadOpRefusal } from "@goat2/contracts-rs";
 import type { AgentCursorSnapshot, AttachmentUploadRequest, CheckpointRestoreAnswer, DiffFileContents, DiffList, DiffPatch, HostFrame, MachineRef, ThreadId } from "@goat2/contracts-rs";
 import { selectPrimaryDesktopAgentCursor } from "../agentCursor.ts";
 import { isRecoverableThreadViewError } from "../remoteThreadRecovery.ts";
-import { CHECKPOINT_RESTORE_REMOTE_MESSAGE, type AttachmentUploadUrlAnswer, type BrowserOwnerEvent } from "../threadCommands.ts";
+import { type AttachmentUploadUrlAnswer, type BrowserOwnerEvent } from "../threadCommands.ts";
 import { type AgentCursorFrameEvent, newId, CLOSED_THREADS_KEPT } from "../clientSharedTypes.ts";
 import { HostClientCommands } from "./commands.ts";
 import { readWithBusyRetry } from "../vcsReadGate.ts";
@@ -46,14 +47,51 @@ export abstract class HostClientThreads extends HostClientCommands {
       this.closedThreads = closed;
       const threads = { ...this.snapshot.state.threads, [threadId]: { ...t, subId: null } };
       // A closed thread receives no more output; reopening resubscribes and the host resends live text from offset 0.
-      let state = dropToolOutput(this.snapshot.state, threadId);
-      for (const id of evicted) {
-        this.discardStreamDrafts(id);
-        delete threads[id];
-        state = dropToolOutput(state, id);
-      }
-      this.setState({ ...state, threads });
+      this.setState(this.withoutThreads({ ...dropToolOutput(this.snapshot.state, threadId), threads }, evicted));
     };
+  }
+
+  /**
+   * Drops the lines of the oldest closed threads until `keep` of them are left, for a page that gives memory back. A thread a
+   * view shows stays, and so does one with history a reader loaded: its reader's place goes with releaseOlderLines first.
+   * While the host is away nothing goes: it could not send the lines again.
+   */
+  evictClosedThreads(keep: number): void {
+    const cut = this.closedThreads.length - Math.max(0, keep);
+    if (this.snapshot.connection !== "open" || cut <= 0) return;
+    const { threads } = this.snapshot.state;
+    const evicted = this.closedThreads.slice(0, cut).filter((id) => !this.watched.has(id) && !threads[id]?.loadedOlder);
+    if (evicted.length === 0) return;
+    this.closedThreads = this.closedThreads.filter((id) => !evicted.includes(id));
+    this.setState(this.withoutThreads(this.snapshot.state, evicted));
+  }
+
+  private withoutThreads(from: HostState, ids: readonly string[]): HostState {
+    if (ids.length === 0) return from;
+    let state = from;
+    const threads = { ...from.threads };
+    for (const id of ids) {
+      this.discardStreamDrafts(id);
+      delete threads[id];
+      state = dropToolOutput(state, id);
+    }
+    return { ...state, threads };
+  }
+
+  /**
+   * Drops the older lines a reader had loaded, once nobody reads them (hostStore.ts). "loading" while a page of them is on
+   * its way: nothing was dropped, and the caller asks again later. "none" when there was nothing to drop.
+   */
+  releaseOlderLines(threadId: string): "released" | "loading" | "none" {
+    this.flushStreamDrafts();
+    const next = releaseOlderLines(this.snapshot.state, threadId);
+    if (next !== this.snapshot.state) {
+      this.setState(next);
+      return "released";
+    }
+    const view = next.threads[threadId];
+    // The first page a reader asks for is on its way before any older line is held.
+    return view && (view.loadedOlder || view.pageReqId !== null || view.backfillReqId != null) ? "loading" : "none";
   }
 
   retryThreadView(threadId: string): void {
@@ -190,7 +228,7 @@ export abstract class HostClientThreads extends HostClientCommands {
   vcsDiffFileContents(input: VcsRequestInput<"vcs_diff_file_contents">): Promise<DiffFileContents> { return this.vcsRead("vcs_diff_file_contents", input); }
 
   /** Plans (`dryRun: true`, writes nothing) or applies restoring a thread's files to a checkpoint (`checkpoint_restore`,
-   * part 2-02 §3.1). Served for this machine's threads; a thread on another machine is refused before anything is sent. */
+   * part 2-02 §3.1). A thread on another machine needs a host with remoteConversationBranching; without it nothing is sent. */
   checkpointRestore(input: VcsRequestInput<"checkpoint_restore">): Promise<CheckpointRestoreAnswer> { return this.checkpointRequest("checkpoint_restore", input); }
 
   /** Brings back the files a checkpoint restore replaced (`checkpoint_redo`, part 2-02 §3.2); answers a new redoId. */
@@ -200,9 +238,12 @@ export abstract class HostClientThreads extends HostClientCommands {
   checkpointRestorePlan(): boolean | null { return this.hostFlags.checkpointRestorePlanSupported; }
 
   private checkpointRequest<T extends "checkpoint_restore" | "checkpoint_redo">(type: T, input: VcsRequestInput<T>): Promise<VcsAnswerValue<T>> {
-    if (this.resolveThreadTarget(input.threadId, undefined).machine) return Promise.reject(new Error(CHECKPOINT_RESTORE_REMOTE_MESSAGE));
-    // Large restores hash, store and rename many files; allow more than the 30 s diff-read timeout.
-    return this.vcsRead(type, input, Math.max(this.vcsTimeoutMs, 120_000));
+    const { machine } = this.resolveThreadTarget(input.threadId, input.machine);
+    const op = remoteThreadOp(type, this.remoteHostCapabilities());
+    if (machine && op?.remote === "unsupported") return Promise.reject(new Error(remoteThreadOpRefusal(op, machine.name || machine.nodeId)));
+    // Large restores hash, store and rename many files; allow more than the 30 s diff-read timeout. Another machine is
+    // dialed first (30 s) and then has 120 s of its own.
+    return this.vcsRead(type, input, Math.max(this.vcsTimeoutMs, machine ? 165_000 : 120_000));
   }
 
   /** Every diff read waits its turn in the gate of the machine that serves it and is asked again while that machine
@@ -266,6 +307,12 @@ export abstract class HostClientThreads extends HostClientCommands {
   botChatTabs(): boolean { return this.hostFlags.botChatTabs; }
   /** host_status.conversationBranching: in-thread conversation rewind and < 1/2 > turn branching. */
   conversationBranching(): boolean | null { return this.hostFlags.conversationBranchingSupported; }
+  /** host_status.multiAccountSettings: the host keeps each provider's default account, order and pauses and takes
+   * patch_provider_accounts; null before a status, false from an older host. */
+  multiAccountSettings(): boolean | null { return this.hostFlags.multiAccountSettingsSupported; }
+
+  /** host_status.remoteConversationBranching: rewind, branch switch and file restore of a thread on another machine. */
+  remoteConversationBranching(): boolean | null { return this.hostFlags.remoteConversationBranchingSupported; }
 
   /** Rewind the thread before `targetRunId` (optionally restoring workspace files and/or sending an edited prompt). */
   async rewindBranch(input: Omit<CommandBody<"rewind_branch">, "type">, clientRequestId?: string) {
@@ -286,8 +333,8 @@ export abstract class HostClientThreads extends HostClientCommands {
     };
   }
 
-  private get browserOwnerRegistry(): BrowserOwnerRegistry {
-    return { watchers: this.browserOwnerWatchers, owners: this.browserOwners, ready: this.browserOwnersReady };
+  protected get browserOwnerRegistry(): BrowserOwnerRegistry {
+    return { watchers: this.browserOwnerWatchers, owners: this.browserOwners, ready: this.browserOwnersReady, unreadable: this.browserOwnersUnreadable };
   }
 
   /** Subscribes to live agent_cursor frames without causing HostSnapshot re-renders. */

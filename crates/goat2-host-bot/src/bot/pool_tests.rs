@@ -1117,6 +1117,8 @@ mod issue_6135;
 
 #[path = "pool_6215_tests.rs"]
 mod issue_6215;
+#[path = "pool_proactive_tests.rs"]
+mod pool_proactive_tests;
 
 #[path = "pool_6312_tests.rs"]
 mod issue_6312;
@@ -1426,6 +1428,26 @@ async fn auto_hub_standby_is_off_until_a_person_turns_it_on_with_three_voters() 
 async fn auto_hub_standby_follows_the_chosen_list_whoever_leads() {
     let (_dirs, hosts) = solo_hosts(&["first", "second", "third", "alpha"]).await;
     crate::bot::auto_hub::standby_tests::chosen_list(&hosts).await;
+    for host in hosts.values() {
+        host.shutdown().await;
+        host.control_plane().shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn auto_hub_device_replacement_moves_the_hub_it_coordinates() {
+    let (_dirs, hosts) = solo_hosts(&["first", "second", "third"]).await;
+    crate::bot::auto_hub::replacement::tests::moves_the_hub_it_coordinates(&hosts).await;
+    for host in hosts.values() {
+        host.shutdown().await;
+        host.control_plane().shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn auto_hub_idle_passes_send_no_heartbeats() {
+    let (_dirs, hosts) = solo_hosts(&["first", "second", "third"]).await;
+    crate::bot::auto_hub::tests::idle_passes_send_no_heartbeats(&hosts).await;
     for host in hosts.values() {
         host.shutdown().await;
         host.control_plane().shutdown().await;

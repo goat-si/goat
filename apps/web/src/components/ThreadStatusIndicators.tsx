@@ -21,7 +21,7 @@ import {
   resolveThreadPullRequestBadge,
   type ThreadPullRequestBadge,
   visibleThreadPullRequests,
-} from "@goat2/client-runtime/thread-pull-requests";
+} from "@goat2/client/runtime/threadPullRequests";
 import { useRender } from "@base-ui/react/use-render";
 import { type AnimationEvent, type MouseEvent, type ReactElement } from "react";
 import { cn } from "../lib/utils";
@@ -32,7 +32,7 @@ import { linkedPullRequestDetailAtom, useSharedPullRequestSummary } from "../sta
 import { useThreadRunningTerminalIds } from "../state/terminalSessions";
 import { vcsEnvironment } from "../state/vcs";
 import { useUiStateStore } from "../uiStateStore";
-import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
+import { sourceControlClients } from "@goat2/client/runtime/sourceControlClients";
 import {
   pullRequestMatchesSearchQuery,
   resolveThreadLastVisitedAt,
@@ -152,7 +152,7 @@ export function linkedPullRequestSnapshotStatus(
 export {
   resolveThreadPullRequestBadge,
   type ThreadPullRequestBadge,
-} from "@goat2/client-runtime/thread-pull-requests";
+} from "@goat2/client/runtime/threadPullRequests";
 
 export interface ThreadPullRequestBadgePresentation {
   readonly Icon: PullRequestGlyphIcon;
@@ -394,9 +394,20 @@ export interface ThreadChangeRequestSnapshot {
   readonly linkedPullRequest?: ThreadLinkedPullRequest;
 }
 
-export const threadChangeRequestSnapshotsAtom = Atom.make<
-  ReadonlyMap<string, ThreadChangeRequestSnapshot>
->(new Map()).pipe(Atom.keepAlive, Atom.withLabel("sidebar:thread-change-request-snapshots"));
+/** Threads whose snapshot is kept, the last ones written. */
+export const MAX_THREAD_CHANGE_REQUEST_SNAPSHOTS = 256;
+
+type ThreadChangeRequestSnapshots = ReadonlyMap<string, ThreadChangeRequestSnapshot>;
+
+export const threadChangeRequestSnapshotsAtom = Atom.writable<ThreadChangeRequestSnapshots, ThreadChangeRequestSnapshots>(
+  () => new Map(),
+  (ctx, next) =>
+    ctx.setSelf(
+      next.size <= MAX_THREAD_CHANGE_REQUEST_SNAPSHOTS
+        ? next
+        : new Map([...next].slice(-MAX_THREAD_CHANGE_REQUEST_SNAPSHOTS)),
+    ),
+).pipe(Atom.keepAlive, Atom.withLabel("sidebar:thread-change-request-snapshots"));
 
 function sourceControlProvidersEqual(
   left: VcsStatusResult["sourceControlProvider"] | undefined,

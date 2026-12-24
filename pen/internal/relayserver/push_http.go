@@ -18,7 +18,7 @@ import (
 //
 //	PUT    /v1/push/devices/{deviceId}  phone registers or refreshes a token (body signed, pen-push/1 register)
 //	DELETE /v1/push/devices/{deviceId}  phone removes it (headers signed, pen-push/1 unregister)
-//	POST   /v1/push/notify              host rings the doorbell (body signed, pen-push/1 notify)
+//	POST   /v1/push/notify              host rings the doorbell (body signed, pen-push/1, /2 or /3 notify)
 //
 // Every request carries a relay entitlement (Authorization: Bearer or X-Pen-Entitlement) whose
 // accountId is the request's account, like account rooms. Notify needs a host-scoped entitlement
@@ -28,7 +28,8 @@ const (
 	pushDevicesPrefix   = "/v1/push/devices/"
 	pushNotifyPath      = "/v1/push/notify"
 	maxPushRegisterBody = 4 << 10
-	maxPushNotifyBody   = 8 << 10
+	// Sixteen sealed envelopes of the largest size fit.
+	maxPushNotifyBody = 64 << 10
 )
 
 // PushRegisterMessage is the byte string a phone signs for PUT /v1/push/devices/{deviceId}
@@ -111,9 +112,12 @@ type PushNotifyRequest struct {
 	ThreadID        string   `json:"threadId,omitempty"`
 	BotID           string   `json:"botId,omitempty"`
 	EnvironmentID   string   `json:"environmentId,omitempty"`
-	TsMs            int64    `json:"tsMs"`
-	PubKey          string   `json:"pubKey"`
-	Signature       string   `json:"signature"`
+	// SealedEnvelopes is present (even empty) for a sealed notify, which carries no kind, targets or routing ids.
+	SealedEnvelopes   *[]PushSealedEnvelope `json:"sealedEnvelopes,omitempty"`
+	WithheldDeviceIDs []string              `json:"withheldDeviceIds,omitempty"`
+	TsMs              int64                 `json:"tsMs"`
+	PubKey            string                `json:"pubKey"`
+	Signature         string                `json:"signature"`
 }
 
 type pushRegisterBody struct {
@@ -318,12 +322,23 @@ func (s *Server) handlePushRegister(w http.ResponseWriter, r *http.Request, devi
 		http.Error(w, "bad signature", http.StatusUnauthorized)
 		return
 	}
-	if status, msg := s.pushEntitlement(r, b.AccountID, signPub, false); status != 0 {
-		http.Error(w, msg, status)
-		return
+	var (
+		at  int64
+		err error
+	)
+	for {
+		// Read before the check: an account erased after it makes register refuse, and the entitlement is checked again.
+		erasures := s.Push.erasures.Load()
+		if status, msg := s.pushEntitlement(r, b.AccountID, signPub, false); status != 0 {
+			http.Error(w, msg, status)
+			return
+		}
+		at, err = s.Push.register(pushRegistration{account: b.AccountID, device: deviceID, platform: b.Platform, env: b.Environment,
+			token: b.PushToken, owner: string(signPub), tsMs: b.TS, erasures: erasures})
+		if !errors.Is(err, errPushErased) {
+			break
+		}
 	}
-	at, err := s.Push.register(pushRegistration{account: b.AccountID, device: deviceID, platform: b.Platform, env: b.Environment,
-		token: b.PushToken, owner: string(signPub), tsMs: b.TS})
 	if err != nil {
 		pushRegistryStatus(w, err)
 		return
@@ -384,6 +399,10 @@ func (s *Server) handlePushNotify(w http.ResponseWriter, r *http.Request) {
 	var q PushNotifyRequest
 	if err := strictjson.Unmarshal(raw, &q); err != nil {
 		http.Error(w, "malformed body", http.StatusBadRequest)
+		return
+	}
+	if q.SealedEnvelopes != nil || q.WithheldDeviceIDs != nil {
+		s.handleSealedNotify(w, r, q)
 		return
 	}
 	if !ValidAccountID(q.AccountID) || !validPushEventID(q.EventID) || !ValidPushKind(q.Kind) {

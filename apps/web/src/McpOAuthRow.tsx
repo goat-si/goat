@@ -3,9 +3,12 @@
 // host on loopback; for another machine's server that host opens a listener for that sign-in alone and
 // hands the answer to that machine, which keeps the tokens. Too many such sign-ins waiting at once are refused.
 import type { MachineRef, McpOAuthConnection } from "@goat2/contracts-rs";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { hasDesktopOpener, openInDesktopBrowser } from "./auth/browserTab.ts";
+import { writeClipboardText } from "./bot-home/useCopyFeedback.ts";
+import { useDeadlinePassed } from "./hooks/useDeadline.ts";
 import { useWebT, type WebTranslationKey } from "./i18n/index.ts";
+import { deadlineAfter } from "./lib/clock.ts";
 import {
   sharedMcpOAuthStore,
   systemBrowser,
@@ -48,40 +51,73 @@ function storeOrDefault(store: McpOAuthStore | undefined, machine: MachineRef | 
   return sharedMcpOAuthStore(systemBrowser, machine?.nodeId);
 }
 
+const COPIED_MS = 2_000;
+
+/**
+ * Copies one text and says how it went. "copied" passes after two seconds; "failed" stays until the next try, so a
+ * refused or missing clipboard is not missed. Both belong to the text they were about: another text starts clean.
+ */
+export function useCopyStatus(text: string | null): {
+  readonly copied: boolean;
+  readonly failed: boolean;
+  readonly copy: () => void;
+} {
+  const [result, setResult] = useState<{ readonly text: string; readonly ok: boolean; readonly until: number } | null>(null);
+  const shown = result !== null && result.text === text ? result : null;
+  const expired = useDeadlinePassed(shown?.ok ? shown.until : null);
+  const latest = useRef(0);
+  const copy = () => {
+    if (text === null) return;
+    const request = ++latest.current;
+    // Taken down first, so a second failure is shown and announced again.
+    if (shown?.ok === false) setResult(null);
+    const settle = (ok: boolean) => {
+      if (latest.current === request) setResult({ text, ok, until: deadlineAfter(COPIED_MS) });
+    };
+    try {
+      writeClipboardText(text).then(() => settle(true), () => settle(false));
+    } catch {
+      settle(false);
+    }
+  };
+  return { copied: shown?.ok === true && !expired, failed: shown?.ok === false, copy };
+}
+
 /**
  * The browser did not open the sign-in page (#5572): a real link to it (a link the person clicks opens even where
  * scripted tabs are blocked; the desktop app hands it to the OS browser) and a copy of its address.
  */
 function BrowserDidNotOpen({ url }: { readonly url: string }) {
   const t = useWebT();
-  const [copied, setCopied] = useState(false);
-  const copy = () => {
-    void navigator.clipboard
-      ?.writeText(url)
-      .then(() => setCopied(true))
-      .catch(() => setCopied(false));
-  };
+  const { copied, failed, copy } = useCopyStatus(url);
   return (
-    <span role="alert" data-mcp-oauth-browser-failed="" className="mt-1.5 block">
-      <span className="block text-destructive">{t("settings.skillsMcp.oauth.browserFailed")}</span>
-      <span className="mt-1.5 flex items-center gap-2">
-        <Button
-          size="xs"
-          variant="outline"
-          render={<a href={url} target="_blank" rel="noopener noreferrer" />}
-          onClick={(event) => {
-            if (!hasDesktopOpener()) return;
-            event.preventDefault();
-            void openInDesktopBrowser(url);
-          }}
-        >
-          {t("settings.skillsMcp.oauth.openPage")}
-        </Button>
-        <Button size="xs" variant="outline" onClick={copy}>
-          {copied ? t("settings.skillsMcp.copied") : t("settings.skillsMcp.oauth.copyLink")}
-        </Button>
+    <>
+      <span role="alert" data-mcp-oauth-browser-failed="" className="mt-1.5 block">
+        <span className="block text-destructive">{t("settings.skillsMcp.oauth.browserFailed")}</span>
+        <span className="mt-1.5 flex items-center gap-2">
+          <Button
+            size="xs"
+            variant="outline"
+            render={<a href={url} target="_blank" rel="noopener noreferrer" />}
+            onClick={(event) => {
+              if (!hasDesktopOpener()) return;
+              event.preventDefault();
+              void openInDesktopBrowser(url);
+            }}
+          >
+            {t("settings.skillsMcp.oauth.openPage")}
+          </Button>
+          <Button size="xs" variant="outline" onClick={copy}>
+            {copied ? t("settings.skillsMcp.copied") : t("settings.skillsMcp.oauth.copyLink")}
+          </Button>
+        </span>
       </span>
-    </span>
+      {failed ? (
+        <span role="alert" data-mcp-oauth-copy-failed="" className="mt-1.5 block text-destructive">
+          {t("settings.skillsMcp.copyFailed")}
+        </span>
+      ) : null}
+    </>
   );
 }
 

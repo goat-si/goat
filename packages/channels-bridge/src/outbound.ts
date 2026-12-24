@@ -1,5 +1,6 @@
 import { authenticateHostRequest, type AuthRuntime } from "./auth.ts";
 import { isRecord, jsonResponse, parseJsonBody, readStringField } from "./crypto.ts";
+import { discordId } from "./discordTools.ts";
 import { BridgeError, type Env, type Platform } from "./types.ts";
 
 const MAX_OUTBOUND_JSON_BYTES = 64 * 1024;
@@ -31,12 +32,40 @@ const TELEGRAM_BINARY_FIELDS = [
 
 const TELEGRAM_ALLOWED_METHODS = new Set([
   "sendMessage",
+  "sendMessageDraft",
   "editMessageText",
   "deleteMessage",
   "sendChatAction",
   "answerCallbackQuery",
   "getManagedBotToken",
 ]);
+
+// `can_stop` stays out: its button answers with an update the bridge does not route, so it would do nothing.
+const TELEGRAM_DRAFT_FIELDS: Readonly<Record<string, (value: unknown) => boolean>> = {
+  chat_id: () => true, // Always replaced with the verified chat.
+  draft_id: (value) => Number.isSafeInteger(value) && value !== 0,
+  text: (value) => typeof value === "string",
+  message_thread_id: (value) => Number.isSafeInteger(value) && Number(value) > 0,
+  parse_mode: (value) => typeof value === "string",
+  entities: (value) => Array.isArray(value),
+};
+
+/** Drafts exist only in private chats, whose ids are positive numbers. */
+function assertTelegramDraft(chatId: string, payload: Record<string, unknown>): void {
+  if (!/^[1-9]\d*$/.test(chatId)) {
+    throw new BridgeError(400, "invalid_draft_chat", "sendMessageDraft is only supported in private chats");
+  }
+  const refused = Object.keys(payload).find(
+    (key) => !Object.hasOwn(TELEGRAM_DRAFT_FIELDS, key) || !TELEGRAM_DRAFT_FIELDS[key]?.(payload[key]),
+  );
+  if (refused !== undefined || payload["draft_id"] === undefined) {
+    throw new BridgeError(
+      400,
+      "invalid_draft_request",
+      `sendMessageDraft has a missing, malformed or unsupported field '${refused ?? "draft_id"}'`,
+    );
+  }
+}
 
 /** Builds a Telegram Bot API 9.6 `ReplyKeyboardMarkup` with a `KeyboardButtonRequestManagedBot` button. */
 function buildManagedBotRequestMarkup(params: {
@@ -190,6 +219,25 @@ async function verifyDiscordChannelBelongsToGuild(
 
 const DISCORD_INTERACTION_TOKEN_RE = /^[A-Za-z0-9._-]{16,512}$/;
 
+/** The webhook calls that act on one interaction. Discord authenticates them by the interaction token alone. */
+const DISCORD_INTERACTION_CALLS = new Map<
+  string,
+  { readonly method: "PATCH" | "POST" | "DELETE"; readonly path: string }
+>([
+  ["edit_interaction_original", { method: "PATCH", path: "/messages/@original" }],
+  ["delete_interaction_original", { method: "DELETE", path: "/messages/@original" }],
+  ["send_interaction_followup", { method: "POST", path: "" }],
+]);
+
+async function readUpstreamJson(response: Response): Promise<unknown> {
+  const text = await response.text();
+  try {
+    return text.length > 0 ? JSON.parse(text) : null;
+  } catch {
+    return null;
+  }
+}
+
 function scrubSecrets(raw: string, secrets: readonly string[]): string {
   let out = raw;
   for (const s of secrets) {
@@ -225,6 +273,42 @@ function discordFailure(response: Response, body: unknown, secrets: readonly str
   );
 }
 
+/**
+ * Null when GOAT's own bot wrote the message. Otherwise the answer to give back instead of deleting: a server can let the
+ * shared bot delete anyone's messages, and a host must never reach those.
+ */
+async function refuseForeignDiscordMessage(
+  messageUrl: string,
+  channelId: string,
+  messageId: string,
+  clientId: string,
+  botToken: string,
+  runtime: AuthRuntime,
+): Promise<Response | null> {
+  const response = await runtime.fetch(messageUrl, {
+    method: "GET",
+    headers: { authorization: `Bot ${botToken}`, accept: "application/json" },
+  });
+  const message = await readUpstreamJson(response);
+  if (!response.ok) {
+    return discordFailure(response, message, [botToken]);
+  }
+  const author = isRecord(message) && isRecord(message["author"]) ? message["author"]["id"] : undefined;
+  if (
+    !isRecord(message) ||
+    message["id"] !== messageId ||
+    (message["channel_id"] !== undefined && message["channel_id"] !== channelId) ||
+    typeof author !== "string"
+  ) {
+    throw new BridgeError(502, "invalid_discord_message", "Discord returned an unreadable message");
+  }
+  // A bot's user id is its application id.
+  if (author !== clientId) {
+    throw new BridgeError(403, "message_not_owned", "GOAT deletes only its own Discord messages");
+  }
+  return null;
+}
+
 export async function handleDiscordOutboundSend(
   request: Request,
   env: Env,
@@ -243,10 +327,8 @@ export async function handleDiscordOutboundSend(
   const guildId = readStringField(body, "guildId")?.trim() ?? "";
   const externalScopeId = readStringField(body, "externalScopeId")?.trim() ?? "";
 
-  if (
-    action === "edit_interaction_original" ||
-    action === "send_interaction_followup"
-  ) {
+  const interactionCall = DISCORD_INTERACTION_CALLS.get(action);
+  if (interactionCall !== undefined) {
     const clientId = env.DISCORD_CLIENT_ID?.trim() ?? "";
     if (clientId.length === 0) {
       throw new BridgeError(503, "discord_unconfigured", "DISCORD_CLIENT_ID is not configured");
@@ -293,31 +375,22 @@ export async function handleDiscordOutboundSend(
 
     const encodedClient = encodeURIComponent(clientId);
     const encodedToken = encodeURIComponent(interactionToken);
-    const targetUrl =
-      action === "edit_interaction_original"
-        ? `https://discord.com/api/v10/webhooks/${encodedClient}/${encodedToken}/messages/@original`
-        : `https://discord.com/api/v10/webhooks/${encodedClient}/${encodedToken}`;
-    const method: "PATCH" | "POST" = action === "edit_interaction_original" ? "PATCH" : "POST";
-
     // Discord interaction webhooks authenticate solely via interactionToken; omit Authorization: Bot.
-    const upstreamResp = await runtime.fetch(targetUrl, {
-      method,
-      headers: {
-        "content-type": "application/json",
-      },
-      body: JSON.stringify(payload),
-    });
+    const upstreamResp = await runtime.fetch(
+      `https://discord.com/api/v10/webhooks/${encodedClient}/${encodedToken}${interactionCall.path}`,
+      interactionCall.method === "DELETE"
+        ? { method: "DELETE" }
+        : {
+            method: interactionCall.method,
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(payload),
+          },
+    );
 
     if (upstreamResp.status === 204) {
       return jsonResponse({ ok: true });
     }
-    const text = await upstreamResp.text();
-    let parsed: unknown = null;
-    try {
-      parsed = text.length > 0 ? JSON.parse(text) : null;
-    } catch {
-      parsed = null;
-    }
+    const parsed = await readUpstreamJson(upstreamResp);
     if (!upstreamResp.ok) {
       return discordFailure(upstreamResp, parsed, [interactionToken, env.DISCORD_BOT_TOKEN?.trim() ?? ""]);
     }
@@ -345,12 +418,18 @@ export async function handleDiscordOutboundSend(
     );
   }
 
+  const messageId = readStringField(body, "messageId")?.trim() ?? "";
+  // A ".." segment would turn deleting a message into deleting its channel.
+  if (action === "delete_message" && (!discordId(channelId) || !discordId(messageId))) {
+    throw new BridgeError(400, "invalid_target", "delete_message requires Discord ids for channelId and messageId");
+  }
+
   await assertHostOwnsScope(env, "discord", guildId, identity.accountId, identity.nodeId);
   await verifyDiscordChannelBelongsToGuild(env, botToken, channelId, guildId, runtime);
 
   const encodedChannel = encodeURIComponent(channelId);
   let targetUrl: string;
-  let method: "POST" | "PATCH" | "PUT" = "POST";
+  let method: "POST" | "PATCH" | "PUT" | "DELETE" = "POST";
   let upstreamBody: string | undefined;
 
   if (action === "typing") {
@@ -375,8 +454,16 @@ export async function handleDiscordOutboundSend(
     }
     targetUrl = `https://discord.com/api/v10/channels/${encodedChannel}/messages`;
     upstreamBody = JSON.stringify(payload);
+  } else if (action === "delete_message") {
+    const clientId = env.DISCORD_CLIENT_ID?.trim() ?? "";
+    if (clientId.length === 0) {
+      throw new BridgeError(503, "discord_unconfigured", "DISCORD_CLIENT_ID is not configured");
+    }
+    targetUrl = `https://discord.com/api/v10/channels/${channelId}/messages/${messageId}`;
+    method = "DELETE";
+    const refusal = await refuseForeignDiscordMessage(targetUrl, channelId, messageId, clientId, botToken, runtime);
+    if (refusal !== null) return refusal;
   } else if (action === "edit_message") {
-    const messageId = readStringField(body, "messageId")?.trim() ?? "";
     if (messageId.length === 0) {
       throw new BridgeError(400, "missing_message_id", "messageId is required for edit_message");
     }
@@ -389,7 +476,6 @@ export async function handleDiscordOutboundSend(
       ...(Array.isArray(body["components"]) ? { components: body["components"] } : {}),
     });
   } else if (action === "add_reaction") {
-    const messageId = readStringField(body, "messageId")?.trim() ?? "";
     const emoji = readStringField(body, "emoji")?.trim() ?? "";
     if (messageId.length === 0 || emoji.length === 0) {
       throw new BridgeError(400, "missing_reaction_params", "messageId and emoji are required");
@@ -412,13 +498,7 @@ export async function handleDiscordOutboundSend(
   if (upstreamResp.status === 204) {
     return jsonResponse({ ok: true });
   }
-  const text = await upstreamResp.text();
-  let parsed: unknown = null;
-  try {
-    parsed = text.length > 0 ? JSON.parse(text) : null;
-  } catch {
-    parsed = null;
-  }
+  const parsed = await readUpstreamJson(upstreamResp);
   if (!upstreamResp.ok) {
     return discordFailure(upstreamResp, parsed, [botToken]);
   }
@@ -480,6 +560,10 @@ export async function handleTelegramOutboundSend(
 
   const payloadRaw = isRecord(body["payload"]) ? body["payload"] : {};
   rejectBinaryFields(payloadRaw, TELEGRAM_BINARY_FIELDS);
+
+  if (method === "sendMessageDraft") {
+    assertTelegramDraft(chatId, payloadRaw);
+  }
 
   const upstreamPayload: Record<string, unknown> = { ...payloadRaw };
   if (method === "sendMessage" && isRecord(upstreamPayload["managed_bot_request"])) {

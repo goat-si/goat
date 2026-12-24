@@ -97,6 +97,8 @@ struct ThreadParsedPage {
     let inheritedSegments: [[String: Any]]
     let inheritedNextCursor: [String: Any]?
     let inheritedStatus: String?
+    /// The page is empty because the machine cannot decode its lines, not because the thread is.
+    let isUndecodable: Bool
 
     init(
         lines: [[String: Any]],
@@ -107,7 +109,8 @@ struct ThreadParsedPage {
         providerSlashCommands: [ComposerProviderSlashCommand] = [],
         inheritedSegments: [[String: Any]] = [],
         inheritedNextCursor: [String: Any]? = nil,
-        inheritedStatus: String? = nil
+        inheritedStatus: String? = nil,
+        isUndecodable: Bool = false
     ) {
         self.lines = lines
         self.hasMore = hasMore
@@ -118,6 +121,7 @@ struct ThreadParsedPage {
         self.inheritedSegments = inheritedSegments
         self.inheritedNextCursor = inheritedNextCursor
         self.inheritedStatus = inheritedStatus
+        self.isUndecodable = isUndecodable
     }
 
     static var empty: ThreadParsedPage {
@@ -152,6 +156,11 @@ public enum ThreadHistoryPageMerger {
         public let inheritedSegments: [[String: Any]]
         public let inheritedNextCursor: [String: Any]?
         public let inheritedStatus: String?
+        /// The host counts lines it cannot decode toward a page but does not send them, so a page can be empty with more before it.
+        public let isUndecodable: Bool
+
+        /// The host cannot read the thread this one was forked from.
+        var isParentUnavailable: Bool { inheritedStatus == "incomplete" && inheritedNextCursor == nil && inheritedSegments.isEmpty }
 
         public init(
             lines: [[String: Any]],
@@ -163,7 +172,8 @@ public enum ThreadHistoryPageMerger {
             providerSlashCommands: [ComposerProviderSlashCommand] = [],
             inheritedSegments: [[String: Any]] = [],
             inheritedNextCursor: [String: Any]? = nil,
-            inheritedStatus: String? = nil
+            inheritedStatus: String? = nil,
+            isUndecodable: Bool = false
         ) {
             self.lines = lines
             self.hasMore = hasMore
@@ -175,6 +185,7 @@ public enum ThreadHistoryPageMerger {
             self.inheritedSegments = inheritedSegments
             self.inheritedNextCursor = inheritedNextCursor
             self.inheritedStatus = inheritedStatus
+            self.isUndecodable = isUndecodable
         }
     }
 
@@ -234,7 +245,8 @@ public enum ThreadHistoryPageMerger {
             providerSlashCommands: slashCommands,
             inheritedSegments: inheritedSegments,
             inheritedNextCursor: inheritedNextCursor,
-            inheritedStatus: inheritedStatus
+            inheritedStatus: inheritedStatus,
+            isUndecodable: lines.isEmpty && hasMore && inheritedSegments.isEmpty && inheritedNextCursor == nil
         )
     }
 

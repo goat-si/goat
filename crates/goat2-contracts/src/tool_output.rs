@@ -33,8 +33,9 @@ use std::sync::LazyLock;
 
 use serde_json::{Map, Value, json};
 
+use crate::card::ThreadKind;
 use crate::serde_util::is_ecmascript_whitespace;
-use crate::tool_output_meta::CompactToolOutput;
+use crate::tool_output_meta::{CompactThreadEntry, CompactToolOutput};
 
 /// v1 MAX_METADATA_BYTES (toolOutput.ts:21): the most compact metadata a tool item keeps (the
 /// contract's one constant).
@@ -489,6 +490,46 @@ pub fn compact_tool_output(value: Option<&Value>) -> Option<Box<CompactToolOutpu
     serde_json::from_value(compact_dynamic_tool_output(value)?)
         .ok()
         .map(Box::new)
+}
+
+/// GOAT 2: the thread a `thread.send` reached and what it was told, as the result names them, or None
+/// for a failed, unreadable or older result (one that names only ids). The caller checks that the
+/// call is GOAT's own (`is_thread_send_tool_call`). Labels and preview are as the result wrote them:
+/// the thread store removes secrets and shortens them before a line keeps them.
+pub fn thread_send_entry(output: &Value) -> Option<CompactThreadEntry> {
+    let mut budget = Budget {
+        remaining_bytes: MAX_PARSED_BYTES,
+        remaining_nodes: MAX_ENVELOPE_NODES,
+        exceeded: false,
+    };
+    let result = read_result(Some(output), &mut budget, 0);
+    if result.failed || budget.exceeded {
+        return None;
+    }
+    let data = result.data?;
+    let text = |key: &str| as_str(data.get(key)).map(str::to_owned);
+    let entry = CompactThreadEntry {
+        thread_id: Some(bounded_id(data.get("threadId"))?),
+        status: None,
+        host: machine_name(data.get("host")),
+        peer_node_id: bounded_id(data.get("peerNodeId")),
+        message_id: bounded_id(data.get("messageId")),
+        title: text("title"),
+        thread_kind: data
+            .get("targetKind")
+            .and_then(|kind| serde_json::from_value::<ThreadKind>(kind.clone()).ok())
+            .filter(ThreadKind::is_known),
+        bot_id: bounded_id(data.get("targetBotId")),
+        bot_name: text("targetBotName"),
+        message_preview: text("messagePreview"),
+        extra: Default::default(),
+    };
+    (entry.title.is_some()
+        || entry.thread_kind.is_some()
+        || entry.bot_id.is_some()
+        || entry.bot_name.is_some()
+        || entry.message_preview.is_some())
+    .then_some(entry)
 }
 
 fn single_line_bounded(value: Option<&Value>, max_chars: usize) -> Option<String> {

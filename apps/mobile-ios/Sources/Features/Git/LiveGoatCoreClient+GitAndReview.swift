@@ -45,6 +45,10 @@ final class LiveReviewCommentDraftStore: @unchecked Sendable {
 extension LiveGoatCoreClient {
     // MARK: - Helpers
 
+    /// Git work that can move many files or reach the network. The host keeps going after 15 seconds, so a shorter
+    /// limit here reports a failure for work that then succeeds.
+    static let slowGitTimeoutMs: UInt64 = 120_000
+
     struct GitThreadContext: Sendable {
         let transportEnvID: String
         let logicalEnvID: String
@@ -85,7 +89,7 @@ extension LiveGoatCoreClient {
         )
     }
 
-    private func performGitRPC(
+    func performGitRPC(
         ctx: GitThreadContext,
         method: String,
         payload: [String: Any],
@@ -172,79 +176,20 @@ extension LiveGoatCoreClient {
 
     // MARK: - Thread Review
 
-    private static let reviewPatchFileCap = 50
-
+    /// The uncommitted diff with its first files, and every turn the host has a checkpoint for. A turn's own diff is
+    /// read when it is opened (loadTurnReviewSection), the branch diff by loadBranchReviewSection.
     public func loadThreadReview(thread: GoatThreadRef) async throws -> ThreadReviewSnapshot {
         let ctx = try resolveGitThreadContext(thread)
         let status = try? await loadThreadGitStatus(thread: thread)
-        let rawDiff = try await performGitRPC(
-            ctx: ctx,
-            method: "vcs_diff",
-            payload: [
-                "threadId": ctx.rawThreadID,
-                "scope": "uncommitted",
-            ],
-            clientRequestID: nil
-        )
-        let diffRoot = LiveGoatCoreClientProjections.parseJSONObject(rawDiff) ?? [:]
-        // `HostFrame::VcsDiff` (`crates/goat2-contracts/src/subscribe/host_frame_vcs_runtime.rs:24-37`)
-        // nests `DiffList` inside `diffRoot["diff"]`.
-        let diffObj = (diffRoot["diff"] as? [String: Any]) ?? diffRoot
-        let rawFiles = (diffObj["files"] as? [[String: Any]]) ?? []
-        let fileStats: [ThreadReviewFileStat] = rawFiles.compactMap { dict in
-            guard let path = (dict["path"] as? String) ?? (dict["newPath"] as? String), !path.isEmpty else {
-                return nil
-            }
-            return ThreadReviewFileStat(
-                path: path,
-                additions: (dict["additions"] as? Int) ?? (dict["insertions"] as? Int) ?? 0,
-                deletions: (dict["deletions"] as? Int) ?? 0
-            )
-        }
-        var patchText: String? = diffObj["patch"] as? String
-        var patchTruncated = fileStats.count > Self.reviewPatchFileCap
-        if patchText == nil, !fileStats.isEmpty,
-           let fromRef = diffObj["from"] as? String,
-           let toRef = diffObj["to"] as? String {
-            let rawPatch = try await performGitRPC(
-                ctx: ctx,
-                method: "vcs_patch",
-                payload: [
-                    "threadId": ctx.rawThreadID,
-                    "from": fromRef,
-                    "to": toRef,
-                    "paths": Array(fileStats.prefix(Self.reviewPatchFileCap).map(\.path)),
-                ],
-                clientRequestID: nil
-            )
-            if let patchRoot = LiveGoatCoreClientProjections.parseJSONObject(rawPatch) {
-                // `HostFrame::VcsPatch` nests `DiffPatch` (`{ patch: String, truncated: Bool }`) inside `patchRoot["patch"]`.
-                if let nestedPatch = patchRoot["patch"] as? [String: Any] {
-                    patchText = nestedPatch["patch"] as? String
-                    if (nestedPatch["truncated"] as? Bool) == true {
-                        patchTruncated = true
-                    }
-                } else {
-                    patchText = (patchRoot["patch"] as? String) ?? (patchRoot["diff"] as? String)
-                    if (patchRoot["truncated"] as? Bool) == true {
-                        patchTruncated = true
-                    }
-                }
-            }
-        }
-        var sections: [ThreadReviewSectionPayload] = []
-        if !fileStats.isEmpty || (patchText?.isEmpty == false) {
-            sections.append(ThreadReviewSectionPayload(
-                id: "working-tree",
-                kind: .workingTree,
-                title: "Working tree",
-                subtitle: status?.refName,
-                diff: patchText,
-                diffHash: diffObj["diffHash"] as? String,
-                files: fileStats,
-                truncated: ((diffObj["truncated"] as? Bool) ?? false) || patchTruncated,
-                baseRef: diffObj["from"] as? String,
-                headRef: diffObj["to"] as? String
+        let root = try await performThreadDiffRPC("vcs_diff", context: ctx, payload: ["scope": "uncommitted"])
+        let list = ThreadDiffList(root: root)
+        // RN puts the turns first, newest on top (reviewModel.ts buildReviewSectionItems).
+        var sections = list.turns.filter { $0.status == "ready" }.sorted { $0.turn > $1.turn }
+            .map { ThreadReviewSectionPayload.turnPlaceholder($0, fileCount: $0.fileCount) }
+        if !list.files.isEmpty || list.inlinePatch?.isEmpty == false {
+            sections.append(try await reviewSection(
+                id: "working-tree", kind: .workingTree, title: "Working tree", subtitle: status?.refName,
+                list: list, context: ctx
             ))
         }
         let envLabel = ctx.remoteMachine?.name
@@ -261,7 +206,8 @@ extension LiveGoatCoreClient {
             pendingReviewCommentCount: pendingCount,
             isEnvironmentConnected: (try? requireAttachedSocket(for: ctx.transportEnvID)) != nil,
             environmentLabel: envLabel,
-            gitStatus: status
+            gitStatus: status,
+            pendingTurns: list.turns.filter { $0.status != "ready" }
         )
     }
 
@@ -270,16 +216,21 @@ extension LiveGoatCoreClient {
     }
 
     /// Appends the review comment (and any image attachments) directly into `ComposerDraftStore.live`
-    /// for the thread so the live composer displays, persists, and sends them on submit.
+    /// for the thread so the live composer displays, persists, and sends them on submit. The draft lives on this phone,
+    /// so this works without a connection. It never sends a message or a pull request review (P0-03).
     public func appendReviewCommentDraft(
         thread: GoatThreadRef,
         formattedComment: String,
         attachments: [ThreadReviewCommentImageAttachment]
     ) async throws {
-        let ctx = try resolveGitThreadContext(thread)
-        _ = try requireAttachedSocket(for: ctx.transportEnvID)
-        let scoped = HostScopedThreadID.format(environmentID: ctx.logicalEnvID, threadID: ctx.rawThreadID)
-        let draftKey = ComposerDraftStore.key(environmentID: ctx.logicalEnvID, threadID: scoped)
+        let environmentID: String
+        if let named = ThreadReviewSavedComments.environmentID(of: thread) {
+            environmentID = named
+        } else {
+            environmentID = try resolveGitThreadContext(thread).logicalEnvID
+        }
+        let rawThreadID = HostScopedThreadID.rawThreadID(from: thread.threadId)
+        let draftKey = ThreadReviewSavedComments.draftKey(environmentID: environmentID, rawThreadID: rawThreadID)
         let existing = ComposerDraftStore.live.draft(for: draftKey)
         let existingText = existing?.text ?? ""
         let trimmedExisting = existingText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -312,11 +263,11 @@ extension LiveGoatCoreClient {
         )
         ComposerDraftStore.live.postDraftChange(for: draftKey)
         LiveReviewCommentDraftStore.shared.append(
-            environmentID: ctx.logicalEnvID,
-            rawThreadID: ctx.rawThreadID,
+            environmentID: environmentID,
+            rawThreadID: rawThreadID,
             comment: formattedComment
         )
-        notifyThreadChanged(environmentID: ctx.logicalEnvID, rawThreadID: ctx.rawThreadID)
+        notifyThreadChanged(environmentID: environmentID, rawThreadID: rawThreadID)
     }
 
     // MARK: - Thread Git Status, Branches & Actions
@@ -345,6 +296,10 @@ extension LiveGoatCoreClient {
     }
 
     public func loadThreadGitBranches(thread: GoatThreadRef, cursor: String?) async throws -> ThreadGitBranchPage {
+        try await loadThreadGitBranches(thread: thread, query: nil, cursor: cursor)
+    }
+
+    func loadThreadGitBranches(thread: GoatThreadRef, query: String?, cursor: String?) async throws -> ThreadGitBranchPage {
         let ctx = try resolveGitThreadContext(thread)
         var payload: [String: Any] = [
             "cwd": ctx.cwd,
@@ -354,6 +309,7 @@ extension LiveGoatCoreClient {
         if let cursor, let numeric = UInt32(cursor) {
             payload["cursor"] = Int(numeric)
         }
+        if let query, !query.isEmpty { payload["query"] = String(query.prefix(256)) }
         let raw = try await performGitRPC(
             ctx: ctx,
             method: "list_refs",
@@ -407,6 +363,7 @@ extension LiveGoatCoreClient {
         if let paths = input.filePaths, !paths.isEmpty {
             payload["filePaths"] = paths
         }
+        if let draft = input.pullRequest { payload.merge(draft.wireFields) { _, new in new } }
         let progressToken: UUID? = onProgress.map { callback in
             frames.botSettings.gitProgress.register(environmentID: ctx.transportEnvID, cwd: ctx.cwd) { event in
                 Task { @MainActor in callback(event) }
@@ -421,7 +378,7 @@ extension LiveGoatCoreClient {
             ctx: ctx,
             method: "git_run_action",
             payload: payload,
-            timeoutMs: 120_000
+            timeoutMs: Self.slowGitTimeoutMs
         )
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
         let actionObj = (root["gitAction"] as? [String: Any]) ?? root
@@ -473,7 +430,8 @@ extension LiveGoatCoreClient {
                 "threadId": ctx.rawThreadID,
                 "branch": branchName,
                 "checkout": true,
-            ]
+            ],
+            timeoutMs: Self.slowGitTimeoutMs
         )
         return try await loadThreadGitStatus(thread: thread)
     }
@@ -487,7 +445,8 @@ extension LiveGoatCoreClient {
                 "cwd": ctx.cwd,
                 "threadId": ctx.rawThreadID,
                 "branch": branchName,
-            ]
+            ],
+            timeoutMs: Self.slowGitTimeoutMs
         )
         return try await loadThreadGitStatus(thread: thread)
     }
@@ -510,7 +469,8 @@ extension LiveGoatCoreClient {
         _ = try await performGitRPC(
             ctx: ctx,
             method: "handoff_worktree",
-            payload: payload
+            payload: payload,
+            timeoutMs: Self.slowGitTimeoutMs
         )
         return try await loadThreadGitStatus(thread: thread)
     }

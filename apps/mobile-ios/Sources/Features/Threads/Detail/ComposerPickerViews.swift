@@ -39,6 +39,16 @@ struct ComposerEffortStageView: View {
         }
     }
 
+    /// The running account, when the provider has more than one.
+    private var namedAccount: ComposerProviderAccount? {
+        state.selectedAccount.flatMap { state.namesAccount($0) ? $0 : nil }
+    }
+
+    private var changeModelLabel: String {
+        let label = "Change model, current \(state.selectedModel?.displayName ?? state.config.modelLabel)"
+        return namedAccount.map { "\(label), \($0.fullLabel)" } ?? label
+    }
+
     private var header: some View {
         HStack(alignment: .top, spacing: 0) {
             speedCorner
@@ -60,7 +70,14 @@ struct ComposerEffortStageView: View {
                 .frame(minHeight: 28)
                 Button(action: onExpand) {
                     HStack(spacing: 6) {
-                        ComposerProviderMark(providerLabel: state.selectedModel?.providerLabel, size: 15)
+                        ComposerProviderMark(account: state.selectedAccount, size: 15)
+                        if let namedAccount {
+                            Text(namedAccount.name)
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(palette.foreground.color)
+                                .lineLimit(1)
+                            Text("·").font(.system(size: 14)).foregroundStyle(palette.iconMuted.color).accessibilityHidden(true)
+                        }
                         Text(state.selectedModel?.displayName ?? state.config.modelLabel)
                             .font(.system(size: 14))
                             .foregroundStyle(palette.foregroundMuted.color)
@@ -75,7 +92,7 @@ struct ComposerEffortStageView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Change model, current \(state.selectedModel?.displayName ?? state.config.modelLabel)")
+                .accessibilityLabel(changeModelLabel)
             }
             .frame(maxWidth: .infinity)
             optionsCorner

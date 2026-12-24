@@ -73,6 +73,7 @@ public final class ThreadFileNavigatorModel {
 /// its inspector column and passes the open file, the file route and the column's close action.
 public struct ThreadFileNavigatorPane: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
     @State private var model: ThreadFileNavigatorModel
     @State private var showNewFolder = false
     private let context: GoatFilesContext
@@ -104,13 +105,21 @@ public struct ThreadFileNavigatorPane: View {
     public var body: some View {
         @Bindable var browser = model.browser
         NavigationStack {
-            FilesTreeContent(viewModel: browser, highlightedPath: model.highlightedPath(openFile: selectedPath)) { path in
+            FilesTreeContent(viewModel: browser, highlightedPath: model.highlightedPath(openFile: selectedPath), onOpenFile: { path in
                 model.openFile(path)
                 onSelectFile(path)
-            }
+            }, onOpenMatch: { path, line in
+                model.openFile(path)
+                onSelectFile(path)
+                // The shell puts the file in its place first. The same file at a line then keeps that place and scrolls.
+                if case .threadFile(let opened, path, _) = navigator?.path.last {
+                    navigator?.navigate(.threadFile(opened, path: path, line: line))
+                }
+            })
             .background(palette.screen.color.ignoresSafeArea())
-            .searchable(text: $browser.searchQuery, prompt: "Search files")
-            .navigationTitle("Files")
+            .searchable(text: $browser.searchQuery, prompt: GoatL10n.sourceText("Search files"))
+            .filesSearchScopes($browser.searchMode)
+            .navigationTitle(GoatL10n.sourceText("Files"))
             .modifier(FileNavigatorSubtitle(subtitle: subtitle))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -119,10 +128,10 @@ public struct ThreadFileNavigatorPane: View {
                 ToolbarItemGroup(placement: .primaryAction) {
                     if model.canCreateFolder {
                         Button { showNewFolder = true } label: { Image(systemName: "folder.badge.plus") }
-                            .accessibilityLabel("New folder")
+                            .accessibilityLabel(GoatL10n.sourceText("New folder"))
                     }
                     Button(action: onClose) { Image(systemName: "xmark") }
-                        .accessibilityLabel("Close files")
+                        .accessibilityLabel(GoatL10n.sourceText("Close files"))
                 }
             }
             .tint(palette.foreground.color)
@@ -131,7 +140,7 @@ public struct ThreadFileNavigatorPane: View {
             Rectangle().fill(palette.border.color).frame(width: GoatTokens.Layout.borderWidth).ignoresSafeArea()
         }
         .sheet(isPresented: $showNewFolder, onDismiss: { model.folderCreated() }) {
-            NewFolderSheet(viewModel: browser, location: rootDirectoryPath ?? context.projectName ?? "Workspace")
+            NewFolderSheet(viewModel: browser, location: rootDirectoryPath ?? context.projectName ?? GoatL10n.sourceText("Workspace"))
         }
         .onChange(of: context) { _, next in model.show(context: next, rootDirectoryPath: rootDirectoryPath) }
         .onChange(of: rootDirectoryPath) { _, next in model.show(context: context, rootDirectoryPath: next) }

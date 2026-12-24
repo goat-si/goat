@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.detail
 
+import androidx.compose.runtime.remember
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -17,8 +18,8 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Shield
-import androidx.compose.material.icons.rounded.KeyboardArrowLeft
-import androidx.compose.material.icons.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -44,12 +45,20 @@ import si.goat.mobile.designsystem.components.GoatCard
 import si.goat.mobile.designsystem.components.GoatPillButton
 import si.goat.mobile.designsystem.components.GoatPrimaryButton
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.readerTextStyle
 
 internal val PendingCardRadius = 20.dp
-internal val PendingTitleStyle = TextStyle(fontSize = 18.sp, fontWeight = FontWeight.Bold, lineHeight = 24.sp)
-internal val PendingBadgeStyle = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium)
-internal val PendingBodyStyle = TextStyle(fontSize = 14.sp, lineHeight = 20.sp)
-internal val PendingNoteStyle = TextStyle(fontSize = 12.sp, lineHeight = 17.sp)
+
+private val PendingTitleBase = TextStyle(fontSize = 18.sp, fontWeight = FontWeight.Bold, lineHeight = 24.sp)
+private val PendingBadgeBase = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium)
+private val PendingBodyBase = TextStyle(fontSize = 14.sp, lineHeight = 20.sp)
+private val PendingNoteBase = TextStyle(fontSize = 12.sp, lineHeight = 17.sp)
+
+// The request cards at the reader's text size (Settings > Appearance).
+internal val PendingTitleStyle: TextStyle get() = readerTextStyle(PendingTitleBase)
+internal val PendingBadgeStyle: TextStyle get() = readerTextStyle(PendingBadgeBase)
+internal val PendingBodyStyle: TextStyle get() = readerTextStyle(PendingBodyBase)
+internal val PendingNoteStyle: TextStyle get() = readerTextStyle(PendingNoteBase)
 
 /**
  * Quiet "1 / N" pager above a pending card; hidden for a single request (RN `PendingRequestPagerBar.tsx`).
@@ -67,14 +76,14 @@ internal fun ThreadPendingRequestPager(index: Int, count: Int, label: String, on
     ) {
       Row(verticalAlignment = Alignment.CenterVertically) {
         Text(label, style = PendingBadgeStyle, color = colors.foregroundMuted, modifier = Modifier.weight(1f))
-        PagerArrow(Icons.Rounded.KeyboardArrowLeft, "Previous request", enabled = position > 1, onClick = onPrev)
+        PagerArrow(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "Previous request", enabled = position > 1, onClick = onPrev)
         Text(
             "$position / $count",
             style = PendingBadgeStyle.copy(fontWeight = FontWeight.SemiBold),
             color = colors.foreground,
             modifier = Modifier.sizeIn(minWidth = 44.dp).padding(horizontal = 4.dp),
         )
-        PagerArrow(Icons.Rounded.KeyboardArrowRight, "Next request", enabled = position < count, onClick = onNext)
+        PagerArrow(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "Next request", enabled = position < count, onClick = onNext)
       }
     }
 }
@@ -113,10 +122,12 @@ internal fun ThreadPendingApprovalCard(
     closed: Boolean,
     onRespond: (ProviderApprovalDecision) -> Unit,
     compact: Boolean = false,
+    /** The request is a saved one, and whether it is still open is being asked. */
+    isChecking: Boolean = false,
 ) {
     val colors = GoatTheme.colors
     val canRespond = approval.responseCapability == RequestResponseCapability.LIVE
-    val disabled = !canRespond || responding || closed || !canOperateThread
+    val disabled = !canRespond || responding || closed || !canOperateThread || isChecking
     val warning = presentation.options.firstNotNullOfOrNull { it.warning }
     GoatCard(radius = PendingCardRadius, modifier = Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp)) {
@@ -134,6 +145,7 @@ internal fun ThreadPendingApprovalCard(
                 approval.detail?.takeIf { it.isNotBlank() }?.let { detail ->
                     SelectionContainer { Text(detail, style = PendingBodyStyle, color = colors.foregroundMuted) }
                 }
+                remember(approval.requestId) { CodeCellApprovals.of(approval.requestId) }?.let { ThreadCodeCellApprovalDetails(it) }
                 approval.reason?.takeIf { it.isNotBlank() }?.let { Text(it, style = PendingNoteStyle, color = colors.warning) }
                 if (!canRespond) {
                     Text(

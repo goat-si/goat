@@ -72,6 +72,9 @@ function makeSimulatedDomHelpers(getTarget: () => Record<string, unknown>) {
     send: async (method, params = {}) => {
       if (method === "DOM.resolveNode") return { object: { objectId: "obj-el" } };
       if (method === "Runtime.evaluate") return { result: { objectId: "obj-active" } };
+      if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main-frame" } } };
+      if (method === "Page.createIsolatedWorld") return { executionContextId: 5 };
+      if (method === "DOM.describeNode") return { node: { backendNodeId: 10 } };
       if (method === "Runtime.callFunctionOn") {
         const fn = new Function("window", "document", "Event", `return (${String(params["functionDeclaration"])});`)(
           {
@@ -126,7 +129,7 @@ function makeFakeElement(opts: {
     textContent: "",
     events,
     ownerDocument: {
-      defaultView: { location: { origin: opts.origin ?? "https://app.example.test" } },
+      defaultView: { origin: opts.origin ?? "https://app.example.test", location: { origin: opts.origin ?? "https://app.example.test" } },
       querySelectorAll: () => opts.inputsInForm ?? [],
     },
     getAttribute: (k: string) => attrs[k.toLowerCase()] ?? null,

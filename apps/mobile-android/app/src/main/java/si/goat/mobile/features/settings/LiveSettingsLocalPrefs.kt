@@ -124,6 +124,7 @@ internal fun desktopOnlyToggleMessageImpl(id: String): String? = when (id) {
     SettingsControlIds.THREAD_RESUME_LIMITS -> "Auto-resuming threads after usage limits is managed on GOAT Desktop."
     SettingsControlIds.THREAD_SNOOZE -> "Snoozing limited threads is managed on GOAT Desktop."
     SettingsControlIds.THREAD_AUTO_SETTLE_MERGED -> "Auto-settling merged threads is managed on GOAT Desktop."
+    SettingsControlIds.THREAD_AUTO_SETTLE_INACTIVE -> "Auto-settling inactive threads is managed on GOAT Desktop."
     SettingsControlIds.SERVER_PULL -> "Automatically pulling the default branch is managed on GOAT desktop or web."
     SettingsControlIds.SERVER_CREDITS -> "Removing agent credits when merging is managed on GOAT desktop or web."
     SettingsControlIds.SERVER_USAGE -> "Sharing usage data is managed on GOAT desktop or web."

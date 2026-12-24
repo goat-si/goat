@@ -1,5 +1,7 @@
 //! Verified staging for host updates.
 pub mod activation;
+mod delta_apply;
+mod delta_base;
 pub mod delta_manifest;
 pub mod pq;
 pub mod release_source;
@@ -13,9 +15,12 @@ mod serial;
 mod signature;
 mod stage;
 mod volume_guard;
+pub use delta_apply::{DISABLE_DELTA_ENV, delta_disabled_by_env};
+pub use delta_base::DELTA_BASE_DIR;
 pub use publish::*;
 pub use release::*;
 pub use run::*;
+pub(crate) use serial::{FEED_SERIAL_FILE, FEED_SERIAL_LOCK};
 pub use signature::*;
 pub use stage::*;
 
@@ -77,6 +82,9 @@ pub struct Options {
     /// threads are working on it. Only a person's explicit "Force update now" passes it (#4750);
     /// without it the restart waits for no working thread.
     pub interrupt_running: bool,
+    /// `--no-delta` (or [DISABLE_DELTA_ENV]): always download the full archive, and keep no base for
+    /// later delta updates.
+    pub no_delta: bool,
 }
 
 /// The install prefix `update` uses without `--prefix`.
@@ -93,6 +101,17 @@ pub fn default_prefix() -> Result<PathBuf, String> {
             .ok_or("no LOCALAPPDATA for the default prefix")?
             .join("goat2-host"))
     }
+}
+
+/// The install prefix `exe` runs from (`<prefix>/versions/<v>/<name>`, or the macOS service's own copy
+/// `<prefix>/current/<label>/<name>`), links resolved; None for any other binary (the desktop app's, a build).
+#[must_use]
+pub fn prefix_of(exe: &Path) -> Option<PathBuf> {
+    let exe = fs::canonicalize(exe).ok()?;
+    let holder = exe.parent()?.parent()?;
+    matches!(holder.file_name()?.to_str()?, "versions" | "current")
+        .then(|| holder.parent().map(Path::to_path_buf))
+        .flatten()
 }
 
 impl Options {
@@ -123,6 +142,7 @@ impl Options {
             stage_only: false,
             restart_unmanaged: false,
             interrupt_running: false,
+            no_delta: delta_disabled_by_env(),
             not_after_ms: None,
             go_file: None,
             fence_file: None,
@@ -138,6 +158,7 @@ impl Options {
                 "--allow-channel-switch" => o.target_policy.allow_channel_switch = true,
                 "--restart-unmanaged" => o.restart_unmanaged = true,
                 "--interrupt-running" => o.interrupt_running = true,
+                "--no-delta" => o.no_delta = true,
                 "--not-after-ms" => {
                     let raw = args.next().ok_or("--not-after-ms needs a value")?;
                     o.not_after_ms = Some(

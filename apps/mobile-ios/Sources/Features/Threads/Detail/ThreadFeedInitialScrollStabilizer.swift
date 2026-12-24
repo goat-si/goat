@@ -59,8 +59,8 @@ enum ChatFeedTailPlacement: Equatable, Sendable {
     func isStranded(following: Bool, pastEnd: Bool) -> Bool {
         switch self {
         case .settled, .belowViewport: false
-        case .aboveEmptySpace: true
-        case .missing: following || pastEnd
+        // A gap under the last row is no reason to move a reader who left the end, unless the offset is past the content.
+        case .aboveEmptySpace, .missing: following || pastEnd
         }
     }
 }
@@ -186,6 +186,8 @@ extension ThreadFeedScrollTracker {
     /// own offset.
     func isStranded(disclosing: Bool) -> Bool {
         guard let lastState, isOnScreen, !userScrolling, !disclosing else { return false }
+        // Whatever the last point says: SwiftUI keeps views of rows that scrolled away, and it may be one of them.
+        if isBlank { return true }
         return tailPlacement.isStranded(following: endFollow.isFollowing, pastEnd: lastState.pastEnd)
     }
 
@@ -194,11 +196,6 @@ extension ThreadFeedScrollTracker {
     func animatedScrollEnded() {
         guard userScrolling, !tailPlacement.isAtEnd else { return }
         endFollow.geometryChanged(nearBottom: false, userScrolling: true)
-    }
-
-    func takeGrowth() -> Bool {
-        defer { grewWhileFollowing = false }
-        return grewWhileFollowing
     }
 }
 

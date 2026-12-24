@@ -1,0 +1,16 @@
+{
+  "themeGuard.css.dismiss": "Hinweis zum Design-CSS schließen",
+  "themeGuard.css.invalid": "Das CSS dieses Designs wird nicht unterstützt, daher werden nur seine Farben angewendet.",
+  "themeGuard.css.resource": "Design-CSS kann keine Bilder laden, daher werden nur die Farben dieses Designs angewendet.",
+  "themeGuard.exitSafe": "Sicheren Modus beenden",
+  "themeGuard.keep": "Behalten",
+  "themeGuard.layoutChange": "Die Layoutänderung",
+  "themeGuard.resetDefault": "Auf Standard zurücksetzen",
+  "themeGuard.reviewDetail": "{name} wird in {seconds} s zurückgesetzt, wenn Sie es nicht behalten.",
+  "themeGuard.reviewTitle": "Dieses Aussehen behalten?",
+  "themeGuard.safeCrashLoop": "GOAT ist dreimal mit einem eigenen Aussehen nicht fertig gestartet und startet daher mit dem Standardaussehen.",
+  "themeGuard.safeRequested": "Eigene Designs und Layouts sind für diese Sitzung aus.",
+  "themeGuard.safeTitle": "Sicheres Aussehen",
+  "themeGuard.savePreset": "Als Vorlage speichern",
+  "themeGuard.undo": "Rückgängig"
+}

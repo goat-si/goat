@@ -518,7 +518,7 @@ final class LiveTF2LinksFoldingHeaderTests: XCTestCase {
         XCTAssertEqual(afterGap.oldestSeq, 401)
     }
 
-    func testHistoryPageStoreGuardsAgainstNonAdvancingReadPageAndCapLoop() {
+    func testHistoryPageStoreGuardsAgainstNonAdvancingReadPageAndKeepsPagesPastTheCap() {
         let store = ThreadHistoryPageStore(maxLinesPerThread: 3)
 
         let tailJSON = """
@@ -539,7 +539,7 @@ final class LiveTF2LinksFoldingHeaderTests: XCTestCase {
         XCTAssertFalse(stalled.hasMoreHistory, "Non-advancing read_page response must fail closed to hasMoreHistory == false")
         XCTAssertEqual(stalled.loadedLineCount, 0)
 
-        // P0 #2: Hitting maxLinesPerThread cap must NOT loop infinitely when suffix slicing drops older lines
+        // The cap is for threads nobody scrolled up. Dropping the page just read ended the history at the cap (Build 26 I12).
         let capStore = ThreadHistoryPageStore(maxLinesPerThread: 2)
         _ = capStore.mergeLatestPage(scopedThreadID: "env::thr_cap", rawThreadID: "thr_cap", pageJSON: tailJSON)
         let olderJSON = """
@@ -553,9 +553,9 @@ final class LiveTF2LinksFoldingHeaderTests: XCTestCase {
             requestedBeforeSeq: 50,
             olderPageJSON: olderJSON
         )
-        XCTAssertFalse(capped.hasMoreHistory, "Cap-truncated prepend must set hasMoreHistory == false to prevent infinite read_page loop")
-        XCTAssertEqual(capped.loadedLineCount, 0)
-        XCTAssertEqual(capped.oldestSeq, 50)
+        XCTAssertTrue(capped.hasMoreHistory, "the host has more before line 48")
+        XCTAssertEqual(capped.loadedLineCount, 1)
+        XCTAssertEqual(capped.oldestSeq, 48, "the next page starts further up, so paging cannot loop")
     }
 
     @MainActor

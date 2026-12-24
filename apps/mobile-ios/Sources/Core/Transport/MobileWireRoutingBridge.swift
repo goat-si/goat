@@ -57,6 +57,7 @@ struct MobileWireRemoteCommandGateFlags: Equatable, Sendable {
     var remoteDevices: Bool = false; var remoteSecrets: Bool = false
     var remoteMemory: Bool = false; var remoteFleetRouting: Bool = false
     var remoteBots: Bool = false; var remoteSkillsMcp: Bool = false
+    var remoteConversationBranching: Bool = false
 }
 
 struct MobileWireRemoteCommandBlock: Equatable, Sendable {
@@ -253,7 +254,8 @@ enum MobileWireRoutingBridge {
         return MobileWireRemoteCommandGateFlags(
             remotePanels: true, remoteSettings: true, remoteStorageSupported: true, remoteProviderSetup: true,
             remoteProviderFlowsSupported: true, remoteMcpEdit: true, remoteSourceControl: true, remoteComputerUse: true,
-            remoteDevices: true, remoteSecrets: true, remoteMemory: true, remoteFleetRouting: true, remoteBots: true, remoteSkillsMcp: true
+            remoteDevices: true, remoteSecrets: true, remoteMemory: true, remoteFleetRouting: true, remoteBots: true, remoteSkillsMcp: true,
+            remoteConversationBranching: true
         )
         #endif
     }
@@ -277,12 +279,22 @@ enum MobileWireRoutingBridge {
             remoteSourceControl: b("remoteSourceControl"), remoteComputerUse: b("remoteComputerUse"),
             remoteDevices: b("remoteDevices"), remoteSecrets: b("remoteSecrets"),
             remoteMemory: b("remoteMemory"), remoteFleetRouting: b("remoteFleetRouting"),
-            remoteBots: b("remoteBots"), remoteSkillsMcp: b("remoteSkillsMcp")
+            remoteBots: b("remoteBots"), remoteSkillsMcp: b("remoteSkillsMcp"),
+            remoteConversationBranching: b("remoteConversationBranching")
         )
         #endif
     }
 
+    /// Whether this build can name another machine in the frame at all, for a host that opens every gate. Screens ask this
+    /// next to the host's own flag. Sending asks the overload below with the flags of the host that would carry the frame.
     static func methodSupportsRemoteMachine(_ method: String) -> Bool {
+        methodSupportsRemoteMachine(method, gateFlags: allSupportedRemoteCommandGateFlags())
+    }
+
+    static func methodSupportsRemoteMachine(_ method: String, gateFlags: MobileWireRemoteCommandGateFlags?) -> Bool {
+        if MobileWireRemoteBranching.gatedMethods.contains(method) {
+            return MobileWireRemoteBranching.isOpen(method, gateFlags: gateFlags)
+        }
         #if canImport(GoatClientCore)
         return GoatClientCore.wireMethodSupportsRemoteMachine(method: method)
         #else
@@ -296,7 +308,7 @@ enum MobileWireRoutingBridge {
         #else
         if fallbackOptionalMachineMethods.contains(method) { return "optional_machine_ref" }
         if fallbackRequiredMachineMethods.contains(method) { return "required_machine_ref" }
-        if method == "rewind_branch" || method == "switch_branch" { return "machine_scoped_but_refused" }
+        if MobileWireRemoteBranching.gatedMethods.contains(method) { return "machine_scoped_but_refused" }
         if method == "desktop_screen_attach" { return "screen_relay_machine" }
         if fallbackLocalOnlyMethods.contains(method) { return "local_only" }
         return nil
@@ -306,9 +318,14 @@ enum MobileWireRoutingBridge {
     /// Evaluates R-19A remote machine support + paired phone 1-hop policy (`phone_policy.rs`),
     /// probing with a clean sanitized payload so caller fields (`cwd`, reserved keys, Pen IDs)
     /// can never short-circuit `LocalUiOnly` checks and fail open.
-    static func isPhoneAllowedRemoteMachineMethod(_ method: String, paramsJSON: String) -> Bool {
-        guard methodSupportsRemoteMachine(method) else { return false }
+    /// The branch frames also need the flags of the host that would forward them. Without flags they stay closed.
+    static func isPhoneAllowedRemoteMachineMethod(
+        _ method: String, paramsJSON: String, gateFlags: MobileWireRemoteCommandGateFlags? = nil
+    ) -> Bool {
+        guard methodSupportsRemoteMachine(method, gateFlags: gateFlags) else { return false }
         let parsed = LiveGoatCoreClientProjections.parseJSONObject(paramsJSON)
+        let isBranching = MobileWireRemoteBranching.gatedMethods.contains(method)
+        if isBranching, !MobileWireRemoteBranching.allowsPhoneParams(method, params: parsed) { return false }
         let hasThreadID = ((parsed?["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
         if threadScopedRemoteMethods.contains(method) { return hasThreadID }
         if method == "update_bot" {
@@ -320,6 +337,7 @@ enum MobileWireRoutingBridge {
         #if canImport(GoatClientCore)
         var probe: [String: Any] = ["machine": ["nodeId": "probe-remote-host", "name": "Probe"]]
         if hasThreadID { probe["threadId"] = "probe-thread" }
+        if method == "checkpoint_restore" { probe["dryRun"] = true }
         if method == "update_bot" {
             probe["expectedPoolOwner"] = ["clusterId": "probe-cluster", "nodeId": "probe-remote-host", "generation": "1", "rosterRevision": "1"]
             probe["defaultModelSelection"] = ["instanceId": "probe-provider", "model": "probe-model"]
@@ -327,7 +345,7 @@ enum MobileWireRoutingBridge {
         let check = GoatClientCore.wireValidatePhoneClientFrame(method: method, paramsJson: LiveGoatCoreClientProjections.encodeJSON(probe))
         return check.valid || check.errorCode == "contract_schema_rejected"
         #else
-        return method == "update_bot" || fallbackPhoneAllowedRemoteMethods.contains(method)
+        return isBranching || method == "update_bot" || fallbackPhoneAllowedRemoteMethods.contains(method)
         #endif
     }
 
@@ -360,6 +378,9 @@ enum MobileWireRoutingBridge {
         }
         let label = trimmedName.isEmpty ? node : trimmedName
         let hasTID = (obj["threadId"] as? String)?.isEmpty == false
+        if MobileWireRemoteBranching.gatedMethods.contains(method), !gateFlags.remoteConversationBranching {
+            return MobileWireRemoteBranching.outdatedHostBlock(machineLabel: label)
+        }
         if !gateFlags.remotePanels && (fallbackRemotePanelCommands.contains(method) || (method == "list_refs" && hasTID)) && !(method == "forge_providers" && !hasTID) {
             return .init(category: "panels", code: "unavailable", reason: "remote_outdated",
                          detailMessage: "This host runs an older GOAT 2; update it to use remote Files, terminal and Git on \(label).", retryable: false)
@@ -395,6 +416,12 @@ enum MobileWireRoutingBridge {
         transportEnvID: String, reqID: String, clientRequestID: String?, gateFlags: MobileWireRemoteCommandGateFlags? = nil
     ) throws -> MobileWireRoutedRpcEnvelope {
         let normalizedParams = paramsJSON.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "{}" : paramsJSON
+        // The core also routes frames a phone may not send (undoing a restore, restoring without a preview).
+        if MobileWireRemoteBranching.gatedMethods.contains(method),
+           targetNodeID.trimmingCharacters(in: .whitespacesAndNewlines) != transportEnvID.trimmingCharacters(in: .whitespacesAndNewlines),
+           !isPhoneAllowedRemoteMachineMethod(method, paramsJSON: normalizedParams, gateFlags: gateFlags) {
+            throw MobileWireRoutedRpcError.remoteUnsupported(method: method)
+        }
         #if canImport(GoatClientCore)
         do {
             let env = try GoatClientCore.wireBuildRoutedRpcEnvelopeWithGates(
@@ -449,7 +476,8 @@ enum MobileWireRoutingBridge {
         let injected: RemoteMachineWireTarget?
         if isRemote {
             switch support {
-            case "optional_machine_ref", "required_machine_ref":
+            // The branch frames got here past the phone check above, so the host's flag is on.
+            case "optional_machine_ref", "required_machine_ref", "machine_scoped_but_refused":
                 let mRef = RemoteMachineWireTarget(nodeID: target, name: resolvedName)
                 if let flags = gateFlags {
                     do {
@@ -460,7 +488,6 @@ enum MobileWireRoutingBridge {
                     catch let wireErr as MobileWireRoutingError { throw mapFallbackGateError(wireErr) }
                 }
                 obj["machine"] = ["nodeId": mRef.nodeID, "name": mRef.name]; injected = mRef
-            case "machine_scoped_but_refused": throw MobileWireRoutedRpcError.remoteUnsupported(method: method)
             case "local_only", "screen_relay_machine": throw MobileWireRoutedRpcError.localOnlyRemoteAttempt(method: method)
             default: throw MobileWireRoutedRpcError.unknownRemoteMethod(method: method)
             }
@@ -499,13 +526,15 @@ enum MobileWireRoutingBridge {
 
     #if canImport(GoatClientCore)
     private static func toFfiGateFlags(_ f: MobileWireRemoteCommandGateFlags) -> FfiRemoteCommandGateFlags {
-        FfiRemoteCommandGateFlags(
-            remotePanels: f.remotePanels, remoteSettings: f.remoteSettings, remoteStorageSupported: f.remoteStorageSupported,
-            remoteProviderSetup: f.remoteProviderSetup, remoteProviderFlowsSupported: f.remoteProviderFlowsSupported,
-            remoteMcpEdit: f.remoteMcpEdit, remoteSourceControl: f.remoteSourceControl, remoteComputerUse: f.remoteComputerUse,
-            remoteDevices: f.remoteDevices, remoteSecrets: f.remoteSecrets, remoteMemory: f.remoteMemory,
-            remoteFleetRouting: f.remoteFleetRouting, remoteBots: f.remoteBots, remoteSkillsMcp: f.remoteSkillsMcp
-        )
+        // Field by field: the generated initializer has one more argument from #7061 on.
+        var ffi = FfiRemoteCommandGateFlags.closed(branching: f.remoteConversationBranching)
+        ffi.remotePanels = f.remotePanels; ffi.remoteSettings = f.remoteSettings
+        ffi.remoteStorageSupported = f.remoteStorageSupported; ffi.remoteProviderSetup = f.remoteProviderSetup
+        ffi.remoteProviderFlowsSupported = f.remoteProviderFlowsSupported; ffi.remoteMcpEdit = f.remoteMcpEdit
+        ffi.remoteSourceControl = f.remoteSourceControl; ffi.remoteComputerUse = f.remoteComputerUse
+        ffi.remoteDevices = f.remoteDevices; ffi.remoteSecrets = f.remoteSecrets; ffi.remoteMemory = f.remoteMemory
+        ffi.remoteFleetRouting = f.remoteFleetRouting; ffi.remoteBots = f.remoteBots; ffi.remoteSkillsMcp = f.remoteSkillsMcp
+        return ffi
     }
     private static func fromFfiGateFlags(_ f: FfiRemoteCommandGateFlags) -> MobileWireRemoteCommandGateFlags {
         MobileWireRemoteCommandGateFlags(
@@ -513,7 +542,8 @@ enum MobileWireRoutingBridge {
             remoteProviderSetup: f.remoteProviderSetup, remoteProviderFlowsSupported: f.remoteProviderFlowsSupported,
             remoteMcpEdit: f.remoteMcpEdit, remoteSourceControl: f.remoteSourceControl, remoteComputerUse: f.remoteComputerUse,
             remoteDevices: f.remoteDevices, remoteSecrets: f.remoteSecrets, remoteMemory: f.remoteMemory,
-            remoteFleetRouting: f.remoteFleetRouting, remoteBots: f.remoteBots, remoteSkillsMcp: f.remoteSkillsMcp
+            remoteFleetRouting: f.remoteFleetRouting, remoteBots: f.remoteBots, remoteSkillsMcp: f.remoteSkillsMcp,
+            remoteConversationBranching: f.branchingFlag
         )
     }
     static func mapWireError(_ e: FfiMobileWireError) -> MobileWireRoutingError {
@@ -570,12 +600,12 @@ enum MobileWireRoutingBridge {
         "subscribe_vcs_status", "subscribe_workspace", "unsubscribe",
     ]
     private static let fallbackBareHeaderMethods: Set<String> = [
-        "permission_guide_reply", "pong", "screen_tab_event", "screen_tab_favicon", "screen_tab_reply",
+        "client_ping", "permission_guide_reply", "pong", "screen_tab_event", "screen_tab_favicon", "screen_tab_reply",
         "set_client_presence", "set_push", "terminal_input", "terminal_resize",
     ]
     private static let fallbackRequestNoCidHeaderMethods: Set<String> = [
         "checkpoint_redo", "checkpoint_restore", "desktop_screen_attach", "find_in_thread", "history_backfill",
-        "live_view_input", "query_usage", "read_page", "subscribe_board", "unsubscribe_board",
+        "live_view_input", "push_seal_key", "query_usage", "read_page", "subscribe_board", "unsubscribe_board",
         "vcs_commits", "vcs_diff", "vcs_diff_file_contents", "vcs_patch",
     ]
     private static let fallbackRequiredMachineMethods: Set<String> = [
@@ -584,6 +614,7 @@ enum MobileWireRoutingBridge {
     private static let fallbackPhoneAllowedRemoteMethods: Set<String> = [
         "read_page", "history_backfill", "find_in_thread", "get_turn_item", "list_queued", "send_input", "start_thread",
         "stop_thread", "stop_held_turn", "stop_agents", "resolve_request", "answer_secret_request", "handoff_take_over",
+        "open_secret_intake", "answer_secret_envelope", "secret_providers",
         "handoff_worktree", "resume_queue", "hold_queue", "edit_queued", "cancel_queued", "reorder_queued", "promote_to_steer",
         "change_thread", "rename_thread", "regenerate_thread_title", "archive_thread", "delete_thread", "settle_thread",
         "unsettle_thread", "snooze_thread", "unsnooze_thread", "set_auto_settle", "pin_thread", "unpin_thread",
@@ -622,7 +653,7 @@ enum MobileWireRoutingBridge {
         "set_provider_instance", "delete_provider_instance",
     ])
     private static let fallbackLocalOnlyMethods: Set<String> = [
-        "list_bot_notes", "write_bot_notes", "read_appearance", "update_appearance", "update_project", "delete_project",
+        "client_ping", "list_bot_notes", "write_bot_notes", "read_appearance", "update_appearance", "update_project", "delete_project",
         "list_app_event_catalog", "create_attachment_upload_url", "proactive_action", "search_threads",
     ]
     private static let fallbackRemotePanelCommands: Set<String> = [

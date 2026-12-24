@@ -1,0 +1,8 @@
+{
+  "kind": "spawn",
+  "input": {
+    "providerId": "antigravityCloud",
+    "prompt": "Go",
+    "repos": []
+  }
+}

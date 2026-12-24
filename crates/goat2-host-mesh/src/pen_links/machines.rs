@@ -352,6 +352,7 @@ impl PenLinks {
                         self.links.remove_preserving_cache(&device);
                     }
                     self.alerts.clear(node);
+                    self.probe_waits().clear(node);
                 }
                 let mut rotated: Vec<String> = Vec::new();
                 for (node, info) in now {
@@ -359,6 +360,15 @@ impl PenLinks {
                         let was_online = existing.info.online;
                         let key_changed = existing.info.noise_pub != info.noise_pub;
                         existing.info = info.clone();
+                        if !was_online && info.online {
+                            self.probe_waits().clear(node);
+                        }
+                        if was_online && !info.online {
+                            self.memory_backoff
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .seen_offline(node);
+                        }
                         if key_changed {
                             existing.member_gen = self.next_gen();
                             existing.link_gen = self.next_gen();
@@ -719,7 +729,10 @@ impl PenLinks {
         drop(held);
         match matches.len() {
             0 => Err(PeerStatusError::NotFound),
-            1 => Ok(matches.pop().expect("len 1")),
+            1 => match matches.pop() {
+                Some(machine) => Ok(machine),
+                None => Err(PeerStatusError::NotFound),
+            },
             _ => Err(PeerStatusError::Ambiguous),
         }
     }
@@ -742,6 +755,24 @@ impl PenLinks {
         self.bound_members()
             .iter()
             .any(|(_, device, _)| device == device_id)
+    }
+
+    /// The name of a member of this machine's Pen view that has a bound device.
+    pub fn name_of_node(&self, node_id: &str) -> Option<String> {
+        let mut members = self.bound_members().into_iter();
+        members
+            .find(|(node, _, _)| node == node_id)
+            .map(|(_, _, name)| name)
+    }
+
+    /// The name and the live path of a device bound to a member of this machine's Pen view.
+    pub fn name_and_path(
+        &self,
+        device_id: &str,
+    ) -> Option<(String, Option<goat2_contracts::MachinePath>)> {
+        let mut members = self.bound_members().into_iter();
+        let (node, _, name) = members.find(|(_, device, _)| device == device_id)?;
+        Some((name, self.active_path_for_node(&node)))
     }
 
     /// For a device bound to a member of this machine's Pen view: whether its active link runs through a relay (None

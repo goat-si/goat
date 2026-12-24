@@ -125,7 +125,7 @@
     <string name="library_no_paired_machines">Пока нет сопряжённых машин. Подключите компьютер, чтобы синхронизировать ботов и треды.</string>
 
     <!-- Pairing -->
-    <string name="pairing_title">Сопряжение хоста GOAT 2</string>
+    <string name="pairing_title">Сопряжение хоста GOAT2</string>
     <string name="pairing_add_host">Добавить хост</string>
     <string name="pairing_scan_qr">Сканировать QR-код</string>
     <string name="pairing_paste_link">Вставить ссылку сопряжения</string>
@@ -344,6 +344,7 @@
     <string name="notifications_generic_needs_attention">Требуется ваше внимание</string>
     <string name="notifications_generic_turn_finished">Ход завершён</string>
     <string name="notifications_generic_turn_failed">Ход завершился ошибкой</string>
+    <string name="notifications_generic_sealed">Новое уведомление</string>
     <string name="settings_host_setting_not_saved">Компьютер не сохранил настройку.</string>
 
     <!-- Diagnostics -->
@@ -397,11 +398,11 @@
     <string name="palette_hint_project">Проект</string>
     <string name="palette_hint_environment">Среда</string>
     <string name="palette_hint_branch">Ветка</string>
-    <string name="adaptive_copy_thread_success">Thread copied</string>
-    <string name="adaptive_copy_thread_failure">Failed to copy thread</string>
-    <string name="adaptive_copy_pr_success">PR link copied</string>
-    <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
-    <string name="adaptive_copy_try_again">Try again.</string>
+    <string name="adaptive_copy_thread_success">Тред скопирован</string>
+    <string name="adaptive_copy_thread_failure">Не удалось скопировать тред</string>
+    <string name="adaptive_copy_pr_success">Ссылка на PR скопирована</string>
+    <string name="adaptive_copy_pr_failure">Не удалось скопировать ссылку на PR</string>
+    <string name="adaptive_copy_try_again">Повторите попытку.</string>
 
     <!-- Scheduled Tasks & GOAT Bot Routines (R16-17) -->
     <string name="scheduled_tasks_webhook_signing_secret_title">Секрет подписи вебхука</string>

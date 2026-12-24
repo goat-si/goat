@@ -7,7 +7,7 @@ struct ThreadsFilterRow: View {
     let machines: [MachineSummary]
     let selectedMachineName: String?
     let needsYouCount: Int
-    /// Nil hides the Terminals chip (RN: hidden while searching unless selected).
+    /// Running terminals. The chip shows no number for none, and stays in its place.
     let terminalsCount: Int?
     let showsTerminalsChip: Bool
     let terminalsSelected: Bool
@@ -26,25 +26,20 @@ struct ThreadsFilterRow: View {
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
+            HStack(spacing: WorkspaceChipMetrics.spacing) {
                 WorkspaceMachinePill(machine: nil, machines: machines, selectedMachineName: selectedMachineName,
                                      needsYouCount: needsYouCount, isActive: selectedMachineName != nil,
                                      onTap: onMachines)
                 if showsTerminalsChip {
                     let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
                     let terminalsLabel = MobileFeatureL10n.string(.threadsTerminals, locale: effectiveLocale)
+                    let count = Self.terminalsBadge(terminalsCount)
                     Button(action: onToggleTerminals) {
-                        RNCompactChip(label: terminalsCount.map { "\(terminalsLabel) \($0)" } ?? terminalsLabel,
-                                      isSelected: terminalsSelected, isGlass: true) {
-                            Image(systemName: "terminal")
-                                .font(.footnote.weight(.medium))
-                                .foregroundStyle(terminalsSelected ? palette.primaryForeground.color : palette.iconMuted.color)
-                                .accessibilityHidden(true)
-                        }
-                        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                        WorkspaceChipLabel(label: count.map { "\(terminalsLabel) \($0)" } ?? terminalsLabel,
+                                           systemImage: "terminal", isSelected: terminalsSelected)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(terminalsCount.map { "\(terminalsLabel), \($0)" } ?? terminalsLabel)
+                    .buttonStyle(WorkspaceChipStyle(isSelected: terminalsSelected, isGlass: true))
+                    .accessibilityLabel(count.map { "\(terminalsLabel), \($0)" } ?? terminalsLabel)
                     .accessibilityAddTraits(terminalsSelected ? .isSelected : [])
                 }
                 if !terminalsSelected { projectControl }
@@ -57,19 +52,22 @@ struct ThreadsFilterRow: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Reset thread filters")
+                    .accessibilityLabel(GoatL10n.sourceText("Reset thread filters"))
                 }
             }
             .padding(.horizontal, 20)
             .padding(.top, 2)
             .padding(.bottom, 10)
         }
+        .workspaceChipStripShadows()
         .fixedSize(horizontal: false, vertical: true)
         .sheet(isPresented: $projectSheetOpen) {
             ThreadsProjectPickerSheet(projects: projects, selected: selectedProject, onSelect: onSelectProject)
                 .environment(\.goatPalette, palette)
         }
     }
+
+    static func terminalsBadge(_ count: Int?) -> Int? { count.flatMap { $0 > 0 ? $0 : nil } }
 
     @ViewBuilder
     private var projectControl: some View {
@@ -78,17 +76,16 @@ struct ThreadsFilterRow: View {
         let label = selectedProjectLabel ?? allProjectsLabel
         if projects.count > Self.projectSheetThreshold {
             Button { projectSheetOpen = true } label: {
-                RNCompactChip(label: label, isSelected: selectedProject != nil, trailingSymbol: "chevron.down", isGlass: true)
-                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                WorkspaceChipLabel(label: label, isSelected: selectedProject != nil, trailingSymbol: "chevron.down")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Filter threads by project")
+            .buttonStyle(WorkspaceChipStyle(isSelected: selectedProject != nil, isGlass: true))
+            .accessibilityLabel(GoatL10n.sourceText("Filter threads by project"))
             // Shell hook (S1, P19Q-02): RN marks the project filter selected while a project filters (`ListFilterMenu.tsx:18`).
             .accessibilityAddTraits(selectedProject != nil ? .isSelected : [])
         } else {
             Menu {
-                Section("Filter threads by project") {
-                    Picker("Filter threads by project", selection: Binding(
+                Section(GoatL10n.sourceText("Filter threads by project")) {
+                    Picker(GoatL10n.sourceText("Filter threads by project"), selection: Binding(
                         get: { selectedProject },
                         set: { onSelectProject($0) }
                     )) {
@@ -99,13 +96,10 @@ struct ThreadsFilterRow: View {
                     .labelsHidden()
                 }
             } label: {
-                RNCompactChip(label: label, isSelected: selectedProject != nil, trailingSymbol: "chevron.down", isGlass: true)
-                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                WorkspaceChipLabel(label: label, isSelected: selectedProject != nil, trailingSymbol: "chevron.down")
             }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .menuIndicator(.hidden)
-            .accessibilityLabel("Filter threads by project")
+            .workspaceChipMenu(isSelected: selectedProject != nil, isGlass: true)
+            .accessibilityLabel(GoatL10n.sourceText("Filter threads by project"))
             .accessibilityValue(label)
             .accessibilityAddTraits(selectedProject != nil ? .isSelected : [])
         }
@@ -131,7 +125,7 @@ struct ThreadsProjectPickerSheet: View {
         NavigationStack {
             Group {
                 if matches.isEmpty {
-                    ThreadsMessageView(title: "No matching projects", detail: "Try a different search term.")
+                    ThreadsMessageView(title: GoatL10n.sourceText("No matching projects"), detail: GoatL10n.sourceText("Try a different search term."))
                 } else {
                     List {
                         if query.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -148,11 +142,11 @@ struct ThreadsProjectPickerSheet: View {
                     .listStyle(.plain)
                 }
             }
-            .searchable(text: $query, prompt: "Search projects")
+            .searchable(text: $query, prompt: GoatL10n.sourceText("Search projects"))
             .toolbar {
                 ToolbarItem(placement: .principal) {
                     HStack(spacing: 8) {
-                        Text("Projects").font(.headline)
+                        Text(GoatL10n.sourceText("Projects")).font(.headline)
                         Text("\(projects.count)").font(.caption).foregroundStyle(palette.foregroundMuted.color)
                     }
                 }
@@ -196,6 +190,10 @@ struct ThreadsSearchField: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     @Binding var text: String
+    /// Nil reads "Search threads".
+    var placeholder: String?
+    /// False where the field is always on screen, so the keyboard waits for a tap.
+    var focusesOnAppear = true
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -204,7 +202,7 @@ struct ThreadsSearchField: View {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(palette.iconMuted.color)
                 .accessibilityHidden(true)
-            TextField(GoatL10n.string(.threadsSearchPlaceholder, locale: effectiveLocale), text: $text)
+            TextField(placeholder ?? GoatL10n.string(.threadsSearchPlaceholder, locale: effectiveLocale), text: $text)
                 .focused($focused)
                 .submitLabel(.search)
                 .onSubmit { focused = false }
@@ -222,7 +220,7 @@ struct ThreadsSearchField: View {
                         .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Clear search")
+                .accessibilityLabel(GoatL10n.sourceText("Clear search"))
             }
         }
         .padding(.leading, 16)
@@ -233,6 +231,6 @@ struct ThreadsSearchField: View {
             .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
         .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
         .padding(.bottom, 8)
-        .onAppear { focused = true }
+        .onAppear { if focusesOnAppear { focused = true } }
     }
 }

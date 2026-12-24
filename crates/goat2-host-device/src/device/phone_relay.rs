@@ -102,13 +102,7 @@ impl Drop for AbortOnDrop {
 
 /// Decode a device screenshot (PNG) and re-encode its pixels alone as a JPEG.
 pub(crate) fn reencode_frame(raw: &[u8]) -> Result<PhoneRelayImage, DeviceError> {
-    if raw.len() > RELAY_SOURCE_MAX_BYTES {
-        return Err(relay_error(
-            "frame_too_large",
-            "The device picture is too large to relay.",
-            false,
-        ));
-    }
+    check_source_size(raw)?;
     let png = operations::extract_png(raw).ok_or_else(|| {
         relay_error(
             "frame_unreadable",
@@ -116,8 +110,33 @@ pub(crate) fn reencode_frame(raw: &[u8]) -> Result<PhoneRelayImage, DeviceError>
             true,
         )
     })?;
-    let mut reader =
-        image::ImageReader::with_format(std::io::Cursor::new(png), image::ImageFormat::Png);
+    let (width, height, jpeg) = relay_jpeg(png, image::ImageFormat::Png)?;
+    Ok(PhoneRelayImage {
+        mime_type: "image/jpeg".to_owned(),
+        width,
+        height,
+        data_base64: base64::engine::general_purpose::STANDARD.encode(jpeg),
+    })
+}
+
+fn check_source_size(raw: &[u8]) -> Result<(), DeviceError> {
+    if raw.len() > RELAY_SOURCE_MAX_BYTES {
+        return Err(relay_error(
+            "frame_too_large",
+            "The device picture is too large to relay.",
+            false,
+        ));
+    }
+    Ok(())
+}
+
+/// Decode one picture and encode its pixels alone as a JPEG: no metadata, no trailing bytes.
+pub(crate) fn relay_jpeg(
+    raw: &[u8],
+    format: image::ImageFormat,
+) -> Result<(u32, u32, Vec<u8>), DeviceError> {
+    check_source_size(raw)?;
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(raw), format);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(RELAY_MAX_SIDE);
     limits.max_image_height = Some(RELAY_MAX_SIDE);
@@ -149,12 +168,7 @@ pub(crate) fn reencode_frame(raw: &[u8]) -> Result<PhoneRelayImage, DeviceError>
             false,
         ));
     }
-    Ok(PhoneRelayImage {
-        mime_type: "image/jpeg".to_owned(),
-        width,
-        height,
-        data_base64: base64::engine::general_purpose::STANDARD.encode(out),
-    })
+    Ok((width, height, out))
 }
 
 /// What `dumpsys window windows` says about an Android device's windows.
@@ -541,6 +555,29 @@ impl DeviceService {
                     &device.id,
                     err,
                 )),
+            };
+        }
+        #[cfg(feature = "native-rust-ios")]
+        if self.is_android_bridge(device_id) {
+            return match self.android_bridge_picture(device_id).await {
+                Ok((width, height, jpeg)) => Ok(PhoneRelayFrame {
+                    secure_screen: false,
+                    reason: None,
+                    frame: Some(PhoneRelayImage {
+                        mime_type: "image/jpeg".to_owned(),
+                        width,
+                        height,
+                        data_base64: base64::engine::general_purpose::STANDARD.encode(jpeg),
+                    }),
+                }),
+                Err(err) => match err.reason.as_str() {
+                    "device_locked" => Ok(unavailable_frame("device_locked")),
+                    "secure_screen" | "secure_screen_active" => {
+                        Ok(unavailable_frame("secure_screen_active"))
+                    }
+                    "device_lock_state_unknown" => Ok(unavailable_frame("secure_state_unknown")),
+                    _ => Err(err),
+                },
             };
         }
         let _hub_lease = self.acquire_hub_lease().await;

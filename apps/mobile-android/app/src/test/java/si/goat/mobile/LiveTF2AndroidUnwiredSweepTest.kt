@@ -677,6 +677,13 @@ class LiveTF2AndroidUnwiredSweepTest {
         live.settingsSuite.apply(SettingsMutation.SelectBotModel(model = "gpt-5", provider = "codex"))
         assertEquals("codex", lastRpcParams("update_bot").getJSONObject("defaultModelSelection").getString("instanceId"))
 
+        // A backup model is only added to a list the computer has sent (D2-NEW-04).
+        for (frame in listOf(
+            """{"type":"cards_reset","subId":"s-bots"}""",
+            """{"type":"bot_changed","subId":"s-bots","bot":{"botId":"goat","role":"main","name":"GOAT","sessionThreadId":"thr-bot-main","defaultModelSelection":{"instanceId":"codex","model":"gpt-5"}}}""",
+            """{"type":"cards_caught_up","subId":"s-bots"}""",
+        )) bridge.emitInboundFrame("env-hub-1", "pen-env-hub-1-1", frame)
+        runCurrent()
         live.settingsSuite.apply(SettingsMutation.AddBackupModel(id = "fb-1", model = "sonnet", provider = "claude"))
         val fb = lastRpcParams("update_bot").getJSONArray("approvedFallbacks").getJSONObject(0)
         assertEquals("claude", fb.getJSONObject("selection").getString("instanceId"))

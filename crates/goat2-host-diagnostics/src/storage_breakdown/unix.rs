@@ -390,8 +390,8 @@ pub(super) fn scan_breakdown(
                 let category = match name_str.as_ref() {
                     "threads" => Some(DiskUsageCategory::ThreadDbsWal),
                     "blobs" | "assets" => Some(DiskUsageCategory::AttachmentsBlobs),
-                    "worktrees" => Some(DiskUsageCategory::ManagedWorktrees),
-                    "tmp" | "temp" | "cache" | "caches" | "scratch" => {
+                    "worktrees" | "trash" => Some(DiskUsageCategory::ManagedWorktrees),
+                    "tmp" | "temp" | "cache" | "caches" | "scratch" | "antigravity-tmp" => {
                         Some(DiskUsageCategory::ScratchCaches)
                     }
                     other if is_root_db_or_wal_name(other) => Some(DiskUsageCategory::ThreadDbsWal),

@@ -132,3 +132,21 @@ pub(crate) fn modifier_key(modifier: &str) -> Option<&'static str> {
         _ => None,
     }
 }
+
+/// The editing command of a Ctrl or Meta chord. Chromium runs a synthesized shortcut by its command: the
+/// key alone does nothing where the platform binds the chord outside the page (Cmd on macOS).
+pub(crate) fn editing_command(key: &str, mask: i64) -> Option<&'static str> {
+    let (alt, ctrl, meta, shift) = (mask & 1 != 0, mask & 2 != 0, mask & 4 != 0, mask & 8 != 0);
+    if alt || ctrl == meta {
+        return None;
+    }
+    match (key.to_ascii_lowercase().as_str(), shift) {
+        ("a", false) => Some("selectAll"),
+        ("c", false) => Some("copy"),
+        ("x", false) => Some("cut"),
+        ("v", false) => Some("paste"),
+        ("z", false) => Some("undo"),
+        ("z", true) | ("y", false) => Some("redo"),
+        _ => None,
+    }
+}

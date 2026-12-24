@@ -290,11 +290,24 @@ struct ComposerTextEditor: UIViewRepresentable {
     var acceptsInput = true
     /// Called when the person pastes one or more clipboard images without plain text (`W5-P1-2`).
     var onPasteImages: ([ComposerPastedImagePayload]) -> Void = { _ in }
+    /// Called with pasted text; anything but `.insert` keeps it out of the field.
+    var onPasteText: (_ text: String, _ selectionLength: Int) -> ComposerPasteHandling = { _, _ in .insert }
+    /// Where the picked references stand in this text, to tint each as one token.
+    var mentionRanges: (String) -> [NSRange] = { _ in [] }
     let onSubmit: (_ alternate: Bool) -> Void
 
     static let font = UIFont.systemFont(ofSize: 16)
     static let maxLines: CGFloat = 6
     static let verticalInset: CGFloat = 8
+    /// One line, in whole points. A line with Hangul in it is a fraction higher than one without.
+    static let lineStep = font.lineHeight.rounded(.up)
+    static let maxHeight = lineStep * maxLines + verticalInset * 2
+
+    /// The height of the lines that a text of this height has. The same number of lines always gives the same height.
+    static func height(fitting textHeight: CGFloat) -> CGFloat {
+        let lines = ((textHeight - verticalInset * 2) / font.lineHeight).rounded()
+        return min(max(lines, 1), maxLines) * lineStep + verticalInset * 2
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -303,7 +316,9 @@ struct ComposerTextEditor: UIViewRepresentable {
         view.delegate = context.coordinator
         view.font = Self.font
         view.backgroundColor = .clear
-        view.isScrollEnabled = false
+        // For good: turning it on and off while the height is measured lays the text out again under the caret.
+        view.isScrollEnabled = true
+        view.showsVerticalScrollIndicator = false
         view.textContainerInset = UIEdgeInsets(top: Self.verticalInset, left: 0, bottom: Self.verticalInset, right: 0)
         view.textContainer.lineFragmentPadding = 0
         view.adjustsFontForContentSizeCategory = true
@@ -339,7 +354,8 @@ struct ComposerTextEditor: UIViewRepresentable {
             to: view,
             baseFont: Self.font,
             baseTextColor: textColor,
-            isDark: isDark
+            isDark: isDark,
+            mentions: mentionRanges(text)
         ) {
             context.coordinator.lastHighlightedText = text
             context.coordinator.lastHighlightedIsDark = isDark
@@ -350,6 +366,7 @@ struct ComposerTextEditor: UIViewRepresentable {
     func updateUIView(_ view: ComposerKeyTextView, context: Context) {
         let coordinator = context.coordinator
         coordinator.parent = self
+        coordinator.noteUpdate()
         if view.acceptsInput != acceptsInput {
             view.acceptsInput = acceptsInput
         }
@@ -446,6 +463,8 @@ struct ComposerTextEditor: UIViewRepresentable {
         }
         coordinator.refreshInlineTokenHighlightsIfSafe(in: view)
         view.onPasteImages = onPasteImages
+        view.onPasteText = onPasteText
+        view.mentionRanges = mentionRanges
         view.onReturn = { [weak coordinator] modifiers in
             let decision = ComposerReturnKeyDecision.decide(enterBehavior: enterBehavior, modifiers: modifiers)
             switch decision {
@@ -487,13 +506,12 @@ struct ComposerTextEditor: UIViewRepresentable {
         let width = proposal.width ?? uiView.bounds.width
         guard width > 0 else { return nil }
         let fitting = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-        let lineHeight = Self.font.lineHeight
-        let maxHeight = lineHeight * Self.maxLines + Self.verticalInset * 2
-        let shouldScroll = fitting.height > maxHeight
+        // It never changes with the measured height, or a probe would lay the text out again.
+        let shouldScroll = true
         if uiView.isScrollEnabled != shouldScroll {
             uiView.isScrollEnabled = shouldScroll
         }
-        return CGSize(width: width, height: min(max(fitting.height, lineHeight + Self.verticalInset * 2), maxHeight))
+        return CGSize(width: width, height: Self.height(fitting: fitting.height))
     }
 
     final class Coordinator: NSObject, UITextViewDelegate {
@@ -512,7 +530,11 @@ struct ComposerTextEditor: UIViewRepresentable {
         var lastHighlightedText: String?
         var lastHighlightedIsDark: Bool?
         private var isApplyingHighlights = false
+        /// How often SwiftUI asked for an update.
+        private(set) var updates = 0
         init(_ parent: ComposerTextEditor) { self.parent = parent }
+
+        func noteUpdate() { updates += 1 }
 
         func refreshInlineTokenHighlightsIfSafe(in textView: UITextView) {
             guard !isApplyingHighlights else { return }
@@ -536,7 +558,8 @@ struct ComposerTextEditor: UIViewRepresentable {
                 to: textView,
                 baseFont: ComposerTextEditor.font,
                 baseTextColor: parent.textColor,
-                isDark: isDark
+                isDark: isDark,
+                mentions: parent.mentionRanges(currentText)
             ) {
                 lastHighlightedText = currentText
                 lastHighlightedIsDark = isDark
@@ -588,195 +611,4 @@ struct ComposerTextEditor: UIViewRepresentable {
         }
     }
 }
-
-/// `UITextView` exposing Return / Shift-Return / Command-Return / Command-Shift-Return as priority key commands
-/// and supporting clipboard image paste (`W5-P1-2`).
-final class ComposerKeyTextView: UITextView {
-    let placeholderLabel = UILabel()
-    var onReturn: ((ComposerReturnKeyModifiers) -> Void)?
-    var onPasteImages: (([ComposerPastedImagePayload]) -> Void)?
-    /// False while the composer slot is hidden: no focus (hardware Tab included), no typing, no Return key commands.
-    var acceptsInput = true {
-        didSet {
-            guard acceptsInput != oldValue else { return }
-            isEditable = acceptsInput
-            if !acceptsInput, isFirstResponder { resignFirstResponder() }
-        }
-    }
-
-    override var canBecomeFirstResponder: Bool {
-        acceptsInput && super.canBecomeFirstResponder
-    }
-
-    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-        if action == #selector((any UIResponderStandardEditActions).paste(_:)),
-           acceptsInput,
-           Self.pasteboardHasImageContent(UIPasteboard.general) {
-            return true
-        }
-        return super.canPerformAction(action, withSender: sender)
-    }
-
-    private enum ClipboardImageInput: Sendable {
-        case typedData(data: Data, mimeType: String, fileExtension: String)
-        case heicData(Data)
-        case uiImage(UIImage)
-    }
-
-    override func paste(_ sender: Any?) {
-        guard acceptsInput else { return }
-        let pasteboard = UIPasteboard.general
-        let hasPlainText = Self.pasteboardHasPlainText(pasteboard)
-        let hasImages = Self.pasteboardHasImageContent(pasteboard)
-        if ComposerClipboardPastePolicy.shouldInterceptImagePaste(hasImages: hasImages, hasPlainText: hasPlainText) {
-            let rawInputs = Self.snapshotClipboardImages(from: pasteboard)
-            guard !rawInputs.isEmpty else {
-                super.paste(sender)
-                return
-            }
-            Task { @MainActor [weak self] in
-                let payloads = await Task.detached(priority: .userInitiated) {
-                    Self.encodeClipboardImagesOffMain(rawInputs)
-                }.value
-                guard !payloads.isEmpty else { return }
-                self?.onPasteImages?(payloads)
-            }
-            return
-        }
-        super.paste(sender)
-    }
-
-    private static func pasteboardHasPlainText(_ pasteboard: UIPasteboard) -> Bool {
-        if let text = pasteboard.string, !text.isEmpty { return true }
-        if let strings = pasteboard.strings, strings.contains(where: { !$0.isEmpty }) { return true }
-        return false
-    }
-
-    private static func pasteboardHasImageContent(_ pasteboard: UIPasteboard) -> Bool {
-        if pasteboard.hasImages { return true }
-        return pasteboard.contains(pasteboardTypes: [
-            UTType.png.identifier,
-            UTType.jpeg.identifier,
-            UTType.gif.identifier,
-            UTType.webP.identifier,
-            UTType.heic.identifier,
-            UTType.image.identifier,
-        ])
-    }
-
-    private static func snapshotClipboardImages(from pasteboard: UIPasteboard) -> [ClipboardImageInput] {
-        var inputs: [ClipboardImageInput] = []
-        let typedCandidates: [(typeID: String, mime: String, ext: String)] = [
-            (UTType.png.identifier, "image/png", "png"),
-            (UTType.jpeg.identifier, "image/jpeg", "jpg"),
-            (UTType.gif.identifier, "image/gif", "gif"),
-            (UTType.webP.identifier, "image/webp", "webp"),
-        ]
-        for itemDict in pasteboard.items.prefix(ComposerClipboardPastePolicy.maxImagesPerPaste) {
-            var matched: ClipboardImageInput?
-            for candidate in typedCandidates {
-                if let rawData = itemDict[candidate.typeID] as? Data, !rawData.isEmpty {
-                    matched = .typedData(data: rawData, mimeType: candidate.mime, fileExtension: candidate.ext)
-                    break
-                }
-            }
-            if matched == nil, let heicData = itemDict[UTType.heic.identifier] as? Data, !heicData.isEmpty {
-                matched = .heicData(heicData)
-            }
-            if matched == nil {
-                for value in itemDict.values {
-                    if let image = value as? UIImage {
-                        matched = .uiImage(image)
-                        break
-                    }
-                }
-            }
-            if let matched { inputs.append(matched) }
-        }
-        if inputs.isEmpty, let images = pasteboard.images {
-            for image in images.prefix(ComposerClipboardPastePolicy.maxImagesPerPaste) {
-                inputs.append(.uiImage(image))
-            }
-        }
-        return inputs
-    }
-
-    private nonisolated static func encodeUIImagePayload(_ image: UIImage, preferJPEG: Bool = false) -> ComposerPastedImagePayload {
-        if !preferJPEG, let png = image.pngData(), !png.isEmpty, png.count <= ComposerClipboardPastePolicy.maxImageBytes {
-            return ComposerPastedImagePayload(data: png, mimeType: "image/png", fileExtension: "png")
-        }
-        if let jpeg = image.jpegData(compressionQuality: 0.85), !jpeg.isEmpty {
-            if jpeg.count <= ComposerClipboardPastePolicy.maxImageBytes {
-                return ComposerPastedImagePayload(data: jpeg, mimeType: "image/jpeg", fileExtension: "jpg")
-            }
-            return ComposerPastedImagePayload(data: Data(), mimeType: "image/jpeg", fileExtension: "jpg", wasOversized: true)
-        }
-        return ComposerPastedImagePayload(data: Data(), mimeType: "image/png", fileExtension: "png", wasOversized: true)
-    }
-
-    private nonisolated static func encodeClipboardImagesOffMain(_ inputs: [ClipboardImageInput]) -> [ComposerPastedImagePayload] {
-        inputs.map { input in
-            switch input {
-            case .typedData(let rawData, let mime, let ext):
-                if rawData.count <= ComposerClipboardPastePolicy.maxImageBytes {
-                    return ComposerPastedImagePayload(data: rawData, mimeType: mime, fileExtension: ext)
-                }
-                if let img = UIImage(data: rawData) {
-                    return encodeUIImagePayload(img, preferJPEG: true)
-                }
-                return ComposerPastedImagePayload(data: Data(), mimeType: mime, fileExtension: ext, wasOversized: true)
-            case .heicData(let heicData):
-                if let img = UIImage(data: heicData) {
-                    return encodeUIImagePayload(img, preferJPEG: true)
-                }
-                if heicData.count <= ComposerClipboardPastePolicy.maxImageBytes {
-                    return ComposerPastedImagePayload(data: heicData, mimeType: "image/heic", fileExtension: "heic")
-                }
-                return ComposerPastedImagePayload(data: Data(), mimeType: "image/heic", fileExtension: "heic", wasOversized: true)
-            case .uiImage(let image):
-                return encodeUIImagePayload(image)
-            }
-        }
-    }
-
-    override var keyCommands: [UIKeyCommand]? {
-        guard acceptsInput else { return [] }
-        let combos: [(UIKeyModifierFlags, ComposerReturnKeyModifiers)] = [
-            ([], []), (.shift, .shift), (.command, .command), ([.command, .shift], [.command, .shift]),
-        ]
-        return combos.map { flags, _ in
-            let command = UIKeyCommand(input: "\r", modifierFlags: flags, action: #selector(handleReturn(_:)))
-            command.wantsPriorityOverSystemBehavior = true
-            return command
-        }
-    }
-
-    @objc private func handleReturn(_ sender: UIKeyCommand) {
-        guard acceptsInput else { return }
-        var modifiers: ComposerReturnKeyModifiers = []
-        if sender.modifierFlags.contains(.shift) { modifiers.insert(.shift) }
-        if sender.modifierFlags.contains(.command) { modifiers.insert(.command) }
-        // Commit active IME composition (e.g. final Korean syllable in "확인") before notifying onReturn.
-        if markedTextRange != nil {
-            unmarkText()
-            delegate?.textViewDidChange?(self)
-            // Only swallow plain Return when no modifier was held; onReturn handles .send vs .newline cleanly.
-            if modifiers.isEmpty {
-                return
-            }
-        }
-        onReturn?(modifiers)
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        placeholderLabel.frame = CGRect(
-            x: textContainerInset.left,
-            y: textContainerInset.top,
-            width: bounds.width - textContainerInset.left - textContainerInset.right,
-            height: placeholderLabel.font.lineHeight
-        )
-    }
-}
 #endif
-

@@ -3,6 +3,8 @@ package si.goat.mobile.features.settings.archive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,6 +30,9 @@ data class DeletedThreadReceipt(
     val deletedAt: String,
     val expiresAt: String,
     val restoredAt: String? = null,
+    /** The computer that holds the receipt, which is the only one that can restore it. */
+    val environmentId: String? = null,
+    val machine: String? = null,
 ) {
     /** Whole days remaining before permanent expiry relative to [now], or null if unparseable. */
     fun remainingDays(now: Instant = Instant.now()): Long? = runCatching {
@@ -35,6 +40,8 @@ data class DeletedThreadReceipt(
         ChronoUnit.DAYS.between(now, exp).coerceAtLeast(0L)
     }.getOrNull()
 }
+
+data class DeletedThreadMachine(val environmentId: String, val label: String)
 
 enum class PendingReceiptAction { RESTORE, PURGE }
 
@@ -49,6 +56,8 @@ data class DeletedThreadRecoveryUiState(
     val hasLoaded: Boolean = false,
     val pendingOp: PendingReceiptOp? = null,
     val errorMessage: String? = null,
+    /** Computers whose list could not be read while others answered. */
+    val unreadMachines: List<String> = emptyList(),
     val statusMessage: String? = null,
 )
 
@@ -117,6 +126,8 @@ internal class DeletedThreadRecoveryController(
     private val onRestored: ((receiptId: String, threadId: String?) -> Unit)? = null,
     private val onPurged: ((receiptId: String) -> Unit)? = null,
     private val localeProvider: () -> Locale = { Locale.getDefault() },
+    /** The computers to list. Empty lists [environmentId] alone. */
+    private val machines: List<DeletedThreadMachine> = emptyList(),
 ) {
     private val _state = MutableStateFlow(DeletedThreadRecoveryUiState())
     val state: StateFlow<DeletedThreadRecoveryUiState> = _state.asStateFlow()
@@ -145,6 +156,10 @@ internal class DeletedThreadRecoveryController(
                     receipts = emptyList(),
                 )
             }
+            return
+        }
+        if (machines.size > 1) {
+            loadFromMachines(live)
             return
         }
         val gen = ++loadGeneration
@@ -180,7 +195,7 @@ internal class DeletedThreadRecoveryController(
                             }
                             return@launch
                         }
-                        val receipts = DeletedThreadRecoveryCodec.parseDeleteReceipts(json)
+                        val receipts = DeletedThreadRecoveryCodec.parseDeleteReceipts(json).map { it.on(machines.firstOrNull()) }
                         _state.update {
                             it.copy(
                                 receipts = receipts,
@@ -222,6 +237,48 @@ internal class DeletedThreadRecoveryController(
         }
     }
 
+    private fun DeletedThreadReceipt.on(machine: DeletedThreadMachine?): DeletedThreadReceipt =
+        if (machine == null) this else copy(environmentId = machine.environmentId, machine = machine.label)
+
+    private fun environmentOf(receiptId: String): String? =
+        _state.value.receipts.firstOrNull { it.receiptId == receiptId }?.environmentId ?: environmentId
+
+    /** One computer that does not answer must not hide what the others still can restore. */
+    private fun loadFromMachines(live: LiveViewHostRpc) {
+        val gen = ++loadGeneration
+        loadJob?.cancel()
+        _state.update { it.copy(isLoading = !it.hasLoaded, errorMessage = null) }
+        loadJob = scope.launch {
+            val answers = machines.map { machine -> async { machine to readReceipts(live, machine) } }.awaitAll()
+            if (gen != loadGeneration) return@launch
+            _state.update {
+                it.copy(
+                    receipts = answers.flatMap { (_, receipts) -> receipts.orEmpty() }.sortedByDescending { receipt -> receipt.deletedAt },
+                    unreadMachines = answers.filter { (_, receipts) -> receipts == null }.map { (machine, _) -> machine.label },
+                    hasLoaded = true,
+                    isLoading = false,
+                )
+            }
+        }
+    }
+
+    private suspend fun readReceipts(live: LiveViewHostRpc, machine: DeletedThreadMachine): List<DeletedThreadReceipt>? = try {
+        val result = live.performLiveViewRpc(
+            environmentId = machine.environmentId,
+            method = "list_delete_receipts",
+            params = DeletedThreadRecoveryCodec.listReceiptsParams(),
+            clientRequestId = "crq-${UUID.randomUUID()}",
+        )
+        (result as? CoreValueResult.Success)?.let { answer ->
+            runCatching { JSONObject(answer.value) }.getOrNull()
+                ?.let { json -> DeletedThreadRecoveryCodec.parseDeleteReceipts(json).map { it.on(machine) } }
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Throwable) {
+        null
+    }
+
     fun restore(receiptId: String) {
         val live = rpc ?: return
         if (_state.value.pendingOp != null) return
@@ -243,7 +300,7 @@ internal class DeletedThreadRecoveryController(
         opJob = scope.launch {
             try {
                 val res = live.performLiveViewRpc(
-                    environmentId = environmentId,
+                    environmentId = environmentOf(receiptId),
                     method = "restore_deleted_thread",
                     params = params,
                     clientRequestId = "crq-${UUID.randomUUID()}",
@@ -310,7 +367,7 @@ internal class DeletedThreadRecoveryController(
         opJob = scope.launch {
             try {
                 val res = live.performLiveViewRpc(
-                    environmentId = environmentId,
+                    environmentId = environmentOf(receiptId),
                     method = "purge_delete_receipt",
                     params = params,
                     clientRequestId = "crq-${UUID.randomUUID()}",

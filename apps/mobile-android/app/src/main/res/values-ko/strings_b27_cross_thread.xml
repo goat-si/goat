@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b27_bots">봇</string>
+    <string name="b27_bot_target_sending_to">받는 봇: %1$s</string>
+    <string name="b27_bot_target_clear">%1$s에게 보내기 취소</string>
+    <string name="b27_bot_target_command_refused">이 명령은 %1$s 채팅에서 사용해 주세요</string>
+    <string name="b27_cross_thread_sent_to">%1$s에게 보냄</string>
+    <string name="b27_cross_thread_needs_you">내 답변 필요</string>
+    <string name="b27_cross_thread_updates">업데이트 %1$d개</string>
+    <string name="b27_cross_thread_attachments">첨부 %1$d개</string>
+</resources>

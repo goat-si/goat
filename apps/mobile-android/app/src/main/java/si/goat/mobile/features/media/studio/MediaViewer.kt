@@ -4,7 +4,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -59,6 +58,7 @@ import si.goat.mobile.core.media.MediaCapabilitiesResponse
 import si.goat.mobile.core.media.MediaHostCalls
 import si.goat.mobile.core.media.MediaKind
 import si.goat.mobile.core.media.MediaLibraryItem
+import si.goat.mobile.features.richcontent.media.darkOverlayBackground
 
 /**
  * Fullscreen Media viewer ported 1:1 from
@@ -74,9 +74,10 @@ fun MediaViewerOverlay(
     findItem: (String) -> MediaLibraryItem?,
     loadMediaBitmap: suspend (String) -> ImageBitmap?,
     onClose: () -> Unit,
-    onToggleSaved: (MediaLibraryItem) -> Unit,
-    onDelete: (MediaLibraryItem) -> Unit,
-    onEdit: (MediaLibraryItem) -> Unit,
+    /** Null where this computer's library cannot be changed from here, which hides the button. */
+    onToggleSaved: ((MediaLibraryItem) -> Unit)?,
+    onDelete: ((MediaLibraryItem) -> Unit)?,
+    onEdit: ((MediaLibraryItem) -> Unit)?,
     onReuse: (MediaLibraryItem) -> Unit,
 ) {
     val context = LocalContext.current
@@ -133,7 +134,7 @@ fun MediaViewerOverlay(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = backdropAlpha)),
+                .darkOverlayBackground(Color.Black.copy(alpha = backdropAlpha)),
         )
         Column(
             modifier = Modifier
@@ -247,13 +248,15 @@ fun MediaViewerOverlay(
                             }
                         },
                     )
-                    ViewerIconButton(
-                        label = stringResource(R.string.a8_media_favorite),
-                        icon = if (current.saved) Icons.Filled.Star else Icons.Outlined.StarBorder,
-                        selected = current.saved,
-                        onClick = { onToggleSaved(current) },
-                    )
-                    if (current.kind == MediaKind.IMAGE) {
+                    if (onToggleSaved != null) {
+                        ViewerIconButton(
+                            label = stringResource(R.string.a8_media_favorite),
+                            icon = if (current.saved) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                            selected = current.saved,
+                            onClick = { onToggleSaved(current) },
+                        )
+                    }
+                    if (onEdit != null && current.kind == MediaKind.IMAGE) {
                         ViewerIconButton(
                             label = stringResource(R.string.a8_media_mode_edit),
                             icon = Icons.Outlined.Edit,
@@ -277,11 +280,13 @@ fun MediaViewerOverlay(
                             }
                         },
                     )
-                    ViewerIconButton(
-                        label = stringResource(R.string.a8_media_delete),
-                        icon = Icons.Outlined.Delete,
-                        onClick = { deleteConfirmItem = current },
-                    )
+                    if (onDelete != null) {
+                        ViewerIconButton(
+                            label = stringResource(R.string.a8_media_delete),
+                            icon = Icons.Outlined.Delete,
+                            onClick = { deleteConfirmItem = current },
+                        )
+                    }
                 }
             }
         }
@@ -298,7 +303,7 @@ fun MediaViewerOverlay(
                     val remainingAfter = items.size - 1
                     deleteConfirmItem = null
                     showBefore = false
-                    onDelete(target)
+                    onDelete?.invoke(target)
                     if (remainingAfter <= 0) {
                         onClose()
                     } else if (idx >= remainingAfter) {

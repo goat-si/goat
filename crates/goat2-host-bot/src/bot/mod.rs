@@ -578,7 +578,17 @@ pub(crate) fn frame_turn(
     briefed: bool,
 ) -> fast_tier::TurnTier {
     let standard = fast_tier::TurnTier::Standard;
-    if card.kind != ThreadKind::Bot || briefed {
+    if card.kind != ThreadKind::Bot {
+        return standard;
+    }
+    if briefed {
+        proactive::continuity::mark_seen(host, &card.id);
+    } else if let Some(context) = proactive::continuity::unseen(host, &card.id, run)
+        && let Some(first) = inputs.first_mut()
+    {
+        first.prepend_context(&context);
+    }
+    if briefed {
         return standard;
     }
     let [q] = batch else {

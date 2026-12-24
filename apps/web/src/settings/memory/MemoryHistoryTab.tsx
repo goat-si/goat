@@ -6,7 +6,7 @@ import type {
   MemoryHistoryRunKind,
   MemoryRevertResult,
 } from "../../host/memory.ts";
-import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
+import { useWebLocale, useWebT, type WebLocale, type WebTranslationKey } from "../../i18n/index.ts";
 import { FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
 import {
   formatRunFactsSummary,
@@ -15,6 +15,7 @@ import {
   stripNoisyFrontmatterDiffLines,
   type UnifiedDiffRow,
 } from "./memoryViewModel.ts";
+import { CARD_SURFACE } from "../../cardSurface.ts";
 
 export type MemoryHistoryFilter = "all" | "dreaming" | "extraction" | "edit" | "revert";
 
@@ -46,16 +47,7 @@ const FILTER_OPTIONS: ReadonlyArray<{
 
 const MONO_FONT = "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)";
 const CARD_STYLE: CSSProperties = {
-  backgroundColor: "var(--goat2-surface, #FFFFFF)",
-  border: "1px solid var(--goat2-border, #ECECEC)",
-  borderRadius: 12,
-};
-const PILL_STYLE: CSSProperties = {
-  backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-  border: "1px solid var(--goat2-border, #ECECEC)",
-  borderRadius: 999,
-  padding: "1px 8px",
-  whiteSpace: "nowrap",
+  ...CARD_SURFACE,
 };
 
 function ChevronGlyph({ open }: { readonly open: boolean }) {
@@ -139,11 +131,11 @@ function runKindLabelKey(kind: MemoryHistoryRunKind): WebTranslationKey {
   }
 }
 
-function formatRunClockTime(iso: string): string {
+/** Local clock time, matching the local day the run is grouped under. */
+function formatRunClockTime(iso: string, locale: WebLocale): string {
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return iso;
-  const date = new Date(ms);
-  return `${String(date.getUTCHours()).padStart(2, "0")}:${String(date.getUTCMinutes()).padStart(2, "0")} UTC`;
+  return new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit" }).format(ms);
 }
 
 function diffRowStyle(kind: UnifiedDiffRow["kind"]): CSSProperties {
@@ -177,7 +169,7 @@ function FileDiffCard({
   const removedAria = webT("settings.memory.history.removedLineAria");
 
   return (
-    <div data-memory-diff-file={file.path} style={{ border: "1px solid var(--goat2-border, #ECECEC)", borderRadius: 8, overflow: "hidden", backgroundColor: "var(--goat2-surface, #FFFFFF)" }}>
+    <div data-memory-diff-file={file.path} style={{ borderRadius: 8, overflow: "hidden", backgroundColor: "var(--surface-code-well)"}}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap", padding: "7px 10px", backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)", borderBottom: `1px solid ${LINE}` }}>
         <code style={{ fontFamily: MONO_FONT, fontSize: 12, fontWeight: 500, color: INK, overflowWrap: "anywhere" }}>{file.path}</code>
         {stripped.hiddenLineCount > 0 ? (
@@ -270,6 +262,7 @@ export function MemoryHistoryTab({
   onRetry,
 }: MemoryHistoryTabProps) {
   const webT = useWebT();
+  const locale = useWebLocale();
   const [expandedRunIds, setExpandedRunIds] = useState<ReadonlySet<string>>(() => new Set());
   const [confirmRevertRunId, setConfirmRevertRunId] = useState<string | null>(null);
   const [showMetaKeys, setShowMetaKeys] = useState<ReadonlySet<string>>(() => new Set());
@@ -303,7 +296,7 @@ export function MemoryHistoryTab({
           <p style={{ ...text(12, MUTED), margin: 0, maxWidth: "65ch" }}>{webT("settings.memory.history.subtitle")}</p>
         </div>
 
-        <div role="group" aria-label={webT("settings.memory.history.filterAria")} style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+        <div role="group" aria-label={webT("settings.memory.history.filterAria")} className="goat2-segmented" style={{ flexWrap: "wrap" }}>
           {FILTER_OPTIONS.map((option) => {
             const active = filter === option.id;
             return (
@@ -313,13 +306,7 @@ export function MemoryHistoryTab({
                 aria-pressed={active}
                 data-memory-history-filter={option.id}
                 onClick={() => onFilterChange(option.id)}
-                style={{
-                  all: "unset", boxSizing: "border-box", cursor: "pointer", height: 28, paddingInline: 11, borderRadius: 8,
-                  display: "inline-flex", alignItems: "center",
-                  backgroundColor: active ? "var(--goat2-surface-muted, #F3F3F3)" : "var(--goat2-surface, #FFFFFF)",
-                  border: active ? "1px solid var(--goat2-border-strong, #DFDFDF)" : "1px solid var(--goat2-border, #ECECEC)",
-                  ...text(12, active ? INK : MUTED, active ? 600 : 500), whiteSpace: "nowrap",
-                }}
+                className="goat2-segment"
               >
                 {webT(option.labelKey)}
               </button>
@@ -440,7 +427,7 @@ export function MemoryHistoryTab({
                             <span style={{ ...text(14, INK, 500), fontVariantNumeric: "tabular-nums", maxWidth: "65ch" }}>
                               {formatRunFactsSummary(run)}
                             </span>
-                            <span style={{ ...text(12, MUTED, 500), ...PILL_STYLE, fontVariantNumeric: "tabular-nums" }}>
+                            <span style={{ ...text(12, MUTED), fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
                               {fileCountLabel}
                             </span>
                           </div>
@@ -448,13 +435,16 @@ export function MemoryHistoryTab({
                           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", ...text(12, MUTED), fontVariantNumeric: "tabular-nums" }}>
                             <span style={text(12, INK, 500)}>{webT(runKindLabelKey(run.kind))}</span>
                             <span aria-hidden="true" style={text(12, FAINT)}>·</span>
-                            <span>{formatRunClockTime(run.at)}</span>
+                            <span data-memory-run-time="">{formatRunClockTime(run.at, locale)}</span>
                             <span aria-hidden="true" style={text(12, FAINT)}>·</span>
                             <span style={{ overflowWrap: "anywhere" }}>{actorDetail}</span>
                             {run.revertedBy ? (
-                              <span data-memory-run-reverted="" style={{ ...PILL_STYLE, border: "1px solid var(--goat2-border-strong, #DFDFDF)", ...text(12, MUTED, 600) }}>
-                                {webT("settings.memory.history.revertedBadge")}
-                              </span>
+                              <>
+                                <span aria-hidden="true" style={text(12, FAINT)}>·</span>
+                                <span data-memory-run-reverted="" style={{ ...text(12, INK, 500), whiteSpace: "nowrap" }}>
+                                  {webT("settings.memory.history.revertedBadge")}
+                                </span>
+                              </>
                             ) : null}
                           </div>
                         </div>

@@ -239,6 +239,16 @@ pub fn normalize_bundle_id(raw: &str) -> Option<String> {
     Some(trimmed.to_ascii_lowercase())
 }
 
+/// Refusal reason for an app named by anything but its bundle or package identifier.
+pub(crate) const BUNDLE_ID_REQUIRED: &str = "expected a bundle or package identifier such as com.example.app; display names are not accepted";
+
+/// True when `raw` is a well-formed identifier exactly as written. Anything else (a display
+/// name, a component path, padding) matches no denylist entry, so it must never be forwarded to
+/// a sidecar that might resolve it to a protected app.
+pub(crate) fn is_exact_bundle_id(raw: &str) -> bool {
+    raw.trim().len() == raw.len() && normalize_bundle_id(raw).is_some()
+}
+
 /// Returns `true` when `bundle_id` belongs to the immutable Tier-0 security floor
 /// (OS auth prompts, keychains, password managers, authenticators, and OS payment wallets)
 /// that owner exclusions can never disable.

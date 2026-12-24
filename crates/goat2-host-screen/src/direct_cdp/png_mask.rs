@@ -97,6 +97,49 @@ pub(crate) fn mask_all(png: &[u8]) -> Result<Vec<u8>, MaskError> {
     Ok(output.into_inner())
 }
 
+/// A pixel box inside an image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PixelBox {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Cuts an already masked PNG to `region` and encodes it: as a JPEG of the given quality, else as a
+/// PNG. It takes masked bytes only, so no hidden pixel can bleed into a cut or a compressed block.
+pub(crate) fn encode_masked(
+    masked_png: &[u8],
+    region: Option<PixelBox>,
+    jpeg_quality: Option<u8>,
+) -> Result<Vec<u8>, MaskError> {
+    let img = decode(masked_png, ImageFormat::Png)?;
+    let img = match region {
+        None => img,
+        Some(r) => {
+            let inside = r.width > 0
+                && r.height > 0
+                && r.x.checked_add(r.width).is_some_and(|x| x <= img.width())
+                && r.y.checked_add(r.height).is_some_and(|y| y <= img.height());
+            if !inside {
+                return Err(MaskError::InvalidGeometry);
+            }
+            image::imageops::crop_imm(&img, r.x, r.y, r.width, r.height).to_image()
+        }
+    };
+    let img = DynamicImage::ImageRgba8(img);
+    let mut output = Cursor::new(Vec::new());
+    match jpeg_quality {
+        None => img.write_to(&mut output, ImageFormat::Png),
+        Some(quality) => {
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut output, quality.clamp(1, 100))
+                .encode_image(&img.to_rgb8())
+        }
+    }
+    .map_err(|_| MaskError::Encode)?;
+    Ok(output.into_inner())
+}
+
 #[cfg(test)]
 #[path = "png_mask_tests.rs"]
 mod tests;

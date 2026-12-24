@@ -42,11 +42,13 @@ import si.goat.mobile.features.settings.bot.AutomationPillButton
 import si.goat.mobile.features.settings.bot.AutomationToggleRow
 import si.goat.mobile.features.settings.bot.AutomationValueRow
 import si.goat.mobile.features.settings.LiveSettingsSuiteRuntimeBindings
+import si.goat.mobile.features.settings.localizedSettingsText
 import si.goat.mobile.features.settings.pages.ProjectOverviewState
 import si.goat.mobile.features.settings.pages.SettingsProjectCheckout
 import si.goat.mobile.features.settings.SettingsConfirmation
 import si.goat.mobile.features.settings.pages.SettingsMutation
 import si.goat.mobile.features.settings.pages.SettingsProjectOverviewLogic
+import si.goat.mobile.features.settings.SettingsProjectGroup
 import si.goat.mobile.features.settings.SettingsScopeFilter
 import si.goat.mobile.features.settings.SettingsSuiteSnapshot
 import si.goat.mobile.features.settings.SettingsSuiteUiState
@@ -80,8 +82,8 @@ internal fun SettingsProjectOverviewScreen(
         ) {
             val envIds = snapshot.environments.map { it.id }.toSet()
             val scopeSummary = listOf(
-                SettingsScopeFilter.environmentsActionTitle(state.effectiveScope.selectedEnvironmentIds?.size, envIds.size),
-                SettingsScopeFilter.projectTitle(state.effectiveScope.selectedProjectKey, snapshot.projectGroups),
+                localizedSettingsText(SettingsScopeFilter.environmentsActionTitle(state.effectiveScope.selectedEnvironmentIds?.size, envIds.size)),
+                scopeProjectTitle(state.effectiveScope.selectedProjectKey, snapshot.projectGroups),
             ).joinToString(" \u00b7 ")
             Text(
                 text = scopeSummary,
@@ -93,13 +95,13 @@ internal fun SettingsProjectOverviewScreen(
                 IconButton(onClick = { scopeOpen = true }) {
                     Icon(
                         imageVector = Icons.Outlined.FilterList,
-                        contentDescription = SettingsScopeFilter.A11Y,
+                        contentDescription = localizedSettingsText(SettingsScopeFilter.A11Y),
                         tint = colors.foregroundMuted,
                     )
                 }
                 DropdownMenu(expanded = scopeOpen, onDismissRequest = { scopeOpen = false }) {
                     Text(
-                        text = SettingsScopeFilter.MENU_TITLE,
+                        text = localizedSettingsText(SettingsScopeFilter.MENU_TITLE),
                         style = MaterialTheme.typography.labelLarge,
                         modifier = Modifier.padding(16.dp),
                     )
@@ -127,7 +129,7 @@ internal fun SettingsProjectOverviewScreen(
                     )
                     snapshot.projectGroups.forEach { group ->
                         DropdownMenuItem(
-                            text = { Text(SettingsScopeFilter.projectTitle(group.key, snapshot.projectGroups)) },
+                            text = { Text(scopeProjectTitle(group.key, snapshot.projectGroups)) },
                             onClick = {
                                 viewModel.setScope(state.effectiveScope.copy(selectedProjectKey = group.key))
                                 scopeOpen = false
@@ -143,7 +145,7 @@ internal fun SettingsProjectOverviewScreen(
                 ProjectOverviewState.NoProjectSelected -> {
                     item {
                         Text(
-                            text = SettingsProjectOverviewLogic.HINT_NO_PROJECT,
+                            text = localizedSettingsText(SettingsProjectOverviewLogic.HINT_NO_PROJECT),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.foregroundMuted,
                         )
@@ -152,7 +154,7 @@ internal fun SettingsProjectOverviewScreen(
                 ProjectOverviewState.NoCheckoutsInScope -> {
                     item {
                         Text(
-                            text = SettingsProjectOverviewLogic.HINT_NO_CHECKOUTS,
+                            text = localizedSettingsText(SettingsProjectOverviewLogic.HINT_NO_CHECKOUTS),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.foregroundMuted,
                         )
@@ -172,7 +174,7 @@ internal fun SettingsProjectOverviewScreen(
                                     color = colors.foreground,
                                 )
                                 Text(
-                                    text = SettingsProjectOverviewLogic.checkoutCountLabel(resolved.visibleCheckouts.size),
+                                    text = localizedSettingsText(SettingsProjectOverviewLogic.checkoutCountLabel(resolved.visibleCheckouts.size)),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = colors.foregroundMuted,
                                 )
@@ -186,6 +188,7 @@ internal fun SettingsProjectOverviewScreen(
                         }
                         val trimmed = draftName.trim()
                         val canSave = !state.isMutating && trimmed.isNotEmpty() && trimmed != resolved.displayName
+                        val nameFieldLabel = localizedSettingsText("Project name")
                         AutomationInsetSection(title = stringResource(R.string.settings_suite_project)) {
                             Column(
                                 modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -204,12 +207,12 @@ internal fun SettingsProjectOverviewScreen(
                                         enabled = !state.isMutating,
                                         modifier = Modifier
                                             .weight(1f)
-                                            .semantics { contentDescription = "Project name" },
+                                            .semantics { contentDescription = nameFieldLabel },
                                     )
                                     if (canSave) {
                                         AutomationPillButton(
                                             label = stringResource(R.string.settings_suite_save),
-                                            accessibilityLabel = "Save project name",
+                                            accessibilityLabel = localizedSettingsText("Save project name"),
                                             enabled = canSave,
                                             onClick = {
                                                 viewModel.apply(SettingsMutation.RenameProject(resolved.group.key, trimmed))
@@ -226,7 +229,7 @@ internal fun SettingsProjectOverviewScreen(
                             AutomationInsetSection(title = stringResource(R.string.settings_suite_organize)) {
                                 AutomationToggleRow(
                                     label = stringResource(R.string.settings_suite_pin),
-                                    subtitle = SettingsProjectOverviewLogic.pinSubtitle(resolved.anyMemberOffline),
+                                    subtitle = localizedSettingsText(SettingsProjectOverviewLogic.pinSubtitle(resolved.anyMemberOffline)),
                                     checked = resolved.group.pinned,
                                     enabled = !state.isMutating && !resolved.anyMemberOffline,
                                     onCheckedChange = { pinned ->
@@ -235,8 +238,8 @@ internal fun SettingsProjectOverviewScreen(
                                 )
                                 HorizontalDivider(color = colors.divider)
                                 AutomationValueRow(
-                                    label = SettingsProjectOverviewLogic.archiveLabel(resolved.group.archived),
-                                    subtitle = SettingsProjectOverviewLogic.archiveDescription(resolved.group.archived),
+                                    label = localizedSettingsText(SettingsProjectOverviewLogic.archiveLabel(resolved.group.archived)),
+                                    subtitle = localizedSettingsText(SettingsProjectOverviewLogic.archiveDescription(resolved.group.archived)),
                                     value = null,
                                     enabled = !state.isMutating && !resolved.anyMemberOffline,
                                     onClick = {
@@ -277,8 +280,8 @@ internal fun SettingsProjectOverviewScreen(
                                     if (showRemoveCheckout) {
                                         AutomationPillButton(
                                             label = stringResource(R.string.settings_suite_remove_checkout),
-                                            accessibilityLabel = SettingsProjectOverviewLogic.removeCheckoutAccessibility(
-                                                checkout.workspaceRoot,
+                                            accessibilityLabel = localizedSettingsText(
+                                                SettingsProjectOverviewLogic.removeCheckoutAccessibility(checkout.workspaceRoot),
                                             ),
                                             destructive = true,
                                             enabled = !state.isMutating && checkout.canRemove,
@@ -305,13 +308,11 @@ internal fun SettingsProjectOverviewScreen(
                     item {
                         AutomationInsetSection(title = stringResource(R.string.settings_suite_danger)) {
                             AutomationValueRow(
-                                label = SettingsProjectOverviewLogic.removeLabel(
-                                    resolved.hasOtherMembers,
-                                    resolved.visibleCheckouts.size,
+                                label = localizedSettingsText(
+                                    SettingsProjectOverviewLogic.removeLabel(resolved.hasOtherMembers, resolved.visibleCheckouts.size),
                                 ),
-                                subtitle = SettingsProjectOverviewLogic.removeDescription(
-                                    resolved.hasOtherMembers,
-                                    resolved.visibleCheckouts.size,
+                                subtitle = localizedSettingsText(
+                                    SettingsProjectOverviewLogic.removeDescription(resolved.hasOtherMembers, resolved.visibleCheckouts.size),
                                 ),
                                 value = null,
                                 destructive = true,
@@ -326,6 +327,13 @@ internal fun SettingsProjectOverviewScreen(
             }
         }
     }
+}
+
+/** A project's own name stays as typed. The words around it, or instead of it, are translated. */
+@Composable
+private fun scopeProjectTitle(key: String?, groups: List<SettingsProjectGroup>): String {
+    val title = SettingsScopeFilter.projectTitle(key, groups)
+    return if (groups.any { it.key == key && !it.archived }) title else localizedSettingsText(title)
 }
 
 /** Null in previews and demo, where no machine can be asked. */

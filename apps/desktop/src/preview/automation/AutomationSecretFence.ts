@@ -11,7 +11,9 @@ import {
   type AutomationRefusal,
   type FillDeliveryResult,
 } from "./AutomationPort.ts";
+import type { FillRefusal } from "./AutomationCredentialFill.ts";
 import type { ActionContext } from "./AutomationActions.ts";
+import { elementSubtree, frameOfNode } from "./observationSubtree.ts";
 
 const MAX_FILLED_SECRETS_PER_THREAD = 256;
 
@@ -37,6 +39,7 @@ const INTERACTIVE_ROLES: ReadonlySet<string> = new Set([
 
 export function filterDraftElements<
   T extends {
+    readonly frameId: string;
     readonly backendNodeId: number;
     readonly parentBackendNodeId: number | null;
     readonly role: string;
@@ -50,37 +53,12 @@ export function filterDraftElements<
   },
 >(
   elements: ReadonlyArray<T>,
-  opts: { readonly scopeNodeId?: number | null; readonly interactiveOnly?: boolean; readonly fullPage?: boolean },
+  /** scopeFrameId: the frame scopeNodeId is in (node ids repeat across processes); default: the first that has it. */
+  opts: { readonly scopeNodeId?: number | null; readonly scopeFrameId?: string; readonly interactiveOnly?: boolean; readonly fullPage?: boolean },
 ): ReadonlyArray<T> {
   let out = elements;
   if (opts.scopeNodeId !== undefined) {
-    if (opts.scopeNodeId === null) {
-      out = [];
-    } else {
-      const childrenByParent = new Map<number, number[]>();
-      for (const el of out) {
-        if (el.parentBackendNodeId !== null) {
-          const list = childrenByParent.get(el.parentBackendNodeId);
-          if (list) list.push(el.backendNodeId);
-          else childrenByParent.set(el.parentBackendNodeId, [el.backendNodeId]);
-        }
-      }
-      const allowed = new Set<number>([opts.scopeNodeId]);
-      const stack = [opts.scopeNodeId];
-      while (stack.length > 0) {
-        const current = stack.pop();
-        if (current === undefined) continue;
-        const children = childrenByParent.get(current);
-        if (!children) continue;
-        for (const childId of children) {
-          if (!allowed.has(childId)) {
-            allowed.add(childId);
-            stack.push(childId);
-          }
-        }
-      }
-      out = out.filter((el) => allowed.has(el.backendNodeId));
-    }
+    out = opts.scopeNodeId === null ? [] : elementSubtree(out, opts.scopeNodeId, opts.scopeFrameId ?? frameOfNode(out, opts.scopeNodeId));
   }
   if (opts.interactiveOnly === true) {
     out = out.filter(
@@ -535,17 +513,30 @@ function checkLiveOrigin(state: DesktopPreviewTabState, fallbackUrl: string | nu
 const hashSecret = (parts: ReadonlyArray<string>): string =>
   createHash("sha256").update(parts.join("\u0000")).digest("hex");
 
+const TARGET_GONE_MSG = "The target is no longer on the page. Observe again and pick the field again.";
+
 function mapFillStatus(
-  status: "ok" | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null,
+  status: "ok" | Exclude<FillRefusal, "unknown_after_effect">,
   tabId: string,
 ): AutomationRefusal | null {
   if (status === "ok") return null;
+  if (status === "target_gone") return refusal("params_not_allowed", TARGET_GONE_MSG);
   if (status === "origin_mismatch") return refusal("origin_mismatch", "The target element's frame origin does not match the secret's bound origin.");
   if (status === "field_mismatch") return refusal("field_mismatch", "The target element does not match the requested secret control.");
   if (status === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
   if (status === null) return refusal("tab_closed", `Tab ${tabId} has no live page.`);
   return refusal("unavailable", "The secret fill could not be completed; try again.");
 }
+
+/** No target (the focused field), a node, or a node with the frame it was observed in; a frame alone names no field. */
+function isFillTarget(target: { readonly backendNodeId?: number; readonly frameId?: string }): boolean {
+  if (target.backendNodeId === undefined) return target.frameId === undefined;
+  if (!Number.isSafeInteger(target.backendNodeId) || target.backendNodeId <= 0) return false;
+  return target.frameId === undefined || (typeof target.frameId === "string" && target.frameId.length > 0);
+}
+
+const fillTargetKey = (target: { readonly backendNodeId?: number; readonly frameId?: string }): string =>
+  `${target.frameId !== undefined ? `${target.frameId}:` : ""}${target.backendNodeId ?? "active"}`;
 
 const TAINT_REFUSAL_MSG =
   "Secret fill is refused on a page or origin where evaluate has already run until every evaluated document is replaced or closed.";
@@ -587,7 +578,7 @@ export function createSecretFillActions(
         typeof value !== "string" ||
         value.length === 0 ||
         (fillKind !== "secret" && fillKind !== "one_time_code") ||
-        (target.backendNodeId !== undefined && (!Number.isSafeInteger(target.backendNodeId) || target.backendNodeId <= 0))
+        !isFillTarget(target)
       ) {
         return refusal("params_not_allowed", "fill_secret requires a valid origin, non-empty secret value, kind, and optional target.");
       }
@@ -601,7 +592,7 @@ export function createSecretFillActions(
         if (!ctx.sessions.remember(ctx.threadKey, [value], [])) {
           return refusal("redaction_history_lost", "The masking memory for this thread exceeded its bounds.");
         }
-        const fingerprint = `fill_secret|${ref.tabId}|${target.origin}|${fillKind}|${target.backendNodeId ?? "active"}|${hashSecret([value])}`;
+        const fingerprint = `fill_secret|${ref.tabId}|${target.origin}|${fillKind}|${fillTargetKey(target)}|${hashSecret([value])}`;
         const reservation = ctx.ledger().reserve(requestId, fingerprint);
         if (reservation.kind !== "new") return reservation.receipt;
         if (relayDeadlinePassed(requestId, target.deadlineAt)) {
@@ -614,6 +605,8 @@ export function createSecretFillActions(
         const preDoc = await readDoc(ref.tabId);
         // A cancel or the deadline can land while the document is read: check again right before filling.
         if (relayDeadlinePassed(requestId, target.deadlineAt)) return ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted."));
+        const last = ctx.live(ref);
+        if ("kind" in last) return ctx.ledger().settle(requestId, last);
         const recordPost = async (forceFailClosed: boolean) => {
           const postDoc = await readDoc(ref.tabId).catch(() => ({ loaderId: null, historyEntryId: null }));
           ctx.fence.recordFill({
@@ -628,12 +621,14 @@ export function createSecretFillActions(
         try {
           const fillFn = ctx.tabs.fillSecretField;
           if (!fillFn) return ctx.ledger().settle(requestId, refusal("unavailable", "fill_secret is not wired on this desktop build."));
-          const status = await fillFn(ref.tabId, target.backendNodeId, value, target.origin, fillKind);
+          const status = await fillFn(ref.tabId, target.backendNodeId, value, target.origin, fillKind, target.frameId);
+          if (status === "unknown_after_effect") throw new Error("fill outcome unknown");
           if (status === "ok" || status === "unavailable") await recordPost(status === "unavailable");
           const mapped = mapFillStatus(status, ref.tabId);
           if (mapped) return ctx.ledger().settle(requestId, mapped);
           return ctx.ledger().settle(requestId, { kind: "dispatched", requestId, ref, at: ctx.now() });
         } catch {
+          ctx.collabGuards?.latchUnknownEffect(ref.tabId, requestId, "fillSecret", ctx.now());
           await recordPost(true);
           return ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" });
         }
@@ -649,7 +644,7 @@ export function createSecretFillActions(
         typeof target.origin !== "string" ||
         target.origin.length === 0 ||
         (!hasUser && !hasPass) ||
-        (target.backendNodeId !== undefined && (!Number.isSafeInteger(target.backendNodeId) || target.backendNodeId <= 0))
+        !isFillTarget(target)
       ) {
         return { receipt: refusal("params_not_allowed", "fill_login requires an origin and at least username or password.") };
       }
@@ -664,7 +659,7 @@ export function createSecretFillActions(
         if (secrets.length > 0 && !ctx.sessions.remember(ctx.threadKey, secrets, [])) {
           return { receipt: refusal("redaction_history_lost", "The masking memory for this thread exceeded its bounds.") };
         }
-        const fingerprint = `fill_login|${ref.tabId}|${target.origin}|${target.backendNodeId ?? "active"}|${hashSecret([credentials.username ?? "", credentials.password ?? ""])}`;
+        const fingerprint = `fill_login|${ref.tabId}|${target.origin}|${fillTargetKey(target)}|${hashSecret([credentials.username ?? "", credentials.password ?? ""])}`;
         const reservation = ctx.ledger().reserve(requestId, fingerprint);
         if (reservation.kind !== "new") return { receipt: reservation.receipt };
         if (relayDeadlinePassed(requestId, target.deadlineAt)) {
@@ -677,6 +672,8 @@ export function createSecretFillActions(
         const preDoc = await readDoc(ref.tabId);
         // A cancel or the deadline can land while the document is read: check again right before filling.
         if (relayDeadlinePassed(requestId, target.deadlineAt)) return { receipt: ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted.")) };
+        const last = ctx.live(ref);
+        if ("kind" in last) return { receipt: ctx.ledger().settle(requestId, last) };
         const recordPost = async (forceFailClosed: boolean) => {
           const postDoc = await readDoc(ref.tabId).catch(() => ({ loaderId: null, historyEntryId: null }));
           ctx.fence.recordFill({
@@ -691,7 +688,9 @@ export function createSecretFillActions(
         try {
           const fillFn = ctx.tabs.fillLoginFields;
           if (!fillFn) return { receipt: ctx.ledger().settle(requestId, refusal("unavailable", "fill_login is not wired on this desktop build.")) };
-          const res = await fillFn(ref.tabId, target.backendNodeId, credentials, target.origin);
+          const res = await fillFn(ref.tabId, target.backendNodeId, credentials, target.origin, target.frameId);
+          if (res === "unknown_after_effect") throw new Error("fill outcome unknown");
+          if (res === "target_gone") return { receipt: ctx.ledger().settle(requestId, refusal("params_not_allowed", TARGET_GONE_MSG)) };
           if (res === "origin_mismatch") {
             return { receipt: ctx.ledger().settle(requestId, refusal("origin_mismatch", "The target element's frame origin does not match the secret's bound origin.")) };
           }
@@ -708,6 +707,7 @@ export function createSecretFillActions(
           const receipt = ctx.ledger().settle(requestId, { kind: "dispatched", requestId, ref, at: ctx.now() });
           return { receipt, delivery: res.delivery, filledFields: res.filledFields };
         } catch {
+          ctx.collabGuards?.latchUnknownEffect(ref.tabId, requestId, "fill", ctx.now());
           await recordPost(true);
           return { receipt: ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" }) };
         }
@@ -724,7 +724,7 @@ export function createSecretFillActions(
         typeof target.origin !== "string" ||
         target.origin.length === 0 ||
         entries.length === 0 ||
-        (target.backendNodeId !== undefined && (!Number.isSafeInteger(target.backendNodeId) || target.backendNodeId <= 0))
+        !isFillTarget(target)
       ) {
         return { receipt: refusal("params_not_allowed", "fill_card requires an origin and at least one card field.") };
       }
@@ -739,7 +739,7 @@ export function createSecretFillActions(
         if (secrets.length > 0 && !ctx.sessions.remember(ctx.threadKey, secrets, [])) {
           return { receipt: refusal("redaction_history_lost", "The masking memory for this thread exceeded its bounds.") };
         }
-        const fingerprint = `fill_card|${ref.tabId}|${target.origin}|${target.backendNodeId ?? "active"}|${hashSecret([card.number ?? "", card.expMonth ?? "", card.expYear ?? "", card.cvc ?? "", card.name ?? ""])}`;
+        const fingerprint = `fill_card|${ref.tabId}|${target.origin}|${fillTargetKey(target)}|${hashSecret([card.number ?? "", card.expMonth ?? "", card.expYear ?? "", card.cvc ?? "", card.name ?? ""])}`;
         const reservation = ctx.ledger().reserve(requestId, fingerprint);
         if (reservation.kind !== "new") return { receipt: reservation.receipt };
         if (relayDeadlinePassed(requestId, target.deadlineAt)) {
@@ -752,6 +752,8 @@ export function createSecretFillActions(
         const preDoc = await readDoc(ref.tabId);
         // A cancel or the deadline can land while the document is read: check again right before filling.
         if (relayDeadlinePassed(requestId, target.deadlineAt)) return { receipt: ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted.")) };
+        const last = ctx.live(ref);
+        if ("kind" in last) return { receipt: ctx.ledger().settle(requestId, last) };
         const recordPost = async (forceFailClosed: boolean) => {
           const postDoc = await readDoc(ref.tabId).catch(() => ({ loaderId: null, historyEntryId: null }));
           ctx.fence.recordFill({
@@ -766,7 +768,9 @@ export function createSecretFillActions(
         try {
           const fillFn = ctx.tabs.fillCardFields;
           if (!fillFn) return { receipt: ctx.ledger().settle(requestId, refusal("unavailable", "fill_card is not wired on this desktop build.")) };
-          const res = await fillFn(ref.tabId, target.backendNodeId, card, target.origin);
+          const res = await fillFn(ref.tabId, target.backendNodeId, card, target.origin, target.frameId);
+          if (res === "unknown_after_effect") throw new Error("fill outcome unknown");
+          if (res === "target_gone") return { receipt: ctx.ledger().settle(requestId, refusal("params_not_allowed", TARGET_GONE_MSG)) };
           if (res === "origin_mismatch") {
             return { receipt: ctx.ledger().settle(requestId, refusal("origin_mismatch", "The target element's frame origin does not match the secret's bound origin.")) };
           }
@@ -783,6 +787,7 @@ export function createSecretFillActions(
           const receipt = ctx.ledger().settle(requestId, { kind: "dispatched", requestId, ref, at: ctx.now() });
           return { receipt, delivery: res.delivery, filledFields: res.filledFields };
         } catch {
+          ctx.collabGuards?.latchUnknownEffect(ref.tabId, requestId, "fill", ctx.now());
           await recordPost(true);
           return { receipt: ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" }) };
         }

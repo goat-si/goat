@@ -850,6 +850,73 @@ pub fn check_peer_restore_project(
         .unwrap_or(Ok(()))
 }
 
+/// The sender's access to this machine's threads, read live.
+pub(super) fn peer_caller(
+    peer: &Peer,
+    access: Option<&Arc<PeerAccess>>,
+) -> goat2_host_mesh::caller_authority::CallerAuthority {
+    let (node, access) = (peer.node_id.clone(), access.cloned());
+    goat2_host_mesh::caller_authority::CallerAuthority::new(move || {
+        access
+            .as_ref()
+            .is_some_and(|a| a.peer_may(&node, PeerCapability::ControlThreads))
+    })
+}
+
+/// What this machine checks of a peer's rewind or branch switch before its actor runs it. The frame
+/// names no expected Hub owner, so a chat of a Hub's bot is refused (a send is bound to that owner,
+/// see `send_owner`). A rewind that restores files passes the same workspace checks as a peer's file write.
+pub(super) async fn validate_peer_branch(
+    host: &Host,
+    frame: &goat2_contracts::ClientFrame,
+) -> Result<(), goat2_contracts::CommandError> {
+    use goat2_contracts::ClientFrame;
+    let (thread_id, restore, hash) = match frame {
+        ClientFrame::RewindBranch {
+            thread_id,
+            restore_checkpoint_turn,
+            expected_plan_hash,
+            ..
+        } => (
+            thread_id,
+            *restore_checkpoint_turn,
+            expected_plan_hash.as_deref(),
+        ),
+        ClientFrame::SwitchBranch { thread_id, .. } => (thread_id, None, None),
+        _ => return Ok(()),
+    };
+    let card = host.store().card(thread_id).ok_or_else(|| {
+        crate::api::command_error(crate::api::Reason::ThreadNotFound, "no such thread")
+    })?;
+    if host.hub_managed()
+        && (card.kind == goat2_contracts::ThreadKind::Bot || host.is_bot_conversation(thread_id))
+    {
+        return Err(crate::api::command_error(
+            crate::api::Reason::NotAvailable,
+            "Open this bot chat on its own machine to edit earlier messages or switch versions.",
+        ));
+    }
+    goat2_host_ports::core::branch::check_rewind_restore_fields(restore, hash).map_err(
+        |message| crate::api::command_error(crate::api::Reason::InvalidRequest, message),
+    )?;
+    if restore.is_some() {
+        let workspace = goat2_host_ports::ws::remote_panel::validate::validate_peer_card_cwd(
+            &card,
+            None,
+            crate::ws::remote_panel::WorkspaceAccess::Write,
+        )
+        .await?
+        .ok_or_else(|| {
+            crate::api::command_error(
+                crate::api::Reason::NotAvailable,
+                "Thread has no workspace folder.",
+            )
+        })?;
+        crate::ws::remote_panel::validate_peer_git_repo_boundary(&workspace).await?;
+    }
+    Ok(())
+}
+
 pub(super) async fn validate_peer_workspace_control(
     host: &Host,
     frame: &goat2_contracts::ClientFrame,

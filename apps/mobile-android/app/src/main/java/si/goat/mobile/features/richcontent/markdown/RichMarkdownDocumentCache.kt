@@ -4,6 +4,7 @@ import si.goat.mobile.features.richcontent.genui.card.budgetedGenUiFenceOffsets
 import si.goat.mobile.features.richcontent.genui.card.spendAssistantMarkdownGenUi
 import si.goat.mobile.features.richcontent.livehtml.GENUI_MESSAGE_BUDGET
 import si.goat.mobile.features.richcontent.livehtml.GenUiBudget
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 import si.goat.mobile.features.richcontent.media.MarkdownImageRef
 
 /** Parsed document payload cached across 120Hz LazyColumn scroll recycles and streaming updates. */
@@ -145,7 +146,8 @@ internal class StreamingRichMarkdownParser(
             return lastDocument
         }
         reprojectCountForTests += 1L
-        if (!markdown.contains("::artifact-template")) {
+        // The session takes backslashes away that marks depend on, so a text with one is parsed without it.
+        if (!markdown.contains("::artifact-template") && !InlineMarkScanner.hasEscapes(markdown)) {
             val session = acquireRustSession()
             if (session != null) {
                 val updated = runCatching {
@@ -160,7 +162,7 @@ internal class StreamingRichMarkdownParser(
                     rustSessionMarkdown = markdown
                     val rustDoc = session.richSnapshot(RustRichMarkdownOptions())
                     val budgeted = budgetedGenUiFenceOffsets(markdown, streaming = true, initialBudget = initialBudget)
-                    val blocks = RustRichMarkdownBridge.projectToRichBlocks(rustDoc, markdown, 0, budgeted)
+                    val blocks = resolveReferenceLinks(RustRichMarkdownBridge.projectToRichBlocks(rustDoc, markdown, 0, budgeted))
                     ParsedRichDocument(blocks = blocks, images = collectMarkdownImages(blocks))
                 }.getOrNull()
                 if (updated != null) {
@@ -374,8 +376,14 @@ private fun shiftRichBlockOffset(block: RichBlock, delta: Int): RichBlock {
     return when (block) {
         is RichBlock.Heading -> block.copy(sourceOffset = block.sourceOffset + delta)
         is RichBlock.Paragraph -> block.copy(sourceOffset = block.sourceOffset + delta)
-        is RichBlock.ListBlock -> block.copy(sourceOffset = block.sourceOffset + delta)
-        is RichBlock.Quote -> block.copy(sourceOffset = block.sourceOffset + delta)
+        is RichBlock.ListBlock -> block.copy(
+            sourceOffset = block.sourceOffset + delta,
+            items = block.items.map { item -> item.copy(blocks = item.blocks.map { shiftRichBlockOffset(it, delta) }) },
+        )
+        is RichBlock.Quote -> block.copy(
+            sourceOffset = block.sourceOffset + delta,
+            children = block.children.map { shiftRichBlockOffset(it, delta) },
+        )
         is RichBlock.Rule -> block.copy(sourceOffset = block.sourceOffset + delta)
         is RichBlock.Table -> block.copy(sourceOffset = block.sourceOffset + delta)
         is RichBlock.MathDisplay -> block.copy(sourceOffset = block.sourceOffset + delta)

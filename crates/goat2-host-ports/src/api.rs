@@ -104,6 +104,42 @@ pub trait ChannelOAuthCallbackApi: Send + Sync + 'static {
     ) -> Result<String, ChannelOAuthCallbackError>;
 }
 
+/// Who sent a sealed secret frame, as the connection authenticated it.
+#[derive(Debug, Clone)]
+pub enum SealedSender {
+    /// The window of this computer. Like the next two it has no device key.
+    LocalWindow,
+    /// A temporary web session, over an encrypted Pen session.
+    WebSession,
+    /// A browser that this host cannot place.
+    Browser,
+    Phone {
+        id: String,
+        noise_pub: String,
+    },
+}
+
+impl SealedSender {
+    /// Where the person looks at the request, for the report of how an answer travels.
+    pub fn viewer(&self) -> goat2_host_mesh::secret_route::Viewer {
+        use goat2_host_mesh::secret_route::Viewer;
+        match self {
+            Self::LocalWindow => Viewer::LocalWindow,
+            Self::Browser => Viewer::Unknown,
+            Self::WebSession | Self::Phone { .. } => Viewer::OtherDevice,
+        }
+    }
+
+    /// Whether this is certainly a device of the person whose Vault this is: the window of this computer or a paired
+    /// phone. Only those see which saved items fit a request, and only those may pick one.
+    pub fn may_pick_saved_item(&self) -> bool {
+        match self {
+            Self::LocalWindow | Self::Phone { .. } => true,
+            Self::WebSession | Self::Browser => false,
+        }
+    }
+}
+
 /// What the WebSocket module needs from the host.
 #[async_trait]
 pub trait WsHost: Send + Sync + 'static {
@@ -167,6 +203,11 @@ pub trait WsHost: Send + Sync + 'static {
     }
     /// The bot's work rows (S5, `bot_work_changed`): sent with every cards answer too, so a
     /// subscription that lagged or reset gets the rows it may have missed. Empty by default.
+    /// The main bot's last proactive status, from memory (never a database read): None while
+    /// proactive never ran on this host.
+    fn proactive_status(&self) -> Option<Arc<goat2_contracts::ProactiveStatusSnapshot>> {
+        None
+    }
     fn bot_work_rows(&self, _bot_id: &goat2_contracts::BotId) -> Vec<goat2_contracts::BotWorkRow> {
         Vec::new()
     }
@@ -259,6 +300,19 @@ pub trait WsHost: Send + Sync + 'static {
     ) -> CommandReply {
         let _ = (conn_id, conn_alive);
         self.command(command).await
+    }
+    /// open_secret_intake and answer_secret_envelope, with the sender that the connection authenticated. The other
+    /// command entries refuse both frames, because they do not know it.
+    async fn sealed_secret_command(&self, sender: SealedSender, command: Command) -> CommandReply {
+        let _ = (sender, command);
+        Err(command_error(
+            Reason::NotAvailable,
+            "sealed answers are not available on this machine",
+        ))
+    }
+    /// Whether this host makes offers for sealed answers (HostFrame::HostStatus.secretIntake).
+    fn takes_sealed_answers(&self) -> bool {
+        false
     }
     /// Phone commands carry a trusted transport identity, never a client-supplied flag.
     /// Hosts that do not implement phone workspace authorization fail closed for rebinds.
@@ -485,6 +539,10 @@ pub trait WsHost: Send + Sync + 'static {
     fn soft_delete_receipts(&self) -> Option<bool> {
         None
     }
+    /// Whether this build can start at least one provider's cloud agents: sent as `host_status.cloudAgents`.
+    fn cloud_agents(&self) -> bool {
+        false
+    }
     /// Whether this host runs the bot model policy: sent as `host_status.botModelPolicy` and
     /// advertised in the mesh hello ([goat2_contracts::BOT_MODEL_POLICY_CAPABILITY]).
     fn bot_model_policy(&self) -> bool {
@@ -653,6 +711,14 @@ pub trait WsHost: Send + Sync + 'static {
     /// None = not known yet (the feed waits); Err = the feed is off on this host, with the reason.
     /// Wakes with [WsHost::watch_host_status].
     fn fleet(&self) -> Option<Result<goat2_contracts::FleetSnapshot, String>> {
+        None
+    }
+    /// What decides beside the fleet snapshot whether work may move to this machine of the fleet.
+    /// None = unknown, and the machine is then never chosen.
+    fn offload_target_facts(
+        &self,
+        _node_id: &str,
+    ) -> Option<goat2_host_service::offload_fleet::OffloadTargetFacts> {
         None
     }
     /// Every machine's provider limits for `subscribe_fleet_usage` (lane goat2_p6_fleet_usage):
@@ -1037,6 +1103,18 @@ pub trait WsHost: Send + Sync + 'static {
     fn mcp_oauth_api(&self) -> Option<std::sync::Arc<dyn crate::mcp_oauth::McpOAuthApi>> {
         None
     }
+    /// Whether this host stops Google Workspace data from reaching an AI provider the person did not
+    /// allow. True only from a host that enforces it on every send. Reporting the policy, or its
+    /// fingerprint, is not enough.
+    fn google_ai_transfer_enforced(&self) -> bool {
+        false
+    }
+    /// The confirmed disconnect of Google Workspace connectors.
+    fn google_disconnect_api(
+        &self,
+    ) -> Option<std::sync::Arc<dyn crate::google_disconnect::GoogleDisconnectApi>> {
+        None
+    }
     /// Loopback channel OAuth callback handler (`/api/channels/oauth/callback`).
     fn channel_oauth_callback_api(&self) -> Option<std::sync::Arc<dyn ChannelOAuthCallbackApi>> {
         None
@@ -1235,6 +1313,9 @@ pub trait McpHost: Send + Sync + 'static {
     fn call_busy(&self) -> Option<Box<dyn std::any::Any + Send>> {
         None
     }
+    /// Sees what a read tool is about to hand its caller, so a thread that is shown another
+    /// thread's private connector content counts as holding it.
+    fn note_read_result(&self, _caller: &Caller, _value: &serde_json::Value) {}
     /// Whether bot proposal tools are enabled on this host.
     fn bot_proposals_enabled(&self) -> bool {
         false
@@ -1274,9 +1355,32 @@ pub trait McpHost: Send + Sync + 'static {
     fn data_dir(&self) -> Option<std::path::PathBuf> {
         None
     }
+    /// Keep one tool answer of the thread as the file `name` in its scratch folder, under the thread
+    /// store's write gate, and answer the path. The caller removed secrets from `text` first
+    /// ([McpHost::redact_untrusted_value]). Blocking. None: nothing was kept.
+    fn write_tool_output(
+        &self,
+        _thread: &ThreadId,
+        _name: &str,
+        _text: &str,
+    ) -> Option<std::path::PathBuf> {
+        None
+    }
     /// Redact host vault secrets and live approval values from an untrusted JSON value before
     /// returning it over MCP resource reads (`goat://mcp/events*`, etc.).
     fn redact_untrusted_value(&self, _value: &mut serde_json::Value) {}
+    /// From now until the host stops, a cell of this thread may return memory text or the reply to a
+    /// request sent with a secret: [McpHost::save_long_output] keeps nothing of it.
+    fn mark_private_cells(&self, _thread: &ThreadId) {}
+    /// Keeps the whole of a tool output that is too long to show, where this thread's agent can read
+    /// it. None when it may not read this machine's files, or nothing was saved.
+    fn save_long_output(
+        &self,
+        _thread: &ThreadId,
+        _text: &str,
+    ) -> Option<goat2_host_kit::output_spill::SavedOutput> {
+        None
+    }
     /// Live shared asset service for persisting generated media blobs under the host's index lock.
     fn asset_service(&self) -> Option<Arc<goat2_host_assets::assets::AssetService>> {
         None
@@ -1756,6 +1860,20 @@ pub trait McpHost: Send + Sync + 'static {
             false,
         )
     }
+    /// The main bot makes its proactive messages quieter because the person asked.
+    async fn bot_proactive_update(
+        &self,
+        caller: &Caller,
+        args: BotProactiveUpdateArgs,
+    ) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "no proactive bot here",
+            false,
+        )
+    }
     /// `handoff.create` / `request_secret` (`goat_handoff_create`): open or collect a value-free
     /// secret request card in the caller's thread.
     async fn handoff_create(
@@ -1860,6 +1978,18 @@ pub trait McpHost: Send + Sync + 'static {
             false,
         )
     }
+    /// A person's `offload_thread` for a thread of this machine: answers with `threadOffload`.
+    async fn offload_thread(
+        &self,
+        _frame: goat2_contracts::ClientFrame,
+    ) -> Result<goat2_contracts::CommandValue, goat2_contracts::CommandError> {
+        Err(command_error(
+            Reason::NotAvailable,
+            "this host cannot move threads",
+        ))
+    }
+    /// Host start: continues or ends the thread moves the last process left open.
+    fn resume_thread_moves(&self) {}
     /// `thread.launch`: create and optionally start a top-level thread locally or on a remote Pen 2 peer.
     async fn thread_launch(&self, caller: &Caller, args: ThreadLaunchArgs) -> SurfaceResult {
         let _ = (caller, args);
@@ -1981,7 +2111,8 @@ pub trait McpHost: Send + Sync + 'static {
     /// `schedule.update`, `schedule.delete`, `schedule.run`): enforces run fence, hard-blocks
     /// recursive `schedule.create` from scheduled task runs, enforces privilege ceilings, and
     /// opens an inline dock approval request for `ApprovalRequired` callers without burning
-    /// `clientRequestId`.
+    /// `clientRequestId`. `event_driven`: the call asks for a webhook or app event trigger, which
+    /// only the person may set up.
     #[allow(clippy::result_large_err)]
     async fn authorize_schedule_write(
         &self,
@@ -1989,8 +2120,15 @@ pub trait McpHost: Send + Sync + 'static {
         path: &str,
         target_task_id: Option<&str>,
         mutates_execution: bool,
+        event_driven: bool,
     ) -> Result<(), SurfaceResult> {
-        let _ = (caller, path, target_task_id, mutates_execution);
+        let _ = (
+            caller,
+            path,
+            target_task_id,
+            mutates_execution,
+            event_driven,
+        );
         Ok(())
     }
     /// `environment.settings_read`: read host settings (redacted; person-only values omitted).
@@ -2167,6 +2305,16 @@ pub trait McpHost: Send + Sync + 'static {
             ErrorCode::Unavailable,
             "not_supported",
             "provider.set_default is not supported here",
+            false,
+        )
+    }
+    /// provider.use: choose the account new work of a driver uses when it names none.
+    async fn provider_use(&self, caller: &Caller, args: ProviderUseArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "provider.use is not supported here",
             false,
         )
     }

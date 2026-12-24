@@ -20,6 +20,9 @@ impl McpOAuthApi for McpOAuthBroker {
         req: McpOAuthLoginRequest,
         redirect_uri: &str,
     ) -> Result<McpOAuthLoginResponse, McpOAuthErrorCode> {
+        if self.disconnect_unfinished(&req.server) {
+            return Err(McpOAuthErrorCode::InvalidRequest);
+        }
         McpOAuthBroker::begin_login(self, req, redirect_uri).await
     }
 
@@ -27,7 +30,13 @@ impl McpOAuthApi for McpOAuthBroker {
         &self,
         callback: McpOAuthCallback,
     ) -> Result<String, McpOAuthErrorCode> {
-        McpOAuthBroker::complete_login(self, callback).await
+        let server = McpOAuthBroker::complete_login(self, callback).await?;
+        // A sign-in that began before the disconnect was confirmed can end after its sign-out.
+        if self.disconnect_unfinished(&server) {
+            McpOAuthBroker::revoke(self, &server).await?;
+            return Err(McpOAuthErrorCode::InvalidState);
+        }
+        Ok(server)
     }
 
     fn take_mobile_return_scheme(&self, state: &str) -> Option<String> {
@@ -41,7 +50,14 @@ impl McpOAuthApi for McpOAuthBroker {
         McpOAuthBroker::execute_approved_draft_send(self, dispatch).await
     }
 
+    fn needs_reauth_or_disconnect(&self, server: &str) -> bool {
+        McpOAuthBroker::needs_reauth_or_disconnect(self, server)
+    }
+
     async fn revoke(&self, server: &str) -> Result<(), McpOAuthErrorCode> {
+        // The confirmed disconnect calls the broker itself. This is every other sign-out.
+        self.note_unpurged(server)
+            .map_err(|_| McpOAuthErrorCode::Store)?;
         McpOAuthBroker::revoke(self, server).await
     }
 
@@ -50,6 +66,8 @@ impl McpOAuthApi for McpOAuthBroker {
         server: &str,
         account_id: Option<&str>,
     ) -> Result<(), McpOAuthErrorCode> {
+        self.note_unpurged(server)
+            .map_err(|_| McpOAuthErrorCode::Store)?;
         McpOAuthBroker::revoke_account(self, server, account_id).await
     }
 

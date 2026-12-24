@@ -349,7 +349,16 @@ public struct NotesRouteScreen: View {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
+    /// The computer answered that it has no Notes service.
+    private var isUnavailable: Bool {
+        viewModel.selectedHub?.accessState == .hostUnsupported && !workspace.client.offersNotes
+    }
+
     public var body: some View {
+        if isUnavailable { NotesUnavailableView() } else { page }
+    }
+
+    private var page: some View {
         NotesRouteView(viewModel: viewModel) { hubID, row in
             if row.sync == .pending {
                 let store = GoatNotesOutboxStore.forClient(workspace.client)

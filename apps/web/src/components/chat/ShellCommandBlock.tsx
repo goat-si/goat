@@ -1,7 +1,4 @@
-import {
-  commandHighlightLanguage,
-  withVisibleControlCharacters,
-} from "@goat2/client-runtime/work-log/command-label";
+import { commandHighlightLanguage, withVisibleControlCharacters } from "@goat2/client/work-log";
 import { Suspense, use } from "react";
 
 import { useRenderedAppearance } from "../../hooks/useTheme";
@@ -11,10 +8,10 @@ import { HighlightedTokens } from "./HighlightedTokens";
 const WORD_CLASS_NAME = "[overflow-wrap:anywhere]";
 
 let embeddedScriptsModule:
-  | Promise<typeof import("@goat2/client-runtime/work-log/embedded-scripts")>
+  | Promise<typeof import("~/timeline/embeddedScripts.ts")>
   | undefined;
 function loadEmbeddedScripts() {
-  embeddedScriptsModule ??= import("@goat2/client-runtime/work-log/embedded-scripts");
+  embeddedScriptsModule ??= import("~/timeline/embeddedScripts.ts");
   return embeddedScriptsModule;
 }
 

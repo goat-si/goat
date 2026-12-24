@@ -5,10 +5,20 @@ import {
   extractHangulChoseong,
   foldSearchText,
   rankMentions,
-  rankMentionsV1Legacy,
   scoreFzfScattered,
   type RankingCandidate,
 } from "./mentionRanking.ts";
+
+function rankMentionsV1Legacy<T>(
+  candidates: ReadonlyArray<RankingCandidate<T>>,
+  rawQuery: string,
+): RankingCandidate<T>[] {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return [...candidates].sort((a, b) => a.primary.localeCompare(b.primary));
+  return candidates
+    .filter((c) => c.primary.toLowerCase().startsWith(q))
+    .sort((a, b) => a.primary.localeCompare(b.primary));
+}
 
 it("preserves surrogate code units and handles long choseong input", () => {
   expect(extractHangulChoseong("")).toBe("");

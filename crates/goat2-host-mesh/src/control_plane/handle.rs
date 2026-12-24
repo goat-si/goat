@@ -373,8 +373,15 @@ impl ControlPlaneHandle {
     }
 
     pub fn sync_pen_snapshot(&self, members: &[SnapshotMember], bindings: &Bindings) {
-        if self.peers.sync_snapshot_members(members, bindings) {
+        let change = self.peers.sync_snapshot_members(members, bindings);
+        if change.routes {
             self.dialer.invalidate();
+        }
+        let Some(node) = self.node() else { return };
+        for pen_node_id in change.came_online {
+            if let Some(id) = self.resolve_caller_node_id(&pen_node_id) {
+                node.peer_returned(id);
+            }
         }
     }
 

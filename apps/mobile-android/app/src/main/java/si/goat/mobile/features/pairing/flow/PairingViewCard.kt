@@ -17,14 +17,40 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.R
+import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.features.pairing.pairing.NotificationStatus
 import si.goat.mobile.features.pairing.pairing.PenIdentityState
 import si.goat.mobile.features.pairing.pairing.PenPairingView
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.l10n.appCopy
+
+/** The pairing state keeps English sentences, and the card shows them in the person's language. */
+private val PAIRING_REASON_TEXT: Map<String, Int> = mapOf(
+    "Verification codes did not match." to R.string.b23_pair_refusal_mismatch,
+    "Pairing was declined on the machine." to R.string.b23_pair_refusal_declined,
+    "This pairing code expired. Show a new QR on your machine." to R.string.b23_pair_refusal_expired,
+    "This machine already has the maximum number of paired phones." to R.string.b23_pair_refusal_full,
+    LiveGoatCoreClientPairing.KEYS_CHANGED_REASON to R.string.b27_pair_keys_changed,
+    "Finishing machine setup…" to R.string.b23_pair_identity_identifying,
+    "Ready to connect" to R.string.b23_pair_identity_completed,
+    "Paired. Will finish naming on next connection." to R.string.b23_pair_identity_pending,
+    "Machine refused this key. Scan the QR code again." to R.string.b23_pair_identity_refused,
+    "This phone is offline. Connect to Wi-Fi or cellular, then try again." to R.string.b23_pair_offline,
+    "The machine refused this invite. It may already be used, expired, or from a different GOAT channel (Dev vs release). Show a new QR code on GOAT Desktop." to R.string.b23_pair_invite_refused,
+    "Can't reach the machine over Tailscale. Open Tailscale on this phone, turn it on, and sign in to the same tailnet as the machine. If it is on, check the machine is awake." to R.string.b23_pair_tailnet_unreachable,
+    "Can't reach this machine. Check the phone is on the same network as the machine, the machine is awake, or turn on Tailscale on both and pair again." to R.string.b23_pair_network_unreachable,
+    "Could not reach the machine for pairing. Check that your phone is online and GOAT Desktop is awake, then try again." to R.string.b23_pair_server_unreachable,
+    "Connection dropped before the machine answered. If your network switched, try scanning or pasting again." to R.string.b23_pair_connection_dropped,
+)
+
+@Composable
+internal fun localizedPairingReason(message: String): String = PAIRING_REASON_TEXT[message]?.let { stringResource(it) } ?: appCopy().message(message)
 
 /**
  * Pen pairing status, SAS verification code, identity setup, and recovery card.
@@ -53,6 +79,8 @@ fun PairingViewCard(
     onEnableNotifications: () -> Unit,
     onDone: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    /** False while a face above says that the phone connects (docs/MOTION.md, no spinner beside a face). */
+    showsSpinner: Boolean = true,
 ) {
     // Keep the verification code out of Android's Recents preview and screenshots (#5667).
     val showsCode = view is PenPairingView.Code ||
@@ -84,19 +112,19 @@ fun PairingViewCard(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
-                        text = "Pairing failed",
+                        text = stringResource(R.string.b23_pair_failed_title),
                         style = PairingText.baseMedium,
                         color = colors.foreground,
                     )
                     Text(
-                        text = error,
+                        text = localizedPairingFailure(error),
                         style = PairingText.sm,
                         color = colors.danger,
                     )
                 }
             }
             PairingPill(
-                label = "Scan again",
+                label = stringResource(R.string.b23_pair_scan_again),
                 onClick = onScanAgain,
             )
         }
@@ -110,18 +138,20 @@ fun PairingViewCard(
             is PenPairingView.Dialling -> {
                 PairingProgressContent(
                     message = if (view.replacing) {
-                        "Replacing existing phone key…"
+                        stringResource(R.string.b23_pair_replacing_key)
                     } else {
-                        "Connecting to machine…"
+                        stringResource(R.string.b23_pair_connecting_machine)
                     },
                     networkNotice = networkNotice,
+                    showsSpinner = showsSpinner,
                     onCancelPairing = onCancelPairing,
                 )
             }
             PenPairingView.Requesting -> {
                 PairingProgressContent(
-                    message = "Sending pairing request…",
+                    message = stringResource(R.string.b23_pair_sending_request),
                     networkNotice = networkNotice,
+                    showsSpinner = showsSpinner,
                     onCancelPairing = onCancelPairing,
                 )
             }
@@ -141,6 +171,7 @@ fun PairingViewCard(
                     lastPairingCode = lastPairingCode,
                     codeVisible = codeVisible,
                     networkNotice = networkNotice,
+                    showsSpinner = showsSpinner,
                     onCancelPairing = onCancelPairing,
                     onScanAgain = onScanAgain,
                 )
@@ -171,19 +202,19 @@ fun PairingViewCard(
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Text(
-                                text = "Pairing refused",
+                                text = stringResource(R.string.b23_pair_refused_title),
                                 style = PairingText.baseMedium,
                                 color = colors.foreground,
                             )
                             Text(
-                                text = formatRefusalReason(view.reason),
+                                text = localizedPairingReason(formatRefusalReason(view.reason)),
                                 style = PairingText.sm,
                                 color = colors.foregroundMuted,
                             )
                         }
                     }
                     PairingPill(
-                        label = "Scan again",
+                        label = stringResource(R.string.b23_pair_scan_again),
                         onClick = onScanAgain,
                     )
                 }
@@ -206,12 +237,12 @@ fun PairingViewCard(
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Text(
-                                text = "Not paired",
+                                text = stringResource(R.string.b23_pair_not_paired_title),
                                 style = PairingText.baseMedium,
                                 color = colors.foreground,
                             )
                             Text(
-                                text = formatted.message,
+                                text = localizedPairingReason(formatted.message),
                                 style = PairingText.sm,
                                 color = colors.foregroundMuted,
                             )
@@ -223,13 +254,13 @@ fun PairingViewCard(
                     ) {
                         if (formatted.showLocalNetworkSettings) {
                             PairingPill(
-                                label = "Open Settings",
+                                label = stringResource(R.string.b23_pair_open_settings),
                                 onClick = onOpenSettings,
                                 tone = PairingPillTone.Primary,
                             )
                         }
                         PairingPill(
-                            label = "Scan again",
+                            label = stringResource(R.string.b23_pair_scan_again),
                             onClick = onScanAgain,
                         )
                     }
@@ -252,32 +283,32 @@ fun PairingViewCard(
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Text(
-                                text = "Pairing not confirmed",
+                                text = stringResource(R.string.b23_pair_not_confirmed_title),
                                 style = PairingText.baseMedium,
                                 color = colors.foreground,
                             )
                             Text(
-                                text = "Pairing was not confirmed in time.",
+                                text = stringResource(R.string.b23_pair_not_confirmed_body),
                                 style = PairingText.sm,
                                 color = colors.foregroundMuted,
                             )
                         }
                     }
                     PairingPill(
-                        label = "Discard and scan again",
+                        label = stringResource(R.string.b23_pair_discard_scan_again),
                         onClick = onDiscardPending,
                     )
                 }
             }
             PenPairingView.ConnectOnce -> {
                 PairingInfoRow(
-                    message = "Open a connection to this machine once before pairing again.",
+                    message = stringResource(R.string.b23_pair_connect_once_first),
                 )
             }
             is PenPairingView.PendingUnresolved -> {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     PairingInfoRow(
-                        message = "An earlier pairing attempt is still pending for this machine.",
+                        message = stringResource(R.string.b23_pair_pending_attempt),
                     )
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -285,13 +316,13 @@ fun PairingViewCard(
                     ) {
                         if (onResume != null) {
                             PairingPill(
-                                label = "Resume pairing",
+                                label = stringResource(R.string.b23_pair_resume),
                                 onClick = onResume,
                                 tone = PairingPillTone.Primary,
                             )
                         }
                         PairingPill(
-                            label = "Discard and scan again",
+                            label = stringResource(R.string.b23_pair_discard_scan_again),
                             onClick = onDiscardPending,
                         )
                     }
@@ -299,16 +330,16 @@ fun PairingViewCard(
             }
             PenPairingView.ReplacementPending -> {
                 PairingInfoRow(
-                    message = "Connect once with your new phone key before replacing it again.",
+                    message = stringResource(R.string.b23_pair_replacement_pending),
                 )
             }
             PenPairingView.Discarded -> {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     PairingInfoRow(
-                        message = "Pairing attempt was cancelled.",
+                        message = stringResource(R.string.b23_pair_attempt_cancelled),
                     )
                     PairingPill(
-                        label = "Scan again",
+                        label = stringResource(R.string.b23_pair_scan_again),
                         onClick = onScanAgain,
                     )
                 }
@@ -318,7 +349,7 @@ fun PairingViewCard(
 
         if (!error.isNullOrEmpty()) {
             Text(
-                text = error,
+                text = localizedPairingFailure(error),
                 style = PairingText.sm,
                 color = colors.danger,
             )
@@ -330,21 +361,23 @@ fun PairingViewCard(
 private fun PairingProgressContent(
     message: String,
     networkNotice: String?,
+    showsSpinner: Boolean,
     onCancelPairing: () -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            CircularProgressIndicator(
+            if (showsSpinner) CircularProgressIndicator(
                 strokeWidth = 2.dp,
                 color = colors.foregroundMuted,
                 modifier = Modifier.size(20.dp),
             )
             Text(
-                text = message,
+                text = tr.message(message),
                 style = PairingText.base,
                 color = colors.foreground,
                 modifier = Modifier.weight(1f),
@@ -352,13 +385,13 @@ private fun PairingProgressContent(
         }
         if (!networkNotice.isNullOrEmpty()) {
             Text(
-                text = networkNotice,
+                text = tr.message(networkNotice),
                 style = PairingText.sm,
                 color = colors.foregroundMuted,
             )
         }
         PairingPill(
-            label = "Cancel",
+            label = stringResource(R.string.b23_pair_cancel),
             onClick = onCancelPairing,
         )
     }
@@ -366,6 +399,7 @@ private fun PairingProgressContent(
 
 @Composable
 private fun PairingInfoRow(message: String) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     Row(
         verticalAlignment = Alignment.Top,
@@ -378,7 +412,7 @@ private fun PairingInfoRow(message: String) {
             modifier = Modifier.size(22.dp),
         )
         Text(
-            text = message,
+            text = tr.message(message),
             style = PairingText.sm,
             color = colors.foregroundMuted,
             modifier = Modifier.weight(1f),

@@ -7,11 +7,11 @@
 //! field values) is masked too, which the helper does not do (it applies the static rules only).
 //! A read that cannot learn those values is refused.
 
-use super::dynamic_secrets::{DynamicSecretRedactor, DynamicSecrets};
+use super::dynamic_secrets::DynamicSecretRedactor;
 use super::outcome::{fits_value_budget, ok_value, refused};
 use super::tab::TabHandle;
 use serde_json::{Map, Value, json};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 /// Entries kept per tab (observation.ts LOG_BUFFER_LIMIT); older ones are dropped and counted.
 pub(crate) const LOG_BUFFER_LIMIT: usize = 600;
@@ -59,6 +59,8 @@ struct LogEntry {
     kind: &'static str,
     text: String,
     network: Option<NetworkInfo>,
+    /// The child frame whose field values must be known to mask it (None: the tab's own).
+    child: Option<String>,
 }
 
 /// One tab's recorded log entries (no Debug: entries may hold page secrets until read).
@@ -67,11 +69,69 @@ pub(crate) struct LogBuffer {
     entries: VecDeque<LogEntry>,
     last_seq: u64,
     dropped: u64,
-    requests: HashMap<String, (String, String)>,
+    requests: TrackedRequests,
+}
+
+/// The method, URL and child frame of requests in flight by request id, at most [MAX_TRACKED_REQUESTS]: a new one
+/// past the cap drops the one tracked longest.
+#[derive(Default)]
+struct TrackedRequests {
+    by_id: HashMap<String, (u64, String, String, Option<String>)>,
+    order: BTreeMap<u64, String>,
+    next: u64,
+}
+
+impl TrackedRequests {
+    fn insert(&mut self, id: &str, method: &str, url: &str, child: Option<&str>) {
+        self.remove(id);
+        while self.by_id.len() >= MAX_TRACKED_REQUESTS {
+            let Some((_, oldest)) = self.order.pop_first() else {
+                break;
+            };
+            self.by_id.remove(&oldest);
+        }
+        self.order.insert(self.next, id.to_owned());
+        self.by_id.insert(
+            id.to_owned(),
+            (
+                self.next,
+                method.to_owned(),
+                url.to_owned(),
+                child.map(str::to_owned),
+            ),
+        );
+        self.next += 1;
+    }
+
+    fn get(&self, id: &str) -> Option<(&str, &str)> {
+        self.by_id
+            .get(id)
+            .map(|(_, method, url, _)| (method.as_str(), url.as_str()))
+    }
+
+    fn remove(&mut self, id: &str) -> Option<(String, String, Option<String>)> {
+        let (at, method, url, child) = self.by_id.remove(id)?;
+        self.order.remove(&at);
+        Some((method, url, child))
+    }
 }
 
 impl LogBuffer {
-    fn push(&mut self, kind: &'static str, text: String, network: Option<NetworkInfo>) {
+    /// Console errors and uncaught exceptions among the entries kept.
+    pub(crate) fn error_count(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|e| matches!(e.kind, "console.error" | "exception"))
+            .count()
+    }
+
+    fn push(
+        &mut self,
+        child: Option<&str>,
+        kind: &'static str,
+        text: String,
+        network: Option<NetworkInfo>,
+    ) {
         self.last_seq += 1;
         let text = capped(text, MAX_STORED_TEXT_BYTES);
         let network = network.map(|mut n| {
@@ -87,6 +147,7 @@ impl LogBuffer {
             kind,
             text,
             network,
+            child: child.map(str::to_owned),
         });
         if self.entries.len() > LOG_BUFFER_LIMIT {
             self.entries.pop_front();
@@ -94,8 +155,33 @@ impl LogBuffer {
         }
     }
 
+    /// The child frame and text of every entry.
+    #[cfg(test)]
+    pub(crate) fn texts_by_child(&self) -> Vec<(Option<String>, String)> {
+        let entries = self.entries.iter();
+        entries.map(|e| (e.child.clone(), e.text.clone())).collect()
+    }
+
     /// Records one Runtime or Network event of the tab's own session.
+    #[cfg(test)]
     pub(crate) fn record(&mut self, method: &str, params: &Value) {
+        self.record_from(None, None, method, params);
+    }
+
+    /// Records one Runtime or Network event of the tab's own session, or of the child session given.
+    /// `child` is the child frame it belongs to; the end of a request keeps the one of its start.
+    pub(crate) fn record_from(
+        &mut self,
+        session: Option<&str>,
+        child: Option<&str>,
+        method: &str,
+        params: &Value,
+    ) {
+        // Request ids are only unique within one session.
+        let request_key = |id: &str| match session {
+            Some(session) => format!("{session}:{id}"),
+            None => id.to_owned(),
+        };
         let text_at = |pointer: &str| params.pointer(pointer).and_then(Value::as_str);
         match method {
             "Runtime.consoleAPICalled" => {
@@ -112,11 +198,11 @@ impl LogBuffer {
                     .map(remote_object_text)
                     .collect::<Vec<_>>()
                     .join(" ");
-                self.push(kind, text, None);
+                self.push(child, kind, text, None);
             }
             "Runtime.exceptionThrown" => {
                 let details = &params["exceptionDetails"];
-                self.push("exception", exception_message(details), None);
+                self.push(child, "exception", exception_message(details), None);
             }
             "Network.requestWillBeSent" => {
                 if let (Some(id), Some(method), Some(url)) = (
@@ -124,11 +210,7 @@ impl LogBuffer {
                     text_at("/request/method"),
                     text_at("/request/url"),
                 ) {
-                    if self.requests.len() >= MAX_TRACKED_REQUESTS {
-                        self.requests.clear();
-                    }
-                    self.requests
-                        .insert(id.to_owned(), (method.to_owned(), url.to_owned()));
+                    self.requests.insert(&request_key(id), method, url, child);
                 }
             }
             "Network.responseReceived" => {
@@ -137,10 +219,18 @@ impl LogBuffer {
                     && status >= 400.0
                 {
                     let url = text_at("/response/url").map(str::to_owned);
-                    let method = self.requests.get(id).map(|(m, _)| m.clone());
+                    let method = self
+                        .requests
+                        .get(&request_key(id))
+                        .map(|(m, _)| m.to_owned());
                     let status = status as u64;
-                    let url = url.or_else(|| self.requests.get(id).map(|(_, u)| u.clone()));
+                    let url = url.or_else(|| {
+                        self.requests
+                            .get(&request_key(id))
+                            .map(|(_, u)| u.to_owned())
+                    });
                     self.push(
+                        child,
                         "network_failed",
                         format!("HTTP {status}"),
                         Some(NetworkInfo {
@@ -153,10 +243,11 @@ impl LogBuffer {
             }
             "Network.loadingFailed" => {
                 if let Some(id) = text_at("/requestId")
-                    && let Some((method, url)) = self.requests.remove(id)
+                    && let Some((method, url, child)) = self.requests.remove(&request_key(id))
                 {
                     let reason = text_at("/errorText").unwrap_or("request_failed").to_owned();
                     self.push(
+                        child.as_deref(),
                         "network_failed",
                         reason,
                         Some(NetworkInfo {
@@ -169,7 +260,7 @@ impl LogBuffer {
             }
             "Network.loadingFinished" => {
                 if let Some(id) = text_at("/requestId") {
-                    self.requests.remove(id);
+                    self.requests.remove(&request_key(id));
                 }
             }
             _ => {}
@@ -242,6 +333,7 @@ pub(crate) fn sweep_after_log(browser: &std::sync::Arc<super::browser::Browser>,
                 external_tab_id,
                 request_id: String::new(),
                 deadline: tokio::time::Instant::now() + SWEEP_BUDGET,
+                frame: None,
             };
             let _ = super::ops::field_secrets(&handle).await;
             let again = browser.with_tab(&tab_id, |t| {
@@ -269,24 +361,32 @@ pub(crate) async fn run(handle: &TabHandle, request: &Map<String, Value>) -> Val
             None => return refused("params_not_allowed"),
         },
     };
-    let Some(mut values) = super::ops::known_secrets(handle).await else {
+    let Some(mut secrets) = super::ops::known_secrets(handle).await else {
         return refused("redaction_refused");
+    };
+    // A child frame's lines are only shown when its own field values are known too.
+    let has_child_entries = handle.with_tab(|t| t.logs.entries.iter().any(|e| e.child.is_some()));
+    let swept = if has_child_entries == Some(true) {
+        super::oopif::sweep_secrets(handle).await
+    } else {
+        std::collections::HashSet::new()
     };
     // Values the page held earlier (and may have cleared since) stay masked in what it logged then.
     let Some(seen) = super::ops::seen_secrets(handle) else {
         return refused("redaction_refused");
     };
-    values.extend(seen);
-    let redactor = DynamicSecretRedactor::new(&DynamicSecrets {
-        cookies: Vec::new(),
-        sensitive_values: values,
-    });
+    secrets.sensitive_values.extend(seen);
+    let redactor = DynamicSecretRedactor::new(&secrets);
     let Some((entries, dropped, tab_ref)) = handle.with_tab(|t| {
-        (
-            t.logs.entries.iter().cloned().collect::<Vec<_>>(),
-            t.logs.dropped,
-            t.tab_ref(),
-        )
+        let kept: Vec<LogEntry> = t
+            .logs
+            .entries
+            .iter()
+            .filter(|e| e.child.as_ref().is_none_or(|child| swept.contains(child)))
+            .cloned()
+            .collect();
+        let withheld = (t.logs.entries.len() - kept.len()) as u64;
+        (kept, t.logs.dropped + withheld, t.tab_ref())
     }) else {
         return refused("tab_closed");
     };
@@ -411,12 +511,9 @@ fn finalize(
 
 /// The static secret rules, then the tab's known values.
 fn redact_tokens(text: &str, redactor: Option<&DynamicSecretRedactor>) -> String {
-    let stripped = strip_data_urls(text);
-    let shared = crate::secrets::redact::redact_text(&stripped);
-    match redactor {
-        Some(redactor) => redactor.redact_text(&shared),
-        None => shared,
-    }
+    super::redact::redact_layers(text, redactor, &|text| {
+        crate::secrets::redact::redact_text(&strip_data_urls(text))
+    })
 }
 
 /// A log URL without credentials, query values or fragment; empty when it does not parse or is

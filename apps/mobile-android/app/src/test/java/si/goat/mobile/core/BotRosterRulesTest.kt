@@ -9,21 +9,21 @@ import si.goat.mobile.core.storage.BotPinnedStore
 import si.goat.mobile.features.bots.BotRosterEntry
 import si.goat.mobile.core.transport.InMemoryFleetKeyValueStore
 import si.goat.mobile.features.bots.botStatusLine
-import si.goat.mobile.features.bots.rosterSections
+import si.goat.mobile.features.bots.BotRosterCore
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class BotRosterRulesTest {
-    private val entries = (0..10).map { BotRosterEntry("$it", "Bot $it", isMain = it == 0) }
+    private val entries = (0..10).map { BotRosterEntry("$it", "Bot %02d".format(it), isMain = it == 0) }
 
     @Test fun defaultEmptyCustomAndExpandedRoster() {
-        val initial = rosterSections(entries, null, false)
+        val initial = BotRosterCore.sections(entries, null, false)
         assertEquals(listOf("0", "1", "2"), initial.pinned.map { it.id })
         assertEquals(6, initial.visibleUnpinned.size)
         assertEquals(2, initial.hiddenCount)
-        assertEquals(listOf("0"), rosterSections(entries, emptyList(), false).pinned.map { it.id })
-        assertEquals(10, rosterSections(entries, emptyList(), true).visibleUnpinned.size)
-        val capped = rosterSections(entries, entries.map { it.id }, false)
+        assertEquals(listOf("0"), BotRosterCore.sections(entries, emptyList(), false).pinned.map { it.id })
+        assertEquals(10, BotRosterCore.sections(entries, emptyList(), true).visibleUnpinned.size)
+        val capped = BotRosterCore.sections(entries, entries.map { it.id }, false)
         assertEquals(6, capped.pinned.size)
         assertFalse(capped.canPinMore)
     }

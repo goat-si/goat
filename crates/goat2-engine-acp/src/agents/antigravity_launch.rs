@@ -44,12 +44,19 @@ impl Antigravity {
                     .map_err(|err| EngineError::Unavailable(err.to_string()))?;
             }
         }
-        let environment = antigravity_auth::antigravity_environment(
+        let mut environment = antigravity_auth::antigravity_environment(
             &profile,
             &base_env,
             &effective_auth,
             launch.runtime_temp_directory.as_deref(),
         );
+        if launch.installation.harness_path.is_none() {
+            // The private temp folder is for the unpacked Python runtime. The native program and the
+            // shells it opens use the system's, which the system cleans up.
+            environment
+                .set
+                .retain(|(name, _)| !matches!(name.as_str(), "TMPDIR" | "TEMP" | "TMP"));
+        }
         let mut executable = launch.installation.executable_path.clone();
         // Host startup records the first agy it finds. Leave an automatic PATH
         // lookup open for the instance environment and the ACP handshake. A

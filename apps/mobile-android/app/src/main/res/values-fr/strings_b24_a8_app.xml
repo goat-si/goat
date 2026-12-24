@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b24_voice_needs_webrtc">La voix en direct de cet ordinateur utilise la connexion ChatGPT ou une clé OpenAI. Ces appels nécessitent WebRTC, que cette application ne prend pas encore en charge. Pour appeler depuis ce téléphone, configurez Gemini, Grok ou la voix locale sur l’ordinateur.</string>
+    <string name="b24_notes_unavailable_title">Les notes ne sont pas disponibles</string>
+    <string name="b24_notes_unavailable_message">Aucun de vos ordinateurs ne propose les notes. Les notes enregistrées sur ce téléphone sont conservées.</string>
+</resources>

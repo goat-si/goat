@@ -23,13 +23,14 @@ extension ThreadDetailViewModel {
                 title = nil
             }
             let forked: ThreadSummary
+            let source = await forkSourceThreadID(runID: runID)
             if let worktree {
                 guard let forking = actions as? any ThreadForkWorktreeClient else {
                     throw GoatCoreError.coreBindingNotAttached(operation: "forkThread")
                 }
-                forked = try await forking.forkThread(threadID: threadID, runID: runID, title: title, worktree: worktree)
+                forked = try await forking.forkThread(threadID: source, runID: runID, title: title, worktree: worktree)
             } else {
-                forked = try await actions.forkThread(threadID: threadID, runID: runID, title: title)
+                forked = try await actions.forkThread(threadID: source, runID: runID, title: title)
             }
             openedForkedThread = forked
             return forked
@@ -61,7 +62,7 @@ extension ThreadDetailViewModel {
         defer { isClearingSession = false }
         let requested = beginSnapshotRequest()
         do {
-            let detail = try await actions.clearThreadSession(threadID: threadID)
+            let detail = try await actions.clearThreadSession(threadID: actionThreadID)
             silentRefreshGeneration &+= 1
             applyLoadedDetail(detail, requestedAt: requested)
             return true
@@ -83,36 +84,24 @@ extension ThreadDetailViewModel {
         sessionActionAlert = nil
     }
 
-    public func beginEditingQueuedMessage(_ entry: OutboxMessageEntry) {
-        if editingQueuedEntry == nil {
-            stashedDraftBeforeQueuedEdit = draftText
-        }
-        editingQueuedEntry = entry
-        draftText = entry.text
-        requestComposerFocus()
-    }
-
-    public func cancelEditingQueuedMessage() {
-        guard let entry = editingQueuedEntry else { return }
-        editingQueuedEntry = nil
-        let stashed = stashedDraftBeforeQueuedEdit
-        stashedDraftBeforeQueuedEdit = nil
-        if draftText == entry.text {
-            draftText = stashed ?? ""
-        }
-    }
-
     @discardableResult
     public func saveEditedQueuedMessage() async -> Bool {
         guard let entry = editingQueuedEntry, !isSavingQueuedEdit else { return false }
-        let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let trimmed = preparedSecretText(draftText) else { return false }
         guard !trimmed.isEmpty else {
             sendErrorMessage = "Queued message text cannot be empty."
             return false
         }
+        guard inFlightOutboxIDs.insert(entry.id).inserted else {
+            sendErrorMessage = LiveGoatCoreClient.beingSent.localizedDescription
+            return false
+        }
         isSavingQueuedEdit = true
         sendErrorMessage = nil
-        defer { isSavingQueuedEdit = false }
+        defer {
+            isSavingQueuedEdit = false
+            inFlightOutboxIDs.remove(entry.id)
+        }
         do {
             let updated: OutboxMessageEntry
             if let actions = ThreadSessionActionsClientResolver.resolve(client) {
@@ -149,17 +138,13 @@ extension ThreadDetailViewModel {
                 }
             }
             if let hostIdx = hostQueuedInputs.firstIndex(where: { $0.inputID == mergedEntry.id }) {
-                let prior = hostQueuedInputs[hostIdx]
-                hostQueuedInputs[hostIdx] = ThreadQueuedInputSummary(
-                    inputID: prior.inputID,
-                    text: mergedEntry.text,
-                    mode: prior.mode
-                )
+                hostQueuedInputs[hostIdx] = hostQueuedInputs[hostIdx].replacing(text: mergedEntry.text)
             }
+            // Cancelled meanwhile: the composer holds the person's own text again.
+            guard editingQueuedEntry?.id == entry.id else { return true }
             editingQueuedEntry = nil
-            let stashed = stashedDraftBeforeQueuedEdit
+            draftText = stashedDraftBeforeQueuedEdit ?? ""
             stashedDraftBeforeQueuedEdit = nil
-            draftText = stashed ?? ""
             return true
         } catch {
             sendErrorMessage = error.localizedDescription
@@ -185,7 +170,8 @@ extension ThreadDetailViewModel {
         }
         guard !isSending, !isStagingAttachments else { return false }
         // A simultaneous approval permits drafting feedback, never bypassing a pending question.
-        guard !awaitingQuestionAnswer else { return false }
+        guard !awaitingQuestionAnswer, !hidesOpenRequest else { return false }
+        if sendsBeforeLoading { return await sendBeforeLoading() }
         guard case .loaded(let loadedDetail) = loadState else {
             sendErrorMessage = "Cannot send while thread is not loaded."
             return false
@@ -195,7 +181,8 @@ extension ThreadDetailViewModel {
             return false
         }
         let rawDraft = draftText
-        let trimmed = rawDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let trimmed = preparedSecretText(rawDraft) else { return false }
+        let secretIDs = outgoingSecretIDs
         let attachmentsSnapshot = stagedAttachments
         guard !trimmed.isEmpty || !attachmentsSnapshot.isEmpty else { return false }
         if let limitError = validateStagedAttachmentsForSend(attachmentsSnapshot) {
@@ -203,12 +190,26 @@ extension ThreadDetailViewModel {
             return false
         }
         if let side = ComposerSideChatCommand.parse(rawDraft) {
+            guard composerSecretChips.isEmpty else {
+                sendErrorMessage = Self.chipsNeedMessage
+                return false
+            }
             await startSideChat(side)
             return false
         }
         if let intercept = resolveTypedSlashIntercept(text: rawDraft, attachmentCount: attachmentsSnapshot.count) {
             await executeTypedSlashIntercept(intercept)
             return false
+        }
+
+        // Read while an approval is still open: RN steers the waiting turn after declining it rather than queueing
+        // behind it (`use-thread-composer-state.ts:815-819`).
+        let dispatchMode = ComposerSendPresentation.dispatchMode(trailingControlInput, action: action)
+        // An open approval takes the message first: as its decline feedback, or after being declined.
+        switch await redirectPendingApprovals(draft: rawDraft, attachments: attachmentsSnapshot) {
+        case .proceed: break
+        case .responded: return true
+        case .blocked: return false
         }
 
         if isMachineOffline {
@@ -218,71 +219,84 @@ extension ThreadDetailViewModel {
         // Starting a new turn clears any prior run's stop/unresponsive state so a fresh turn never inherits it.
         ThreadRunStopCoordinator.shared.clear(for: self)
 
-        let dispatchMode = ComposerSendPresentation.dispatchMode(trailingControlInput, action: action)
+        let compactsFirst = dispatchMode == .auto && compactsBeforeSending(trimmed)
         // The saved copies stay while this send reads them, whatever is typed meanwhile.
         pinDraftAttachments(attachmentsSnapshot)
         defer { unpinDraftAttachments(attachmentsSnapshot) }
         isSending = true
         sendErrorMessage = nil
-        draftText = ""
-        stagedAttachments = []
+        // While small copies of the photos are made nothing else holds the message yet, so its saved draft stays that long.
+        let makesPictures = PhonePhotoThumbnails.shared.isMissing(anyOf: attachmentsSnapshot)
+        clearDraft(keepingSavedCopy: compactsFirst || makesPictures)
         defer { isSending = false }
 
         // Optimistic user message ensures the utterance never vanishes during network latency (Audit-N2 P1-4).
-        let optimisticID = "optimistic-\(UUID().uuidString)"
-        let attachmentSuffix = attachmentsSnapshot.isEmpty
-            ? ""
-            : "\n\nAttachments: " + attachmentsSnapshot.map(\.fileName).joined(separator: ", ")
-        let optimisticMessage = ThreadMessageItem(
-            id: optimisticID,
-            role: .user,
-            authorLabel: "You",
-            body: trimmed + attachmentSuffix,
-            timestampLabel: "Sending…",
-            isStreaming: false,
-            localTime: .sending
-        )
-        pendingOptimisticMessages.append(optimisticMessage)
-        upsertMessage(optimisticMessage, countAsUnread: false)
+        let requestID = UUID().uuidString
+        let optimistic = await showSentMessage(trimmed, files: attachmentsSnapshot, requestID: requestID)
+        if makesPictures, !compactsFirst { releaseHeldDraft() }
+        let requestsBefore = openSecretRequestIDs
 
         do {
+            if compactsFirst {
+                defer { releaseHeldDraft() }
+                let compact = try await client.dispatchMessage(
+                    threadID: actionThreadID, text: "/compact", attachments: [], configuration: composerConfig, dispatchMode: .auto
+                )
+                // The message waits in the queue behind a compaction that waits there.
+                if case .queued(let kept) = compact.message.localTime {
+                    throw GoatCoreError.environmentOffline(environmentID: HostScopedThreadID.environmentID(from: kept.threadID) ?? "")
+                }
+            }
             let result = try await client.dispatchMessage(
-                threadID: threadID,
+                threadID: actionThreadID,
                 text: trimmed,
                 attachments: attachmentsSnapshot,
                 configuration: composerConfig,
-                dispatchMode: dispatchMode
+                dispatchMode: compactsFirst ? .queue : dispatchMode,
+                clientRequestID: requestID
             )
-            let appended = result.message
+            if case .queued(let kept) = result.message.localTime {
+                // The host may have the message although its answer never came. Its keys went out with it then.
+                let hostHasIt = hostHasMessage(requestID)
+                if hostHasIt { secretsDispatched(secretIDs, openBefore: requestsBefore) }
+                showKeptMessage(kept, replacing: optimistic)
+                // Last: a message that is in the thread needs no note, and the person reads that a key was removed.
+                if hostHasIt { sendErrorMessage = nil } else { secretsHeldBack(secretIDs) }
+                return true
+            }
+            secretsDispatched(secretIDs)
             runState = result.runState
-            // Bump ONLY silentRefreshGeneration (never explicitLoadGeneration, so concurrent load() finishes cleanly).
-            silentRefreshGeneration &+= 1
-            pendingOptimisticMessages.removeAll { $0.id == optimisticID }
-            recordSentAttachmentPreviews(from: appended)
-            recordRecentlyConfirmed(appended)
-            replaceOptimisticMessage(optimisticID: optimisticID, with: appended)
-            deleteOwnedStagedFiles(for: attachmentsSnapshot)
+            // Bumps ONLY silentRefreshGeneration (never explicitLoadGeneration, so concurrent load() finishes cleanly).
+            confirmSentMessage(optimistic, with: result.message)
+            return true
+        } catch _ where hostHasMessage(requestID) {
+            // The host's own copy is in the feed, so the message went out. Sending or queueing it again would run it twice.
+            secretsDispatched(secretIDs, openBefore: requestsBefore)
+            confirmSentMessage(optimistic, with: optimistic)
             return true
         } catch GoatCoreError.environmentOffline {
-            pendingOptimisticMessages.removeAll { $0.id == optimisticID }
-            removeMessage(id: optimisticID)
+            withdrawSentMessage(optimistic)
+            if keepsSecretsOutOfOutbox(secretIDs) {
+                restoreFailedDraft(rawDraft: rawDraft, attachments: attachmentsSnapshot, error: GoatCoreError.environmentOffline(environmentID: machineID ?? ""))
+                return false
+            }
             do {
                 let queued = try await client.queueOutboxMessage(
-                    threadID: threadID,
+                    threadID: actionThreadID,
                     text: trimmed,
                     attachments: attachmentsSnapshot
                 )
                 locallyQueuedOutboxEntries.append(LocallyQueuedOutboxEntry(entry: queued, queuedAfter: snapshotRequestCounter))
                 outboxEntries.append(queued)
-                sendErrorMessage = "Host offline. Queued in outbox for retry."
+                secretsHeldBack(secretIDs)
+                sendErrorMessage = ThreadDetailCopy.queuedOffline(openMachineName)
                 return true
             } catch {
                 restoreFailedDraft(rawDraft: rawDraft, attachments: attachmentsSnapshot, error: error)
                 return false
             }
         } catch {
-            pendingOptimisticMessages.removeAll { $0.id == optimisticID }
-            removeMessage(id: optimisticID)
+            withdrawSentMessage(optimistic)
             restoreFailedDraft(rawDraft: rawDraft, attachments: attachmentsSnapshot, error: error)
             return false
         }
@@ -290,6 +304,10 @@ extension ThreadDetailViewModel {
 
     public func queueCurrentDraftToOutbox() async {
         guard !isSending, !isStagingAttachments else { return }
+        if sendsBeforeLoading {
+            _ = await sendBeforeLoading()
+            return
+        }
         guard case .loaded(let loadedDetail) = loadState else {
             sendErrorMessage = "Cannot queue while thread is not loaded."
             return
@@ -299,7 +317,7 @@ extension ThreadDetailViewModel {
             return
         }
         let rawDraft = draftText
-        let trimmed = rawDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let trimmed = preparedSecretText(rawDraft) else { return }
         let attachmentsSnapshot = stagedAttachments
         guard !trimmed.isEmpty || !attachmentsSnapshot.isEmpty else { return }
         if let limitError = validateStagedAttachmentsForSend(attachmentsSnapshot) {
@@ -319,6 +337,7 @@ extension ThreadDetailViewModel {
         trimmed: String,
         attachments: [ComposerAttachmentItem]
     ) async -> Bool {
+        let secretIDs = outgoingSecretIDs
         isSending = true
         sendErrorMessage = nil
         pinDraftAttachments(attachments)
@@ -330,13 +349,14 @@ extension ThreadDetailViewModel {
 
         do {
             let entry = try await client.queueOutboxMessage(
-                threadID: threadID,
+                threadID: actionThreadID,
                 text: trimmed,
                 attachments: attachments
             )
             // The outbox entry keeps the files pinned from here (outboxEntries didSet).
             locallyQueuedOutboxEntries.append(LocallyQueuedOutboxEntry(entry: entry, queuedAfter: snapshotRequestCounter))
             outboxEntries.append(entry)
+            secretsHeldBack(secretIDs)
             return true
         } catch {
             restoreFailedDraft(rawDraft: rawDraft, attachments: attachments, error: error)
@@ -351,6 +371,8 @@ extension ThreadDetailViewModel {
         defer { inFlightOutboxIDs.remove(id) }
 
         let attachmentsSnapshot = outboxEntries.first(where: { $0.id == id })?.attachments ?? []
+        let endDirectSend = Self.readyLiveClient(client)?.beginDirectSend(entryID: id)
+        defer { endDirectSend?() }
 
         do {
             let sent = try await client.retryOutboxMessage(entryID: id)
@@ -361,11 +383,7 @@ extension ThreadDetailViewModel {
                 }
                 return
             }
-            recordRecentlyConfirmed(sent)
-            locallyQueuedOutboxEntries.removeAll { $0.entry.id == id }
-            outboxEntries.removeAll { $0.id == id }
-            upsertMessage(sent, countAsUnread: false)
-            deleteOwnedStagedFiles(for: attachmentsSnapshot)
+            confirmRetriedMessage(sent, entryID: id, files: attachmentsSnapshot)
         } catch {
             sendErrorMessage = error.localizedDescription
         }
@@ -388,6 +406,7 @@ extension ThreadDetailViewModel {
             silentRefreshGeneration &+= 1
             locallyQueuedOutboxEntries.removeAll { $0.entry.id == id }
             outboxEntries.removeAll { $0.id == id }
+            reopenPlan(answeredBy: id)
             if editingQueuedEntry?.id == id {
                 cancelEditingQueuedMessage()
             }
@@ -408,7 +427,7 @@ extension ThreadDetailViewModel {
         defer { isStoppingRun = false }
         let requested = beginSnapshotRequest()
         do {
-            let detail = try await client.stopThreadRun(threadID: threadID)
+            let detail = try await client.stopThreadRun(threadID: actionThreadID)
             if gen != explicitLoadGeneration {
                 if !isStreamingActive && !runState.canStop {
                     ThreadRunStopCoordinator.shared.clear(for: self)
@@ -520,7 +539,8 @@ extension ThreadDetailViewModel {
     }
 
     var activeRunStopState: FloatingWorkingStatusInput.Stop? {
-        ThreadRunStopCoordinator.shared.effectiveStopState(for: self)
+        let own = ThreadRunStopCoordinator.shared.effectiveStopState(for: self)
+        return own == .unresponsive ? own : hostRunStopState ?? own
     }
 
     @discardableResult
@@ -543,7 +563,7 @@ extension ThreadDetailViewModel {
         let gen = explicitLoadGeneration
         let requested = beginSnapshotRequest()
         do {
-            let response = try await forceClient.forceStopThread(threadID: threadID, runID: targetRunID)
+            let response = try await forceClient.forceStopThread(threadID: actionThreadID, runID: targetRunID)
             ThreadRunStopCoordinator.shared.clear(for: self)
             if let detail = try? await client.loadThreadDetail(threadID: threadID, machineID: machineID),
                gen == explicitLoadGeneration {
@@ -594,6 +614,11 @@ extension ThreadDetailViewModel {
     /// the newest write's answer (or its failure) changes the shown configuration. In-flight or pre-write refreshes
     /// are prevented from snapping `composerConfig` back to an older model.
     public func updateComposerConfiguration(_ next: ComposerConfiguration) async {
+        guard !holdsModelSwitch(next) else { return }
+        await writeComposerConfiguration(next)
+    }
+
+    func writeComposerConfiguration(_ next: ComposerConfiguration) async {
         configWriteGeneration &+= 1
         let generation = configWriteGeneration
         activeConfigWriteCount += 1
@@ -614,7 +639,7 @@ extension ThreadDetailViewModel {
                         configuration: next
                     )
                 } else {
-                    saved = try await client.updateComposerConfiguration(threadID: threadID, configuration: next)
+                    saved = try await client.updateComposerConfiguration(threadID: actionThreadID, configuration: next)
                 }
                 self.lastConfigWriteSnapshotMark = max(self.lastConfigWriteSnapshotMark, self.snapshotRequestCounter)
                 self.confirmedComposerConfig = saved
@@ -648,118 +673,5 @@ extension ThreadDetailViewModel {
                 runState: existing.runState
             )
         )
-    }
-}
-
-// MARK: - Typed Slash Command Intercept Contract (RN `composerSendIntercept.ts:4-23`)
-
-public enum ComposerSendInterceptKind: String, Sendable, Equatable {
-    case status
-    case board
-    case usageLimits = "usage-limits"
-    case fork
-    case clear
-}
-
-public struct ComposerSendInterceptInput: Sendable, Equatable {
-    public var text: String
-    public var attachmentCount: Int
-    public var usageLimitsOffered: Bool
-    public var inThread: Bool
-    public var boardOffered: Bool
-
-    public init(
-        text: String,
-        attachmentCount: Int = 0,
-        usageLimitsOffered: Bool = false,
-        inThread: Bool = true,
-        boardOffered: Bool = false
-    ) {
-        self.text = text
-        self.attachmentCount = attachmentCount
-        self.usageLimitsOffered = usageLimitsOffered
-        self.inThread = inThread
-        self.boardOffered = boardOffered
-    }
-}
-
-public enum ComposerSendIntercept {
-    public static func isUsageLimitsCommand(_ text: String) -> Bool {
-        let lower = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return lower == "/usage" || lower == "/usage-limits"
-    }
-
-    public static func resolve(_ input: ComposerSendInterceptInput) -> ComposerSendInterceptKind? {
-        let trimmedLower = input.text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if trimmedLower == "/status" { return .status }
-        if input.boardOffered && trimmedLower == "/board" && input.attachmentCount == 0 { return .board }
-        if input.usageLimitsOffered && isUsageLimitsCommand(trimmedLower) && input.attachmentCount == 0 {
-            return .usageLimits
-        }
-        // Attachments stay in the draft for the next message (RN `composerSendIntercept.ts:19-20`).
-        if input.inThread && trimmedLower == "/fork" { return .fork }
-        if input.inThread && trimmedLower == "/clear" && input.attachmentCount == 0 { return .clear }
-        return nil
-    }
-}
-
-@MainActor
-public struct ComposerSlashInterceptHandlers {
-    public var boardOffered: Bool
-    public var usageLimitsOffered: Bool
-    public var onOpenStatus: (() -> Void)?
-    public var onOpenBoard: (() -> Void)?
-    public var onOpenUsageLimits: (() -> Bool)?
-
-    public init(
-        boardOffered: Bool = false,
-        usageLimitsOffered: Bool = false,
-        onOpenStatus: (() -> Void)? = nil,
-        onOpenBoard: (() -> Void)? = nil,
-        onOpenUsageLimits: (() -> Bool)? = nil
-    ) {
-        self.boardOffered = boardOffered
-        self.usageLimitsOffered = usageLimitsOffered
-        self.onOpenStatus = onOpenStatus
-        self.onOpenBoard = onOpenBoard
-        self.onOpenUsageLimits = onOpenUsageLimits
-    }
-}
-
-@MainActor
-final class ThreadSlashInterceptRegistry {
-    static let shared = ThreadSlashInterceptRegistry()
-
-    private struct Entry {
-        weak var owner: ThreadDetailViewModel?
-        var handlers: ComposerSlashInterceptHandlers
-    }
-
-    private var entries: [ObjectIdentifier: Entry] = [:]
-
-    func set(_ handlers: ComposerSlashInterceptHandlers, for viewModel: ThreadDetailViewModel) {
-        prune()
-        entries[ObjectIdentifier(viewModel)] = Entry(owner: viewModel, handlers: handlers)
-    }
-
-    func remove(for viewModel: ThreadDetailViewModel) {
-        remove(forID: ObjectIdentifier(viewModel))
-    }
-
-    func remove(forID key: ObjectIdentifier) {
-        entries.removeValue(forKey: key)
-        prune()
-    }
-
-    func handlers(for viewModel: ThreadDetailViewModel) -> ComposerSlashInterceptHandlers {
-        prune()
-        guard let entry = entries[ObjectIdentifier(viewModel)], entry.owner === viewModel else {
-            return ComposerSlashInterceptHandlers()
-        }
-        return entry.handlers
-    }
-
-    private func prune() {
-        entries = entries.filter { $0.value.owner != nil }
     }
 }

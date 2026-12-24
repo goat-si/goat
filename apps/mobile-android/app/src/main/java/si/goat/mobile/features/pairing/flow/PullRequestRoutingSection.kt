@@ -39,6 +39,7 @@ import si.goat.mobile.features.pairing.pairing.PullRequestRouting
 import si.goat.mobile.features.pairing.pairing.SavedEnvironment
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 @Immutable
 internal data class PullRequestRoutingOption(
@@ -79,6 +80,7 @@ fun PullRequestRoutingSection(
     onSelectRouting: (String, PullRequestRouting) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tr = appCopy()
     if (environments.isEmpty()) return
 
     val colors = GoatTheme.colors
@@ -119,7 +121,7 @@ fun PullRequestRoutingSection(
                         ?.label
                         .orEmpty()
                     val disabled = !isReady || saving || !environment.pullRequestRoutingConfigurable
-                    val subtitle = environment.displayUrl.trim().ifEmpty { "Saved environment" }
+                    val subtitle = environment.displayUrl.trim().ifEmpty { tr("Saved environment") }
 
                     val stateDesc = stringResource(if (isExpanded) R.string.settings_suite_expanded else R.string.settings_suite_collapsed)
                     Column(modifier = Modifier.fillMaxWidth()) {
@@ -128,7 +130,7 @@ fun PullRequestRoutingSection(
                                 .fillMaxWidth()
                                 .heightIn(min = GoatTokens.MinTouchTarget)
                                 .semantics {
-                                    contentDescription = "${environment.label} pull request routing"
+                                    contentDescription = tr("${environment.label} pull request routing")
                                     stateDescription = stateDesc
                                 }
                                 .clickable(
@@ -159,7 +161,7 @@ fun PullRequestRoutingSection(
                                 )
                             }
                             Text(
-                                text = selectedLabel,
+                                text = tr.phrase(selectedLabel),
                                 style = PairingText.sm,
                                 color = colors.foregroundMuted,
                                 maxLines = 1,
@@ -193,7 +195,7 @@ fun PullRequestRoutingSection(
         }
 
         Text(
-            text = "Choose environments you trust to share PR data and use each other's source control access. Enable both environments. This applies only to this client.",
+            text = tr("Choose environments you trust to share PR data and use each other's source control access. Enable both environments. This applies only to this client."),
             style = PairingText.sm,
             color = colors.foregroundMuted,
             modifier = Modifier.padding(horizontal = 8.dp),
@@ -208,6 +210,7 @@ private fun PullRequestRoutingChoiceRow(
     disabled: Boolean,
     onClick: () -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     Row(
         modifier = Modifier
@@ -230,12 +233,12 @@ private fun PullRequestRoutingChoiceRow(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
-                text = option.label,
+                text = tr.phrase(option.label),
                 style = PairingText.base,
                 color = colors.foreground,
             )
             Text(
-                text = option.description,
+                text = tr.phrase(option.description),
                 style = PairingText.sm,
                 color = colors.foregroundMuted,
             )

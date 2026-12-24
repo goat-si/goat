@@ -350,3 +350,18 @@ fn an_apfs_clone_counts_only_the_bytes_it_owns() {
         "{bulk:?} {portable:?}"
     );
 }
+
+// P0 background CPU (2026-12-22): every cleanup pass walked each worktree again that it only
+// planned to remove.
+#[tokio::test]
+async fn a_planned_worktree_is_walked_once_for_several_reports() {
+    let (_dir, root) = tree(10);
+    let first = measure_for_preview(root.clone()).await.unwrap();
+    assert_eq!(measure_for_preview(root.clone()).await, Some(first));
+    assert_eq!(test_hooks::walks(&root), 1);
+    // A removal still measures what is there now.
+    std::fs::write(root.join("new.bin"), b"x").unwrap();
+    let now = measure_for_report(root.clone()).await.unwrap();
+    assert_eq!(now.files, first.files + 1);
+    assert_eq!(test_hooks::walks(&root), 2);
+}

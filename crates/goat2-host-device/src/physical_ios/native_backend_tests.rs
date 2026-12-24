@@ -929,7 +929,9 @@ async fn native_stream_checks_device_video_support_before_returning_a_url() {
     for (version, hevc, expected) in [
         ("27.0", true, None),
         ("unknown", true, None),
-        ("26.9.1", true, Some("unsupported_ios_version")),
+        ("26.9.1", true, None),
+        ("iOS 18.6.2", true, None),
+        ("iPadOS 18.6.2", false, Some("sidecar_unavailable")),
         ("27.1", false, Some("sidecar_unavailable")),
     ] {
         let mut driver = ContractPhoneDriver::new(NATIVE_UDID);
@@ -948,11 +950,7 @@ async fn native_stream_checks_device_video_support_before_returning_a_url() {
                     .err()
                     .expect("unsupported device received a stream URL");
                 assert_eq!(err.code(), code);
-                if hevc {
-                    assert!(err.public_message().contains("27.0"));
-                } else {
-                    assert!(err.public_message().contains("screenshot"));
-                }
+                assert!(err.public_message().contains("screenshot"));
             } else {
                 assert_eq!(result.unwrap().url, daemon.endpoint.stream_url(NATIVE_UDID));
             }

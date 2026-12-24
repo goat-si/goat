@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/remoteCommandGates.ts
 //! Sorted static contract tables for `remote_gates` and `envelope` (`R-19A`).
 //!
 //! - The six `REMOTE_*_COMMAND_TYPES` tables are a 1:1 port of
@@ -136,6 +137,7 @@ pub const REMOTE_SKILLS_MCP_COMMAND_TYPES: &[&str] = &[
 /// `ClientFrame` variants carrying `machine: Option<MachineRef>` that support remote peer routing.
 pub const CLIENT_FRAME_OPTIONAL_MACHINE_REF: &[&str] = &[
     "accept_acp_registry_url_auth",
+    "answer_secret_envelope",
     "answer_secret_request",
     "approve_worktree_script",
     "archive_bot",
@@ -161,6 +163,7 @@ pub const CLIENT_FRAME_OPTIONAL_MACHINE_REF: &[&str] = &[
     "change_thread",
     "change_thread_workspace",
     "clear_session",
+    "cloud_agent",
     "codex_hooks",
     "computer_use_install_driver",
     "computer_use_permissions",
@@ -237,8 +240,11 @@ pub const CLIENT_FRAME_OPTIONAL_MACHINE_REF: &[&str] = &[
     "memory_turn_receipt",
     "memory_write_file",
     "merge_back",
+    "offload_thread",
     "open_project_folder",
+    "open_secret_intake",
     "patch_mcp_server",
+    "patch_provider_accounts",
     "persistence_control",
     "pin_thread",
     "pre_compact_fork",
@@ -287,6 +293,7 @@ pub const CLIENT_FRAME_OPTIONAL_MACHINE_REF: &[&str] = &[
     "read_page",
     "refresh_providers",
     "regenerate_thread_title",
+    "remote_vault",
     "remove_global_skill",
     "remove_mcp_server",
     "remove_worktree",
@@ -307,6 +314,7 @@ pub const CLIENT_FRAME_OPTIONAL_MACHINE_REF: &[&str] = &[
     "rotate_secret",
     "run_storage_cleanup",
     "search_acp_registry",
+    "secret_providers",
     "send_input",
     "set_auto_settle",
     "set_provider_instance",
@@ -377,9 +385,15 @@ pub const CLIENT_FRAME_REQUIRED_MACHINE_REF: &[&str] = &[
     "set_machine_interest",
 ];
 
-/// `ClientFrame` variants whose wire schema carries `machine: Option<MachineRef>` but that the
-/// host currently refuses for remote machines (`MACHINE_SCOPED_BUT_REFUSED`).
-pub const CLIENT_FRAME_MACHINE_SCOPED_REFUSED: &[&str] = &["rewind_branch", "switch_branch"];
+/// `ClientFrame` variants whose wire schema carries `machine: Option<MachineRef>` and that are refused
+/// for a remote machine until the connected host advertises `host_status.remoteConversationBranching`:
+/// no flags, or an older host's flags, refuse them.
+pub const CLIENT_FRAME_MACHINE_SCOPED_REFUSED: &[&str] = &[
+    "checkpoint_redo",
+    "checkpoint_restore",
+    "rewind_branch",
+    "switch_branch",
+];
 
 /// `ClientFrame` variants carrying a non-`MachineRef` screen relay target (`ScreenRelayMachine`).
 pub const CLIENT_FRAME_SCREEN_RELAY_MACHINE: &[&str] = &["desktop_screen_attach"];
@@ -392,9 +406,8 @@ pub const CLIENT_FRAME_LOCAL_ONLY: &[&str] = &[
     "cancel_bot_wait",
     "cancel_phone_invite",
     "cancel_project_clone",
-    "checkpoint_redo",
-    "checkpoint_restore",
     "clean_worktree_build_artifacts",
+    "client_ping",
     "client_settings_get",
     "client_settings_update",
     "clone_project",
@@ -433,6 +446,7 @@ pub const CLIENT_FRAME_LOCAL_ONLY: &[&str] = &[
     "list_worktrees",
     "live_view_remote_guard",
     "locate_thread",
+    "machine_check",
     "machine_invite_create",
     "machine_join_invite",
     "measure_storage",
@@ -446,6 +460,7 @@ pub const CLIENT_FRAME_LOCAL_ONLY: &[&str] = &[
     "pool_primary_set",
     "proactive_action",
     "purge_delete_receipt",
+    "push_seal_key",
     "read_appearance",
     "remove_phones",
     "replay_webhook_delivery",
@@ -526,6 +541,7 @@ pub const CLIENT_FRAME_SUBSCRIPTION_HEADERS: &[&str] = &[
 
 /// `ClientFrame` variants carrying neither `reqId` nor `subId`.
 pub const CLIENT_FRAME_BARE_HEADERS: &[&str] = &[
+    "client_ping",
     "permission_guide_reply",
     "pong",
     "screen_tab_event",
@@ -545,6 +561,7 @@ pub const CLIENT_FRAME_REQUEST_NO_CID_HEADERS: &[&str] = &[
     "find_in_thread",
     "history_backfill",
     "live_view_input",
+    "push_seal_key",
     "query_usage",
     "read_page",
     "subscribe_board",

@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Terminal: new terminal picker, reconnect buffer, read-only phones -->
+    <string name="b22_terminal_new">Nouveau terminal</string>
+    <string name="b22_terminal_search_machines">Rechercher une machine</string>
+    <string name="b22_terminal_recent">Récents</string>
+    <string name="b22_terminal_machine">Machine</string>
+    <string name="b22_terminal_all_machines">Toutes les machines</string>
+    <string name="b22_terminal_no_match">Aucune machine ne correspond à « %1$s ».</string>
+    <string name="b22_terminal_machine_a11y">%1$s, %2$s</string>
+    <string name="b22_terminal_online">En ligne</string>
+    <string name="b22_terminal_offline">Hors ligne</string>
+    <string name="b22_terminal_no_access">Pas d’accès au terminal</string>
+    <string name="b22_terminal_start_thread_first">Démarrez d’abord un fil sur cette machine</string>
+    <string name="b22_terminal_folder_on">Dossier sur %1$s</string>
+    <string name="b22_terminal_folder_path">Chemin du dossier</string>
+    <string name="b22_terminal_folder_hint">Ou saisissez un dossier, ex. ~/code/app</string>
+    <string name="b22_terminal_summary">%1$s · %2$s</string>
+    <string name="b22_terminal_open">Ouvrir le terminal</string>
+    <string name="b22_terminal_opening">Ouverture du terminal…</string>
+    <string name="b22_terminal_block_no_machines">Associez une machine pour y ouvrir des terminaux.</string>
+    <string name="b22_terminal_block_none_online">Aucune machine n’est en ligne.</string>
+    <string name="b22_terminal_block_offline">%1$s est hors ligne.</string>
+    <string name="b22_terminal_block_no_access">Ce téléphone ne peut pas utiliser les terminaux de %1$s.</string>
+    <string name="b22_terminal_block_needs_thread">Aucun dossier sur %1$s pour l’instant. Démarrez-y d’abord un fil.</string>
+    <string name="b22_terminal_block_bad_folder">Saisissez le chemin complet du dossier, commençant par / ou ~.</string>
+    <string name="b22_terminal_reconnecting_queued">Reconnexion… (%1$d en attente)</string>
+    <string name="b22_terminal_queue_full">Trop de saisies attendent la reconnexion. La dernière n’a pas été conservée.</string>
+    <string name="b22_terminal_read_only">Lecture seule. Ce téléphone ne peut pas écrire dans les terminaux de cette machine.</string>
+    <string name="b22_terminal_no_read_title">Pas d’accès au terminal</string>
+    <string name="b22_terminal_no_read_detail">Ce téléphone a été associé sans l’autorisation de voir les terminaux de cette machine.</string>
+    <string name="b22_terminal_queue_dropped">C’est peut-être un nouveau shell. La saisie faite pendant la reconnexion n’a pas été envoyée.</string>
+    <string name="b22_terminal_open_failed">Impossible d’ouvrir le terminal. Réessayez.</string>
+</resources>

@@ -3,6 +3,55 @@
 
 use super::*;
 
+/// A tick of the thread compaction as the storage cleanup reports it.
+pub(super) fn record_cold_tick(
+    report: &mut crate::diagnostics::reclaim::AreaReport,
+    tick: &crate::store::ColdTick,
+) {
+    let crate::store::ColdTick::Ran(totals) = tick else {
+        report.consecutive_skips = report.consecutive_skips.saturating_add(1);
+        return;
+    };
+    let sealed = totals
+        .log_bytes_before
+        .saturating_sub(totals.log_bytes_after);
+    report.consecutive_skips = 0;
+    report.bytes_before = totals.log_bytes_before + totals.loose_bytes_removed;
+    // Without the packs, which hold the removed files compressed and what earlier passes packed.
+    report.bytes_after = totals.log_bytes_after;
+    report.bytes_reclaimed = sealed + totals.loose_bytes_removed;
+    report.removed = totals.threads_compacted;
+    let stuck = totals.threads_failed + totals.threads_skipped;
+    report.remaining = totals.remaining + stuck;
+    report.skipped = [
+        ("skipped", totals.threads_skipped),
+        ("failed", totals.threads_failed),
+    ]
+    .into_iter()
+    .filter(|(_, n)| *n > 0)
+    .map(|(why, n)| (why.to_owned(), n))
+    .collect();
+    if totals.threads_compacted > 0 {
+        report.last_progress_at = report.last_pass_at;
+    }
+    report.consecutive_stalls = if totals.threads_compacted == 0 && report.remaining > 0 {
+        report.consecutive_stalls.saturating_add(1)
+    } else {
+        0
+    };
+    // Such a thread is left alone for a day, so the ticks in between, and other threads that are
+    // compacted, say nothing about it.
+    if stuck > 0 {
+        report.stuck_since = report.stuck_since.or(report.last_pass_at);
+        report.last_stuck_at = report.last_pass_at;
+    } else {
+        let since = report.last_pass_at.zip(report.last_stuck_at);
+        if since.is_none_or(|(now, last)| now.saturating_sub(last) > 2 * 24 * 60 * 60) {
+            report.stuck_since = None;
+        }
+    }
+}
+
 impl Host {
     /// The computer-use approval desk, when this host runs the real computer-use engine (C5-47).
     pub fn cua_desk(&self) -> Option<&Arc<crate::cua::desk::HostDesk>> {
@@ -84,6 +133,11 @@ impl Host {
                 .set_local_host_base_url(base_url);
         }
         let _ = self.inner.mcp.mcp_url().set(url);
+    }
+
+    /// Set once, before any session starts.
+    pub fn set_agent_mcp_url(&self, url: String) {
+        self.inner.mcp.set_agent_mcp_url(url);
     }
 
     pub fn forge(&self) -> Arc<crate::forge::host::ForgeHost> {
@@ -187,6 +241,8 @@ impl Host {
         if self.inner.acp_registry.set(registry.clone()).is_err() {
             return;
         }
+        // Before the providers see the registry: it caches the factories it builds.
+        registry.set_tool_output_sink(self.tool_output_sink());
         self.inner
             .providers
             .set_registry(Arc::new(registry.clone()));
@@ -262,6 +318,10 @@ impl Host {
             .secret_requests()
             .get_or_init(|| {
                 let secrets_dir = self.inner.opts.data_dir.join("secrets");
+                let clock = self.inner.secrets.secret_clock();
+                let allowed = crate::bot::capabilities::saved_items_policy(self);
+                let items =
+                    crate::secrets::SavedItems::new(secrets_dir.clone(), clock.clone(), allowed);
                 let ledger = Arc::new(secret_ledger::HostSecretLedger::new(
                     Arc::downgrade(&self.inner),
                     self.inner.secrets.secret_clock().clone(),
@@ -275,7 +335,7 @@ impl Host {
                             self.inner.secrets.secret_clock().clone(),
                         )
                     })
-                    .map(Arc::new)
+                    .map(|requests| Arc::new(requests.with_saved_items(items)))
                     .map_err(|e| {
                         tracing::warn!(kind = e.kind(), "secret requests store is not available");
                         e.to_string()
@@ -381,12 +441,65 @@ impl Host {
         ))?;
         self.usage_ledger().start_pricing_refresh();
         let weak = self.downgrade();
-        self.track(&crate::store::spawn_cold_maintenance(move || {
-            let host = weak.upgrade()?;
-            let busy = crate::store::cold_tick_held_by(&host.pressure().reasons);
-            (!host.is_shutting_down()).then(|| (host.inner.store.clone(), busy))
-        }));
+        let reclaimer = self.diagnostics().map(|d| d.storage().reclaimer().clone());
+        let threads = reclaimer.clone();
+        self.track(&crate::store::spawn_cold_maintenance(
+            move || {
+                let host = weak.upgrade()?;
+                let hold = crate::store::cold_tick_held_by(&host.pressure().reasons);
+                (!host.is_shutting_down()).then(|| (host.inner.store.clone(), hold))
+            },
+            move |tick| {
+                if let Some(reclaimer) = &threads {
+                    reclaimer.record_threads(|report| record_cold_tick(report, &tick));
+                }
+            },
+        ));
+        if let Some(reclaimer) = reclaimer {
+            let weak = self.downgrade();
+            reclaimer.set_context(move || Some(weak.upgrade()?.storage_reclaim_context()));
+            let weak = self.downgrade();
+            self.track(&crate::diagnostics::reclaim::spawn(reclaimer, move || {
+                let host = weak.upgrade()?;
+                if host.is_shutting_down() {
+                    return None;
+                }
+                let hold = crate::store::cold_tick_held_by(&host.pressure().reasons);
+                Some(crate::diagnostics::reclaim::Gate {
+                    context: host.storage_reclaim_context(),
+                    busy: hold == crate::store::ColdHold::Bounded,
+                    blocked: hold == crate::store::ColdHold::Always,
+                    disk_low: hold == crate::store::ColdHold::Urgent,
+                })
+            }));
+        }
         Ok(())
+    }
+
+    /// Which provider conversations the threads run in, and which of them are in use now.
+    pub(super) fn storage_reclaim_context(&self) -> crate::diagnostics::reclaim::Context {
+        use crate::diagnostics::reclaim::{Context, ThreadUse};
+        let live: std::collections::HashSet<_> = {
+            let sessions = self.inner.sessions.lock().expect("sessions");
+            sessions.keys().cloned().collect()
+        };
+        let conversations = self.inner.store.cards().into_iter().filter_map(|card| {
+            let updated = chrono::DateTime::parse_from_rfc3339(&card.updated_at)
+                .map_or_else(|_| std::time::SystemTime::now(), Into::into);
+            let thread = ThreadUse {
+                active: card.active_run_id.is_some() || live.contains(&card.id),
+                updated,
+            };
+            Some((card.engine_ref?.id, thread))
+        });
+        // Threads can share a conversation: any one that uses it counts.
+        let mut context = Context::default();
+        for (id, thread) in conversations {
+            let entry = context.conversations.entry(id).or_insert(thread);
+            entry.active |= thread.active;
+            entry.updated = entry.updated.max(thread.updated);
+        }
+        context
     }
 
     pub fn usage_ledger(&self) -> &Arc<crate::providers::usage_ledger::UsageLedgerService> {

@@ -4,6 +4,7 @@
   "browser.annotationOther": "{count} anotações",
   "browser.annotationsToSend": "Anotações de prévia para enviar",
   "browser.ask": "Perguntar",
+  "browser.bridge.uninstallConfirm": "Desinstalar a ponte? O GOAT precisa do registro dela para usar as abas do seu navegador. Ele será removido para {browsers}. Os registros de outras instalações do GOAT continuam.",
   "browser.captureFailed": "Não foi possível capturar a tela",
   "browser.clipboardUnavailable": "API da área de transferência indisponível.",
   "browser.copied": "Copiado!",

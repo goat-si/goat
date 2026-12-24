@@ -241,14 +241,15 @@ export function peekHostedAssetBlob(key: string): string | null {
   return entry.url;
 }
 
-/** Host-minted capability routes a hosted blob may come from: asset URLs, Media Studio library files, and durable bot avatars. */
+/** Host-minted capability routes a hosted blob may come from: asset URLs, Media Studio library files, durable bot avatars and theme backgrounds. */
 const HOSTED_ASSET_PREFIXES: ReadonlyArray<string> = [
   "/api/assets/",
   "/api/media-gen/file/",
   "/api/bots/avatars/",
+  "/api/appearance/themes/",
 ];
 
-/** Normalizes and validates a host-relative `/api/assets/...`, `/api/media-gen/file/...`, or `/api/bots/avatars/...` path (rejecting traversal, schemes, or non-asset routes). */
+/** Normalizes and validates a host-relative path under HOSTED_ASSET_PREFIXES (rejecting traversal, schemes, or non-asset routes). */
 export function normalizeHostedAssetPath(rawPath: string): string | null {
   if (typeof rawPath !== "string") return null;
   const trimmed = rawPath.trim();
@@ -354,8 +355,7 @@ function startHostedBlobFetch(
 }
 
 /**
- * Loads a host-minted `/api/assets/...`, `/api/media-gen/file/...` or `/api/bots/avatars/...` path over the open Pen E2EE
- * session into a same-origin `blob:` URL backed by a bounded LRU cache, and says why when it cannot: offline,
+ * Loads a host-minted path (one of HOSTED_ASSET_PREFIXES) over the open Pen E2EE session into a same-origin `blob:` URL backed by a bounded LRU cache, and says why when it cannot: offline,
  * unsafe MIME types (e.g. HTML/SVG), oversized payloads (> 64 MiB), an HTTP failure, or a cancel (every caller aborted
  * before the fetch started, or the hosted session epoch changed mid-flight).
  */

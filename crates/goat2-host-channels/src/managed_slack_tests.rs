@@ -82,7 +82,11 @@ struct UnexpectedInbound;
 
 #[async_trait]
 impl UnifiedChannelInboundSink for UnexpectedInbound {
-    async fn deliver_inbound(&self, _: UnifiedInboundMessage) -> Result<ThreadId, String> {
+    async fn deliver_inbound(
+        &self,
+        _: UnifiedInboundMessage,
+        _: OnAccepted<'_>,
+    ) -> Result<ThreadId, String> {
         panic!("revocation events cannot deliver messages")
     }
 }
@@ -115,6 +119,8 @@ async fn managed_slack_revocation_does_not_follow_conflicting_or_invalid_hints()
     assert!(mgr.slack_oauth().load(B).unwrap().is_some());
 }
 
+#[path = "managed_slack_live_tests.rs"]
+mod live;
 #[path = "managed_slack_read_tests.rs"]
 mod reads;
 

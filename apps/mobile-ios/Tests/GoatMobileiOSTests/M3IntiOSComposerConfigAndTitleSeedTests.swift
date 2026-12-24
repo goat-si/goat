@@ -271,7 +271,7 @@ final class M3IntiOSComposerConfigAndTitleSeedTests: XCTestCase {
             return (true, "{}", nil)
         }
 
-        // 1. Update to non-reasoning Replay model -> must NOT inject bogus reasoningEffort option.
+        // 1. Change only the runtime mode -> the unchanged model selection is left out of the write.
         let replayUpdate = ComposerConfiguration(
             modelID: "replay",
             modelLabel: "replay",
@@ -286,10 +286,7 @@ final class M3IntiOSComposerConfigAndTitleSeedTests: XCTestCase {
         XCTAssertEqual(replayParams["threadId"] as? String, "thr-2")
         XCTAssertEqual(replayParams["runtimeMode"] as? String, "approval-required")
         XCTAssertEqual(replayParams["interactionMode"] as? String, "default")
-        let replaySel = try XCTUnwrap(replayParams["modelSelection"] as? [String: Any])
-        XCTAssertEqual(replaySel["instanceId"] as? String, "replay")
-        XCTAssertEqual(replaySel["model"] as? String, "replay")
-        XCTAssertNil(replaySel["options"], "Non-reasoning model must not synthesize reasoningEffort option")
+        XCTAssertNil(replayParams["modelSelection"], "An unchanged model must not be written again")
 
         // 2. Update to Claude model with role:nil 'effort' descriptor -> uses descriptor ID 'effort', never invents unsupported 'max'.
         let claudeMax = ComposerConfiguration(
@@ -383,6 +380,20 @@ final class M3IntiOSComposerConfigAndTitleSeedTests: XCTestCase {
         let detailAfterRevert = try await client.loadThreadDetail(threadID: "env-dev::thr-2")
         XCTAssertEqual(detailAfterRevert.composerConfig.modelID, "replay")
         XCTAssertEqual(detailAfterRevert.composerConfig.runtimeMode, .fullAccess)
+
+        // 6. Switch to Claude and back to the non-reasoning Replay model -> must NOT inject bogus reasoningEffort option.
+        bridge.rpcResponder = { method, _ in
+            if method == "read_page" { return (true, #"{"lines":[],"hasMore":false,"nextBeforeSeq":null}"#, nil) }
+            return (true, "{}", nil)
+        }
+        _ = try await client.updateComposerConfiguration(threadID: "env-dev::thr-2", configuration: claudeMax)
+        _ = try await client.updateComposerConfiguration(threadID: "env-dev::thr-2", configuration: replayUpdate)
+        let switchRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "change_thread" }))
+        let switchParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(switchRPC.paramsJSON))
+        let replaySel = try XCTUnwrap(switchParams["modelSelection"] as? [String: Any])
+        XCTAssertEqual(replaySel["instanceId"] as? String, "replay")
+        XCTAssertEqual(replaySel["model"] as? String, "replay")
+        XCTAssertNil(replaySel["options"], "Non-reasoning model must not synthesize reasoningEffort option")
     }
 
     func testTitleSeedMatchesRNThreadTitleDerivationRules() async throws {

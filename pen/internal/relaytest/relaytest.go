@@ -45,6 +45,9 @@ type Server struct {
 	clientMsgs  map[string]chan struct{}
 	// nodeSockets counts the started and not yet ended uplink sockets (role "node") of each nodeID.
 	nodeSockets map[string]int
+	// clientSockets counts every client socket the relay upgraded for each nodeID since it started, those of an
+	// offline node (closed 4404 at once) included.
+	clientSockets map[string]int
 }
 
 // gate blocks callers of wait while it is held.
@@ -135,7 +138,7 @@ func NewUnstarted() *Server { return NewWithLimits(relayserver.DefaultLimits()) 
 func NewWithLimits(l relayserver.Limits) *Server {
 	s := &Server{Relay: relayserver.New(l), online: map[string]chan struct{}{}, acks: map[string]chan uint64{},
 		uplinks: map[string]chan struct{}{}, uplinkPings: map[string]chan struct{}{}, clientMsgs: map[string]chan struct{}{},
-		nodeSockets: map[string]int{}}
+		nodeSockets: map[string]int{}, clientSockets: map[string]int{}}
 	s.Relay.Hooks = relayserver.Hooks{
 		OnUplink: func(nodeID string) {
 			s.Log.Emit("uplink", "node", nodeID)
@@ -159,11 +162,14 @@ func NewWithLimits(l relayserver.Limits) *Server {
 		OnBadAck: func() { s.BadAcks.Add(1) },
 		OnSocketStart: func(nodeID, role string, control bool) {
 			s.open.Add(1)
-			if role == "node" {
-				s.mu.Lock()
+			s.mu.Lock()
+			switch role {
+			case "node":
 				s.nodeSockets[nodeID]++
-				s.mu.Unlock()
+			case "client":
+				s.clientSockets[nodeID]++
 			}
+			s.mu.Unlock()
 			s.Log.Emit("socket_open", "role", role, "node", nodeID, "control", control)
 		},
 		OnSocketDone: func(nodeID, role string) {
@@ -366,6 +372,14 @@ func (s *Server) UplinkSockets(nodeID string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.nodeSockets[nodeID]
+}
+
+// ClientSockets is how many client sockets to nodeID the relay has upgraded since it started. A socket counts before the
+// relay answers it, so a dial that ended is always in the count.
+func (s *Server) ClientSockets(nodeID string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.clientSockets[nodeID]
 }
 
 // NextUplinkPing returns once an uplink of nodeID sent a text message (a ping, or an ack after

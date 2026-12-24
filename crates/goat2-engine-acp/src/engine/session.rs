@@ -94,15 +94,18 @@ impl AcpSession {
             .map_err(EngineError::Unavailable)
     }
 
-    /// `session/delete` when the agent advertises it (v1 probe.ts:493-498); otherwise nothing.
+    /// Ends a session made for one answer: tells the flavor ([AcpFlavor::session_was_one_off]), then
+    /// `session/delete` when the agent advertises it (v1 probe.ts:493-498). Never for a thread's.
     pub async fn delete_session(&self, timeout: Duration) -> Result<(), EngineError> {
+        let Some(session_id) = self.shared.session_id.get().cloned() else {
+            return Ok(());
+        };
+        let (flavor, one_off) = (Arc::clone(&self.shared.flavor), session_id.clone());
+        let _ = tokio::task::spawn_blocking(move || flavor.session_was_one_off(&one_off)).await;
         let init = self.shared.init.get().cloned().unwrap_or_default();
         if !init.session_delete {
             return Ok(());
         }
-        let Some(session_id) = self.shared.session_id.get().cloned() else {
-            return Ok(());
-        };
         self.shared
             .request(
                 "session/delete",

@@ -1,5 +1,7 @@
 //! Secrets, client auth and memory state held once as `Inner.secrets` (PART_HOT W4 A2).
 
+use goat2_host_mesh::secret_intake::SecretIntake;
+
 use super::*;
 
 /// Secrets, client tokens, approval values and the memory service, held once as `Inner.secrets`
@@ -14,6 +16,7 @@ pub struct SecretsState {
     /// Password-manager reference reader for external MCP server `SecretReference` slots and
     /// `AnswerSecretRequest` reference answers (`OnePasswordReader` by default, or test override).
     secret_reader: Arc<dyn crate::secrets::ReferenceReader>,
+    provider_accounts: Arc<crate::secrets::ProviderAccounts>,
     /// Host-owned OS passkey backend (`default_passkey_backend()` by default, or test override).
     passkey_backend: Arc<dyn crate::secrets::PasskeyBackend>,
     /// Clock used by [Self::secret_requests] and secret request expiry checks.
@@ -21,6 +24,8 @@ pub struct SecretsState {
     /// Host-owned secure-input service (`<dataDir>/secrets`, Blocker S6 / docs/structure/71 I-3),
     /// initialized right after `Inner` is wrapped in `Arc` so its ledger holds only `Weak<Inner>`.
     secret_requests: OnceLock<Result<Arc<crate::secrets::SecretRequests>, String>>,
+    /// Intake of sealed answers, set at start when its record of used requests opens.
+    secret_intake: OnceLock<Arc<SecretIntake>>,
     /// Broadcast wakeup for waiting `handoff.create` callers (`Some(thread_id)` on resolution or
     /// run end; `None` on host shutdown).
     secret_events: broadcast::Sender<Option<ThreadId>>,
@@ -37,6 +42,7 @@ impl SecretsState {
     pub(super) fn new(
         client_tokens: crate::auth::ClientTokenStore,
         secret_reader: Arc<dyn crate::secrets::ReferenceReader>,
+        provider_accounts: Arc<crate::secrets::ProviderAccounts>,
         passkey_backend: Arc<dyn crate::secrets::PasskeyBackend>,
         secret_clock: crate::secrets::Clock,
         secret_events: broadcast::Sender<Option<ThreadId>>,
@@ -48,9 +54,11 @@ impl SecretsState {
             memory_withdrawals: Default::default(),
             memory_warned: Mutex::new(HashSet::new()),
             secret_reader,
+            provider_accounts,
             passkey_backend,
             secret_clock,
             secret_requests: OnceLock::new(),
+            secret_intake: OnceLock::new(),
             secret_events,
             secret_answers_in_flight: Mutex::new(HashMap::new()),
             memory,
@@ -81,6 +89,11 @@ impl SecretsState {
         &self.secret_reader
     }
 
+    /// The 1Password accounts that a person edits in Settings.
+    pub(super) fn provider_accounts(&self) -> &Arc<crate::secrets::ProviderAccounts> {
+        &self.provider_accounts
+    }
+
     pub(super) fn passkey_backend(&self) -> &Arc<dyn crate::secrets::PasskeyBackend> {
         &self.passkey_backend
     }
@@ -94,6 +107,10 @@ impl SecretsState {
         &self,
     ) -> &OnceLock<Result<Arc<crate::secrets::SecretRequests>, String>> {
         &self.secret_requests
+    }
+
+    pub(super) fn secret_intake(&self) -> &OnceLock<Arc<SecretIntake>> {
+        &self.secret_intake
     }
 
     pub(super) fn secret_events(&self) -> &broadcast::Sender<Option<ThreadId>> {
@@ -137,5 +154,34 @@ impl SecretsState {
     /// The memory store and sync service.
     pub fn memory(&self) -> &Arc<crate::memory::MemoryService> {
         &self.memory
+    }
+}
+
+impl Host {
+    /// Intake of sealed answers. None until [Self::set_secret_intake], and on a host whose record did not open.
+    pub fn secret_intake(&self) -> Option<&Arc<SecretIntake>> {
+        self.inner.secrets.secret_intake().get()
+    }
+
+    /// Installs the intake once, and the deletion of what a removed device sent. False: it was already installed.
+    pub fn set_secret_intake(&self, intake: Arc<SecretIntake>) -> bool {
+        let host = self.downgrade();
+        intake.set_remove_answer(Box::new(move |answer| {
+            let (thread, request) = (answer.thread_id.as_str(), answer.request_id.as_str());
+            let host = host.upgrade();
+            host.is_some_and(|host| host.discard_secret_answer(&thread.into(), &request.into()))
+        }));
+        let now_ms = goat2_host_ports::thread_rules::now_ms;
+        self.track(&intake.keep_removing(now_ms));
+        self.inner.secrets.secret_intake().set(intake).is_ok()
+    }
+
+    /// True when no copy of the answer is left. An answer that is still being taken in may be stored after this, so it
+    /// is not gone yet.
+    fn discard_secret_answer(&self, thread_id: &ThreadId, request_id: &RequestId) -> bool {
+        !self.has_in_flight_secret_answer(thread_id, request_id)
+            && self
+                .secret_requests()
+                .is_some_and(|secrets| secrets.discard_answer(thread_id, request_id).is_ok())
     }
 }

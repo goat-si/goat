@@ -18,6 +18,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import si.goat.mobile.core.ffi.DirectInboxUniFfi
+import si.goat.mobile.core.rpc.MobileWireFfi
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.auth.HostConnectionSummary
@@ -26,8 +28,6 @@ import si.goat.mobile.core.ffi.NativeClientBridge
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.GoatCoreClient
-import si.goat.mobile.core.models.InboxItem
-import si.goat.mobile.core.models.InboxItemKind
 import si.goat.mobile.core.models.NewTaskCatalog
 import si.goat.mobile.core.models.NewTaskConnectionPhase
 import si.goat.mobile.core.models.NewTaskEnvironment
@@ -43,7 +43,6 @@ import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.inbox.DecisionHistoryParser
 import si.goat.mobile.features.inbox.InboxApprovalOption
 import si.goat.mobile.features.inbox.InboxDecisionOption
-import si.goat.mobile.features.inbox.InboxFleetFanInDedup
 import si.goat.mobile.features.inbox.InboxQueueClient
 import si.goat.mobile.features.inbox.InboxQueueItem
 import si.goat.mobile.features.inbox.InboxQueueKind
@@ -207,55 +206,8 @@ class Beta17InboxNotesPRsUsageTest {
     }
 
     @Test
-    fun b18Ilp01InboxCanonicalRelayDedupPrefersDirectAndDeterministicHub() {
-        val directApproval = InboxQueueItem(
-            id = "direct-appr",
-            kind = InboxQueueKind.APPROVAL,
-            machineId = "node-worker-1",
-            machineLabel = "Worker 1",
-            threadTitle = "Build",
-            title = "Run gradle",
-            environmentId = "node-worker-1",
-            requestId = "req-99",
-            threadId = "thr-1",
-            canOperate = true,
-            responseCapability = InboxResponseCapability.LIVE,
-        )
-        val relayedSameApproval = directApproval.copy(
-            id = "hub-b-relayed-appr",
-            environmentId = "hub-b",
-            threadId = "goat2-remote:node-worker-1:thr-1",
-        )
-        val hubBRelayedOnly = InboxQueueItem(
-            id = "dec-remote-1",
-            kind = InboxQueueKind.DECISION,
-            machineId = "node-worker-2",
-            machineLabel = "Worker 2",
-            threadTitle = "Release",
-            title = "Cut tag?",
-            environmentId = "hub-b",
-            requestId = "dec-remote-1",
-            threadId = "goat2-remote:node-worker-2:thr-2",
-            canOperate = true,
-            responseCapability = InboxResponseCapability.LIVE,
-        )
-        val hubARelayedOnly = hubBRelayedOnly.copy(
-            environmentId = "hub-a",
-        )
-
-        val snapshot = InboxQueueSnapshot(
-            items = listOf(relayedSameApproval, directApproval, hubBRelayedOnly, hubARelayedOnly),
-        )
-        // Badge count and queue state must deduplicate canonical items across direct + multi-Hub fan-in
-        assertEquals(2, inboxActionableBadgeCount(snapshot))
-        val state = InboxQueueState(items = snapshot.items)
-        assertEquals(2, state.filteredItems.size)
-        val keptApproval = state.filteredItems.first { it.kind == InboxQueueKind.APPROVAL }
-        assertEquals("Direct owner must win over Hub relay", "node-worker-1", keptApproval.environmentId)
-        val keptDecision = state.filteredItems.first { it.kind == InboxQueueKind.DECISION }
-        assertEquals("Lexicographically smallest Hub must win multi-Hub relay", "hub-a", keptDecision.environmentId)
-
-        // DecisionHistoryParser must also deduplicate duplicate relayed decision rows and preserve from.host
+    fun b18Ilp01DecisionHistoryKeepsOneRowOfADecisionThatSeveralHubsRelay() {
+        // The Inbox itself is joined by the shared core (InboxCoreGoldenTest). DecisionHistoryParser must deduplicate duplicate relayed decision rows and preserve from.host
         val historyJson = JSONObject().put(
             "items",
             JSONArray()
@@ -998,16 +950,16 @@ class Beta17InboxNotesPRsUsageTest {
 
     @Test
     fun cGateR1InboxDedupNonPrefixedItemDispatchesAndStrictPercentDecodePreservesPlus() = runTest {
-        val decoded = InboxFleetFanInDedup.decodeRemoteMachineThreadId("goat2-remote:node+1%3Adev:thr-9")
+        val decoded = MobileWireFfi.parseRemoteThreadId("goat2-remote:node+1%3Adev:thr-9")
         assertNotNull(decoded)
-        assertEquals("node+1:dev", decoded!!.nodeId)
-        assertEquals("thr-9", decoded.threadId)
+        assertEquals("node+1:dev", decoded!!.machineNodeId)
+        assertEquals("thr-9", decoded.rawThreadId)
         assertNull(
             "Malformed percent sequence must return null",
-            InboxFleetFanInDedup.decodeRemoteMachineThreadId("goat2-remote:bad%ZZ:thr-9"),
+            MobileWireFfi.parseRemoteThreadId("goat2-remote:bad%ZZ:thr-9"),
         )
 
-        // Single non-prefixed relayed item (machineId != environmentId): deduped item must still match current()
+        // Single non-prefixed relayed item (machineId != environmentId): it must still match current()
         val rawItem = InboxQueueItem(
             id = "appr-relayed-plain",
             kind = InboxQueueKind.APPROVAL,
@@ -1022,10 +974,6 @@ class Beta17InboxNotesPRsUsageTest {
             responseCapability = InboxResponseCapability.LIVE,
             approvalOptions = listOf(InboxApprovalOption("accept", "Allow once")),
         )
-        val deduped = InboxFleetFanInDedup.deduplicateQueueItems(listOf(rawItem)).single()
-        assertEquals("peer-1", deduped.fromHost)
-        assertEquals(rawItem.requestRef(), deduped.requestRef())
-
         val dispatched = mutableListOf<InboxRequestRef>()
         val queueFlow = MutableStateFlow(InboxQueueSnapshot(items = listOf(rawItem)))
         val client = object : InboxQueueClient {
@@ -1040,17 +988,16 @@ class Beta17InboxNotesPRsUsageTest {
             ) = CoreActionResult.Accepted
         }
         val vm = InboxQueueViewModel(client, backgroundScope, InboxUndoClock {})
-        assertTrue(vm.approve(deduped, "accept", grouped = false))
+        assertTrue(vm.approve(rawItem, "accept", grouped = false))
         runCurrent()
         assertEquals(1, dispatched.size)
-        assertEquals("peer-1", dispatched.single().fromHost)
+        assertEquals("peer-1", dispatched.single().machineId)
 
-        // Multi-Hub workspace dedup picks lexicographically smallest Hub environmentId deterministically
-        val wsHubB = InboxItem("id-1", "hub-b::goat2-remote:worker-1:thr-1", "Approve", "s", "Worker 1", InboxItemKind.APPROVAL, "1m", true)
-        val wsHubA = wsHubB.copy(threadId = "hub-a::goat2-remote:worker-1:thr-1")
-        val wsDeduped = InboxFleetFanInDedup.deduplicateWorkspaceItems(listOf(wsHubB, wsHubA))
-        assertEquals(1, wsDeduped.size)
-        assertTrue(wsDeduped.single().threadId.startsWith("hub-a::"))
+        // Of two hubs that list one request, the first by environment id carries it, whichever list came first.
+        val item = """[{"id":"id-1","kind":"approval","status":"open","machine":{"nodeId":"worker-1","name":"Worker"},"dock":{"threadId":"thr-1","requestId":"r"}}]"""
+        val fleet = DirectInboxUniFfi.fleet()
+        listOf("hub-b", "hub-a").forEach { assertTrue(fleet.applyList(it, item)) }
+        assertEquals(listOf("hub-a"), fleet.rows().map { it.routeEnvironmentId })
     }
 
     @Test

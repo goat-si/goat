@@ -36,6 +36,7 @@ import si.goat.mobile.core.auth.CloudHttpResponse
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
+import si.goat.mobile.core.rpc.DEVICE_ROUTE_MISSING
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.push.LivePushGateway
@@ -597,6 +598,8 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
             assertEquals(listOf("/api/device/state"), penPaths)
             assertTrue(vm.uiState.value.previews.isEmpty())
             assertNotNull("404 tunnel must surface clear unavailable loadError", vm.uiState.value.loadError)
+            val remove = live.performDeviceHttpPost("env-1", "/api/device/close", "{}") as CoreValueResult.Failure
+            assertEquals("a missing route differs from an unreachable computer", DEVICE_ROUTE_MISSING, remove.errorCode)
         } finally {
             handle.close()
         }

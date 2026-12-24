@@ -570,7 +570,11 @@ async fn post_mode_restart_and_missing_target_do_not_post() {
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         store.intake_webhook(&record).unwrap();
-        assert!(store.begin_webhook_post("whdel-restart", &restart).unwrap());
+        assert!(
+            store
+                .begin_webhook_post("whdel-restart", &restart, 1)
+                .unwrap()
+        );
     }
     host.scheduled_tasks()
         .accept_webhook(
@@ -807,6 +811,54 @@ async fn post_to_an_archived_thread_is_refused() {
     let row = delivery_row(&host, &task_id, "whdel-archived");
     assert_eq!(row.outcome, "dispatch_failed");
     assert_eq!(row.error.as_deref(), Some("webhook target is archived"));
+    host.shutdown().await;
+}
+
+/// #7240: a scheduled run bound to an archived thread is refused and recorded, never run there.
+#[tokio::test]
+async fn a_firing_never_runs_an_archived_bound_thread() {
+    let (dir, host) = open_host().await;
+    let cwd = dir.path().display().to_string();
+    let thread = start_thread(&host, "archived-bound", &cwd).await;
+    let task_id = host
+        .scheduled_tasks()
+        .create_task(CreateTaskRequest {
+            project_id: "default".into(),
+            title: "Bound".into(),
+            prompt: "Check in".into(),
+            enabled: true,
+            schedule: StoredSchedule::Interval { every_ms: 60_000 },
+            notification_policy: StoredNotificationPolicy::AllRuns,
+            creator_runtime_mode: Some(RuntimeMode::FullAccess),
+            creator_cwd: Some(cwd.clone()),
+            bound_thread_id: Some(thread.as_str().to_owned()),
+            ..Default::default()
+        })
+        .unwrap()
+        .scheduled_task_id;
+    host.command(ClientFrame::ArchiveThread {
+        req_id: "r-archive-bound".into(),
+        client_request_id: "c-archive-bound".into(),
+        thread_id: thread.clone(),
+        archived: true,
+        machine: None,
+    })
+    .await
+    .unwrap();
+    let before = host.store().last_seq(&thread);
+    let refused = host.scheduled_tasks().run_now(&host, &task_id, None).await;
+    let message = refused
+        .expect_err("an archived thread takes no firing")
+        .to_string();
+    assert!(message.contains("archived"), "{message}");
+    assert_eq!(
+        host.store().last_seq(&thread),
+        before,
+        "nothing reached the thread"
+    );
+    let task = host.scheduled_tasks().get_task(&task_id).unwrap().unwrap();
+    let last = task.last_run.expect("the skipped firing is recorded");
+    assert_eq!(last.error.as_deref(), Some("bound thread is archived"));
     host.shutdown().await;
 }
 

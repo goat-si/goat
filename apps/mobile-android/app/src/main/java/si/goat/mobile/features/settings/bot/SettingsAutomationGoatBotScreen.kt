@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
@@ -24,10 +26,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.settings.AttachedLiveSettings
+import si.goat.mobile.features.settings.localizedSettingsText
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
 import si.goat.mobile.features.settings.SettingsConfirmation
@@ -78,15 +82,19 @@ internal fun SettingsGoatBotScreen(
     var modelPickerOpen by remember { mutableStateOf(false) }
     var backupPickerOpen by remember { mutableStateOf(false) }
 
+    val cacheBot = rememberCacheWarmthBot(live, homeId)
+    val knowsBackups = live == null || homeId == null || rememberKnowsBackupModels(live, homeId)
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         if (!supported) {
             item {
                 Text(
-                    text = if (snapshot.environments.isEmpty()) {
-                        "Pair a machine to choose where GOAT Bot runs."
-                    } else {
-                        "Update GOAT on your computer to choose where GOAT Bot runs."
-                    },
+                    text = localizedSettingsText(
+                        if (snapshot.environments.isEmpty()) {
+                            "Pair a machine to choose where GOAT Bot runs."
+                        } else {
+                            "Update GOAT on your computer to choose where GOAT Bot runs."
+                        },
+                    ),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foregroundMuted,
                 )
@@ -97,6 +105,7 @@ internal fun SettingsGoatBotScreen(
                     AutomationInsetSection(title = stringResource(R.string.settings_suite_profile)) {
                         AutomationValueRow(
                             label = botName,
+                            labelIsName = true,
                             value = when {
                                 !homeConnected -> stringResource(R.string.settings_suite_offline)
                                 !prefs.canEditProfile -> "Permission required"
@@ -189,6 +198,7 @@ internal fun SettingsGoatBotScreen(
                                 val enabled = homeConnected && prefs.canManageMembers && member.canManage && !state.isMutating
                                 AutomationValueRow(
                                     label = member.name,
+                                    labelIsName = true,
                                     value = when {
                                         !homeConnected -> stringResource(R.string.settings_suite_offline)
                                         !prefs.canManageMembers || !member.canManage -> "Permission required"
@@ -221,6 +231,7 @@ internal fun SettingsGoatBotScreen(
                                     HorizontalDivider(color = colors.divider)
                                     AutomationValueRow(
                                         label = member.name,
+                                        labelIsName = true,
                                         value = stringResource(if (!homeConnected) R.string.settings_suite_offline else R.string.settings_suite_restore),
                                         enabled = homeConnected && prefs.canManageMembers && member.canManage && !state.isMutating,
                                         onClick = {
@@ -239,12 +250,14 @@ internal fun SettingsGoatBotScreen(
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = "The computer where GOAT Bot answers and receives work.",
+                        text = localizedSettingsText("The computer where GOAT Bot answers and receives work."),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                     )
+                    val status = SettingsGoatBotLogic.homeStatusLabel(snapshot, state.isMutating)
                     Text(
-                        text = SettingsGoatBotLogic.homeStatusLabel(snapshot, state.isMutating),
+                        // A computer's own name is shown as it is.
+                        text = if (status == home?.label || status == prefs.homeComputer) status else localizedSettingsText(status),
                         style = MaterialTheme.typography.bodyLarge,
                         color = colors.foreground,
                     )
@@ -258,6 +271,7 @@ internal fun SettingsGoatBotScreen(
                         val writable = SettingsGoatBotLogic.isWritable(snapshot, env.id)
                         AutomationValueRow(
                             label = env.label,
+                            labelIsName = true,
                             value = SettingsGoatBotLogic.computerRowValue(snapshot, env),
                             enabled = env.connected && writable && !state.isMutating,
                             onClick = { viewModel.apply(SettingsMutation.Act(SettingsControlIds.GOAT_BOT_HOME_PREFIX + env.id)) },
@@ -270,26 +284,60 @@ internal fun SettingsGoatBotScreen(
                 item {
                     AutomationInsetSection(title = stringResource(R.string.settings_suite_messages)) {
                         AutomationToggleRow(
-                            label = "Answer with the bot session",
-                            subtitle = "Use the bot session to understand and answer messages. Turn off to use reception first.",
-                            checked = prefs.sessionRouting,
-                            enabled = homeConnected && prefs.canEditModel && !state.isMutating,
+                            label = "Fast replies",
+                            subtitle = if (prefs.fastReplies == null) FAST_REPLIES_UNKNOWN else FAST_REPLIES_DETAIL,
+                            checked = prefs.fastReplies == true,
+                            enabled = homeConnected && prefs.canEditModel && prefs.fastReplies != null && !state.isMutating,
                             onCheckedChange = {
-                                viewModel.apply(SettingsMutation.Toggle(SettingsControlIds.GOAT_BOT_SESSION_ROUTING, it))
+                                viewModel.apply(SettingsMutation.Toggle(SettingsControlIds.GOAT_BOT_FAST_REPLIES, it))
                             },
                         )
                     }
                 }
+                if (live != null && homeId != null && cacheBot != null) {
+                    item(key = "cache-warmth") {
+                        BotCacheWarmthSection(live, homeId, cacheBot, homeConnected && prefs.canEditModel && !state.isMutating)
+                    }
+                }
                 item {
-                    AutomationInsetSection(title = stringResource(R.string.settings_suite_workers)) {
+                    val alertsEnabled = SettingsGoatBotLogic.canChangeAlerts(snapshot) && !state.isMutating
+                    AutomationInsetSection(title = "Bot alerts", footer = BOT_ALERTS_FOOTER) {
+                        Column(Modifier.selectableGroup()) {
+                            SettingsBotAlerts.entries.forEachIndexed { index, choice ->
+                                if (index > 0) HorizontalDivider(color = colors.divider)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = GoatTokens.MinTouchTarget)
+                                        .selectable(prefs.alerts == choice, enabled = alertsEnabled, role = Role.RadioButton) {
+                                            viewModel.apply(SettingsMutation.Choose(SettingsControlIds.GOAT_BOT_ALERTS, index))
+                                        }
+                                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    RadioButton(selected = prefs.alerts == choice, onClick = null, enabled = alertsEnabled)
+                                    Text(
+                                        localizedSettingsText(choice.label),
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = colors.foreground,
+                                        modifier = Modifier.padding(start = 12.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                item {
+                    AutomationInsetSection(
+                        title = stringResource(R.string.settings_suite_workers),
+                        footer = stringResource(R.string.b22_host_only_note),
+                    ) {
                         AutomationToggleRow(
                             label = "Automatically choose a worker computer",
                             subtitle = "Use connected SSH computers with the same repository and model, based on quota and active work. Instructions, notes and named skills go to the selected computer.",
                             checked = prefs.autoWorker,
-                            enabled = homeConnected && prefs.canEditModel && !state.isMutating,
-                            onCheckedChange = {
-                                viewModel.apply(SettingsMutation.Toggle(SettingsControlIds.GOAT_BOT_AUTO_WORKER, it))
-                            },
+                            enabled = false,
+                            onCheckedChange = {},
                         )
                     }
                 }
@@ -333,8 +381,8 @@ internal fun SettingsGoatBotScreen(
                     }
                 }
                 item {
-                    val backupAllowed = homeConnected && prefs.canEditModel && prefs.backupModelsSupported && !state.isMutating
-                    val full = allowedBackups.size >= prefs.backupLimit
+                    val backupAllowed = homeConnected && prefs.canEditModel && prefs.backupModelsSupported && !state.isMutating && knowsBackups
+                    val full = allowedBackups.size >= BOT_BACKUP_MODELS_MAX
                     val openChoices = SettingsGoatBotLogic.availableBackupChoices(prefs)
                     val backupFooter = if (prefs.backupModelsSupported) {
                         "Models $botName may use, in this order, when its own model can't run. Each reply says which model answered."
@@ -369,7 +417,7 @@ internal fun SettingsGoatBotScreen(
                             AutomationValueRow(
                                 label = "Add a backup model",
                                 value = when {
-                                    full -> "Up to ${prefs.backupLimit}"
+                                    full -> stringResource(R.string.b23_bot_backup_limit, BOT_BACKUP_MODELS_MAX.toString())
                                     backupPickerOpen -> "Hide"
                                     else -> null
                                 },
@@ -406,6 +454,7 @@ internal fun SettingsGoatBotScreen(
                                         val cross = choice.provider != fromProvider
                                         AutomationValueRow(
                                             label = choice.label,
+                                            labelIsName = true,
                                             subtitle = if (cross) "${choice.provider} (another provider)" else choice.provider,
                                             value = null,
                                             enabled = backupAllowed,
@@ -469,6 +518,7 @@ internal fun SettingsGoatBotScreen(
             environmentId = homeId,
             roster = AttachedLiveSettings.roster,
             onDismiss = { editingProfile = false },
+            workMachines = if (live != null && homeId != null) live.mainBotWorkMachines(homeId) else null,
             onSave = { patch ->
                 if (live != null && homeId != null) {
                     live.saveMainBotImpl(homeId, patch).also {

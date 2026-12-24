@@ -456,7 +456,7 @@ fn phone_use_skill_is_registered_loadable_and_covers_safety_and_recipes() {
         "FLAG_SECURE",
         "taint_abort",
         "phone.fillSecret",
-        "@eN-sK",
+        "{ ref, snapshotId? }",
         "App Switcher",
         "Control Center",
         "Notification Center",
@@ -650,7 +650,7 @@ fn single_source_of_truth_runtime_parity_across_skills_and_references() {
         );
     }
 
-    // All 13 phone refusal codes + uncatchable taint_abort in errors.md and phone.md.
+    // Main phone refusal codes + uncatchable taint_abort; phone_contract_tests.rs checks every code.
     for (label, text) in [
         ("references/errors.md", SCREEN_ERRORS_REFERENCE_MD),
         ("references/phone.md", PHONE_USE_REFERENCE_MD),
@@ -1019,6 +1019,38 @@ fn phone_use_skills_and_references_cover_alpha20_flag_secure_key_chords_and_driv
         assert!(
             SCREEN_ERRORS_REFERENCE_MD.contains(required),
             "references/errors.md missing phone refusal/diagnostics token `{required}`"
+        );
+    }
+}
+
+#[test]
+fn menu_and_state_mark_guidance_is_in_the_skill_and_its_references() {
+    let mac = computer_use_skill_md_for_os(HostOsProfile::MacOs);
+    assert!(mac.contains("menus stay closed"));
+    assert!(mac.contains("`menu_item_disabled`"));
+    for profile in HostOsProfile::ALL {
+        let md = computer_use_skill_md_for_os(profile);
+        for mark in ["`[on]`", "`[off]`", "`[selected]`"] {
+            assert!(md.contains(mark), "{profile:?} lacks {mark}");
+        }
+    }
+    let workflows = include_str!("../references/workflows.md");
+    let errors = include_str!("../references/errors.md");
+    let apps = include_str!("../references/apps.md");
+    let playbook = include_str!("../references/playbooks/multi-window-appkit.md");
+    assert!(workflows.contains("`[on]`") && workflows.contains("`[off]`"));
+    // Each place that names the refusal's own rule also keeps the agent out of the foreground.
+    for (name, text, rule) in [
+        ("skill", mac.as_str(), "do not take the foreground"),
+        ("workflows", workflows, "Do not call `app.bringToFront()`"),
+        ("errors", errors, "Do not call `app.bringToFront()`"),
+        ("apps", apps, "Do not call `app.bringToFront()`"),
+        ("playbook", playbook, "keep the app in the background"),
+    ] {
+        assert!(
+            text.lines()
+                .any(|line| line.contains("menu_item_disabled") && line.contains(rule)),
+            "{name} lacks the menu_item_disabled rule"
         );
     }
 }

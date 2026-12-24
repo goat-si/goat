@@ -55,7 +55,7 @@
   justify-content: center;
   flex-shrink: 0;
   border: none;
-  border-radius: .5rem;
+  border-radius: var(--radius-control);
   background: transparent;
   color: var(--fg-secondary);
   font: inherit;

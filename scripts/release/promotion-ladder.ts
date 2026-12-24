@@ -22,6 +22,7 @@ import {
   computeMonotonicFeedSerial,
   DEFAULT_RELEASES_REPO,
   DEFAULT_SOURCE_REPO,
+  downloadReleaseFiles,
   isStableHoldActive,
   PromotionGateError,
   REQUIRED_CI_JOBS,
@@ -223,10 +224,10 @@ export async function planPromotion(input: PromotionInput, ports: PromotionGateP
 
   const soak = verifySoakAge({ publishedAt: sourceRelease.publishedAt, nowMs: now.getTime(), hotfixOverride: input.hotfixOverride });
 
-  const files = new Map<string, Uint8Array>();
-  for (const asset of sourceRelease.assets) {
-    files.set(asset.name, await ports.downloadReleaseAsset(sourceRelease.id, asset.name));
-  }
+  const { files, patchDigests } = await downloadReleaseFiles(
+    sourceRelease.assets.map((asset) => asset.name),
+    (name) => ports.downloadReleaseAsset(sourceRelease.id, name),
+  );
 
   const manifestName = `goat2-release-manifest-${parsedSource.channel}-${parsedSource.version}-${shortShaFromTitle}.json`;
   const manifestRaw = files.get(manifestName);
@@ -267,6 +268,7 @@ export async function planPromotion(input: PromotionInput, ports: PromotionGateP
     expectedChannel: parsedSource.channel,
     expectedVersion: parsedSource.version,
     files,
+    patchDigests,
     trustedPublicKeyPem: input.trustedPublicKeyPem,
     trustedMldsa65PublicKeyPem: input.trustedMldsa65PublicKeyPem,
     requireMldsa65: input.toStage === "stable",

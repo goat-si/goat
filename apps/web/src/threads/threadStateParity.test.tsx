@@ -760,7 +760,7 @@ describe("Fix 2: Machine-scoped child matching & remote delegated child handling
           onDelete: noop,
           onAddProject: noop,
           onError: noop,
-          onMarkRead: () => Promise.resolve(true),
+          onMarkThreadsRead: () => Promise.resolve(new Set<string>()),
         }),
       }),
     );

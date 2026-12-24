@@ -8,6 +8,7 @@ public enum GitOverviewMenuSelection: Equatable, Sendable {
     case replaceAndNavigate(GoatRoute)
     case openExternalURL(URL)
     case dismissAndRunAction(ThreadGitActionRequest)
+    case composePullRequest
     case showAlert(title: String, message: String)
 }
 
@@ -21,6 +22,8 @@ public final class GitOverviewViewModel {
 
     public private(set) var status: ThreadGitStatusSnapshot?
     private var fallbackProjectId: String?
+    /// Checks, review, author, stack and time of the linked pull requests, once the host answered with them.
+    private var linkDetails: [ThreadLinkedPullRequestRecord] = []
     public private(set) var isLoading = false
     public private(set) var isRefreshing = false
     public private(set) var isBusy = false
@@ -102,6 +105,12 @@ public final class GitOverviewViewModel {
         ThreadGitActionsLogic.buildSheetMenuRows(status: status, isBusy: isBusy, locale: locale)
     }
 
+    public var canPublish: Bool { ThreadGitActionsLogic.canPublish(status) }
+
+    func makePublishModel() -> GitPublishViewModel {
+        GitPublishViewModel(thread: thread, client: client, folder: worktreePath, feedbackStore: feedbackStore)
+    }
+
     public var openPullRequestRoute: GoatRoute? {
         ThreadGitPullRequestRouting.route(
             thread: thread,
@@ -165,7 +174,8 @@ public final class GitOverviewViewModel {
 
     /// Open linked PRs first, then merged/closed (matches RN `LinkedPullRequestList.tsx:42-44`).
     public var linkedPullRequests: [ThreadGitLinkedPullRequest] {
-        guard let links = status?.linkedPullRequests, !links.isEmpty else { return [] }
+        guard let known = status?.linkedPullRequests, !known.isEmpty else { return [] }
+        let links = ThreadGitLinkedPullRequest.adding(linkDetails, to: known)
         let open = links.filter(\.isOpen)
         let done = links.filter { !$0.isOpen }
         return open + done
@@ -225,6 +235,7 @@ public final class GitOverviewViewModel {
             connectionErrorMessage = nil
             allowsLoadRetry = true
             await resolveFallbackProjectIdIfNeeded()
+            await loadLinkDetails()
         } catch {
             loadErrorMessage = error.localizedDescription
             allowsLoadRetry = !ThreadGitPullRequestRouting.isUnattachedClientError(error)
@@ -245,6 +256,7 @@ public final class GitOverviewViewModel {
             connectionErrorMessage = nil
             allowsLoadRetry = true
             await resolveFallbackProjectIdIfNeeded()
+            await loadLinkDetails()
             feedbackStore.recordStatusChange(for: thread)
             if let refreshToken {
                 feedbackStore.dismissIfCurrent(for: thread, actionToken: refreshToken)
@@ -265,6 +277,13 @@ public final class GitOverviewViewModel {
                 connectionErrorMessage = error.localizedDescription
             }
         }
+    }
+
+    /// The rows work without the details, so a failed read keeps what is there.
+    private func loadLinkDetails() async {
+        guard status?.linkedPullRequests.isEmpty == false,
+              let details = try? await client.loadThreadLinkedPullRequests(thread: thread) else { return }
+        linkDetails = details
     }
 
     public func dismissConnectionError() {
@@ -309,7 +328,9 @@ public final class GitOverviewViewModel {
         case .push:
             return resolveStackedAction(.push, confirmAction: .push)
         case .createPR:
-            return resolveStackedAction(.createPR, confirmAction: .createPR)
+            let selection = resolveStackedAction(.createPR, confirmAction: .createPR)
+            if case .dismissAndRunAction = selection { return .composePullRequest }
+            return selection
         case nil:
             return .none
         }
@@ -353,6 +374,18 @@ public final class GitOverviewViewModel {
         connectionErrorMessage = nil
         await resolveFallbackProjectIdIfNeeded()
         return outcome
+    }
+
+    var pullRequestDraft: ThreadGitPullRequestDraft {
+        guard let kept = feedbackStore.pullRequestDrafts[thread], kept.branch == status?.refName else { return ThreadGitPullRequestDraft() }
+        return kept.draft
+    }
+
+    func createPullRequest(_ draft: ThreadGitPullRequestDraft) async {
+        feedbackStore.pullRequestDrafts[thread] = (status?.refName, draft)
+        if await runAction(ThreadGitActionRequest(action: .createPR, pullRequest: draft)) != nil {
+            feedbackStore.pullRequestDrafts[thread] = nil
+        }
     }
 
     @discardableResult

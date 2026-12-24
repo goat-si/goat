@@ -2,6 +2,7 @@ package si.goat.mobile
 
 import android.content.ComponentCallbacks2
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.SharedPreferences
 import android.os.Looper
@@ -11,6 +12,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -253,6 +255,35 @@ class AndroidPerfAColdStartAndTrimTest {
         assertEquals("grove", reloaded.lightThemeId)
         assertEquals("ember", reloaded.darkThemeId)
         assertEquals(NotificationPrivacyMode.FULL, reloaded.notificationPrivacy)
+    }
+
+    @Test
+    fun aPreloadThatFailsIsNotFatalAndTheNextReadLoadsTheSavedSettings() = runTest {
+        val prefsName = "perf-a-preload-fails"
+        app.getSharedPreferences(prefsName, Context.MODE_PRIVATE).edit().putString("theme_mode", AppThemeMode.DARK.name).commit()
+        var failing = true
+        val context = object : ContextWrapper(app) {
+            override fun getApplicationContext(): Context = this
+            override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+                if (failing) throw IllegalStateException("not available yet")
+                return super.getSharedPreferences(name, mode)
+            }
+        }
+        val store = SharedPreferencesAppPreferencesStore(context, prefsName)
+        val uncaught = mutableListOf<Throwable>()
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = CoroutineScope(SupervisorJob() + dispatcher + CoroutineExceptionHandler { _, error -> uncaught += error })
+        try {
+            store.preloadAsync(scope, dispatcher)
+            testScheduler.advanceUntilIdle()
+        } finally {
+            scope.cancel()
+        }
+        assertEquals(emptyList<Throwable>(), uncaught)
+        assertNull("A failed preload must not publish defaults as if they were saved", store.preferencesFlow.value)
+        failing = false
+        assertEquals(AppThemeMode.DARK, store.load().themeMode)
+        assertEquals(AppThemeMode.DARK, store.preferencesFlow.value?.themeMode)
     }
 
     @Test

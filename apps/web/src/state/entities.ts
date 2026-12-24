@@ -7,10 +7,9 @@ import * as Schema from "effect/Schema";
 import { findThreadCard, resolveLauncherOwnerKey, threadKey } from "../host/threadIdentity.ts";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { readLocalNodeId, useLocalNodeId } from "./fleetSnapshot.ts";
-import type { EnvironmentProject, EnvironmentThread, EnvironmentThreadShell, EnvironmentThreadStructure } from "@goat2/client-runtime/state/models";
+import type { EnvironmentProject, EnvironmentThread, EnvironmentThreadShell, EnvironmentThreadStructure } from "@goat2/client/runtime/state/models";
 import { GOAT2_SCRATCH_ROOT, draftProjects, listedProjects, readNewThreadDraft, subscribeNewThreadDraft, useListedProjects } from "../newThreadDraft";
 import { InNewThreadHero } from "../inNewThreadHero";
-import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { parseScopedThreadKey } from "../scopedThreadKey.ts";
 import { useContext, useRef, useSyncExternalStore } from "react";
 import type { HostClient } from "../host/client.ts";
@@ -37,7 +36,7 @@ function stringArrayEqual(a: ReadonlyArray<string>, b: ReadonlyArray<string>): b
 
 /** The card a scoped ref names: a remote environment's card sits under its machine-scoped key (L1 S2); this
  * environment's ref may name a local card or (through its bare id) a remote one. */
-function cardForRef(cards: Readonly<Record<string, ThreadCard>>, ref: Pick<ScopedThreadRef, "environmentId" | "threadId">): ThreadCard | undefined {
+export function cardForRef(cards: Readonly<Record<string, ThreadCard>>, ref: Pick<ScopedThreadRef, "environmentId" | "threadId">): ThreadCard | undefined {
   if (ref.environmentId === GOAT2_ENVIRONMENT_ID) return findThreadCard(cards, ref.threadId) ?? undefined;
   return cards[threadKey(ref.threadId, { nodeId: ref.environmentId })] ?? undefined;
 }
@@ -172,14 +171,6 @@ function threadShellsOf(cards: Readonly<Record<string, ThreadCard>>, opensVersio
   return out;
 }
 
-export async function waitForProject(
-  ref: ScopedProjectRef,
-  _timeoutMs?: number,
-): Promise<EnvironmentProject | null> {
-  if (ref.environmentId !== GOAT2_ENVIRONMENT_ID) return null;
-  return listedProjects().find((project) => project.id === ref.projectId) ?? null;
-}
-
 export interface Goat2EnvironmentServerConfig {
   readonly environment: {
     readonly capabilities: {
@@ -193,16 +184,6 @@ export interface Goat2EnvironmentServerConfig {
   // card offers no git rows and no usage limits.
   readonly scratchWorkspaceRoot?: string;
   readonly usageLimitSources?: ServerConfig["usageLimitSources"];
-}
-
-/** P3-W (lifted RightPanelTab.tsx reads an environment's pull request capabilities). GOAT 2's one config (below) reports
- * no pull request capabilities (only commandOutputStreaming, P3-R), so no environment reports pull requests and a pull request tab asks for no detail (until P3-G). */
-export function useServerConfigs(): ReadonlyMap<EnvironmentId, Goat2EnvironmentServerConfig> {
-  // The host links and unlinks a thread's pull requests (link_thread_pull_request) when it has a forge, so the lifted
-  // CommandPalette offers "Link pull request to thread" (v1 CommandPalette.tsx:1367-1381 reads threadPullRequestLinking).
-  // Subscribe only to the boolean forge capability so PR updates and git actions never re-render config readers.
-  const forgeEnabled = useForgeCapability(useOptionalHostClient());
-  return forgeEnabled ? GOAT2_SERVER_CONFIGS_WITH_PR_LINKING : GOAT2_SERVER_CONFIGS;
 }
 
 /** Scoped single-environment server config selector: skips subscribing to forge capability for non-local environments or when linking capability is not needed. */
@@ -582,6 +563,6 @@ export function useAssistantMessageText(
 // tab is opened that way, it reads no turn items, so a tool-call selection finds no row and keeps its revision.
 export function useQuietThreadVisibleTurnItems(
   _ref: ScopedThreadRef | null,
-): ReadonlyArray<import("@goat2/client-runtime/state/models").ThreadStructureVisibleTurnItem> {
+): ReadonlyArray<import("@goat2/client/runtime/state/models").ThreadStructureVisibleTurnItem> {
   return [];
 }

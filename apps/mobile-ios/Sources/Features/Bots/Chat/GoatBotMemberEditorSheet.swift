@@ -7,6 +7,7 @@ struct GoatBotMemberEditorSheet: View {
     @Environment(\.locale) private var locale
     let viewModel: GoatBotFullViewModel
     let editor: GoatBotMemberEditor
+    @State private var generator: BotAvatarGeneratorModel?
     #if os(iOS)
     @State private var isChoosingPhoto = false
     #endif
@@ -24,6 +25,14 @@ struct GoatBotMemberEditorSheet: View {
 
     private func text(_ key: WritableKeyPath<GoatBotMemberProfile, String>, limit: Int) -> Binding<String> {
         Binding(get: { editor.profile[keyPath: key] }, set: { value in viewModel.editMember { $0[keyPath: key] = String(value.prefix(limit)) } })
+    }
+
+    private var colorChoice: Binding<String> {
+        let saved = editor.source.profile.color
+        return Binding(
+            get: { SettingsBotColorOption.selection(editor.profile.color) },
+            set: { value in viewModel.editMember { $0.color = SettingsBotColorOption.picked(value, saved: saved) } }
+        )
     }
 
     var body: some View {
@@ -55,6 +64,13 @@ struct GoatBotMemberEditorSheet: View {
                 } footer: {
                     Text(copy.finalConfirmDetail)
                 }
+                if editor.source.canSetFastReplies {
+                    Section {
+                        Toggle(BotL10n.fastReplies(copy.locale), isOn: field(\.fastReplies))
+                    } footer: {
+                        Text(BotL10n.fastRepliesDetail(copy.locale))
+                    }
+                }
             }
             .tint(palette.foreground.color)
             .disabled(editor.isSaving)
@@ -75,6 +91,9 @@ struct GoatBotMemberEditorSheet: View {
             }
         }
         .interactiveDismissDisabled(editor.isSaving)
+        .sheet(item: $generator) { generator in
+            BotAvatarGeneratorSheet(model: generator).environment(\.goatPalette, palette)
+        }
         #if os(iOS)
         .sheet(isPresented: $isChoosingPhoto) {
             SettingsBotPhotoPicker { data in
@@ -100,17 +119,21 @@ struct GoatBotMemberEditorSheet: View {
                     eyeColor: palette.groupedCard.color,
                     loadAvatar: viewModel.loadAvatar
                 )
+                .moving(.init(state: .idle, place: .sheet))
+                .touchable()
+                // The row cuts what leaves it, and the face jumps.
+                .padding(.vertical, 12)
                 Spacer()
             }
             if profile.imagePath == nil {
                 Picker(copy.face, selection: field(\.shape)) {
-                    ForEach(faces, id: \.self) { Text($0.capitalized).tag($0) }
+                    ForEach(faces, id: \.self) { Text(BotL10n.faceShape($0, fallback: $0.capitalized, copy.locale)).tag($0) }
                 }
-                Picker(copy.color, selection: field(\.color)) {
-                    if !SettingsBotColorOption.all.contains(where: { $0.value == profile.color }) {
+                Picker(copy.color, selection: colorChoice) {
+                    if SettingsBotColorOption.preset(for: profile.color) == nil {
                         Text(copy.customColor).tag(profile.color)
                     }
-                    ForEach(SettingsBotColorOption.all, id: \.value) { Text($0.name).tag($0.value) }
+                    ForEach(SettingsBotColorOption.all, id: \.value) { Text(BotL10n.faceColor($0.name, copy.locale)).tag($0.value) }
                 }
             } else {
                 Picker(copy.crop, selection: field(\.imageCrop)) {
@@ -130,6 +153,19 @@ struct GoatBotMemberEditorSheet: View {
             }
             .disabled(editor.isUploading)
             #endif
+            if let client = viewModel.liveVoiceClient as? any GoatCoreClientProtocol {
+                Button(BotL10n.generateWithAI(copy.locale)) { generator = makeGenerator(client) }
+                    .disabled(editor.isUploading)
+            }
+        }
+    }
+
+    private func makeGenerator(_ client: any GoatCoreClientProtocol) -> BotAvatarGeneratorModel {
+        BotAvatarGeneratorModel(
+            service: BotLookService(client: client), machineID: editor.source.environmentID, botName: editor.profile.name
+        ) { [id = editor.id] path in
+            guard viewModel.parity.memberEditor?.id == id else { return }
+            viewModel.editMember { $0.imagePath = path }
         }
     }
 

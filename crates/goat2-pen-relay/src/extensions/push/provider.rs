@@ -7,6 +7,8 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 
+use super::sealed::SealedEnvelope;
+
 /// `PushKindBotReply`.
 pub const PUSH_KIND_BOT_REPLY: &str = "bot_reply";
 /// `PushKindNeedsYou`.
@@ -67,6 +69,9 @@ pub struct PushMessage {
     pub thread_id: String,
     pub bot_id: String,
     pub environment_id: String,
+    /// A sealed push: the adapters send this envelope and the neutral fallback copy, and nothing else of the message
+    /// but its badge (clears only) and TTL.
+    pub sealed: Option<SealedEnvelope>,
 }
 
 /// One registered device (`PushTarget`).

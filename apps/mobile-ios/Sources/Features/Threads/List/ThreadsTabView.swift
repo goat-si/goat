@@ -13,6 +13,7 @@ public struct ThreadsTabView: View {
     @State private var scrollOffset = ThreadsScrollOffsetHandle()
     @State private var scrollTarget: CGFloat?
     @State private var draftToDiscard: NewTaskPendingDraft?
+    @State private var syncStatus = ThreadsSyncStatusModel()
 
     public init(workspace: WorkspaceViewModel, destinations: ThreadsTabDestinations? = nil) {
         self.workspace = workspace
@@ -134,6 +135,10 @@ public struct ThreadsTabView: View {
             }
             if viewModel.isSearchPresented {
                 ThreadsSearchField(text: $viewModel.searchQuery)
+                if !viewModel.pager.isPending, let reader = workspace.client as? any ThreadSearchGapsReading {
+                    HistorySearchUnavailableHostsView(hosts: reader.searchUnavailableHosts(query: viewModel.searchQuery))
+                        .padding(.horizontal, 16)
+                }
             }
             ThreadsOfflineHubBannerHost(workspace: workspace, machines: resolvedMachines) { viewModel.fleetUI?.select($0) }
             filterRow(machines: resolvedMachines, projectOptions: projectOptions)
@@ -153,8 +158,10 @@ public struct ThreadsTabView: View {
         }
         .background(RNWorkspaceSurfaces.listCanvas(for: palette).color.ignoresSafeArea())
         .overlay(alignment: .bottom) { undoToast }
+        .modifier(ThreadsSyncStatusObserver(model: syncStatus, workspace: workspace))
         .modifier(ThreadsDialogs(viewModel: viewModel, client: workspace.client, refresh: refreshAll))
         .modifier(ThreadsOrganizeMount(viewModel: viewModel, workspace: workspace, threads: resolvedThreads, refresh: refreshAll))
+        .modifier(ThreadBotsFoldObserver(viewModel: viewModel, running: layout.runningBotThreads.map(\.id)))
         .modifier(ThreadsLiveObservers(
             viewModel: viewModel,
             workspace: workspace,
@@ -168,22 +175,22 @@ public struct ThreadsTabView: View {
             pendingMissingBranchKey: active ? pendingMissingBranchKey : "inactive",
             hostFetch: hostFetch
         ))
-        .alert(draftToDiscard?.destructiveAlertTitle ?? "Discard draft?", isPresented: Binding(
+        .alert(draftToDiscard?.destructiveAlertTitle ?? GoatL10n.sourceText("Discard draft?", locale: effectiveLocale), isPresented: Binding(
             get: { draftToDiscard != nil }, set: { if !$0 { draftToDiscard = nil } }
         ), presenting: draftToDiscard) { draft in
             Button(GoatL10n.string(.actionCancel, locale: effectiveLocale), role: .cancel) {}
-            Button(draft.destructiveActionLabel ?? "Discard", role: .destructive) {
+            Button(draft.destructiveActionLabel ?? GoatL10n.sourceText("Discard", locale: effectiveLocale), role: .destructive) {
                 Task {
                     if let error = await workspace.pendingNewTaskDrafts?.remove(draft) {
                         viewModel.alert = ThreadsAlert(
-                            title: draft.canDelete ? "Could not delete pending task" : "Could not discard draft",
+                            title: draft.canDelete ? GoatL10n.sourceText("Could not delete pending task", locale: effectiveLocale) : GoatL10n.sourceText("Could not discard draft", locale: effectiveLocale),
                             message: error
                         )
                     }
                 }
             }
         } message: { draft in
-            Text(draft.destructiveAlertMessage ?? "“\(draft.title)” will be removed.")
+            Text(draft.destructiveAlertMessage ?? GoatL10n.sourceText("“\(draft.title)” will be removed.", locale: effectiveLocale))
         }
     }
 
@@ -248,6 +255,8 @@ public struct ThreadsTabView: View {
             sessions: viewModel.scopedTerminalSessions(connectedMachineIDs: onlineIDs),
             machines: connected,
             threadTitles: titles,
+            closes: viewModel.terminalCloses,
+            client: workspace.client,
             onNewTerminal: destinations.newTerminal,
             onOpenTerminal: destinations.openTerminal
         )
@@ -281,6 +290,9 @@ public struct ThreadsTabView: View {
                 let displayItems = ThreadsListDisplayItems.build(
                     items: layout.items, pending: pending, pendingError: workspace.pendingNewTaskDrafts?.pendingCreationsError
                 )
+                let dividedRows = ThreadsListDisplayItems.dividedRowIDs(displayItems)
+                let known = Self.knownThreads(live: workspace.threads, listed: resolvedThreads, isTabActive: isTabActive)
+                let botThreads = viewModel.botsFoldThreads(layout, threads: known)
                 List {
                     // RN DecisionInboxRow heads the split-view thread sidebar (ThreadNavigationSidebar.tsx:775).
                     if Self.showsDecisionsRow(usesColumns: workspace.navigator.usesColumns) {
@@ -291,17 +303,16 @@ public struct ThreadsTabView: View {
                     }
                     // RN `ThreadListBotsFold` (`HomeScreen.tsx:886,943,1011`): collapsible `> Bots · N running`
                     // row cleanly separated above Priority.
-                    if !layout.runningBotThreads.isEmpty {
+                    if !botThreads.isEmpty {
                         ThreadListBotsFoldView(
-                            running: layout.runningBotThreads,
-                            allThreads: isTabActive
-                                ? (workspace.threads.isEmpty ? resolvedThreads : workspace.threads)
-                                : resolvedThreads,
+                            running: botThreads,
+                            allThreads: known,
                             bots: resolvedBots,
                             showsMachineLabel: resolvedMachines.count > 1,
                             isExpanded: $viewModel.isBotsFoldExpanded,
                             onSelectThread: { open($0) }
                         )
+                        .environment(\.botFacesComeFromComputers, !(workspace.client is PreviewGoatCoreClient))
                         .listRowInsets(EdgeInsets())
                         .listRowSeparator(.hidden)
                         .listRowBackground(RNWorkspaceSurfaces.listCanvas(for: palette).color)
@@ -309,7 +320,7 @@ public struct ThreadsTabView: View {
                     ThreadsGroupsMountHostView(viewModel: viewModel, workspace: workspace, threads: resolvedThreads, onOpenThread: { open($0) })
                         .listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(RNWorkspaceSurfaces.listCanvas(for: palette).color)
                     ForEach(displayItems) { item in
-                        displayItemView(item, layout: layout, resolvedThreads: resolvedThreads, resolvedMachines: resolvedMachines)
+                        displayItemView(item, dividedRows: dividedRows, resolvedThreads: resolvedThreads, resolvedMachines: resolvedMachines)
                             .listRowInsets(EdgeInsets())
                             .listRowSeparator(.hidden)
                             .listRowBackground(RNWorkspaceSurfaces.listCanvas(for: palette).color)
@@ -342,6 +353,7 @@ public struct ThreadsTabView: View {
                 .refreshable {
                     // RN fires a light impact as the pull starts (`use-environment-pull-refresh.ts:38-41`).
                     viewModel.effects.lightImpact()
+                    await workspace.recoverConnections()
                     await refreshAll()
                 }
                 .onChange(of: scrollTarget) { _, target in
@@ -369,6 +381,11 @@ public struct ThreadsTabView: View {
     /// The Decisions row heads the thread list in split view only (RN sidebar); it hides itself with nothing pending.
     static func showsDecisionsRow(usesColumns: Bool) -> Bool { usesColumns }
 
+    /// Every thread the phone knows, for the bots fold. A hidden tab keeps its frozen list.
+    static func knownThreads(live: [ThreadSummary], listed: [ThreadSummary], isTabActive: Bool) -> [ThreadSummary] {
+        isTabActive && !live.isEmpty ? live : listed
+    }
+
     /// Whether the list (and not the empty state) is drawn.
     static func showsList(hasThreads: Bool, hasPending: Bool, pendingError: String?) -> Bool {
         // A failed pending listing keeps the list so its error and Retry are shown (P18B-03).
@@ -395,7 +412,7 @@ public struct ThreadsTabView: View {
     @ViewBuilder
     private func displayItemView(
         _ item: ThreadsListDisplayItem,
-        layout: ThreadListLayout,
+        dividedRows: Set<String>,
         resolvedThreads: [ThreadSummary],
         resolvedMachines: [MachineSummary]
     ) -> some View {
@@ -415,7 +432,7 @@ public struct ThreadsTabView: View {
         case .threadsDivider:
             ThreadListSectionLabel(label: GoatL10n.string(.threadsTitle, locale: effectiveLocale))
         case .unsentHeader:
-            ThreadListSectionLabel(label: "Unsent")
+            ThreadListSectionLabel(label: GoatL10n.sourceText("Unsent", locale: effectiveLocale))
         case .pendingLoadError(let message):
             ThreadPendingLoadErrorRow(message: message) {
                 Task { await workspace.pendingNewTaskDrafts?.retryPendingCreations() }
@@ -436,7 +453,7 @@ public struct ThreadsTabView: View {
                 onRetryUpload: draft.canRetryUpload ? {
                     Task {
                         if let error = await pendingList?.retryUpload(draft) {
-                            viewModel.alert = ThreadsAlert(title: "Upload failed", message: error)
+                            viewModel.alert = ThreadsAlert(title: GoatL10n.sourceText("Upload failed", locale: effectiveLocale), message: error)
                         }
                     }
                 } : nil
@@ -444,15 +461,13 @@ public struct ThreadsTabView: View {
         case .shelfHeader(let shelf, let count, let expanded):
             ThreadListShelfHeader(shelf: shelf, count: count, expanded: expanded) { viewModel.toggleShelf(shelf) }
         case .row(let row):
-            rowView(row, showsMachineLabel: resolvedMachines.count > 1)
+            rowView(row, showsMachineLabel: resolvedMachines.count > 1, divided: dividedRows.contains(row.id))
         case .launchGroup(let group):
             ThreadLaunchGroupRowView(
                 label: group.summary.localizedDisplayText(locale: effectiveLocale),
                 states: group.summary.dots,
                 depth: group.depth,
                 expanded: group.expanded,
-                showsTrailingDivider: !workspace.navigator.usesColumns && !group.expanded,
-                soleChildKind: group.summary.soleChildKind,
                 onToggle: {
                     withAnimation(.snappy(duration: 0.2)) {
                         viewModel.toggleLaunchGroup(
@@ -484,7 +499,7 @@ public struct ThreadsTabView: View {
         }
     }
 
-    private func rowView(_ row: ThreadListRowModel, showsMachineLabel: Bool) -> some View {
+    private func rowView(_ row: ThreadListRowModel, showsMachineLabel: Bool, divided: Bool) -> some View {
         let context = viewModel.rowActionContext(for: row, destinations: destinations, client: workspace.client)
         // OPT-19 P2: expanded launch children (`depth > 0`) derive snoozeWakeLabel inside `ThreadRowView`
         // under their own visibility-gated minute clock so offscreen rows skip minute-tick re-renders.
@@ -503,7 +518,7 @@ public struct ThreadsTabView: View {
             showsMachineLabel: showsMachineLabel,
             canDismissWoke: context.canDismissWoke,
             isSelected: workspace.navigator.usesColumns && workspace.selectedThreadID == row.thread.id,
-            showsTrailingDivider: !workspace.navigator.usesColumns,
+            showsTrailingDivider: divided && !workspace.navigator.usesColumns,
             onOpen: { open(row.thread) },
             onAction: { action in
                 Task {
@@ -515,8 +530,8 @@ public struct ThreadsTabView: View {
         .equatable()
     }
 
-    private func open(_ thread: ThreadSummary) {
-        workspace.openThread(id: thread.id, machineID: thread.machineID)
+    func open(_ thread: ThreadSummary) {
+        viewModel.openThread(thread, in: workspace)
         // RN cancels search once the thread covers the list on a phone (`HomeRouteScreen.tsx:120-132`).
         if let anchor = viewModel.threadWillOpen(stackedLayout: horizontalSizeClass != .regular) {
             scrollTarget = anchor
@@ -540,7 +555,7 @@ public struct ThreadsTabView: View {
 
     @ViewBuilder
     private var emptyState: some View {
-        let state = ThreadsEmptyState.derive(loadState: workspace.loadState, locale: effectiveLocale)
+        let state = workspace.protocolMismatch.map { ThreadsEmptyState.mismatch(computer: $0.computer, side: $0.side, locale: effectiveLocale) } ?? .derive(loadState: workspace.loadState, locale: effectiveLocale)
         if state.showsSkeleton {
             GoatLoadingSkeletonView(label: state.title, rowCount: 6)
         } else {
@@ -612,14 +627,7 @@ public struct ThreadsTabView: View {
     /// Quiet connection subtitle shown only when connectivity is not healthy (`PHIL-02`).
     var quietConnectionSubtitle: String? {
         guard workspace.loadPhase == .loaded else { return nil }
-        guard let active = workspace.activeMachine else { return "Not paired" }
-        switch active.status {
-        // A degraded route still works: RN's pill stays silent while a connection is up.
-        case .online, .degraded: return nil
-        case .connecting: return "Connecting…"
-        case .offline: return "\(active.name) · Offline"
-        case .authExpired: return "\(active.name) · Sign in required"
-        }
+        return workspace.protocolMismatch.map { $0.side.title(computer: $0.computer, locale: effectiveLocale) } ?? ThreadsConnectionStatus.subtitle(active: workspace.activeMachine, isSyncing: syncStatus.isSyncing)
     }
 }
 
@@ -680,8 +688,8 @@ private struct ThreadsLiveObservers: ViewModifier {
             .onReceive(
                 NotificationCenter.default.publisher(for: .goatLiveTerminalsDidChange)
                     .receive(on: DispatchQueue.main)
-            ) { _ in
-                viewModel.noteTerminalsChanged()
+            ) { signal in
+                viewModel.noteTerminalsChanged(signal)
             }
             .onReceive(
                 NotificationCenter.default.publisher(for: .goatVolatileCachesShouldTrim)
@@ -743,49 +751,6 @@ private struct ThreadsLiveObservers: ViewModifier {
                 await viewModel.waitForBackTransitionSettleIfNeeded()
                 guard !Task.isCancelled else { return }
                 await workspace.pendingNewTaskDrafts?.loadMissingBranches()
-            }
-    }
-}
-
-private struct ThreadsDialogs: ViewModifier {
-    @Bindable var viewModel: ThreadsViewModel
-    let client: any GoatCoreClientProtocol
-    let refresh: @MainActor () async -> Void
-    @Environment(\.goatPalette) private var palette
-
-    func body(content: Content) -> some View {
-        content
-            .alert(viewModel.alert?.title ?? "", isPresented: Binding(
-                get: { viewModel.alert != nil }, set: { if !$0 { viewModel.alert = nil } }
-            )) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(viewModel.alert?.message ?? "")
-            }
-            .alert("Rename thread", isPresented: Binding(
-                get: { viewModel.renameTarget != nil }, set: { if !$0 { viewModel.renameTarget = nil } }
-            )) {
-                TextField("Rename thread", text: $viewModel.renameText)
-                Button("Cancel", role: .cancel) {}
-                Button("Rename") { Task { await viewModel.commitRename(client: client, refresh: refresh) } }
-            }
-            .confirmationDialog("Delete thread?", isPresented: Binding(
-                get: { viewModel.deleteTarget != nil }, set: { if !$0 { viewModel.deleteTarget = nil } }
-            ), titleVisibility: .visible) {
-                Button("Delete", role: .destructive) { Task { await viewModel.confirmDelete(client: client, refresh: refresh) } }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text(viewModel.deleteTarget.map { viewModel.deletionMessage(for: $0) } ?? "")
-            }
-            .sheet(item: $viewModel.customSnoozeTarget) { thread in
-                ThreadsCustomSnoozeSheet(
-                    onClose: { viewModel.customSnoozeTarget = nil },
-                    onSnooze: { until in
-                        viewModel.customSnoozeTarget = nil
-                        Task { await viewModel.snooze(thread, until: until, client: client, refresh: refresh) }
-                    }
-                )
-                .environment(\.goatPalette, palette)
             }
     }
 }

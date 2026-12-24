@@ -330,7 +330,8 @@ export function ChangesFilterToolbar({
   );
 }
 
-export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string; cwd: string | null; visible: boolean }) {
+/** panelCwd: the folder of the thread whose panel shows these changes, when threadId is another thread (a side chat). */
+export function V1ChangesSurface({ threadId, cwd, panelCwd, visible }: { threadId: string; cwd: string | null; panelCwd?: string | null; visible: boolean }) {
   const tr = useWebT();
   const client = useClient();
   const [rollbackDialog, setRollbackDialog] = useState<CheckpointRollbackDialogRequest | null>(null);
@@ -454,6 +455,7 @@ export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string;
 
   const canShowRestoreButton =
     remoteCheckpoints.rollback &&
+    !card?.sideChatOf && // A side chat shares its main thread's folder; its timeline offers no restore either.
     isTurnGitList &&
     hostList.state === "ready" &&
     hostList.turn !== undefined;
@@ -633,6 +635,7 @@ export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string;
               workspaceMutationId={diffMutationRevision}
               visible={visible}
               threadRef={threadRef}
+              panelCwd={panelCwd}
               cwd={cwd}
               activeRunId={activeRunId}
               linkedPullRequestNumbers={linkedPullRequestNumbers}

@@ -149,6 +149,13 @@ fn truncate_wal(conn: &Connection) -> rusqlite::Result<bool> {
 }
 
 impl SearchIndex {
+    /// Returns up to [SQLITE_INCREMENTAL_VACUUM_PAGES] free pages to the file system; whether there
+    /// may be more. False at once for a file that is not incremental (its free pages are reused).
+    pub(super) fn vacuum_step(&self) -> rusqlite::Result<bool> {
+        let conn = super::lock(&self.write);
+        vacuum(&conn, SQLITE_INCREMENTAL_VACUUM_PAGES)
+    }
+
     pub(super) fn schedule_merges(&self) {
         for pending in &self.merge_pending {
             pending.store(true, Ordering::Relaxed);

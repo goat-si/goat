@@ -392,13 +392,8 @@ pub async fn run_schedule_test_filter(
                     }
                     Err(error) => return schedule_error_to_surface(error),
                 };
-                if task.project_id != caller_project_id {
-                    return SurfaceResult::err(
-                        ErrorCode::PermissionDenied,
-                        "not_allowed",
-                        format!("scheduled task '{id}' belongs to a different project"),
-                        false,
-                    );
+                if let Err(error) = task.check_caller(Some(caller_project_id)) {
+                    return schedule_error_to_surface(error);
                 }
                 let StoredSchedule::Webhook {
                     filters, signature, ..
@@ -582,6 +577,14 @@ pub fn convert_schedule_trigger(
             None,
             None,
         ),
+        // validate_trigger requires a provider before any write converts the trigger; without one this
+        // schedule fails the check every save makes.
+        ScheduleTriggerKind::AppEvent => (
+            crate::mcp::schedule::app_event_schedule(trigger)
+                .unwrap_or(StoredSchedule::Interval { every_ms: 0 }),
+            None,
+            None,
+        ),
     }
 }
 
@@ -697,14 +700,12 @@ pub fn peer_schedule_webhook_refusal(
     trigger: Option<&crate::mcp::schedule::ScheduleTriggerInput>,
 ) -> Option<crate::api::SurfaceResult> {
     trigger
-        .is_some_and(|t| {
-            t.kind == crate::mcp::schedule::ScheduleTriggerKind::Webhook || t.signature.is_some()
-        })
+        .is_some_and(|t| t.kind.is_event_driven() || t.signature.is_some())
         .then(|| {
             crate::api::SurfaceResult::err(
                 crate::api::ErrorCode::InvalidRequest,
                 "invalid_params",
-                "webhook schedules are not created or changed from another machine",
+                "webhook and app event schedules are not created or changed from another machine",
                 false,
             )
         })

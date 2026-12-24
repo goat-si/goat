@@ -1,13 +1,13 @@
 import Foundation
 
-/// EN/KO localization for RemoteBrowser live-view resume, stop disclosure, and tab closing (`U-P2-2`, `U-P0-4`).
+/// Words of the live view. What a phone shows is in all nine languages (RemoteBrowserL10n.Key).
 public enum RemoteBrowserL10n {
     private static func pick(_ en: String, ko: String, locale: Locale) -> String {
         GoatL10n.isKoreanLocale(locale) ? ko : en
     }
 
     public static func defaultMachineLabel(locale: Locale = GoatL10n.activeLocale) -> String {
-        pick("this machine", ko: "이 기기", locale: locale)
+        string(.thisMachine, locale: locale)
     }
 
     public static func stopDisclosure(
@@ -41,11 +41,7 @@ public enum RemoteBrowserL10n {
                 locale: locale
             )
         }
-        return pick(
-            "Browser control stopped. The conversation keeps going.",
-            ko: "브라우저 제어가 중지되었어요. 대화는 계속 진행돼요.",
-            locale: locale
-        )
+        return string(.browserStopped, locale: locale)
     }
 
     public static func resumeButtonTitle(locale: Locale = GoatL10n.activeLocale) -> String {
@@ -109,13 +105,8 @@ public enum RemoteBrowserL10n {
         }
     }
 
-    public static func closeTabTitle(locale: Locale = GoatL10n.activeLocale) -> String {
-        pick("Close tab", ko: "탭 닫기", locale: locale)
-    }
-
-    public static func closingTabTitle(locale: Locale = GoatL10n.activeLocale) -> String {
-        pick("Closing tab…", ko: "탭 닫는 중…", locale: locale)
-    }
+    public static func closeTabTitle(locale: Locale = GoatL10n.activeLocale) -> String { string(.closeTab, locale: locale) }
+    public static func closingTabTitle(locale: Locale = GoatL10n.activeLocale) -> String { string(.closingTab, locale: locale) }
 
     public static func closeTabFailed(
         error: any Error,
@@ -125,6 +116,6 @@ public enum RemoteBrowserL10n {
             let trimmed = serviceError.message.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty { return trimmed }
         }
-        return pick("Could not close browser tab.", ko: "브라우저 탭을 닫을 수 없었어요.", locale: locale)
+        return string(.closeTabFailed, locale: locale)
     }
 }

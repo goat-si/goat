@@ -85,6 +85,8 @@ pub(super) async fn execute_8(
             machine,
             ..
         } => {
+            // Another machine's rewind is forwarded before this (routing.rs). One that still names a
+            // machine here must never reach a local thread with the same id.
             if machine.is_some() {
                 return Err(command_error(
                     Reason::NotAvailable,
@@ -92,6 +94,11 @@ pub(super) async fn execute_8(
                 )
                 .into());
             }
+            goat2_host_ports::core::branch::check_rewind_restore_fields(
+                restore_checkpoint_turn,
+                expected_plan_hash.as_deref(),
+            )
+            .map_err(|msg| command_error(Reason::InvalidRequest, msg))?;
             let text_str = new_text.as_deref().unwrap_or("");
             let has_att = !attachments.is_empty();
             let has_send = !text_str.trim().is_empty() || has_att || !context_records.is_empty();
@@ -125,6 +132,7 @@ pub(super) async fn execute_8(
                     context_records,
                     restore_checkpoint_turn,
                     expected_plan_hash,
+                    authority: goat2_host_mesh::caller_authority::current(),
                 },
                 reply,
             })
@@ -170,6 +178,7 @@ pub(super) async fn execute_8(
             }
             let switched = ask(host, &thread_id, |reply| Msg::SwitchBranch {
                 target_run_id,
+                authority: goat2_host_mesh::caller_authority::current(),
                 reply,
             })
             .await?;
@@ -305,6 +314,7 @@ pub(super) async fn execute_9(
             hub_standby_replication,
             hub_standby_machines,
             lan_connections,
+            public_webhook_base_url,
             direct_mode,
             pen_impl,
             automatic_runtime_updates,
@@ -335,8 +345,19 @@ pub(super) async fn execute_9(
             notifications,
             proactive_bot,
             allowed_model_providers,
+            driver_default_accounts,
+            provider_account_order,
+            paused_accounts,
+            automatic_account_switching,
+            exclude_api_keys_from_auto_switch,
+            codex_allow_extra_credits,
+            running_session_switch_policy,
+            claude_oauth_usage_checks,
             ..
         } => {
+            let accounts_changed = driver_default_accounts.is_some()
+                || paused_accounts.is_some()
+                || codex_allow_extra_credits.is_some();
             let cleanup_settings_changed = storage_cleanup.is_some() || worktree_cleanup.is_some();
             // goat-si/goat#6330: refuse a star past the cap before anything in the frame is saved.
             if let Some(changes) = set_model_favorites.as_deref() {
@@ -399,6 +420,9 @@ pub(super) async fn execute_9(
                     }
                     if let Some(selection) = text_generation_model_selection {
                         s.text_generation_model_selection = selection;
+                    }
+                    if let Some(url) = public_webhook_base_url {
+                        s.public_webhook_base_url = Some(url).filter(|url| !url.is_empty());
                     }
                     if let Some(policy) = pull_request_watch_policy {
                         s.pull_request_watch_policy = policy;
@@ -516,6 +540,10 @@ pub(super) async fn execute_9(
                         memory_dream_require_l1_approval,
                         memory_semantic_enabled,
                         automatic_git_fetch_interval,
+                        automatic_account_switching,
+                        exclude_api_keys_from_auto_switch,
+                        codex_allow_extra_credits,
+                        claude_oauth_usage_checks,
                     );
                     if let Some(next_dream_model_cfg) = memory_dream_model {
                         s.memory_dream_model = *next_dream_model_cfg;
@@ -528,10 +556,22 @@ pub(super) async fn execute_9(
                         s.notifications = next_notifications.normalized();
                     }
                     if let Some(next_proactive) = proactive_bot {
-                        s.proactive_bot = (*next_proactive).normalized();
+                        s.proactive_bot = (*next_proactive).following(&s.proactive_bot);
                     }
                     if let Some(next_allowed) = allowed_model_providers {
                         s.allowed_model_providers = *next_allowed;
+                    }
+                    if let Some(defaults) = driver_default_accounts {
+                        s.driver_default_accounts = *defaults;
+                    }
+                    if let Some(order) = provider_account_order {
+                        s.provider_account_order = *order;
+                    }
+                    if let Some(paused) = paused_accounts {
+                        s.paused_accounts = *paused;
+                    }
+                    if let Some(policy) = running_session_switch_policy {
+                        s.running_session_switch_policy = Some(policy);
                     }
                     next_memory_settings = Some((
                         s.memory_enabled,
@@ -543,6 +583,10 @@ pub(super) async fn execute_9(
                     ));
                 })
                 .map_err(|why| command_error(Reason::NotAllowed, why))?;
+            if accounts_changed {
+                // The providers list shows paused and credit-protected accounts.
+                host.inner.providers.publish(host);
+            }
             if cleanup_settings_changed
                 && crate::worktree::cleanup_run::rules(&host.inner.settings.get()).is_none()
             {
@@ -628,12 +672,24 @@ pub(super) async fn execute_9(
                 Err(why) => return Err(command_error(Reason::NotAvailable, why.clone()).into()),
             };
             let inner = host.inner.clone();
+            // Removing a Google connector's server deletes no conversation, and that is said.
+            if let Some(oauth) = host.inner.mcp.oauth() {
+                oauth
+                    .note_unpurged(&name)
+                    .map_err(|e| command_error(Reason::Internal, e))?;
+            }
             tokio::task::spawn_blocking(move || mcp_servers.remove(&inner.settings, &name))
                 .await
                 .map_err(|e| command_error(Reason::Internal, e.to_string()))?
                 .map_err(mcp_server_refusal)?;
             Ok(CommandValue::default())
         }
+        Command::PatchProviderAccounts {
+            client_request_id,
+            driver,
+            edit,
+            ..
+        } => provider_accounts::box_local_edit(host, client_request_id, driver, edit).await,
         // On, off and dropped keys only (no command, argument, URL or secret text): read and written
         // under the MCP store's lock, deduped by request key like every command.
         Command::PatchMcpServer {

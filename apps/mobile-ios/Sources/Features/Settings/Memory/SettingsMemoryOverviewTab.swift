@@ -5,6 +5,8 @@ struct SettingsMemoryOverviewTab: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     @Bindable var model: SettingsMemoryV2ViewModel
+    @State private var showsNewPage = false
+    @State private var pendingPage: SettingsMemoryNewPageSheet.Request?
 
     private var effectiveLocale: Locale {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
@@ -29,7 +31,7 @@ struct SettingsMemoryOverviewTab: View {
                     filterChip(title: GoatL10n.string(.botsShared, locale: effectiveLocale), selected: model.scope == .shared) { model.scope = .shared }
                     ForEach(model.effectiveBots) { bot in
                         let value = SettingsMemoryV2Scope.bot(bot.botID)
-                        filterChip(title: "Bot: \(bot.name)", selected: model.scope == value) { model.scope = value }
+                        filterChip(title: GoatL10n.sourceText("Bot: \(bot.name)"), selected: model.scope == value) { model.scope = value }
                     }
                 }
                 .padding(.vertical, 2)
@@ -50,7 +52,7 @@ struct SettingsMemoryOverviewTab: View {
                 HStack(spacing: 8) {
                     filterChip(title: GoatL10n.string(.actionSearch, locale: effectiveLocale), selected: false) { Task { await model.submitSearch() } }
                     if !model.submittedQuery.isEmpty {
-                        filterChip(title: "Clear", selected: false) { model.clearSearch() }
+                        filterChip(title: GoatL10n.sourceText("Clear"), selected: false) { model.clearSearch() }
                     }
                 }
             }
@@ -58,27 +60,27 @@ struct SettingsMemoryOverviewTab: View {
 
             if !model.submittedQuery.isEmpty {
                 if model.searchLoading {
-                    Text("Searching memory...")
+                    Text(GoatL10n.sourceText("Searching memory..."))
                         .font(.footnote)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .listRowBackground(palette.groupedCard.color)
                 } else if model.searchError {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Could not search memory. Please try again.")
+                        Text(GoatL10n.sourceText("Could not search memory. Please try again."))
                             .font(.footnote)
                             .foregroundStyle(palette.foregroundMuted.color)
-                        filterChip(title: "Try again", selected: false) { Task { await model.submitSearch() } }
+                        filterChip(title: GoatL10n.sourceText("Try again"), selected: false) { Task { await model.submitSearch() } }
                     }
                     .listRowBackground(palette.groupedCard.color)
                 } else {
                     if model.searchIncomplete {
-                        Text("Search is incomplete. Some matches may be missing.")
+                        Text(GoatL10n.sourceText("Search is incomplete. Some matches may be missing."))
                             .font(.footnote)
                             .foregroundStyle(palette.foregroundMuted.color)
                             .listRowBackground(palette.groupedCard.color)
                     }
                     if model.searchHits.isEmpty {
-                        Text("No matches found. That does not prove it was never saved.")
+                        Text(GoatL10n.sourceText("No matches found. That does not prove it was never saved."))
                             .font(.footnote)
                             .foregroundStyle(palette.foregroundMuted.color)
                             .listRowBackground(palette.groupedCard.color)
@@ -114,17 +116,35 @@ struct SettingsMemoryOverviewTab: View {
 
     @ViewBuilder
     private var fileListSections: some View {
-        if model.fileSections.isEmpty {
-            Section("Memory files") {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("No memory files yet")
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(palette.foreground.color)
-                    Text("Create USER.md or start a conversation to build memory.")
-                        .font(.footnote)
-                        .foregroundStyle(palette.foregroundMuted.color)
+        if model.fileSections.isEmpty || model.canCreatePages {
+            Section(GoatL10n.sourceText("Memory files")) {
+                if model.fileSections.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(GoatL10n.sourceText("No memory files yet"))
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(palette.foreground.color)
+                        Text(GoatL10n.sourceText("Create USER.md or start a conversation to build memory."))
+                            .font(.footnote)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                    }
+                    .listRowBackground(palette.groupedCard.color)
                 }
-                .listRowBackground(palette.groupedCard.color)
+                if model.showsCreateUserFile {
+                    Button { model.beginCreatingUserFile() } label: {
+                        Label(SettingsMemoryNewPageL10n.createUserFile, systemImage: "person.text.rectangle")
+                    }
+                    .listRowBackground(palette.groupedCard.color)
+                }
+                if model.canCreatePages {
+                    Button { showsNewPage = true } label: {
+                        Label(SettingsMemoryNewPageL10n.newPage, systemImage: "doc.badge.plus")
+                    }
+                    .listRowBackground(palette.groupedCard.color)
+                    // The editor is a sheet too, so it opens once this one is gone.
+                    .sheet(isPresented: $showsNewPage, onDismiss: openPendingPage) {
+                        SettingsMemoryNewPageSheet(exists: model.hasFile) { pendingPage = $0 }
+                    }
+                }
             }
         }
         ForEach(model.groupedSections) { section in
@@ -136,7 +156,7 @@ struct SettingsMemoryOverviewTab: View {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
                                 ForEach(["all"] + model.entityKinds, id: \.self) { kind in
-                                    let label = kind == "all" ? "All" : SettingsMemoryV2Helpers.entityLabel(for: kind)
+                                    let label = kind == "all" ? GoatL10n.sourceText("All") : SettingsMemoryV2Helpers.entityLabel(for: kind)
                                     filterChip(title: label, selected: model.activeEntityFilter == kind) {
                                         model.entityFilter = kind
                                     }
@@ -158,7 +178,7 @@ struct SettingsMemoryOverviewTab: View {
                                     Text(file.filingOnly ? "\(file.path) (filing)" : file.path)
                                         .font(.body)
                                         .foregroundStyle(palette.foreground.color)
-                                    Text("\(SettingsMemoryV2Helpers.formatBytes(file.bytes)) · \(file.synced ? "Synced" : "Local only")")
+                                    Text("\(SettingsMemoryV2Helpers.formatBytes(file.bytes)) · \(file.synced ? GoatL10n.sourceText("Synced") : GoatL10n.sourceText("Local only"))")
                                         .font(.footnote)
                                         .monospacedDigit()
                                         .foregroundStyle(palette.foregroundMuted.color)
@@ -172,16 +192,22 @@ struct SettingsMemoryOverviewTab: View {
         }
     }
 
+    private func openPendingPage() {
+        guard let page = pendingPage else { return }
+        pendingPage = nil
+        model.beginCreatingPage(folder: page.folder, name: page.name)
+    }
+
     private var externalSourcesSection: some View {
         Section {
             switch model.snapshot?.externalSources {
             case nil, .error:
-                Text("External sources could not be loaded.")
+                Text(GoatL10n.sourceText("External sources could not be loaded."))
                     .font(.footnote)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .listRowBackground(palette.groupedCard.color)
             case .ready(let sources) where sources.isEmpty:
-                Text("No external sources yet.")
+                Text(GoatL10n.sourceText("No external sources yet."))
                     .font(.footnote)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .listRowBackground(palette.groupedCard.color)
@@ -198,7 +224,7 @@ struct SettingsMemoryOverviewTab: View {
                                 .foregroundStyle(palette.foreground.color)
                             let stateText = SettingsMemoryV2Helpers.sourceStateLabel(for: source.state)
                             let dateText = SettingsMemoryV2Helpers.formatDateLabel(source.lastIndexedAt)
-                            Text("\(stateText) · \(source.fileCount) files · Last indexed \(dateText)")
+                            Text(GoatL10n.sourceText("\(stateText) · \(source.fileCount.formatted()) files · Last indexed \(dateText)"))
                                 .font(.footnote)
                                 .foregroundStyle(palette.foregroundMuted.color)
                         }
@@ -207,9 +233,9 @@ struct SettingsMemoryOverviewTab: View {
                 }
             }
         } header: {
-            Text("External Sources")
+            Text(GoatL10n.sourceText("External Sources"))
         } footer: {
-            Text("Add or remove folders in Settings > Memory on a desktop.")
+            Text(GoatL10n.sourceText("Add or remove folders in Settings > Memory on a desktop."))
         }
     }
 
@@ -218,14 +244,14 @@ struct SettingsMemoryOverviewTab: View {
         if let file = model.selectedFile {
             Section {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Current facts")
+                    Text(GoatL10n.sourceText("Current facts"))
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(palette.foregroundMuted.color)
                     if let historyError = model.historyError {
                         Text(historyError)
                             .font(.footnote)
                             .foregroundStyle(palette.foregroundMuted.color)
-                        Button("Try again") { Task { await model.loadSelectedFileHistory() } }
+                        Button(GoatL10n.sourceText("Try again")) { Task { await model.loadSelectedFileHistory() } }
                             .buttonStyle(.settingsRowAction)
                             .font(.footnote.weight(.medium))
                             .foregroundStyle(palette.foreground.color)
@@ -238,18 +264,18 @@ struct SettingsMemoryOverviewTab: View {
                     } else if !file.contentLoaded {
                         HStack(spacing: 8) {
                             ProgressView()
-                            Text("Loading file…")
+                            Text(GoatL10n.sourceText("Loading file…"))
                                 .font(.footnote)
                                 .foregroundStyle(palette.foregroundMuted.color)
                         }
                     } else {
-                        Text("No current facts recorded in this file.")
+                        Text(GoatL10n.sourceText("No current facts recorded in this file."))
                             .font(.footnote)
                             .foregroundStyle(palette.foregroundMuted.color)
                     }
 
                     if !file.historyEntries.isEmpty {
-                        Text("History entries")
+                        Text(GoatL10n.sourceText("History entries"))
                             .font(.footnote.weight(.semibold))
                             .foregroundStyle(palette.foregroundMuted.color)
                             .padding(.top, 4)
@@ -262,22 +288,31 @@ struct SettingsMemoryOverviewTab: View {
                 }
                 .listRowBackground(palette.groupedCard.color)
 
+                if model.canEdit(file) {
+                    Button {
+                        model.beginEditing(file)
+                    } label: {
+                        Label(SettingsL10n.pair(en: "Edit", ko: "편집", locale: effectiveLocale), systemImage: "pencil")
+                    }
+                    .listRowBackground(palette.groupedCard.color)
+                }
+
                 if model.confirmRemovePath == file.path {
-                    Text("Remove this file from memory?")
+                    Text(GoatL10n.sourceText("Remove this file from memory?"))
                         .font(.footnote)
                         .foregroundStyle(palette.foreground.color)
                         .listRowBackground(palette.groupedCard.color)
                     Button(role: .destructive) {
                         Task { await model.confirmRemove(path: file.path) }
                     } label: {
-                        Label(model.removing ? "Removing…" : "Confirm remove", systemImage: "trash")
+                        Label(model.removing ? GoatL10n.sourceText("Removing…") : GoatL10n.sourceText("Confirm remove"), systemImage: "trash")
                     }
                     .disabled(model.removing || model.undoBusy || model.undo?.queued == true || !model.online)
                     .listRowBackground(palette.groupedCard.color)
                     Button {
                         model.cancelRemove()
                     } label: {
-                        Label("Cancel", systemImage: "xmark")
+                        Label(GoatL10n.sourceText("Cancel"), systemImage: "xmark")
                     }
                     .disabled(model.removing)
                     .listRowBackground(palette.groupedCard.color)
@@ -285,7 +320,7 @@ struct SettingsMemoryOverviewTab: View {
                     Button {
                         model.requestRemove(path: file.path)
                     } label: {
-                        Label("Remove", systemImage: "trash")
+                        Label(GoatL10n.sourceText("Remove"), systemImage: "trash")
                     }
                     .listRowBackground(palette.groupedCard.color)
                 }
@@ -293,7 +328,7 @@ struct SettingsMemoryOverviewTab: View {
                 Button(role: .destructive) {
                     model.forgetTarget = file
                 } label: {
-                    Label("Permanent Forget...", systemImage: "exclamationmark.triangle")
+                    Label(GoatL10n.sourceText("Permanent Forget..."), systemImage: "exclamationmark.triangle")
                         .foregroundStyle(palette.danger.color)
                 }
                 .listRowBackground(palette.groupedCard.color)
@@ -302,15 +337,15 @@ struct SettingsMemoryOverviewTab: View {
                     Button(role: .destructive) {
                         model.resetBotTarget = botID
                     } label: {
-                        Label("Reset bot memory", systemImage: "trash")
+                        Label(GoatL10n.sourceText("Reset bot memory"), systemImage: "trash")
                             .foregroundStyle(palette.danger.color)
                     }
                     .listRowBackground(palette.groupedCard.color)
                 }
             } header: {
-                Text("Selected file · \(file.path)")
+                Text(GoatL10n.sourceText("Selected file · \(file.path)"))
             } footer: {
-                Text("Updated \(SettingsMemoryV2Helpers.formatDateLabel(file.updatedAt)) · \(SettingsMemoryV2Helpers.formatBytes(file.bytes))")
+                Text(GoatL10n.sourceText("Updated \(SettingsMemoryV2Helpers.formatDateLabel(file.updatedAt)) · \(SettingsMemoryV2Helpers.formatBytes(file.bytes))"))
             }
         }
     }
@@ -324,7 +359,7 @@ struct SettingsMemoryOverviewTab: View {
                             .font(.body.weight(.medium))
                             .foregroundStyle(palette.foreground.color)
                         Spacer(minLength: 8)
-                        Text(slot.included ? "\(slot.charsUsed.formatted()) / \(slot.charsBudget.formatted()) chars" : "Excluded")
+                        Text(slot.included ? GoatL10n.sourceText("\(slot.charsUsed.formatted()) / \(slot.charsBudget.formatted()) chars") : GoatL10n.sourceText("Excluded"))
                             .font(.footnote)
                             .monospacedDigit()
                             .foregroundStyle(palette.foregroundMuted.color)
@@ -335,7 +370,7 @@ struct SettingsMemoryOverviewTab: View {
                             .foregroundStyle(palette.foregroundMuted.color)
                     }
                     if slot.truncatedChars > 0 {
-                        Text("This preview omits \(slot.truncatedChars) characters.")
+                        Text(GoatL10n.sourceText("This preview omits \(slot.truncatedChars.formatted()) characters."))
                             .font(.footnote)
                             .monospacedDigit()
                             .foregroundStyle(palette.foregroundMuted.color)
@@ -344,9 +379,9 @@ struct SettingsMemoryOverviewTab: View {
                 .listRowBackground(palette.groupedCard.color)
             }
         } header: {
-            Text("Effective Prompt")
+            Text(GoatL10n.sourceText("Effective Prompt"))
         } footer: {
-            Text("Exact memory slots loaded at session start and their independent character budgets.")
+            Text(GoatL10n.sourceText("Exact memory slots loaded at session start and their independent character budgets."))
         }
     }
 

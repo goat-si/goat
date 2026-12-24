@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b27_bots">ボット</string>
+    <string name="b27_bot_target_sending_to">%1$sに送信します</string>
+    <string name="b27_bot_target_clear">%1$sへの送信をやめる</string>
+    <string name="b27_bot_target_command_refused">このコマンドは%1$sのチャットで使ってください</string>
+    <string name="b27_cross_thread_sent_to">%1$sに送信</string>
+    <string name="b27_cross_thread_needs_you">あなたの対応が必要</string>
+    <string name="b27_cross_thread_updates">更新%1$d件</string>
+    <string name="b27_cross_thread_attachments">添付%1$d件</string>
+</resources>

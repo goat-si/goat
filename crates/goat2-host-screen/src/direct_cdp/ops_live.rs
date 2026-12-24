@@ -10,7 +10,9 @@
 //! or text, and no `redaction_refused` that would blank the person's own sign-in page.
 
 use super::outcome::{fits_value_budget, ok_value, refused};
+use super::presence_lease::{BrowserPresenceLeaseRegistry, LeaseOwnerKind, PresenceLeaseError};
 use super::tab::{Controller, DEFAULT_VIEWPORT, OpError, TabHandle};
+use crate::screen::jpeg_dimensions;
 use base64::Engine as _;
 use goat2_contracts::{
     LiveViewHistoryDirection, LiveViewInputEvent, LiveViewKeyAction, LiveViewMouseAction,
@@ -50,6 +52,63 @@ pub(crate) fn allowed_during_takeover(op: &str, request: &Map<String, Value>) ->
         op,
         "human_take_control" | "human_release_control" | "human_input"
     ) || (op == "live_frame" && request.get("allowHumanOwner") == Some(&Value::Bool(true)))
+}
+
+/// Lease holder of the person using live view. The live-view hub admits one viewer per tab
+/// (screen/live_control.rs) and its requests carry no viewer id, so one name is enough here.
+const LIVE_VIEW_HOLDER: &str = "live-view";
+
+/// Takes or renews the person's presence lease before one of their ops runs. Taking control ends an
+/// agent's lease; input renews the person's own, or takes it again when it ran out while they still
+/// hold the tab (`held`).
+pub(crate) fn hold_presence(
+    leases: &BrowserPresenceLeaseRegistry,
+    thread: &str,
+    tab_id: &str,
+    op: &str,
+    held: bool,
+) -> Result<(), PresenceLeaseError> {
+    if op != "human_take_control" && !(op == "human_input" && held) {
+        return Ok(());
+    }
+    let now = std::time::Instant::now();
+    if let Some(lease) = leases.active_lease_at(thread, tab_id, now)
+        && lease.holder_id == LIVE_VIEW_HOLDER
+    {
+        return leases
+            .renew_at(thread, tab_id, lease.lease_id, LIVE_VIEW_HOLDER, None, now)
+            .map(|_| ());
+    }
+    leases
+        .acquire_for_person_at(
+            thread,
+            tab_id,
+            LIVE_VIEW_HOLDER,
+            LeaseOwnerKind::HumanRemote,
+            now,
+        )
+        .map(|_| ())
+}
+
+/// Ends the person's presence lease once they gave the tab back, or when taking it failed.
+pub(crate) fn settle_presence(
+    leases: &BrowserPresenceLeaseRegistry,
+    thread: &str,
+    tab_id: &str,
+    op: &str,
+    outcome: &Value,
+) {
+    let ok = outcome.get("kind").and_then(Value::as_str) == Some("ok");
+    let over = (op == "human_release_control" && ok) || (op == "human_take_control" && !ok);
+    if !over {
+        return;
+    }
+    let now = std::time::Instant::now();
+    if let Some(lease) = leases.active_lease_at(thread, tab_id, now)
+        && lease.holder_id == LIVE_VIEW_HOLDER
+    {
+        let _ = leases.release_at(thread, tab_id, lease.lease_id, LIVE_VIEW_HOLDER, now);
+    }
 }
 
 /// Serves live_frame and the human_* ops.
@@ -126,21 +185,35 @@ async fn live_frame(handle: &TabHandle, request: &Map<String, Value>) -> Value {
         Ok(dims) => dims,
         Err(refusal) => return refusal,
     };
-    let Ok(image) = image::load_from_memory_with_format(&captured, image::ImageFormat::Jpeg) else {
-        return refused("unavailable");
-    };
-    if image.width() == 0 || image.height() == 0 {
-        return refused(super::paint_guard::UNPAINTED_TAB_CODE);
-    }
-    let Some(frame) = encode_live_jpeg_with_cap(
-        &image,
+    let frame = match fitting_capture(
+        captured,
         viewport_width,
         params.max_width,
-        params.quality,
         params.dpr,
         params.max_bytes,
-    ) else {
-        return refused("image_too_large");
+    ) {
+        Ok(frame) => frame,
+        Err(captured) => {
+            let Ok(image) =
+                image::load_from_memory_with_format(&captured, image::ImageFormat::Jpeg)
+            else {
+                return refused("unavailable");
+            };
+            if image.width() == 0 || image.height() == 0 {
+                return refused(super::paint_guard::UNPAINTED_TAB_CODE);
+            }
+            let Some(frame) = encode_live_jpeg_with_cap(
+                &image,
+                viewport_width,
+                params.max_width,
+                params.quality,
+                params.dpr,
+                params.max_bytes,
+            ) else {
+                return refused("image_too_large");
+            };
+            frame
+        }
     };
     let value = json!({
         "mimeType": "image/jpeg",
@@ -163,6 +236,46 @@ pub(crate) struct LiveJpeg {
     pub(crate) jpeg: Vec<u8>,
     pub(crate) width: u32,
     pub(crate) height: u32,
+}
+
+/// The limits of one frame: its bytes, and its device pixels per CSS pixel.
+fn frame_limits(dpr: f64, max_bytes: usize) -> (usize, f64) {
+    let byte_limit = max_bytes.clamp(frame_cap::LIVE_FRAME_MIN_BYTES, LIVE_FRAME_MAX_BYTES);
+    let dpr = if dpr.is_finite() {
+        dpr.clamp(1.0, 3.0)
+    } else {
+        1.0
+    };
+    (byte_limit, dpr)
+}
+
+/// The browser's own JPEG as the live frame, when it is already within the asked width and bytes:
+/// its size is read from the header and nothing is decoded, scaled or encoded. Gives the capture
+/// back when it has to go through [encode_live_jpeg_with_cap], which also judges a file that is cut
+/// short or has no readable size.
+pub(crate) fn fitting_capture(
+    captured: Vec<u8>,
+    css_width: u64,
+    max_width: u64,
+    dpr: f64,
+    max_bytes: usize,
+) -> Result<LiveJpeg, Vec<u8>> {
+    let (byte_limit, dpr) = frame_limits(dpr, max_bytes);
+    let max_width = (max_width as f64).min((css_width.max(1) as f64 * dpr).round());
+    match jpeg_dimensions(&captured) {
+        Some((width, height))
+            if f64::from(width) <= max_width
+                && captured.len() <= byte_limit
+                && captured.ends_with(&[0xFF, 0xD9]) =>
+        {
+            Ok(LiveJpeg {
+                jpeg: captured,
+                width,
+                height,
+            })
+        }
+        _ => Err(captured),
+    }
 }
 
 /// Scales the viewport image to at most `max_width` CSS pixels and encodes it as
@@ -197,15 +310,10 @@ pub(crate) fn encode_live_jpeg_with_cap(
 ) -> Option<LiveJpeg> {
     let rgb = image.to_rgb8();
     let css_width = css_width.max(1) as f64;
-    let byte_limit = max_bytes.clamp(frame_cap::LIVE_FRAME_MIN_BYTES, LIVE_FRAME_MAX_BYTES);
+    let (byte_limit, requested_dpr) = frame_limits(dpr, max_bytes);
     // Device pixels per CSS pixel (the capture is at the page's device scale).
     let source_dpr = (f64::from(rgb.width()) / css_width).max(f64::MIN_POSITIVE);
     let css_height = f64::from(rgb.height()) / source_dpr;
-    let requested_dpr = if dpr.is_finite() {
-        dpr.clamp(1.0, 3.0)
-    } else {
-        1.0
-    };
     let max_scale = requested_dpr.min(source_dpr);
     let encode = |scale: f64, quality: u8| -> Option<LiveJpeg> {
         let width = ((css_width * scale).round() as u32).max(1);
@@ -255,10 +363,13 @@ async fn take_control(handle: &TabHandle) -> Value {
     let held = handle.with_tab(|t| {
         t.live.active = true;
         t.controller = Controller::Human;
+        // The person sees the real page: no mocked answers, nothing held.
+        t.routes.clear();
     });
     if held.is_none() {
         return refused("tab_closed");
     }
+    super::ops_routes::stop_if_unused_soon(handle);
     let (width, height) = viewport(handle).await;
     ok_value(
         json!({"viewportWidth": width, "viewportHeight": height}),

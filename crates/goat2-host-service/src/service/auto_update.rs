@@ -421,6 +421,7 @@ pub fn server_update_argv(
     version: &str,
     not_after_ms: u64,
     mldsa65_policy: Option<crate::update::pq::Policy>,
+    no_delta: bool,
 ) -> Vec<String> {
     let mut argv = vec![
         exe.to_string_lossy().into_owned(),
@@ -436,6 +437,9 @@ pub fn server_update_argv(
     ];
     if let Some(policy) = mldsa65_policy {
         argv.extend(["--mldsa65-policy".to_owned(), policy.as_str().to_owned()]);
+    }
+    if no_delta {
+        argv.push("--no-delta".to_owned());
     }
     argv
 }

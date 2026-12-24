@@ -8,7 +8,9 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { GOAT2_CLI_BINARIES, GOAT2_PEN_BINARIES, GOAT2_SERVER_HELPERS, type CommandRunner, type CrossArch } from "./release-types.ts";
+import { fileURLToPath } from "node:url";
+import { stampWindowsExeIdentity } from "../../apps/desktop/scripts/windows-exe-identity.ts";
+import { GOAT2_CLI_BINARIES, GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY, GOAT2_SERVER_HELPERS, type CommandRunner, type CrossArch } from "./release-types.ts";
 import {
   buildMinimalElfBuffer, buildMinimalPeBuffer, checkBundledPenVersion, inspectLinuxDesktopTree, inspectWindowsStagedAppDir,
 } from "./verify-binary-format.ts";
@@ -33,7 +35,7 @@ async function seedLinuxApp(appRoot: string, arch: CrossArch): Promise<void> {
   await writeFile(join(appRoot, "goat2-desktop.sh"), '#!/usr/bin/env sh\nexec "./goat2-desktop" "$@"\n', { mode: 0o755 });
   await writeFile(join(appRoot, "goat2-desktop.desktop"), "[Desktop Entry]\nType=Application\nExec=goat2-desktop.sh %U\n");
   await writeFile(join(appRoot, "resources", "app.asar"), "asar-payload");
-  for (const bin of [...GOAT2_CLI_BINARIES, "hc", ...GOAT2_PEN_BINARIES, "libonnxruntime.so"]) {
+  for (const bin of [...GOAT2_CLI_BINARIES, "hc", ...GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY, "libonnxruntime.so"]) {
     await writeFile(join(appRoot, "resources", "bin", bin), elf, { mode: 0o755 });
   }
   await mkdir(join(appRoot, "resources", "herdr-core"), { recursive: true });
@@ -47,6 +49,8 @@ async function seedWindowsApp(stagedDir: string, arch: CrossArch): Promise<void>
   const bin = join(stagedDir, "resources", "bin");
   await mkdir(join(bin, "conpty", "x64"), { recursive: true });
   await writeFile(join(stagedDir, "GOAT 2.exe"), pe);
+  const iconPath = fileURLToPath(new URL("../../assets/goat2/goat2-windows.ico", import.meta.url));
+  await stampWindowsExeIdentity(join(stagedDir, "GOAT 2.exe"), { displayName: "GOAT 2", version: "0.0.0", iconPath });
   await writeFile(join(stagedDir, "resources", "app.asar"), "asar-payload");
   for (const name of [...GOAT2_CLI_BINARIES, ...GOAT2_PEN_BINARIES]) await writeFile(join(bin, `${name}.exe`), pe);
   await writeFile(join(bin, "onnxruntime.dll"), pe);
@@ -135,6 +139,30 @@ describe("desktop bundles carry goat2-pen and goat2-pen-rust beside goat2-host",
     assert.deepEqual(checks, ["desk: resources/bin/goat2-pen-rust version (pen 0.2.0)"]);
     await checkBundledPenVersion({ runner: answer("pen dev\n"), penPath, binary: "goat2-pen-rust", version: "0.2.0", label: "desk", problems, checks });
     assert.deepEqual(problems, ['desk: resources/bin/goat2-pen-rust version printed "pen dev", expected "pen 0.2.0"']);
+  });
+
+  it("Linux tarball: refuses a missing, non-executable or wrong-arch goat2-sandbox-exec", async () => {
+    const work = await mkdtemp(join(tmpdir(), "goat2-sandbox-linux-"));
+    try {
+      const appRoot = join(work, "app");
+      await seedLinuxApp(appRoot, "x64");
+      const launcher = join(appRoot, "resources", "bin", GOAT2_SANDBOX_BINARY);
+      const problemsNow = async () => {
+        const problems: string[] = [];
+        await inspectLinuxDesktopTree({ extractRoot: work, appRoot, label: "desk", channel: "stable", arch: "x64", problems, checks: [] });
+        return problems.join("\n");
+      };
+      assert.equal(await problemsNow(), "");
+      await rm(launcher);
+      assert.match(await problemsNow(), /desk: resources\/bin\/goat2-sandbox-exec: /u);
+      await writeFile(launcher, buildMinimalElfBuffer("x64"));
+      await chmod(launcher, 0o644);
+      assert.match(await problemsNow(), /goat2-sandbox-exec is not executable/u);
+      await writeFile(launcher, buildMinimalElfBuffer("arm64"));
+      assert.match(await problemsNow(), /goat2-sandbox-exec: ELF arch mismatch/u);
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
   });
 
   for (const name of GOAT2_PEN_BINARIES) it(`Windows install: passes ${name}.exe of the target arch and refuses a missing or wrong-arch one`, async () => {

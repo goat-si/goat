@@ -24,7 +24,8 @@
     var ref = reg.idToEl.get(id);
     if (!ref) return null;
     var el = typeof WeakRef === "function" && ref instanceof WeakRef ? ref.deref() : ref;
-    if (!el || !el.isConnected) {
+    // A removed same-origin frame keeps its elements connected to a document nobody sees.
+    if (!el || !el.isConnected || (el.ownerDocument && !el.ownerDocument.defaultView)) {
       reg.idToEl.delete(id);
       if (el) reg.elToId.delete(el);
       return null;
@@ -68,7 +69,8 @@
     return "ok";
   }
 
-  var walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  var doc = el.ownerDocument;
+  var walker = doc.createTreeWalker(el, NodeFilter.SHOW_TEXT);
   var segments = [];
   var fullParts = [];
   var fullLen = 0;
@@ -96,10 +98,10 @@
   var startPos = locate(mode === "cursor_after" ? match.end : match.start);
   var endPos = locate(mode === "cursor_before" ? match.start : match.end);
   if (!startPos || !endPos) return "not_found";
-  var range = document.createRange();
+  var range = doc.createRange();
   range.setStart(startPos.node, startPos.offset);
   range.setEnd(endPos.node, endPos.offset);
-  var sel = window.getSelection();
+  var sel = doc.defaultView.getSelection();
   if (!sel) return "not_found";
   sel.removeAllRanges();
   sel.addRange(range);

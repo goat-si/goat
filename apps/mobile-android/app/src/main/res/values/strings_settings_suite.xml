@@ -64,7 +64,7 @@
     <string name="settings_suite_route_source_control">Source control</string>
     <string name="settings_suite_route_agent_behavior">Agent behavior</string>
     <string name="settings_suite_route_maintenance">Maintenance</string>
-    <string name="settings_suite_route_about">About GOAT 2</string>
+    <string name="settings_suite_route_about">About GOAT2</string>
     <string name="settings_suite_route_client_storage">Storage on this device</string>
     <string name="settings_suite_route_open_source_licenses">Open source licenses</string>
     <string name="settings_suite_route_legal">Legal</string>
@@ -105,7 +105,7 @@
     <string name="settings_suite_account_unbinding_mesh">Unbinding mesh…</string>
     <string name="settings_suite_account_delete_subtitle">Permanently delete your GOAT Cloud account, relay access, and bindings.</string>
     <string name="settings_suite_account_no_machine_title">No paired machine connected</string>
-    <string name="settings_suite_account_no_machine_detail">Pair a GOAT 2 computer first to view your account, manage mesh binding, or delete your account.</string>
+    <string name="settings_suite_account_no_machine_detail">Pair a GOAT2 computer first to view your account or manage mesh binding. You can delete your account without one.</string>
     <string name="settings_suite_account_pair_machine">Pair a machine</string>
     <string name="settings_suite_account_checking">Checking account status…</string>
     <string name="settings_suite_account_load_error">Could not load account status.</string>

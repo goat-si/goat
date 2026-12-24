@@ -3,6 +3,7 @@ package si.goat.mobile.core.transport
 import kotlinx.coroutines.flow.update
 import si.goat.mobile.core.storage.CutoverMachineHydrator
 import si.goat.mobile.core.storage.SecureSecretStore
+import si.goat.mobile.core.storage.hostStorage
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.core.ffi.NativeClientBridge
@@ -17,9 +18,10 @@ internal class MigratedPhoneIdentities(
 ) {
     fun resolve(phoneKeyRef: String): PenPhoneIdentityRecord {
         if (!CutoverMachineHydrator.isValidPhoneKeyRef(phoneKeyRef)) throw MissingMigratedPhoneKeyException()
+        // A keystore that cannot be read right now says nothing about the key: that failure is retried.
+        val key = hostStorage { secretStore?.getString(phoneKeyRef) }?.trim().orEmpty()
+        if (key.isEmpty()) throw MissingMigratedPhoneKeyException()
         return try {
-            val key = secretStore?.getString(phoneKeyRef)?.trim().orEmpty()
-            if (key.isEmpty()) throw MissingMigratedPhoneKeyException()
             bridge.identityFromNoiseKey(key)
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled

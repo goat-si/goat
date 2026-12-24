@@ -28,7 +28,6 @@ function emptyMeasured(): Record<RatchetId, RatchetFinding[]> {
     "rust-production-unwrap-expect": [],
     "unwired-stub-placeholders": [],
     "file-lines-over-1000": [],
-    "mobile-file-lines-over-1000": [],
     "non-null-assertions": [],
     "casts-to-any": [],
     "react-effect-hooks": [],
@@ -62,7 +61,6 @@ function emptyMeasured(): Record<RatchetId, RatchetFinding[]> {
     "loop-string-concat": [],
     "ime-enter-guard-missing": [],
     "form-ime-submit-guard-missing": [],
-    "mobile-unsafe-dynamic-imports": [],
     "frontend-layer-violations": [],
     "frontend-layer-allowlist": [],
     "web-runtime-overrides": [],
@@ -72,7 +70,6 @@ function emptyMeasured(): Record<RatchetId, RatchetFinding[]> {
     "lifted-v1-package-stale-files": [],
     "core-imports-feature": [],
     "feature-imports-core-internal": [],
-    "android-expoview-missing-layout": [],
     "ios-swift-file-lines-over-800": [],
     "android-kotlin-file-lines-over-800": [],
     "android-prod-java-util-base64": [],
@@ -104,7 +101,7 @@ describe("ratchets scope & AST analyzer", () => {
     expect(isBudgetedFile("apps/web/src/components/chat/MessagesTimeline.tsx")).toBe(false);
     // The lifted GOAT 1 package files (formerly packages/v1/<pkg>) frozen in scripts/lifted-v1-package-files.json stay
     // outside the budget; a new or split file in those packages is budgeted.
-    for (const pkg of ["contracts", "shared", "client-runtime", "pen-protocol"]) {
+    for (const pkg of ["contracts", "shared", "pen-protocol"]) {
       const listed = [...LIFTED_V1_PACKAGE_FILES].find((file) => file.startsWith(`packages/${pkg}/`));
       expect(listed).toBeDefined();
       expect(isBudgetedFile(listed ?? "")).toBe(false);

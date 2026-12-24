@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b22_voice_privacy_title">Avant votre premier appel</string>
+    <string name="b22_voice_privacy_thread">Votre voix et les derniers messages de ce fil sont envoyés au service vocal. Vos paroles peuvent être envoyées dans le chat.</string>
+    <string name="b22_voice_privacy_bot">Le service vocal reçoit le contexte récent de la discussion. Vos paroles peuvent être envoyées directement dans ce chat.</string>
+    <string name="b22_voice_start_call">Démarrer l’appel</string>
+    <string name="b22_voice_not_now">Plus tard</string>
+    <string name="b22_voice_close">Fermer</string>
+    <string name="b22_voice_call_again">Rappeler</string>
+    <string name="b22_voice_call_ended">Appel terminé · %1$s</string>
+    <string name="b22_voice_nothing_said">Rien n’a été dit pendant cet appel.</string>
+    <string name="b22_voice_open_thread">Ouvrir le fil</string>
+    <string name="b22_voice_open_settings">Ouvrir les réglages</string>
+    <string name="b22_voice_type">Saisir</string>
+    <string name="b22_voice_type_hint">Écrire dans l’appel</string>
+    <string name="b22_voice_send">Envoyer</string>
+    <string name="b22_voice_stop_typing">Fermer la saisie</string>
+    <string name="b22_voice_type_failed">L’envoi a échoué. Réessayez.</string>
+    <string name="b22_voice_viewing">Vous consultez %1$s.</string>
+    <string name="b22_voice_move_here">Déplacer l’appel ici</string>
+    <string name="b22_voice_headset_lost">Casque déconnecté, micro coupé</string>
+    <string name="b22_voice_use_speaker">Utiliser le haut-parleur</string>
+    <string name="b22_voice_use_earpiece">Utiliser l’écouteur du téléphone</string>
+    <string name="b22_voice_use_headset">Utiliser le casque</string>
+    <string name="b22_voice_dictation_has_mic">La dictée utilise le micro. Terminez-la, puis démarrez l’appel.</string>
+    <string name="b22_voice_call_has_mic">Un appel utilise le micro. Terminez-le pour dicter.</string>
+    <string name="b22_voice_dictation_controls">Commandes de dictée</string>
+</resources>

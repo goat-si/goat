@@ -67,6 +67,7 @@ import si.goat.mobile.features.threads.ThreadExtendedActionsClient
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadRunBoundary
 import si.goat.mobile.features.threads.ThreadsListActionsClient
+import si.goat.mobile.features.threads.accountOf
 import si.goat.mobile.features.threads.agents.SubagentPillSegment
 import si.goat.mobile.features.threads.openApprovals
 import si.goat.mobile.features.usage.UsageSnapshotData
@@ -74,7 +75,8 @@ import si.goat.mobile.features.usage.UsageWindowRequest
 
 /**
  * Typed GOAT composer commands intercepted locally before reaching the model provider
- * (RN `composerSendIntercept.ts:4-23`, `composerLocalCommand.ts:7-19`, `threadFeedback.ts:22-28`).
+ * (RN `composerSendIntercept.ts:4-23`, `composerLocalCommand.ts:7-19`). `/feedback` is not one of them: a GOAT 2 computer
+ * has no upload for it, so it goes to the agent like any other text.
  */
 sealed interface ComposerSendIntercept {
     data object Status : ComposerSendIntercept
@@ -82,18 +84,6 @@ sealed interface ComposerSendIntercept {
     data object Fork : ComposerSendIntercept
     data object Clear : ComposerSendIntercept
     data object Usage : ComposerSendIntercept
-    data class Feedback(val reason: String?) : ComposerSendIntercept
-}
-
-data class ParsedFeedbackCommand(val reason: String?)
-
-private val FEEDBACK_COMMAND_REGEX = Regex("^/feedback(?:\\s+([\\s\\S]*))?$", RegexOption.IGNORE_CASE)
-
-/** Parses `/feedback` and `/feedback <reason>` matching RN `parseCodexFeedbackCommand` (`threadFeedback.ts:22-28`). */
-fun parseCodexFeedbackCommand(text: String): ParsedFeedbackCommand? {
-    val match = FEEDBACK_COMMAND_REGEX.matchEntire(text.trim()) ?: return null
-    val reason = match.groupValues.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
-    return ParsedFeedbackCommand(reason = reason)
 }
 
 /** Matches `/usage` and RN's `/usage-limits` (`packages/shared/src/usageLimitCommands.ts:23-25`). */
@@ -104,7 +94,7 @@ fun isUsageLimitsCommand(text: String): Boolean {
 
 /**
  * Resolves typed GOAT slash commands that execute locally instead of dispatching to the LLM
- * (matching RN `composerSendIntercept.ts:4-23` + `/usage` + `/feedback`).
+ * (matching RN `composerSendIntercept.ts:4-23` + `/usage`).
  */
 fun resolveComposerSendIntercept(
     text: String,
@@ -112,7 +102,6 @@ fun resolveComposerSendIntercept(
     usageLimitsOffered: Boolean = true,
     inThread: Boolean = true,
     boardOffered: Boolean = false,
-    feedbackOffered: Boolean = true,
 ): ComposerSendIntercept? {
     val trimmedLower = text.trim().lowercase(Locale.ROOT)
     if (trimmedLower == "/status") return ComposerSendIntercept.Status
@@ -121,11 +110,6 @@ fun resolveComposerSendIntercept(
     // Attachments stay in the draft for the next message when forking.
     if (inThread && trimmedLower == "/fork") return ComposerSendIntercept.Fork
     if (inThread && trimmedLower == "/clear" && attachmentCount == 0) return ComposerSendIntercept.Clear
-    if (feedbackOffered && attachmentCount == 0) {
-        parseCodexFeedbackCommand(text)?.let { parsed ->
-            return ComposerSendIntercept.Feedback(parsed.reason)
-        }
-    }
     return null
 }
 
@@ -158,7 +142,7 @@ fun buildThreadSessionStatusSnapshot(
         modelId = sel.modelId,
         providerInstanceId = sel.providerInstanceId,
     )
-    val providerLabel = matchedModel?.provider?.trim().orEmpty()
+    val providerLabel = state.availableModels.accountOf(sel)?.provider?.trim().orEmpty()
         .ifEmpty { sel.providerInstanceId?.trim().orEmpty() }
     val explicitModelLabel = sel.modelLabel.trim().takeUnless {
         sel.modelId.isBlank() && it.equals("Choose model", ignoreCase = true)
@@ -467,30 +451,6 @@ internal suspend fun dispatchThreadForceStop(
     }
 }
 
-/** Submits `/feedback` via [LiveViewHostRpc] for Codex threads without sending to the LLM. */
-internal suspend fun dispatchCodexFeedbackCommand(
-    coreClient: GoatCoreClient,
-    threadId: String,
-    reason: String?,
-    isCodexThread: Boolean,
-): String {
-    if (!isCodexThread) return "Feedback is only available for Codex threads."
-    val rpc = coreClient as? LiveViewHostRpc
-        ?: return "Feedback upload is not supported on this host."
-    val parsed = HostScopedThreadId.parse(threadId)
-    val envId = parsed.environmentId.ifBlank { coreClient.workspace.value.hosts.firstOrNull { it.isActive }?.id }
-    val params = JSONObject().put("threadId", parsed.threadId).apply {
-        reason?.takeIf { it.isNotBlank() }?.let { put("reason", it) }
-    }
-    return when (val res = rpc.performLiveViewRpc(envId, "provider.uploadFeedback", params, "crq-${UUID.randomUUID()}")) {
-        is CoreValueResult.Success -> {
-            val feedbackId = runCatching { JSONObject(res.value).optString("feedbackId", "") }.getOrDefault("")
-            if (feedbackId.isNotBlank()) "Feedback sent to OpenAI ($feedbackId)." else "Feedback sent to OpenAI."
-        }
-        is CoreValueResult.Failure -> "Could not send feedback: ${res.message}"
-    }
-}
-
 /** Formats a compact one-line usage summary for `/usage` inside [ThreadStatusSheet]. */
 internal suspend fun loadCompactUsageSummaryForStatus(coreClient: GoatCoreClient): String? {
     val tz = TimeZone.getDefault()
@@ -529,7 +489,7 @@ internal fun isCodexSelection(
     fallbackModelLabel: String = "",
 ): Boolean {
     val matched = ComposerModelOption.resolve(availableModels, selection.modelId, selection.providerInstanceId)
-    val provider = (matched?.provider ?: selection.providerInstanceId).orEmpty().trim().lowercase(Locale.ROOT)
+    val provider = (matched?.providerDriver ?: matched?.provider ?: selection.providerInstanceId).orEmpty().trim().lowercase(Locale.ROOT)
     val explicitLabel = selection.modelLabel.trim().takeUnless {
         selection.modelId.isBlank() && it.equals("Choose model", ignoreCase = true)
     }.orEmpty()
@@ -581,23 +541,27 @@ internal fun assembleThreadUiState(
     val isStreaming = liveSnapshot?.isStreaming ?: false
     val isOffline = liveSnapshot?.isOffline ?: (effectiveSnapshot != null)
     val outbox = effectiveSnapshot?.outbox.orEmpty()
-    val canSteer = !isOffline
+    val canSteer = ThreadTurnControl.canSteer(
+        isOffline = isOffline,
+        stopPhase = if (isStreaming) runStopPhase else ThreadRunStopPhase.NONE,
+        activeRunId = runBoundaries.lastOrNull { it.finishedAtEpochMs == null }?.runId,
+        itemsNewestFirst = items,
+        modelOverrideRunIds = ThreadLogFactsStore.modelOverrideRunsFor(HostScopedThreadId.parse(threadId).threadId),
+    )
     val effectiveSelection = effectiveSnapshot?.composerSelection ?: ComposerSelection()
-    val effectiveModels = effectiveSnapshot?.availableModels.orEmpty()
     val localCommand = resolveComposerSendIntercept(
         text = draft.draftText,
         attachmentCount = draft.attachments.size,
         usageLimitsOffered = true,
         inThread = true,
         boardOffered = hasBoard,
-        feedbackOffered = isCodexSelection(effectiveSelection, effectiveModels, effectiveSnapshot?.modelLabel.orEmpty()),
     ) != null
     val sendPresentation = resolveComposerSendPresentation(
         running = isStreaming,
         localCommand = localCommand,
         canSteer = canSteer,
         followUpBehavior = followUpBehavior,
-        deliveryDeferred = isOffline || outbox.isNotEmpty(),
+        deliveryDeferred = isOffline || outbox.any { !it.isInternalDelivery },
     )
     val base = ThreadUiState(
         threadId = threadId,

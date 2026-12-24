@@ -4,6 +4,7 @@ import SwiftUI
 /// models, and the effort deck plus dropdowns pinned in the thumb zone (RN `ThreadSettingsModelStage`).
 struct ComposerModelStageView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.composerFavoritesSync) private var stars
     @Binding var state: ComposerPickerState
     /// Nil on the catalog-only route (RN ThreadModelPicker): no way back to the effort stage.
     let onCollapse: (() -> Void)?
@@ -68,16 +69,20 @@ struct ComposerModelStageView: View {
     }
 
     private var providerDock: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 4) {
-                ForEach(state.dockTabs, id: \.self) { tab in
-                    dockTab(tab)
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(state.dockTabs, id: \.self) { tab in
+                        dockTab(tab).id(tab)
+                    }
                 }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 8)
             }
-            .padding(.horizontal, 12)
-            .padding(.bottom, 8)
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            .onAppear { proxy.scrollTo(state.activeTab) }
+            .onChange(of: state.activeTab) { _, tab in withAnimation(.snappy(duration: 0.22)) { proxy.scrollTo(tab) } }
         }
-        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
     }
 
     private func dockTab(_ tab: ComposerProviderTab) -> some View {
@@ -91,9 +96,9 @@ struct ComposerModelStageView: View {
                     Image(systemName: active ? "star.fill" : "star")
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(active ? palette.icon.color : palette.iconMuted.color)
-                case .provider(let provider):
-                    ComposerProviderMark(providerLabel: provider, size: 14)
-                    Text(provider)
+                case .provider(let key):
+                    ComposerProviderMark(account: state.account(for: tab), size: 14, surface: active ? palette.card.color : nil)
+                    Text(state.account(for: tab)?.name ?? key)
                         .font(.system(size: 14, weight: active ? .semibold : .medium))
                         .foregroundStyle(active ? palette.foreground.color : palette.foregroundMuted.color)
                 }
@@ -119,14 +124,27 @@ struct ComposerModelStageView: View {
     private func tabLabel(_ tab: ComposerProviderTab) -> String {
         switch tab {
         case .favorites: return "Favorites"
-        case .provider(let provider): return provider
+        case .provider(let key):
+            guard let account = state.account(for: tab) else { return key }
+            return state.namesAccount(account) ? account.fullLabel : account.name
         }
+    }
+
+    private func isFavorite(_ model: ComposerModelOption) -> Bool { stars?.isFavorite(model) ?? state.isFavorite(model) }
+
+    /// The favorites tab lists starred models only, also when two providers share a model id.
+    private var rows: [ComposerModelOption] {
+        guard state.activeTab == .favorites, state.searchQuery.trimmingCharacters(in: .whitespaces).isEmpty else { return state.visibleModels }
+        return state.visibleModels.filter(isFavorite)
     }
 
     private var heroCard: some View {
         VStack(spacing: 0) {
+            if let account = state.headerAccount {
+                ComposerAccountHeader(account: account, siblings: state.siblings(of: account)) { state.switchAccount(to: $0) }
+            }
             searchLine
-            if state.visibleModels.isEmpty {
+            if rows.isEmpty {
                 Text(state.emptyStateText)
                     .font(.system(size: 14))
                     .foregroundStyle(palette.foregroundMuted.color)
@@ -136,7 +154,7 @@ struct ComposerModelStageView: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(spacing: 0) {
-                            ForEach(state.visibleModels, id: \.selectionKey) { model in
+                            ForEach(rows, id: \.selectionKey) { model in
                                 modelRow(model).id(model.selectionKey)
                             }
                         }
@@ -223,16 +241,20 @@ struct ComposerModelStageView: View {
 
     private func modelRow(_ model: ComposerModelOption) -> some View {
         let selected = state.isSelected(model)
-        let favorite = state.isFavorite(model)
+        let favorite = isFavorite(model)
         let hidden = state.isHidden(model)
         let inert = state.isInert(model)
+        let account = state.rowAccount(for: model)
         return HStack(spacing: 0) {
             Button {
                 state.selectModel(id: model.id, providerInstanceID: model.providerInstanceID)
             } label: {
                 HStack(spacing: 8) {
                     if state.activeTab == .favorites {
-                        ComposerProviderMark(providerLabel: model.providerLabel, size: 15)
+                        ComposerProviderMark(
+                            account: ComposerProviderAccount(model: model), size: 15,
+                            surface: selected ? palette.rowSelected.color : palette.card.color
+                        )
                     }
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 8) {
@@ -241,6 +263,7 @@ struct ComposerModelStageView: View {
                                 .foregroundStyle(inert ? palette.foregroundMuted.color : palette.foreground.color)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
+                            if let account { ComposerAccountPill(account: account, onSelectedRow: selected) }
                             if state.isDefaultModel(model) {
                                 Text("Default")
                                     .font(.system(size: 12))
@@ -281,7 +304,7 @@ struct ComposerModelStageView: View {
                 [
                     model.displayName,
                     model.subtitle,
-                    model.providerLabel,
+                    account?.fullLabel ?? model.providerLabel,
                     state.isDefaultModel(model) ? "Default" : nil,
                     model.isLegacy ? "Legacy" : nil,
                     hidden ? "Hidden" : nil,
@@ -304,7 +327,7 @@ struct ComposerModelStageView: View {
                 .accessibilityLabel("\(hidden ? "Show" : "Hide") model: \(model.providerLabel), \(model.displayName)")
             }
             Button {
-                state.toggleFavorite(modelID: model.id)
+                if stars?.toggle(model, isStarred: favorite) == nil { state.toggleFavorite(modelID: model.id) }
             } label: {
                 Image(systemName: favorite ? "star.fill" : "star")
                     .font(.system(size: 15, weight: .medium))

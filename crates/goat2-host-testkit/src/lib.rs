@@ -152,7 +152,9 @@ static ISOLATE_GIT_BEFORE_MAIN: extern "C" fn() = isolate_git_before_main;
 /// Keeps this process, and every host or goat2-pen it starts, away from the user's Pen node and ssh files:
 /// GOAT2_MANAGED_PEN=off (a test host starts no goat2-pen it finds on the machine), and for the release and the Dev
 /// node a scratch GOAT2_PEN_SSH_DIR and GOAT2_PEN_HOSTKEYS=none (no sshd key of this machine in a test mesh). An
-/// inherited GOAT2_PEN_HOME, which would name the user's node, is removed. A test of a real or fake Pen sets what it
+/// inherited GOAT2_PEN_HOME, which would name the user's node, is removed. The fake Pens of these tests answer as Go's
+/// node, and a host's default is Rust, so GOAT_PEN_IMPL is go unless it is set already: a test of the default passes it
+/// empty, which counts as unset. A test of a real or fake Pen sets what it
 /// needs on its own command.
 ///
 /// Why: a test host found the installed goat2-pen and started it with only GOAT2_PEN_HOME in the test's folder, and
@@ -167,6 +169,9 @@ pub fn isolate_pen() {
         // SAFETY: as in isolate_git_config, the first call runs before main, while the process has one thread.
         unsafe {
             std::env::set_var("GOAT2_MANAGED_PEN", "off");
+            if std::env::var_os("GOAT_PEN_IMPL").is_none() {
+                std::env::set_var("GOAT_PEN_IMPL", "go");
+            }
             for pen in ["GOAT2_PEN", "GOAT2_DEV_PEN"] {
                 std::env::remove_var(format!("{pen}_HOME"));
                 std::env::set_var(format!("{pen}_SSH_DIR"), &ssh);
@@ -192,6 +197,50 @@ extern "C" fn isolate_pen_before_main() {
 )]
 #[cfg_attr(windows, unsafe(link_section = ".CRT$XCU"))]
 static ISOLATE_PEN_BEFORE_MAIN: extern "C" fn() = isolate_pen_before_main;
+
+/// Gives this process, and every host it starts, a secret vault that lives in memory only
+/// (GOAT2_VAULT_BACKEND=ephemeral-memory-only), and removes inherited vault keys. A test of another backend passes it
+/// to ManagedSecretsVault::open_with_backend, or sets the variable on its own command.
+///
+/// Why: the default backend is the system keyring. Tests that open a vault would fill the developer's real macOS
+/// keychain with test keys and raise its dialogs, and would find no keyring at all on headless Linux CI.
+///
+/// Like [isolate_git_config], it already ran before `main` in every test binary that links this crate. `cargo run`
+/// and the packaged host do not link it and keep the real backend.
+pub fn isolate_vault() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // SAFETY: as in isolate_git_config, the first call runs before main, while the process has one thread.
+        unsafe {
+            for name in [
+                "GOAT2_VAULT_KEY_SECRET",
+                "GOAT2_VAULT_PASSPHRASE_SECRET",
+                "GOAT2_KEYCHAIN_MASTER_KEY_HEX",
+                "GOAT2_REQUIRE_OS_KEYCHAIN",
+            ] {
+                std::env::remove_var(name);
+            }
+            std::env::set_var("GOAT2_VAULT_BACKEND", "ephemeral-memory-only");
+        }
+    });
+}
+
+extern "C" fn isolate_vault_before_main() {
+    isolate_vault();
+}
+
+/// Runs [isolate_vault] before `main` (same initializer table as [ISOLATE_GIT_BEFORE_MAIN]).
+#[used]
+#[cfg_attr(
+    any(target_os = "linux", target_os = "android", target_os = "freebsd"),
+    unsafe(link_section = ".init_array")
+)]
+#[cfg_attr(
+    target_vendor = "apple",
+    unsafe(link_section = "__DATA,__mod_init_func")
+)]
+#[cfg_attr(windows, unsafe(link_section = ".CRT$XCU"))]
+static ISOLATE_VAULT_BEFORE_MAIN: extern "C" fn() = isolate_vault_before_main;
 
 extern "C" fn keep_tracing_callsites_before_main() {
     keep_tracing_callsites_live();

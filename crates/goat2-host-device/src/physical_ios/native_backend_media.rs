@@ -144,6 +144,7 @@ impl NativeRustIosBackend {
         } else {
             self.cached_device_id(udid)
         };
+        self.adapter().record_operator_pause(&dev_id);
         self.adapter()
             .privacy_curtain()
             .set_device_curtain(&dev_id, true);
@@ -174,22 +175,22 @@ impl NativeRustIosBackend {
             Some(super::native_backend::DaemonLink::Supervised(d)) if d.is_shared()
         );
         if shared {
-            if alive {
-                match self.adapter().sidecar_transport().resume(&dev_id).await {
-                    Ok(_) | Err(PhoneError::DeviceNotFound(_)) => {}
-                    Err(err) => return Err(map_phone_error(err)),
-                }
-            }
-            let curtain = self.adapter().privacy_curtain();
-            curtain.set_device_curtain(&dev_id, false);
+            self.adapter()
+                .resume_shared_device(&dev_id, alive)
+                .await
+                .map_err(map_phone_error)?;
             if dev_id != udid {
+                let curtain = self.adapter().privacy_curtain();
                 curtain.set_device_curtain(udid, false);
             }
             return Ok(());
         }
         if !alive {
+            self.adapter()
+                .resume_shared_device(&dev_id, alive)
+                .await
+                .map_err(map_phone_error)?;
             let curtain = self.adapter().privacy_curtain();
-            curtain.set_device_curtain(&dev_id, false);
             if dev_id != udid {
                 curtain.set_device_curtain(udid, false);
             }
@@ -239,9 +240,6 @@ impl NativeRustIosBackend {
         let hevc = self.adapter().supports_hevc_stream(&dev_id).await;
         if source == super::InputSource::Agent {
             self.pixel_epoch(&dev_id)?;
-        }
-        if self.requires_video_upgrade(&dev_id) {
-            return Err(PhysicalIosError::UnsupportedIosVersion);
         }
         if hevc == Some(false) {
             return Err(PhysicalIosError::SidecarUnavailable(
@@ -371,7 +369,19 @@ impl NativeRustIosBackend {
             .flatten()
             .find(|v| !v.is_null());
         if b64.is_none() {
+            // A curtain with no other finding holds the picture back; it does not say the phone is
+            // locked. Any lock, password field or secure element keeps the lock answer.
+            let curtain_raised = self.adapter().privacy_curtain().is_active(dev_id)
+                || layers.iter().any(|l| l["privacyCurtainActive"] == true);
+            let secure_found = layers.iter().any(|l| {
+                l["secureScreenDetected"] == true
+                    || l["hasPasswordField"] == true
+                    || !elements_clear_if_present(l, false)
+            });
             match status {
+                Some("secure_screen_active") if curtain_raised && !secure_found => {
+                    return Err(PhysicalIosError::PrivacyCurtainActive);
+                }
                 Some("device_locked" | "secure_screen_active") => {
                     return Err(PhysicalIosError::DeviceLocked);
                 }

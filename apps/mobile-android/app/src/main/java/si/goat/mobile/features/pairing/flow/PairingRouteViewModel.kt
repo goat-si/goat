@@ -36,7 +36,7 @@ private enum class InputSource { QR, PASTE, PEN_FIELD }
 
 /**
  * The state machine of RN `ConnectionsNewRouteScreen` (routes Pair, ConnectionsNew and SettingsEnvironmentNew):
- * scan first, paste, Advanced (Pen link, address and code), the Pen verification flow, the hub choice and the
+ * scan first, paste, Advanced (Pen link), the Pen verification flow, the hub choice and the
  * approval QR hand-off. Comments name the RN lines each step follows.
  */
 class PairingRouteViewModel(
@@ -68,7 +68,9 @@ class PairingRouteViewModel(
     private var dismissedPenLinkKey: String? = null
     private var autoConnectedIdentity: List<String?>? = null
     private var pendingRemoval: CompletableDeferred<Boolean>? = null
+    private var pendingNewKeys: CompletableDeferred<Boolean>? = null
     private var cleared = false
+    private var knowsPenMachines = false
 
     private val penFlow = PairingPenFlow(
         host = host,
@@ -81,6 +83,7 @@ class PairingRouteViewModel(
         isCleared = { cleared },
         clearHubAttempt = ::clearAttempt,
         completeHubPairing = ::completeHubPairing,
+        confirmNewKeys = ::askAboutNewKeys,
     )
 
     private val routePairingUrl: String get() = if (allowDevPrefill) params.pairingUrl?.trim().orEmpty() else ""
@@ -129,7 +132,7 @@ class PairingRouteViewModel(
         _state.update {
             it.copy(
                 intent = intent,
-                copy = pairingScreenCopy(intent),
+                copy = screenCopy(intent, it.isFirstConnection),
                 pairingReady = snapshot.loaded,
                 hostAttached = snapshot.attached,
                 hasAccount = snapshot.hasAccount,
@@ -138,11 +141,27 @@ class PairingRouteViewModel(
                 hubError = if (snapshot.attached) snapshot.hubError else PairingHost.NOT_ATTACHED,
             )
         }
+        decideFirstConnection()
         maybeAutoConnect()
     }
 
+    /** Once for the page: the face of a first connection stays while the machine it greets is being paired. */
+    private fun decideFirstConnection() {
+        if (_state.value.isFirstConnection != null || !connections.loaded || !knowsPenMachines) return
+        _state.update {
+            val isFirst = params.routeFor == null && connections.environments.isEmpty() &&
+                it.penMachines.isEmpty() && it.pendingPenNodeIds.isEmpty()
+            it.copy(isFirstConnection = isFirst, copy = screenCopy(it.intent, isFirst))
+        }
+    }
+
+    /** A link always comes to add a machine. Without one on this phone there is no other, also while the first is paired. */
+    private fun screenCopy(intent: ConnectHubIntent, isFirstConnection: Boolean?): PairingScreenCopy {
+        val hasNoMachine = isFirstConnection ?: (connections.loaded && connections.environments.isEmpty())
+        return pairingScreenCopy(if (hasNoMachine && intent == ConnectHubIntent.ADD_SERVER) ConnectHubIntent.HUB else intent)
+    }
+
     private fun resetForRoute() {
-        val prefill = routePairingUrl.takeIf { it.isNotEmpty() }?.let(PairingInput::parsePairingUrl)
         _state.update {
             it.copy(
                 isSubmitting = false,
@@ -156,9 +175,7 @@ class PairingRouteViewModel(
                 penCodeInput = "",
                 lastPairingCode = null,
                 networkPathNotice = null,
-                penLinkInput = "",
-                hostInput = prefill?.host ?: it.hostInput,
-                codeInput = prefill?.code ?: it.codeInput,
+                penLinkInput = routePairingUrl,
                 advancedExpanded = it.advancedExpanded || params.routeFor != null || routePairingUrl.isNotEmpty(),
                 scanComplete = false,
             )
@@ -289,7 +306,7 @@ class PairingRouteViewModel(
                         // Late frames from the camera are ignored until the person starts another scan.
                         approvalScanParked = true
                         scannerLocked = false
-                        _state.update { it.copy(penError = null, scanComplete = true) }
+                        _state.update { it.copy(penError = null, diagnosis = null, scanComplete = true) }
                         true
                     }
                     is QrApprovalLaunch.Rejected -> reject(launch.rejection)
@@ -299,17 +316,17 @@ class PairingRouteViewModel(
                 val mismatch = classified.channelMismatch
                 if (mismatch != null) {
                     emit(PairingEffect.Haptic(success = false))
-                    _state.update { it.copy(penView = null, penError = formatPenChannelMismatch(mismatch)) }
+                    _state.update { it.copy(penView = null, diagnosis = null, penError = formatPenChannelMismatch(mismatch)) }
                     emit(PairingEffect.RevealTop)
                 } else {
                     _state.update { it.copy(penLinkInput = classified.payload) }
-                    startPenPairing(classified.payload, pastedText = raw.takeIf { source == InputSource.PASTE })
+                    startPenPairing(classified.payload, pastedText = raw.takeIf { source == InputSource.PASTE }, scanned = source == InputSource.QR)
                 }
                 true
             }
             is ClassifiedPairingInput.HubLink -> {
                 scannerLocked = false
-                _state.update { it.copy(hostInput = classified.host, codeInput = classified.code, scanComplete = true) }
+                _state.update { it.copy(scanComplete = true) }
                 scope.launch { connectAndClose(classified.pairingUrl) }
                 true
             }
@@ -319,7 +336,7 @@ class PairingRouteViewModel(
 
     private fun reject(classified: ClassifiedPairingInput): Boolean {
         emit(PairingEffect.Haptic(success = false))
-        _state.update { it.copy(penView = null, penError = formatRejectedPairingInput(classified)) }
+        _state.update { it.copy(penView = null, diagnosis = null, penError = formatRejectedPairingInput(classified)) }
         emit(PairingEffect.RevealTop)
         return false
     }
@@ -333,30 +350,9 @@ class PairingRouteViewModel(
         emit(PairingEffect.RevealManual)
     }
 
-    /** RN `handleHostChange` (lines 619-634). */
-    fun onHostChange(value: String) {
-        _state.update { it.copy(lastEditedManualField = ManualField.HUB) }
-        if (PairingInput.isPenPairingQrPayload(value)) {
-            val trimmed = value.trim()
-            _state.update { it.copy(hostInput = trimmed, codeInput = "") }
-            startPenPairing(trimmed, pastedText = null)
-            return
-        }
-        val pairing = PairingInput.parsePairingUrl(value)
-        _state.update {
-            if (pairing.code.isNotEmpty()) it.copy(hostInput = pairing.host, codeInput = pairing.code) else it.copy(hostInput = value)
-        }
-        clearAttempt()
-    }
-
-    fun onCodeChange(value: String) {
-        _state.update { it.copy(lastEditedManualField = ManualField.HUB, codeInput = value) }
-        clearAttempt()
-    }
-
     /** RN `handlePenLinkChange`: a complete Pen link starts pairing as soon as it is typed or pasted. */
     fun onPenLinkChange(value: String) {
-        _state.update { it.copy(lastEditedManualField = ManualField.PEN, penLinkInput = value, penError = null) }
+        _state.update { it.copy(penLinkInput = value, penError = null, pairingConnectionError = null, diagnosis = null) }
         val classified = PairingInput.classify(value, penChannel)
         if (classified is ClassifiedPairingInput.PenLink && classified.channelMismatch == null) {
             startPenPairing(classified.payload, pastedText = null)
@@ -368,38 +364,16 @@ class PairingRouteViewModel(
         if (trimmed.isNotEmpty()) handleClassifiedInput(trimmed, InputSource.PEN_FIELD)
     }
 
-    /** RN `handleSubmit` (lines 772-794): Connect under Address and Code. */
-    fun onHubSubmit() {
-        val current = _state.value
-        val classifiedHost = PairingInput.classify(current.hostInput, penChannel)
-        if (classifiedHost is ClassifiedPairingInput.PenLink) {
-            startPenPairing(classifiedHost.payload, pastedText = null)
-            return
-        }
-        if (classifiedHost is ClassifiedPairingInput.SasCode && current.codeInput.isBlank()) {
-            _state.update { it.copy(diagnosis = null, pairingConnectionError = formatRejectedPairingInput(classifiedHost)) }
-            return
-        }
-        if (PairingInput.looksLikeGoat2Pairing(current.hostInput, current.codeInput)) {
-            _state.update { it.copy(diagnosis = null, pairingConnectionError = GOAT2_ADDRESS_COPY) }
-            return
-        }
-        scope.launch { connectAndClose(PairingInput.buildPairingUrl(current.hostInput, current.codeInput), manual = true) }
-    }
-
-    /** The header check of an expanded Advanced section submits the field edited last. */
-    fun onHeaderSubmit() = if (_state.value.headerSubmitsPen) onPenLinkSubmit() else onHubSubmit()
-
     private fun clearAttempt() {
         hubAttempt += 1
         submitting = false
         _state.update { it.copy(isSubmitting = false, pairingConnectionError = null, diagnosis = null, completionError = null) }
     }
 
-    // Address and code pairing
+    // A GOAT 1 hub link that was scanned or pasted. The host answers why it cannot pair.
 
     /** RN `connectAndClose` (lines 675-770). */
-    private suspend fun connectAndClose(pairingUrl: String, manual: Boolean = false) {
+    private suspend fun connectAndClose(pairingUrl: String) {
         if (submitting || !connections.loaded) return
         val attempt = ++hubAttempt
         val isCurrent = { hubAttempt == attempt && !cleared }
@@ -415,7 +389,6 @@ class PairingRouteViewModel(
                         it.copy(
                             pairingConnectionError = result.message,
                             diagnosis = result.diagnosis,
-                            advancedExpanded = it.advancedExpanded || manual,
                         )
                     }
                     emit(PairingEffect.Haptic(success = false))
@@ -430,7 +403,7 @@ class PairingRouteViewModel(
             if (error is kotlinx.coroutines.CancellationException) throw error
             if (!isCurrent()) return
             _state.update {
-                it.copy(completionError = error.message ?: SAVE_HUB_FAILED_COPY, advancedExpanded = it.advancedExpanded || manual)
+                it.copy(completionError = error.message ?: SAVE_HUB_FAILED_COPY)
             }
         } finally {
             if (isCurrent()) {
@@ -488,17 +461,40 @@ class PairingRouteViewModel(
     }
 
     fun onDialogDismiss() {
-        if (_state.value.dialog is PairingDialog.RemoveOldHub) onConfirmRemoveOldHub(false) else _state.update { it.copy(dialog = null) }
+        when (_state.value.dialog) {
+            is PairingDialog.RemoveOldHub -> onConfirmRemoveOldHub(false)
+            is PairingDialog.ConfirmedMachineChanged -> onConfirmNewKeys(false)
+            else -> _state.update { it.copy(dialog = null) }
+        }
+    }
+
+    /** Without a clear yes the saved computer keeps its keys. */
+    private suspend fun askAboutNewKeys(machine: String): Boolean {
+        val answer = CompletableDeferred<Boolean>()
+        pendingNewKeys?.complete(false)
+        pendingNewKeys = answer
+        _state.update { it.copy(dialog = PairingDialog.ConfirmedMachineChanged(machine)) }
+        return answer.await()
+    }
+
+    fun onConfirmNewKeys(replace: Boolean) {
+        _state.update { it.copy(dialog = null) }
+        pendingNewKeys?.complete(replace)
+        pendingNewKeys = null
     }
 
     // Pen pairing card
 
-    private fun startPenPairing(input: String, pastedText: String?, confirmedMachine: String? = null) =
-        penFlow.start(input, resumeNodeId = null, pastedText = pastedText, confirmedMachine = confirmedMachine)
+    private fun startPenPairing(input: String, pastedText: String?, confirmedMachine: String? = null, scanned: Boolean = false) =
+        penFlow.start(input, resumeNodeId = null, pastedText = pastedText, confirmedMachine = confirmedMachine, scanned = scanned)
 
     private suspend fun cancelRunningPen() = penFlow.cancelRunning()
 
-    private suspend fun refreshPenMachines() = if (connections.attached) penFlow.refreshMachines() else null
+    private suspend fun refreshPenMachines() {
+        if (!connections.attached || penFlow.refreshMachines() == null) return
+        knowsPenMachines = true
+        decideFirstConnection()
+    }
 
     fun onPenCodeInput(value: String) = _state.update { it.copy(penCodeInput = value) }
 

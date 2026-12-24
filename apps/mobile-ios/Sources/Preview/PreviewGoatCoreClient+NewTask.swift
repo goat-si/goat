@@ -287,7 +287,7 @@ extension PreviewGoatCoreClient {
 
     /// RN `deriveUnsentThreadTitle`, through the one shared rule (`ThreadUnsentTitle`: 72 UTF-16 units).
     static func unsentThreadTitle(text: String, attachmentCount: Int) -> String {
-        ThreadUnsentTitle.derive(ThreadUnsentTitle.Prompt(text: text, attachmentCount: attachmentCount))
+        ThreadUnsentTitle.derive(ThreadUnsentTitle.Prompt(text: ThreadUserMessageText.plain(text), attachmentCount: attachmentCount))
     }
 
     public func newThreadEnqueueStatus(messageId: String) async throws -> GoatThreadRef? {

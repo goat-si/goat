@@ -699,9 +699,91 @@ fn loads_valid_one_password_accounts_from_data_dir_and_skips_invalid_entries() {
     let accounts = load_accounts_from_data_dir(dir.path());
     assert_eq!(
         accounts,
-        HashMap::from([("1password".to_owned(), "team.1password.com".to_owned())])
+        HashMap::from([(
+            "1password".to_owned(),
+            ConfiguredAccount {
+                account: "team.1password.com".to_owned(),
+                vault: None,
+            }
+        )])
     );
 
     std::fs::write(dir.path().join(PROVIDERS_FILE), "not json").unwrap();
     assert!(load_accounts_from_data_dir(dir.path()).is_empty());
+}
+
+fn write_accounts(dir: &tempfile::TempDir, accounts: serde_json::Value) {
+    std::fs::write(dir.path().join(PROVIDERS_FILE), accounts.to_string()).unwrap();
+}
+
+fn from_file(dir: &tempfile::TempDir, run: Arc<FakeRun>) -> OnePasswordReader {
+    let mut reader = OnePasswordReader::from_data_dir(dir.path());
+    reader.run = run;
+    reader
+}
+
+fn last_call(run: &FakeRun) -> Vec<String> {
+    run.calls.lock().unwrap().last().unwrap().1.clone()
+}
+
+#[tokio::test]
+async fn an_account_added_later_is_used_without_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = FakeRun::new(Ok("secret"));
+    let reader = from_file(&dir, run.clone());
+    assert!(reader.read(&reference(REF)).await.is_err());
+    write_accounts(
+        &dir,
+        serde_json::json!({ "1password": { "kind": "one_password", "config": { "account": "a.example", "vault": "Dev" } } }),
+    );
+    reader.read(&reference("op://item/field")).await.unwrap();
+    let call = last_call(&run);
+    assert_eq!(
+        (call[2].as_str(), call[4].as_str()),
+        ("--account=a.example", "op://Dev/item/field")
+    );
+    // A reference with its own vault keeps it, and so does one with a vault from the project.
+    reader.read(&reference(REF)).await.unwrap();
+    assert_eq!(last_call(&run)[4], REF);
+    let options = ReadOptions {
+        one_password_vault: Some("Project".into()),
+        ..ReadOptions::default()
+    };
+    reader
+        .read_with(&reference("op://item/field"), &options)
+        .await
+        .unwrap();
+    assert_eq!(last_call(&run)[4], "op://Project/item/field");
+}
+
+/// Clients sent "1password" whatever the entry was called.
+#[tokio::test]
+async fn the_old_provider_name_means_the_only_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = FakeRun::new(Ok("secret"));
+    let reader = from_file(&dir, run.clone());
+    let account =
+        |name: &str| serde_json::json!({ "kind": "one_password", "config": { "account": name } });
+    write_accounts(&dir, serde_json::json!({ "work": account("w.example") }));
+    reader.read(&reference(REF)).await.unwrap();
+    assert_eq!(last_call(&run)[2], "--account=w.example");
+    let named = |provider: &str| SecretReference {
+        provider: provider.into(),
+        reference: REF.into(),
+    };
+    assert!(reader.read(&named("other")).await.is_err());
+
+    write_accounts(
+        &dir,
+        serde_json::json!({ "work": account("w.example"), "home": account("h.example") }),
+    );
+    assert!(reader.read(&reference(REF)).await.is_err());
+    reader.read(&named("home")).await.unwrap();
+    assert_eq!(last_call(&run)[2], "--account=h.example");
+    write_accounts(
+        &dir,
+        serde_json::json!({ "work": account("w.example"), "1password": account("o.example") }),
+    );
+    reader.read(&reference(REF)).await.unwrap();
+    assert_eq!(last_call(&run)[2], "--account=o.example");
 }

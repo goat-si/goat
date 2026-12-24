@@ -15,6 +15,7 @@ pub(super) fn tab_call_action(method: TabMethod) -> Option<AgentCursorAction> {
         | TabMethod::Analyze
         | TabMethod::WaitFor
         | TabMethod::WaitForFunction
+        | TabMethod::DomSettle
         | TabMethod::VerifyState
         | TabMethod::Status
         | TabMethod::Logs
@@ -500,6 +501,7 @@ mod cursor_meta_tests {
                 url_stale: false,
                 viewport: None,
                 screenshot_viewport: None,
+                shots: std::collections::VecDeque::new(),
                 element_centers: HashMap::new(),
                 element_bounds: HashMap::new(),
                 last_point: None,

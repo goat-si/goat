@@ -208,7 +208,7 @@ const LONG_ANSWERS = [
   `NO_REPLY\n${"Here is the real answer after all. ".repeat(3000)}`,
 ];
 
-// The hot callers (client-runtime threadDetail.ts / threadMethod.ts, web BotChat.tsx) run the hold on every streamed
+// The hot callers (web BotChat.tsx) run the hold on every streamed
 // delta, so an ordinary answer must be rejected after bounded work on its start. Counts per-character steps and
 // whole-text string operations through spies restored after each measurement; no timing.
 function measureHoldWork(text: string): { held: boolean; steps: number; wholeTextOps: number } {

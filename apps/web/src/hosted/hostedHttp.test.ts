@@ -22,6 +22,7 @@ const hangingFetches: Array<() => void> = [];
 
 async function flushTasks(rounds = 4): Promise<void> {
   for (let i = 0; i < rounds; i += 1) {
+    // discipline-allow: test-fixed-sleep 0 ms: flushes queued macrotasks, no child process or deadline
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
   }
 }

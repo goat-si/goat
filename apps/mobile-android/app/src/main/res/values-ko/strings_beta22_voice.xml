@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b22_voice_privacy_title">첫 통화를 시작하기 전에</string>
+    <string name="b22_voice_privacy_thread">말씀하신 음성과 이 스레드의 최근 메시지가 음성 서비스에 공유돼요. 말씀하신 내용이 채팅으로 전송될 수 있어요.</string>
+    <string name="b22_voice_privacy_bot">음성 서비스에 최근 대화 내용을 공유해요. 말씀하신 내용이 이 채팅에 바로 전송될 수 있어요.</string>
+    <string name="b22_voice_start_call">통화 시작</string>
+    <string name="b22_voice_not_now">나중에</string>
+    <string name="b22_voice_close">닫기</string>
+    <string name="b22_voice_call_again">다시 통화</string>
+    <string name="b22_voice_call_ended">통화 종료 · %1$s</string>
+    <string name="b22_voice_nothing_said">이 통화에서는 나눈 대화가 없어요.</string>
+    <string name="b22_voice_open_thread">스레드 열기</string>
+    <string name="b22_voice_open_settings">설정 열기</string>
+    <string name="b22_voice_type">입력</string>
+    <string name="b22_voice_type_hint">통화에 글로 입력</string>
+    <string name="b22_voice_send">보내기</string>
+    <string name="b22_voice_stop_typing">입력 닫기</string>
+    <string name="b22_voice_type_failed">보내지 못했어요. 다시 시도해 주세요.</string>
+    <string name="b22_voice_viewing">지금 보고 있는 대화: %1$s</string>
+    <string name="b22_voice_move_here">여기로 통화 옮기기</string>
+    <string name="b22_voice_headset_lost">헤드셋 연결이 끊겨 마이크를 껐어요</string>
+    <string name="b22_voice_use_speaker">스피커로 듣기</string>
+    <string name="b22_voice_use_earpiece">수화기로 듣기</string>
+    <string name="b22_voice_use_headset">헤드셋으로 듣기</string>
+    <string name="b22_voice_dictation_has_mic">받아쓰기가 마이크를 쓰고 있어요. 받아쓰기를 마친 뒤 통화를 시작해 주세요.</string>
+    <string name="b22_voice_call_has_mic">음성 대화가 마이크를 쓰고 있어요. 통화를 종료하면 받아쓸 수 있어요.</string>
+    <string name="b22_voice_dictation_controls">받아쓰기 컨트롤</string>
+</resources>

@@ -4,12 +4,37 @@
 use super::*;
 
 impl Providers {
+    /// The latest published list (`None` before the first probes finished), copied.
+    pub fn current(&self) -> ProviderList {
+        #[cfg(any(test, feature = "test-support"))]
+        self.list_copies
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.list.borrow().clone()
+    }
+
+    /// Reads the latest published list in place. [Self::publish] writes the list while it holds the
+    /// providers state, so `read` must not call back into these providers: it would wait for that
+    /// state while the publish waits for `read`.
+    pub fn with_current<R>(&self, read: impl FnOnce(Option<&[ServerProviderEntry]>) -> R) -> R {
+        read(self.list.borrow().as_deref())
+    }
+
+    /// How often the list was copied since the last call.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn take_list_copies(&self) -> usize {
+        self.list_copies
+            .swap(0, std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Rebuild the list and push it when it changed. Built and sent under the state lock, so
     /// an older list never replaces a newer one. Nothing is published before the first list
     /// has a row for every listed instance.
     pub fn publish(&self, host: &dyn ProvidersHost) {
-        let state = self.state.lock().expect("providers");
-        self.publish_locked(host, &state);
+        {
+            let state = self.state.lock().expect("providers");
+            self.publish_locked(host, &state);
+        }
+        self.save_account_health();
     }
 
     /// [Providers::publish] with the state the caller already holds.
@@ -144,6 +169,7 @@ impl Providers {
         links: &[crate::SigninLink],
     ) -> Vec<ServerProviderEntry> {
         let mut out = Vec::new();
+        let settings = self.listing_settings();
         for instance in &state.instances {
             if !valid_instance_id(&instance.instance_id) {
                 continue; // Kept in the file, never listed or given a home.
@@ -301,10 +327,12 @@ impl Providers {
             {
                 probe.auth.can_logout = Some(true);
             }
+            let account_health = self.listed_health(state, &settings, instance, &probe.auth);
             let usage = wire_usage_in(state, &instance.instance_id, &instance.driver, &probe);
             let install = (state.installs.get(&instance.driver).cloned())
                 .or_else(|| self.managed_install_state(instance, &probe));
             out.push(ServerProviderEntry {
+                account_health,
                 show_interaction_mode_toggle: plan_mode.supported,
                 plan_mode,
                 workspace_snapshots,
@@ -389,6 +417,10 @@ impl Providers {
                         None
                     }
                 },
+                auto_compact_window: settings::auto_compact_window_of(
+                    &instance.driver,
+                    &instance.config,
+                ),
             });
         }
         out

@@ -85,7 +85,7 @@ class HomeTabsParityRobolectricTest {
         ui.click("Cancel search")
 
         // 4. Inbox tab Grouped & Focus modes (Screenshots 5 & 6)
-        ui.click("Inbox, 2 waiting")
+        ui.click("Inbox, 5 waiting")
         ui.assertShows("5 need you")
         ui.assertShows("Grouped")
         ui.assertShows("Focus")

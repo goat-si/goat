@@ -14,7 +14,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.colorspace.ColorSpaces
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
@@ -29,16 +28,21 @@ import si.goat.mobile.core.auth.AppPreferences
 import si.goat.mobile.core.auth.AppThemeMode
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.designsystem.theme.GoatAccessibilityColorsStore
 import si.goat.mobile.designsystem.theme.GoatColorTokens
+import si.goat.mobile.designsystem.theme.GoatMarkTheme
 import si.goat.mobile.designsystem.theme.GoatThemePaletteId
 import si.goat.mobile.designsystem.theme.GoatThemePalettes
 import si.goat.mobile.designsystem.theme.LocalGoatColors
+import si.goat.mobile.designsystem.theme.LocalGoatMarks
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.SettingsColorScheme
 import si.goat.mobile.features.settings.SettingsLiveSubscriptionStore
 import si.goat.mobile.features.settings.SettingsLocalPrefsStore
 import si.goat.mobile.features.settings.SettingsSuiteSnapshot
 import si.goat.mobile.features.settings.SettingsThemePalette
+import si.goat.mobile.features.threads.list.LocalThreadRowSlots
+import si.goat.mobile.features.threads.list.ThreadRowSlots
 
 /**
  * The app's own theme preferences (AppPreferences), which MainActivity themes the running app from. RN keeps
@@ -205,14 +209,28 @@ internal fun ComputerThemedApp(client: GoatCoreClient, preferences: AppPreferenc
     val phoneHasOwnTheme = preferences.activeThemeId(darkTheme) != AppPreferences.DEFAULT_THEME_ID ||
         preferences.isMaterialYouActive(darkTheme, Build.VERSION.SDK_INT)
     val tokens = remember(appearance, darkTheme, phoneHasOwnTheme) { computerThemeTokens(appearance, darkTheme, phoneHasOwnTheme) }
-    val colors = tokens ?: LocalGoatColors.current
-    CompositionLocalProvider(LocalGoatColors provides colors, LocalContentColor provides colors.foreground) {
+    val accessibility by remember(context) { GoatAccessibilityColorsStore.attach(context) }.collectAsStateWithLifecycle()
+    // The phone's own theme below already carries the reader's color choices; a computer's theme gets them here.
+    val shown = remember(tokens, accessibility) { tokens?.let(accessibility::applyTo) }
+    val colors = shown ?: LocalGoatColors.current
+    val marks = remember(appearance, darkTheme) { GoatMarkTheme.decode(selectedCustomTheme(appearance), darkTheme, ::safeThemeColor) }
+    val rowSlots = remember(appearance) { ThreadRowSlots.from(appearance?.optJSONObject("layout")?.opt("sidebarRowSlots")) }
+    CompositionLocalProvider(
+        LocalGoatColors provides colors, LocalContentColor provides colors.foreground,
+        LocalGoatMarks provides marks, LocalThreadRowSlots provides rowSlots,
+    ) {
         MaterialTheme(
-            colorScheme = tokens?.toMaterialColorScheme() ?: MaterialTheme.colorScheme,
+            colorScheme = shown?.toMaterialColorScheme() ?: MaterialTheme.colorScheme,
             typography = MaterialTheme.typography,
             content = content,
         )
     }
+}
+
+/** The custom theme of an appearance while it is the selected one. */
+internal fun selectedCustomTheme(appearance: JSONObject?): JSONObject? {
+    val themeId = (appearance?.opt("themeId") as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return appearance.optJSONObject("environmentTheme")?.takeIf { it.optString("id") == themeId }
 }
 
 /**
@@ -241,11 +259,16 @@ private fun customThemeTokens(colors: JSONObject, darkTheme: Boolean): GoatColor
     val canvas = role("canvas", base.screen)
     val surface = role("surface", if (darkTheme) base.card else base.screen, canvas)
     val raised = role("surfaceRaised", if (darkTheme) base.groupedCard else base.card, canvas)
-    val border = role("border", base.border, canvas)
-    val screen = if (darkTheme) canvas else surface
-    val card = if (darkTheme) surface else raised
-    val grouped = if (darkTheme) raised else lerp(surface, border, 0.25f)
-    val surfaces = listOf(screen, card, grouped)
+    val wantedBorder = role("border", base.border, canvas)
+    val wanted = listOf(
+        if (darkTheme) canvas else surface, if (darkTheme) surface else raised,
+        if (darkTheme) raised else lerp(surface, wantedBorder, 0.25f),
+    )
+    // The theme's own surfaces can be so far apart that no text can be read on all of them (iOS HostThemeColors).
+    val isReadable = listOf(Color.Black, Color.White).any { ink -> wanted.all { contrast(ink, it) >= MIN_TEXT_CONTRAST } }
+    val surfaces = if (isReadable) wanted else listOf(base.screen, base.card, base.groupedCard)
+    val (screen, card, grouped) = surfaces
+    val border = if (isReadable) wantedBorder else base.border
     fun ink(name: String, fallback: Color) = readableOn(role(name, fallback, screen), surfaces, fallback)
     val text = ink("text", base.foreground)
     val muted = ink("textMuted", base.foregroundMuted)
@@ -271,13 +294,7 @@ private fun customThemeTokens(colors: JSONObject, darkTheme: Boolean): GoatColor
     )
 }
 
-private const val MIN_TEXT_CONTRAST = 4.5f
 private val APPEARANCE_RETRY_MS = listOf(0L, 2_000L, 10_000L)
-
-private fun contrast(a: Color, b: Color): Float {
-    val (x, y) = a.luminance() to b.luminance()
-    return (maxOf(x, y) + 0.05f) / (minOf(x, y) + 0.05f)
-}
 
 /** [wanted] when it is readable on every surface, else the most readable of the stock ink, black and white. */
 private fun readableOn(wanted: Color, surfaces: List<Color>, stock: Color): Color {

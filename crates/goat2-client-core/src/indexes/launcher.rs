@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/cardSync.ts
 //! Where launcher threads live, over the held cards: `makeLauncherOwnerIndex` in `packages/goat2-client/src/cardSync.ts`.
 //!
 //! The TypeScript index builds itself from the live card map on its first question and is then kept by `add` /

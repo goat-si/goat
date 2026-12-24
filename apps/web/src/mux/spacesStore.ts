@@ -2,7 +2,7 @@
 // the debounced auto-naming, the 6-second Undo after a dissolve and the 8-Space cap notice. Timers and storage are
 // injected so tests drive them; the app uses createBrowserSpacesStore().
 import { useSyncExternalStore } from "react";
-import { equalizeSplitPanes, parseMuxLayout, toggleMaximizePane, updateSplitWeights, type MuxLayoutState } from "@goat2/client";
+import { equalizeSplitPanes, movePane, parseMuxLayout, toggleMaximizePane, updateSplitWeights, type MuxLayoutState } from "@goat2/client";
 import {
   activateSpace,
   detachPane,
@@ -34,6 +34,7 @@ import {
 } from "./spaces.ts";
 
 import { SPACES_STORAGE_KEY } from "./spacesStorageKey.ts";
+import { asRecord as record } from "~/lib/records.ts";
 
 export { SPACES_STORAGE_KEY };
 export const SPACES_SCHEMA = "goat.spaces";
@@ -64,10 +65,6 @@ export function serializeSpaces(state: SpacesState): string {
       lastFocusedAt: space.lastFocusedAt,
     })),
   });
-}
-
-function record(value: unknown): Record<string, unknown> | null {
-  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
 
 function parseSpace(value: unknown): MuxSpace | null {
@@ -267,6 +264,8 @@ export function createSpacesStore(deps: SpacesStoreDeps) {
     rename(spaceId: string, name: string) { update((s) => renameSpace(s, spaceId, name)); },
     updateLayout,
     toggleZoom(spaceId: string, paneId?: string) { updateLayout(spaceId, (layout) => toggleMaximizePane(layout, paneId)); },
+    /** Two panes trade places; the first keeps the focus. */
+    swapPanes(spaceId: string, paneId: string, otherId: string) { updateLayout(spaceId, (layout) => movePane(layout, paneId, otherId, "center").state); },
     equalize(spaceId: string) { updateLayout(spaceId, (layout) => equalizeSplitPanes(layout)); },
     setSplitWeights(spaceId: string, splitId: string, weights: readonly number[]) {
       updateLayout(spaceId, (layout) => updateSplitWeights(layout, splitId, weights));

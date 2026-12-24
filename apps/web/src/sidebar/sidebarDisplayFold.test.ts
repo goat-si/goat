@@ -1,8 +1,8 @@
 import { expect, it, vi } from "vitest";
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
-import { foldedUnseenUnder, launchAncestorKeys } from "@goat2/client-runtime/state/launch-fold";
-import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
-import { resolveThreadPriorityRank } from "@goat2/client-runtime/state/thread-list-priority";
+import { foldedUnseenUnder, launchAncestorKeys } from "@goat2/client/runtime/state/launchFold";
+import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
+import { resolveThreadPriorityRank } from "@goat2/client/runtime/state/threadListPriority";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { blankCard } from "../host/fakeHost.ts";
 import { threadKey } from "../host/threadIdentity.ts";

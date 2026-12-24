@@ -5,7 +5,7 @@
 // Pure, deterministic, zero DOM/IO dependencies.
 import type { MentionLatchRecord, MentionUsageMetadata } from "./composerCatalogTypes.ts";
 
-export type MentionKind = "capability" | "skill" | "app" | "window" | "tab" | "thread" | "file" | "model";
+export type MentionKind = "bot" | "capability" | "skill" | "app" | "window" | "tab" | "thread" | "file" | "model";
 
 export type TextMatchTier =
   | "none"
@@ -92,6 +92,7 @@ export interface RankMentionsOptions {
 
 /** Kind priors (K). */
 export const KIND_PRIOR: Readonly<Record<MentionKind, number>> = {
+  bot: 7,
   capability: 7,
   skill: 6,
   app: 4,
@@ -104,6 +105,7 @@ export const KIND_PRIOR: Readonly<Record<MentionKind, number>> = {
 
 /** Frecency half-lives in days (h). */
 export const FRECENCY_HALF_LIFE_DAYS: Readonly<Record<MentionKind, number>> = {
+  bot: 30,
   capability: 30,
   window: 1,
   tab: 1,
@@ -971,20 +973,4 @@ export function rankMentions<T>(
   });
 
   return ranked;
-}
-
-/**
- * Legacy GOAT 1 alphabetical prefix filter retained for explicit regression comparison tests.
- */
-export function rankMentionsV1Legacy<T>(
-  candidates: ReadonlyArray<RankingCandidate<T>>,
-  rawQuery: string,
-): RankingCandidate<T>[] {
-  const q = rawQuery.trim().toLowerCase();
-  if (!q) {
-    return [...candidates].sort((a, b) => a.primary.localeCompare(b.primary));
-  }
-  return candidates
-    .filter((c) => c.primary.toLowerCase().startsWith(q))
-    .sort((a, b) => a.primary.localeCompare(b.primary));
 }

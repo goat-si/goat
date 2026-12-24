@@ -15,22 +15,31 @@ func inboxBodyShowsPausedLine(presentation: InboxBodyPresentation) -> Bool {
 }
 
 /// Expanded row bodies for the five RN kinds (`InboxTabScreen.tsx` accordion).
-struct InboxExpandedBody: View {
+struct InboxRequestCard: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     @Bindable var viewModel: InboxViewModel
+    /// The request as it can be answered now (`InboxViewModel.presented`).
     let item: InboxDecisionItem
+    let access: InboxRequestAccess
     let queue: [InboxDecisionItem]
     let routes: InboxRoutes
     let client: any GoatCoreClientProtocol
     let onRefresh: @MainActor () async -> Void
     let onOpenThread: () -> Void
+    let onRetry: () -> Void
     var presentation: InboxBodyPresentation = .row
 
     var body: some View {
         // A tight height must not shorten the text: the command under approval has to stay readable in full.
         card.fixedSize(horizontal: false, vertical: true)
     }
+
+    private var copyLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+
+    private func localized(_ english: GoatL10nSourceText) -> String { GoatL10n.sourceText(english, locale: copyLocale) }
+
+    private var links: InboxMarkdownLinks { InboxMarkdownLinks(routes: routes, threadID: item.threadID, machineID: item.machineID) }
 
     @ViewBuilder
     private var card: some View {
@@ -57,33 +66,35 @@ struct InboxExpandedBody: View {
         VStack(alignment: .leading, spacing: 12) {
             // Focus shows parent and escalation lines above the card (InboxFocusView); rows show them inside.
             if presentation == .row, let parent = item.parentTitle, !parent.isEmpty {
-                Text("Asked by an agent in \(parent)")
+                Text(InboxRequestCopy.askedBy(parent, copyLocale))
                     .goatScaledFont(size: 12)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
             if presentation == .row, item.routedToParent {
-                Text("\(item.parentTitle ?? "Its parent agent") is handling this first. You can still answer.")
+                Text(InboxRequestCopy.handledFirst(by: item.parentTitle, copyLocale))
                     .goatScaledFont(size: 12)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
             if presentation == .row, let escalation = item.escalation {
-                Text("Handed to you by \(escalation.by): \(escalation.reason)")
+                Text(InboxRequestCopy.handedOver(by: escalation.by, reason: escalation.reason, copyLocale))
                     .goatScaledFont(size: 12)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
             if item.isPaused, inboxBodyShowsPausedLine(presentation: presentation) {
                 // RN "Checking this decision before you answer." (InboxTabScreen.tsx:983-987).
-                Text("Checking this decision before you answer.")
+                Text(InboxRequestCopy.checking(copyLocale))
                     .goatScaledFont(size: 14)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
-            switch item.kind {
+            if access.state != .ready {
+                InboxRequestStatusView(item: item, access: access, showsTitle: presentation != .row, onRetry: onRetry)
+            } else { switch item.kind {
             case .approval:
                 approvalBody
             case .userInput:
                 if presentation == .decisions {
                     // RN DecisionsRouteScreen.tsx:365 wraps questions in "Fill in the pending answers".
-                    Text("Fill in the pending answers")
+                    Text(localized("Fill in the pending answers"))
                         .goatScaledFont(size: 18, weight: .bold)
                         .foregroundStyle(palette.foreground.color)
                 } else if presentation == .focus {
@@ -94,18 +105,20 @@ struct InboxExpandedBody: View {
                 }
                 questionBody
             case .decision:
-                decisionBody
+                // A decision without choices is answered in words.
+                if item.decision?.options.isEmpty == true, !item.questions.isEmpty { questionBody } else { decisionBody }
             case .secret:
                 secretBody
             case .handoff:
                 handoffBody
-            }
+            } }
             if presentation == .row, let error = viewModel.itemErrors[item.id] {
                 Text(error)
                     .goatScaledFont(size: 12)
                     .foregroundStyle(palette.danger.color)
             }
-            if presentation == .row {
+            // A secret's own button opens the thread already.
+            if presentation == .row, item.kind != .secret || routes.answerSecretRequest == nil {
                 // RN secondary text link (InboxTabScreen.tsx:1574-1584); Focus has its own Open thread button.
                 Button(action: onOpenThread) {
                     Text(GoatL10n.string(.threadsOpen, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
@@ -199,7 +212,7 @@ struct InboxExpandedBody: View {
                 }
                 if presentation != .row {
                     Task {
-                        if await viewModel.respondApprovalNow(item: item, action: action, client: client) {
+                        if await viewModel.respondApprovalNow(item: item, action: action, client: client, shown: access.requestID) {
                             await onRefresh()
                         }
                     }
@@ -209,16 +222,17 @@ struct InboxExpandedBody: View {
                         action: action,
                         queue: queue,
                         client: client,
+                        shown: access.requestID,
                         onCommitted: onRefresh
                     )
                 }
             }
             if presentation != .row, viewModel.inFlightItemIDs.contains(item.id) {
-                Text("Waiting for thread update…")
+                Text(InboxRequestCopy.waiting(copyLocale))
                     .goatScaledFont(size: 12)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
-            cannotOperateNote("This connection cannot respond to approvals.")
+            cannotOperateNote
         }
     }
 
@@ -228,21 +242,19 @@ struct InboxExpandedBody: View {
         return VStack(alignment: .leading, spacing: 12) {
             ForEach(item.questions) { question in
                 VStack(alignment: .leading, spacing: 8) {
-                    if let header = question.header, !header.isEmpty {
+                    if let header = InboxRequestCopy.header(of: question, copyLocale), !header.isEmpty {
                         Text(header)
                             .goatScaledFont(size: 12, weight: .medium)
                             .foregroundStyle(palette.foregroundMuted.color)
                     }
-                    Text(question.question)
-                        .goatScaledFont(size: 14)
-                        .foregroundStyle(palette.foreground.color)
+                    InboxMarkdownText(markdown: question.question, links: links)
                     if canAnswer {
                         ForEach(Array(question.options.enumerated()), id: \.offset) { _, option in
                             questionOption(question: question, option: option)
                         }
                         if question.allowsCustomAnswer {
                             InboxCustomAnswerField(
-                                placeholder: "Or type a custom answer",
+                                placeholder: localized("Or type a custom answer"),
                                 text: customBinding(question),
                                 isDisabled: questionControlsDisabled
                             )
@@ -252,17 +264,48 @@ struct InboxExpandedBody: View {
             }
             if canAnswer {
                 InboxSubmitPill(
-                    title: waitingTitle(idle: "Submit answers"),
-                    isEnabled: hasAnswer && !questionControlsDisabled
-                ) {
-                    Task {
-                        if await viewModel.submitAnswers(item: item, routes: routes) {
-                            await onRefresh()
+                    title: waitingTitle(idle: InboxRequestCopy.submitAnswers(copyLocale), busy: InboxRequestCopy.waiting(copyLocale)),
+                    isEnabled: hasAnswer && !questionControlsDisabled,
+                    action: submitAnswers
+                )
+                if viewModel.canDismiss(item, client: client) {
+                    Button {
+                        Task {
+                            if await viewModel.dismissQuestion(item: item, using: client, shown: access.requestID) { await onRefresh() }
                         }
+                    } label: {
+                        Text(GoatL10n.sourceText("Dismiss without answering", ko: "답변하지 않고 닫기", locale: copyLocale))
+                            .goatScaledFont(size: 14, weight: .medium)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .disabled(questionControlsDisabled)
                 }
-                cannotOperateNote("This connection cannot submit answers.")
+                cannotOperateNote
             }
+        }
+        .modifier(SecretTextWarning(
+            scope: SecretAnswerText.scope(item.id, in: "inbox"),
+            text: {
+                inboxAnswerPayload(for: item, selections: viewModel.questionSelections, customAnswers: viewModel.customAnswers)
+                    .map(SecretAnswerText.joined) ?? ""
+            },
+            onHide: {
+                for question in item.questions {
+                    let key = InboxViewModel.draftKey(itemID: item.id, questionID: question.id)
+                    viewModel.customAnswers[key] = viewModel.customAnswers[key].map(SecretAnswerText.withoutKeys)
+                }
+            },
+            onSend: submitAnswers
+        ))
+    }
+
+    private func submitAnswers() {
+        let shown = access.requestID
+        Task {
+            if await viewModel.submitAnswers(item: item, routes: routes, shown: shown) { await onRefresh() }
         }
     }
 
@@ -274,16 +317,14 @@ struct InboxExpandedBody: View {
                 .goatScaledFont(size: 17, weight: .bold)
                 .foregroundStyle(palette.foreground.color)
             if let context = decision?.context, !context.isEmpty {
-                Text(context)
-                    .goatScaledFont(size: 14)
-                    .foregroundStyle(palette.foregroundMuted.color)
+                InboxMarkdownText(markdown: context, isMuted: true, links: links)
             }
             ForEach(decision?.options ?? []) { option in
                 let isSelected = selected == option.id
                 Button {
                     viewModel.decisionOptionIDs[item.id] = option.id
                 } label: {
-                    Text(option.label + (decision?.recommendedOptionID == option.id ? " (recommended)" : ""))
+                    Text(decision?.recommendedOptionID == option.id ? localized("\(option.label) (recommended)") : option.label)
                         .goatScaledFont(size: 14, weight: .medium)
                         .foregroundStyle(isSelected ? palette.primaryForeground.color : palette.foreground.color)
                         .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
@@ -300,25 +341,25 @@ struct InboxExpandedBody: View {
                     .foregroundStyle(palette.foregroundMuted.color)
             }
             InboxSubmitPill(
-                title: waitingTitle(idle: "Submit decision", busy: "Waiting for the decision to update…"),
+                title: waitingTitle(idle: localized("Submit decision"), busy: localized("Waiting for the decision to update…")),
                 isEnabled: selected != nil && item.canOperate && !item.isPaused && !viewModel.inFlightItemIDs.contains(item.id)
             ) {
                 Task {
-                    if await viewModel.submitDecision(item: item, using: client) {
+                    if await viewModel.submitDecision(item: item, using: client, shown: access.requestID) {
                         await onRefresh()
                     }
                 }
             }
-            cannotOperateNote("This connection cannot answer decisions.")
+            cannotOperateNote
         }
     }
 
-    /// RN shows why the controls are off only when the connection cannot operate and the request is not paused
+    /// Shown only when the computer said that this phone may not operate, and the request is not paused
     /// (InboxTabScreen.tsx:1452-1456,1472-1476,1544-1548).
     @ViewBuilder
-    private func cannotOperateNote(_ text: String) -> some View {
-        if !item.canOperate && !item.isPaused {
-            Text(text)
+    private var cannotOperateNote: some View {
+        if access.isPermissionMissing && !item.isPaused {
+            Text(InboxRequestCopy.noPermission(item.kind, copyLocale))
                 .goatScaledFont(size: 12)
                 .foregroundStyle(palette.foregroundMuted.color)
         }
@@ -328,7 +369,7 @@ struct InboxExpandedBody: View {
         let secret = item.secret
         let secretDisabled = !item.canOperate || item.isPaused || viewModel.inFlightItemIDs.contains(item.id)
         return VStack(alignment: .leading, spacing: 12) {
-            Text(secret?.label ?? "Secret")
+            Text(secret?.label ?? localized("Secret"))
                 .goatScaledFont(size: 16, weight: .bold)
                 .foregroundStyle(palette.foreground.color)
             if let reason = secret?.reason, !reason.isEmpty {
@@ -336,21 +377,9 @@ struct InboxExpandedBody: View {
                     .goatScaledFont(size: 14)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
-            // The form appears only when the secret answer call exists (P4S3-07).
+            // The value is typed in the thread only, where its site and connection are checked.
             if routes.answerSecretRequest != nil {
-            secretFields(secret)
-                .disabled(secretDisabled)
-            // RN disables Save securely until the reply is complete (SecretRequestCard.tsx:288-304).
-            InboxSubmitPill(
-                title: waitingTitle(idle: "Save securely", busy: "Saving…"),
-                isEnabled: viewModel.canSaveSecret(item) && !secretDisabled
-            ) {
-                Task {
-                    if await viewModel.submitSecret(item: item, routes: routes, declined: false) {
-                        await onRefresh()
-                    }
-                }
-            }
+            SecretInboxThreadNote(openThread: onOpenThread)
             // RN footer row: shield + privacy note, then the text Decline button (SecretRequestCard.tsx:321-344).
             HStack(spacing: 8) {
                 HStack(spacing: 6) {
@@ -366,12 +395,12 @@ struct InboxExpandedBody: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Button {
                     Task {
-                        if await viewModel.submitSecret(item: item, routes: routes, declined: true) {
+                        if await viewModel.submitSecret(item: item, routes: routes, declined: true, shown: access.requestID) {
                             await onRefresh()
                         }
                     }
                 } label: {
-                    Text("Decline")
+                    Text(localized("Decline"))
                         .goatScaledFont(size: 14, weight: .medium)
                         .foregroundStyle(palette.foreground.color)
                         .frame(minHeight: GoatTokens.Layout.minTouchTarget)
@@ -379,7 +408,7 @@ struct InboxExpandedBody: View {
                 .buttonStyle(.plain)
                 .disabled(secretDisabled)
             }
-            cannotOperateNote("This connection cannot respond to secret requests.")
+            cannotOperateNote
             }
         }
     }
@@ -387,13 +416,7 @@ struct InboxExpandedBody: View {
     private var handoffBody: some View {
         let handoff = item.handoff
         let handoffDisabled = !item.canOperate || item.isPaused || viewModel.inFlightItemIDs.contains(item.id)
-        let meta: String = {
-            switch handoff?.target {
-            case .desktop: return "Desktop · \(handoff?.stateLabel ?? "")"
-            case .browser: return "Browser · \(handoff?.stateLabel ?? "")"
-            default: return "\(handoff?.kindLabel ?? "Handoff") · \(handoff?.stateLabel ?? "")"
-            }
-        }()
+        let meta = handoff?.metaLabel(copyLocale) ?? ""
         return VStack(alignment: .leading, spacing: 12) {
             Text(handoff?.title ?? item.title)
                 .goatScaledFont(size: 16, weight: .bold)
@@ -419,7 +442,7 @@ struct InboxExpandedBody: View {
                     },
                     onComplete: {
                         Task {
-                            if await viewModel.respondHandoff(item: item, response: .complete, routes: routes) {
+                            if await viewModel.respondHandoff(item: item, response: .complete, routes: routes, shown: access.requestID) {
                                 await onRefresh()
                             }
                         }
@@ -428,36 +451,36 @@ struct InboxExpandedBody: View {
             } else {
                 if handoff?.target == .desktop || handoff?.target == .browser {
                     Text(handoff?.target == .desktop
-                        ? "Finish this step on the computer running GOAT, then confirm below."
-                        : "Finish this step in the agent's browser tab, then confirm below.")
+                        ? localized("Finish this step on the computer running GOAT, then confirm below.")
+                        : localized("Finish this step in the agent's browser tab, then confirm below."))
                         .goatScaledFont(size: 12)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
                 InboxSubmitPill(
-                    title: waitingTitle(idle: "Review request", busy: "Opening…"),
+                    title: waitingTitle(idle: localized("Review request"), busy: localized("Opening…")),
                     isEnabled: !handoffDisabled
                 ) {
-                    Task { _ = await viewModel.openHandoff(item: item, routes: routes) }
+                    Task { _ = await viewModel.openHandoff(item: item, routes: routes, shown: access.requestID) }
                 }
             }
             // RN renders Decline and Cancel request as primary buttons too (HumanHandoffCard.tsx:429-446).
-            InboxSubmitPill(title: "Decline", isEnabled: !handoffDisabled) {
+            InboxSubmitPill(title: localized("Decline"), isEnabled: !handoffDisabled) {
                 Task {
-                    if await viewModel.respondHandoff(item: item, response: .decline, routes: routes) {
+                    if await viewModel.respondHandoff(item: item, response: .decline, routes: routes, shown: access.requestID) {
                         await onRefresh()
                     }
                 }
             }
             if handoff?.canCancel == true {
-                InboxSubmitPill(title: "Cancel request", isEnabled: !handoffDisabled) {
+                InboxSubmitPill(title: localized("Cancel request"), isEnabled: !handoffDisabled) {
                     Task {
-                        if await viewModel.respondHandoff(item: item, response: .cancel, routes: routes) {
+                        if await viewModel.respondHandoff(item: item, response: .cancel, routes: routes, shown: access.requestID) {
                             await onRefresh()
                         }
                     }
                 }
             }
-            cannotOperateNote("This connection cannot respond to handoffs.")
+            cannotOperateNote
             }
         }
     }
@@ -471,7 +494,7 @@ struct InboxExpandedBody: View {
         inboxQuestionControlsDisabled(item: item, inFlight: viewModel.inFlightItemIDs.contains(item.id))
     }
 
-    private func waitingTitle(idle: String, busy: String = "Waiting for thread update…") -> String {
+    private func waitingTitle(idle: String, busy: String) -> String {
         viewModel.inFlightItemIDs.contains(item.id) ? busy : idle
     }
 
@@ -490,7 +513,7 @@ struct InboxExpandedBody: View {
         } label: {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(option.label)
+                    Text(InboxRequestCopy.label(of: option, in: question, copyLocale))
                         .goatScaledFont(size: 14, weight: .medium)
                         .foregroundStyle(palette.foreground.color)
                     if let description = option.description, !description.isEmpty {
@@ -518,49 +541,11 @@ struct InboxExpandedBody: View {
         .buttonStyle(.plain)
         .disabled(questionControlsDisabled)
     }
-
-    @ViewBuilder
-    private func secretFields(_ secret: InboxSecretRequest?) -> some View {
-        switch secret?.requestKind {
-        case .login:
-            InboxSecretField(placeholder: "Username", isSecure: false, text: secretBinding(\InboxViewModel.secretUsernames))
-            InboxSecretField(placeholder: "Password", isSecure: true, text: secretBinding(\InboxViewModel.secretPasswords))
-            InboxSecretField(
-                placeholder: "Authenticator setup key (optional)",
-                isSecure: true,
-                text: secretBinding(\InboxViewModel.secretAuthenticators)
-            )
-        case .card:
-            // RN CARD_FIELDS (SecretRequestCard.tsx:33-39); CVC is a secure field.
-            ForEach(InboxCardField.allCases) { field in
-                InboxSecretField(placeholder: field.label, isSecure: field == .cvc, text: cardBinding(field))
-            }
-        default:
-            InboxSecretField(
-                placeholder: secret?.placeholder ?? "Paste the secret",
-                isSecure: true,
-                text: secretBinding(\InboxViewModel.secretValues)
-            )
-        }
-    }
-
-    private func cardBinding(_ field: InboxCardField) -> Binding<String> {
-        Binding(
-            get: { viewModel.secretCardFields[item.id]?[field.rawValue] ?? "" },
-            set: { viewModel.secretCardFields[item.id, default: [:]][field.rawValue] = $0 }
-        )
-    }
-
-    private func secretBinding(_ keyPath: ReferenceWritableKeyPath<InboxViewModel, [String: String]>) -> Binding<String> {
-        Binding(
-            get: { viewModel[keyPath: keyPath][item.id] ?? "" },
-            set: { viewModel[keyPath: keyPath][item.id] = $0 }
-        )
-    }
 }
 
 private struct FlowPills: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let options: [InboxApprovalOption]
     let disabled: Bool
     let isFocusCard: Bool
@@ -573,7 +558,7 @@ private struct FlowPills: View {
                 Button {
                     onSelect(option)
                 } label: {
-                    Text(option.label)
+                    Text(option.localizedLabel(GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                         .goatScaledFont(size: isFocusCard ? 14 : 13, weight: primary ? .semibold : .medium)
                         .foregroundStyle(primary ? palette.primaryForeground.color : palette.foreground.color)
                         .padding(.horizontal, isFocusCard ? 18 : 16)

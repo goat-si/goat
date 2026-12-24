@@ -270,8 +270,10 @@ final class Build22ThreadDetailWiringTests: XCTestCase {
             guard method == "read_page" else { return (true, "{}", nil) }
             let before = LiveGoatCoreClientProjections.uint64Value(LiveGoatCoreClientProjections.parseJSONObject(params)?["before"])
             let isOlder = before.map { $0 <= 8 } ?? false
+            // Opening the thread asks for older lines by itself; here they do not arrive before the test lets them.
+            if isOlder, !servesOlder.value { return (false, nil, "busy") }
             let rewind = Self.switched(7, head: nil, before: "run_1")
-            let lines = isOlder ? (servesOlder.value ? Self.olderBranchLines + [rewind] : []) : Self.newestBranchLines
+            let lines = isOlder ? Self.olderBranchLines + [rewind] : Self.newestBranchLines
             return (true, Self.json(["type": "page", "threadId": "thr-1", "lines": lines, "hasMore": !isOlder]), nil)
         }
         let vm = ThreadDetailViewModel(threadID: "env-1::thr-1", machineID: "env-1", client: host.client)
@@ -598,7 +600,8 @@ final class Build22ThreadDetailWiringTests: XCTestCase {
 
         XCTAssertEqual(ThreadContextUsageL10n.fork(busy: false, locale: Self.en), "Fork with checkpoint summary")
         XCTAssertEqual(ThreadContextUsageL10n.fork(busy: false, locale: Self.ko), "체크포인트 요약으로 분기")
-        XCTAssertTrue(try ComposerSourceScan.detailSource("ThreadComposerBarView.swift").contains("ThreadContextUsageMeterView("))
+        // The CEO took the usage and fork row off the composer (2026-12-22). The state and the fork call stay.
+        XCTAssertFalse(try ComposerSourceScan.detailSource("ThreadComposerBarView.swift").contains("ThreadContextUsageMeterView("))
     }
 
     // MARK: - I-21 Live browser float
@@ -618,14 +621,6 @@ final class Build22ThreadDetailWiringTests: XCTestCase {
         XCTAssertFalse(mounts(offline: true))
         XCTAssertFalse(mounts(thread: "env-1::goat2-remote:peer-9:thr-1"), "RN does not stream a peer's browser")
 
-        func feed(_ action: ThreadFeedToolAction) -> ThreadFeedSource {
-            ThreadFeedSource(entries: [.activity(ThreadFeedActivity(
-                id: "a", createdAt: Date(timeIntervalSince1970: 0), runID: "r", kind: .dynamicTool, lifecycle: .completed, action: action
-            ))])
-        }
-        XCTAssertTrue(ThreadLiveBrowserFloatMount.hasBrowserWork(feed(.browser)))
-        XCTAssertFalse(ThreadLiveBrowserFloatMount.hasBrowserWork(feed(.command)))
-        XCTAssertFalse(ThreadLiveBrowserFloatMount.hasBrowserWork(nil))
         XCTAssertTrue(try ComposerSourceScan.detailSource("ThreadDetailView.swift").contains("ThreadLiveBrowserFloatMount("))
     }
 

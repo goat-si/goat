@@ -51,6 +51,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -59,14 +61,9 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.models.GoatCoreClient
-import si.goat.mobile.core.media.HostCallError
-import si.goat.mobile.core.media.HostCallResult
-import si.goat.mobile.core.media.HostMediaPayload
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.devtools.files.FilesBrowserScreen
 import si.goat.mobile.features.richcontent.media.AttachmentFileScreen
-import si.goat.mobile.features.richcontent.media.NewTaskAttachmentSource
-import si.goat.mobile.features.richcontent.media.PasteInlineResult
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
@@ -77,6 +74,7 @@ import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
 import si.goat.mobile.designsystem.theme.GoatTheme
 import java.util.UUID
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /**
  * Keeps the drafts and their host work across activity recreation (rotation, dark mode) and while a picker
@@ -111,7 +109,7 @@ class NewTaskFlow(
     val holdWhile: (requestId: String, isOnStack: () -> Boolean) -> Unit = { _, _ -> },
 )
 
-private tailrec fun Context.componentActivity(): ComponentActivity? = when (this) {
+internal tailrec fun Context.componentActivity(): ComponentActivity? = when (this) {
     is ComponentActivity -> this
     is ContextWrapper -> baseContext.componentActivity()
     else -> null
@@ -148,38 +146,14 @@ fun GoatDestinationRegistry.registerNewTaskDestinations(coreClient: GoatCoreClie
     register(GoatRouteName.NewTaskModelPicker) { NewTaskModelPickerScreen(rememberNewTaskFlow(coreClient)) }
     register(GoatRouteName.NewTaskAttachment) { route ->
         val flow = rememberNewTaskFlow(coreClient)
-        val source = remember(coreClient, flow) {
-            object : NewTaskAttachmentSource {
-                override suspend fun load(attachmentId: String): HostCallResult<HostMediaPayload> {
-                    val activeDraft = flow.store.activeRequestId?.let { flow.store.get(it) }
-                    val envId = activeDraft?.project?.environmentId
-                        ?: coreClient.workspace.value.hosts.firstOrNull { it.isActive }?.id
-                        ?: coreClient.workspace.value.hosts.firstOrNull()?.id
-                        ?: return HostCallResult.Failure(HostCallError(code = HostCallError.NOT_CONNECTED))
-                    return coreClient.loadThreadAttachment(envId, null, attachmentId)
-                }
-
-                override fun canPasteInline(attachmentId: String): Boolean =
-                    flow.store.activeRequestId != null
-
-                override fun pasteInline(attachmentId: String, text: String): PasteInlineResult {
-                    val reqId = flow.store.activeRequestId ?: return PasteInlineResult.Unavailable
-                    val trimmed = text.trim()
-                    if (trimmed.isEmpty()) return PasteInlineResult.Unavailable
-                    val existing = flow.store.get(reqId).text
-                    val merged = if (existing.isBlank()) trimmed else "$existing\n\n$trimmed"
-                    flow.controller.setText(reqId, merged)
-                    flow.controller.removeAttachment(reqId, attachmentId)
-                    return PasteInlineResult.Pasted
-                }
-
-                override fun removeFromDraft(attachmentId: String) {
-                    val reqId = flow.store.activeRequestId ?: return
-                    flow.controller.removeAttachment(reqId, attachmentId)
-                }
-            }
+        val attachment = route as GoatRoute.NewTaskAttachment
+        val context = LocalContext.current
+        val navigator = LocalGoatNavigator.current
+        val source = remember(coreClient, flow, attachment.attachmentId) {
+            val requestId = newTaskAttachmentRequestId(navigator.stack, flow.store, attachment.attachmentId)
+            NewTaskDraftAttachmentSource(context, coreClient, flow.store, flow.controller, requestId)
         }
-        AttachmentFileScreen(route as GoatRoute.NewTaskAttachment, source)
+        AttachmentFileScreen(attachment, source)
     }
     register(GoatRouteName.NewTaskFiles) {
         val navigator = LocalGoatNavigator.current
@@ -365,6 +339,7 @@ private fun AddProjectFlowScreen(
     mode: AddProjectMode,
     coreClient: GoatCoreClient,
 ) {
+    val tr = appCopy()
     val navigator = LocalGoatNavigator.current
     val colors = GoatTheme.colors
     val scope = rememberCoroutineScope()
@@ -385,13 +360,20 @@ private fun AddProjectFlowScreen(
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var alert by remember { mutableStateOf<NewTaskAlert?>(null) }
     var browseJob by remember { mutableStateOf<Job?>(null) }
+    val publisher = rememberNewProjectPublisher()
+    val publishState by publisher.state.collectAsStateWithLifecycle()
+    val creating = publishState.isRunning
+    var publishWanted by rememberSaveable { mutableStateOf(false) }
+    val publishAccount = rememberPublishAccount(coreClient as? LiveViewHostRpc, machineId, wanted = mode == AddProjectMode.NEW, publishing = publishWanted)
+    // Also while the account is not known: the project must not be made without the repository that was asked for.
+    val publishes = mode == AddProjectMode.NEW && publishWanted
 
     val supportsBrowse = mode == AddProjectMode.LOCAL || mode == AddProjectMode.DESTINATION || mode == AddProjectMode.NEW
     // Only the newest folder answer counts, also after the machine changed.
     fun openFolder(path: String) {
         val rpc = coreClient as? LiveViewHostRpc
         if (rpc == null) {
-            statusMessage = "Connect a live host to browse folders."
+            statusMessage = tr("Connect a live host to browse folders.")
             return
         }
         browseJob?.cancel()
@@ -424,18 +406,22 @@ private fun AddProjectFlowScreen(
         navigator.navigate(GoatRoute.Thread(GoatThreadTarget.Draft(draft)))
     }
 
+    // The button is a verb. The catalog's "Open" is the state of a pull request.
+    val openLabel = stringResource(R.string.action_open)
+
     /** RN useOpenExistingProject: a folder that is already a project is opened, and brought back when archived. */
     suspend fun showExisting(existing: NewTaskProject) {
         val available = !existing.isArchived ||
             coreClient.updateManagedProject(existing.environmentId, existing.id, ProjectMetadataUpdate(archived = false)) == CoreActionResult.Accepted
         alert = if (available) {
             NewTaskAlert(
-                "Project already exists",
+                tr("Project already exists"),
                 existing.title,
-                listOf(NewTaskAlertButton("Cancel"), NewTaskAlertButton("Open") { openProject(existing) }),
+                listOf(NewTaskAlertButton(tr("Cancel")), NewTaskAlertButton(openLabel) { openProject(existing) }),
+                messageIsName = true,
             )
         } else {
-            NewTaskAlert("Project already exists", "${existing.title} is still archived. Try again later.")
+            NewTaskAlert(tr("Project already exists"), tr.message("${existing.title} is still archived. Try again later."))
         }
     }
 
@@ -450,8 +436,8 @@ private fun AddProjectFlowScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(text = title, style = MaterialTheme.typography.titleLarge, color = colors.foreground)
-            TextButton(onClick = { navigator.goBack() }) { Text("Close", color = colors.foregroundMuted) }
+            Text(text = tr.phrase(title), style = MaterialTheme.typography.titleLarge, color = colors.foreground)
+            TextButton(enabled = !creating, onClick = { navigator.goBack() }) { Text(tr("Close"), color = colors.foregroundMuted) }
         }
         if (machines.size > 1 && mode != AddProjectMode.REPOSITORY) {
             NewTaskGroupedCard {
@@ -461,6 +447,7 @@ private fun AddProjectFlowScreen(
                         title = machine.label,
                         subtitle = machine.statusText,
                         selected = machine.environmentId == machineId,
+                        enabled = !creating,
                         onClick = {
                             if (machine.environmentId != machineId) {
                                 browseJob?.cancel()
@@ -478,106 +465,122 @@ private fun AddProjectFlowScreen(
         }
         when (mode) {
             AddProjectMode.OVERVIEW -> {
-                Text("Choose how to add a project on your connected computer.", color = colors.foregroundMuted)
+                Text(tr("Choose how to add a project on your connected computer."), color = colors.foregroundMuted)
                 Button(onClick = { navigator.push(GoatRoute.AddProjectLocal(envParams)) }, modifier = Modifier.fillMaxWidth()) {
-                    Text("Add local folder")
+                    Text(tr("Add local folder"))
                 }
                 Button(onClick = { navigator.push(GoatRoute.AddProjectNew(envParams)) }, modifier = Modifier.fillMaxWidth()) {
-                    Text("Create new project")
+                    Text(tr("Create new project"))
                 }
                 OutlinedButton(onClick = { navigator.push(GoatRoute.AddProjectRepository(envParams)) }, modifier = Modifier.fillMaxWidth()) {
-                    Text("Clone Git repository (desktop)")
+                    Text(tr("Clone Git repository (desktop)"))
                 }
             }
             AddProjectMode.REPOSITORY -> {
-                Text(ADD_PROJECT_CLONE_DESKTOP_ONLY_MESSAGE, color = colors.foregroundMuted)
+                Text(tr(ADD_PROJECT_CLONE_DESKTOP_ONLY_MESSAGE), color = colors.foregroundMuted)
                 Button(onClick = { navigator.push(GoatRoute.AddProjectLocal(envParams)) }, modifier = Modifier.fillMaxWidth()) {
-                    Text("Add existing folder instead")
+                    Text(tr("Add existing folder instead"))
                 }
             }
             else -> {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("Project title") },
+                    label = { Text(tr("Project title")) },
                     singleLine = true,
+                    enabled = !creating,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedTextField(
-                    value = pathOrUrl,
-                    onValueChange = { pathOrUrl = it },
-                    label = { Text("Folder path") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = { openFolder(pathOrUrl) },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("Browse folder")
-                    }
+                if (mode == AddProjectMode.NEW && (publishAccount.name != null || publishWanted)) {
+                    PublishToGitHubCard(publishAccount, publishWanted, enabled = !creating) { publisher.consume(); publishWanted = it }
                 }
-                val parent = parentDirectory(browsedDir)
-                if (dirEntries.isNotEmpty() || parent != null) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = if (browsedDir.isNotBlank()) "Folders in $browsedDir" else "Folders",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.foregroundMuted,
-                        )
-                        LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp).testTag("add-project-folders")) {
-                            if (parent != null) {
-                                item(key = "parent") { FolderRow("Parent folder") { openFolder(parent) } }
-                            }
-                            items(dirEntries, key = { "folder:" + it.fullPath }) { entry ->
-                                FolderRow(entry.name) {
-                                    if (name.isBlank()) name = entry.name
-                                    openFolder(entry.fullPath)
+                if (mode == AddProjectMode.NEW) NewProjectProgress(publisher) { navigator.goBack() }
+                if (!publishes) {
+                    OutlinedTextField(
+                        value = pathOrUrl,
+                        onValueChange = { pathOrUrl = it },
+                        label = { Text(tr("Folder path")) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { openFolder(pathOrUrl) },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(tr("Browse folder"))
+                        }
+                    }
+                    val parent = parentDirectory(browsedDir)
+                    if (dirEntries.isNotEmpty() || parent != null) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = if (browsedDir.isNotBlank()) tr("Folders in $browsedDir") else tr("Folders"),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.foregroundMuted,
+                            )
+                            LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp).testTag("add-project-folders")) {
+                                if (parent != null) {
+                                    item(key = "parent") { FolderRow("Parent folder") { openFolder(parent) } }
+                                }
+                                items(dirEntries, key = { "folder:" + it.fullPath }) { entry ->
+                                    FolderRow(entry.name) {
+                                        if (name.isBlank()) name = entry.name
+                                        openFolder(entry.fullPath)
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = newFolderName,
-                        onValueChange = { newFolderName = it },
-                        label = { Text("New folder name") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlinedButton(
-                        enabled = newFolderName.isNotBlank() && pathOrUrl.isNotBlank(),
-                        onClick = {
-                            val rpc = coreClient as? LiveViewHostRpc
-                            if (rpc == null) {
-                                statusMessage = "Connect a live host to create folders."
-                                return@OutlinedButton
-                            }
-                            scope.launch {
-                                when (val res = createHostDirectory(rpc, machineId, pathOrUrl, newFolderName)) {
-                                    is CoreValueResult.Success -> {
-                                        pathOrUrl = res.value.fullPath
-                                        if (name.isBlank()) name = res.value.name
-                                        newFolderName = ""
-                                        statusMessage = "Created ${res.value.name}"
-                                    }
-                                    is CoreValueResult.Failure -> statusMessage = res.message
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = newFolderName,
+                            onValueChange = { newFolderName = it },
+                            label = { Text(tr("New folder name")) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedButton(
+                            enabled = newFolderName.isNotBlank() && pathOrUrl.isNotBlank(),
+                            onClick = {
+                                val rpc = coreClient as? LiveViewHostRpc
+                                if (rpc == null) {
+                                    statusMessage = tr("Connect a live host to create folders.")
+                                    return@OutlinedButton
                                 }
-                            }
-                        },
-                    ) {
-                        Text("Create")
+                                scope.launch {
+                                    when (val res = createHostDirectory(rpc, machineId, pathOrUrl, newFolderName)) {
+                                        is CoreValueResult.Success -> {
+                                            pathOrUrl = res.value.fullPath
+                                            if (name.isBlank()) name = res.value.name
+                                            newFolderName = ""
+                                            statusMessage = tr("Created ${res.value.name}")
+                                        }
+                                        is CoreValueResult.Failure -> statusMessage = res.message
+                                    }
+                                }
+                            },
+                        ) {
+                            Text(tr("Create"))
+                        }
                     }
                 }
-                statusMessage?.let { Text(it, color = colors.foregroundMuted) }
+                statusMessage?.let { Text(tr.message(it), color = colors.foregroundMuted) }
                 Button(
-                    enabled = pathOrUrl.isNotBlank() || name.isNotBlank(),
+                    // Only a new project can do without a folder: the computer makes one from the title.
+                    enabled = when {
+                        publishes -> name.isNotBlank() && publishAccount.name != null && !creating
+                        mode == AddProjectMode.NEW -> pathOrUrl.isNotBlank() || name.isNotBlank()
+                        else -> pathOrUrl.isNotBlank()
+                    },
                     onClick = {
                         val rpc = coreClient as? LiveViewHostRpc
                         if (rpc == null) {
-                            statusMessage = "Connect a live host to add projects."
+                            statusMessage = tr("Connect a live host to add projects.")
+                            return@Button
+                        }
+                        if (publishes) {
+                            publisher.create(rpc, machineId, name.trim(), publishAccount.name ?: return@Button)
                             return@Button
                         }
                         scope.launch {
@@ -585,18 +588,14 @@ private fun AddProjectFlowScreen(
                             val trimmedName = name.trim()
                             val resolvedTitle = trimmedName.ifBlank { workspaceFolderName(trimmedPath).orEmpty() }
                             if (resolvedTitle.isEmpty()) {
-                                statusMessage = "Enter a project title or folder path."
+                                statusMessage = tr("Enter a project title or folder path.")
                                 return@launch
                             }
                             existingProjectAt(coreClient.newTaskCatalog.value, machineId, trimmedPath)?.let {
                                 showExisting(it)
                                 return@launch
                             }
-                            val params = JSONObject().apply {
-                                put("title", resolvedTitle)
-                                if (trimmedPath.isNotEmpty()) put("workspaceRoot", trimmedPath)
-                                put("createWorkspaceRootIfMissing", mode == AddProjectMode.NEW)
-                            }
+                            val params = newProjectParams(resolvedTitle, trimmedPath, createFolder = mode == AddProjectMode.NEW)
                             when (val res = rpc.performLiveViewRpc(machineId, "create_project", params, "crq-${UUID.randomUUID()}")) {
                                 is CoreValueResult.Success -> navigator.goBack()
                                 is CoreValueResult.Failure -> statusMessage = res.message
@@ -605,7 +604,7 @@ private fun AddProjectFlowScreen(
                     },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("Add project")
+                    Text(tr("Add project"))
                 }
             }
         }

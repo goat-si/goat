@@ -105,7 +105,8 @@ public enum ForegroundNotificationPolicy {
 
     public static func notificationTargetsActiveConversation(
         userInfo: [AnyHashable: Any],
-        presence: ForegroundPresenceSnapshot
+        presence: ForegroundPresenceSnapshot,
+        resolveMachine: (String) -> String = { $0 }
     ) -> Bool {
         guard presence.isVisible else { return false }
         let payload = flattenedPayload(userInfo)
@@ -138,13 +139,14 @@ public enum ForegroundNotificationPolicy {
             }
         }
 
+        candidateEnvID = candidateEnvID.map(resolveMachine)
         for activeThread in presence.activeThreadIDs {
             let activeRaw = HostScopedThreadID.rawThreadID(from: activeThread)
             let activeEnv = HostScopedThreadID.environmentID(from: activeThread) ?? presence.activeEnvironmentID
             for notifThread in candidateThreadIDs {
                 let targetRaw = HostScopedThreadID.rawThreadID(from: notifThread)
                 guard !activeRaw.isEmpty, activeRaw == targetRaw else { continue }
-                let targetEnv = HostScopedThreadID.environmentID(from: notifThread) ?? candidateEnvID
+                let targetEnv = HostScopedThreadID.environmentID(from: notifThread).map(resolveMachine) ?? candidateEnvID
                 if let activeEnv, !activeEnv.isEmpty, let targetEnv, !targetEnv.isEmpty, activeEnv != targetEnv {
                     continue
                 }
@@ -170,7 +172,8 @@ public enum ForegroundNotificationPolicy {
         identifier: String,
         userInfo: [AnyHashable: Any],
         isRemotePush: Bool,
-        presence: ForegroundPresenceSnapshot
+        presence: ForegroundPresenceSnapshot,
+        resolveMachine: (String) -> String = { $0 }
     ) -> ForegroundNotificationDisposition {
         if GoatDeepLink.isSilentNotificationDismiss(userInfo) {
             return .suppress
@@ -181,7 +184,7 @@ public enum ForegroundNotificationPolicy {
         if presence.isAppActive {
             return .suppress
         }
-        if notificationTargetsActiveConversation(userInfo: userInfo, presence: presence) {
+        if notificationTargetsActiveConversation(userInfo: userInfo, presence: presence, resolveMachine: resolveMachine) {
             return .suppress
         }
         return .showBannerAndSound
@@ -303,7 +306,24 @@ public enum InteractiveNotificationActionOutcome: Sendable, Equatable {
 
 /// Interactive notification category catalog and background action dispatcher mirroring Android
 /// `NotificationReplyActionReceiver.kt` (`PAR-14`) with EN/KO localization and bounded timeout.
+final class NotificationKeyRefusals: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ids: Set<String> = []
+    func insert(_ id: String) { lock.withLock { _ = ids.insert(id) } }
+    func remove(_ id: String) -> Bool { lock.withLock { ids.remove(id) != nil } }
+}
+
 public enum InteractiveNotificationActionCoordinator {
+    /// Replies that were refused because they held a key. The follow-up notification says so, since the text is gone.
+    static let keyRefusals = NotificationKeyRefusals()
+
+    static func recoveryID(_ payload: InteractiveNotificationPayload) -> String { payload.requestID ?? payload.threadID ?? "" }
+
+    static func keyRefusalBody(_ locale: Locale) -> String {
+        SecretVaultL10n.pick("답장에 키가 들어 있어 보내지 않았고 저장하지도 않았어요. 탭해서 스레드에서 다시 입력하세요.",
+                             "Your reply contained a key, so it was not sent or kept. Tap to enter it in the thread.", locale)
+    }
+
     public static let replyActionIdentifier = "si.goat.mobile.action.NOTIFICATION_DIRECT_REPLY"
     public static let approveActionIdentifier = "si.goat.mobile.action.NOTIFICATION_QUICK_APPROVE"
     public static let denyActionIdentifier = "si.goat.mobile.action.NOTIFICATION_QUICK_DENY"
@@ -405,14 +425,14 @@ public enum InteractiveNotificationActionCoordinator {
         let copy = GoatNotificationActionCopy.resolved(for: locale)
         let content = UNMutableNotificationContent()
         content.title = copy.failureTitle
-        content.body = copy.failureBody
+        content.body = keyRefusals.remove(recoveryID(payload)) ? keyRefusalBody(locale) : copy.failureBody
         content.sound = .default
         var info: [String: Any] = ["kind": payload.alertKind.isEmpty ? "needs_you" : payload.alertKind]
         if let envID = payload.environmentID { info["environmentId"] = envID }
         if let threadID = payload.threadID { info["threadId"] = threadID }
         if let requestID = payload.requestID { info["requestId"] = requestID }
         content.userInfo = info
-        let id = "goat-action-recovery-\(payload.requestID ?? payload.threadID ?? UUID().uuidString)"
+        let id = "goat-action-recovery-\(payload.requestID == nil && payload.threadID == nil ? UUID().uuidString : recoveryID(payload))"
         let req = UNNotificationRequest(identifier: id, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
     }
@@ -525,6 +545,10 @@ public enum InteractiveNotificationActionCoordinator {
         timeoutSeconds: TimeInterval = defaultTimeoutSeconds
     ) async -> InteractiveNotificationActionOutcome {
         guard isInteractiveAction(actionIdentifier) else { return .ignored }
+        var payload = payload
+        if let live = await LiveGoatCoreClient.resolveLiveClient(from: client) {
+            payload = payload.resolvingPushMachine(live.pairedEnvironmentID(forPushMachine:))
+        }
         let clampedTimeout = max(0.05, timeoutSeconds)
 
         if actionIdentifier == approveActionIdentifier || actionIdentifier == denyActionIdentifier {
@@ -532,9 +556,12 @@ public enum InteractiveNotificationActionCoordinator {
                 return .rejected("Missing requestId for approval action.")
             }
             let action: InboxDecisionAction = (actionIdentifier == approveActionIdentifier) ? .approve : .deny
-            return await runWithTimeout(seconds: clampedTimeout) {
+            return await runWithTimeout(seconds: clampedTimeout) { [payload] in
                 do {
-                    try await client.resolveDecision(decisionID: requestID, action: action)
+                    let decisionID = await InboxAnswerRef.decisionID(
+                        environmentID: payload.environmentID, threadID: payload.threadID, requestID: requestID, for: client
+                    )
+                    try await client.resolveDecision(decisionID: decisionID, action: action)
                     return .accepted
                 } catch {
                     // LiveGoatCoreClient.resolveDecision returns normally when it enqueues an offline approval;
@@ -547,10 +574,18 @@ public enum InteractiveNotificationActionCoordinator {
         guard let cleanReply = sanitizeReplyText(userText) else {
             return .rejected("Reply text is empty.")
         }
-        return await runWithTimeout(seconds: clampedTimeout) {
+        // A notification cannot ask first, so a key is never sent or queued from here.
+        guard !ComposerSecretScanner.containsSecret(cleanReply) else {
+            keyRefusals.insert(recoveryID(payload))
+            return .rejected("The reply contains a key. Open the thread to send it.")
+        }
+        return await runWithTimeout(seconds: clampedTimeout) { [payload] in
             do {
                 if let requestID = payload.requestID {
-                    try await client.answerDecision(decisionID: requestID, answer: cleanReply)
+                    let decisionID = await InboxAnswerRef.decisionID(
+                        environmentID: payload.environmentID, threadID: payload.threadID, requestID: requestID, for: client
+                    )
+                    try await client.answerDecision(decisionID: decisionID, answer: cleanReply)
                     return .accepted
                 }
                 guard let scopedThread = payload.scopedThreadID else {

@@ -57,6 +57,20 @@ describe("performForceQuitAndRelaunch: data folder and host port", () => {
     });
     assert.deepEqual(dropped[0]?.slice(-2), ["", ""], "a relative folder or a bad port is not carried over");
 
+    const withCa: Array<readonly string[]> = [];
+    await performForceQuitAndRelaunch({
+      platform: "linux",
+      isPackaged: true,
+      execPath: join(root, "unused-exec"),
+      processId: 99999999,
+      env: { APPIMAGE: appImage, PATH: "/usr/bin:/bin", GOAT2_PRESERVED_NODE_EXTRA_CA_CERTS: "/etc/corp ca.pem" },
+      isTargetLaunchable: async () => true,
+      spawnDetached: async (_file, args) => { withCa.push(args); },
+      relaunchApp: () => undefined,
+      exitApp: () => undefined,
+    });
+    assert.deepEqual(withCa[0]?.slice(-3), ["", "", "/etc/corp ca.pem"], "the saved CA path is carried over");
+
     await performForceQuitAndRelaunch({
       platform: "linux",
       isPackaged: true,

@@ -24,6 +24,7 @@ mod hub;
 mod idle_timer_tests;
 mod jpeg_encode;
 mod png_to_jpeg;
+pub(crate) mod shm_ring;
 #[cfg(test)]
 mod tests;
 
@@ -540,6 +541,8 @@ pub trait LiveControlProvider: Send + Sync {
     fn target_cursor(&self, _watch: &PreviewFrameWatch) -> Option<LiveFrameCursorCandidate> {
         None
     }
+    /// The capture path confirmed that this window of `thread` no longer exists.
+    fn window_closed(&self, _thread: &ThreadId, _pid: u32, _window_id: u64) {}
 }
 
 /// Capture backend producing frames for requested window targets (real macOS helper or test fake).

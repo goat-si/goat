@@ -23,6 +23,7 @@ pub(crate) mod board_wake;
 mod connectors;
 mod formation;
 mod rank;
+pub(crate) mod replacement;
 #[cfg(test)]
 pub(crate) mod standby_tests;
 #[cfg(test)]
@@ -51,6 +52,7 @@ pub(crate) struct Coordinator {
     /// data folder and holds only a weak reference).
     gates: std::sync::OnceLock<Arc<dyn std::any::Any + Send + Sync>>,
     standby: transfer::Standby,
+    replacement: replacement::Attempts,
     #[cfg(test)]
     test_mesh: std::sync::OnceLock<tests::TestMesh>,
     #[cfg(test)]
@@ -205,12 +207,14 @@ impl Mesh {
                 *loss = None;
                 return Err("lost Hub reply".into());
             }
+            let current = !destination
+                .bot_services()
+                .auto_hub
+                .legacy_archive
+                .load(std::sync::atomic::Ordering::Relaxed);
             let features = FleetHubFeatures {
-                boards: !destination
-                    .bot_services()
-                    .auto_hub
-                    .legacy_archive
-                    .load(std::sync::atomic::Ordering::Relaxed),
+                boards: current,
+                proactive: current,
             };
             return Ok((
                 serde_json::from_value(response).map_err(|e| e.to_string())?,
@@ -220,20 +224,16 @@ impl Mesh {
         // Boxed because the Pen RPC future is about 25 KB. Inline, every Hub path above it (write
         // admission, the background copy in tick, timer claims) carries it in each of its await
         // slots, and in debug builds that overflowed 2 MiB test and tokio worker stacks.
-        let (response, boards) = Box::pin(fleet_hub_rpc(host, device, req)).await?;
+        let (response, features) = Box::pin(fleet_hub_rpc(host, device, req)).await?;
         Ok((
             serde_json::from_value(response).map_err(|e| e.to_string())?,
-            FleetHubFeatures { boards },
+            features,
         ))
     }
 }
 
 /// What a peer's authenticated Fleet Hub hello carried on that exact RPC.
-#[derive(Clone, Copy)]
-pub(crate) struct FleetHubFeatures {
-    /// board/1: it reads an archive with thread boards.
-    pub(crate) boards: bool,
-}
+pub(crate) use goat2_host_peer::peer::HubFeatures as FleetHubFeatures;
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -383,7 +383,7 @@ async fn dispatch(host: &Host, mesh: &Mesh, peer: &str, request: Value) -> Resul
             if state(host).await?.generation != generation {
                 return Err("stale Hub selection".into());
             }
-            switch_local(host, &target, takeover).await?;
+            switch_local(host, &target, takeover, generation).await?;
             Ok(Value::Null)
         }
         Request::SetVoters {
@@ -686,7 +686,8 @@ async fn tick(host: &Host, previous: &mut Option<OwnerKey>) -> Result<()> {
         return Ok(());
     }
     if view.leading {
-        if let Some(requests) = n.auto_resume_voters().await.map_err(|e| e.to_string())? {
+        let resumed = n.auto_resume_pending_voters().await;
+        if let Some(requests) = resumed.map_err(|e| e.to_string())? {
             return finish_voters(host, &n, requests).await;
         }
         if hub.ready()
@@ -769,6 +770,13 @@ pub(crate) fn start(host: &Host) {
                     }
                 }
             }
+            // After the pass, without its lock: a move this computer coordinates takes that lock.
+            // Boxed like the Pen RPC it makes, to keep this task's stack small.
+            if enabled(&h)
+                && let Err(reason) = Box::pin(replacement::drive(&h)).await
+            {
+                tracing::debug!(%reason, "device replacement pending");
+            }
             tokio::select! {
                 _=tokio::time::sleep(delay)=>{},
                 _=coordinator.wake.notified()=>{},
@@ -784,20 +792,23 @@ pub(crate) fn start(host: &Host) {
     host.track(&task);
 }
 
-async fn switch_local(host: &Host, target: &str, takeover: bool) -> Result<()> {
+async fn switch_local(host: &Host, target: &str, takeover: bool, generation: u64) -> Result<()> {
     let _lock = host
         .bot_services()
         .auto_hub
         .transitions
         .try_lock()
         .map_err(|_| "Hub reconciliation in progress")?;
-    let snapshot = host.fleet().ok_or("Fleet unavailable")??;
+    let snapshot = voters::fleet_snapshot(host)?;
     crate::control_plane::hub_ops::check_machine_eligibility(&snapshot, target)
         .map_err(|e| e.message)?;
     if node(host)?.auto_has_pending_voters().await {
         return Err("Wait for the pending voter change to finish before switching Hub.".into());
     }
     let hub = state(host).await?;
+    if hub.generation != generation {
+        return Err("stale Hub selection".into());
+    }
     if crate::control_plane::hub_ops::is_machine_online(&snapshot, &hub.owner) == takeover {
         return Err("Hub availability changed. Refresh before switching.".into());
     }
@@ -819,17 +830,30 @@ pub(crate) async fn switch_hub(
     host: &Host,
     req: crate::control_plane::SetHubRequest,
 ) -> Result<crate::control_plane::HubMutationOutcome> {
+    switch_hub_from(host, req, None).await
+}
+
+/// [switch_hub], bound to the Hub the caller decided on if it names one: a Hub that moved on since
+/// refuses the request.
+async fn switch_hub_from(
+    host: &Host,
+    req: crate::control_plane::SetHubRequest,
+    decided: Option<HubState>,
+) -> Result<crate::control_plane::HubMutationOutcome> {
     if !enabled(host) || req.confirm_switch == req.confirm_takeover {
         return Err("Confirm the type of Hub move".into());
     }
     let n = node(host)?;
-    let h = state(host).await?;
+    let h = match decided {
+        Some(hub) => hub,
+        None => state(host).await?,
+    };
     let target = req.node_id;
     let view = n.metrics_view();
     let coordinator = view.leader.ok_or("No Hub leader")?;
     member(&n, &target, &n.lineage().id)?;
     if view.leading {
-        switch_local(host, &target, req.confirm_takeover).await?;
+        switch_local(host, &target, req.confirm_takeover, h.generation).await?;
     } else {
         Mesh::current(host)?
             .ask::<()>(

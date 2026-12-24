@@ -1,6 +1,6 @@
 package si.goat.mobile.features.threads
 
-import si.goat.mobile.features.threads.detail.TurnThreadCardTarget
+import si.goat.mobile.features.threads.detail.CrossThreadCall
 
 /** Feed item kinds from RN `apps/mobile/src/lib/threadActivity.ts:331-343`. */
 enum class ThreadFeedItemKind {
@@ -78,7 +78,8 @@ data class ThreadFeedActivity(
     val delegatedChildId: String? = null,
     val notifiedChildThreadId: String? = null,
     val commandActions: List<ThreadFeedCommandAction> = emptyList(),
-    val threadCardTargets: List<TurnThreadCardTarget> = emptyList(),
+    val crossThreadCall: CrossThreadCall? = null,
+    val wasInterrupted: Boolean = false,
 ) {
     val isSevereProviderError get() = kind == ThreadFeedItemKind.ERROR && lifecycle == ThreadFeedLifecycle.FAILED
     val isProminent get() = isProminentItem || isSevereProviderError
@@ -150,4 +151,6 @@ data class ThreadFeedSource(
     val outbox: List<OutboxMessageItem> = emptyList(),
     val timingKnown: Boolean = true,
     val runBoundaries: List<ThreadRunBoundary> = emptyList(),
+    /** The agent works, also when nobody said since when. */
+    val isWorking: Boolean = activeWorkStartedAt != null,
 )

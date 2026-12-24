@@ -10,6 +10,10 @@ import si.goat.mobile.R
  * sequence (with `alt`/`else`/`opt`/`loop`/`par`/`rect`/`critical`/`end` and `note`),
  * state, class, ER, and xychart diagrams. Reports a descriptive [MermaidParseResult.Error]
  * for unknown types, malformed syntax, or sources over [MAX_MERMAID_SOURCE_CHARACTERS].
+ *
+ * Sequence, state, class, ER and xychart sources are drawn natively only when every line is understood: the first
+ * line outside the native subset (class members, ER attributes, Korean state names, names with spaces) returns
+ * [unsupportedLine], and the caller lets Pele draw the whole diagram, so no part goes missing silently.
  */
 object MermaidParser {
     private val SEQUENCE_MSG_REGEX =
@@ -20,23 +24,34 @@ object MermaidParser {
 
     private val SEQUENCE_BLOCK_OPENERS = setOf("alt", "opt", "loop", "par", "rect", "critical", "break")
     private val SEQUENCE_BLOCK_DIVIDERS = setOf("else", "and", "option")
+
+    /** Lines that change no text or shape of the native drawing. Titles, boxes and numbering go to Pele instead. */
     private val SEQUENCE_IGNORED_PREFIXES = listOf(
-        "autonumber",
         "activate ",
         "deactivate ",
-        "destroy ",
-        "title ",
         "link ",
         "links ",
-        "box ",
-        "box\t",
+        "acctitle",
+        "accdescr:",
     )
+
+    private val PARTICIPANT_REGEX =
+        Regex("""^(?:create\s+)?(?:participant|actor)\s+(\S.*)$""", RegexOption.IGNORE_CASE)
+
+    private val ALIAS_REGEX = Regex("""\sas\s""", RegexOption.IGNORE_CASE)
+
+    /** A title or a series name between the keyword and the list is not drawn natively. */
+    private val XY_LIST_REGEX = Regex("""^(?:x-axis|bar|line)\s*\[[^\[\]]*]$""", RegexOption.IGNORE_CASE)
 
     private val STATE_EDGE_REGEX =
         Regex("""^(\[\*\]|[A-Za-z0-9_.-]+)\s*-->\s*(\[\*\]|[A-Za-z0-9_.-]+)(?:\s*:\s*(.+))?$""")
 
     private val CLASS_REL_REGEX =
         Regex("""^([A-Za-z0-9_]+)\s*(<\|--|\*--|o--|-->|\.\.>|--)\s*([A-Za-z0-9_]+)(?:\s*:\s*(.+))?$""")
+
+    private val CLASS_DECLARATION_REGEX = Regex("""^class\s+([A-Za-z0-9_]+)$""")
+
+    private val ER_ENTITY_REGEX = Regex("""^[A-Za-z0-9_-]+$""")
 
     private val ER_REL_REGEX =
         Regex("""^([A-Za-z0-9_-]+)\s+([|o}\]{]+[\-.]+[|o}\]{]+)\s+([A-Za-z0-9_-]+)(?:\s*:\s*(.+))?$""")
@@ -72,6 +87,10 @@ object MermaidParser {
         error.messageRes in RESOURCE_LIMIT_ERROR_RES_IDS
 
     fun parse(rawSource: String): MermaidParseResult = parse(rawSource, counters = null)
+
+    /** A line outside the native subset. It is no resource limit, so [computeMermaidRenderState] falls back to Pele. */
+    internal fun unsupportedLine(line: String): MermaidParseResult.Error =
+        MermaidParseResult.Error(R.string.mermaid_error_unsupported_type, listOf(line.take(80)))
 
     internal fun parse(
         rawSource: String,
@@ -197,6 +216,7 @@ object MermaidParser {
         counters: MermaidParseCounters?,
     ): MermaidParseResult {
         val participants = LinkedHashSet<String>()
+        val participantLabels = LinkedHashMap<String, String>()
         val messages = mutableListOf<MermaidSequenceMessage>()
         val blocks = mutableListOf<MermaidSequenceBlock>()
         val notes = mutableListOf<MermaidSequenceNote>()
@@ -344,27 +364,20 @@ object MermaidParser {
                 continue
             }
 
-            if (lower.startsWith("create participant ") || lower.startsWith("create actor ")) {
-                val rest = line.split(Regex("\\s+"), limit = 3).getOrNull(2).orEmpty()
-                val aliasFirst = rest.split(" as ", ignoreCase = true).firstOrNull().orEmpty()
-                if (!addParticipant(aliasFirst.ifEmpty { rest })) {
+            val declared = PARTICIPANT_REGEX.matchEntire(line)
+            if (declared != null) {
+                val rest = declared.groupValues[1]
+                val alias = ALIAS_REGEX.find(rest)
+                val id = rest.substring(0, alias?.range?.first ?: rest.length).trim()
+                if (id.contains("@{")) return unsupportedLine(line)
+                if (!addParticipant(id)) {
                     return MermaidParseResult.Error(
                         R.string.mermaid_error_participant_limit,
                         listOf(MAX_MERMAID_NODES),
                     )
                 }
-                continue
-            }
-
-            if (lower.startsWith("participant ") || lower.startsWith("actor ")) {
-                val rest = line.split(Regex("\\s+"), limit = 2).getOrNull(1).orEmpty()
-                val aliasFirst = rest.split(" as ", ignoreCase = true).firstOrNull().orEmpty()
-                if (!addParticipant(aliasFirst.ifEmpty { rest })) {
-                    return MermaidParseResult.Error(
-                        R.string.mermaid_error_participant_limit,
-                        listOf(MAX_MERMAID_NODES),
-                    )
-                }
+                val label = MermaidTextMeasure.normalizeLabel(alias?.let { rest.substring(it.range.last + 1) }.orEmpty()).replace('\n', ' ')
+                if (label.isNotEmpty()) participantLabels[id] = label
                 continue
             }
 
@@ -372,36 +385,34 @@ object MermaidParser {
                 continue
             }
 
-            val match = SEQUENCE_MSG_REGEX.matchEntire(line)
-            if (match != null) {
-                if (exceedsEdgeBudget(messages.size, leftGroupSize = 1, rightGroupSize = 1)) {
-                    return MermaidParseResult.Error(
-                        R.string.mermaid_error_message_limit,
-                        listOf(MAX_MERMAID_EDGES),
-                    )
-                }
-                val sender = match.groupValues[1].trim()
-                val op = match.groupValues[2]
-                val receiver = match.groupValues[3].trim()
-                val label = MermaidTextMeasure.normalizeLabel(match.groupValues[4])
-                if (!addParticipant(sender) || !addParticipant(receiver)) {
-                    return MermaidParseResult.Error(
-                        R.string.mermaid_error_participant_limit,
-                        listOf(MAX_MERMAID_NODES),
-                    )
-                }
-                messages.add(
-                    MermaidSequenceMessage(
-                        id = "seq-${messages.size}",
-                        sender = sender,
-                        receiver = receiver,
-                        label = label,
-                        isDashed = op.startsWith("--"),
-                    ),
+            val match = SEQUENCE_MSG_REGEX.matchEntire(line) ?: return unsupportedLine(line)
+            if (exceedsEdgeBudget(messages.size, leftGroupSize = 1, rightGroupSize = 1)) {
+                return MermaidParseResult.Error(
+                    R.string.mermaid_error_message_limit,
+                    listOf(MAX_MERMAID_EDGES),
                 )
-                events.add(MermaidSequenceEvent.Message(messages.lastIndex))
-                counters?.let { it.edgesAllocated++ }
             }
+            val sender = match.groupValues[1].trim()
+            val op = match.groupValues[2]
+            val receiver = match.groupValues[3].trim()
+            val label = MermaidTextMeasure.normalizeLabel(match.groupValues[4])
+            if (!addParticipant(sender) || !addParticipant(receiver)) {
+                return MermaidParseResult.Error(
+                    R.string.mermaid_error_participant_limit,
+                    listOf(MAX_MERMAID_NODES),
+                )
+            }
+            messages.add(
+                MermaidSequenceMessage(
+                    id = "seq-${messages.size}",
+                    sender = sender,
+                    receiver = receiver,
+                    label = label,
+                    isDashed = op.startsWith("--"),
+                ),
+            )
+            events.add(MermaidSequenceEvent.Message(messages.lastIndex))
+            counters?.let { it.edgesAllocated++ }
         }
 
         // Gracefully flush any unclosed multiline note at EOF.
@@ -446,6 +457,7 @@ object MermaidParser {
             ParsedMermaidDiagram(
                 diagramType = MermaidDiagramType.SEQUENCE,
                 participants = participants.toList(),
+                participantLabels = participantLabels.toMap(),
                 sequenceMessages = messages,
                 sequenceBlocks = blocks.sortedBy { it.depth },
                 sequenceNotes = notes,
@@ -490,7 +502,7 @@ object MermaidParser {
             if (line.contains('{')) {
                 return MermaidParseResult.Error(R.string.mermaid_error_composite_state)
             }
-            val match = STATE_EDGE_REGEX.matchEntire(line) ?: continue
+            val match = STATE_EDGE_REGEX.matchEntire(line) ?: return unsupportedLine(line)
             if (exceedsEdgeBudget(edges.size, leftGroupSize = 1, rightGroupSize = 1)) {
                 return MermaidParseResult.Error(R.string.mermaid_error_edge_limit, listOf(MAX_MERMAID_EDGES))
             }
@@ -569,14 +581,9 @@ object MermaidParser {
                     ),
                 )
                 counters?.let { it.edgesAllocated++ }
-            } else if (line.startsWith("class ")) {
-                val name = line.drop(6).split(Regex("""[\s{]""")).firstOrNull().orEmpty()
-                if (!registerClass(name)) {
-                    return MermaidParseResult.Error(R.string.mermaid_error_node_limit, listOf(MAX_MERMAID_NODES))
-                }
-            } else if (line.contains(':')) {
-                val name = line.substringBefore(':')
-                if (!registerClass(name)) {
+            } else {
+                val declared = CLASS_DECLARATION_REGEX.matchEntire(line) ?: return unsupportedLine(line)
+                if (!registerClass(declared.groupValues[1])) {
                     return MermaidParseResult.Error(R.string.mermaid_error_node_limit, listOf(MAX_MERMAID_NODES))
                 }
             }
@@ -618,7 +625,14 @@ object MermaidParser {
         }
 
         for (line in lines) {
-            val match = ER_REL_REGEX.matchEntire(line) ?: continue
+            val match = ER_REL_REGEX.matchEntire(line)
+            if (match == null) {
+                if (!ER_ENTITY_REGEX.matches(line)) return unsupportedLine(line)
+                if (!registerEntity(line)) {
+                    return MermaidParseResult.Error(R.string.mermaid_error_node_limit, listOf(MAX_MERMAID_NODES))
+                }
+                continue
+            }
             if (exceedsEdgeBudget(edges.size, leftGroupSize = 1, rightGroupSize = 1)) {
                 return MermaidParseResult.Error(R.string.mermaid_error_edge_limit, listOf(MAX_MERMAID_EDGES))
             }
@@ -667,28 +681,27 @@ object MermaidParser {
 
         for (line in lines) {
             val lower = line.lowercase()
+            if (!lower.startsWith("title ") && !XY_LIST_REGEX.matches(line)) return unsupportedLine(line)
             when {
                 lower.startsWith("title ") -> {
                     title = line.drop(6).trim('"', '\'', ' ')
                 }
                 lower.startsWith("x-axis") -> {
-                    extractBracketList(line)?.let { items ->
-                        if (items.size > MAX_MERMAID_NODES) {
-                            return MermaidParseResult.Error(
-                                R.string.mermaid_error_point_limit,
-                                listOf(MAX_MERMAID_NODES),
-                            )
-                        }
-                        labels.clear()
-                        labels.addAll(items.map { it.trim('"', '\'', ' ') })
+                    val items = extractBracketList(line) ?: return unsupportedLine(line)
+                    if (items.size > MAX_MERMAID_NODES) {
+                        return MermaidParseResult.Error(
+                            R.string.mermaid_error_point_limit,
+                            listOf(MAX_MERMAID_NODES),
+                        )
                     }
+                    labels.clear()
+                    labels.addAll(items.map { it.trim('"', '\'', ' ') })
                 }
                 lower.startsWith("bar") || lower.startsWith("line") -> {
                     val kind = if (lower.startsWith("bar")) MermaidXYSeriesKind.BAR else MermaidXYSeriesKind.LINE
-                    val values = extractBracketList(line)
-                        ?.mapNotNull { it.trim().toDoubleOrNull() }
-                        ?.filter { it.isFinite() }
-                        .orEmpty()
+                    val points = extractBracketList(line).orEmpty()
+                    val values = points.mapNotNull { it.trim().toDoubleOrNull() }.filter { it.isFinite() }
+                    if (values.size != points.size) return unsupportedLine(line)
                     if (values.isNotEmpty()) {
                         if (exceedsNodeBudget(totalPoints, additionalNodes = values.size)) {
                             return MermaidParseResult.Error(
@@ -701,6 +714,7 @@ object MermaidParser {
                         series.add(MermaidXYSeries("xy-${series.size}", kind, values))
                     }
                 }
+                else -> return unsupportedLine(line)
             }
         }
 

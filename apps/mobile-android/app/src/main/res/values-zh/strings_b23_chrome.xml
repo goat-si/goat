@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Terminal menu, shares that wait behind an open draft, links with no computer to ask -->
+    <string name="b23_terminal_line_wrap">自动换行</string>
+    <string name="b23_share_waiting_title">有共享内容待处理</string>
+    <string name="b23_share_waiting_detail">离开此任务后，会在新任务中打开。</string>
+    <string name="b23_share_add_here">添加到此处</string>
+    <string name="b23_share_discard">丢弃</string>
+    <string name="b23_share_files_lost">部分共享文件未能保存。</string>
+    <string name="b23_share_no_room">此任务无法再添加附件。</string>
+    <string name="b23_link_no_machine_title">没有已连接的电脑</string>
+    <string name="b23_link_no_machine_detail">有电脑连接后，此链接会立即打开。</string>
+</resources>

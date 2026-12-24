@@ -43,11 +43,9 @@ import time
 
 CONFIG = "scripts/frontend-layers.json"
 ALLOWLIST = "scripts/frontend-layer-allowlist.json"
-# Exemption lists the TypeScript ratchets read (scripts/lib/ratchet-source.ts, scripts/lib/ratchet-perf-safety.ts):
+# Exemption lists the TypeScript ratchets read (scripts/lib/ratchet-source.ts, scripts/lib/react-compiler-bailouts.ts):
 # like the allowlist they only shrink, and --changed is where a base is known.
 LIFTED_FILES = "scripts/lifted-v1-package-files.json"
-MOBILE_LAZY_IMPORTS = "scripts/mobile-lazy-import-allowlist.json"
-ANDROID_EXPOVIEW_ALLOWLIST = "scripts/android-expoview-layout-allowlist.json"
 REACT_COMPILER_BAILOUTS = "scripts/react-compiler-bailouts.json"
 
 CODE_FILE = re.compile(r"\.[cm]?[jt]sx?$")
@@ -157,7 +155,7 @@ class Lattice:
         self.apps = config.get("apps") or {}
         self.pkg_dirs = workspace_packages(root, files)
         self.dir_pkgs = {d: n for n, d in self.pkg_dirs.items()}
-        # Longest package names first, so @goat2/client-runtime never resolves as @goat2/client.
+        # Longest package names first, so a package never resolves as a shorter-named one.
         self.pkg_names = sorted(self.pkg_dirs, key=len, reverse=True)
         for app, spec in self.apps.items():
             # A prefix that matches nothing could be registered ahead and later take files out of the shell unseen.
@@ -548,7 +546,9 @@ def config_loosening(before, after, files):
     for app, b in b_apps.items():
         a = a_apps.get(app)
         if a is None:
-            out.append(f"app {app} left the lattice")
+            # An app may leave only with its last file: a folder that still has files would go unchecked.
+            if any(f.startswith(b.get("dir", "") + "/") for f in files):
+                out.append(f"app {app} left the lattice")
             continue
         if a.get("dir") != b.get("dir"):
             out.append(f"app {app} changed dir from {b.get('dir')!r} to {a.get('dir')!r}")
@@ -570,17 +570,6 @@ def config_loosening(before, after, files):
 
 def lifted_paths(doc):
     return {d + rel for d, rels in ((doc or {}).get("files") or {}).items() for rel in rels}
-
-
-def lazy_imports(doc):
-    counts = collections.Counter()
-    for entry in (doc or {}).get("entries") or []:
-        counts[(entry["file"], entry["specifier"])] += int(entry.get("count", 1))
-    return counts
-
-
-def android_expoview_entries(doc):
-    return {(entry["file"], entry["className"]) for entry in (doc or {}).get("entries") or []}
 
 
 def react_compiler_bailouts(doc):
@@ -607,32 +596,6 @@ def grown_lists(root, merge_base, moved, changed):
         for path in sorted(now):
             if path not in at or path in changed:
                 out.append(f"{LIFTED_FILES}: {path} (not an unchanged file of the base)")
-    lazy_now = lazy_imports(current(root, MOBILE_LAZY_IMPORTS))
-    before = at_base(root, merge_base, MOBILE_LAZY_IMPORTS)
-    if before is not None:
-        old = lazy_imports(before)
-        for (path, spec), count in sorted(lazy_now.items()):
-            allowed = old.get((path, spec), 0) + old.get((back.get(path), spec), 0)
-            if count > allowed:
-                out.append(f"{MOBILE_LAZY_IMPORTS}: {path} {spec} x{count} (base allows {allowed})")
-    else:
-        for (path, spec), count in sorted(lazy_now.items()):
-            if path in changed:
-                out.append(f"{MOBILE_LAZY_IMPORTS}: {path} {spec} x{count} (its file changed; the first list freezes the base only)")
-    expo_now = android_expoview_entries(current(root, ANDROID_EXPOVIEW_ALLOWLIST))
-    before = at_base(root, merge_base, ANDROID_EXPOVIEW_ALLOWLIST)
-    if before is not None:
-        old = android_expoview_entries(before)
-        for path, cls in sorted(expo_now - old):
-            prev = back.get(path)
-            if prev is None or (prev, cls) not in old:
-                out.append(f"{ANDROID_EXPOVIEW_ALLOWLIST}: {path}#{cls}")
-    elif expo_now:
-        dirs = sorted({"/".join(p.split("/")[:2]) for p, _ in expo_now})
-        at = set(git(root, "ls-tree", "-r", "--name-only", merge_base, "--", *dirs).split("\n"))
-        for path, cls in sorted(expo_now):
-            if path not in at or path in changed:
-                out.append(f"{ANDROID_EXPOVIEW_ALLOWLIST}: {path}#{cls} (not an unchanged file of the base)")
     rc_now = react_compiler_bailouts(current(root, REACT_COMPILER_BAILOUTS))
     before = at_base(root, merge_base, REACT_COMPILER_BAILOUTS)
     if before is not None:

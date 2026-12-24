@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b22_attachment_open_a11y">Open %1$s</string>
+    <string name="b22_draft_file_unavailable">This file is no longer available on this phone.</string>
+    <string name="b22_draft_not_open">This task is already being sent. Nothing more can be added to it.</string>
+    <string name="b22_plan_edit">Edit plan</string>
+    <string name="b22_plan_goal_title">Goal title</string>
+    <string name="b22_plan_goal_line">What done looks like</string>
+    <string name="b22_plan_outcome">Outcome</string>
+    <string name="b22_plan_remove_outcome">Remove outcome %1$s</string>
+    <string name="b22_plan_cancel">Cancel</string>
+    <string name="b22_plan_save">Save</string>
+    <string name="b22_plan_saving">Saving…</string>
+    <string name="b22_plan_loading">Loading plan</string>
+    <string name="b22_plan_unreadable">The board plan could not be read. Try again.</string>
+    <string name="b22_plan_conflict">The plan changed. Review it before saving.</string>
+    <string name="b22_plan_save_failed">The plan could not be saved. Your changes are still here.</string>
+    <string name="b22_plan_goal_incomplete">Give the goal both a title and what done looks like.</string>
+    <string name="b22_plan_goal_title_long">Keep the goal title within %1$d characters.</string>
+    <string name="b22_plan_goal_line_long">Keep what done looks like within %1$d characters.</string>
+    <string name="b22_plan_outcome_empty">Enter text for each outcome, or remove it.</string>
+    <string name="b22_plan_outcome_long">Keep each outcome within %1$d characters.</string>
+    <string name="b22_plan_outcomes_full">A plan holds up to %1$d outcomes.</string>
+    <string name="b22_plan_changed_elsewhere">Changed elsewhere to “%1$s”.</string>
+    <string name="b22_plan_removed_elsewhere">Removed elsewhere.</string>
+    <string name="b22_plan_removed_here_changed_elsewhere">You removed this. It was changed elsewhere.</string>
+    <string name="b22_plan_discard_title">Discard your changes?</string>
+    <string name="b22_plan_discard_body">The plan stays as it was.</string>
+    <string name="b22_plan_discard">Discard</string>
+    <string name="b22_plan_keep_editing">Keep editing</string>
+    <string name="b22_diff_more_below">Show %1$d lines after the change above</string>
+    <string name="b22_diff_more_above">Show %1$d lines before the change below</string>
+    <string name="b22_files_actions">File actions</string>
+    <string name="b22_files_word_wrap">Wrap lines</string>
+    <string name="b22_files_copy_path">Copy path</string>
+    <string name="b22_files_copy_contents">Copy contents</string>
+    <string name="b22_files_copy_shown">Copy the loaded part</string>
+    <string name="b22_files_rendered_part">Only the first part of this file is shown.</string>
+    <string name="b22_git_hook_running">Running %1$s</string>
+    <string name="b22_git_hook_failed">%1$s failed with code %2$d</string>
+    <string name="b22_git_phase_commit">Committing</string>
+    <string name="b22_git_phase_push">Pushing</string>
+    <string name="b22_git_phase_pr">Opening a pull request</string>
+    <string name="b22_git_worktrees">Worktrees</string>
+    <string name="b22_git_worktrees_desc">All worktrees on this machine</string>
+    <string name="b22_git_worktrees_relayed_desc">The worktree of this thread</string>
+    <string name="b22_worktrees_search">Search paths and branches</string>
+    <string name="b22_worktree_manual">Manual</string>
+    <string name="b22_worktree_missing">Missing</string>
+    <string name="b22_worktree_busy">In use</string>
+    <plurals name="b22_diff_show_unchanged">
+        <item quantity="one">Show %1$d unchanged line</item>
+        <item quantity="other">Show %1$d unchanged lines</item>
+    </plurals>
+</resources>

@@ -1,0 +1,99 @@
+{
+  "kind": "overview",
+  "providers": [
+    {
+      "providerId": "devinCloud",
+      "available": true,
+      "capabilities": {
+        "operatingSystems": [
+          "linux",
+          "macos"
+        ],
+        "vmPresets": [
+          {
+            "id": "large",
+            "label": "Large",
+            "cpus": 8,
+            "memoryGb": 32
+          }
+        ],
+        "models": [
+          {
+            "id": "m-1",
+            "label": "M 1",
+            "efforts": [
+              "low",
+              "high"
+            ]
+          }
+        ],
+        "githubAccess": "provider_app",
+        "steer": true,
+        "sleep": true,
+        "keepAwake": true,
+        "spendingLimit": true,
+        "resourceSamples": false
+      },
+      "accounts": [
+        {
+          "providerInstanceId": "devin",
+          "displayName": "Work",
+          "state": "closed",
+          "health": {
+            "status": "cooldown",
+            "closedReason": "rate_limited",
+            "cooldownUntil": "2026-12-24T01:00:00Z"
+          }
+        },
+        {
+          "providerInstanceId": "devin-2",
+          "state": "ready"
+        }
+      ],
+      "selectedInstanceId": "devin-2"
+    },
+    {
+      "providerId": "grokCloud",
+      "available": true,
+      "capabilities": {
+        "operatingSystems": [
+          "linux"
+        ],
+        "vmPresets": [],
+        "models": [],
+        "githubAccess": "provider_app",
+        "steer": true,
+        "sleep": false,
+        "keepAwake": false,
+        "spendingLimit": false,
+        "resourceSamples": false
+      },
+      "accounts": [
+        {
+          "providerInstanceId": "grok",
+          "state": "ready",
+          "capabilities": {
+            "operatingSystems": [
+              "linux"
+            ],
+            "vmPresets": [],
+            "models": [],
+            "githubAccess": "provider_app",
+            "steer": false,
+            "sleep": false,
+            "keepAwake": false,
+            "spendingLimit": false,
+            "resourceSamples": false,
+            "send": false,
+            "stop": false
+          }
+        }
+      ]
+    },
+    {
+      "providerId": "cursorCloud",
+      "available": false,
+      "accounts": []
+    }
+  ]
+}

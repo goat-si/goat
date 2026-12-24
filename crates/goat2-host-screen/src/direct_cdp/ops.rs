@@ -10,12 +10,39 @@ mod ops_screenshot;
 
 pub(crate) use ops_screenshot::{WATCH_START_FN, WATCH_STOP_FN, freeze};
 
+use super::dynamic_secrets::{DynamicSecrets, merge};
 use super::outcome::{fits_value_budget, ok_value, refused};
 use super::redact;
 use super::scripts;
 use super::tab::{OpError, TabHandle, attach_dialog_location};
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
+use std::time::Duration;
+use tokio::time::Instant;
+
+/// The pause before each try of a click or hover target, in milliseconds. The last one repeats until the
+/// request's `timeoutMs` ends. The desktop uses the same ladder (ActionabilityRetry.ts).
+pub(super) const ACTIONABILITY_RETRY_MS: [u64; 5] = [0, 20, 100, 100, 500];
+
+/// Paces the tries of one request. The first try needs no pause.
+#[derive(Default)]
+pub(super) struct ActionabilityRetry {
+    tries: usize,
+}
+
+impl ActionabilityRetry {
+    fn next_pause(&mut self) -> Duration {
+        self.tries += 1;
+        let rung = self.tries.min(ACTIONABILITY_RETRY_MS.len() - 1);
+        Duration::from_millis(ACTIONABILITY_RETRY_MS[rung])
+    }
+
+    /// Waits for the next try, at most until `until`.
+    pub(super) async fn pause(&mut self, until: Instant) {
+        let left = until.saturating_duration_since(Instant::now());
+        tokio::time::sleep(self.next_pause().min(left)).await;
+    }
+}
 
 /// Routes one tab op (ownership, generation and guards were checked by the port).
 pub(crate) async fn dispatch(
@@ -24,6 +51,13 @@ pub(crate) async fn dispatch(
     request: &Map<String, Value>,
     upload_roots: &[PathBuf],
 ) -> Value {
+    if super::oopif::names_foreign_element(handle, request) {
+        return refused(if op == "upload" {
+            "unsupported_oopif_upload"
+        } else {
+            "field_mismatch"
+        });
+    }
     if matches!(
         op,
         "click"
@@ -67,7 +101,7 @@ async fn dispatch_core(
         | "select" | "select_text" => {
             super::ops_input::run(handle, op, request, upload_roots).await
         }
-        "wait_for" | "verify_state" | "wait_for_function" => {
+        "wait_for" | "verify_state" | "wait_for_function" | "dom_settle" => {
             super::ops_wait::run(handle, op, request).await
         }
         "emulate" | "clear_storage" | "dialog" | "evaluate" | "pdf" => {
@@ -79,9 +113,14 @@ async fn dispatch_core(
         "logs" => super::ops_logs::run(handle, request).await,
         "upload" => super::ops_upload::run(handle, request, upload_roots).await,
         "fetch" => super::ops_fetch::run(handle, request).await,
-        // network, ws_frames, analyze, wait_for_download, export_har, route, unroute, human_navigate
-        // (the Node helper serves none of these either), fill_* (the fallback port refuses them
-        // first): refused before anything happens.
+        "network" | "ws_frames" | "analyze" | "export_har" => {
+            super::ops_network::run(handle, op, request).await
+        }
+        "route" => super::ops_routes::route(handle, request).await,
+        "unroute" => super::ops_routes::unroute(handle, request).await,
+        "wait_for_download" => super::ops_download::wait(handle, request).await,
+        // human_navigate and fill_* (the fallback port refuses them first): refused before anything
+        // happens.
         _ => refused("unsupported_op"),
     }
 }
@@ -112,7 +151,7 @@ fn dialog_only_raw(dialog: &super::tab::PendingDialog) -> Value {
 /// Runs `fut` while returning `Ok(None)` immediately if a JavaScript dialog opens on the tab
 /// (a modal JS dialog pauses the renderer thread so in-flight `Runtime.callFunctionOn` /
 /// `DOMSnapshot` calls would otherwise stall until `handle.deadline`).
-async fn race_with_dialog<T>(
+pub(super) async fn race_with_dialog<T>(
     handle: &TabHandle,
     fut: impl std::future::Future<Output = Result<T, OpError>>,
 ) -> Result<Option<T>, OpError> {
@@ -147,17 +186,17 @@ async fn observe_value_filtered(
         .with_tab(|t| (t.tab_ref(), t.surface_generation, t.dialog.clone()))
         .ok_or(OpError::Closed)?;
     let has_filters = filters.interactive_only || filters.viewport_only || filters.scope.is_some();
+    // When post-walk filters are active, collect up to the default cap first so caller-lowered
+    // maxElements applies AFTER scope/interactiveOnly/fullPage filtering (parity with Desktop).
+    let walk_cap = if has_filters {
+        redact::lower_limits(None).max_elements
+    } else {
+        limits.max_elements
+    };
     let mut dialog = initial_dialog;
     let mut raw = if let Some(d) = &dialog {
         dialog_only_raw(d)
     } else {
-        // When post-walk filters are active, collect up to the default cap first so caller-lowered
-        // maxElements applies AFTER scope/interactiveOnly/fullPage filtering (parity with Desktop).
-        let walk_cap = if has_filters {
-            redact::lower_limits(None).max_elements
-        } else {
-            limits.max_elements
-        };
         let mut opts = json!({"maxElements": walk_cap});
         if let Some(query) = query {
             opts["query"] = query.clone();
@@ -177,12 +216,15 @@ async fn observe_value_filtered(
     // helper's dynamic redactor). A page could echo any of them in ordinary text, so an unreadable
     // cookie list or a partial field sweep withholds the observation. While a dialog is open only
     // the dialog and URL are reported, and the cookies cover them.
-    let mut secrets = cookie_values(handle).await.ok_or(OpError::Failed)?;
+    let mut secrets = DynamicSecrets {
+        cookies: cookie_values(handle).await.ok_or(OpError::Failed)?,
+        sensitive_values: Vec::new(),
+    };
     handle.with_tab(|t| t.pierced_closed_nodes.clear());
     if dialog.is_none() {
         let mut interrupted_by_dialog = false;
         match race_with_dialog(handle, async { Ok(field_secrets(handle).await) }).await? {
-            Some(Some((values, true))) => secrets.extend(values),
+            Some(Some((values, true))) => secrets.sensitive_values.extend(values),
             None => interrupted_by_dialog = true,
             Some(None) if handle.with_tab(|t| t.dialog.is_some()) == Some(true) => {
                 interrupted_by_dialog = true;
@@ -200,7 +242,7 @@ async fn observe_value_filtered(
                 Some(closed) => {
                     if !closed.secrets.is_empty() {
                         handle.with_tab(|t| remember_secrets(t, &closed.secrets));
-                        secrets.extend(closed.secrets);
+                        secrets.sensitive_values.extend(closed.secrets);
                     }
                     if filters.scope.is_none() {
                         if !closed.admitted_backend_ids.is_empty() {
@@ -216,6 +258,17 @@ async fn observe_value_filtered(
                         }
                     }
                 }
+                None => interrupted_by_dialog = true,
+            }
+        }
+        // A scope selects within the main document, which no cross-origin frame is part of.
+        if !interrupted_by_dialog && filters.scope.is_none() {
+            let merged = race_with_dialog(handle, async {
+                Ok(super::oopif::merge_frames(handle, &mut raw, query, walk_cap).await)
+            })
+            .await?;
+            match merged {
+                Some(values) => secrets = merge(&secrets, &values),
                 None => interrupted_by_dialog = true,
             }
         }
@@ -238,7 +291,7 @@ async fn observe_value_filtered(
     if dialog.is_some()
         && let Some(seen) = seen_secrets(handle)
     {
-        secrets.extend(seen);
+        secrets.sensitive_values.extend(seen);
     }
     let (mut observation, truncated) = redact::finalize_observation(&raw, limits, &secrets);
     if let Value::Object(map) = &mut observation {
@@ -276,7 +329,7 @@ struct ObserveFilters<'a> {
 /// Checks real DOM + open Shadow DOM composed containment against `document.querySelector(selector)`.
 /// Returns `null` when the selector is invalid or matches no connected element, or the subset of
 /// isolated-world `backendNodeId`s contained inside the matched scope root.
-const FILTER_IDS_IN_SCOPE_FN: &str = "(function(selector, ids) { var scopeEl = null; try { scopeEl = document.querySelector(selector); } catch (e) { return null; } if (!scopeEl || !scopeEl.isConnected) return null; var reg = globalThis.__goat2_isolated_reg__; if (!reg || !(reg.idToEl instanceof Map)) return []; var kept = []; for (var i = 0; i < ids.length; i += 1) { var id = ids[i]; var ref = reg.idToEl.get(id); var cur = ref && typeof WeakRef === 'function' && ref instanceof WeakRef ? ref.deref() : ref; for (var d = 0; cur && d < 128; d += 1) { if (cur === scopeEl) { kept.push(id); break; } cur = cur.parentNode || cur.host || null; } } return kept; })";
+const FILTER_IDS_IN_SCOPE_FN: &str = "(function(selector, ids) { var scopeEl = null; try { scopeEl = document.querySelector(selector); } catch (e) { return null; } if (!scopeEl || !scopeEl.isConnected) return null; var reg = globalThis.__goat2_isolated_reg__; if (!reg || !(reg.idToEl instanceof Map)) return []; var kept = []; for (var i = 0; i < ids.length; i += 1) { var id = ids[i]; var ref = reg.idToEl.get(id); var cur = ref && typeof WeakRef === 'function' && ref instanceof WeakRef ? ref.deref() : ref; for (var d = 0; cur && d < 128; d += 1) { if (cur === scopeEl) { kept.push(id); break; } cur = cur.parentNode || cur.host || (cur.nodeType === 9 && cur.defaultView ? cur.defaultView.frameElement : null); } } return kept; })";
 
 fn is_interactive_element(el: &Value) -> bool {
     if el.get("field").is_some_and(|f| !f.is_null())
@@ -519,7 +572,7 @@ const SENSITIVE_VALUES_FN: &str = include_str!("js/sensitive_values.js");
 const MAX_SEEN_SECRETS: usize = 1024;
 
 /// Adds `values` to the tab's seen secrets.
-fn remember_secrets(tab: &mut super::tab::TabEntry, values: &[String]) {
+pub(crate) fn remember_secrets(tab: &mut super::tab::TabEntry, values: &[String]) {
     for value in values {
         if value.is_empty() || tab.seen_secrets.contains(value) {
             continue;
@@ -539,9 +592,10 @@ pub(crate) fn seen_secrets(handle: &TabHandle) -> Option<Vec<String>> {
         .flatten()
 }
 
-/// The cookie values of the tab's browser context (read from the browser, so a dialog that blocks
-/// the page's scripts does not stop it).
-pub(crate) async fn cookie_values(handle: &TabHandle) -> Option<Vec<String>> {
+/// The cookies of the tab's browser context as (name, value) pairs (read from the browser, so a
+/// dialog that blocks the page's scripts does not stop it). The name decides whether a value is a
+/// secret or a preference ([super::dynamic_secrets]).
+pub(crate) async fn cookie_values(handle: &TabHandle) -> Option<Vec<(String, String)>> {
     let cookies = if handle.external_tab_id.is_some() {
         handle
             .cdp_raw("Network.getCookies", json!({}), handle.deadline)
@@ -564,7 +618,10 @@ pub(crate) async fn cookie_values(handle: &TabHandle) -> Option<Vec<String>> {
         cookies["cookies"]
             .as_array()?
             .iter()
-            .filter_map(|c| c["value"].as_str().map(str::to_owned))
+            .filter_map(|c| {
+                let name = c["name"].as_str().unwrap_or_default();
+                Some((name.to_owned(), c["value"].as_str()?.to_owned()))
+            })
             .collect(),
     )
 }
@@ -586,15 +643,21 @@ pub(crate) async fn field_secrets(handle: &TabHandle) -> Option<(Vec<String>, bo
     Some((values, swept["complete"].as_bool()?))
 }
 
-/// Every value the masking knows for the tab (cookie values and sensitive field values); None when
-/// either part cannot be read, so callers that must not guess fail closed.
-pub(crate) async fn known_secrets(handle: &TabHandle) -> Option<Vec<String>> {
-    let mut values = cookie_values(handle).await?;
-    let (fields, complete) = field_secrets(handle).await?;
+/// Everything the masking knows for the tab (cookies and sensitive field values); None when either
+/// part cannot be read, so callers that must not guess fail closed.
+pub(crate) async fn known_secrets(handle: &TabHandle) -> Option<DynamicSecrets> {
+    let cookies = cookie_values(handle).await?;
+    let (sensitive_values, complete) = field_secrets(handle).await?;
     // A partial sweep is not "every value": callers that must not guess refuse.
-    if !complete {
-        return None;
-    }
-    values.extend(fields);
-    Some(values)
+    complete.then_some(DynamicSecrets {
+        cookies,
+        sensitive_values,
+    })
+}
+
+/// [known_secrets] with every field value the tab held earlier; None when either is incomplete.
+pub(crate) async fn known_and_seen_secrets(handle: &TabHandle) -> Option<DynamicSecrets> {
+    let mut secrets = known_secrets(handle).await?;
+    secrets.sensitive_values.extend(seen_secrets(handle)?);
+    Some(secrets)
 }

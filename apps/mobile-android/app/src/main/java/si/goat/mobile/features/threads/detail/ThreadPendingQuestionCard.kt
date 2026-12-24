@@ -32,12 +32,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.R
 import si.goat.mobile.features.richcontent.markdown.RichMarkdownDocument
 import si.goat.mobile.features.threads.PendingUserInput
 import si.goat.mobile.features.threads.RequestResponseCapability
@@ -77,7 +80,9 @@ internal fun ThreadPendingQuestionCard(
 ) {
     val colors = GoatTheme.colors
     val count = request.questions.size
-    val countLabel = if (count == 1) "1 question" else "$count questions"
+    val countLabel = pluralStringResource(R.plurals.b23t_questions, count, count)
+    val expandLabel = stringResource(R.string.b23t_input_expand, countLabel)
+    val collapseLabel = stringResource(R.string.b23t_input_collapse)
     if (collapsed) {
         GoatCard(
             modifier = Modifier.fillMaxWidth(),
@@ -90,12 +95,12 @@ internal fun ThreadPendingQuestionCard(
                     .weight(1f)
                     .heightIn(min = 40.dp)
                     .workLogPressable(onTap = onToggleCollapsed, onLongPress = null)
-                    .semantics { contentDescription = "Expand user input, $countLabel" },
+                    .semantics { contentDescription = expandLabel },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(Icons.Outlined.HelpOutline, null, tint = colors.foregroundMuted, modifier = Modifier.size(13.dp))
-                Text("User input needed", style = PendingBadgeStyle, color = colors.foregroundMuted)
+                Text(stringResource(R.string.b23t_input_needed), style = PendingBadgeStyle, color = colors.foregroundMuted)
                 Text(countLabel, style = PendingNoteStyle, color = colors.foregroundTertiary, modifier = Modifier.weight(1f))
                 Icon(Icons.Rounded.KeyboardArrowUp, null, tint = colors.foregroundTertiary, modifier = Modifier.size(16.dp))
             }
@@ -113,7 +118,7 @@ internal fun ThreadPendingQuestionCard(
                 Row(
                     modifier = Modifier.weight(1f)
                         .workLogPressable(onTap = onToggleCollapsed, onLongPress = null)
-                        .semantics { contentDescription = "Collapse user input" },
+                        .semantics { contentDescription = collapseLabel },
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -122,9 +127,9 @@ internal fun ThreadPendingQuestionCard(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Icon(Icons.Outlined.HelpOutline, null, Modifier.size(13.dp), colors.foregroundMuted)
-                            Text("User input needed", style = PendingBadgeStyle, color = colors.foregroundMuted)
+                            Text(stringResource(R.string.b23t_input_needed), style = PendingBadgeStyle, color = colors.foregroundMuted)
                         }
-                        Text("Fill in the pending answers", style = PendingTitleStyle, color = colors.foreground)
+                        Text(stringResource(R.string.b23t_input_title), style = PendingTitleStyle, color = colors.foreground)
                     }
                     Box(
                         Modifier.size(32.dp).background(colors.groupedCard, CircleShape),
@@ -141,7 +146,7 @@ internal fun ThreadPendingQuestionCard(
             ) {
                 if (!canRespond) {
                     Text(
-                        "The provider process for this request is no longer available. Interrupt or restart the run to continue.",
+                        stringResource(R.string.b23t_input_process_gone),
                         style = PendingBodyStyle,
                         color = colors.foregroundMuted,
                     )
@@ -151,7 +156,7 @@ internal fun ThreadPendingQuestionCard(
                 }
             }
             PendingActionButton(
-                label = "Submit answers",
+                label = stringResource(R.string.b23t_input_submit),
                 primary = canSubmit,
                 enabled = canOperateThread && !disabled && canSubmit,
                 onClick = onSubmit,
@@ -159,11 +164,11 @@ internal fun ThreadPendingQuestionCard(
             )
             if (request.dismissible) {
                 TextButton(onClick = onDismiss, enabled = canOperateThread && !responding, modifier = Modifier.fillMaxWidth()) {
-                    Text("Dismiss without answering", color = colors.foreground)
+                    Text(stringResource(R.string.b23t_input_dismiss), color = colors.foreground)
                 }
             }
             if (!canOperateThread) {
-                Text("This connection cannot submit answers.", style = PendingNoteStyle, color = colors.foregroundTertiary)
+                Text(stringResource(R.string.b23t_input_read_only), style = PendingNoteStyle, color = colors.foregroundTertiary)
             }
         }
     }
@@ -237,7 +242,7 @@ private fun CustomAnswerField(value: String, enabled: Boolean, onValueChange: (S
     GoatTextField(
         value = value,
         onValueChange = onValueChange,
-        placeholder = "Or type a custom answer",
+        placeholder = stringResource(R.string.b23t_input_custom),
         enabled = enabled,
         singleLine = false,
         minLines = 2,
@@ -248,6 +253,7 @@ private fun CustomAnswerField(value: String, enabled: Boolean, onValueChange: (S
 @Composable
 private fun StopPill(enabled: Boolean, onClick: () -> Unit) {
     val colors = GoatTheme.colors
+    val label = stringResource(R.string.composer_stop)
     Box(
         modifier = Modifier
             .padding(start = 8.dp)
@@ -255,7 +261,7 @@ private fun StopPill(enabled: Boolean, onClick: () -> Unit) {
             .clip(CircleShape)
             .background(colors.dangerSurface, CircleShape)
             .workLogPressable(onTap = if (enabled) onClick else null, onLongPress = null)
-            .semantics { contentDescription = "Stop" },
+            .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {
         Icon(Icons.Rounded.Stop, null, tint = colors.danger, modifier = Modifier.size(18.dp))

@@ -64,6 +64,7 @@ mod http;
 mod listen_sessions;
 mod listing;
 mod outside_client;
+mod saved_output;
 mod server_handler;
 mod tasks_protocol;
 pub(crate) use circuit_guard::circuit_key_for_call;
@@ -106,7 +107,8 @@ use outbound::{
     ANTIGRAVITY_MCP_RESULT_MAX_BYTES, DEFAULT_MCP_RESULT_MAX_BYTES,
     STRUCTURED_CONTENT_DUPLICATE_MAX_BYTES, tool_result, tool_result_with_cap,
 };
-use outbound::{mcp_result_max_bytes, tool_result_with_policy, uses_write_receipt_cap};
+use outbound::{mcp_result_max_bytes, uses_write_receipt_cap};
+use saved_output::PrivateThreads;
 
 pub use goat2_host_mcp_catalog::SCREEN_TARGET_API;
 use goat2_host_mcp_catalog::{entry, registry, version};
@@ -146,6 +148,8 @@ const UNTRUSTED_OUTPUT_PATHS: &[&str] = &[
     "mcp.events",
     // Dynamic workflow script stdout/stderr originate from executed workspace scripts.
     "workflow.run",
+    // The headers and the body are whatever the called site answered.
+    "secret.fetch",
 ];
 
 pub(crate) fn is_untrusted_output_path(path: &str) -> bool {
@@ -258,6 +262,8 @@ pub struct Service {
     pub(super) event_bus: Arc<events::McpEventBus>,
     /// Exec approval, ceiling, reviewer sanitization, and concurrency gate.
     pub(super) exec_approval_gate: Arc<exec_approval_gate::McpExecApprovalGate>,
+    /// Threads whose code cells may hold an answer that stays out of files.
+    private_threads: PrivateThreads,
     #[cfg(test)]
     producer_entry: Option<&'static Value>,
 }
@@ -331,6 +337,8 @@ fn idempotency_mismatch() -> SurfaceResult {
 fn outcome_unknown(path: &str) -> SurfaceResult {
     let message = if path == "pull_request.create" {
         "Creation may have succeeded. Check pull_request.list with scope search, relation all and the base owner/name in repositories. Inspect the forge if unconfirmed. Do not resend with a new clientRequestId."
+    } else if path.starts_with("cloud.") {
+        "The step may have happened, and a started session costs money. Look with cloud.status before anything else, and do not send it again with a new clientRequestId before that."
     } else {
         "The original call did not complete"
     };
@@ -361,6 +369,7 @@ impl Service {
             exec_approval_gate: Arc::new(exec_approval_gate::McpExecApprovalGate::new()),
             host,
             reservations: Arc::new(Mutex::new(HashMap::new())),
+            private_threads: PrivateThreads::default(),
             #[cfg(test)]
             producer_entry: None,
         }

@@ -41,6 +41,8 @@ fun ComposerAttachmentMenuButton(
     isDraft: Boolean = false,
     hostCalls: ComposerAttachHostCalls = coreClient,
     createCameraOutputUri: (Context) -> Uri? = CameraCaptureUriStore::createPendingCaptureUri,
+    /** Opens the secret sheet. The menu has no secret row while this is null. */
+    onAddSecret: (() -> Unit)? = null,
 ) {
     val navigator = LocalGoatNavigator.current
     val scope = rememberCoroutineScope()
@@ -135,6 +137,12 @@ fun ComposerAttachmentMenuButton(
             items = menuItems,
             onDismissRequest = { menuExpanded = false },
             onSelectAction = ::onSelectAction,
+            onAddSecret = onAddSecret?.let { open ->
+                {
+                    menuExpanded = false
+                    open()
+                }
+            },
         )
     }
 }

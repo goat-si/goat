@@ -58,6 +58,7 @@
   "botSidebar.pinnedLabel": "Bots fijados",
   "botSidebar.pinnedShowLess": "Mostrar menos",
   "botSidebar.pinnedShowMore": "Mostrar {count} más",
+  "botSidebar.proactiveUnread": "Nuevo aviso proactivo",
   "botSidebar.returnDismiss": "Descartar",
   "botSidebar.returnTo": "Volver a {name}",
   "botSidebar.returnToLabel": "Volver al chat de {name}",

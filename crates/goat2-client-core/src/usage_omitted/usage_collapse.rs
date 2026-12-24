@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/usageLedger.ts
 //! R-20E: Canonical Usage peer-collapse, `omittedMachines` validation/formatting, and disjoint
 //! multi-hub fleet usage aggregation (iOS Build 19 & Android Beta .18 parity).
 

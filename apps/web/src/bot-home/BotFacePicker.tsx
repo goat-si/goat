@@ -1,12 +1,14 @@
 // Unified Bot Face Picker (Presets + Upload + AI Image Generation via BYOS/BYOK).
 // Used across BotInspector (quick popover), Settings > Bots (IdentityCard), and NewBotDialog.
 // Follows $dev-design neutral ink restraint (color only in faces, swatches, and focus rings).
+import "../i18n/groups/botFace.ts";
 import { useEffect, useId, useRef, useState } from "react";
 import {
   BOT_AVATAR_CROPS,
+  COLOR_IDS,
   COLORS,
   normalizeBotAvatarCrop,
-  resolveFaceColorKey,
+  resolveBotColor,
   sanitizeBotAvatarPath,
   SHAPES,
   type BotAvatarCrop,
@@ -37,7 +39,6 @@ export type BotFacePickerTab = "face" | "generate" | "upload";
 type PreviewState = "idle" | "reading" | "working" | "waiting" | "finished" | "sleeping";
 
 const SHAPE_IDS = Object.keys(SHAPES);
-const COLOR_IDS = Object.keys(COLORS) as Array<keyof typeof COLORS>;
 const PREVIEW_STATES: readonly PreviewState[] = ["idle", "reading", "working", "waiting", "finished", "sleeping"];
 
 const AVATAR_STYLE_CHIPS = [
@@ -141,7 +142,7 @@ export function BotFacePicker({
   };
 
   const busy = disabled || uploading || generating || applying;
-  const selectedColor = resolveFaceColorKey(face.color);
+  const { paletteId: selectedColor } = resolveBotColor(face.color);
   const crop = normalizeBotAvatarCrop(face.imageCrop);
   const shapeChoices: readonly string[] = isMain ? ["goat", ...SHAPE_IDS] : SHAPE_IDS;
   const openMediaSetup = onOpenMediaSettings ?? (() => openMediaStudio());
@@ -360,7 +361,8 @@ export function BotFacePicker({
 
   return (
     <div className="bh-face-picker" data-bot-face-picker="" data-compact={compact ? "true" : undefined}>
-      <div className="bh-face-picker-tabs" role="tablist" aria-label={tr("botFace.tabsLabel")}>
+      <div className="bh-face-picker-tabs">
+        <div className="goat2-segmented" role="tablist" aria-label={tr("botFace.tabsLabel")}>
         {(
           [
             ["face", tr("botFace.tab.face")],
@@ -375,7 +377,7 @@ export function BotFacePicker({
             id={`${ids}-tab-${id}`}
             aria-selected={tab === id}
             data-face-tab={id}
-            className="bh-face-picker-tab"
+            className="goat2-segment"
             onClick={() => {
               setTab(id);
               setError(null);
@@ -384,7 +386,8 @@ export function BotFacePicker({
             {label}
           </button>
         ))}
-        {(hasImage || (isMain && (face.shape !== "goat" || resolveFaceColorKey(face.color) !== "zinc"))) ? (
+        </div>
+        {(hasImage || (isMain && (face.shape !== "goat" || selectedColor !== "zinc"))) ? (
           <button
             type="button"
             data-face-reset=""

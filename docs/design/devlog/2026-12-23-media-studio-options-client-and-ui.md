@@ -189,3 +189,19 @@ tests that assumed the old markup.
   `chunkGzipMax` (17,545 B at the PR3 base). The providers panel now loads on demand (22,533 B), and the manifest cap is
   23,000 B with the reason next to it. That raise is a choice the owner can reject. The other way down is to split
   first-render options into lazy chunks.
+## Merge with goat2 after #7054, #7063 and #7249 (2026-12-24)
+
+Merged `goat2` ad85f5ca06 into 8e20eac2c2 (a merge, so the PR keeps its history). Text conflicts:
+`media-gen/media-studio.css`, `MediaStudioOptions.tsx` and this file. What each side keeps:
+
+- Mode picker: #7249's shared segmented control (`goat2-segmented`, `goat2-segment`) with this PR's arrow keys, one tab
+  stop and icon fit. `.ms-seg` is gone.
+- The shared segment may shrink below its label (`min-width: 0`), so the group never overflowed and `fitModeSegments` never
+  dropped the icons. This picker's segments keep `min-width: auto`. The fit check also follows the segments, because the
+  chosen label is now heavier. The new German browser test failed before the change.
+- #7249 removed the `.ms-seg-btn:focus-visible` line together with the rule's body, so on goat2 a focused pill, Generate button,
+  model row or shape took the rules of `.ms-dock` (position absolute, half the page wide) and showed no ring. The rule
+  is back with `--goat2-focus-ring`. The new browser test failed before the change (`position` was `absolute`).
+- The notice, the Options sheet and its Close button use the corner tokens, and their focus ring uses `--goat2-focus-ring`.
+  Chosen options in the menus and in the sheet use `--raised-row-selected` (DESIGN.md 2.3).
+- The Quality, Format, Transparent and Resolution chips keep `.ms-pill` with its full rounding, as #7249 left that class on goat2.

@@ -2,8 +2,13 @@ package si.goat.mobile.features.settings
 
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
+import si.goat.mobile.features.settings.pages.HOST_ONLY_NOTE
+
+/** The one status line with a name in it. The view model writes it and the banner translates it. */
+internal const val MEMORY_FORGOTTEN_PREFIX = "Permanently forgot "
 
 /**
  * Composable-layer localization helper mapping canonical Settings Suite English model strings
@@ -14,8 +19,54 @@ import si.goat.mobile.R
  */
 @Composable
 internal fun localizedSettingsText(canonical: String): String {
-    val resId = SETTINGS_TEXT_TO_RES[canonical] ?: return canonical
-    return stringResource(resId)
+    SettingsTextCatalog.exact(canonical)?.let { return stringResource(it) }
+    if (canonical.startsWith(MEMORY_FORGOTTEN_PREFIX) && canonical.endsWith(".")) {
+        return stringResource(R.string.b22_memory_forgotten, canonical.removePrefix(MEMORY_FORGOTTEN_PREFIX).removeSuffix("."))
+    }
+    val filled = remember(canonical) { SettingsTextCatalog.template(canonical) } ?: return canonical
+    return stringResource(filled.textRes, *filled.values.toTypedArray())
+}
+
+/** [localizedSettingsText] for a row's second line, whose facts are joined with " · " or put on lines of their own. */
+@Composable
+internal fun localizedSettingsFacts(canonical: String): String {
+    // As a state "Open" is an adjective; the button of the same name is a verb.
+    if (canonical == "Open") return stringResource(R.string.b23_state_open)
+    val whole = localizedSettingsText(canonical)
+    if (whole != canonical || (" · " !in canonical && '\n' !in canonical)) return whole
+    val lines = canonical.split('\n').map { line -> line.split(" · ").map { if (it == "Open") stringResource(R.string.b23_state_open) else localizedSettingsText(it) } }
+    return lines.joinToString("\n") { it.joinToString(" · ") }
+}
+
+/** Finds the translation of an English Settings text, also of one that already has its names and numbers filled in. */
+internal object SettingsTextCatalog {
+    class Filled(@StringRes val textRes: Int, val values: List<String>)
+
+    private class Template(@StringRes val textRes: Int, val opening: String, val shape: Regex, val slots: List<Int>, val fixedLetters: Int, val fixedLength: Int)
+
+    private val slot = Regex("""%(\d+)[$]s""")
+    private val parts = listOf(SETTINGS_TEXT_TO_RES, SETTINGS_TEXT_CATALOG_1, SETTINGS_TEXT_CATALOG_2, si.goat.mobile.features.settings.bot.SETTINGS_TEXT_CATALOG_CONNECTORS)
+    private val templates: List<Template> by lazy {
+        parts.flatMap { it.entries }.filter { slot.containsMatchIn(it.key) }.map { (text, res) ->
+            val fixed = text.split(slot)
+            Template(
+                res, fixed.first(), Regex(fixed.joinToString("(.+?)") { Regex.escape(it) }, RegexOption.DOT_MATCHES_ALL),
+                slot.findAll(text).map { it.groupValues[1].toInt() }.toList(),
+                fixed.sumOf { part -> part.count(Char::isLetter) },
+                fixed.sumOf { it.length },
+            )
+        // "Remove %1$s from %2$s" also has the shape of "Remove %1$s", so the text with more fixed words goes first.
+        }.sortedWith(compareByDescending<Template> { it.fixedLetters }.thenByDescending { it.fixedLength })
+    }
+
+    @StringRes
+    fun exact(text: String): Int? = parts.firstNotNullOfOrNull { it[text] }
+
+    fun template(text: String): Filled? = templates.firstNotNullOfOrNull { template ->
+        if (!text.startsWith(template.opening)) return@firstNotNullOfOrNull null
+        val found = template.shape.matchEntire(text)?.groupValues?.drop(1) ?: return@firstNotNullOfOrNull null
+        Filled(template.textRes, template.slots.zip(found).sortedBy { it.first }.distinctBy { it.first }.map { it.second })
+    }
 }
 
 @Composable
@@ -53,7 +104,7 @@ internal fun localizedSettingsRouteTitle(route: SettingsRoute): String = when (r
 }
 
 @StringRes
-internal fun settingsTextResId(canonical: String): Int? = SETTINGS_TEXT_TO_RES[canonical]
+internal fun settingsTextResId(canonical: String): Int? = SettingsTextCatalog.exact(canonical)
 
 private val SETTINGS_TEXT_TO_RES: Map<String, Int> = mapOf(
     "Settings" to R.string.settings_suite_title,
@@ -119,7 +170,7 @@ private val SETTINGS_TEXT_TO_RES: Map<String, Int> = mapOf(
     "Source control" to R.string.settings_suite_route_source_control,
     "Agent behavior" to R.string.settings_suite_route_agent_behavior,
     "Maintenance" to R.string.settings_suite_route_maintenance,
-    "About GOAT 2" to R.string.settings_suite_route_about,
+    "About GOAT2" to R.string.settings_suite_route_about,
     "Storage on this device" to R.string.settings_suite_route_client_storage,
     "Open source licenses" to R.string.settings_suite_route_open_source_licenses,
     "Legal" to R.string.settings_suite_route_legal,
@@ -148,7 +199,7 @@ private val SETTINGS_TEXT_TO_RES: Map<String, Int> = mapOf(
     "Unbinding mesh\u2026" to R.string.settings_suite_account_unbinding_mesh,
     "Permanently delete your GOAT Cloud account, relay access, and bindings." to R.string.settings_suite_account_delete_subtitle,
     "No paired machine connected" to R.string.settings_suite_account_no_machine_title,
-    "Pair a GOAT 2 computer first to view your account, manage mesh binding, or delete your account." to R.string.settings_suite_account_no_machine_detail,
+    "Pair a GOAT 2 computer first to view your account or manage mesh binding. You can delete your account without one." to R.string.settings_suite_account_no_machine_detail,
     "Pair a machine" to R.string.settings_suite_account_pair_machine,
     "Checking account status\u2026" to R.string.settings_suite_account_checking,
     "Could not load account status." to R.string.settings_suite_account_load_error,
@@ -232,10 +283,18 @@ private val SETTINGS_TEXT_TO_RES: Map<String, Int> = mapOf(
     "Paste the report into a GitHub issue. It contains the app version and the description the system recorded for each crash. A description can quote values from the app, so read it over before sharing. The stream report holds only ids, counts, reply lengths and times, never message text, and stays on this device until you paste it." to R.string.settings_suite_diagnostics_footer,
     "Copy crash report" to R.string.settings_suite_copy_crash_report,
     "Copy stream report" to R.string.settings_suite_copy_stream_report,
+    HOST_ONLY_NOTE to R.string.b22_host_only_note,
+    "Media and shared files" to R.string.b22_storage_shared,
+    "This removes copies of images, videos, and shared files. Drafts and everything on your computers stay intact." to
+        R.string.b22_storage_shared_detail,
+    "Could not clear cached data." to R.string.b22_storage_clear_failed,
+    "Permanently forget this memory file?" to R.string.b22_memory_forget_title,
+    "Permanent Forget" to R.string.b22_memory_forget_confirm,
+    "Removes the file, scrubs its history versions, clears it from search, and prevents it from returning." to
+        R.string.b22_memory_forget_body,
     "Copied" to R.string.settings_suite_copied,
     "Clear caches" to R.string.settings_suite_clear_caches,
     "Version" to R.string.settings_suite_version,
-    "Check beta builds" to R.string.settings_about_beta_builds,
     "Connection" to R.string.settings_suite_connection,
     "Reconnect" to R.string.settings_suite_reconnect,
     "Hub role" to R.string.settings_suite_hub_role,

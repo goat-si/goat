@@ -27,7 +27,7 @@ export interface CloudMachineStatusInput {
 /**
  * Aliases with this prefix are reserved for machines a GOAT server manages. Restated from
  * CLOUD_MACHINE_ALIAS_PREFIX in packages/contracts/src/cloudMachines.ts; a parity test in
- * packages/client-runtime keeps the two equal.
+ * packages/shared (clientContractParity.test.ts) keeps the two equal.
  */
 export const CLOUD_MACHINE_ALIAS_PREFIX = "boat-";
 

@@ -479,6 +479,8 @@ export class DesktopShellEnvironment {
   /** Set by installCached: the cached answer lacks values the login shell exports that are never cached. */
   #needsLiveAnswer = false;
 
+  #firstAnswer: Promise<unknown> = Promise.resolve();
+
   readonly #probes = new LiveShellProbes();
 
   constructor(inherited: Env, options: ShellEnvironmentOptions) {
@@ -566,6 +568,7 @@ export class DesktopShellEnvironment {
   ): { readonly first: Promise<boolean>; readonly settled: Promise<boolean> } {
     let resolveFirst!: (answered: boolean) => void;
     const first = new Promise<boolean>((resolve) => (resolveFirst = resolve));
+    this.#firstAnswer = Promise.race([first, new Promise<void>((resolve) => setTimeout(resolve, LIVE_ANSWER_WAIT_MS).unref?.())]);
     let attempts = 0;
     const discover = async () => {
       let answered = false;
@@ -586,6 +589,14 @@ export class DesktopShellEnvironment {
       ...(this.#options.log ? { log: this.#options.log } : {}),
     });
     return { first, settled };
+  }
+
+  /**
+   * Settles when the login shell first answered or failed to, at the latest LIVE_ANSWER_WAIT_MS after discovery started.
+   * The proxy variables are never cached, so a request that needs them waits for this.
+   */
+  firstAnswer(): Promise<unknown> {
+    return this.#firstAnswer;
   }
 
   /** App quit: ends discovery and kills any login shell still probing (bounded wait). */

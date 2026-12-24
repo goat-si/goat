@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the release-channel Rust Pen 2 node (goat2-pen-rust, Phase 4a-2) that every GOAT 2 server archive and desktop
-# bundle ships beside goat2-pen (docs/design/devlog/2026-12-19-pen-rust-phase4a-2-packaging.md). The host runs it only
-# when GOAT_PEN_IMPL=rust or the Labs switch selects Rust; Go goat2-pen stays the default.
+# bundle ships beside goat2-pen (docs/design/devlog/2026-12-19-pen-rust-phase4a-2-packaging.md). The host runs it
+# by default since Phase 4b; Go goat2-pen is the opt-out (GOAT_PEN_IMPL=go or the Labs switch) and the fallback.
 #
 #   bash scripts/release/build-pen-rust.sh --target <rust target triple|host> --version <semver> --out <file>
 #        [--builder cargo|zigbuild|xwin] [-- <extra cargo arguments>]

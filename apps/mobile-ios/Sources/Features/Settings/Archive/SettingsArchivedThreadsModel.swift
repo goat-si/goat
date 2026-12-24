@@ -13,8 +13,13 @@ public struct SettingsArchivedThread: Identifiable, Equatable, Sendable {
     /// Nil when the client does not report when the thread was archived (ThreadSummary has no archive date).
     public var archivedAt: Date?
     public var remoteMachineName: String?
+    /// The paired computer forwards Unarchive and Delete to that machine (HostStatus.remoteDeleteArchive).
+    public var forwardsActions: Bool
 
-    public init(id: String, title: String, projectTitle: String, machineID: String, machineLabel: String, branch: String?, archivedAt: Date?, remoteMachineName: String?) {
+    public init(
+        id: String, title: String, projectTitle: String, machineID: String, machineLabel: String, branch: String?,
+        archivedAt: Date?, remoteMachineName: String?, forwardsActions: Bool = false
+    ) {
         self.id = id
         self.title = title
         self.projectTitle = projectTitle
@@ -23,9 +28,11 @@ public struct SettingsArchivedThread: Identifiable, Equatable, Sendable {
         self.branch = branch
         self.archivedAt = archivedAt
         self.remoteMachineName = remoteMachineName
+        self.forwardsActions = forwardsActions
     }
 
     public var isRemote: Bool { remoteMachineName != nil }
+    public var hasActions: Bool { !isRemote || forwardsActions }
 }
 
 public struct SettingsArchiveEnvironment: Identifiable, Equatable, Sendable {
@@ -109,16 +116,15 @@ public struct SettingsDeletedThreadReceipt: Identifiable, Equatable, Sendable {
     }
 
     public func expiryLabel(now: Date = Date(), locale: Locale = .current) -> String {
-        let isKo = GoatL10n.isKoreanLocale(locale)
         guard let expiresAt else {
-            return isKo ? "7일 보관 후 자동 삭제" : "Expires after 7 days"
+            return GoatL10n.sourceText("Expires after 7 days", locale: locale)
         }
         let remainingMs = expiresAt.timeIntervalSince(now) * 1000
         if remainingMs <= 0 {
-            return isKo ? "곧 영구 삭제됨" : "Expiring soon"
+            return GoatL10n.sourceText("Expiring soon", locale: locale)
         }
-        let formatted = UsageFormatting.formatDuration(remainingMs)
-        return isKo ? "영구 삭제까지 \(formatted) 남음" : "Expires in \(formatted)"
+        let formatted = UsageFormatting.formatDuration(remainingMs, locale: locale)
+        return GoatL10n.sourceText("Expires in \(formatted)", locale: locale)
     }
 }
 
@@ -260,7 +266,20 @@ public final class GoatClientArchivedThreadsSource: SettingsArchivedThreadsSourc
             guard page.hasMore, let next = page.nextCursor else { break }
             cursor = next
         }
-        return archived
+        return await markingRemote(archived)
+    }
+
+    /// Names the machine of each thread that runs behind a paired computer, and whether that computer forwards its actions.
+    private func markingRemote(_ archived: [SettingsArchivedThread]) async -> [SettingsArchivedThread] {
+        guard !archived.isEmpty, let list = ThreadListClientResolver.resolve(client),
+              let snapshot = try? await list.loadThreadListLifecycle(threadIDs: archived.map(\.id)) else { return archived }
+        return archived.map { thread in
+            guard let name = snapshot.lifecycle(for: thread.id).remoteMachineName else { return thread }
+            var remote = thread
+            remote.remoteMachineName = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? thread.machineLabel : name
+            remote.forwardsActions = snapshot.capabilities(forMachine: thread.machineID).contains(.remoteDeleteArchive)
+            return remote
+        }
     }
 
     public func unarchive(threadID: String) async throws {
@@ -432,7 +451,7 @@ public final class SettingsArchivedThreadsViewModel {
 
     public var rows: [SettingsArchivedThreadRow] {
         filtered.map { thread in
-            let remote = thread.remoteMachineName.map { "Manage this thread on \($0)." }
+            let remote = thread.hasActions ? nil : thread.remoteMachineName.map { "Manage this thread on \($0)." }
             let subtitle = [thread.machineLabel, thread.branch].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
             return SettingsArchivedThreadRow(
                 id: thread.id, title: thread.title, projectTitle: thread.projectTitle, subtitle: subtitle, remoteNote: remote
@@ -455,12 +474,12 @@ public final class SettingsArchivedThreadsViewModel {
     }
 
     public func swipeTitles(for id: String) -> [String] {
-        guard let thread = threads.first(where: { $0.id == id }), !thread.isRemote else { return [] }
+        guard let thread = threads.first(where: { $0.id == id }), thread.hasActions else { return [] }
         return offersDelete ? ["Unarchive", "Delete"] : ["Unarchive"]
     }
 
     public func unarchiveAccessibility(for id: String) -> String? {
-        guard let thread = threads.first(where: { $0.id == id }), !thread.isRemote else { return nil }
+        guard let thread = threads.first(where: { $0.id == id }), thread.hasActions else { return nil }
         return "Unarchive \(thread.title)"
     }
 

@@ -8,6 +8,7 @@ import kotlinx.coroutines.launch
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.features.pairing.pairing.PairingDiagnosis
 import si.goat.mobile.features.pairing.pairing.PairingHost
 import si.goat.mobile.features.pairing.pairing.PenIdentityOutcome
 import si.goat.mobile.features.pairing.pairing.PenIdentityState
@@ -32,6 +33,7 @@ internal class PairingPenFlow(
     private val isCleared: () -> Boolean,
     private val clearHubAttempt: () -> Unit,
     private val completeHubPairing: suspend (environmentId: String, isCurrent: () -> Boolean) -> Boolean,
+    private val confirmNewKeys: suspend (machine: String) -> Boolean = { false },
 ) {
     private var attempt = 0
     private var heldLink: String? = null
@@ -78,14 +80,14 @@ internal class PairingPenFlow(
         }
     }
 
-    /** RN `startPenPairing(input, pastedText, confirmedMachine)`. */
-    fun start(input: String?, resumeNodeId: String?, pastedText: String?, confirmedMachine: String?) {
+    /** RN `startPenPairing(input, pastedText, confirmedMachine)`. [scanned] is true only for a code that the camera read. */
+    fun start(input: String?, resumeNodeId: String?, pastedText: String?, confirmedMachine: String?, scanned: Boolean = false) {
         val trimmed = input?.trim().orEmpty()
         if (trimmed.isEmpty() && resumeNodeId == null) return
         val classified = if (resumeNodeId != null) null else PairingInput.classify(trimmed, penChannel)
         if (classified is ClassifiedPairingInput.PenLink && classified.channelMismatch != null) {
             emit(PairingEffect.Haptic(success = false))
-            state.update { it.copy(penView = null, penError = formatPenChannelMismatch(classified.channelMismatch)) }
+            state.update { it.copy(penView = null, diagnosis = null, penError = formatPenChannelMismatch(classified.channelMismatch)) }
             emit(PairingEffect.RevealTop)
             return
         }
@@ -105,6 +107,7 @@ internal class PairingPenFlow(
             it.copy(
                 scanComplete = true,
                 penError = null,
+                diagnosis = null,
                 penCodeInput = "",
                 lastPairingCode = null,
                 networkPathNotice = null,
@@ -134,7 +137,7 @@ internal class PairingPenFlow(
             resuming = resumeNodeId != null
             val request = resumeNodeId?.let { PenPairingRequest.Resume(it) } ?: PenPairingRequest.Payload(payload)
             val outcome = runCatching {
-                host.runPenPairing(request) { view -> if (isCurrent()) showRunningView(view) }
+                host.runPenPairing(request, scanned, { machine -> isCurrent() && confirmNewKeys(machine) }) { view -> if (isCurrent()) showRunningView(view) }
             }.getOrElse {
                 if (it is kotlinx.coroutines.CancellationException) throw it
                 PenPairingOutcome.Failed(it.message ?: PEN_FAILED_COPY)
@@ -143,7 +146,7 @@ internal class PairingPenFlow(
             when (outcome) {
                 is PenPairingOutcome.Failed -> {
                     release()
-                    if (isCurrent()) fail(outcome.message)
+                    if (isCurrent()) fail(outcome.message, outcome.diagnosis)
                 }
                 is PenPairingOutcome.Finished -> finish(outcome.view, resumeNodeId, pastedText, isCurrent, release)
             }
@@ -161,9 +164,9 @@ internal class PairingPenFlow(
         }
     }
 
-    private fun fail(message: String) {
+    private fun fail(message: String, diagnosis: PairingDiagnosis? = null) {
         emit(PairingEffect.Haptic(success = false))
-        state.update { it.copy(penView = null, lastPairingCode = null, penError = message) }
+        state.update { it.copy(penView = null, lastPairingCode = null, penError = message, diagnosis = diagnosis) }
     }
 
     private suspend fun finish(
@@ -249,6 +252,7 @@ internal class PairingPenFlow(
             it.copy(
                 penView = null,
                 penError = null,
+                diagnosis = null,
                 penIdentityState = PenIdentityState.IDLE,
                 penCodeInput = "",
                 lastPairingCode = null,

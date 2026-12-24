@@ -486,10 +486,15 @@ public enum DeviceStreamEvent: Sendable, Equatable {
 public enum DevicePreviewError: Error, Sendable, Equatable, LocalizedError {
     case deviceNotFound(key: String)
     case unauthorized
+    /// The computer's GOAT does not have this action for phones.
+    case unsupported
     case transport(String)
 
     public var errorDescription: String? {
-        if case .transport(let message) = self { return message }
-        return nil
+        switch self {
+        case .transport(let message): message
+        case .unsupported: DevicePreviewL10n.string(.removeUnsupported)
+        case .deviceNotFound, .unauthorized: nil
+        }
     }
 }

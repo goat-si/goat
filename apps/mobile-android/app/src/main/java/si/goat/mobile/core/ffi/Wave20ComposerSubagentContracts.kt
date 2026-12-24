@@ -122,6 +122,11 @@ data class RustTurnThreadItemInput(
     val outputOmitted: Boolean,
     val targetThreadId: String? = null,
     val title: String? = null,
+    val targetModel: String? = null,
+    val targetProviderInstanceId: String? = null,
+    val targetMachineName: String? = null,
+    val targetMachineNodeId: String? = null,
+    val launchedVia: String? = null,
 )
 
 data class RustTurnThreadTarget(
@@ -135,6 +140,14 @@ data class RustTurnThreadTarget(
     val nodeId: String?,
     val placed: Boolean,
     val sourceItemId: String?,
+    /** The bot whose own chat a message reached. */
+    val targetBotId: String? = null,
+    val targetBotName: String? = null,
+    val targetIsBot: Boolean = false,
+    /** The latest message the run sent there, on one line. */
+    val messagePreview: String? = null,
+    val modelLabel: String? = null,
+    val providerLabel: String? = null,
 )
 
 data class RustKnownMachineEntry(
@@ -282,6 +295,9 @@ data class RustComposerContextRecordInput(
     val machineNodeId: String? = null,
     val machineName: String? = null,
     val alwaysAttach: Boolean,
+    /** The bot whose own chat this thread is, when it was picked as a bot. */
+    val botId: String? = null,
+    val botName: String? = null,
 )
 
 data class RustComposerSendSerializeOptions(

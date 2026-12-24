@@ -1,5 +1,10 @@
 package si.goat.mobile.features.issues
 
+import si.goat.mobile.features.prs.activity.PullRequestMarkdownText
+import si.goat.mobile.R
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -363,6 +368,7 @@ internal fun IssueDetailScreen(
     var commentDraft by rememberSaveable { mutableStateOf("") }
     val detail = state.selectedDetail
 
+    state.editor?.let { IssueEditSheet(it, state.isSubmittingWrite, locale, viewModel) }
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -397,12 +403,12 @@ internal fun IssueDetailScreen(
                 } else {
                     state.capabilities?.reopen != false
                 }
-                TextButton(onClick = viewModel::toggleIssueState, enabled = canToggle && !state.isSubmittingWrite) {
-                    Text(
-                        text = if (detail.state == IssueState.OPEN) IssuesStrings.closeIssue(locale) else IssuesStrings.reopenIssue(locale),
-                        color = colors.foreground,
-                    )
+                if (state.capabilities?.update == true) {
+                    TextButton(onClick = viewModel::openEditor, enabled = !state.isSubmittingWrite) {
+                        Text(IssuesStrings.edit(locale), color = colors.foreground)
+                    }
                 }
+                IssueStateButton(detail.state, canToggle && !state.isSubmittingWrite, locale, viewModel::changeIssueState)
             }
         }
         GoatHairline()
@@ -451,19 +457,31 @@ internal fun IssueDetailScreen(
                                 border = BorderStroke(0.5.dp, colors.border),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text(
-                                    text = detail.body.ifBlank { IssuesStrings.noDescription(locale) },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = if (detail.body.isBlank()) colors.foregroundMuted else colors.foreground,
-                                    modifier = Modifier.padding(14.dp),
-                                )
+                                if (detail.body.isBlank()) {
+                                    Text(
+                                        text = IssuesStrings.noDescription(locale),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.foregroundMuted,
+                                        modifier = Modifier.padding(14.dp),
+                                    )
+                                } else {
+                                    PullRequestMarkdownText(detail.body, Modifier.padding(14.dp), changeRequestUrl = detail.url)
+                                }
                             }
+                            IssueMetadata(detail)
                             if (detail.bodyTruncated) {
                                 Text(
                                     text = IssuesStrings.bodyTruncatedNotice(locale),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colors.foregroundMuted,
                                 )
+                            }
+                            if (detail.url.startsWith("https://") || detail.url.startsWith("http://")) {
+                                val browser = LocalUriHandler.current
+                                OutlinedButton(onClick = { runCatching { browser.openUri(detail.url) } }) {
+                                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Text(stringResource(R.string.b25_open_in_browser), color = colors.foreground, modifier = Modifier.padding(start = 6.dp))
+                                }
                             }
                         }
                     }
@@ -500,11 +518,7 @@ internal fun IssueDetailScreen(
                                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                         color = colors.foreground,
                                     )
-                                    Text(
-                                        text = comment.body,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = colors.foreground,
-                                    )
+                                    PullRequestMarkdownText(comment.body, changeRequestUrl = detail.url)
                                 }
                             }
                         }
@@ -547,6 +561,7 @@ internal fun IssueCreateScreen(
     val locale = currentIssuesLocale()
     var title by rememberSaveable { mutableStateOf("") }
     var body by rememberSaveable { mutableStateOf("") }
+    LaunchedEffect(viewModel) { viewModel.prepareNewIssue() }
     Column(modifier = Modifier.fillMaxSize().background(GoatTheme.colors.screen).navigationBarsPadding().imePadding()) {
         PullRequestCardHeader(
             title = IssuesStrings.newIssue(locale),
@@ -575,6 +590,16 @@ internal fun IssueCreateScreen(
                 minLines = 6,
                 modifier = Modifier.fillMaxWidth(),
             )
+            state.newIssue?.let { metadata ->
+                IssuePeopleAndLabels(
+                    metadata = metadata,
+                    enabled = !state.isSubmittingWrite,
+                    locale = locale,
+                    onSearch = viewModel::searchNewIssueCandidates,
+                    onToggleLabel = { name -> viewModel.updateNewIssue { copy(labels = labels.toggled(name)) } },
+                    onToggleAssignee = { name -> viewModel.updateNewIssue { copy(assignees = assignees.toggled(name)) } },
+                )
+            }
             Button(
                 onClick = { viewModel.createIssue(title, body, onCreated) },
                 enabled = title.isNotBlank() && !state.isSubmittingWrite,
@@ -601,6 +626,24 @@ private fun IssueStateBadge(state: IssueState, locale: Locale) {
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
             color = fg,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+        )
+    }
+}
+
+/** The labels and assignees, which the edit sheet can change. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun IssueMetadata(detail: IssueDetail) {
+    if (detail.labels.isNotEmpty()) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            detail.labels.forEach { IssueLabelPill(it) }
+        }
+    }
+    if (detail.assignees.isNotEmpty()) {
+        Text(
+            text = detail.assignees.joinToString(" ") { "@${it.login}" },
+            style = MaterialTheme.typography.labelSmall,
+            color = GoatTheme.colors.foregroundMuted,
         )
     }
 }

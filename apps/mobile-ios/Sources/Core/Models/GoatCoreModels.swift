@@ -22,9 +22,17 @@ public enum GoatCoreError: Error, Sendable, Equatable, LocalizedError {
         case .coreBindingNotAttached(let operation):
             return "GOAT native core bridge is not attached for \(operation). Link M1-INT UniFFI + M2-A GoatMobileKit to connect."
         case .environmentOffline(let environmentID):
-            return "Machine \(environmentID) is offline."
+            let name = GoatMachineNameDirectory.shared.name(for: environmentID)
+            if GoatTypography.isKoreanLocale(GoatL10n.activeLocale) {
+                return name.map { "\($0) 기기가 오프라인 상태입니다." } ?? "기기가 오프라인 상태입니다."
+            }
+            return name.map { "\($0) is offline." } ?? "This machine is offline."
         case .authExpired(let environmentID):
-            return "Session for \(environmentID) expired. Re-pair or sign in again to reconnect."
+            let name = GoatMachineNameDirectory.shared.name(for: environmentID)
+            if GoatTypography.isKoreanLocale(GoatL10n.activeLocale) {
+                return (name.map { "\($0) 세션이" } ?? "이 기기의 세션이") + " 만료되었습니다. 다시 페어링하거나 로그인해 주세요."
+            }
+            return "Your session with \(name ?? "this machine") expired. Pair again or sign in to reconnect."
         case .invalidPairingInput(let reason):
             return reason
         case .rpcFailure(let message):
@@ -126,6 +134,42 @@ public enum GoatCoreError: Error, Sendable, Equatable, LocalizedError {
         return combined.contains("outbound queue full")
             || combined.contains("backpressure")
             || combined.contains("connection is busy")
+    }
+}
+
+/// The names of the machines the app shows, for text made where only an id is at hand. An id never reaches the screen.
+public final class GoatMachineNameDirectory: @unchecked Sendable {
+    public static let shared = GoatMachineNameDirectory()
+    private let lock = NSLock()
+    private var namesByID: [String: String] = [:]
+
+    public init() {}
+
+    public func update(_ machines: [MachineSummary]) {
+        let names = machines.compactMap { machine -> (String, String)? in
+            let name = machine.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            return name.isEmpty || name == machine.id ? nil : (machine.id, name)
+        }
+        lock.withLock { namesByID = Dictionary(names, uniquingKeysWith: { first, _ in first }) }
+    }
+
+    /// The machine's name, or nil when it is unknown. Some callers pass a name they already looked up: it is a known one, or
+    /// it has a space, which no machine id has.
+    public func name(for machine: String) -> String? {
+        let known = lock.withLock { namesByID[machine] ?? (namesByID.values.contains(machine) ? machine : nil) }
+        return known ?? (machine.trimmingCharacters(in: .whitespacesAndNewlines).contains(" ") ? machine : nil)
+    }
+}
+
+/// What a thread without a title is called. Its id means nothing to a person.
+public enum GoatThreadTitle {
+    public static var untitled: String {
+        GoatTypography.isKoreanLocale(GoatL10n.activeLocale) ? "제목 없는 스레드" : "Untitled thread"
+    }
+
+    public static func display(_ title: String?) -> String {
+        guard let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else { return untitled }
+        return title
     }
 }
 
@@ -285,6 +329,12 @@ public struct BotRosterItem: Identifiable, Sendable, Equatable, Hashable {
     public let latestAnswerExcerpt: String?
     /// The bot's configured face preset, color, emoji, or custom avatar image (`BotProfile.face`).
     public let face: BotFaceDescriptor?
+    /// Every chat of the bot by raw thread id, its session thread first.
+    public var chatThreadIDs: [String] = []
+    /// What the face says about the bot's conversation and workers. Nil when the computer did not send it.
+    public internal(set) var faceFacts: BotFaceFacts?
+    /// Whether its computer calls it the main bot. Nil when a saved roster does not say.
+    public var isMain: Bool?
 
     public init(
         id: String,
@@ -299,7 +349,8 @@ public struct BotRosterItem: Identifiable, Sendable, Equatable, Hashable {
         ownedAskCount: Int = 0,
         workingStartedAt: Date? = nil,
         latestAnswerExcerpt: String? = nil,
-        face: BotFaceDescriptor? = nil
+        face: BotFaceDescriptor? = nil,
+        faceFacts: BotFaceFacts? = nil
     ) {
         self.id = id
         self.name = name
@@ -314,6 +365,7 @@ public struct BotRosterItem: Identifiable, Sendable, Equatable, Hashable {
         self.workingStartedAt = workingStartedAt
         self.latestAnswerExcerpt = latestAnswerExcerpt
         self.face = face
+        self.faceFacts = faceFacts
     }
 }
 
@@ -473,6 +525,9 @@ public struct WorkspaceSnapshot: Sendable, Equatable {
     /// True while at least one connected host has not yet finished its initial bot roster sync
     /// (`cards_caught_up` / remote Pool Hub `list_bots`) and `bots` is still empty.
     public let isBotsSyncing: Bool
+    /// Computers of the last launch that no hub has listed yet in this one, while a hub still has to answer. They are not in
+    /// `machines`, and they are not gone.
+    public let awaitedMachineIDs: Set<String>
 
     /// Header capsule and dock dot. RN person-routed queue (`inboxBadge.ts` waiting count).
     public var needsYouCount: Int {
@@ -489,7 +544,8 @@ public struct WorkspaceSnapshot: Sendable, Equatable {
         librarySections: [LibrarySectionSummary],
         hasMoreThreads: Bool = false,
         nextThreadsCursor: String? = nil,
-        isBotsSyncing: Bool = false
+        isBotsSyncing: Bool = false,
+        awaitedMachineIDs: Set<String> = []
     ) {
         self.accountInitials = accountInitials
         self.activeMachine = activeMachine
@@ -501,6 +557,7 @@ public struct WorkspaceSnapshot: Sendable, Equatable {
         self.hasMoreThreads = hasMoreThreads
         self.nextThreadsCursor = nextThreadsCursor
         self.isBotsSyncing = isBotsSyncing
+        self.awaitedMachineIDs = awaitedMachineIDs
     }
 }
 

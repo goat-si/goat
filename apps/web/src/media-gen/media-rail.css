@@ -1,7 +1,7 @@
 /* Media Studio rail item, drawn like the other rail destinations (30x30, 15px mark). */
 .ms-rail-item {
   align-items: center;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   box-sizing: border-box;
   color: var(--goat2-muted);
   display: flex;

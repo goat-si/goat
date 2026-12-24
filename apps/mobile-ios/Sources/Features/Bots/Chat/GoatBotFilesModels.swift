@@ -7,11 +7,10 @@ public enum GoatBotFilesFilter: String, Sendable, CaseIterable, Hashable {
     case files
 
     public func label(locale: Locale) -> String {
-        let ko = GoatSupportedLocale.resolve(from: locale) == .ko
         switch self {
-        case .all: return ko ? "전체" : "All"
-        case .media: return ko ? "미디어" : "Media"
-        case .files: return ko ? "파일" : "Files"
+        case .all: return BotL10n.chatFilesAll(locale)
+        case .media: return BotL10n.chatFilesMedia(locale)
+        case .files: return BotL10n.chatFilesFiles(locale)
         }
     }
 
@@ -31,11 +30,10 @@ public enum GoatBotFilesPeriod: String, Sendable, CaseIterable, Hashable {
     case older
 
     public func label(locale: Locale) -> String {
-        let ko = GoatSupportedLocale.resolve(from: locale) == .ko
         switch self {
-        case .today: return ko ? "오늘" : "Today"
-        case .week: return ko ? "이번 주" : "This week"
-        case .older: return ko ? "이전" : "Older"
+        case .today: return BotL10n.chatFilesToday(locale)
+        case .week: return BotL10n.chatFilesThisWeek(locale)
+        case .older: return BotL10n.chatFilesOlder(locale)
         }
     }
 }
@@ -65,16 +63,15 @@ public enum GoatBotFileKind: String, Sendable, Equatable, Hashable {
     }
 
     public func label(locale: Locale) -> String {
-        let ko = GoatSupportedLocale.resolve(from: locale) == .ko
         switch self {
-        case .image: return ko ? "이미지" : "Image"
-        case .video: return ko ? "동영상" : "Video"
-        case .audio: return ko ? "오디오" : "Audio"
+        case .image: return BotL10n.chatFileImage(locale)
+        case .video: return BotL10n.chatFileVideo(locale)
+        case .audio: return BotL10n.chatFileAudio(locale)
         case .markdown: return "Markdown"
-        case .code: return ko ? "코드" : "Code"
+        case .code: return BotL10n.chatFileCode(locale)
         case .html: return "HTML"
-        case .document: return ko ? "문서" : "Document"
-        case .file: return ko ? "파일" : "File"
+        case .document: return BotL10n.chatFileDocument(locale)
+        case .file: return BotL10n.chatFileGeneric(locale)
         }
     }
 }

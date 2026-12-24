@@ -26,7 +26,7 @@ use super::ledger::InboundBegin;
 use super::manifest::{SidecarSlotManifest, secret_ref};
 use super::pump::{EventOrigin, MAX_INBOUND_ATTEMPTS};
 use super::*;
-use crate::unified_runtime::{ChannelReplyItem, UnifiedInboundMessage};
+use crate::unified_runtime::{ChannelReplyItem, OnAccepted, UnifiedInboundMessage};
 
 const TOKEN: &str = "sc_tok_bridge_secret_4c3b2a19";
 const WAIT: Duration = Duration::from_secs(10);
@@ -60,7 +60,11 @@ impl FakeSink {
 
 #[async_trait]
 impl UnifiedChannelInboundSink for FakeSink {
-    async fn deliver_inbound(&self, msg: UnifiedInboundMessage) -> Result<ThreadId, String> {
+    async fn deliver_inbound(
+        &self,
+        msg: UnifiedInboundMessage,
+        _: OnAccepted<'_>,
+    ) -> Result<ThreadId, String> {
         self.entered.fetch_add(1, Ordering::SeqCst);
         let _held = self.hold.lock().await;
         if self.fail_deliver.load(Ordering::SeqCst) {
@@ -1010,6 +1014,7 @@ async fn replies_persist_before_send_keep_only_allowlisted_ack_fields_and_confir
             seq: 7,
             run_id: Some("run-1".into()),
             text: "pong".into(),
+            is_result: true,
         }],
     );
 
@@ -1111,11 +1116,13 @@ async fn unauthorized_send_fails_the_receipt_without_a_retry_loop_and_alerts_the
                 seq: 3,
                 run_id: None,
                 text: "a".into(),
+                is_result: true,
             },
             ChannelReplyItem {
                 seq: 4,
                 run_id: None,
                 text: "b".into(),
+                is_result: true,
             },
         ],
     );
@@ -1465,6 +1472,7 @@ async fn bearer_echoes_never_reach_sqlite_or_views() {
             seq: 2,
             run_id: None,
             text: "pong".into(),
+            is_result: true,
         }],
     );
     updates_tx.send(ThreadId::new(tid.clone())).unwrap();
@@ -1516,6 +1524,7 @@ async fn a_plain_text_2xx_is_accepted_once() {
             seq: 5,
             run_id: None,
             text: "pong".into(),
+            is_result: true,
         }],
     );
     updates_tx.send(ThreadId::new(tid.clone())).unwrap();
@@ -1559,6 +1568,7 @@ async fn a_failed_reply_read_is_collected_again() {
             seq: 3,
             run_id: None,
             text: "pong".into(),
+            is_result: true,
         }],
     );
     sink.fail_reads.store(true, Ordering::SeqCst);
@@ -2152,6 +2162,7 @@ async fn an_oversized_2xx_is_accepted_once_and_a_failing_endpoint_is_retried_on_
             seq: 3,
             run_id: None,
             text: "pong".into(),
+            is_result: true,
         }],
     );
     updates_tx.send(ThreadId::new(tid.clone())).unwrap();
@@ -2174,6 +2185,7 @@ async fn an_oversized_2xx_is_accepted_once_and_a_failing_endpoint_is_retried_on_
             seq: 5,
             run_id: None,
             text: "again".into(),
+            is_result: true,
         }],
     );
     for _ in 0..10 {

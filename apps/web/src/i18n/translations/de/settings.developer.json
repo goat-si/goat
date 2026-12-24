@@ -42,6 +42,8 @@
   "settings.developer.notReported": "Nicht gemeldet",
   "settings.developer.offForNewThreads": "Für neue Threads aus",
   "settings.developer.outboxQueue": "Postausgangs-Warteschlange",
+  "settings.developer.penRuns": "Die Verbindungen dieses Geräts laufen über {program}.",
+  "settings.developer.penTitle": "Pen",
   "settings.developer.projects": "Projekte",
   "settings.developer.providerTotals": "{enabled} aktiviert / {total} gesamt",
   "settings.developer.providersEmpty": "Noch keine Anbieter-Instanzen gemeldet.",

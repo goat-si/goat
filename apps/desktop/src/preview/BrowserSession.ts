@@ -117,6 +117,8 @@ export interface BrowserCertificateMessageBoxOptions {
 
 export interface BrowserSessionCreatedHooks {
   readonly clearOriginDecisions?: (() => void) | undefined;
+  /** The session goes to no guest before this settles; a rejection fails the open and the next one tries again. */
+  readonly ready?: Promise<void> | undefined;
 }
 
 export interface BrowserSessionManagerDeps<TSession extends BrowserSessionLike = BrowserSessionLike> {
@@ -632,6 +634,7 @@ export function createBrowserSessionManager<TSession extends BrowserSessionLike 
       if (existing !== undefined) return existing.session;
       const browserSession = deps.fromPartition(partition);
       const hooks = deps.onSessionCreated?.(browserSession, partition);
+      await hooks?.ready;
       const trust = await loadCertificateTrust(browserSession);
       certificateTrust.set(browserSession, trust);
       sessions.set(partition, {

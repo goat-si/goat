@@ -152,6 +152,77 @@ fn security_gate_red_green_blocks_file_percent_and_control_char_bypasses() {
 }
 
 #[test]
+fn security_gate_passes_links_into_the_app_and_nothing_that_grants_access() {
+    let doc = parse_markdown(
+        concat!(
+            "See [Thread: Fix login](thread:thr_a), ",
+            "[Thread: Wrapped](thread:mac-studio:thr_%28c%29) and ",
+            "[a thread](goat2://threads/env-1/thr-9).\n",
+        )
+        .to_owned(),
+    )
+    .expect("parse markdown");
+    let targets: Vec<_> = collect_links(&doc.blocks)
+        .into_iter()
+        .map(|link| link.target.clone())
+        .collect();
+    assert_eq!(
+        targets,
+        [
+            FfiMarkdownLinkTarget::Thread {
+                thread_id: "thr_a".to_owned(),
+            },
+            FfiMarkdownLinkTarget::Thread {
+                thread_id: "goat2-remote:mac-studio:thr_(c)".to_owned(),
+            },
+            FfiMarkdownLinkTarget::Context {
+                href: "goat2://threads/env-1/thr-9".to_owned(),
+            },
+        ]
+    );
+
+    let blocked = |reason| FfiMarkdownLinkTarget::Blocked { reason };
+    for href in [
+        "goat2://pair?pen=abc",
+        "goat2://approve/req-1",
+        "goat2://oauth/callback?state=1",
+        "goat2://web-login/sess-1",
+        "goat2://mesh-join/token-1",
+        "goat://pair?pen=abc",
+        "goat2%3A//threads/env-1/thr-9",
+        "thread%3Athr_a",
+    ] {
+        assert_eq!(
+            ffi_classify_markdown_link(href.to_owned()),
+            blocked(FfiMarkdownBlockedReason::UnsupportedScheme),
+            "{href:?}"
+        );
+    }
+    for href in [
+        "thread:thr_a%0Ab",
+        "thread:thr_\u{200B}a",
+        "goat2://threads/env-1/thr%00",
+        "goat2://new?prompt=a%0D%0Ab",
+        "javascript:goat2://threads/env-1/thr-9",
+        "data:thread:thr_a",
+    ] {
+        assert_eq!(
+            ffi_classify_markdown_link(href.to_owned()),
+            blocked(FfiMarkdownBlockedReason::DangerousScheme),
+            "{href:?}"
+        );
+    }
+    // An image is loaded without a tap, so it never comes from inside the app.
+    for src in ["thread:thr_a", "goat2://threads/env-1/thr-9"] {
+        assert_eq!(
+            ffi_classify_markdown_image_src(src.to_owned()),
+            blocked(FfiMarkdownBlockedReason::UnsupportedScheme),
+            "{src:?}"
+        );
+    }
+}
+
+#[test]
 fn security_gate_validates_web_urls_and_restricts_images_to_web() {
     for bad_web in [
         "https:",

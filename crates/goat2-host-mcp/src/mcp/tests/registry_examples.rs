@@ -140,6 +140,7 @@ fn registry_examples_decode() {
                 "provider.set_default" => {
                     serde_json::from_value::<api::ProviderSetDefaultArgs>(a).map(|_| ())
                 }
+                "provider.use" => serde_json::from_value::<api::ProviderUseArgs>(a).map(|_| ()),
                 "provider.check" => serde_json::from_value::<api::ProviderCheckArgs>(a).map(|_| ()),
                 "provider.add" => serde_json::from_value::<
                     goat2_host_ports::mcp::provider_lifecycle::ProviderAddArgs,
@@ -238,6 +239,9 @@ fn registry_examples_decode() {
                 "bot.notes_change" => {
                     serde_json::from_value::<api::BotNotesChangeArgs>(a).map(|_| ())
                 }
+                "bot.proactive_update" => {
+                    serde_json::from_value::<api::BotProactiveUpdateArgs>(a).map(|_| ())
+                }
                 "operation.read" => serde_json::from_value::<operations::ReadArgs>(a).map(|_| ()),
                 "operation.wait" => serde_json::from_value::<operations::WaitArgs>(a).map(|_| ()),
                 "operation.cancel" => {
@@ -302,6 +306,11 @@ fn registry_examples_decode() {
                 }
                 "review_findings.record" => {
                     serde_json::from_value::<goat2_contracts::ReviewFindingsRecordMcpInput>(a)
+                        .map(|_| ())
+                }
+                p if goat2_host_ports::mcp::cloud::handles(p) => {
+                    goat2_host_ports::mcp::cloud::step(p, &a)
+                        .expect("a cloud path")
                         .map(|_| ())
                 }
                 "review_findings.export" => {
@@ -423,6 +432,13 @@ fn registry_examples_decode() {
                 "secret.list" => {
                     serde_json::from_value::<control_extended::SecretListArgs>(a).map(|_| ())
                 }
+                "secret.fetch" => {
+                    serde_json::from_value::<control_extended::SecretFetchArgs>(a).map(|_| ())
+                }
+                "secret.locate_peer_vault" => serde_json::from_value::<
+                    goat2_host_ports::mcp::remote_vault::LocatePeerVaultArgs,
+                >(a)
+                .map(|_| ()),
                 "channel.list" => {
                     serde_json::from_value::<control_extended::ChannelListArgs>(a).map(|_| ())
                 }

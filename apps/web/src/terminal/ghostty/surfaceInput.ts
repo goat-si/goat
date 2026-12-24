@@ -5,7 +5,12 @@ import { withTerminalInputOrder } from "../../state/terminalInputOrder";
 import type { GhosttyTerminalCore, GhosttyScrollbar, GhosttyTheme } from "./core";
 import type { GhosttyCellMetrics } from "./renderer";
 import type { GhosttyTerminalSurfaceOptions } from "./surface";
-import type { TerminalPredictiveEcho } from "@goat2/client";
+import {
+  classifyTerminalPaste,
+  sanitizeTerminalPaste,
+  type PasteHazardReport,
+  type TerminalPredictiveEcho,
+} from "@goat2/client";
 import { hangulControl } from "./hangulKeys";
 
 const PASTE_CHUNK_BYTES = 128 * 1024;
@@ -106,6 +111,7 @@ export abstract class SurfaceInput {
   private pasteShortcutGesture: { code: string; readText: string } | null = null;
   private pendingInput: Promise<void> | null = null;
   private cancelPasteYield: (() => void) | null = null;
+  private pasteConfirmToken = 0;
   private copyShortcutToken = 0;
   private clearSelectionAfterCopy = false;
   private primedCopySelection = "";
@@ -142,8 +148,38 @@ export abstract class SurfaceInput {
     return end;
   }
 
+  /** Every paste comes through here: a hazardous one waits for the person's answer. */
   private sendPaste(text: string, skipEmpty = false): Promise<void> | void {
     if (this.inputBlocked) return;
+    if (this.options.confirmPaste) {
+      const report = classifyTerminalPaste(text, this.core.isBracketedPaste());
+      if (report.hazardous) return this.confirmAndSendPaste(text, report, skipEmpty);
+    }
+    return this.sendConfirmedPaste(text, skipEmpty);
+  }
+
+  private async confirmAndSendPaste(
+    text: string,
+    report: PasteHazardReport,
+    skipEmpty: boolean,
+  ): Promise<void> {
+    const token = ++this.pasteConfirmToken;
+    let accepted = text;
+    for (let asked = report; ;) {
+      const choice = await this.options.confirmPaste?.(asked);
+      // Another paste took over, or the terminal went away or stopped taking input while the question was open.
+      if (this.disposed || this.inputBlocked || token !== this.pasteConfirmToken) return;
+      if (choice !== "paste" && choice !== "sanitize") return;
+      if (choice === "sanitize") accepted = sanitizeTerminalPaste(accepted);
+      // The program can leave bracketed paste meanwhile, and then every line would run: ask again about that.
+      const now = classifyTerminalPaste(accepted, this.core.isBracketedPaste());
+      if (now.hazards.every((kind) => asked.hazards.includes(kind))) break;
+      asked = now;
+    }
+    return this.sendConfirmedPaste(accepted, skipEmpty);
+  }
+
+  private sendConfirmedPaste(text: string, skipEmpty: boolean): Promise<void> | void {
     // A paste can hold Enter and reach a prompt that does not echo: it ends the predicted echo's line of trust.
     this.resetPrediction();
     if (text.length <= PASTE_CHUNK_BYTES && SurfaceInput.pasteChunkEnd(text, 0) === text.length) {

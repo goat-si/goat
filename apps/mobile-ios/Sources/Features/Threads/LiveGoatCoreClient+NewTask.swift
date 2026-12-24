@@ -124,26 +124,76 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
     }
 
     public func loadNewTaskContext() async throws -> NewTaskContextSnapshot {
-        let (pairedEnvs, seenIDs, activeID) = lock.withLock { () -> ([NewTaskEnvironmentOption], Set<String>, String?) in
+        // Runs at every launch and after every connection change.
+        recoverInterruptedUploads()
+        sweepQueuedNewTaskFiles()
+        let (pairedEnvs, seenIDs) = lock.withLock { () -> ([NewTaskEnvironmentOption], Set<String>) in
             var seen = Set<String>()
-            let opts = machineOrder.enumerated().compactMap { idx, envID -> NewTaskEnvironmentOption? in
+            let opts = machineOrder.compactMap { envID -> NewTaskEnvironmentOption? in
                 guard let rec = pairedMachines[envID] else { return nil }
                 seen.insert(envID); seen.insert(rec.nodeID)
                 let phase = Self.composerPhase(for: connectionStatusByEnv[envID] ?? .offline)
                 let label = frames.hostLabel(for: envID) ?? rec.displayName
-                return NewTaskEnvironmentOption(id: envID, label: label, kind: Self.environmentKind(for: label), phase: phase, canOperate: phase == .connected, canWriteSourceControl: phase == .connected, isDefault: envID == activeMachineID || (activeMachineID == nil && idx == 0))
+                return NewTaskEnvironmentOption(id: envID, label: label, kind: Self.environmentKind(for: label), phase: phase, canOperate: phase == .connected, canWriteSourceControl: phase == .connected)
             }
-            return (opts, seen, activeMachineID)
+            return (opts, seen)
         }
         let connected = lock.withLock { Set(socketIDByEnv.keys) }
         let peers = frames.catalog.liveFleetPeers(connectedTransports: connected).compactMap { p -> NewTaskEnvironmentOption? in
             guard !p.isHidden, p.isEnabled, !seenIDs.contains(p.nodeID) else { return nil }
             let st = p.state.lowercased()
             let phase: ComposerConnectionPhase = !connected.contains(p.transportEnvironmentID) ? .offline : (p.isOnline || st == "online" || st == "connected") ? .connected : (["connecting", "reconnecting", "starting", "waking"].contains(st) ? .connecting : .offline)
-            return NewTaskEnvironmentOption(id: p.nodeID, label: p.label, kind: Self.environmentKind(for: p.label), phase: phase, canOperate: phase == .connected, canWriteSourceControl: phase == .connected, isDefault: p.nodeID == activeID)
+            return NewTaskEnvironmentOption(id: p.nodeID, label: p.label, kind: Self.environmentKind(for: p.label), phase: phase, canOperate: phase == .connected, canWriteSourceControl: phase == .connected)
         }
-        let envs = pairedEnvs + peers
-        return NewTaskContextSnapshot(environments: envs, projects: frames.catalog.liveProjects().map(Self.projectOption), modelsByEnvironment: frames.catalog.liveModelsByEnvironment(), supportsAttachmentImport: envs.contains(where: \.isConnected), maxAttachments: 10)
+        var envs = pairedEnvs + peers
+        let defaultID = await defaultNewTaskEnvironmentID(among: envs)
+        for index in envs.indices { envs[index].isDefault = envs[index].id == defaultID }
+        return NewTaskContextSnapshot(environments: envs, projects: frames.catalog.liveProjects().map(Self.projectOption), modelsByEnvironment: frames.catalog.liveModelsByEnvironment(), supportsAttachmentImport: envs.contains(where: \.isConnected), maxAttachments: Self.maxAttachmentsPerInput, isAwaitingMachines: isAwaitingFirstMachineAnswer)
+    }
+
+    /// The machine New thread opens on: the "Default machine" setting, read from the computer Settings saves it on (RN
+    /// useExecutionMachine.ts:88-93). An unknown or removed machine, and a last used one that is offline, leave the
+    /// active machine.
+    private func defaultNewTaskEnvironmentID(among options: [NewTaskEnvironmentOption]) async -> String? {
+        let (paired, online) = lock.withLock { () -> ([String], [String]) in
+            let paired = machineOrder.filter { pairedMachines[$0] != nil }
+            return (paired, paired.filter { connectionStatusByEnv[$0] == .online })
+        }
+        let primary = executionPrimaryID
+        let settings = (online.first ?? paired.first).map { frames.botSettings.snapshot(for: $0) }
+        let choice = TerminalLauncherLogic.parseDefaultExecutionMachine(settings?.defaultExecutionMachineSetting) ?? .last
+        let wanted: String? = switch choice {
+        case .last: await LastExecutionMachineStore.shared.lastMachine(primary: primary)
+        case .hub: settings?.fleetHomeNodeID
+        case .machine(let nodeID): nodeID
+        }
+        guard let wanted, let match = options.first(where: { $0.id == wanted })
+            ?? options.first(where: { option in
+                lock.withLock { pairedMachines[option.id]?.nodeID } == wanted || frames.catalog.localNodeID(forTransport: option.id) == wanted
+            }) else { return primary }
+        return choice == .last && !match.isConnected ? primary : match.id
+    }
+
+    /// The machine the last used one is remembered under, shared with the New terminal sheet.
+    private var executionPrimaryID: String? { lock.withLock { activeMachineID ?? machineOrder.first } }
+
+    func rememberExecutionMachine(_ environmentID: String) async {
+        await LastExecutionMachineStore.shared.remember(primary: executionPrimaryID, environmentId: environmentID)
+    }
+
+    /// Launch is not over: the saved machines are not read yet, none of them was dialed yet, or a connected one did not send
+    /// its projects yet. Machines that are only offline do not count, and neither do fleet peers, which send no projects
+    /// until they are opened.
+    private var isAwaitingFirstMachineAnswer: Bool {
+        if hasPendingHydrationRetry { return true }
+        let disabled = machineStore.currentOverrides().disabledEnvironmentIDs
+        let (isUndialed, connected) = lock.withLock { () -> (Bool, [String]) in
+            let usable = machineOrder.filter { pairedMachines[$0] != nil && !revokedEnvIDs.contains($0) && !disabled.contains($0) }
+            // The app dials one machine at launch and marks all of them offline before that.
+            let isDialed = usable.contains { (socketGenerationByEnv[$0] ?? 0) > 0 || socketIDByEnv[$0] != nil }
+            return (!usable.isEmpty && !isDialed, usable.filter { socketIDByEnv[$0] != nil })
+        }
+        return isUndialed || connected.contains { !frames.catalog.hasProjectList(environmentID: $0) }
     }
 
     public func openScratchLocation(environmentId: String) async throws -> NewTaskStartLocation {
@@ -168,36 +218,16 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
     public func switchNewTaskBranch(environmentId: String, cwd: String, refName: String) async throws -> String? {
         let (transportEnvID, remote) = try resolveNewTaskTransport(for: environmentId)
         var params: [String: Any] = ["cwd": cwd, "branch": refName]; if let remote { params["machine"] = remote.wireObject }
-        let raw = try await performCanonicalRPC(environmentID: transportEnvID, method: "git_checkout_branch", paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params), clientRequestID: UUID().uuidString)
+        let raw = try await performCanonicalRPC(environmentID: transportEnvID, method: "git_checkout_branch", paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params), clientRequestID: UUID().uuidString, timeoutMs: Self.newTaskCheckoutTimeoutMs)
         guard let root = LiveGoatCoreClientProjections.parseJSONObject(raw) else { return nil }
         return (((root["gitCheckoutBranch"] as? [String: Any]) ?? root)["branch"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     public func enqueueNewThread(_ request: NewTaskEnqueueRequest) async throws -> GoatThreadRef {
-        if let existing = try await newThreadEnqueueStatus(messageId: request.messageId) { return existing }
-        let envID = try requireExplicitEnvironmentID(request.environmentId)
-        let isOnline = lock.withLock { socketIDByEnv[envID] != nil }
-        let normalized = Self.normalizeNewTaskDraft(NewTaskDraftNormalizationRequest(draftID: request.threadId, text: request.text, attachmentIDs: request.attachments.map(\.id)))
-        var uploaded: [NewTaskUploadedAttachment] = []
-        if isOnline {
-            for item in request.attachments { uploaded.append(try await uploadDraftAttachment(transportEnvironmentId: envID, attachment: item, progress: { _ in })) }
-        } else if !request.attachments.isEmpty { throw GoatCoreError.environmentOffline(environmentID: envID) }
-
-        let payloadJSON = LiveGoatCoreClientProjections.encodeJSON(try buildStartThreadParams(
-            environmentID: envID, transportEnvironmentID: envID, remoteMachine: nil, projectId: request.projectId, cwd: request.cwd,
-            workspace: request.workspace, configuration: request.configuration, text: normalized.trimmedText, uploadedAttachments: uploaded
-        ))
-        let resolvedTID: String
-        if isOnline {
-            resolvedTID = Self.extractThreadID(from: try await performCanonicalRPC(environmentID: envID, method: "start_thread", paramsJSON: payloadJSON, clientRequestID: request.commandId)) ?? request.threadId
-        } else {
-            _ = try bridge.enqueueOutbox(entryID: Self.newThreadOutboxEntryID(messageId: request.messageId), clientRequestID: request.commandId, environmentID: envID, scopeID: request.threadId, kind: .threadMessage, payloadJSON: payloadJSON, attachmentPaths: [])
-            invalidateOutboxEmptyCache(for: envID); resolvedTID = request.threadId
+        do { return try await enqueueNewThread(request, willStart: { _ in }) }
+        catch let refused as NewTaskStartRefused {
+            throw (refused.reason as? LiveStructuredRPCError).map { GoatCoreError.rpcFailure(message: $0.message) } ?? refused.reason
         }
-        let ref = GoatThreadRef(environmentId: envID, threadId: resolvedTID)
-        cacheStartedThread(ref: ref, messageID: request.messageId, configuration: request.configuration)
-        if !isOnline { notifyPendingOutboxChanged() }; notifyWorkspaceChanged()
-        return ref
     }
 
     public func newThreadEnqueueStatus(messageId: String) async throws -> GoatThreadRef? {
@@ -242,10 +272,11 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
                 repositoryIdentity: (((o["repositoryIdentity"] as? [String: Any])?["canonicalKey"] as? String) ?? (o["repositoryIdentity"] as? String))?.trimmedNonEmpty,
                 isPinned: (o["pinnedAt"] as? String)?.trimmedNonEmpty != nil || (o["pinned"] as? Bool) == true, isArchived: false,
                 isScratch: (o["isScratch"] as? Bool) ?? (id == newTaskNoProjectStartLocationID), isGitRepository: wtIDs.contains(id) || ((o["isGitRepository"] as? Bool) ?? false),
-                defaultModelID: ((o["defaultModelSelection"] as? [String: Any])?["model"] as? String)?.trimmedNonEmpty, threadEnvMode: .local, submoduleMode: .inherit
+                defaultModelID: ((o["defaultModelSelection"] as? [String: Any])?["model"] as? String)?.trimmedNonEmpty, threadEnvMode: (o["defaultThreadEnvMode"] as? String).flatMap(ProjectThreadEnvMode.init(rawValue:)) ?? .inherit, submoduleMode: .inherit
             )
         }
         frames.catalog.recordOpenedFleetProjects(details, forNodeID: peer.nodeID)
+        frames.threadList.facts.recordProjectDefaults((opts["projects"] as? [[String: Any]]) ?? [], environmentID: peer.nodeID)
         if let providers = opts["providers"] as? [[String: Any]], !providers.isEmpty {
             let p: [String: Any] = ["providers": providers, "machine": remote.wireObject]
             frames.catalog.updateProviders(from: p, environmentID: peer.transportEnvironmentID); _ = frames.threadList.updateProviders(from: p, environmentID: peer.transportEnvironmentID)
@@ -290,9 +321,11 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
                 unread: false, openAsks: 0, isWorking: true, isWaiting: false, needsInput: false, hasOpenApprovalOrOtherRequest: false, hasChildAttention: false, isQueuedOnHost: false,
                 needsYouAtMs: nil, latestFailedAtMs: nil, latestUserMessageAtMs: nil, latestRunCompletedAtMs: nil, updatedAtMs: Int64(Date().timeIntervalSince1970 * 1000.0),
                 branch: request.workspace.branch?.name, remoteMachineNodeID: remoteNodeID, remoteMachineName: remoteLabel, autoSettleDisabled: false,
-                providerInstanceID: frames.catalog.providerInstanceID(forModelID: request.configuration.modelID, environmentID: remoteNodeID)
+                providerInstanceID: frames.catalog.providerInstanceID(forModelID: request.configuration.modelID, preferredInstanceID: request.configuration.providerInstanceID, environmentID: remoteNodeID)
             ), forScopedID: HostScopedThreadID.format(environmentID: remoteNodeID, threadID: resolvedID))
-            cacheStartedThread(ref: ref, messageID: nil, configuration: request.configuration); notifyWorkspaceChanged(); return ref
+            cacheStartedThread(ref: ref, messageID: nil, configuration: request.configuration)
+            await rememberExecutionMachine(remoteNodeID)
+            notifyWorkspaceChanged(); return ref
         } catch let err as LiveStructuredRPCError {
             let s = "\(err.reason) \(err.message)".lowercased()
             if s.contains("unknown_outcome") || s.contains("no_answer") || s.contains("timeout") || s.contains("timed out") { throw NewTaskFleetStartError.unknownOutcome(err.message) }
@@ -321,7 +354,7 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
         throw GoatCoreError.environmentOffline(environmentID: envID)
     }
 
-    private func cacheStartedThread(ref: GoatThreadRef, messageID: String?, configuration: ComposerConfiguration) {
+    func cacheStartedThread(ref: GoatThreadRef, messageID: String?, configuration: ComposerConfiguration) {
         let scoped = HostScopedThreadID.format(environmentID: ref.environmentId, threadID: ref.threadId)
         let enriched = LiveThreadEngineConfig.enrichLabel(for: configuration, availableModels: frames.catalog.liveModelsByEnvironment()[ref.environmentId]?.models ?? [])
         lock.withLock { if let messageID { newThreadEnqueuedByMessageID[messageID] = ref }; composerConfigByScopedThread[scoped] = enriched }
@@ -369,7 +402,34 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
         return nil
     }
 
-    private func buildStartThreadParams(
+    /// A new thread's message is queued the way the host gets it, so an edited one is prepared again. Keeps the records the
+    /// text still refers to; its links to threads give theirs again.
+    func editedStartThreadPayload(_ payload: [String: Any], text: String, environmentID: String) -> [String: Any] {
+        var edited = payload
+        edited["contextRecords"] = nil
+        let node = (payload["machine"] as? [String: Any])?["nodeId"] as? String ?? environmentID
+        Self.applyStartThreadContextWire(
+            to: &edited, text: text,
+            remoteMachineForThread: { self.remoteMachineForMentionedThread(rawThreadID: $0, targetEnvironmentID: node) }
+        )
+        let wireText = edited["text"] as? String ?? ""
+        let kept = (payload["contextRecords"] as? [[String: Any]] ?? []).filter { record in
+            guard record["threadId"] == nil else { return false }
+            guard let bundleID = record["appBundleId"] as? String, let mention = record["mentionId"] as? String else { return true }
+            return wireText.contains("](\(ComposerContextWireSerializer.appLinkTarget(bundleID)))") || wireText.contains("; ref=\(mention)]")
+        }
+        let keptMentions = Set(kept.compactMap { $0["mentionId"] as? String })
+        let added = (edited["contextRecords"] as? [[String: Any]] ?? []).filter { !keptMentions.contains($0["mentionId"] as? String ?? "") }
+        edited["contextRecords"] = kept.isEmpty && added.isEmpty ? nil : kept + added
+        // The thread is named after what it starts with, by the rule `buildStartThreadParams` uses.
+        let files = (payload["attachments"] as? [[String: Any]] ?? []).map {
+            LiveThreadTitleSeed.AttachmentInput(type: $0["type"] as? String ?? "file", name: $0["name"] as? String ?? "")
+        }
+        edited["title"] = LiveThreadTitleSeed.derive(text: ComposerContextWireSerializer.plainTextForTitleSeed(text), attachments: files)
+        return edited
+    }
+
+    func buildStartThreadParams(
         environmentID: String, transportEnvironmentID: String, remoteMachine: RemoteMachineWireTarget?, projectId: String, cwd: String?,
         workspace: NewTaskWorkspaceSelection, configuration: ComposerConfiguration, text: String, uploadedAttachments: [NewTaskUploadedAttachment]
     ) throws -> [String: Any] {
@@ -391,7 +451,7 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
         if !projectId.isEmpty && projectId != newTaskNoProjectStartLocationID { params["projectId"] = projectId }
         if let resolvedCwd = (workspace.worktreePath ?? cwd)?.trimmedNonEmpty { params["cwd"] = resolvedCwd }
         if !configuration.modelID.isEmpty, configuration.modelID != "default" {
-            var sel: [String: Any] = ["instanceId": frames.catalog.providerInstanceID(forModelID: configuration.modelID, environmentID: remoteMachine?.nodeID ?? environmentID) ?? "default", "model": configuration.modelID]
+            var sel: [String: Any] = ["instanceId": frames.catalog.providerInstanceID(forModelID: configuration.modelID, preferredInstanceID: configuration.providerInstanceID, environmentID: remoteMachine?.nodeID ?? environmentID) ?? "default", "model": configuration.modelID]
             if !configuration.optionSelections.isEmpty {
                 sel["options"] = configuration.optionSelections.map { opt -> [String: Any] in ["id": opt.id, "value": { switch opt.value { case .string(let s): s as Any; case .bool(let b): b as Any } }()] }
             }
@@ -402,7 +462,8 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
         } else if workspace.mode == .local {
             var s: [String: Any] = ["type": "root"]; if remoteMachine == nil, let b = workspace.branch?.name.trimmedNonEmpty { s["branch"] = b }; params["workspaceStrategy"] = s
         } else {
-            var s: [String: Any] = ["type": "worktree"]; if let b = workspace.branch?.name.trimmedNonEmpty { s["baseRef"] = b }; if workspace.startFromOrigin { s["startFromOrigin"] = true }; params["workspaceStrategy"] = s
+            // Always sent: the host starts from the remote when it is missing (`START_FROM_ORIGIN_DEFAULT`, prepare.rs:45).
+            var s: [String: Any] = ["type": "worktree", "startFromOrigin": workspace.startFromOrigin]; if let b = workspace.branch?.name.trimmedNonEmpty { s["baseRef"] = b }; params["workspaceStrategy"] = s
         }
         if !uploadedAttachments.isEmpty {
             params["attachments"] = try uploadedAttachments.map { att -> [String: Any] in
@@ -417,9 +478,10 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
 
     static func newThreadOutboxEntryID(messageId: String) -> String { "new-thread-\(messageId)" }
     private static func projectOption(_ p: LiveProjectDetail) -> NewTaskProjectOption {
-        NewTaskProjectOption(id: p.id, environmentId: p.environmentID, title: p.title, workspaceRoot: p.workspaceRoot, isGitRepository: p.isGitRepository, repositoryIdentity: p.repositoryIdentity, isPinned: p.isPinned, isScratch: p.isScratch, isArchived: p.isArchived, cloneState: .none, defaultModelID: p.defaultModelID)
+        let mode: NewTaskWorkspaceMode? = switch p.threadEnvMode { case .worktree: .worktree; case .local: .local; case .inherit: nil }
+        return NewTaskProjectOption(id: p.id, environmentId: p.environmentID, title: p.title, workspaceRoot: p.workspaceRoot, isGitRepository: p.isGitRepository, repositoryIdentity: p.repositoryIdentity, isPinned: p.isPinned, isScratch: p.isScratch, isArchived: p.isArchived, cloneState: .none, defaultModelID: p.defaultModelID, defaultWorkspaceMode: mode)
     }
-    private static func extractThreadID(from rawJSON: String?) -> String? {
+    static func extractThreadID(from rawJSON: String?) -> String? {
         guard let r = LiveGoatCoreClientProjections.parseJSONObject(rawJSON) else { return nil }
         return (r["threadId"] as? String)?.trimmedNonEmpty ?? ((r["thread"] as? [String: Any])?["id"] as? String)?.trimmedNonEmpty ?? (r["id"] as? String)?.trimmedNonEmpty
     }

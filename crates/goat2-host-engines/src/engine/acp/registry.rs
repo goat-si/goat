@@ -179,6 +179,8 @@ pub(super) struct SourceInner {
     /// Where probe-derived usage readings (MiniMax Code quota) are forwarded to the host's
     /// providers state (`ServerProviderEntry.usage`). Set by the host.
     pub(super) usage_sink: OnceLock<Arc<dyn RegistryUsageSink>>,
+    /// Where a session keeps command output its agent gets cut. Set by the host.
+    pub(super) tool_output_sink: OnceLock<goat2_engine_api::output_cap::ToolOutputSink>,
     /// Shared HTTP transport for MiniMax Code quota reads (reqwest in production, mock in tests).
     pub(super) quota_http: Option<Arc<dyn QuotaHttp>>,
     /// Per-instance MiniMax quota readers so `KeepLast` / `SignedOut` tracks each instance's account.
@@ -284,6 +286,7 @@ impl RegistrySource {
                 host_environment,
                 environment_store: OnceLock::new(),
                 usage_sink: OnceLock::new(),
+                tool_output_sink: OnceLock::new(),
                 quota_http: ReqwestQuotaHttp::new()
                     .map(|http| Arc::new(http) as Arc<dyn QuotaHttp>),
                 quota_readers: Mutex::new(HashMap::new()),
@@ -323,6 +326,11 @@ impl RegistrySource {
     /// Where MiniMax Code quota readings from registry probes are published. Set once.
     pub fn set_usage_sink(&self, sink: Arc<dyn RegistryUsageSink>) {
         let _ = self.inner.usage_sink.set(sink);
+    }
+
+    /// Set once, before the first session: factories built earlier keep none.
+    pub fn set_tool_output_sink(&self, sink: goat2_engine_api::output_cap::ToolOutputSink) {
+        let _ = self.inner.tool_output_sink.set(sink);
     }
 
     /// v1 `server.searchAcpRegistry` (ws.ts:2062, AcpRegistrySupport.ts:1478-1529): compatible
@@ -537,6 +545,8 @@ pub(super) fn minimax_usage_snapshot(
         windows,
         status: None,
         status_detail: None,
+        credits: None,
+        reset_credits: None,
     }
 }
 
@@ -578,6 +588,34 @@ impl crate::providers::RegistryAgents for RegistrySource {
             &instance.config,
         )
         .map(|engine| engine as Arc<dyn EngineFactory>)
+    }
+    fn installed_command<'a>(
+        &'a self,
+        instance: &'a crate::providers::ProviderInstance,
+    ) -> crate::providers::InstalledCommand<'a> {
+        Box::pin(async move {
+            let settings = registry_agent_settings_from_config(
+                instance.acp_agent_id.as_deref(),
+                &instance.config,
+            );
+            let options = goat2_engine_acp::registry::catalog::ResolveOptions {
+                allow_install: false,
+                spawn_environment: None,
+            };
+            let source = &self.inner;
+            let resolved = (source.catalog)
+                .resolve(&settings, &source.data_dir, None, &options)
+                .await
+                .map_err(|error| error.to_operation_error().message)?;
+            // Only what the agent's distribution adds to the host's own variables.
+            let host = &source.catalog.installer().host_environment;
+            let added = |(name, value): &(String, String)| host.get(name) != Some(value);
+            Ok(crate::engine::LaunchSpec {
+                binary: Some(resolved.spawn.command),
+                args: resolved.spawn.args,
+                env: resolved.spawn.env.into_iter().filter(added).collect(),
+            })
+        })
     }
     fn sync_instance(&self, instance: &crate::providers::ProviderInstance) {
         self.sync_instance_settings(

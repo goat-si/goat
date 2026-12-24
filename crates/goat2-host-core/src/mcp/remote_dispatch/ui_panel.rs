@@ -137,6 +137,25 @@ pub(crate) async fn ui_thread_panel(
             details: None,
         });
     }
+    let checkpoint = matches!(
+        frame,
+        goat2_contracts::ClientFrame::CheckpointRestore { .. }
+            | goat2_contracts::ClientFrame::CheckpointRedo { .. }
+    );
+    if checkpoint && !client.supports_ui_branch {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return Err(goat2_contracts::CommandError {
+            code: ErrorCode::FailedPrecondition,
+            reason: "remote_outdated".into(),
+            message: format!("Update GOAT 2 on {label} to restore files of its threads from here"),
+            retryable: false,
+            details: None,
+        });
+    }
+    if checkpoint {
+        client.deadline = tokio::time::Instant::now()
+            + host.inner.mesh.remote_dispatch().rpc_timeout() * FILE_RESTORE_DEADLINES;
+    }
     if matches!(frame, goat2_contracts::ClientFrame::CodexHooks { .. })
         && !client.supports_ui_remote_codex_hooks
     {
@@ -224,6 +243,8 @@ pub(crate) async fn ui_thread_panel(
             goat2_contracts::ClientFrame::PullRequestTimeline { .. }
         );
     let mutating = crate::ws::remote_panel::is_mutating_panel_frame(&frame);
+    let checkpoint_write =
+        goat2_host_ports::ws::remote_panel::is_checkpoint_write_panel_frame(&frame);
     let forge_write = crate::ws::remote_panel::is_forge_write_panel_frame(&frame);
     let issue_write = matches!(&frame, goat2_contracts::ClientFrame::IssueWrite { .. });
     let rerun_all = matches!(&frame, goat2_contracts::ClientFrame::PullRequestRunAction { input, .. } if matches!(input.action, goat2_contracts::PullRequestAction::RerunAllChecks));
@@ -262,6 +283,12 @@ pub(crate) async fn ui_thread_panel(
                 return surface_error(result);
             }
             if forge_write { return unknown_forge(); }
+            if checkpoint_write {
+                return crate::api::command_error(
+                    crate::api::Reason::UnknownOutcome,
+                    format!("The files on {label} may have changed. Check them before trying again."),
+                );
+            }
             if mutating {
                 let mut error = crate::api::command_error(
                     crate::api::Reason::UnknownOutcome,
@@ -389,6 +416,23 @@ pub async fn ui_remote_settings(
     if goat2_host_peer::remote_settings::is_provider_flow_frame(&frame) {
         return Box::pin(ui_remote_provider_flow(host, machine, frame)).await;
     }
+    // An account edit has its own peer message.
+    if let goat2_contracts::ClientFrame::PatchProviderAccounts {
+        client_request_id,
+        driver,
+        edit,
+        ..
+    } = frame
+    {
+        return Box::pin(ui_remote_patch_provider_accounts(
+            host,
+            machine,
+            client_request_id,
+            driver,
+            edit,
+        ))
+        .await;
+    }
     let mutating = crate::ws::remote_settings::is_mutating_settings_frame(&frame);
     let surface = if goat2_host_peer::remote_settings::is_live_access_frame(&frame) {
         RemoteMachineSurface::LiveAccess
@@ -407,6 +451,8 @@ pub async fn ui_remote_settings(
         RemoteMachineSurface::Devices
     } else if goat2_host_peer::remote_settings::is_fleet_routing_frame(&frame) {
         RemoteMachineSurface::FleetRouting
+    } else if goat2_host_peer::remote_settings::is_cloud_agent_frame(&frame) {
+        RemoteMachineSurface::CloudAgents
     } else if goat2_host_peer::remote_settings::is_memory_frame(&frame) {
         RemoteMachineSurface::Memory
     } else if let Some(capability) = goat2_host_peer::remote_settings::hub_bot_capability(&frame) {
@@ -415,6 +461,8 @@ pub async fn ui_remote_settings(
         RemoteMachineSurface::BotsChannels
     } else if goat2_host_peer::remote_settings::is_secrets_frame(&frame) {
         RemoteMachineSurface::Secrets
+    } else if matches!(frame, goat2_contracts::ClientFrame::SecretProviders { .. }) {
+        RemoteMachineSurface::SecretProviders
     } else if goat2_host_peer::remote_settings::is_computer_use_frame(&frame) {
         RemoteMachineSurface::ComputerUse
     } else if goat2_host_peer::remote_settings::is_codex_hooks_frame(&frame) {
@@ -625,6 +673,30 @@ pub async fn ui_remote_patch_provider_instance(
     .await
 }
 
+/// Send one account edit to the machine that owns the accounts. A machine without
+/// [goat2_host_peer::peer::MESH_CAP_MULTI_ACCOUNT_SETTINGS] is refused as remote_outdated before anything is
+/// sent. The answer is that machine's CommandValue, with providerAccounts.
+pub async fn ui_remote_patch_provider_accounts(
+    host: &Host,
+    machine: &MachineRef,
+    client_request_id: String,
+    driver: String,
+    edit: goat2_contracts::ProviderAccountEdit,
+) -> Result<(Value, MachineRef), goat2_contracts::CommandError> {
+    ui_remote_settings_rpc(
+        host,
+        machine,
+        PeerRpcBody::UiPatchProviderAccounts {
+            client_request_id,
+            driver,
+            edit,
+        },
+        true,
+        RemoteMachineSurface::ProviderAccounts,
+    )
+    .await
+}
+
 pub(super) async fn ui_remote_settings_rpc(
     host: &Host,
     machine: &MachineRef,
@@ -699,9 +771,14 @@ pub(super) enum RemoteMachineSurface {
     HubBot(&'static str),
     /// Settings > Security & System > Secrets (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SECRETS]).
     Secrets,
+    /// The 1Password accounts there ([goat2_host_peer::peer::MESH_CAP_UI_SECRET_PROVIDERS]).
+    SecretProviders,
     ProviderFlows,
+    CloudAgents,
     /// Settings > Storage (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_STORAGE]).
     Storage,
+    /// One account edit ([goat2_host_peer::peer::MESH_CAP_MULTI_ACCOUNT_SETTINGS]).
+    ProviderAccounts,
 }
 
 impl RemoteMachineSurface {
@@ -735,7 +812,7 @@ impl RemoteMachineSurface {
             Self::BotsChannels | Self::HubBot(_) => format!(
                 "{label} runs an older GOAT 2; update it to set up its bots and channels from this machine"
             ),
-            Self::Secrets => format!(
+            Self::Secrets | Self::SecretProviders => format!(
                 "{label} runs an older GOAT 2; update it to manage its secrets from this machine"
             ),
             Self::ComputerUse => format!(
@@ -747,6 +824,12 @@ impl RemoteMachineSurface {
             Self::CodexHooks => format!(
                 "{label} runs an older GOAT 2; update it to manage its Codex hooks from this machine"
             ),
+            Self::ProviderAccounts => format!(
+                "{label} runs an older GOAT 2; update it to change its provider accounts from this machine"
+            ),
+            Self::CloudAgents => {
+                format!("{label} runs an older GOAT 2; update it to use its cloud agents")
+            }
             Self::ProviderFlows => format!(
                 "{label} runs an older GOAT 2; update it to install or sign in to providers there from this machine"
             ),
@@ -772,6 +855,9 @@ impl RemoteMachineSurface {
             Self::BotsChannels => client.supports_ui_remote_bots,
             Self::HubBot(cap) => client.supports_ui_remote_bots && client.supports(cap),
             Self::Secrets => client.supports_ui_remote_secrets,
+            Self::SecretProviders => {
+                client.supports(goat2_host_peer::peer::MESH_CAP_UI_SECRET_PROVIDERS)
+            }
             Self::McpEdit => {
                 client.supports_ui_remote_skills_mcp && client.supports_ui_remote_mcp_edit
             }
@@ -780,6 +866,8 @@ impl RemoteMachineSurface {
             Self::LiveAccess => client.supports_live_access,
             Self::ProviderFlows => client.supports_ui_remote_provider_flows,
             Self::Storage => client.supports_ui_remote_storage,
+            Self::CloudAgents => client.supports_cloud_agents,
+            Self::ProviderAccounts => client.supports_multi_account_settings,
         }
     }
 }

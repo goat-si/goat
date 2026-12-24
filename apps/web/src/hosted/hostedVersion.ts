@@ -4,6 +4,7 @@
 // a stale Cloudflare Pages deploy or long-lived browser tab never goes unnoticed.
 import { type SnapshotSource, useSelectedSnapshot } from "../lib/selectedSnapshot.ts";
 import { isHostedBrowserOrigin } from "./hostedRuntime.ts";
+import { asRecord } from "~/lib/records.ts";
 
 export type HostedChannel = "nightly" | "production";
 
@@ -36,12 +37,6 @@ const HEX_COMMIT_RE = /^[0-9a-f]{7,40}$/i;
 const RELEASE_TAG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const POLL_INTERVAL_MS = 5 * 60_000;
 const VISIBILITY_MIN_INTERVAL_MS = 60_000;
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
 
 function detectHostedChannel(
   envChannel: string | undefined = import.meta.env.VITE_GOAT2_CHANNEL,

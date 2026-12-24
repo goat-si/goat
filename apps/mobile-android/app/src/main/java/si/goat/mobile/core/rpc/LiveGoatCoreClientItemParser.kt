@@ -1,5 +1,7 @@
 package si.goat.mobile.core.rpc
 
+import si.goat.mobile.features.threads.detail.ThreadScheduledInputs
+import si.goat.mobile.features.threads.detail.ThreadItemFactsStore
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.ffi.DirectWave19RoutingAndDeliveryUniFfi
@@ -25,9 +27,11 @@ import si.goat.mobile.features.threads.detail.SCHEDULED_TASK_REVISION_PREFIX
 import si.goat.mobile.features.threads.detail.StandingInstructionsParser
 import si.goat.mobile.features.threads.detail.ThreadGateScriptMatcher
 import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryClassifier
+import si.goat.mobile.features.threads.detail.CrossThreadBot
 import si.goat.mobile.features.threads.detail.ThreadRemoteReportsParser
 import si.goat.mobile.features.threads.detail.ThreadRequestWireParser
-import si.goat.mobile.features.threads.detail.parseTurnThreadCardTargets
+import si.goat.mobile.features.threads.detail.parseCompactionTurnItem
+import si.goat.mobile.features.threads.detail.parseWireInputIntent
 import si.goat.mobile.features.threads.questionDetails
 import si.goat.mobile.features.threads.responseCapability
 
@@ -38,7 +42,7 @@ import si.goat.mobile.features.threads.responseCapability
 internal object LiveGoatCoreClientItemParser {
 
     /** Evaluates Bot Chat D3 clean-view suppression for a parsed [ThreadFeedItem] via Rust R-19C. */
-    fun evaluateBotChatCleanView(item: ThreadFeedItem, isBotChat: Boolean): RustBotChatCleanViewDecision {
+    fun evaluateBotChatCleanView(item: ThreadFeedItem, isBotChat: Boolean, senderBot: CrossThreadBot? = null): RustBotChatCleanViewDecision {
         val kind = when (item.kind) {
             ThreadMessageKind.USER -> RustBotChatItemKind.USER_MESSAGE
             ThreadMessageKind.ASSISTANT -> RustBotChatItemKind.ASSISTANT_MESSAGE
@@ -67,6 +71,8 @@ internal object LiveGoatCoreClientItemParser {
                 createdBy = createdBy,
                 senderThreadId = item.deliverySenderThreadId,
                 scheduledTaskId = scheduledTaskId,
+                senderBotId = senderBot?.botId,
+                senderBotName = senderBot?.name,
             ),
         )
     }
@@ -87,6 +93,8 @@ internal object LiveGoatCoreClientItemParser {
         val bodyType = item.optNonNullString("type").lowercase()
         val durationLabel = resolveDurationLabel(item, runId, tsMs, runStartMsById)
         val itemSeq = seq.takeIf { it > 0L }
+        // Without an id of its own the item only has a number, which other threads use as well.
+        if (item.optNonNullString("id").isNotBlank()) ThreadItemFactsStore.record(id, item)
         val parsed = when (bodyType) {
             "user_message" -> parseUserMessageItem(item, id, timestampLabel, runId, tsMs, inputHumanByInputId, readAtMsByInputId, runStartMsById)
             "assistant_message" -> {
@@ -120,7 +128,7 @@ internal object LiveGoatCoreClientItemParser {
                     id = id, kind = ThreadMessageKind.TOOL, authorLabel = "Reasoning", body = "", timestampLabel = timestampLabel,
                     toolCall = ToolCallPayload(
                         toolName = "reasoning", commandOrPath = "",
-                        summary = LiveGoatCoreClientFeedParser.plainLine(text).take(120).ifEmpty { "Reasoning" },
+                        summary = LiveGoatCoreClientFeedParser.thoughtLine(text).ifEmpty { "Reasoning" },
                         outputPreview = text,
                         status = if (item.optBoolean("streaming", false)) ToolCallStatus.RUNNING else ToolCallStatus.SUCCEEDED,
                         durationLabel = durationLabel, itemType = "reasoning",
@@ -159,6 +167,10 @@ internal object LiveGoatCoreClientItemParser {
                 val log = item.optNonNullString("log").trim()
                 val reason = item.optNonNullString("reason").trim()
                 val failed = error.isNotEmpty() || item.optNonNullString("status").lowercase() in setOf("failed", "error")
+                if (failed) {
+                    FeedRowFactsStore.record(FeedRowFacts(id, preparation = FeedRowFactsParser.preparation(item, runId)))
+                    TurnItemRichMetadataStore.recordErrorMeta(ErrorRowMeta(id, "Workspace preparation failed", error.ifEmpty { null }, log.ifEmpty { null }, timestampLabel.ifBlank { null }, false))
+                }
                 ThreadFeedItem(
                     id = id, kind = ThreadMessageKind.TOOL, authorLabel = "Workspace", body = "", timestampLabel = timestampLabel,
                     toolCall = ToolCallPayload(
@@ -169,14 +181,7 @@ internal object LiveGoatCoreClientItemParser {
                     runId = runId, createdAtEpochMs = tsMs,
                 )
             }
-            "compaction" -> {
-                val beforeTokens = item.optLong("beforeTokenCount", -1L)
-                val afterTokens = item.optLong("afterTokenCount", -1L)
-                val body = item.optNonNullString("summary").trim().ifEmpty {
-                    if (beforeTokens > 0L && afterTokens >= 0L) "Conversation compacted ($beforeTokens -> $afterTokens tokens)" else "Conversation compacted"
-                }
-                ThreadFeedItem(id = id, kind = ThreadMessageKind.SYSTEM, authorLabel = "System", body = body, timestampLabel = timestampLabel, runId = runId, createdAtEpochMs = tsMs)
-            }
+            "compaction" -> parseCompactionTurnItem(item, id, timestampLabel, durationLabel, runId, tsMs)
             "handoff" -> {
                 val target = item.optNonNullString("toModel").trim().ifEmpty { item.optNonNullString("toProviderInstanceId").trim().ifEmpty { "another model" } }
                 val body = item.optNonNullString("summary").trim().ifEmpty {
@@ -222,7 +227,8 @@ internal object LiveGoatCoreClientItemParser {
             }
             else -> null
         }
-        return parsed?.copy(seq = itemSeq)
+        val interrupted = item.optNonNullString("status").trim().lowercase() in setOf("interrupted", "cancelled")
+        return parsed?.copy(seq = itemSeq, wasInterrupted = interrupted)
     }
 
     private fun parseUserMessageItem(
@@ -276,6 +282,7 @@ internal object LiveGoatCoreClientItemParser {
                         ?: senderThr.takeIf(String::isNotEmpty)?.let(ThreadRemoteReportsParser::shortThreadIdLabel)
                         ?: attribution.agentSenderLabel,
                     deliverySenderThreadId = rustClassified?.senderThreadId ?: senderThr.takeIf(String::isNotEmpty),
+                    recordedSenderThreadId = senderThr.takeIf(String::isNotEmpty),
                 )
             }
             text.isBlank() && files.isEmpty() -> null
@@ -283,6 +290,7 @@ internal object LiveGoatCoreClientItemParser {
                 attachments = files, id = msgId, kind = ThreadMessageKind.USER, authorLabel = "You",
                 body = text, timestampLabel = timestampLabel, runId = runId, createdAtEpochMs = tsMs,
                 readAtEpochMs = resolveUserReadAtMs(item, msgId, id, runId, readAtMsByInputId, runStartMsById),
+                intent = parseWireInputIntent(item.optNonNullString("inputIntent")),
             )
         }
     }
@@ -294,30 +302,34 @@ internal object LiveGoatCoreClientItemParser {
         durationLabel: String,
         runId: String?,
         tsMs: Long?,
-    ): ThreadFeedItem = ThreadFeedItem(
-        id = id,
-        revision = item.optNonNullString("revision").takeIf(String::isNotEmpty),
-        kind = ThreadMessageKind.TOOL,
-        authorLabel = "todo_list",
-        body = "",
-        timestampLabel = timestampLabel,
-        toolCall = ToolCallPayload(
-            toolName = "todo_list",
-            commandOrPath = item.optNonNullString("pattern"),
-            summary = item.optNonNullString("explanation").ifBlank { "Updated plan" },
-            outputPreview = "",
-            status = when (item.optNonNullString("status").lowercase()) {
-                "running", "pending" -> ToolCallStatus.RUNNING
-                "failed", "error" -> ToolCallStatus.FAILED
-                else -> ToolCallStatus.SUCCEEDED
-            },
-            durationLabel = durationLabel,
-            itemType = "todo_list",
-        ),
-        runId = runId,
-        createdAtEpochMs = tsMs,
-        threadCardTargets = parseTurnThreadCardTargets(item, "todo_list"),
-    )
+    ): ThreadFeedItem {
+        val steps = FeedRowFactsParser.planSteps(item.optJSONArray("steps"))
+        FeedRowFactsStore.record(FeedRowFacts(id, planSteps = steps))
+        return ThreadFeedItem(
+            id = id,
+            revision = item.optNonNullString("revision").takeIf(String::isNotEmpty),
+            kind = ThreadMessageKind.TOOL,
+            authorLabel = "todo_list",
+            body = "",
+            timestampLabel = timestampLabel,
+            toolCall = ToolCallPayload(
+                toolName = "todo_list",
+                commandOrPath = item.optNonNullString("pattern"),
+                summary = item.optNonNullString("explanation").ifBlank { "Updated plan" },
+                // The steps as text, for the clipboard. The row draws them with their state.
+                outputPreview = steps.joinToString("\n") { "${if (it.status == FeedPlanStepStatus.COMPLETED) "[x]" else "[ ]"} ${it.text}" },
+                status = when (item.optNonNullString("status").lowercase()) {
+                    "running", "pending" -> ToolCallStatus.RUNNING
+                    "failed", "error" -> ToolCallStatus.FAILED
+                    else -> ToolCallStatus.SUCCEEDED
+                },
+                durationLabel = durationLabel,
+                itemType = "todo_list",
+            ),
+            runId = runId,
+            createdAtEpochMs = tsMs,
+        )
+    }
 
     private fun parseSubagentItem(
         item: JSONObject,
@@ -351,6 +363,7 @@ internal object LiveGoatCoreClientItemParser {
             else -> ""
         }
         val remoteObj = item.optJSONObject("remote")
+        FeedRowFactsStore.recordSubagent(subagentId, FeedSubagentFacts(id, runId, item.optNonNullString("prompt").trim(), item.optNonNullString("result").trim()))
         return ThreadFeedItem(
             id = id, kind = ThreadMessageKind.SUBAGENT, authorLabel = title, body = "", timestampLabel = timestampLabel,
             subagent = SubagentCallPayload(
@@ -385,8 +398,11 @@ internal object LiveGoatCoreClientItemParser {
         val isUsageLimit = failureClass == "usage_limit" || errorCode == "chatgpt_usage_limit" || errorCode == "chatgpt_workspace_usage_limit"
         val isFailed = item.optNonNullString("status").lowercase() in setOf("", "failed", "error")
         if (message.isEmpty() && log == null && !isUsageLimit) return null
-        val summary = if (isUsageLimit) "Usage limit reached." else message.lineSequence().firstOrNull().orEmpty().ifEmpty { "Error" }
+        val retry = ProviderRetryWording.of(item, message, isUsageLimit)
+        val summary = retry?.label ?: if (isUsageLimit) "Usage limit reached." else message.lineSequence().firstOrNull().orEmpty().ifEmpty { "Error" }
+        FeedRowFactsStore.record(FeedRowFacts(id, isRetrying = retry?.isRunning == true))
         val detailMessage = when {
+            retry != null -> retry.detail.ifEmpty { null }
             isUsageLimit -> message.takeIf { it.isNotEmpty() && it != summary }
             message.isNotEmpty() && message != summary -> message.lineSequence().drop(1).joinToString("\n").trim().ifEmpty { null }
             else -> null
@@ -395,8 +411,8 @@ internal object LiveGoatCoreClientItemParser {
         return ThreadFeedItem(
             id = id, kind = ThreadMessageKind.TOOL, authorLabel = "Error", body = "", timestampLabel = timestampLabel,
             toolCall = ToolCallPayload(
-                toolName = "error", commandOrPath = "", summary = summary, outputPreview = message,
-                status = ToolCallStatus.FAILED, durationLabel = durationLabel, itemType = "error",
+                toolName = "error", commandOrPath = "", summary = summary, outputPreview = retry?.detail ?: message,
+                status = if (isFailed || retry == null) ToolCallStatus.FAILED else ToolCallStatus.SUCCEEDED, durationLabel = durationLabel, itemType = "error",
                 isSevereError = isFailed, isUsageLimit = isUsageLimit, errorLog = log,
             ),
             runId = runId, createdAtEpochMs = tsMs,
@@ -450,7 +466,7 @@ internal object LiveGoatCoreClientItemParser {
                     ThreadRemoteReportsParser.parse(rawBodyCheck) != null ||
                     ThreadInternalDeliveryClassifier.classify(rawBodyCheck, isSystemRole = true) != null
                 )
-            if (!isDelivery) return null
+            if (!isDelivery) return if (ThreadScheduledInputs.isScheduled(obj)) scheduledPrompt(obj, id, timestampLabel, runId, tsMs, itemSeq, readAtMsByInputId) else null
         }
         val kind = when {
             nonHumanInput -> ThreadMessageKind.SYSTEM
@@ -530,6 +546,7 @@ internal object LiveGoatCoreClientItemParser {
             deliverySenderLabel = flatSenderThr.takeIf { nonHumanInput && it.isNotEmpty() }?.let(ThreadRemoteReportsParser::shortThreadIdLabel)
                 ?: if (nonHumanInput) flatAttribution?.agentSenderLabel else null,
             deliverySenderThreadId = flatSenderThr.takeIf { nonHumanInput && it.isNotEmpty() },
+            recordedSenderThreadId = flatSenderThr.takeIf { nonHumanInput && it.isNotEmpty() },
         )
     }
 
@@ -544,6 +561,20 @@ internal object LiveGoatCoreClientItemParser {
                 if (label.isNotEmpty()) add(label)
             }
         }
+
+    /** The computer logs what a schedule sends as its own input and names no task, only the firing. */
+    private fun scheduledPrompt(
+        obj: JSONObject, id: String, timestampLabel: String, runId: String?, tsMs: Long?, itemSeq: Long?, readAtMsByInputId: Map<String, Long>,
+    ): ThreadFeedItem? {
+        val text = obj.optNonNullString("text").trim()
+        val files = obj.messageAttachments()
+        if (text.isEmpty() && files.isEmpty()) return null
+        return ThreadFeedItem(
+            id = id, kind = ThreadMessageKind.USER, authorLabel = AUTOMATION_AUTHOR_LABEL, body = text, timestampLabel = timestampLabel,
+            attachments = files, runId = runId, createdAtEpochMs = tsMs, seq = itemSeq,
+            readAtEpochMs = resolveUserReadAtMs(obj, id, id, runId, readAtMsByInputId, emptyMap()),
+        )
+    }
 
     private fun resolveDurationLabel(item: JSONObject, runId: String?, tsMs: Long?, runStartMsById: Map<String, Long>): String {
         val explicitMs = item.optLong("durationMs", -1L)
@@ -582,7 +613,8 @@ internal object LiveGoatCoreClientItemParser {
         }
         if (checkLegacyFields) {
             val fromKind = obj.optJSONObject("from")?.optNonNullString("kind")?.trim()?.lowercase().orEmpty()
-            val legacySource = obj.optNonNullString("source").trim().lowercase()
+            // A queued input of the fold names its sender in `source.kind` (log.rs QueuedInput); older lines wrote a plain word.
+            val legacySource = (obj.optJSONObject("source")?.optNonNullString("kind") ?: obj.optNonNullString("source")).trim().lowercase()
             if (fromKind.isNotEmpty() && fromKind !in HUMAN_INPUT_FROM_KINDS) return false
             if (legacySource.isNotEmpty() && legacySource !in HUMAN_INPUT_FROM_KINDS && legacySource !in HUMAN_CREATION_SOURCES) return false
         } else if (inheritedHuman == false) return false

@@ -91,7 +91,7 @@ public struct ThreadWorkActivityRowView: View {
 
     @State private var localFetchState: ThreadWorkItemDetailFetchState?
     @State private var localFetchKey: String?
-    @State private var previewedImage: ThreadWorkItemOutputImage?
+    @State private var localToolImages: [ThreadToolImage] = []
 
     public init(
         row: ThreadWorkActivityRow, isExpanded: Bool, isCopied: Bool,
@@ -211,6 +211,8 @@ public struct ThreadWorkActivityRowView: View {
     public var body: some View {
         if activity.isSevereProviderError {
             errorRow
+        } else if activity.kind == .runInterruptResult {
+            ThreadRunEndRowView(activity: activity, onCopy: copy)
         } else if ThreadRunningToolRowView.handles(activity) {
             ThreadRunningToolRowView(row: row, isExpanded: isExpanded, isCopied: isCopied, onToggle: onToggle, onCopied: onCopied)
         } else {
@@ -251,6 +253,14 @@ public struct ThreadWorkActivityRowView: View {
                 }
                 if let meta = effectiveScreenCell?.inlineMeta, !isCopied {
                     Text(meta)
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(tertiaryInk)
+                        .lineLimit(1)
+                        .padding(.trailing, 4)
+                }
+                if let calls = activity.extras?.codeCalls, !isCopied {
+                    Text(calls.summary(GoatL10n.activeLocale))
                         .font(.caption)
                         .monospacedDigit()
                         .foregroundStyle(tertiaryInk)
@@ -321,6 +331,7 @@ public struct ThreadWorkActivityRowView: View {
             value += ", \(counts.additions) \(counts.additions == 1 ? "line" : "lines") added, \(counts.deletions) removed"
         }
         if activity.outcome == .failure { value += ", tool call failed" }
+        if let calls = activity.extras?.codeCalls { value += ", " + calls.summary(GoatL10n.activeLocale) }
         return value
     }
 
@@ -345,7 +356,7 @@ public struct ThreadWorkActivityRowView: View {
         if !isExpanded, usesInlineDiffSurface, !hasInlineWireDiff {
             triggerInlineDiffLoad(forceRetry: false)
         }
-        withAnimation(ThreadWorkLogMetrics.disclosureAnimation) { onToggle() }
+        onToggle()
     }
 
     private func triggerTurnItemDetailLoad(forceRetry: Bool) {
@@ -365,13 +376,19 @@ public struct ThreadWorkActivityRowView: View {
         localFetchKey = key
         localFetchState = .loading
         let next: ThreadWorkItemDetailFetchState
+        let images: [ThreadToolImage]
         if let cache = ThreadWorkItemDetailCache.defaultForCurrentProcess {
             next = await cache.load(key: key, activity: activity, forceRetry: forceRetry, fetcher: loader)
+            images = cache.toolImages(forKey: key)
         } else {
             let ephemeral = ThreadWorkItemDetailCache(maxEntries: 4)
             next = await ephemeral.load(key: key, activity: activity, forceRetry: forceRetry, fetcher: loader)
+            images = ephemeral.toolImages(forKey: key)
         }
-        if localFetchKey == key { localFetchState = next }
+        if localFetchKey == key {
+            localFetchState = next
+            localToolImages = images
+        }
     }
 
     private func triggerInlineDiffLoad(forceRetry: Bool) {
@@ -389,10 +406,11 @@ public struct ThreadWorkActivityRowView: View {
 
     private func copy() {
         var parts: [String] = []
+        let kept = ThreadToolImageParser.output(detailText: activity.detail)
         let candidates: [String?] = [
             activity.label,
             fetchedDetail?.callText ?? activity.callText,
-            fetchedDetail?.outputText ?? activity.detail,
+            fetchedDetail?.outputText ?? (kept == nil ? activity.detail : kept?.text),
         ]
         for part in candidates {
             guard let part, !part.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
@@ -434,11 +452,15 @@ public struct ThreadWorkActivityRowView: View {
     @ViewBuilder
     private func standardExpandedDetails(isReasoning: Bool) -> some View {
         let resolvedCall = fetchedDetail?.callText ?? activity.callText
-        let resolvedOutput = fetchedDetail?.outputText ?? (activity.outputOmitted ? nil : activity.detail)
+        // Image blocks are drawn, so the kept output prints without them.
+        let kept = ThreadToolImageParser.output(detailText: activity.detail)
+        let resolvedOutput = fetchedDetail?.outputText
+            ?? (activity.outputOmitted ? nil : (kept == nil ? activity.detail : kept?.text))
         let resolvedExit = fetchedDetail?.exitCode ?? activity.exitCode
         let links = fetchedDetail?.links ?? []
-        let images = fetchedDetail?.images ?? []
+        let images = toolImages(kept)
 
+        if let calls = activity.extras?.codeCalls { ThreadCodeModeCallsView(calls: calls) }
         if !images.isEmpty {
             outputImagesStrip(images)
         }
@@ -455,13 +477,15 @@ public struct ThreadWorkActivityRowView: View {
                     }
                     if let detail = resolvedOutput {
                         if isReasoning {
-                            ThreadMarkdownRendererView(
-                                blocks: MarkdownBlockParser.parseCached(detail),
-                                isMutedProse: true,
-                                trailingFenceOpen: (activity.isStreaming || activity.lifecycle == .inProgress)
-                                    && ThreadRichFenceRoute.endsInsideOpenFence(detail)
-                            )
-                            .environment(\.genUiHost, GenUiHostActions(openFile: openFeedFile))
+                            ThreadLiveReasoningText(liveItemID: activity.liveReasoningItemID, text: detail) { detail in
+                                ThreadMarkdownRendererView(
+                                    blocks: MarkdownBlockParser.parseCached(detail),
+                                    isMutedProse: true,
+                                    trailingFenceOpen: (activity.isStreaming || activity.lifecycle == .inProgress)
+                                        && ThreadRichFenceRoute.endsInsideOpenFence(detail)
+                                )
+                                .environment(\.genUiHost, GenUiHostActions(openFile: openFeedFile))
+                            }
                         } else {
                             Text(detail)
                                 .font(ThreadWorkLogMetrics.detailFont)
@@ -530,9 +554,10 @@ public struct ThreadWorkActivityRowView: View {
         VStack(alignment: .leading, spacing: 4) {
             ForEach(Array(links.enumerated()), id: \.offset) { _, link in
                 Button {
-                    if let url = URL(string: link.uri), let scheme = url.scheme?.lowercased() {
-                        if scheme == "http" || scheme == "https" { openURL(url) }
-                        else if scheme == "file" { openFeedFile?(url.path, nil) }
+                    switch ThreadFeedLink.classify(link.uri) {
+                    case .web(let url): openURL(url)
+                    case .file(let path, let line): openFeedFile?(path, line)
+                    case .unsupported: break
                     }
                 } label: {
                     HStack(spacing: 6) {
@@ -585,13 +610,7 @@ public struct ThreadWorkActivityRowView: View {
                         .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
                 )
             }
-            let scImages: [ThreadWorkItemOutputImage] = {
-                var list = sc.images.map { ThreadWorkItemOutputImage.attachment($0) }
-                if let extra = fetchedDetail?.images {
-                    for img in extra where !list.contains(where: { $0.id == img.id }) { list.append(img) }
-                }
-                return list
-            }()
+            let scImages = toolImages(ThreadToolImageParser.output(detailText: activity.detail))
             if !scImages.isEmpty {
                 outputImagesStrip(scImages)
             }
@@ -645,56 +664,22 @@ public struct ThreadWorkActivityRowView: View {
         }
     }
 
-    @ViewBuilder
-    private func outputImagesStrip(_ images: [ThreadWorkItemOutputImage]) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(images) { image in
-                    Button {
-                        previewedImage = (previewedImage?.id == image.id) ? nil : image
-                    } label: {
-                        WorkItemImageThumbnail(
-                            image: image,
-                            loader: effectiveAttachmentLoader,
-                            threadRef: effectiveAttachmentThreadRef,
-                            height: 84
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Toggle screenshot preview")
-                }
-            }
-        }
-        if let selected = previewedImage, images.contains(where: { $0.id == selected.id }) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("Screen capture")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(palette.foreground.color)
-                    Spacer(minLength: 0)
-                    Button { previewedImage = nil } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(palette.foregroundMuted.color)
-                            .frame(width: 32, height: 32)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Close preview")
-                }
-                WorkItemImageThumbnail(
-                    image: selected,
-                    loader: effectiveAttachmentLoader,
-                    threadRef: effectiveAttachmentThreadRef,
-                    height: 220
-                )
-            }
-            .padding(8)
-            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(palette.groupedCard.color))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-            )
-        }
+    private func outputImagesStrip(_ images: [ThreadToolImage]) -> some View {
+        ThreadToolImageStrip(images: images, loader: effectiveAttachmentLoader, threadRef: effectiveAttachmentThreadRef)
+    }
+
+    /// Screenshots from the screen cell, the fetched output and the kept output, each once.
+    private func toolImages(_ kept: ThreadToolOutput?) -> [ThreadToolImage] {
+        ThreadToolImage.merged(
+            [
+                (effectiveScreenCell?.images ?? []).map { .attachment($0) },
+                (fetchedDetail?.images ?? []).map { ThreadToolImage($0) },
+                ThreadWorkItemDetailCache.defaultForCurrentProcess?.toolImages(forKey: detailCacheKey)
+                    ?? (localFetchKey == detailCacheKey ? localToolImages : []),
+                kept?.images ?? [],
+            ],
+            drawsPaths: activity.lifecycle != .inProgress && activity.outcome != .failure
+        )
     }
 
     @ViewBuilder

@@ -23,7 +23,7 @@ struct CutoverTargetsIdentityTests {
         ))
         #expect(GoatAppIdentity.productionCutover == GoatAppIdentity(
             bundleIdentifier: "si.goat.goat2.mobile",
-            displayName: "GOAT 2",
+            displayName: "GOAT2",
             urlScheme: "goat2",
             keychainAccessGroup: "U9ATA49N28.si.goat.goat2.mobile",
             appGroupIdentifier: "group.si.goat.goat2.mobile",
@@ -137,7 +137,7 @@ struct CutoverTargetsIdentityTests {
                 xcconfig: "Configs/Preview.xcconfig",
                 entitlements: "SupportingFiles/GOAT2Native.entitlements",
                 bundleID: "si.goat.goat2.native",
-                displayName: "GOAT 2 Native",
+                displayName: "GOAT2",
                 urlScheme: "goat2-native",
                 penChannel: "release",
                 xcconfigKeychainGroup: "$(DEVELOPMENT_TEAM).si.goat.goat2.native",
@@ -161,7 +161,7 @@ struct CutoverTargetsIdentityTests {
                 xcconfig: "Configs/ProductionCutover.xcconfig",
                 entitlements: "SupportingFiles/GOAT2ProductionCutover.entitlements",
                 bundleID: "si.goat.goat2.mobile",
-                displayName: "GOAT 2",
+                displayName: "GOAT2",
                 urlScheme: "goat2",
                 penChannel: "release",
                 xcconfigKeychainGroup: "$(DEVELOPMENT_TEAM).si.goat.goat2.mobile",
@@ -191,6 +191,8 @@ struct CutoverTargetsIdentityTests {
             #expect(block.contains("Debug: \(spec.xcconfig)"))
             #expect(block.contains("Release: \(spec.xcconfig)"))
             #expect(block.contains("CODE_SIGN_ENTITLEMENTS: \(spec.entitlements)"))
+            // Without the catalog the target builds with no app icon.
+            #expect(block.contains("- path: Resources/Assets.xcassets"), "\(spec.target) has no asset catalog")
 
             let xcconfigText = try String(contentsOf: Self.mobileIOSRoot.appendingPathComponent(spec.xcconfig), encoding: .utf8)
             let settings = Self.parseXcconfig(xcconfigText)

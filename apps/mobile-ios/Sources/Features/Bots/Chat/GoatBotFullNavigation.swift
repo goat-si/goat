@@ -6,6 +6,8 @@ public struct GoatBotFullNavigation {
     public var openArtifact: @MainActor (GoatBotArtifactRef) -> Void
     public var openThread: @MainActor (String) -> Void
     public var openURL: @MainActor (URL) -> Void
+    /// Shows a pull request or an issue in the app. False when it is neither, or no project here has its repository.
+    public var openForgeLink: @MainActor (URL) -> Bool = { _ in false }
     public var openHome: @MainActor () -> Void
     public var openChannels: @MainActor () -> Void
     /// Whether Settings › Channels can open; the Home sheet's Channels action shows only then (P7T1a-05).
@@ -90,11 +92,9 @@ extension GoatBotFullViewModel {
         if let id = requestedBotID {
             return listed.first { isRequested($0, id: id) }
         }
+        // Neither does a named computer: while it is offline the list holds the other computers' bots only.
         if let machineID = requestedMachineID {
-            if let matched = listed.first(where: { $0.machineID == machineID && $0.isMain })
-                ?? listed.first(where: { $0.machineID == machineID }) {
-                return matched
-            }
+            return listed.first { $0.machineID == machineID && $0.isMain } ?? listed.first { $0.machineID == machineID }
         }
         return listed.first(where: \.isMain) ?? listed.first
     }

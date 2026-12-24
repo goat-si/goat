@@ -34,6 +34,12 @@ internal class LiveWorktreeInventoryCalls private constructor(
         },
     )
 
+    /** For a thread's screens, where [routeOf] finds the machine a thread is reached through. */
+    constructor(hostRpc: LiveViewHostRpc, routeOf: (environmentId: String) -> Pair<String, JSONObject?>) : this(
+        rpc = hostRpc::performLiveViewRpc,
+        route = { env, remoteNodeId -> routeOf(remoteNodeId ?: env) },
+    )
+
     private fun freshCid(): String = "crq-${UUID.randomUUID()}"
 
     private fun isAbsolutePath(path: String): Boolean {
@@ -70,11 +76,10 @@ internal class LiveWorktreeInventoryCalls private constructor(
         }
     }
 
-    /** Inspect one thread's worktree workspace state (`get_thread_workspace_status`). */
-    override suspend fun getThreadWorkspaceStatus(
-        environmentId: String,
-        threadId: String,
-    ): CoreValueResult<ThreadWorkspaceStatus> {
+    private class ThreadTarget(val transportEnvironmentId: String, val rawThreadId: String, val params: JSONObject)
+
+    /** The machine to ask about a thread, and the thread as that machine names it; null for a blank id. */
+    private fun threadTarget(environmentId: String, threadId: String): ThreadTarget? {
         val parsed = HostScopedThreadId.parse(threadId.trim(), environmentId)
         var targetEnv = parsed.environmentId.ifBlank { environmentId }
         var remoteNodeId: String? = null
@@ -94,22 +99,32 @@ internal class LiveWorktreeInventoryCalls private constructor(
             }
         }
         if (rawTid.isEmpty()) {
-            return CoreValueResult.Failure("Thread ID is required for get_thread_workspace_status.", isUnavailable = false)
+            return null
         }
         val (transportEnv, machineRef) = route(targetEnv, remoteNodeId)
         val params = JSONObject().apply {
             put("threadId", rawTid)
             machineRef?.let { put("machine", it) }
         }
-        return when (val res = rpc(transportEnv ?: targetEnv, METHOD_GET_THREAD_WORKSPACE_STATUS, params, freshCid())) {
+        return ThreadTarget(transportEnv ?: targetEnv, rawTid, params)
+    }
+
+    /** Inspect one thread's worktree workspace state (`get_thread_workspace_status`). */
+    override suspend fun getThreadWorkspaceStatus(
+        environmentId: String,
+        threadId: String,
+    ): CoreValueResult<ThreadWorkspaceStatus> {
+        val target = threadTarget(environmentId, threadId)
+            ?: return CoreValueResult.Failure("Thread ID is required for get_thread_workspace_status.", isUnavailable = false)
+        return when (val res = rpc(target.transportEnvironmentId, METHOD_GET_THREAD_WORKSPACE_STATUS, target.params, freshCid())) {
             is CoreValueResult.Failure -> res
             is CoreValueResult.Success -> CoreValueResult.Success(
-                parseThreadWorkspaceStatus(runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject(), rawTid),
+                parseThreadWorkspaceStatus(runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject(), target.rawThreadId),
             )
         }
     }
 
-    /** `remove_worktree` by path: a phone reaches the owning host directly, so no `machine` is sent. */
+    /** `remove_worktree` by path: a path is only valid on the host the phone is connected to. */
     override suspend fun removeWorktree(
         environmentId: String?,
         path: String,
@@ -118,6 +133,20 @@ internal class LiveWorktreeInventoryCalls private constructor(
         val params = ThreadControlExtendedOpsCodec
             .removeWorktreeParams(WorktreeRemoveTarget.Path(path), force = true.takeIf { force })
             ?: return CoreValueResult.Failure("Invalid worktree path.", errorCode = "invalid_request")
+        return remove(environmentId, params)
+    }
+
+    override suspend fun removeThreadWorktree(
+        environmentId: String,
+        threadId: String,
+        force: Boolean,
+    ): CoreValueResult<WorktreeRemoval> {
+        val target = threadTarget(environmentId, threadId)
+            ?: return CoreValueResult.Failure("Invalid thread.", errorCode = "invalid_request")
+        return remove(target.transportEnvironmentId, target.params.apply { if (force) put("force", true) })
+    }
+
+    private suspend fun remove(environmentId: String?, params: JSONObject): CoreValueResult<WorktreeRemoval> {
         return when (val res = rpc(environmentId, METHOD_REMOVE_WORKTREE, params, freshCid())) {
             is CoreValueResult.Failure ->
                 if (isUnsavedWork(res)) res.copy(errorCode = WorktreeInventoryHostCalls.REASON_UNSAVED_WORK) else res

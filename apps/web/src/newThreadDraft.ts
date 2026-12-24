@@ -6,7 +6,7 @@
 // useProjects (seam state/entities) lists them with the scratch project.
 import { executionMachineBlocksStart, type ResolvedExecutionMachine } from "@goat2/client";
 import { withoutPersistence } from "@goat2/client/persistence";
-import type { EnvironmentProject } from "@goat2/client-runtime/state/models";
+import type { EnvironmentProject } from "@goat2/client/runtime/state/models";
 import { EnvironmentId, OrchestrationProjectShell, repositoryGroupingKeyOf, type ModelSelection, type ProjectId, type RepositoryIdentity, type ScopedProjectRef, type ThreadId } from "@goat2/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -23,7 +23,8 @@ import { readSavedWorkspace, saveWorkspace } from "./newThreadWorkspaceStorage";
 import { folderNameOf } from "./remoteProject";
 import { isAuxiliaryCheckoutRoot, readGroupTarget, recordGroupTarget, type GroupTargetMemoryEntry } from "./sidebar/groupTargetMemory.ts";
 import { trimFolder } from "@goat2/contracts-rs";
-import { isStartableProviderEntry } from "./providers/defaultSelection.ts";
+import { NO_ACCOUNT_VIEW, type AccountView } from "./providers/accounts.ts";
+import { unaskedSelection } from "./providers/newChatAccount.ts";
 // #6109: a new thread can also join a top section (its + opened this draft); that pick lives beside the draft, which
 // the entry holds, so the thread view reading it adds no chunk.
 export { joinStartedThread, pendingTopSectionForStart } from "./sidebar/newThreadSection.ts";
@@ -118,16 +119,13 @@ export function useLastUsedModelSelection(): PersistedModelSelection | null {
   return useSyncExternalStore(subscribeLastUsedModel, readPersistedLastUsedModel, () => null);
 }
 
-/** Safe fallback for NEW-CHAT-MODEL-01: picks the first model from the first healthy enabled provider. */
+/** NEW-CHAT-MODEL-01: what a new chat runs when nothing was picked or saved, or the remembered account cannot start. */
 export function firstHealthyProviderSelection(
   entries: ReadonlyArray<ServerProviderEntry> | null | undefined,
+  view: AccountView = NO_ACCOUNT_VIEW,
+  remembered: string | null = null,
 ): PersistedModelSelection | null {
-  if (!entries || entries.length === 0) return null;
-  const ready = entries.find((e) => isStartableProviderEntry(e) && e.probe.status === "ready" && e.probe.models.length > 0);
-  const enabled = ready ?? entries.find((e) => isStartableProviderEntry(e) && e.probe.models.length > 0);
-  const firstModel = enabled?.probe.models[0];
-  if (!enabled || !firstModel) return null;
-  return { instanceId: enabled.instanceId, model: firstModel.slug };
+  return entries ? unaskedSelection(entries, view, remembered) : null;
 }
 
 const decodeProject = Schema.decodeUnknownSync(Schema.toCodecJson(OrchestrationProjectShell));

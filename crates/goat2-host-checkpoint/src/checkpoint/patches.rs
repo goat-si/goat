@@ -75,97 +75,132 @@ impl CheckpointService {
         .map_err(|e| e.to_string())
     }
 
-    /// Capture (or coalesce onto an in-flight capture of) a live mid-turn snapshot for `thread`,
-    /// serialized under `lock_for(cwd)` and deduplicated by tree OID.
+    /// Capture (or coalesce onto a waiting capture of) a live mid-turn snapshot for `thread`,
+    /// serialized under `lock_for(cwd)` and deduplicated by tree OID. A caller joins only a capture
+    /// that still waits for the folder: one that reads already could miss the caller's change.
+    /// `budget` bounds the wait for the folder and the capture each. A seal or a run start that wants
+    /// the folder goes first: the capture waits for its end, without `place`, and tries again.
     pub(super) async fn capture_live_snapshot(
         &self,
         thread: &ThreadId,
         cwd: &Path,
         start: u32,
         budget: Duration,
+        place: &mut Place,
     ) -> Option<String> {
         enum Role<'a> {
             Leader(LiveInflightGuard<'a>),
             Waiter(LiveInflightRx),
         }
 
-        let role = {
-            let mut inflight = self.live_inflight.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(rx) = inflight.get(thread) {
-                Role::Waiter(rx.clone())
-            } else {
-                let (tx, rx) = tokio::sync::watch::channel(None);
-                inflight.insert(thread.clone(), rx);
-                Role::Leader(LiveInflightGuard {
-                    svc: self,
-                    thread: thread.clone(),
-                    tx,
-                    published: false,
-                })
-            }
-        };
-
-        match role {
-            Role::Waiter(mut rx) => {
-                #[cfg(test)]
-                self.live_waiter_count
-                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let result = tokio::time::timeout(budget, rx.wait_for(|v| v.is_some())).await;
-                match result {
-                    Ok(Ok(guard)) => guard.as_ref().and_then(|res| res.as_ref().ok().cloned()),
-                    _ => None,
-                }
-            }
-            Role::Leader(mut inflight_guard) => {
-                let live_ref = format!("{}/live", thread_refs_prefix(thread.as_str()));
-                let prev = checkpoint_ref(thread.as_str(), start);
-                let work = async {
-                    let lock = self.lock_for(cwd).await;
-                    let _guard = lock.lock().await;
-                    #[cfg(test)]
-                    self.live_capture_count
-                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    let snapshot = capture::capture(CaptureInput {
-                        cwd,
-                        publish_ref: None,
-                        message_ref: &live_ref,
-                        previous_checkpoint_ref: Some(&prev),
-                        run_id: None,
-                        start_turn: None,
+        let asked = tokio::time::Instant::now();
+        let deadline = asked + 2 * budget;
+        let mut folder_by = asked + budget;
+        loop {
+            let role = {
+                let mut inflight = self.live_inflight.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(rx) = inflight.get(thread) {
+                    Role::Waiter(rx.clone())
+                } else {
+                    let (tx, rx) = tokio::sync::watch::channel(None);
+                    inflight.insert(thread.clone(), rx.clone());
+                    Role::Leader(LiveInflightGuard {
+                        svc: self,
+                        thread: thread.clone(),
+                        tx,
+                        rx,
                     })
-                    .await
-                    .ok()?;
-                    let tree = if !snapshot.tree.is_empty() {
-                        Some(snapshot.tree)
-                    } else {
-                        restore::commit_tree_oid(cwd, &snapshot.commit).await
-                    };
-                    let to = if let Some(tree) = tree {
-                        let mut cache = self
-                            .live_snapshots
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner());
-                        if let Some((prev_tree, prev_commit)) = cache.get(thread)
-                            && *prev_tree == tree
-                        {
-                            prev_commit.clone()
-                        } else {
-                            cache.insert(thread.clone(), (tree, snapshot.commit.clone()));
-                            snapshot.commit
+                }
+            };
+            let leader = match role {
+                Role::Leader(leader) => leader,
+                Role::Waiter(mut rx) => {
+                    #[cfg(test)]
+                    self.live_waiter_count
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    match tokio::time::timeout_at(deadline, rx.wait_for(|v| v.is_some())).await {
+                        Ok(Ok(answer)) => {
+                            return answer.as_ref().and_then(|res| res.as_ref().ok().cloned());
                         }
-                    } else {
-                        snapshot.commit
-                    };
-                    Some(to)
+                        // The capturing caller left or gave way without an answer: take over.
+                        Ok(Err(_)) => {
+                            folder_by = deadline.min(tokio::time::Instant::now() + budget);
+                            continue;
+                        }
+                        Err(_) => return None,
+                    }
+                }
+            };
+            let to =
+                match tokio::time::timeout_at(folder_by, self.lock_for_viewer(thread, cwd)).await {
+                    Err(_) => None,
+                    Ok(Ok(_folder)) => {
+                        leader.close();
+                        tokio::time::timeout(budget, self.live_snapshot(thread, cwd, start))
+                            .await
+                            .ok()
+                            .flatten()
+                    }
+                    Ok(Err(ahead)) => {
+                        // Whoever waits for this capture gets the same choice.
+                        drop(leader);
+                        place.leave();
+                        let own_seal = ahead.own_seal;
+                        let retry = async {
+                            ahead.ended().await;
+                            place.take().await;
+                        };
+                        let in_time = tokio::time::timeout_at(folder_by, retry).await.is_ok();
+                        if in_time && !own_seal {
+                            continue;
+                        }
+                        // The own turn is sealed now: the list is read again and shows that. The seal's end
+                        // is counted under this lock, so the list sees it.
+                        drop(self.pending.lock().unwrap_or_else(|e| e.into_inner()));
+                        return None;
+                    }
                 };
-                let to = tokio::time::timeout(budget, work).await.ok().flatten();
-                let outcome = to.clone().ok_or(());
-                inflight_guard.tx.send_replace(Some(outcome));
-                inflight_guard.published = true;
-                drop(inflight_guard);
-                to
-            }
+            leader.tx.send_replace(Some(to.clone().ok_or(())));
+            return to;
         }
+    }
+
+    /// The folder as it is now, as a snapshot commit; the caller holds the folder's lock.
+    async fn live_snapshot(&self, thread: &ThreadId, cwd: &Path, start: u32) -> Option<String> {
+        #[cfg(test)]
+        self.live_capture_count
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let live_ref = format!("{}/live", thread_refs_prefix(thread.as_str()));
+        let prev = checkpoint_ref(thread.as_str(), start);
+        let snapshot = capture::capture(CaptureInput {
+            cwd,
+            publish_ref: None,
+            message_ref: &live_ref,
+            previous_checkpoint_ref: Some(&prev),
+            run_id: None,
+            start_turn: None,
+        })
+        .await
+        .ok()?;
+        let tree = if !snapshot.tree.is_empty() {
+            Some(snapshot.tree)
+        } else {
+            restore::commit_tree_oid(cwd, &snapshot.commit).await
+        };
+        let Some(tree) = tree else {
+            return Some(snapshot.commit);
+        };
+        let mut cache = self
+            .live_snapshots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some((prev_tree, prev_commit)) = cache.get(thread)
+            && *prev_tree == tree
+        {
+            return Some(prev_commit.clone());
+        }
+        cache.insert(thread.clone(), (tree, snapshot.commit.clone()));
+        Some(snapshot.commit)
     }
 
     /// The unified patch of `paths` between two commits a list named (v1 `getTurnDiff` patch loop).

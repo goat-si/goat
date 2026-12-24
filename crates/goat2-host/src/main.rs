@@ -90,6 +90,9 @@ fn main() {
     {
         std::process::exit(goat2_host_service::decommission::run_from_args(&args[1..]));
     }
+    if args.first().map(String::as_str) == Some(goat2_host::cli::uninstall_cmd::HOST_SUBCOMMAND) {
+        std::process::exit(goat2_host::cli::uninstall_cmd::run_in_host(&args[1..]));
+    }
     if args.first().map(String::as_str) == Some("chrome-bridge") {
         std::process::exit(goat2_host_screen::chrome_bridge::installer::run_cli(
             &args[1..],
@@ -247,6 +250,10 @@ fn main() {
             host_log,
         )
         .init();
+    }
+    // From the start, not only once a vault key is loaded. Debug builds can be inspected until then.
+    if !cfg!(debug_assertions) {
+        goat2_host::secrets::harden_process();
     }
     let exit_on_stdin_close = cfg.exit_on_stdin_close;
     // Memory runs Bekko embeddings in `goat2-host --memory-embed-worker`, started on demand and

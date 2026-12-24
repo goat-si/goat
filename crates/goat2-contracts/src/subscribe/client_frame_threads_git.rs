@@ -3,7 +3,7 @@
 
 macro_rules! client_frame_threads_git {
     ($($variants:tt)*) => {
-        client_frame_forge_search! {
+        client_frame_thread_reads! {
             $($variants)*
             /// Start `subscribeCards`. No cursor means "from the start".
             SubscribeCards {
@@ -154,50 +154,6 @@ macro_rules! client_frame_threads_git {
                 #[serde(deserialize_with = "client_frame_id")]
                 #[schemars(length(min = 1, max = 256))]
                 sub_id: String,
-            },
-            /// Older lines for scroll-back: up to `limit` lines with `seq < before`.
-            /// A page also stops before [crate::limits::REPLAY_MAX_BYTES] of encoded lines (v1
-            /// threadHistoryPaging.ts:16-21 @ 916b5ccc1b2), except that its first line always goes, so a
-            /// page is at most that budget plus one line. Item text above the blob threshold is kept in a
-            /// blob, so a line near [crate::limits::HOST_FRAME_MAX_BYTES] is not expected. If a page's first
-            /// line would still put the page over the cap, the request gets an `error` frame with its
-            /// `reqId` and code `payload_too_large` (C5-28 rule 3). Known limit: scroll-back cannot pass that
-            /// line; nothing is cut or skipped silently.
-            ReadPage {
-                #[serde(deserialize_with = "client_frame_id")]
-                #[schemars(length(min = 1, max = 256))]
-                req_id: String,
-                thread_id: ThreadId,
-                /// Destination machine; omitted for this host.
-                #[serde(
-                    default,
-                    skip_serializing_if = "Option::is_none",
-                    deserialize_with = "closed_optional_machine_ref"
-                )]
-                #[ts(optional)]
-                #[schemars(with = "ClosedMachineRef")]
-                machine: Option<crate::MachineRef>,
-                #[serde(with = "crate::serde_util::safe_u64")]
-                #[ts(as = "u64")]
-                #[schemars(with = "u64")]
-                before: u64,
-                limit: u32,
-                #[serde(
-                    default,
-                    skip_serializing_if = "Option::is_none",
-                    deserialize_with = "crate::serde_util::present_nonnull"
-                )]
-                #[ts(optional)]
-                #[schemars(with = "bool")]
-                include_inherited: Option<bool>,
-                #[serde(
-                    default,
-                    skip_serializing_if = "Option::is_none",
-                    deserialize_with = "crate::serde_util::present_nonnull"
-                )]
-                #[ts(optional)]
-                #[schemars(with = "InheritedHistoryCursor")]
-                inherited_cursor: Option<InheritedHistoryCursor>,
             },
             /// Host-side single-thread find (`Cmd+F`): scans the thread's persisted log (and
             /// optionally inherited fork ancestry) on the owning machine and returns compact
@@ -356,7 +312,7 @@ macro_rules! client_frame_threads_git {
             /// `error` naming it. `checkpointId` is `turn:<n>`. `dryRun: true` writes nothing and
             /// answers the plan; `dryRun: false` needs `expectedPlanHash` and applies a fresh plan,
             /// refused `stalePlan` when its hash differs. File restore needs the thread's own isolated
-            /// worktree (host status `checkpointRestorePlan`); this host's threads only.
+            /// worktree (host status `checkpointRestorePlan`).
             #[serde(deserialize_with = "closed_checkpoint_restore")]
             #[schemars(extend("additionalProperties" = false))]
             CheckpointRestore {
@@ -371,6 +327,15 @@ macro_rules! client_frame_threads_git {
                 #[ts(optional)]
                 #[schemars(with = "String", regex(pattern = "^[0-9a-f]{64}$"))]
                 expected_plan_hash: Option<String>,
+                /// The thread's other machine (needs host status `remoteConversationBranching`).
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             /// Bring back the files a `checkpoint_restore` replaced (part 2-02 §3.2): `redoId` is the
             /// id that restore (or the previous redo) answered. Answer: `checkpoint_redo` with the same
@@ -384,6 +349,15 @@ macro_rules! client_frame_threads_git {
                 thread_id: ThreadId,
                 #[schemars(regex(pattern = "^([0-9a-f]{40}|[0-9a-f]{64})$"))]
                 redo_id: String,
+                /// The thread's other machine (needs host status `remoteConversationBranching`).
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             /// Start a terminal for a thread (lane P3-T). `cwd` defaults to the thread's folder, `shell`
             /// (program and arguments) to the machine's shell. Answer: `command_result` with `terminal`.

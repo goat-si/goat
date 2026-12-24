@@ -185,6 +185,12 @@ public struct CloudAccountCardView: View {
             }
             .padding(.top, 12)
             .accessibilityIdentifier("mobile-account-signout")
+            GoatSecondaryButton(CloudAccountCopy.deleteAccount, isDestructive: true, isFullWidth: true) {
+                Task { await viewModel.openAccountDeletion() }
+            }
+            .padding(.top, 8)
+            .accessibilityAddTraits(.isLink)
+            .accessibilityIdentifier("mobile-account-delete")
         }
     }
 
@@ -212,69 +218,29 @@ public struct CloudAccountCardView: View {
     }
 
     // RN: MobileAccountSignInCard.tsx:742-781 and MobileAppleSignInButton.ios.tsx:24-30.
-    // Apple is the system SIGN_IN button, shown only when the snapshot says this phone supports it.
+    // Apple shows only when the snapshot says this phone supports it, and then looks the same as Google (Guideline 4.8).
     private func signedOutBody(_ account: CloudAccountSnapshot) -> some View {
         let signingIn = account.status == .signingIn
-        let controlsDisabled = isDisabled || signingIn
         let appleBusy = signingIn && account.browserSignIn == .none && account.supportsAppleSignIn
-        let googleTitle = signingIn && !appleBusy ? CloudAccountCopy.openingBrowser : CloudAccountCopy.continueWithGoogle
+        let googleBusy = signingIn && !appleBusy
         return VStack(alignment: .leading, spacing: 10) {
-            Button {
-                Task { await viewModel.startGoogleSignIn() }
-            } label: {
-                HStack(spacing: 8) {
-                    if signingIn && !appleBusy {
-                        ProgressView()
-                            .controlSize(.small)
-                            .tint(palette.primaryForeground.color)
-                    } else {
-                        Image(systemName: "globe")
-                            .font(.system(size: 16, weight: .medium))
-                    }
-                    Text(googleTitle)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
+            if account.supportsAppleSignIn {
+                signInButton(GoatL10n.sourceText("Sign in with Apple"), symbol: "apple.logo", isBusy: appleBusy, isDisabled: isDisabled || signingIn) {
+                    await viewModel.startAppleSignIn()
                 }
-                .foregroundStyle(palette.primaryForeground.color)
-                .padding(.horizontal, 16)
-                .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
-                .background(palette.primary.color, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .accessibilityIdentifier("mobile-account-apple-signin")
             }
-            .buttonStyle(GoatPlainChromeButtonStyle())
-            .disabled(controlsDisabled)
-            .opacity(controlsDisabled ? 0.6 : 1)
+            signInButton(
+                googleBusy ? CloudAccountCopy.openingBrowser : CloudAccountCopy.continueWithGoogle,
+                symbol: "globe", isBusy: googleBusy, isDisabled: isDisabled || signingIn
+            ) {
+                await viewModel.startGoogleSignIn()
+            }
             .accessibilityIdentifier("mobile-account-google-signin")
             Text(CloudAccountCopy.signedOutHelper)
                 .font(.footnote)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .fixedSize(horizontal: false, vertical: true)
-            if account.supportsAppleSignIn {
-                Button {
-                    Task { await viewModel.startAppleSignIn() }
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "apple.logo")
-                            .font(.system(size: 16, weight: .medium))
-                        Text("Sign in with Apple")
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(palette.foreground.color)
-                    .padding(.horizontal, 16)
-                    .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
-                    .background(cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(palette.foreground.color, lineWidth: GoatTokens.Layout.borderWidth)
-                    )
-                    .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                }
-                .buttonStyle(GoatPlainChromeButtonStyle())
-                .disabled(controlsDisabled)
-                .opacity(controlsDisabled ? 0.6 : 1)
-                .accessibilityLabel("Sign in with Apple")
-            }
             if appleBusy {
                 Text(CloudAccountCopy.signingInWithApple)
                     .font(.footnote)
@@ -282,6 +248,36 @@ public struct CloudAccountCardView: View {
                     .accessibilityAddTraits(.updatesFrequently)
             }
         }
+    }
+
+    private func signInButton(
+        _ title: String, symbol: String, isBusy: Bool, isDisabled: Bool, action: @escaping @MainActor () async -> Void
+    ) -> some View {
+        Button {
+            Task { await action() }
+        } label: {
+            HStack(spacing: 8) {
+                if isBusy {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(palette.primaryForeground.color)
+                } else {
+                    Image(systemName: symbol)
+                        .font(.system(size: 16, weight: .medium))
+                }
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(palette.primaryForeground.color)
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
+            .background(palette.primary.color, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(GoatPlainChromeButtonStyle())
+        .disabled(isDisabled)
+        .opacity(isDisabled ? 0.6 : 1)
     }
 
     private func errorText(_ error: String) -> some View {
@@ -372,7 +368,7 @@ public struct CloudRunStatusCardView: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("cloud-task-status")
         .alert(CloudRunCopy.couldNotOpenLink, isPresented: $linkFailureVisible) {
-            Button("OK", role: .cancel) {
+            Button(GoatL10n.sourceText("OK"), role: .cancel) {
                 linkFailureVisible = false
             }
         } message: {

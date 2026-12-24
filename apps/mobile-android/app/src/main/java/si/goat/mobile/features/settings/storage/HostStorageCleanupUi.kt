@@ -24,15 +24,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.util.Locale
+import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.settings.bot.AutomationPillButton
+import si.goat.mobile.features.settings.localizedSettingsText
 import si.goat.mobile.features.threads.WorktreeRemoveTarget
 
 @Composable
@@ -79,8 +82,8 @@ internal fun HostStorageCleanupUi(
     val pillMinTouch = Modifier.heightIn(min = GoatTokens.MinTouchTarget)
 
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        state.errorMessage?.let { Text(text = it, style = MaterialTheme.typography.bodySmall, color = colors.danger) }
-        state.statusMessage?.let { Text(text = it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
+        state.errorMessage?.let { Text(text = localizedSettingsText(it), style = MaterialTheme.typography.bodySmall, color = colors.danger) }
+        state.statusMessage?.let { Text(text = localizedSettingsText(it), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
 
         // 1. Host Storage Cleanup
         Surface(
@@ -93,7 +96,7 @@ internal fun HostStorageCleanupUi(
         ) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = if (ko) "호스트 스토리지 정리" else "Storage cleanup",
+                    text = if (ko) "호스트 스토리지 정리" else localizedSettingsText("Storage cleanup"),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = GoatTokens.emphasisWeight(FontWeight.SemiBold),
                     color = colors.foreground,
@@ -101,7 +104,7 @@ internal fun HostStorageCleanupUi(
                 )
                 state.activeRun?.let { run ->
                     Text(
-                        text = if (ko) "실행 #${run.number}: ${run.state}" else "Run #${run.number}: ${run.state}",
+                        text = if (ko) "실행 #${run.number}: ${run.state}" else stringResource(R.string.b23_stor_run_number, run.number.toString(), run.state),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                     )
@@ -111,14 +114,14 @@ internal fun HostStorageCleanupUi(
                         text = if (ko) {
                             "제거 ${report.removedCount} · 유지 ${report.keptCount} · 확보 ${formatBytes(report.bytesFreed)}"
                         } else {
-                            "Removed ${report.removedCount} \u00b7 Kept ${report.keptCount} \u00b7 Freed ${formatBytes(report.bytesFreed)}"
+                            localizedSettingsText("Removed ${report.removedCount} \u00b7 Kept ${report.keptCount} \u00b7 Freed ${formatBytes(report.bytesFreed)}")
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                     )
                 }
                 Text(
-                    text = if (ko) "스토리지 정리는 GOAT Desktop에서 실행할 수 있어요." else "To run storage cleanup, use GOAT Desktop.",
+                    text = if (ko) "스토리지 정리는 GOAT Desktop에서 실행할 수 있어요." else localizedSettingsText("To run storage cleanup, use GOAT Desktop."),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.foregroundMuted,
                 )
@@ -137,7 +140,7 @@ internal fun HostStorageCleanupUi(
             ) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = if (ko) "워크트리 및 프로젝트 도구" else "Worktrees & Project tools",
+                        text = if (ko) "워크트리 및 프로젝트 도구" else localizedSettingsText("Worktrees & Project tools"),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = GoatTokens.emphasisWeight(FontWeight.SemiBold),
                         color = colors.foreground,
@@ -167,7 +170,7 @@ internal fun HostStorageCleanupUi(
                                 )
                             }
                             AutomationPillButton(
-                                label = if (ko) "제거" else "Remove",
+                                label = if (ko) "제거" else localizedSettingsText("Remove"),
                                 modifier = pillMinTouch,
                                 destructive = true,
                                 enabled = !state.busy,
@@ -183,7 +186,7 @@ internal fun HostStorageCleanupUi(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                text = if (ko) "복제 중: ${clone.label}" else "Cloning: ${clone.label}",
+                                text = if (ko) "복제 중: ${clone.label}" else localizedSettingsText("Cloning: ${clone.label}"),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.foreground,
                                 modifier = Modifier.weight(1f),
@@ -208,7 +211,7 @@ internal fun HostStorageCleanupUi(
                                 modifier = Modifier.weight(1f),
                             )
                             AutomationPillButton(
-                                label = if (ko) "폴더 열기" else "Open folder",
+                                label = if (ko) "폴더 열기" else localizedSettingsText("Open folder"),
                                 modifier = pillMinTouch,
                                 enabled = !state.busy,
                                 onClick = { onOpenProjectFolder(projectRootPath) },
@@ -231,7 +234,7 @@ internal fun HostStorageCleanupUi(
             ) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = if (ko) "GOAT 2 (Dev)에서 설정 가져오기" else "Import from GOAT 2 (Dev)",
+                        text = if (ko) "GOAT 2 (Dev)에서 설정 가져오기" else localizedSettingsText("Import from GOAT 2 (Dev)"),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = GoatTokens.emphasisWeight(FontWeight.SemiBold),
                         color = colors.foreground,
@@ -241,7 +244,7 @@ internal fun HostStorageCleanupUi(
                         text = if (ko) {
                             "비밀 키를 제외한 설정, 프로바이더 인스턴스, 프로젝트를 안전하게 가져옵니다."
                         } else {
-                            "Import non-secret settings, provider instances, and projects from GOAT 2 (Dev)."
+                            localizedSettingsText("Import non-secret settings, provider instances, and projects from GOAT 2 (Dev).")
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
@@ -251,7 +254,7 @@ internal fun HostStorageCleanupUi(
                             text = if (ko) {
                                 "인스턴스 ${rep.providerInstancesImported}개 · 프로젝트 ${rep.projectsImported}개 가져옴"
                             } else {
-                                "Imported ${rep.providerInstancesImported} instances \u00b7 ${rep.projectsImported} projects"
+                                localizedSettingsText("Imported ${rep.providerInstancesImported} instances \u00b7 ${rep.projectsImported} projects")
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.foregroundMuted,
@@ -262,14 +265,14 @@ internal fun HostStorageCleanupUi(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         AutomationPillButton(
-                            label = if (ko) "가져오기" else "Import",
+                            label = if (ko) "가져오기" else localizedSettingsText("Import"),
                             modifier = pillMinTouch,
                             primary = true,
                             enabled = !state.busy,
                             onClick = onImportFromDev,
                         )
                         AutomationPillButton(
-                            label = if (ko) "닫기" else "Dismiss",
+                            label = if (ko) "닫기" else localizedSettingsText("Dismiss"),
                             modifier = pillMinTouch,
                             enabled = !state.busy,
                             onClick = onDismissDevImport,
@@ -287,11 +290,11 @@ internal fun HostStorageCleanupUi(
             tonalElevation = 0.dp,
             titleContentColor = colors.foreground,
             textContentColor = colors.foregroundMuted,
-            title = { Text(if (ko) "워크트리를 제거할까요?" else "Remove worktree?") },
+            title = { Text(if (ko) "워크트리를 제거할까요?" else localizedSettingsText("Remove worktree?")) },
             text = {
                 Text(
                     if (ko) "\"${target.branchLabel}\" 워크트리를 호스트에서 제거합니다."
-                    else "Remove worktree \"${target.branchLabel}\" from this host?",
+                    else localizedSettingsText("Remove worktree \"${target.branchLabel}\" from this host?"),
                 )
             },
             confirmButton = {
@@ -306,13 +309,13 @@ internal fun HostStorageCleanupUi(
                         }
                         onRemoveWorktree(removeTarget, false, false)
                     },
-                ) { Text(if (ko) "제거" else "Remove", color = colors.danger) }
+                ) { Text(if (ko) "제거" else localizedSettingsText("Remove"), color = colors.danger) }
             },
             dismissButton = {
                 TextButton(
                     modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                     onClick = { confirmRemoveWorktree = null },
-                ) { Text(if (ko) "취소" else "Cancel", color = colors.foreground) }
+                ) { Text(if (ko) "취소" else localizedSettingsText("Cancel"), color = colors.foreground) }
             },
         )
     }

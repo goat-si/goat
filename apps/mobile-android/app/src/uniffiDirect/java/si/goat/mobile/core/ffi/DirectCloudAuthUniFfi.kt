@@ -37,12 +37,14 @@ import si.goat.mobile.core.auth.FfiSecretStoreError
 import si.goat.mobile.core.auth.RustCloudAuthManagerBinding
 import si.goat.mobile.core.auth.RustDpopSignerBridge
 import si.goat.mobile.core.auth.RustSecretStoreBridge
+import si.goat.mobile.core.transport.PenBridgeException
 import si.goat.mobile.core.transport.PenChannel
 
 /**
  * Direct compile-time UniFFI adapter (zero reflection, 100% R8-safe) for `CloudAuthManagerHandle`,
  * `DpopSignerBridge`, `SecretStoreBridge`, `PenPairingService`, and `parse_pairing_link_json`.
- * Catches ONLY [LinkageError] for JVM hosts without native `.so`; Rust auth errors propagate.
+ * Catches ONLY [LinkageError] for JVM hosts without native `.so`; Rust auth errors propagate, and Pen service errors
+ * propagate as [PenBridgeException] with their code (G3-02).
  */
 internal object DirectCloudAuthUniFfi {
     const val IS_DIRECT_COMPILED: Boolean = true
@@ -91,8 +93,8 @@ internal object DirectCloudAuthUniFfi {
             nativeParsePairingLinkJson(rawInput, optionsJson)
         } catch (_: LinkageError) {
             null
-        } catch (_: PenServiceException) {
-            null
+        } catch (failed: PenServiceException) {
+            throw failed.toDomain()
         }
 
     fun newPenIdentity(): PenPhoneIdentityRecord? =
@@ -106,8 +108,8 @@ internal object DirectCloudAuthUniFfi {
             )
         } catch (_: LinkageError) {
             null
-        } catch (_: PenServiceException) {
-            null
+        } catch (failed: PenServiceException) {
+            throw failed.toDomain()
         }
 
     fun identityFromNoiseKey(noiseKeyB64: String): PenPhoneIdentityRecord? =
@@ -121,8 +123,8 @@ internal object DirectCloudAuthUniFfi {
             )
         } catch (_: LinkageError) {
             null
-        } catch (_: PenServiceException) {
-            null
+        } catch (failed: PenServiceException) {
+            throw failed.toDomain()
         }
 
     fun createPenPairingService(penChannel: PenChannel): RustPenPairingServiceHandle? =
@@ -132,8 +134,8 @@ internal object DirectCloudAuthUniFfi {
             DirectPenPairingServiceHandle(PenPairingService(cfg))
         } catch (_: LinkageError) {
             null
-        } catch (_: PenServiceException) {
-            null
+        } catch (failed: PenServiceException) {
+            throw failed.toDomain()
         }
 }
 
@@ -357,6 +359,17 @@ private fun NativeCloudAuthException.toDomain(): FfiCloudAuthException = when (t
     is NativeCloudAuthException.Poisoned -> FfiCloudAuthException.Conflict("cloud auth manager poisoned")
 }
 
+private fun PenServiceException.toDomain(): PenBridgeException = when (this) {
+    is PenServiceException.Failed -> PenBridgeException(code, detail)
+}
+
+private inline fun <T> penCall(block: () -> T): T =
+    try {
+        block()
+    } catch (failed: PenServiceException) {
+        throw failed.toDomain()
+    }
+
 private class DirectPenPairingServiceHandle(
     private val service: PenPairingService,
 ) : RustPenPairingServiceHandle {
@@ -370,10 +383,10 @@ private class DirectPenPairingServiceHandle(
         timeoutMs = timeoutMs.coerceAtLeast(0L).toULong(),
     )
 
-    override fun compiledRelays(): List<String> = service.compiledRelays()
+    override fun compiledRelays(): List<String> = penCall { service.compiledRelays() }
 
     override fun pairOpen(dial: PenPairingDialRequest, inviteSecretB64: String): PenPairingOpenedRecord {
-        val opened = service.pairOpen(dial.toNative(), inviteSecretB64)
+        val opened = penCall { service.pairOpen(dial.toNative(), inviteSecretB64) }
         return PenPairingOpenedRecord(opened.pairingId, opened.code, opened.sasB64, opened.handshakeHashB64)
     }
 
@@ -384,17 +397,17 @@ private class DirectPenPairingServiceHandle(
         body: String,
         timeoutMs: Long,
     ): PenPairingHttpResponse {
-        val resp = service.pairRequest(pairingId, method, path, body, timeoutMs.coerceAtLeast(0L).toULong())
+        val resp = penCall { service.pairRequest(pairingId, method, path, body, timeoutMs.coerceAtLeast(0L).toULong()) }
         return PenPairingHttpResponse(resp.status.toInt(), resp.body)
     }
 
-    override fun pairClose(pairingId: String) = service.pairClose(pairingId)
+    override fun pairClose(pairingId: String) = penCall { service.pairClose(pairingId) }
 
     override fun pairProbe(dial: PenPairingDialRequest, wsPath: String): Boolean =
-        service.pairProbe(dial.toNative(), wsPath)
+        penCall { service.pairProbe(dial.toNative(), wsPath) }
 
     override fun pairReadFirstFrame(dial: PenPairingDialRequest, wsPath: String, timeoutMs: Long): String =
-        service.pairReadFirstFrame(dial.toNative(), wsPath, timeoutMs.coerceAtLeast(0L).toULong())
+        penCall { service.pairReadFirstFrame(dial.toNative(), wsPath, timeoutMs.coerceAtLeast(0L).toULong()) }
 
     override fun startDeviceLogin(
         noiseKeyB64: String,
@@ -402,24 +415,24 @@ private class DirectPenPairingServiceHandle(
         provider: String,
         deviceName: String,
         timeoutMs: Long,
-    ): String = service.startDeviceLogin(noiseKeyB64, loginUrl, provider, deviceName, timeoutMs.coerceAtLeast(0L).toULong())
+    ): String = penCall { service.startDeviceLogin(noiseKeyB64, loginUrl, provider, deviceName, timeoutMs.coerceAtLeast(0L).toULong()) }
 
     override fun pollDeviceToken(
         noiseKeyB64: String,
         loginUrl: String,
         deviceCode: String,
         timeoutMs: Long,
-    ): String = service.pollDeviceToken(noiseKeyB64, loginUrl, deviceCode, timeoutMs.coerceAtLeast(0L).toULong())
+    ): String = penCall { service.pollDeviceToken(noiseKeyB64, loginUrl, deviceCode, timeoutMs.coerceAtLeast(0L).toULong()) }
 
     override fun requestAccountPhoneAdmit(
         dial: PenPairingDialRequest,
         assertionJson: String,
         deviceName: String,
         platform: String,
-    ): String = service.requestAccountPhoneAdmit(dial.toNative(), assertionJson, deviceName, platform)
+    ): String = penCall { service.requestAccountPhoneAdmit(dial.toNative(), assertionJson, deviceName, platform) }
 
     override fun fetchAccountRoomKey(dial: PenPairingDialRequest): String =
-        service.fetchAccountRoomKey(dial.toNative())
+        penCall { service.fetchAccountRoomKey(dial.toNative()) }
 
     override fun subscribeAccountRoom(
         noiseKeyB64: String,

@@ -2,7 +2,6 @@ package si.goat.mobile.features.richcontent.media
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -120,6 +119,7 @@ fun RichMarkdownImage(
         if (isSvgImageSource(image.source)) "image/svg+xml" else "image/png"
     }
     val reference = remember(image.source) { resolveMediaReference(image.source) }
+    val decodeTarget = rememberFittedDecodeTarget()
 
     val cacheKey = remember(scope.host, scope.environmentId, threadId, image.source) {
         UnifiedMediaCache.initCacheDir(context.applicationContext.cacheDir)
@@ -127,7 +127,7 @@ fun RichMarkdownImage(
     }
     var retryRevision by remember(cacheKey) { mutableIntStateOf(0) }
     var decoded by remember(cacheKey) {
-        mutableStateOf<DecodedMedia?>(lookupUnifiedDecodedMedia(cacheKey))
+        mutableStateOf<DecodedMedia?>(lookupUnifiedDecodedMedia(cacheKey, decodeTarget))
     }
     var loading by remember(cacheKey) { mutableStateOf(decoded == null) }
     var galleryOpen by remember { mutableStateOf(false) }
@@ -135,9 +135,9 @@ fun RichMarkdownImage(
     var busyAction by remember { mutableStateOf<MediaActionId?>(null) }
     var actionError by remember { mutableStateOf<MediaActionError?>(null) }
 
-    LaunchedEffect(cacheKey, retryRevision) {
+    LaunchedEffect(cacheKey, decodeTarget, retryRevision) {
         if (retryRevision == 0) {
-            val hit = lookupUnifiedDecodedMedia(cacheKey)
+            val hit = lookupUnifiedDecodedMedia(cacheKey, decodeTarget)
             if (hit != null) {
                 decoded = hit
                 loading = false
@@ -152,6 +152,7 @@ fun RichMarkdownImage(
             fallbackMimeType = defaultMimeType,
             dispatcher = decodeDispatcher,
             bypassCache = retryRevision > 0,
+            target = decodeTarget,
             directDiskFetch = directHost?.let { host ->
                 { sink -> host.fetchThreadImageToFile(scope.environmentId, threadId, image.source, sink) }
             },
@@ -195,7 +196,7 @@ fun RichMarkdownImage(
                         reference = reference,
                         resolveMedia = {
                             val current = decoded
-                            val ready = if (current is DecodedMedia.Raster || current is DecodedMedia.Svg) {
+                            val ready = if (current != null && current.hasOriginalMedia()) {
                                 current
                             } else {
                                 val directHost = scope.host as? DirectDiskRichMediaHost
@@ -210,7 +211,7 @@ fun RichMarkdownImage(
                                     load = {
                                         scope.host.loadThreadImage(scope.environmentId, threadId, image.source)
                                     },
-                                ).also { decoded = it }
+                                ).also { if (current !is DecodedMedia.Raster) decoded = it }
                             }
                             if (ready is DecodedMedia.Raster) {
                                 withContext(decodeDispatcher) { ready.withMaterializedBytes() }
@@ -282,11 +283,12 @@ fun RichMarkdownImage(
                                 )
                                 .semantics { contentDescription = accessibilityLabel },
                         ) {
-                            Image(
-                                bitmap = state.imageBitmap,
+                            DecodedRasterImage(
+                                raster = state,
                                 contentDescription = null,
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier.fillMaxSize(),
+                                target = decodeTarget,
                             )
                         }
                     }

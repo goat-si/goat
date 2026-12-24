@@ -512,6 +512,7 @@ async fn draft_send_negative_invariants_revoked_muted_wrong_nonce_hash_mismatch_
             project_id: None,
             draft_id: Some("drf_neg_1".into()),
             why_surfaced: "Action request".into(),
+            watch: None,
         }],
         provenance: ProactiveProvenance {
             trigger_kind: ProactiveTriggerKind::Manual,
@@ -793,6 +794,7 @@ async fn adversarial_prompt_injection_never_enters_project_memory_or_fts5_search
         project_id: None,
         draft_id: None,
         why_surfaced: "High-signal blocker".into(),
+        watch: None,
     };
     let channel_briefing = ProactiveBriefing {
         id: "brf_inj_channel".into(),
@@ -903,7 +905,8 @@ async fn empty_scheduled_morning_briefing_persists_completed_firing_and_advances
     let settings = ProactiveBotSettings {
         enabled: true,
         morning_briefing_enabled: true,
-        morning_briefing_time: "08:30".into(),
+        // A chosen time goes out on the minute; the default one moves from day to day.
+        morning_briefing_time: "08:31".into(),
         morning_briefing_weekdays: vec![0, 1, 2, 3, 4, 5, 6],
         timezone: Some("UTC".into()),
         ..Default::default()
@@ -922,7 +925,7 @@ async fn empty_scheduled_morning_briefing_persists_completed_firing_and_advances
         })
         .expect("due slot");
     assert!(slot_before.due_at_ms <= now_utc);
-    assert!(slot_before.firing_id.contains("2026-12-12:08:30"));
+    assert!(slot_before.firing_id.contains("2026-12-12:08:31"));
 
     // Run scheduled cycle with zero activity -> NothingToDo.
     let (outcome, briefing, _) = run_proactive_cycle_at(
@@ -958,7 +961,7 @@ async fn empty_scheduled_morning_briefing_persists_completed_firing_and_advances
         "scheduler must advance strictly past now after NothingToDo"
     );
     assert!(
-        slot_after.firing_id.contains("2026-12-13:08:30"),
+        slot_after.firing_id.contains("2026-12-13:08:31"),
         "expected next day slot, got {}",
         slot_after.firing_id
     );
@@ -981,6 +984,7 @@ async fn deferred_channel_item_preserves_its_draft_until_morning_briefing_surfac
             slack_channel_ids: vec!["C777".into()],
             discord_enabled: false,
             discord_channel_ids: vec![],
+            ..Default::default()
         },
         ..Default::default()
     };
@@ -1005,6 +1009,7 @@ async fn deferred_channel_item_preserves_its_draft_until_morning_briefing_surfac
         project_id: None,
         draft_id: Some(draft_id.clone()),
         why_surfaced: "High-signal blocker".into(),
+        watch: None,
     };
     let draft = ProactiveDraft {
         id: draft_id.clone(),
@@ -1089,6 +1094,15 @@ async fn thread_per_project_cap_stops_without_advancing_watermark_past_unprocess
     let proj_a = ProjectId::from("proj_cap_a");
     let proj_b = ProjectId::from("proj_cap_b");
 
+    // The first run only marks where history ends; the cap applies to the changes after it.
+    super::harvester::seed_first_run(
+        &host,
+        &store,
+        &host.settings_store().get().proactive_bot,
+        now_ms(),
+    )
+    .expect("baseline");
+
     // Create 22 actionable threads in Project A (exceeds MAX_THREADS_PER_PROJECT = 20), followed by
     // 1 actionable thread in Project B.
     let mut a_ids = Vec::new();
@@ -1112,13 +1126,22 @@ async fn thread_per_project_cap_stops_without_advancing_watermark_past_unprocess
             slack_channel_ids: vec![],
             discord_enabled: false,
             discord_channel_ids: vec![],
+            ..Default::default()
         },
         ..Default::default()
     };
 
     // Sweep 1: harvests first 20 of Project A and STOPS at card #21 (does not skip #21/#22 or jump to B).
     let now = now_ms();
-    let batch1 = super::harvester::harvest_all_sources(&host, &store, &settings, now).await;
+    let batch1 = super::harvester::harvest_sources(
+        &host,
+        &store,
+        &settings,
+        super::harvester::HarvestScope::AllEnabled,
+        false,
+        now,
+    )
+    .await;
     assert_eq!(batch1.items.len(), 20);
     assert!(batch1.incomplete_sources.contains(&"threads".to_owned()));
     store
@@ -1132,7 +1155,15 @@ async fn thread_per_project_cap_stops_without_advancing_watermark_past_unprocess
         .expect("commit sweep 1");
 
     // Sweep 2: resumes strictly at card #21 -> harvests the remaining 2 of Project A AND Project B!
-    let batch2 = super::harvester::harvest_all_sources(&host, &store, &settings, now + 1000).await;
+    let batch2 = super::harvester::harvest_sources(
+        &host,
+        &store,
+        &settings,
+        super::harvester::HarvestScope::AllEnabled,
+        false,
+        now + 1000,
+    )
+    .await;
     assert_eq!(
         batch2.items.len(),
         3,

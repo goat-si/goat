@@ -3,8 +3,8 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ThreadCard } from "@goat2/contracts-rs";
-import { resolveThreadPriorityRank } from "@goat2/client-runtime/state/thread-list-priority";
-import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import { resolveThreadPriorityRank } from "@goat2/client/runtime/state/threadListPriority";
+import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import { projectAgents } from "../agents/project.ts";
 import { emptyState, type HostState } from "../host/store.ts";
 import { HostClient } from "../host/client.ts";
@@ -112,7 +112,7 @@ function renderSidebar(props: Partial<ThreadSidebarListProps> & { readonly cards
     onRegenerateTitle: noop,
     onDelete: noop,
     onError: noop,
-    onMarkRead: async () => true,
+    onMarkThreadsRead: async () => new Set<string>(),
     providers: null,
     ...props,
   };

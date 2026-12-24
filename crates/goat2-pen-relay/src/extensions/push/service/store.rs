@@ -17,6 +17,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 
 use goat2_pen_proto::mesh::b64;
 use goat2_pen_proto::strictjson::{self, Fields, Value};
@@ -305,17 +306,22 @@ fn parent_dir(path: &Path) -> PathBuf {
     }
 }
 
+/// Where the temporary files of an atomic write to `path` live, and how their names start.
+pub(super) fn temp_names(path: &Path) -> (PathBuf, String) {
+    let base = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    (parent_dir(path), format!(".{base}.tmp-"))
+}
+
 fn write_file_atomic_with(
     path: &Path,
     b: &[u8],
     sync_dir: impl Fn(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
-    let dir = parent_dir(path);
-    let base = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let (tmp_path, tmp) = create_temp(&dir, &format!(".{base}.tmp-"))?;
+    let (dir, prefix) = temp_names(path);
+    let (tmp_path, tmp) = create_temp(&dir, &prefix)?;
     let written = (|| {
         set_private(&tmp)?;
         (&tmp).write_all(b)?;
@@ -577,14 +583,29 @@ impl Shared {
         j: &mut JournalIo,
         e: &JournalEntry,
     ) -> Result<(), StoreFailed> {
+        self.append_journal_all(j, std::slice::from_ref(e))
+    }
+
+    /// [`Shared::append_journal`] for several entries, durable together with one write.
+    pub(super) fn append_journal_all(
+        &self,
+        j: &mut JournalIo,
+        entries: &[JournalEntry],
+    ) -> Result<(), StoreFailed> {
         let Some(paths) = &self.cfg.store else {
             return Ok(());
         };
+        if entries.is_empty() {
+            return Ok(());
+        }
         if j.broken {
             return Err(StoreFailed);
         }
-        let mut b = e.encode();
-        b.push(b'\n');
+        let mut b = Vec::new();
+        for e in entries {
+            b.extend_from_slice(&e.encode());
+            b.push(b'\n');
+        }
         let written = match &j.file {
             None => return Err(StoreFailed),
             Some(f) => write_at(f, &b, j.size).and_then(|()| self.sync(&paths.journal, f)),
@@ -594,7 +615,7 @@ impl Shared {
             return Err(StoreFailed);
         }
         j.size += b.len() as u64;
-        j.journaled += 1;
+        j.journaled += entries.len();
         Ok(())
     }
 
@@ -683,6 +704,7 @@ impl Shared {
             }
         }
         j.journaled = 0;
+        self.erase_unsaved.store(false, Ordering::Release);
         Ok(())
     }
 

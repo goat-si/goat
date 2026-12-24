@@ -3,10 +3,12 @@ import SwiftUI
 /// RN `FileTreeBrowser.tsx:58-92` and `PierreEntryIcon.tsx`: expand folders in place and use branded Pierre glyphs.
 struct FileTreeRowView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let entry: FileTreeEntryItem
     let baseDepth: Int
     let isSelected: Bool
     var isLoading: Bool = false
+    var gitMark: FilesGitMark?
     let onTap: () -> Void
 
     var body: some View {
@@ -39,7 +41,12 @@ struct FileTreeRowView: View {
                 if entry.kind == .directory && isLoading {
                     ProgressView()
                         .controlSize(.small)
-                        .accessibilityLabel("Loading \(entry.name)")
+                        .accessibilityLabel(GoatL10n.sourceText("Loading \(entry.name)"))
+                } else if let gitMark {
+                    Text(gitMark.letter)
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(gitMark.color(palette))
+                        .frame(width: 16)
                 }
             }
             .padding(.leading, 8 + CGFloat(relativeDepth) * 18)
@@ -53,7 +60,8 @@ struct FileTreeRowView: View {
             .padding(.horizontal, 8)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(entry.kind == .directory ? "\(entry.name), folder, \(entry.expanded ? "expanded" : "collapsed")" : "\(entry.name), file")
+        .accessibilityLabel(entry.kind == .directory ? (entry.expanded ? GoatL10n.sourceText("\(entry.name), folder, expanded") : GoatL10n.sourceText("\(entry.name), folder, collapsed")) : GoatL10n.sourceText("\(entry.name), file"))
+        .accessibilityValue(gitMark?.label(GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) ?? "")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
@@ -79,8 +87,8 @@ struct NewFolderSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Text("New folder in \(location)")
-                TextField("Folder name", text: $name)
+                Text(GoatL10n.sourceText("New folder in \(location)"))
+                TextField(GoatL10n.sourceText("Folder name"), text: $name)
                     .autocorrectionDisabled()
                     #if os(iOS)
                     .textInputAutocapitalization(.never)
@@ -88,20 +96,20 @@ struct NewFolderSheet: View {
                     .submitLabel(.done)
                     .focused($nameFocused)
                     .onSubmit { submit() }
-                    .accessibilityLabel("Folder name")
+                    .accessibilityLabel(GoatL10n.sourceText("Folder name"))
                     .disabled(viewModel.isCreatingFolder)
                     .onChange(of: name) { _, _ in viewModel.clearFolderError() }
-                Text("Use / for nested folders, like a/b.").font(.caption)
+                Text(GoatL10n.sourceText("Use / for nested folders, like a/b.")).font(.caption)
                 if let error = viewModel.folderError { Text(error).foregroundStyle(palette.danger.color) }
                 Button {
                     Task { if await viewModel.createFolder(name, startPath: initialName) { dismiss() } }
                 } label: {
-                    if viewModel.isCreatingFolder { ProgressView() } else { Text("Create") }
+                    if viewModel.isCreatingFolder { ProgressView() } else { Text(GoatL10n.sourceText("Create")) }
                 }
                 .disabled(viewModel.isCreatingFolder || !NewFolderRules.nameReady(name, startPath: initialName))
             }
-            .navigationTitle("New folder")
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+            .navigationTitle(GoatL10n.sourceText("New folder"))
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button(GoatL10n.sourceText("Cancel")) { dismiss() } } }
             .onAppear { nameFocused = true }
         }
     }

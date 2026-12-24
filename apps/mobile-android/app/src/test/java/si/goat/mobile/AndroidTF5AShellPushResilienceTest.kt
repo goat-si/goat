@@ -30,6 +30,7 @@ import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.transport.FleetSelectionStore
 import si.goat.mobile.core.push.GoatFcmMessagingService
+import si.goat.mobile.core.push.PlatformFirebaseTokenProvider
 import si.goat.mobile.core.push.GoatPushMessageHandler
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.transport.InMemoryFleetKeyValueStore
@@ -99,8 +100,10 @@ class AndroidTF5AShellPushResilienceTest {
 
         val fcmIntent = Intent("com.google.firebase.MESSAGING_EVENT").setPackage(ctx.packageName)
         val services = pm.queryIntentServices(fcmIntent, 0)
-        assertTrue(
-            "AndroidManifest must register GoatFcmMessagingService for com.google.firebase.MESSAGING_EVENT",
+        // AS-01: a build without Firebase cannot receive a push, so its manifest must not say it can.
+        assertEquals(
+            "The messaging service is on exactly when the build links Firebase",
+            PlatformFirebaseTokenProvider.IS_FIREBASE_COMPILED,
             services.any { it.serviceInfo.name == GoatFcmMessagingService::class.java.name },
         )
 

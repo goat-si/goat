@@ -92,10 +92,18 @@ public struct PenPairedMachine: Identifiable, Sendable, Equatable {
     public let environmentId: String?
     public let relayCount: Int
     public let refused: Bool
+    /// The machine's Pen keys as this phone saved them. `nodeId` names the row and may be the environment id.
+    public let penNodeID: String?
+    public let noisePubB64: String?
 
     public var id: String { nodeId }
 
-    public init(nodeId: String, label: String?, environmentId: String?, relayCount: Int, refused: Bool = false) {
+    public init(
+        nodeId: String, label: String?, environmentId: String?, relayCount: Int, refused: Bool = false,
+        penNodeID: String? = nil, noisePubB64: String? = nil
+    ) {
+        self.penNodeID = penNodeID
+        self.noisePubB64 = noisePubB64
         self.nodeId = nodeId
         self.label = label
         self.environmentId = environmentId
@@ -109,6 +117,7 @@ public struct PenPairedMachine: Identifiable, Sendable, Equatable {
 @MainActor
 public protocol PenPairingService: AnyObject {
     func pair(payload: String, onView: @escaping @MainActor (PenPairingView) -> Void) async throws -> PenPairingView?
+    func pair(payload: String, context: PenPairingContext, onView: @escaping @MainActor (PenPairingView) -> Void) async throws -> PenPairingView?
     func resume(nodeId: String, onView: @escaping @MainActor (PenPairingView) -> Void) async throws -> PenPairingView?
     func cancelActivePairing(discardPending: Bool) async
     func discardPending(nodeId: String?) async
@@ -121,11 +130,16 @@ public protocol PenPairingService: AnyObject {
     func inspectInvite(payload: String) async throws -> String
 }
 
-/// The workspace calls Add Environment needs (machines, GOAT 1 hub pairing, removal).
+public extension PenPairingService {
+    func pair(payload: String, context: PenPairingContext, onView: @escaping @MainActor (PenPairingView) -> Void) async throws -> PenPairingView? {
+        try await pair(payload: payload, onView: onView)
+    }
+}
+
+/// The workspace calls Add Environment needs (machines, removal).
 @MainActor
 public protocol PairingClient: AnyObject {
     func loadMachines() async throws -> [MachineSummary]
-    func pairMachine(input: PairingMethodInput) async throws -> MachineSummary
     func removeMachine(id: String) async throws
 }
 
@@ -197,6 +211,12 @@ public struct PairingServices {
     public var clipboard: any PairingClipboard
     public var hubStore: any PairingHubStore
     public var isNetworkOffline: @MainActor () -> Bool
+    /// Alert permission for the page's notification card. Nil where the system has none.
+    public var notifications: (any LocalNotificationControlling)?
+    /// The node ID inside a Pen invite. Nothing is dialled to read it.
+    public var inviteNodeID: @MainActor (String) throws -> String
+    /// The Noise key inside the same invite.
+    var inviteNoisePub: @MainActor (String) -> String? = PairingRouteCheck.noisePub
 
     public init(
         pen: any PenPairingService,
@@ -204,7 +224,9 @@ public struct PairingServices {
         camera: any PairingCameraAccess,
         clipboard: any PairingClipboard,
         hubStore: any PairingHubStore,
-        isNetworkOffline: @escaping @MainActor () -> Bool
+        isNetworkOffline: @escaping @MainActor () -> Bool,
+        notifications: (any LocalNotificationControlling)? = nil,
+        inviteNodeID: @escaping @MainActor (String) throws -> String = PairingRouteCheck.nodeID
     ) {
         self.pen = pen
         self.approvalScan = approvalScan
@@ -212,6 +234,8 @@ public struct PairingServices {
         self.clipboard = clipboard
         self.hubStore = hubStore
         self.isNetworkOffline = isNetworkOffline
+        self.notifications = notifications
+        self.inviteNodeID = inviteNodeID
     }
 
     /// Shipping defaults: the system camera, clipboard and network path; Pen pairing and the hub store fail closed
@@ -223,8 +247,20 @@ public struct PairingServices {
             camera: SystemPairingCameraAccess(),
             clipboard: SystemPairingClipboard(),
             hubStore: UnattachedPairingHubStore(),
-            isNetworkOffline: PairingNetworkMonitor.shared.isOffline
+            isNetworkOffline: PairingNetworkMonitor.shared.isOffline,
+            notifications: notificationCenter()
         )
+    }
+
+    /// The phone's notification center, for both ways to build the shipping services. Tests put a double here.
+    static var notificationCenter: @MainActor () -> (any LocalNotificationControlling)? = {
+        #if os(iOS)
+        // It stops a process that is not an app, such as a unit test runner.
+        guard Bundle.main.bundleURL.pathExtension == "app" else { return nil }
+        return SystemLocalNotificationCenter()
+        #else
+        return nil
+        #endif
     }
 }
 
@@ -286,10 +322,6 @@ public final class GoatCorePairingClient: PairingClient {
 
     public func loadMachines() async throws -> [MachineSummary] {
         try await client.loadWorkspaceSnapshot().machines
-    }
-
-    public func pairMachine(input: PairingMethodInput) async throws -> MachineSummary {
-        try await client.pairMachine(input: input)
     }
 
     public func removeMachine(id: String) async throws {

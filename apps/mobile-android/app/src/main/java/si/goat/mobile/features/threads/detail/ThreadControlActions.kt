@@ -4,6 +4,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import si.goat.mobile.core.auth.CoreActionResult
@@ -96,10 +100,17 @@ class ThreadControlCoordinator(
         reorderQueuedInputs(reordered, expectedQueueRevision)
     }
 
-    fun promoteQueuedToSteer(inputId: String) =
-        launchAction("Could not steer queued message.") { client ->
+    private val _steerRefusals = MutableStateFlow<Map<String, String>>(emptyMap())
+
+    /** Why "Steer now" was refused, by queued message. Shown under that message. */
+    val steerRefusals: StateFlow<Map<String, String>> = _steerRefusals.asStateFlow()
+
+    fun promoteQueuedToSteer(inputId: String) {
+        _steerRefusals.update { it - inputId }
+        launchAction("Could not steer queued message.", onFailure = { reason -> _steerRefusals.update { it + (inputId to reason) } }) { client ->
             client.promoteQueuedToSteer(threadKey, inputId)
         }
+    }
 
     fun resumeQueue(expectedQueueRevision: Long? = null) =
         launchAction("Could not resume queued messages.") { client ->
@@ -218,25 +229,26 @@ class ThreadControlCoordinator(
 
     private fun launchAction(
         fallbackMessage: String,
+        onFailure: (String) -> Unit = onFeedback,
         block: suspend (ThreadControlOperationsClient) -> CoreActionResult,
     ) {
         val client = ops ?: run {
-            onFeedback("This host does not support this thread action.")
+            onFailure("This host does not support this thread action.")
             return
         }
         scope.launch {
             try {
                 when (val result = block(client)) {
                     CoreActionResult.Accepted -> Unit
-                    is CoreActionResult.QueuedOffline -> onFeedback(result.message)
-                    is CoreActionResult.Unavailable -> onFeedback(result.reason)
-                    is CoreActionResult.Rejected -> onFeedback(ComposerCopy.formatBlockerError(result.message, result.reason))
+                    is CoreActionResult.QueuedOffline -> onFailure(result.message)
+                    is CoreActionResult.Unavailable -> onFailure(result.reason)
+                    is CoreActionResult.Rejected -> onFailure(ComposerCopy.formatBlockerError(result.message, result.reason))
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
                 val category = error::class.simpleName ?: "ActionError"
-                onFeedback("$fallbackMessage ($category)")
+                onFailure("$fallbackMessage ($category)")
             }
         }
     }

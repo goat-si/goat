@@ -2,7 +2,9 @@
 // Uses unified 1.75px monochrome SVG glyphs, bilingual `/` & `⌘K` search, and calm consumer-desktop rhythm.
 import { useEffect, useRef, useState, type ComponentType, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { useLatestRef } from "../lib/useLatest.ts";
-import { scrollToSettingsTarget, setV1Location } from "../surfaces.ts";
+import { useWindowListener } from "../hooks/useGlobalListener.ts";
+import { setV1Location } from "../surfaces.ts";
+import { scrollToSettingsTarget } from "../surfaces.settings.ts";
 import { XIcon } from "../solarEntry.ts";
 import { FAINT, INK, MUTED, text } from "../providers/ui.tsx";
 import "./settingsChrome.css";
@@ -22,11 +24,13 @@ import {
   SETTINGS_SECRETS_PATH,
   SETTINGS_SECURITY_SYSTEM_PATH,
   SETTINGS_SKILLS_MCP_PATH,
+  certTrustSettingsAvailable,
+  isMacSettingsPlatform,
   resolveSettingsRoute,
   withPreservedScope,
 } from "./SettingsMode.tsx";
 import { permissionsAvailable } from "./PermissionsPage.tsx";
-import { isSettingsSearchEntryVisible, normalizeSettingsQuery, rankSettingsEntry, SETTINGS_SEARCH_ENTRIES, type SettingsSearchEntry } from "./settingsSearch.ts";
+import { isSettingsSearchEntryVisible, normalizeSettingsQuery, rankSettingsEntry, SETTINGS_SEARCH_ENTRIES, type SettingsSearchEntry, type SettingsSearchVisibility } from "./settingsSearch.ts";
 import { EXTRA_SETTINGS_SEARCH_ENTRIES } from "./settingsSearchExtra.ts";
 import {
   SettingsAccountSvg,
@@ -142,10 +146,7 @@ const RESULTS_LISTBOX_ID = "settings-nav-search-results";
 
 function isAdvancedTypographyTargetId(targetId: string): boolean {
   if (targetId === "prompt-font" || targetId === "terminal-font") return true;
-  if (targetId === "font-smoothing" && typeof navigator !== "undefined") {
-    return /mac/i.test(navigator.platform ?? "");
-  }
-  return false;
+  return targetId === "font-smoothing" && isMacSettingsPlatform();
 }
 
 function revealTargetBeforeScroll(targetId: string): void {
@@ -157,17 +158,25 @@ function revealTargetBeforeScroll(targetId: string): void {
   }
 }
 
-export function searchSettingsNav(query: string): ReadonlyArray<SettingsSearchEntry> {
+export function searchSettingsNav(
+  query: string,
+  currentSearch?: Readonly<Record<string, string>>,
+): ReadonlyArray<SettingsSearchEntry> {
   const normalized = normalizeSettingsQuery(query);
   if (normalized.length === 0) return [];
   const tokens = normalized.split(" ");
-  const macPermissionsOk = permissionsAvailable();
+  const visibility: SettingsSearchVisibility = {
+    isMac: isMacSettingsPlatform(),
+    osPermissions: permissionsAvailable(),
+    // Certificates belong to this computer, so the card is not there while Settings shows another machine.
+    certTrust: certTrustSettingsAvailable() && !currentSearch?.scopeMachine,
+  };
   const ranked: Array<{ readonly item: SettingsSearchEntry; readonly score: number; readonly index: number }> = [];
 
   for (let index = 0; index < UNIFIED_NAV_SEARCH_ITEMS.length; index += 1) {
     const item = UNIFIED_NAV_SEARCH_ITEMS[index];
     if (!item) continue;
-    if (!isSettingsSearchEntryVisible(item, { isMac: macPermissionsOk })) continue;
+    if (!isSettingsSearchEntryVisible(item, visibility)) continue;
     const score = rankSettingsEntry(item, normalized, tokens);
     if (score >= 0) ranked.push({ item, score, index });
   }
@@ -262,52 +271,48 @@ export function SettingsNav({
   const canonicalActivePath = resolvedActive.kind === "settings" ? resolvedActive.canonicalPath : path;
 
   // "/" or Cmd/Ctrl+K focuses settings search; "Escape" returns to the previous workspace when not editing or inside a modal.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || isImeComposingEvent(e)) return;
-      const target = e.target;
-      if (target instanceof Element && target.closest("[data-keybinding-capture]") !== null) return;
-      const inEditable =
-        target instanceof Element &&
-        Boolean(target.closest("input, textarea, select, [contenteditable=true]"));
-      const hasOpenOverlay =
-        escapeOwnedAbove(target) ||
-        Boolean(document.querySelector('[data-sidebar-overlay="true"]'));
-      const escapeOwnedBySettingsBanner =
-        target instanceof Element && target.closest('[data-settings-escape-owner="true"]') !== null;
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k" && !hasOpenOverlay) {
-        e.preventDefault();
-        e.stopPropagation();
-        input.current?.focus();
-        input.current?.select();
-        return;
-      }
-      if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey && !inEditable && !hasOpenOverlay) {
-        e.preventDefault();
-        input.current?.focus();
-        return;
-      }
-      if (
-        e.key === "Escape" &&
-        !e.metaKey &&
-        !e.ctrlKey &&
-        !e.altKey &&
-        !e.shiftKey &&
-        !inEditable &&
-        !hasOpenOverlay &&
-        !escapeOwnedBySettingsBanner &&
-        returnRef.current
-      ) {
-        e.preventDefault();
-        returnRef.current.onReturn();
-      }
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, []);
+  useWindowListener("keydown", (e) => {
+    if (e.defaultPrevented || isImeComposingEvent(e)) return;
+    const target = e.target;
+    if (target instanceof Element && target.closest("[data-keybinding-capture]") !== null) return;
+    const inEditable =
+      target instanceof Element &&
+      Boolean(target.closest("input, textarea, select, [contenteditable=true]"));
+    const hasOpenOverlay =
+      escapeOwnedAbove(target) ||
+      Boolean(document.querySelector('[data-sidebar-overlay="true"]'));
+    const escapeOwnedBySettingsBanner =
+      target instanceof Element && target.closest('[data-settings-escape-owner="true"]') !== null;
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k" && !hasOpenOverlay) {
+      e.preventDefault();
+      e.stopPropagation();
+      input.current?.focus();
+      input.current?.select();
+      return;
+    }
+    if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey && !inEditable && !hasOpenOverlay) {
+      e.preventDefault();
+      input.current?.focus();
+      return;
+    }
+    if (
+      e.key === "Escape" &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      !e.shiftKey &&
+      !inEditable &&
+      !hasOpenOverlay &&
+      !escapeOwnedBySettingsBanner &&
+      returnRef.current
+    ) {
+      e.preventDefault();
+      returnRef.current.onReturn();
+    }
+  }, { capture: true });
 
   const isSearching = query.trim().length > 0;
-  const results = isSearching ? searchSettingsNav(query) : [];
+  const results = isSearching ? searchSettingsNav(query, currentSearch) : [];
   const clampedActiveIndex =
     results.length === 0 ? -1 : Math.min(Math.max(activeIndex, 0), results.length - 1);
   const activeResult = clampedActiveIndex >= 0 ? results[clampedActiveIndex] : undefined;
@@ -687,7 +692,7 @@ export function SettingsNav({
                       all: "unset",
                       boxSizing: "border-box",
                       alignItems: "center",
-                      border: on ? "1px solid var(--border-bevel-inner, var(--goat2-border, #ECECEC))" : "1px solid transparent",
+                      border: "1px solid transparent",
                       borderRadius: 8,
                       display: "flex",
                       flexShrink: 0,
@@ -699,7 +704,6 @@ export function SettingsNav({
                       ...(on
                         ? {
                             backgroundColor: "var(--surface-row-selected, var(--goat2-row-selected, #EAEAEA))",
-                            boxShadow: "inset 0 1px 0 var(--bevel-highlight, rgba(255,255,255,0.6)), 0 1px 2px var(--bevel-contact-shadow, rgba(0,0,0,0.03))",
                           }
                         : {}),
                     }}

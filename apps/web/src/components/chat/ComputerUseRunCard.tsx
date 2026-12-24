@@ -4,12 +4,12 @@
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { useState } from "react";
 import * as DateTime from "effect/DateTime";
+import { computerUseItemResult } from "@goat2/client/runtime/work-log/computerUse";
 import {
-  computerUseItemResult,
   computerUseObservedTarget,
   type ComputerUseRun,
   type ComputerUseRunStatus,
-} from "@goat2/client-runtime/work-log/computer-use";
+} from "@goat2/client/work-log";
 import type { EnvironmentId, OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
 import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
 import { ComputerUseIcon } from "../icons/SurfaceUseIcons.tsx";
@@ -17,6 +17,7 @@ import { ChevronDownIcon, ClockIcon } from "../solar";
 import { Badge } from "../ui/badge";
 import { cn } from "../../lib/utils";
 import { ComputerUseHistorySection } from "./ComputerUseHistorySection.tsx";
+import { asRecord } from "~/lib/records.ts";
 
 export interface ComputerUseRunCardProps {
   readonly run: ComputerUseRun;
@@ -48,12 +49,6 @@ const STATUS_LABEL_KEY: Readonly<Record<ComputerUseRunStatus, WebTranslationKey>
   denied: "computerUse.status.denied",
   stopped: "computerUse.status.stopped",
 };
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
 
 function normalizeStatus(status: unknown): ComputerUseRunStatus | null {
   if (typeof status !== "string") return null;

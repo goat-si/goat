@@ -7,7 +7,9 @@
 
 use super::browser::{Browser, BrowserOptions, PolicyFn};
 use super::outcome::{self, refused};
-use super::presence_lease::{BrowserPresenceLeaseRegistry, LeaseOwnerKind};
+use super::presence_lease::{
+    BrowserPresenceLeaseRegistry, DEFAULT_PRESENCE_LEASE_TTL, LeaseOwnerKind,
+};
 use super::process::{self, LaunchError};
 use super::stability::{BrowserOwnership, WsInstanceGuard};
 use super::tab::{Controller, TabHandle};
@@ -402,7 +404,7 @@ impl DirectCdpTabPort {
             Ok(found) => found,
             Err(refusal) => return refusal,
         };
-        let Ok(_guard) = tokio::time::timeout_at(deadline, op_lock.lock()).await else {
+        let Ok(guard) = tokio::time::timeout_at(deadline, op_lock.lock()).await else {
             return refused("expired");
         };
         let (
@@ -501,7 +503,10 @@ impl DirectCdpTabPort {
             return refused("user_in_control");
         }
         let effecting = outcome::is_effecting(op);
-        if (op == "close" || (effecting && op != "keep"))
+        // Clearing routes only gives the page back its own answers: it is never held up, so routes cannot
+        // outlive the cell that made them.
+        let clears_routes = op == "unroute";
+        if (op == "close" || (effecting && op != "keep" && !clears_routes))
             && let Err(conflict) = self.inner.presence_leases.check_interactive(
                 thread,
                 tab_id,
@@ -537,7 +542,7 @@ impl DirectCdpTabPort {
                 Err(err) => refused(err.wire_code()),
             };
         }
-        if effecting && op != "claim" && op != "keep" {
+        if effecting && op != "claim" && op != "keep" && !clears_routes {
             if controller == Controller::Human {
                 return refused("user_in_control");
             }
@@ -548,6 +553,32 @@ impl DirectCdpTabPort {
                 return refused("stale_generation");
             }
         }
+        let leases = &self.inner.presence_leases;
+        if let Err(conflict) = super::ops_live::hold_presence(leases, thread, tab_id, op, held) {
+            return refused(conflict.wire_code());
+        }
+        // The agent holds the tab while its op runs and for the default lease time after it.
+        let agent_lease = if effecting && op != "keep" && !clears_routes {
+            let ttl = deadline
+                .saturating_duration_since(Instant::now())
+                .max(DEFAULT_PRESENCE_LEASE_TTL);
+            match leases.acquire_shared_tab(thread, tab_id, Some(ttl)) {
+                Ok(lease) => Some(lease.lease_id),
+                Err(conflict) => return refused(conflict.wire_code()),
+            }
+        } else {
+            None
+        };
+        // What the agent does next may start requests and downloads: networkIdle and download waits look
+        // from here on.
+        if effecting && !matches!(op, "claim" | "keep" | "route" | "unroute" | "emulate") {
+            browser.with_tab(tab_id, |t| {
+                t.network.touch(Instant::now());
+                t.downloads.note_action(Instant::now());
+            });
+        }
+        // A download wait may last minutes: it runs beside the tab's other calls.
+        let _guard = (op != "wait_for_download").then_some(guard);
         let (_fence, _fence_guard) = browser.call_fences.start(request_id);
         let handle = TabHandle {
             browser: browser.clone(),
@@ -556,8 +587,18 @@ impl DirectCdpTabPort {
             external_tab_id,
             request_id: request_id.to_owned(),
             deadline,
+            frame: None,
         };
-        let result = super::ops::dispatch(&handle, op, request, upload_roots).await;
+        if effecting && !matches!(op, "claim" | "keep") {
+            super::ops_routes::prepare_attached(&handle, op).await;
+        }
+        // Box the dispatch future off the caller's stack: `ops::dispatch` spans all CDP ops and
+        // its unoptimized debug state machine otherwise overflows the 2 MiB Linux test stack.
+        let result = Box::pin(super::ops::dispatch(&handle, op, request, upload_roots)).await;
+        super::ops_live::settle_presence(leases, thread, tab_id, op, &result);
+        if let Some(lease_id) = agent_lease {
+            let _ = leases.renew(thread, tab_id, lease_id, thread, None);
+        }
         if matches!(op, "observe" | "screenshot")
             && result.get("kind").and_then(Value::as_str) == Some("ok")
         {

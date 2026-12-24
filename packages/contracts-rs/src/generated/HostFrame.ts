@@ -73,6 +73,7 @@ import type { ProjectCloneSnapshot } from "./ProjectCloneSnapshot.ts";
 import type { PromptSuggestion } from "./PromptSuggestion.ts";
 import type { ProviderRouteHealth } from "./ProviderRouteHealth.ts";
 import type { PullRequestDetail } from "./PullRequestDetail.ts";
+import type { PushSealKeyMaterial } from "./PushSealKeyMaterial.ts";
 import type { RemoteCardsTruncated } from "./RemoteCardsTruncated.ts";
 import type { ReplayGap } from "./ReplayGap.ts";
 import type { RequestId } from "./RequestId.ts";
@@ -219,9 +220,14 @@ remoteRemoveWorktree?: boolean,
  */
 remoteWorktreeScripts?: boolean,
 /**
- * This host accepts `background` on `run_storage_cleanup` and
- * `respond_worktree_cleanup_preview` and sends `storage_cleanup_run` frames (lane WC).
- * Omitted when false; older hosts refuse the field.
+ * This host forwards `rewind_branch`, `switch_branch`, `checkpoint_restore` and `checkpoint_redo` naming
+ * another machine to that machine (`ui_thread_control.branch/1`). Omitted when false; an older
+ * host refuses the machine, so a client never sends these frames for a remote thread.
+ */
+remoteConversationBranching?: boolean,
+/**
+ * This host accepts `background` on `run_storage_cleanup` and `respond_worktree_cleanup_preview` and
+ * sends `storage_cleanup_run` frames (lane WC). Omitted when false; older hosts refuse the field.
  */
 storageCleanupBackground?: boolean,
 /**
@@ -257,6 +263,22 @@ remoteProviderSetup?: boolean,
  * fields and would run them locally).
  */
 remoteProviderFlows?: boolean,
+/**
+ * This host takes `open_secret_intake` and `answer_secret_envelope`.
+ */
+secretIntake?: boolean,
+/**
+ * This host takes `remote_vault`.
+ */
+remoteVault?: boolean,
+/**
+ * This host takes `machine_check` from its paired phones and shows the digits in its window.
+ */
+machineCheck?: boolean,
+/**
+ * This host takes `secret_providers`, also with `machine`.
+ */
+secretProviders?: boolean,
 /**
  * This host also routes machine-targeted `subscribe_storage_cleanup` and
  * `run_storage_cleanup` to the named Pen peer (Settings > Storage for another machine).
@@ -320,11 +342,10 @@ remoteFleetRouting?: boolean,
  */
 remoteUsageLedger?: boolean,
 /**
- * This host also routes machine-targeted Skills & MCP frames (`rescan_global_skills`
- * without `threadId`, `remove_global_skill`, `patch_mcp_server`, `remove_mcp_server`) to
- * the named Pen peer. Clients send those frames with `machine` only
- * when this is true: an older host drops the unknown `machine` and would act on itself.
- * Omitted when false.
+ * This host also routes machine-targeted Skills & MCP frames (`rescan_global_skills` without
+ * `threadId`, `remove_global_skill`, `patch_mcp_server`, `remove_mcp_server`) to the named Pen peer.
+ * Clients send those frames with `machine` only when this is true: an older host drops the unknown
+ * `machine` and would act on itself. Omitted when false.
  */
 remoteSkillsMcp?: boolean,
 /**
@@ -335,18 +356,16 @@ remoteSkillsMcp?: boolean,
  */
 remoteMcpEdit?: boolean,
 /**
- * This host keeps this machine's custom keyboard shortcuts (`keybindings_get`,
- * `keybindings_save`, `keybindings_updated`; Settings > Shortcuts saves to
- * `<dataDir>/keybindings.json`). Clients send those frames only when this is true. Omitted
- * when false, as a host before this field sends.
+ * This host keeps this machine's custom keyboard shortcuts (`keybindings_get`, `keybindings_save`,
+ * `keybindings_updated`; Settings > Shortcuts saves to `<dataDir>/keybindings.json`). Clients send
+ * those frames only when this is true. Omitted when false, as a host before this field sends.
  */
 keybindings?: boolean,
 /**
- * This host keeps this machine's appearance settings for its local windows
- * (`read_appearance`, `update_appearance`, `appearance_updated`; Settings > Appearance
- * saves to `<dataDir>/settings/client.json`). Clients send those frames only when this is
- * true. Sent to local UI connections only; omitted when false, as a host before this field
- * sends.
+ * This host keeps this machine's appearance settings for its local windows (`read_appearance`,
+ * `update_appearance`, `appearance_updated`; Settings > Appearance saves to
+ * `<dataDir>/settings/client.json`). Clients send those frames only when this is true. Sent to local
+ * UI connections only; omitted when false, as a host before this field sends.
  */
 appearanceSync?: boolean,
 /**
@@ -368,9 +387,8 @@ storageMeasure?: boolean,
 storageCompact?: boolean,
 /**
  * This host sends a person's answer to a secret request of a thread on another machine
- * (`answer_secret_request` with `machine`) to that machine, over the direct peer link and
- * never into a cache or log. Clients send `machine` on it only when this is true. Omitted
- * when false.
+ * (`answer_secret_request` with `machine`) to that machine, over the direct peer link and never into
+ * a cache or log. Clients send `machine` on it only when this is true. Omitted when false.
  */
 remoteSecretAnswers?: boolean,
 /**
@@ -392,9 +410,8 @@ push?: boolean,
  */
 launchPages?: boolean,
 /**
- * This host rolls up and pages quiet launched threads per launcher across local
- * and linked remote machines (capability
- * [crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]:
+ * This host rolls up and pages quiet launched threads per launcher across local and linked remote
+ * machines (capability [crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]:
  * `projectPage.initial.crossMachineLaunchChildren`). Omitted when false.
  */
 crossMachineLaunchPages?: boolean,
@@ -417,11 +434,10 @@ remoteAssets?: boolean,
  */
 remoteSkills?: boolean,
 /**
- * This host reads another machine's project list, scripts included
- * (`subscribe_projects` with `machine`, peer capability `ui_remote_panels.projects/1`), for the
- * project scripts of a thread on that machine. Clients send `machine` on it only when this is
- * true: an older host refuses the unknown field as `bad_frame`, so the client says to update
- * it instead. Omitted when false.
+ * This host reads another machine's project list, scripts included (`subscribe_projects` with
+ * `machine`, peer capability `ui_remote_panels.projects/1`), for the project scripts of a thread on
+ * that machine. Clients send `machine` on it only when this is true: an older host refuses the
+ * unknown field as `bad_frame`, so the client says to update it instead. Omitted when false.
  */
 remoteProjects?: boolean,
 /**
@@ -495,11 +511,10 @@ boardWsV2?: boolean,
  */
 boardResolve?: boolean,
 /**
- * This host also routes the board frames (`subscribe_board`, `unsubscribe_board`,
- * `board_action`) with `machine` to the named Pen peer, so a thread on another machine shows
- * its board here, and relays that peer's `board_update` frames with the same `machine`.
- * Clients send `machine` on them only when this is true. Omitted when false, which is also
- * what a host before this field sends.
+ * This host also routes the board frames (`subscribe_board`, `unsubscribe_board`, `board_action`)
+ * with `machine` to the named Pen peer, so a thread on another machine shows its board here, and
+ * relays that peer's `board_update` frames with the same `machine`. Clients send `machine` on them
+ * only when this is true. Omitted when false, which is also what a host before this field sends.
  */
 remoteBoard?: boolean,
 /**
@@ -537,6 +552,13 @@ computerUsePermissionGuide?: boolean,
  * as a host before this field sends.
  */
 screenRelay?: boolean,
+/**
+ * True when this host updates capabilities in place on a repeated `desktop_screen_attach`
+ * from the same connection and epoch (including `tabs_unavailable`) without detaching live
+ * tabs, pending calls or permission guides (#7090). Omitted when false; desktop sends
+ * capability updates only when this is true so older hosts never detach destructively.
+ */
+screenRelayCapUpdate?: boolean,
 /**
  * The relay accepts redacted browser-owner metadata on tab events.
  */
@@ -703,6 +725,17 @@ threadFind?: boolean,
  */
 conversationBranching?: boolean,
 /**
+ * True when this host answers patch_provider_accounts, for its own accounts and for those of another
+ * machine. Omitted when false, as a host before this field sends.
+ */
+multiAccountSettings?: boolean,
+/**
+ * This host answers `cloud_agent` for its own accounts and for those of another machine, and this
+ * build can start at least one provider's cloud agents. It says nothing about accounts. Omitted
+ * when false, as a host before this field sends.
+ */
+cloudAgents?: boolean,
+/**
  * Present on a Nightly or Release host when a local GOAT 2 (Dev) data dir exists with
  * importable state. Absent on Dev hosts or when no Dev data dir exists.
  */
@@ -716,7 +749,11 @@ pullRequestMethods?: Array<string>,
  * through (P1 backlog 2026-12-03). At most 64, one per instance, never empty: omitted when the host has
  * nothing to say, which is also what a host before this field sends.
  */
-providerRoutes?: Array<ProviderRouteHealth>, } | { "type": "phones", subId: string, phones: Array<PhoneRow>, } | { "type": "phone_pairing", subId: string, pairingId: string, inviteId: string, code: string, name: string, platform: string, expiresAt: string, } | { "type": "phone_pairing_ended", subId: string, pairingId: string, outcome: PhonePairingOutcome, } | { "type": "phone_invite_ended", subId: string, inviteId: string, reason: PhoneInviteEndReason, } | { "type": "notification_dismissed", sequence: number, threadId: ThreadId, requestId?: RequestId, reason: NotificationDismissReason, threadOpenAsks: number, badgeCount?: number, } | { "type": "temporary_web_session_alert", alert: TemporaryWebSessionAlert, } | { "type": "phone_alert", eventId: string, kind: PhoneAlertKind, threadId: ThreadId, botId?: string, requestId?: RequestId, preview?: string, viaPush: boolean, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "thread_groups", subId: string, groups: Array<ThreadGroup>, cursor?: string, nextCursor?: string, hasMore?: boolean, } | { "type": "providers", subId: string,
+providerRoutes?: Array<ProviderRouteHealth>, } | { "type": "phones", subId: string, phones: Array<PhoneRow>, } | { "type": "phone_pairing", subId: string, pairingId: string, inviteId: string, code: string, name: string, platform: string, expiresAt: string, } | { "type": "phone_pairing_ended", subId: string, pairingId: string, outcome: PhonePairingOutcome, } | { "type": "phone_invite_ended", subId: string, inviteId: string, reason: PhoneInviteEndReason, } | { "type": "machine_check_code", subId: string, runId: string, phoneName: string, code: string,
+/**
+ * Unix milliseconds.
+ */
+expiresAt: number, } | { "type": "machine_check_ended", subId: string, runId: string, } | { "type": "notification_dismissed", sequence: number, threadId: ThreadId, requestId?: RequestId, reason: NotificationDismissReason, threadOpenAsks: number, badgeCount?: number, } | { "type": "temporary_web_session_alert", alert: TemporaryWebSessionAlert, } | { "type": "phone_alert", eventId: string, kind: PhoneAlertKind, threadId: ThreadId, botId?: string, requestId?: RequestId, preview?: string, viaPush: boolean, } | { "type": "push_seal_key", reqId: string, environmentId: string, accountId: string, deviceId: string, keyEpoch: number, kid: string, pushSealKey?: PushSealKeyMaterial, confirmed: boolean, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "thread_groups", subId: string, groups: Array<ThreadGroup>, cursor?: string, nextCursor?: string, hasMore?: boolean, } | { "type": "providers", subId: string,
 /**
  * Present when this feed serves another Pen-linked machine; absent for the local host.
  */
@@ -862,7 +899,15 @@ closed?: boolean, } | { "type": "browser_tab_owners_caught_up", subId: string, t
 /**
  * Identifies this host's owner sequence lifetime; missing on older hosts.
  */
-ownerEpoch?: string, } | { "type": "agent_cursor",
+ownerEpoch?: string,
+/**
+ * True when this replay named every open tab the host knows for the thread, in the
+ * desktop and in the headless browser, so one of those it did not name is closed. Tabs
+ * in another browser engine (the person's own Chrome) are never in the replay, and it
+ * says nothing about them. Missing when the list may be short, and on older hosts,
+ * whose replay leaves headless tabs out: a client then removes nothing.
+ */
+tabsComplete?: boolean, } | { "type": "agent_cursor",
 /**
  * Forwarded origin; absent for this host.
  */
@@ -886,7 +931,12 @@ replace?: true, } | { "type": "page",
 /**
  * Forwarded origin; absent for this host.
  */
-machine?: MachineRef, reqId: string, threadId: ThreadId, lines: Array<LogLine>, hasMore: boolean, inheritedHistory?: InheritedHistory, } | { "type": "thread_find_matches",
+machine?: MachineRef, reqId: string, threadId: ThreadId, lines: Array<LogLine>, hasMore: boolean, inheritedHistory?: InheritedHistory,
+/**
+ * The log epoch these lines were read from, so a client can tell a saved page of a rewritten
+ * thread from this one. Absent from older hosts, and when the thread was rewritten during the read.
+ */
+epoch?: Epoch, } | { "type": "thread_find_matches",
 /**
  * Forwarded origin; absent for this host.
  */
@@ -915,7 +965,12 @@ machine?: MachineRef, reqId: string, threadId: ThreadId, lines: Array<LogLine>, 
  * Next exclusive upper sequence bound (`beforeSeq`) to continue filling the gap,
  * absent when the requested `[fromSeq, beforeSeq)` range is exhausted.
  */
-nextBeforeSeq?: number, } | { "type": "vcs_commits", machine?: MachineRef, reqId: string, threadId: ThreadId, list: LocalGitCommitList, } | { "type": "vcs_diff",
+nextBeforeSeq?: number,
+/**
+ * The log epoch these lines were read from, as on [HostFrame::Page]. Absent from older hosts, and when
+ * the thread was rewritten during the read.
+ */
+epoch?: Epoch, } | { "type": "vcs_commits", machine?: MachineRef, reqId: string, threadId: ThreadId, list: LocalGitCommitList, } | { "type": "vcs_diff",
 /**
  * Forwarded origin; absent for this host.
  */
@@ -931,7 +986,7 @@ machine?: MachineRef, reqId: string, threadId: ThreadId, contents: DiffFileConte
 /**
  * Forwarded origin; absent for this host.
  */
-machine?: MachineRef, reqId: string, cwd: string, action: GitStackedAction, event: GitActionProgressEvent, } | { "type": "error", subId?: string, reqId?: string, code: string, message: string, } | { "type": "ping", at: string, } | { "type": "command_result", reqId: string, ok: boolean, value?: CommandValue, error?: CommandError, } | { "type": "bot_changed", subId: string, bot: BotProfile, } | { "type": "bot_removed", subId: string, botId: BotId, } | { "type": "bot_work_changed", subId: string, botId: BotId, rows: Array<BotWorkRow>, } | { "type": "proactive_changed", subId: string, status: ProactiveStatusSnapshot, } | { "type": "terminal_output", subId: string, terminalId: string, cursor: TerminalCursor, data: string, gap?: boolean, reset?: boolean, } | { "type": "terminal_exited", subId: string, terminalId: string, reason: TerminalExitReason, exitCode?: number, signal?: number, } | { "type": "terminal_resized", subId: string, terminalId: string, cols: number, rows: number,
+machine?: MachineRef, reqId: string, cwd: string, action: GitStackedAction, event: GitActionProgressEvent, } | { "type": "error", subId?: string, reqId?: string, code: string, message: string, } | { "type": "ping", at: string, } | { "type": "client_pong", id: number, clientTsMs: number, hostTsMs: number, } | { "type": "command_result", reqId: string, ok: boolean, value?: CommandValue, error?: CommandError, } | { "type": "bot_changed", subId: string, bot: BotProfile, } | { "type": "bot_removed", subId: string, botId: BotId, } | { "type": "bot_work_changed", subId: string, botId: BotId, rows: Array<BotWorkRow>, } | { "type": "proactive_changed", subId: string, status: ProactiveStatusSnapshot, } | { "type": "terminal_output", subId: string, terminalId: string, cursor: TerminalCursor, data: string, gap?: boolean, reset?: boolean, seq?: number, } | { "type": "terminal_exited", subId: string, terminalId: string, reason: TerminalExitReason, exitCode?: number, signal?: number, finalSeq?: number, } | { "type": "terminal_resized", subId: string, terminalId: string, cols: number, rows: number,
 /**
  * Whether this host's core attach leads sizing. Absent for legacy cores.
  */

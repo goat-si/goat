@@ -68,6 +68,10 @@ public enum ReviewRenderableRow: Identifiable, Sendable, Equatable, Hashable {
 public enum ReviewFilePreviewReason: String, Sendable, Equatable, Hashable {
     case nonText = "non-text"
     case large
+    /// The file's patch was not read yet.
+    case notLoaded = "not-loaded"
+    /// The host cannot send the file's patch, not even alone.
+    case tooLarge = "too-large"
 }
 
 public enum ReviewFilePreviewState: Sendable, Equatable, Hashable {
@@ -108,7 +112,8 @@ public struct ReviewRenderableFile: Identifiable, Sendable, Equatable, Hashable 
         previousPath: String? = nil,
         additions: Int,
         deletions: Int,
-        rows: [ReviewRenderableRow]
+        rows: [ReviewRenderableRow],
+        missing: ReviewFilePreviewReason? = nil
     ) {
         self.id = id
         self.path = path
@@ -121,7 +126,24 @@ public struct ReviewRenderableFile: Identifiable, Sendable, Equatable, Hashable 
             return nil
         }
         self.lineRows = extractedLines
-        self.previewState = Self.computePreviewState(path: path, rows: rows, lineCount: extractedLines.count)
+        self.previewState = Self.computePreviewState(path: path, rows: rows, lineCount: extractedLines.count, missing: missing)
+    }
+
+    /// A changed file whose patch is not in the section's diff. It has no place in the patch, so no hunk action applies.
+    static func placeholder(for stat: ThreadReviewFileStat, in section: ThreadReviewSectionPayload) -> ReviewRenderableFile {
+        let missing: ReviewFilePreviewReason? = section.oversizedPaths.contains(stat.path) ? .tooLarge
+            : section.loadedPaths?.contains(stat.path) == true ? nil : .notLoaded
+        return ReviewRenderableFile(
+            id: pendingIDPrefix(section.id) + stat.path, path: stat.path, previousPath: stat.previousPath,
+            additions: stat.additions, deletions: stat.deletions, rows: [], missing: missing
+        )
+    }
+
+    static func pendingIDPrefix(_ sectionID: String) -> String { "\(sectionID):pending:" }
+
+    var isWaitingForPatch: Bool {
+        if case .suppressed(.notLoaded, _, _, _) = previewState { return true }
+        return false
     }
 
     public func updatingCounts(additions: Int, deletions: Int) -> ReviewRenderableFile {
@@ -138,14 +160,27 @@ public struct ReviewRenderableFile: Identifiable, Sendable, Equatable, Hashable 
     private static func computePreviewState(
         path: String,
         rows: [ReviewRenderableRow],
-        lineCount: Int
+        lineCount: Int,
+        missing: ReviewFilePreviewReason?
     ) -> ReviewFilePreviewState {
         if let ext = fileExtension(for: path), nonTextExtensions.contains(ext) {
             return .suppressed(
                 reason: .nonText,
-                title: "Non-text file",
-                message: "Diff preview is not available for this file format.",
+                title: GoatL10n.sourceText("Non-text file"),
+                message: GoatL10n.sourceText("Diff preview is not available for this file format."),
                 actionLabel: nil
+            )
+        }
+        if missing == .tooLarge {
+            return .suppressed(
+                reason: .tooLarge, title: ThreadReviewSectionL10n.tooLargeTitle(),
+                message: ThreadReviewSectionL10n.tooLargeMessage(), actionLabel: nil
+            )
+        }
+        if missing == .notLoaded {
+            return .suppressed(
+                reason: .notLoaded, title: ThreadReviewSectionL10n.notLoadedTitle(),
+                message: ThreadReviewSectionL10n.notLoadedMessage(), actionLabel: ThreadReviewSectionL10n.loadDiff()
             )
         }
         let charCount = rows.reduce(0) { total, row in
@@ -157,9 +192,9 @@ public struct ReviewRenderableFile: Identifiable, Sendable, Equatable, Hashable 
         if lineCount > largeDiffLineThreshold || charCount > largeDiffCharacterThreshold {
             return .suppressed(
                 reason: .large,
-                title: "Large diff",
-                message: "Large diffs are not rendered by default.",
-                actionLabel: "Load diff"
+                title: GoatL10n.sourceText("Large diff"),
+                message: GoatL10n.sourceText("Large diffs are not rendered by default."),
+                actionLabel: GoatL10n.sourceText("Load diff")
             )
         }
         return .render
@@ -208,8 +243,11 @@ public enum ReviewDiffParser {
         diff: String?,
         section: ThreadReviewSectionPayload? = nil
     ) -> ReviewParsedDiff {
-        guard let diff, !diff.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return .empty
+        guard let diff else { return .empty }
+        guard !diff.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            // The first patch may hold no complete file. The files are still listed and can be read one by one.
+            guard section?.loadedPaths != nil else { return .empty }
+            return applyReviewDiffMetadata(.files(files: [], fileCount: 0, additions: 0, deletions: 0, notice: nil), section: section)
         }
 
         let (text, markerTruncated) = splitTruncationMarker(diff)
@@ -218,7 +256,7 @@ public enum ReviewDiffParser {
         }
 
         let initialNotice = markerTruncated
-            ? "Diff output hit the server size cap. Showing the available excerpt."
+            ? GoatL10n.sourceText("Diff output hit the server size cap. Showing the available excerpt.")
             : nil
 
         let scopePrefix = section?.id ?? "diff"
@@ -230,8 +268,8 @@ public enum ReviewDiffParser {
         let baseParsed: ReviewParsedDiff
         if parsedFiles.isEmpty {
             let reason = markerTruncated
-                ? "Diff was truncated before it could be parsed completely. Showing the raw excerpt."
-                : "Unsupported diff format. Showing raw patch."
+                ? GoatL10n.sourceText("Diff was truncated before it could be parsed completely. Showing the raw excerpt.")
+                : GoatL10n.sourceText("Unsupported diff format. Showing raw patch.")
             baseParsed = .raw(text: text, reason: reason, notice: initialNotice)
         } else {
             let totalAdditions = parsedFiles.reduce(0) { $0 + $1.additions }
@@ -254,9 +292,11 @@ public enum ReviewDiffParser {
     ) -> ReviewParsedDiff {
         if case .empty = previewDiff { return .empty }
         let notice: String?
-        if section?.truncated == true {
-            let suffix = section?.files != nil ? " Counts include all changes." : ""
-            notice = "This preview exceeds the size limit. Changes shown are incomplete.\(suffix)"
+        // Files that can still be loaded are listed, so they are no reason for a warning.
+        if let section, section.truncated, section.isPatchCut || section.loadedPaths == nil {
+            notice = section.files != nil
+                ? GoatL10n.sourceText("This preview exceeds the size limit. Changes shown are incomplete. Counts include all changes.")
+                : GoatL10n.sourceText("This preview exceeds the size limit. Changes shown are incomplete.")
         } else {
             notice = previewDiff.notice
         }
@@ -273,9 +313,19 @@ public enum ReviewDiffParser {
             let totalAdditions = sectionFiles.reduce(0) { $0 + $1.additions }
             let totalDeletions = sectionFiles.reduce(0) { $0 + $1.deletions }
             let statsByPath = Dictionary(sectionFiles.map { ($0.path, $0) }, uniquingKeysWith: { _, latest in latest })
-            let updatedFiles = files.map { file -> ReviewRenderableFile in
+            var updatedFiles = files.map { file -> ReviewRenderableFile in
                 guard let stat = statsByPath[file.path] else { return file }
                 return file.updatingCounts(additions: stat.additions, deletions: stat.deletions)
+            }
+            if let section, section.loadedPaths != nil {
+                // Pages arrive in any order. The list keeps the host's order, each file its id.
+                let shown = Set(updatedFiles.map(\.path))
+                updatedFiles += sectionFiles.filter { !shown.contains($0.path) }.map { .placeholder(for: $0, in: section) }
+                let order = Dictionary(sectionFiles.enumerated().map { ($1.path, $0) }, uniquingKeysWith: { first, _ in first })
+                updatedFiles = updatedFiles.enumerated().sorted {
+                    let (left, right) = (order[$0.element.path] ?? .max, order[$1.element.path] ?? .max)
+                    return left != right ? left < right : $0.offset < $1.offset
+                }.map(\.element)
             }
             return .files(files: updatedFiles, fileCount: sectionFiles.count, additions: totalAdditions, deletions: totalDeletions, notice: notice)
         }

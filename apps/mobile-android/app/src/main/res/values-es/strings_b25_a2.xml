@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b25_cell_blocked">Llamada bloqueada</string>
+    <string name="b25_cell_blocked_at">Llamada bloqueada, línea %1$d</string>
+    <string name="b25_cell_arguments">Argumentos</string>
+    <string name="b25_cell_done">Ya hecho</string>
+    <string name="b25_clear_relayed">/clear no se puede usar aquí porque este hilo está en un ordenador al que se llega a través de otro.</string>
+    <string name="b25_mention_remove">Quitar %1$s</string>
+    <string name="b25_model_switch_waits">%1$s se usará cuando termine este turno.</string>
+    <string name="b25_model_switch_now">Cambiar ahora</string>
+    <string name="b25_model_switch_cancel">Mantener el modelo actual</string>
+    <string name="b25_open_browser">Abrir navegador</string>
+    <string name="b25_exit_code">Código de salida %1$d</string>
+    <string name="b25_work_locally_file">No se pudo leer %1$s, así que no se movió nada.</string>
+    <string name="b25_work_locally_failed">No se pudo iniciar el hilo en la carpeta del proyecto.</string>
+    <string name="b25_restore_created">Nuevo</string>
+    <string name="b25_restore_modified">Modificado</string>
+    <string name="b25_restore_deleted">Eliminado</string>
+    <string name="b25_restore_outside">Editado fuera de GOAT. Estos cambios se perderán.</string>
+    <string name="b25_drop_refused">No se pudo añadir: %1$s</string>
+    <string name="b25_localhost_elsewhere">%1$s se ejecuta en %2$s y este teléfono no puede acceder. Ábrelo en ese ordenador.</string>
+    <string name="b25_work_locally_started">Este hilo ya ha empezado, así que sus mensajes se quedan aquí.</string>
+    <string name="b25_work_locally_maybe">Puede que ya haya empezado en un hilo nuevo. Compruébalo primero en Hilos. Vuelve a tocar «Work locally» para iniciarlo de todos modos.</string>
+    <plurals name="b25_restore_more">
+        <item quantity="one">%d archivo más</item>
+        <item quantity="many">%d de archivos más</item>
+        <item quantity="other">%d archivos más</item>
+    </plurals>
+</resources>

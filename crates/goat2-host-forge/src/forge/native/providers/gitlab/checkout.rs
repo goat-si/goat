@@ -181,7 +181,8 @@ pub(crate) fn remote_destination(raw: &str) -> Option<(String, String)> {
 async fn remotes(cwd: &Path) -> Result<String, ForgeError> {
     let mut cmd = Command::new("git");
     goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut cmd);
-    cmd.args(["remote", "-v"])
+    // Never a repository laid out in the folder itself, which a sandboxed program can make.
+    cmd.args(["-c", "safe.bareRepository=explicit", "remote", "-v"])
         .current_dir(cwd)
         .env_clear()
         .stdin(Stdio::null())
@@ -333,5 +334,50 @@ mod tests {
         let plain = dir.path().join("plain");
         std::fs::create_dir(&plain).unwrap();
         assert!(admit(&plain, Some(context), &key(), false).await.is_err());
+    }
+
+    /// A folder a sandboxed program turned into a repository without `.git`: its config runs a command that
+    /// leaves `ran` behind.
+    #[cfg(unix)]
+    fn planted_repository() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        };
+        git(&["init", "-q", "--bare", "."]);
+        for (key, value) in [
+            ("core.bare", "false"),
+            ("core.worktree", "."),
+            ("core.fsmonitor", "touch ran; false"),
+            (
+                "remote.origin.url",
+                "https://gitlab.example.test/team/repo.git",
+            ),
+        ] {
+            git(&["--git-dir=.", "config", key, value]);
+        }
+        std::fs::write(dir.path().join("tracked"), "x").unwrap();
+        git(&[
+            "--git-dir=.",
+            "-c",
+            "core.fsmonitor=false",
+            "add",
+            "tracked",
+        ]);
+        assert!(!dir.path().join("ran").exists());
+        dir
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn remotes_of_a_planted_repository_are_not_read() {
+        let dir = planted_repository();
+        assert!(remotes(dir.path()).await.is_err());
     }
 }

@@ -495,6 +495,9 @@ final class LiveBuild7ForensicQAFixesTests: XCTestCase {
             socketID: "sock-bot-6",
             rawJSON: LiveGoatCoreClientProjections.encodeJSON(["type": "cards_caught_up", "subId": "sub-6"])
         )
+        let beforePool = try await client.loadWorkspaceSnapshot()
+        XCTAssertTrue(beforePool.bots.contains(where: { $0.id == "bot-active-6" }))
+
         // Remote Pool Hub advertised in `host_status` hydrates via valid `list_bots { "machine": ... }`.
         bridge.emitInboundFrame(
             environmentID: envIDs[5],
@@ -507,7 +510,10 @@ final class LiveBuild7ForensicQAFixesTests: XCTestCase {
         )
 
         let snap = try await client.loadWorkspaceSnapshot()
-        XCTAssertTrue(snap.bots.contains(where: { $0.id == "bot-active-6" }))
+        XCTAssertFalse(
+            snap.bots.contains(where: { $0.id == "bot-active-6" }),
+            "Once a remote Pool Hub owns the bots, this host's retired local bot must not be offered"
+        )
         XCTAssertTrue(snap.bots.contains(where: { $0.id == "bot-pool-hub" }))
         let remoteListBots = bridge.recordedRPCs.filter { $0.method == "list_bots" && $0.paramsJSON.contains("\"machine\"") }
         XCTAssertGreaterThanOrEqual(remoteListBots.count, 1)
@@ -669,11 +675,24 @@ final class LiveBuild7ForensicQAFixesTests: XCTestCase {
         _ = try await client.loadWorkspaceSnapshot()
         XCTAssertEqual(client.lock.withLock { client.perfShellSummaryQueryCount }, 2)
 
-        // `fleet_delta` must also invalidate cached offline shell summary.
+        // A `fleet_delta` that changes nothing keeps the cached summary.
         bridge.emitInboundFrame(
             environmentID: envIDs[0],
             socketID: "sock-inv-0",
-            rawJSON: LiveGoatCoreClientProjections.encodeJSON(["type": "fleet_delta", "machines": []])
+            rawJSON: LiveGoatCoreClientProjections.encodeJSON(["type": "fleet_delta", "seq": 1, "updated": [], "removed": []])
+        )
+        _ = try await client.loadWorkspaceSnapshot()
+        XCTAssertEqual(client.lock.withLock { client.perfShellSummaryQueryCount }, 2)
+
+        // A `fleet_delta` that changes a machine must also invalidate cached offline shell summary.
+        bridge.emitInboundFrame(
+            environmentID: envIDs[0],
+            socketID: "sock-inv-0",
+            rawJSON: LiveGoatCoreClientProjections.encodeJSON([
+                "type": "fleet_delta",
+                "seq": 2,
+                "updated": [["machine": ["nodeId": "node-new", "name": "New Mac"], "state": "online", "enabled": true]],
+            ])
         )
         _ = try await client.loadWorkspaceSnapshot()
         XCTAssertEqual(client.lock.withLock { client.perfShellSummaryQueryCount }, 3)

@@ -137,7 +137,7 @@ class WaveWireAndroid5Test {
             cursor = null,
         )
 
-        coord.onSocketClosed("env-rev", "sock-1", epoch1, closeCode = 4401)
+        coord.onSocketClosed("env-rev", "sock-1", epoch1, closeCode = 4401, refusalReason = "unlisted")
         assertTrue(coord.isRevoked("env-rev"))
 
         // Attach and replay fail closed while revoked.
@@ -911,7 +911,7 @@ class WaveWireAndroid5Test {
 
         // P1 #3 + P2 #10: Revoked env reports errorCode="revoked" (not pending_limit_exceeded) on performRoutedRpc.
         runtime.rpcCoordinator.attachSocket(hostUuid, "sock-1")
-        runtime.rpcCoordinator.onSocketClosed(hostUuid, "sock-1", closeCode = 4401)
+        runtime.rpcCoordinator.onSocketClosed(hostUuid, "sock-1", closeCode = 4401, refusalReason = "unlisted")
         val revokedRes = runtime.performRoutedRpc(hostUuid, "list_files", JSONObject(), null)
         assertTrue(revokedRes is CoreValueResult.Failure)
         assertEquals("revoked", (revokedRes as CoreValueResult.Failure).errorCode)

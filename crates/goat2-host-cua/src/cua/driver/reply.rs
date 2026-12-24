@@ -124,6 +124,7 @@ pub(super) fn write_private(dir: &Path, name: &str, text: &str) -> std::io::Resu
                 format!("{} is not limited to this user", dir.display()),
             ));
         }
+        super::win_token_guard::hold(dir)?;
     }
     #[cfg(not(any(unix, windows)))]
     builder.create(dir)?;

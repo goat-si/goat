@@ -1,6 +1,8 @@
 package si.goat.mobile.features.settings.scheduledtasks
 
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import si.goat.mobile.R
 
 import androidx.compose.foundation.clickable
@@ -25,12 +27,16 @@ import si.goat.mobile.features.settings.SettingsActions
 import si.goat.mobile.features.settings.SettingsEnvironment
 import si.goat.mobile.features.settings.SettingsEnvironmentKind
 import si.goat.mobile.features.settings.pages.SettingsPageUi
-import si.goat.mobile.features.settings.SettingsSuiteLoadState
+import si.goat.mobile.features.settings.SettingsRoute
+import si.goat.mobile.features.settings.snapshotFor
 import si.goat.mobile.features.settings.SettingsSuiteService
 import si.goat.mobile.features.settings.SettingsSuiteUiState
 import si.goat.mobile.features.settings.SettingsTarget
+import si.goat.mobile.features.settings.TASKS_NOT_LOADED
 import si.goat.mobile.features.settings.bot.scheduled
 import si.goat.mobile.features.settings.bot.scheduledTaskTargets
+import si.goat.mobile.features.settings.pages.SettingsSwitch
+import si.goat.mobile.features.settings.localizedSettingsText
 
 internal val SettingsEnvironment.canManageTasks: Boolean
     get() = connected && canOperateRoutines && settingsWrite && (kind == SettingsEnvironmentKind.V1 || mobileRoutineCrud)
@@ -40,14 +46,16 @@ internal enum class TaskOperation { TOGGLE, RUN, DELETE }
 internal fun SettingsEnvironment.permits(task: ScheduledTaskRecord, operation: TaskOperation): Boolean =
     task.environmentId == id && connected && canOperateRoutines && when (operation) {
         TaskOperation.TOGGLE -> canToggleRoutines
-        TaskOperation.RUN -> canRunRoutines && task.schedule !is ScheduledTaskSchedule.Webhook
-        TaskOperation.DELETE -> canManageTasks
+        TaskOperation.RUN -> canRunRoutines && task.schedule !is ScheduledTaskSchedule.Webhook && task.readOnlyTrigger == null
+        TaskOperation.DELETE -> canManageTasks && task.readOnlyTrigger == null
     }
 
 internal data class ScheduledListState(
     val tasks: List<ScheduledTaskRecord> = emptyList(),
     val busy: Boolean = false,
     val error: String? = null,
+    /** Why one computer's list could not be read, by environment id. */
+    val hostErrors: Map<String, String> = emptyMap(),
 )
 
 /** Read back from the editor service so list and editor always see the same machine-scoped records. */
@@ -63,7 +71,7 @@ internal class ScheduledListController(private val service: SettingsSuiteService
 
     private suspend fun read() {
         mutable.value = when (val result = service.loadScheduledTaskEditorData()) {
-            is M4CResult.Success -> ScheduledListState(tasks = result.value.tasks)
+            is M4CResult.Success -> ScheduledListState(tasks = result.value.tasks, hostErrors = result.value.taskErrors)
             is M4CResult.Failure -> ScheduledListState(error = result.error.message)
         }
     }
@@ -108,17 +116,17 @@ internal fun TaskCreateButton(hosts: List<SettingsEnvironment>, actions: Setting
 
 @Composable
 internal fun ScheduledList(controller: ScheduledListController, state: SettingsSuiteUiState, actions: SettingsActions) {
-    val snapshot = (state.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot ?: return
+    val snapshot = state.snapshotFor(SettingsRoute.SCHEDULED_TASKS) ?: return
     val list by controller.state.collectAsStateWithLifecycle()
     val hosts = scheduledTaskTargets(snapshot, state.effectiveScope)
     val project = snapshot.projectGroups.firstOrNull { it.key == state.effectiveScope.selectedProjectKey }
     LaunchedEffect(controller, hosts) { if (hosts.isNotEmpty()) controller.refresh() }
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        if (hosts.isEmpty()) item { Text(scheduled(snapshot, SettingsPageUi(scope = state.effectiveScope)).emptyTitle.orEmpty()) }
+        if (hosts.isEmpty()) item { Text(localizedSettingsText(scheduled(snapshot, SettingsPageUi(scope = state.effectiveScope)).emptyTitle.orEmpty())) }
         if (list.busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         list.error?.let { message ->
             item {
-                Text(message, color = GoatTheme.colors.danger)
+                Text(localizedSettingsText(message), color = GoatTheme.colors.danger)
                 TextButton(onClick = controller::refresh) { Text(stringResource(R.string.settings_suite_retry)) }
             }
         }
@@ -134,10 +142,17 @@ internal fun ScheduledList(controller: ScheduledListController, state: SettingsS
                 !host.settingsWrite -> "Settings write permission is required on this device."
                 else -> null
             }
+            val hostError = list.hostErrors[host.id]
             if (rows.isNotEmpty() || (!list.busy && list.error == null)) item(key = host.id) {
-                TaskSectionCard(title = host.label, footer = footer) {
-                    if (rows.isEmpty()) Text(
-                        if (project == null) stringResource(R.string.settings_suite_no_scheduled_tasks) else "No tasks in this project.",
+                TaskSectionCard(title = host.label, footer = footer?.let { localizedSettingsText(it) }) {
+                    if (hostError != null) Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                        Text(stringResource(R.string.b22_task_load_failed), color = GoatTheme.colors.danger)
+                        if (hostError != TASKS_NOT_LOADED) Text(
+                            localizedSettingsText(hostError), style = MaterialTheme.typography.bodySmall, color = GoatTheme.colors.foregroundMuted,
+                        )
+                        TextButton(onClick = controller::refresh) { Text(stringResource(R.string.settings_suite_retry)) }
+                    } else if (rows.isEmpty()) Text(
+                        if (project == null) stringResource(R.string.settings_suite_no_scheduled_tasks) else localizedSettingsText("No tasks in this project."),
                         Modifier.padding(16.dp),
                     )
                     rows.forEach { task ->
@@ -157,22 +172,28 @@ private fun TaskListRow(
     var menu by remember(task) { mutableStateOf(false) }
     var deleting by remember(task) { mutableStateOf(false) }
     val target = SettingsTarget.ScheduledTaskEdit(task.id, host.id)
-    val canEdit = !busy && host.canManageTasks && actions.canOpen(target)
-    val run = task.schedule !is ScheduledTaskSchedule.Webhook
+    val readOnly = task.readOnlyTrigger != null
+    val canEdit = !busy && !readOnly && host.canManageTasks && actions.canOpen(target)
+    val run = !readOnly && task.schedule !is ScheduledTaskSchedule.Webhook
     val toggleLabel = stringResource(if (task.enabled) R.string.settings_suite_pause else R.string.settings_suite_resume)
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).heightIn(min = 48.dp).clickable(enabled = canEdit) { actions.open(target) }) {
                 Text(task.title, style = MaterialTheme.typography.titleMedium)
-                Text(describeScheduledTaskSchedule(task.schedule) + if (task.enabled) "" else " · Paused",
+                Text((task.readOnlyTrigger?.localizedLabel() ?: localizedScheduleDescription(task.schedule)) + if (task.enabled) "" else " · " + localizedSettingsText("Paused"),
                     color = GoatTheme.colors.foregroundMuted)
+                ScheduledTaskRunFacts(task)
+                if (readOnly) Text(
+                    stringResource(R.string.b26_task_read_only), style = MaterialTheme.typography.bodySmall, color = GoatTheme.colors.foregroundMuted,
+                )
             }
-            if (operational) {
-                Switch(checked = task.enabled, enabled = !busy && host.permits(task, TaskOperation.TOGGLE),
-                    onCheckedChange = { controller.perform(host, task, TaskOperation.TOGGLE) })
+            if (operational || readOnly) {
+                SettingsSwitch(checked = task.enabled, enabled = !busy && host.permits(task, TaskOperation.TOGGLE),
+                    onCheckedChange = { controller.perform(host, task, TaskOperation.TOGGLE) },
+                    modifier = Modifier.semantics { contentDescription = "$toggleLabel, ${task.title}" })
             } else Box {
                 IconButton(enabled = !busy, onClick = { menu = true }) {
-                    Icon(Icons.Rounded.MoreVert, contentDescription = "Actions for ${task.title}")
+                    Icon(Icons.Rounded.MoreVert, contentDescription = localizedSettingsText("Actions for ${task.title}"))
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem({ Text(stringResource(R.string.settings_suite_edit)) }, { menu = false; actions.open(target) }, enabled = canEdit)
@@ -189,12 +210,14 @@ private fun TaskListRow(
                 }
             }
         }
+        val lastRun = task.lastRunThreadId?.let { SettingsTarget.Thread(host.id, it) }?.takeIf(actions.canOpen)
+        if (lastRun != null) TextButton(onClick = { actions.open(lastRun) }) { Text(stringResource(R.string.b25_task_open_last_run)) }
         if (operational && run) TextButton(enabled = !busy && host.permits(task, TaskOperation.RUN),
             onClick = { controller.perform(host, task, TaskOperation.RUN) }) { Text(stringResource(R.string.settings_suite_run_now)) }
     }
     if (deleting && host.canManageTasks) AlertDialog(
         onDismissRequest = { deleting = false },
-        title = { Text("Delete task?") },
+        title = { Text(localizedSettingsText("Delete task?")) },
         text = { Text(task.title) },
         confirmButton = { TextButton(enabled = !busy, onClick = {
             deleting = false

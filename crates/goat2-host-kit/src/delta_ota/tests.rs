@@ -638,3 +638,67 @@ fn canonical_delta_descriptor_and_signed_manifest_ed25519_verification() {
         None
     );
 }
+
+/// A file of testdata/g2dt-interop.json from its parts, as scripts/release/release-deltas-interop.ts builds it.
+fn interop_file(parts: &serde_json::Value, base: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for part in parts.as_array().unwrap() {
+        let number = |i: usize| part.get(i).and_then(serde_json::Value::as_u64).unwrap_or(0);
+        let (at, len) = (number(1) as usize, number(2) as usize);
+        match part[0].as_str().unwrap() {
+            "zero" => out.resize(out.len() + len, 0),
+            "random" => {
+                let mut state = at as u32;
+                out.extend((0..len).map(|_| {
+                    state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    (state >> 24) as u8
+                }));
+            }
+            _ => out.extend(base[at..at + len].iter().map(|b| b ^ number(3) as u8)),
+        }
+    }
+    out
+}
+
+/// The header without its payload length, and the decompressed op stream: everything two encoders must
+/// agree on.
+fn encoded_ops(patch: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let mut ops = Vec::new();
+    std::io::Read::read_to_end(
+        &mut flate2::read::ZlibDecoder::new(&patch[DELTA_HEADER_LEN..]),
+        &mut ops,
+    )
+    .unwrap();
+    (patch[..96].to_vec(), ops)
+}
+
+#[test]
+fn rust_and_typescript_write_the_same_patches_and_read_each_others() {
+    let goldens: serde_json::Value =
+        serde_json::from_str(include_str!("testdata/g2dt-interop.json")).unwrap();
+    let cases = goldens["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 6);
+    for case in cases {
+        let name = &case["name"];
+        let base = interop_file(&case["base"], &[]);
+        let target = interop_file(&case["target"], &base);
+        assert_eq!(
+            encode_sha256_hex(&sha256_bytes(&target)),
+            case["targetSha256"].as_str().unwrap(),
+            "{name}"
+        );
+        let (own, _) = generate_delta_bytes(&base, &target, &DiffOptions::default()).unwrap();
+        for writer in ["rustPatch", "typescriptPatch"] {
+            let patch = base64::engine::general_purpose::STANDARD
+                .decode(case[writer].as_str().unwrap())
+                .unwrap();
+            assert_eq!(encoded_ops(&patch), encoded_ops(&own), "{name}: {writer}");
+            let (rebuilt, _) = apply_delta_bytes(&base, &patch, &ApplyOptions::default()).unwrap();
+            assert_eq!(rebuilt, target, "{name}: {writer}");
+        }
+    }
+    // The manifest text TypeScript wrote is this crate's canonical text.
+    let text = goldens["manifest"].as_str().unwrap();
+    let manifest: SignedDeltaManifest = serde_json::from_str(text).unwrap();
+    assert_eq!(manifest.to_canonical_json().unwrap(), text.as_bytes());
+}

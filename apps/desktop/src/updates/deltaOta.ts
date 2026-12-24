@@ -1,248 +1,218 @@
-// Binary delta OTA (format 1). The patch is verified (digest, and a detached signature when the
-// manifest itself was not signed) before gunzip or opcode parsing. Any failure throws DeltaFallback
-// so the caller downloads the full installer instead.
-import { createHash, randomBytes } from "node:crypto";
-import { open, readdir, readFile, rm } from "node:fs/promises";
+// Delta updates of the Desktop app. With the installer of the running version still in the update cache and a signed delta
+// manifest beside the new installer, the new installer is rebuilt from a small patch (g2dt.ts). The caller checks the
+// result against the signed feed like a downloaded installer.
+//
+// Two kinds of failure: DeltaFallback (and any network or disk error) leads to the full download, DeltaSecurityError stops
+// the update.
+import { randomBytes } from "node:crypto";
 import { constants } from "node:fs";
-import { join } from "node:path";
-import { gunzipSync } from "node:zlib";
-import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
+import { lstat, open, readFile, rm } from "node:fs/promises";
+import { basename, join } from "node:path";
+import { DEFAULT_G2DT_LIMITS, DeltaFallback, applyG2dtPatch } from "./g2dt.ts";
 import {
-  hashFileOnDisk,
-  validateFeedUrl,
-  verifyDetachedSignatureBytes,
-  type ValidateFeedUrlOptions,
-} from "./updateIntegrity.ts";
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+  DeltaSecurityError, MAX_DELTA_MANIFEST_BYTES, checkDeltaManifestTarget, deltaManifestFileName, deltaPlatform, parseDeltaManifest,
+  verifyDeltaManifest, type DeltaDescriptor, type DeltaTrust, type SignedDeltaManifest,
+} from "./deltaManifest.ts";
+import { applyLegacyDelta } from "./legacyDeltaG2d1.ts";
+import { compareSemverVersions } from "./semver.ts";
+import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
+import { validateFeedUrl, validateSafeFileName, type ValidateFeedUrlOptions } from "./updateIntegrity.ts";
+import type { PendingOffer } from "./updateFeedOffer.ts";
+import { writeFileAtomic } from "./writeFileAtomic.ts";
+
+export { DeltaFallback } from "./g2dt.ts";
+export { DeltaSecurityError } from "./deltaManifest.ts";
+
+/** GOAT2_UPDATE_DISABLE_DELTA, read like goat2-host does (disables_delta in update/delta_apply.rs). */
+export function deltasDisabled(env: Readonly<Record<string, string | undefined>>): boolean {
+  return /^(?:1|true)$/iu.test((env["GOAT2_UPDATE_DISABLE_DELTA"] ?? "").trim());
 }
 
-const SHA256_HEX = /^[0-9a-f]{64}$/iu;
-const SHA512_HEX = /^[0-9a-f]{128}$/iu;
-const MAGIC = Buffer.from("G2D1");
-const MAX_OPS = 100_000;
-const MAX_HEADER = 1024 * 1024;
+/** In the update cache: which cached installers belong to releases that publish deltas. */
+export const DELTA_BASE_RECORD = ".delta-base.json";
 
-export class DeltaFallback extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "DeltaFallback";
-  }
-}
-
-export interface DeltaOffer {
-  readonly url: string;
+interface DeltaBase {
+  readonly version: string;
+  readonly file: string;
   readonly sha256: string;
-  readonly sha512Hex: string | null;
-  readonly signature: Buffer | null;
-  readonly signatureAlgorithm: string | null;
-  readonly baseSha256: string;
-  readonly size: number;
 }
 
-export function parseDeltaFromManifest(
-  manifest: Record<string, unknown>,
-  artifact: Record<string, unknown>,
-  manifestUrl: URL,
-  urlPolicy: ValidateFeedUrlOptions,
-): DeltaOffer | undefined {
-  const raw = artifact["delta"] ?? manifest["delta"];
-  if (raw === undefined) return undefined;
-  if (!isRecord(raw)) return undefined;
-  try {
-    const sha256 = typeof raw["sha256"] === "string" ? raw["sha256"].trim().toLowerCase() : "";
-    const baseSha256 = typeof raw["baseSha256"] === "string" ? raw["baseSha256"].trim().toLowerCase() : "";
-    if (!SHA256_HEX.test(sha256) || !SHA256_HEX.test(baseSha256)) return undefined;
-    const sha512Raw = raw["sha512"];
-    const sha512Hex = sha512Raw === undefined ? null : typeof sha512Raw === "string" ? sha512Raw.trim().toLowerCase() : "";
-    if (sha512Hex !== null && !SHA512_HEX.test(sha512Hex)) return undefined;
-    const size = raw["size"];
-    if (typeof size !== "number" || !Number.isSafeInteger(size) || size <= 0) return undefined;
-    const urlRaw = raw["url"];
-    if (typeof urlRaw !== "string" || urlRaw.trim().length === 0) return undefined;
-    const url = validateFeedUrl(new URL(urlRaw, manifestUrl).toString(), urlPolicy).toString();
-    let signature: Buffer | null = null;
-    if (raw["signature"] !== undefined) {
-      if (typeof raw["signature"] !== "string" || raw["signature"].trim().length === 0) return undefined;
-      signature = Buffer.from(raw["signature"].trim(), "base64");
-      if (signature.length < 32 || signature.length > 16 * 1024) return undefined;
-    }
-    const algRaw = raw["signatureAlgorithm"];
-    const signatureAlgorithm = typeof algRaw === "string" && algRaw.trim().length > 0 ? algRaw.trim() : null;
-    return { url, sha256, sha512Hex, signature, signatureAlgorithm, baseSha256, size };
-  } catch (error) {
-    if (error instanceof UpdateDiagnostic) return undefined;
-    return undefined;
-  }
-}
-
-export async function findCachedFileBySha256(cacheDir: string, sha256Hex: string, maxBytes: number): Promise<string> {
-  const names = await readdir(cacheDir).catch(() => []);
-  for (const name of names) {
-    if (name.startsWith(".") || name.endsWith(".part") || name.endsWith(".json")) continue;
-    const path = join(cacheDir, name);
-    try {
-      const hashed = await hashFileOnDisk(path);
-      if (hashed.bytes > 0 && hashed.bytes <= maxBytes && hashed.sha256Hex === sha256Hex.toLowerCase()) return path;
-    } catch {
-      // Not a regular file, or it changed while hashing.
-    }
-  }
-  throw new DeltaFallback("no cached base installer matches the delta");
-}
-
-/**
- * Downloads, verifies and applies a delta. Returns the path of a new exclusive scratch file in cacheDir holding the
- * reconstructed installer; the caller verifies it again as a full installer and renames it. Every failure throws
- * DeltaFallback (or another error the caller also treats as "use the full installer").
- */
-export async function applyVerifiedDelta(input: {
-  readonly delta: DeltaOffer;
-  readonly urlPolicy: ValidateFeedUrlOptions;
+export interface DesktopDeltasOptions {
   readonly cacheDir: string;
-  readonly basePath: string;
-  readonly expectedSha256: string | null;
-  readonly expectedSha512Hex: string | null;
-  readonly expectedSize: number;
-  readonly requirePatchSignature: boolean;
-  readonly trustedPublicKeysPem: readonly string[];
-  readonly maxBytes: number;
-  readonly fetchValidated: (url: string, init: { urlPolicy: ValidateFeedUrlOptions }) => Promise<Response>;
-}): Promise<string> {
-  const url = validateFeedUrl(input.delta.url, input.urlPolicy);
-  if (input.requirePatchSignature && input.delta.signature === null) {
-    throw new DeltaFallback("delta signature is required when the manifest is unsigned");
-  }
-  if (input.delta.size > input.maxBytes || input.expectedSize > input.maxBytes) {
-    throw new DeltaFallback("delta or target exceeds the download cap");
-  }
-  const response = await input.fetchValidated(url.toString(), { urlPolicy: input.urlPolicy });
-  if (!response.ok) {
-    await response.body?.cancel().catch(() => undefined);
-    throw new DeltaFallback(`delta download status ${response.status}`);
-  }
-  // One buffer, capped while it streams: the digest, the signature and gunzip all read these exact bytes.
-  const bytes = await readCapped(response, input.delta.size);
-  if (bytes.length !== input.delta.size) throw new DeltaFallback("delta size does not match the feed");
-  const sha256 = createHash("sha256").update(bytes).digest("hex");
-  const sha512 = createHash("sha512").update(bytes).digest("hex");
-  if (sha256 !== input.delta.sha256 || (input.delta.sha512Hex !== null && sha512 !== input.delta.sha512Hex)) {
-    throw new DeltaFallback("delta digest does not match the feed");
-  }
-  if (input.delta.signature !== null || input.requirePatchSignature) {
-    if (input.delta.signature === null || input.trustedPublicKeysPem.length === 0) {
-      throw new DeltaFallback("delta signature cannot be checked");
-    }
-    const ok = verifyDetachedSignatureBytes(bytes, input.delta.signature, input.trustedPublicKeysPem, input.delta.signatureAlgorithm);
-    if (!ok) throw new DeltaFallback("delta signature did not verify");
-  }
-  let container: Buffer;
-  try {
-    container = gunzipSync(bytes, { maxOutputLength: input.maxBytes });
-  } catch {
-    throw new DeltaFallback("delta does not inflate within the cap");
-  }
-  const base = await readFile(input.basePath);
-  if (base.length > input.maxBytes) throw new DeltaFallback("base installer is too large");
-  if (createHash("sha256").update(base).digest("hex") !== input.delta.baseSha256) {
-    throw new DeltaFallback("base installer does not match the delta");
-  }
-  const reconstructed = reconstruct(container, base, input.expectedSize);
-  if (input.expectedSha256 !== null && createHash("sha256").update(reconstructed).digest("hex") !== input.expectedSha256.toLowerCase()) {
-    throw new DeltaFallback("reconstructed installer sha256 mismatch");
-  }
-  if (input.expectedSha512Hex !== null && createHash("sha512").update(reconstructed).digest("hex") !== input.expectedSha512Hex.toLowerCase()) {
-    throw new DeltaFallback("reconstructed installer sha512 mismatch");
-  }
-  const outPath = join(input.cacheDir, `.delta.${process.pid}.${randomBytes(8).toString("hex")}.reconstructed`);
-  const exclusiveWrite = constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0);
-  const outFd = await open(outPath, exclusiveWrite, 0o600);
-  try {
-    await outFd.writeFile(reconstructed);
-  } catch (error) {
-    await outFd.close().catch(() => undefined);
-    await rm(outPath, { force: true }).catch(() => undefined);
-    throw error;
-  }
-  await outFd.close();
-  return outPath;
+  readonly currentVersion: string;
+  readonly platform: NodeJS.Platform;
+  readonly arch: string;
+  readonly trust: DeltaTrust;
+  readonly maxDownloadBytes: number;
+  /** Always download full installers and keep no base. */
+  readonly disabled: boolean;
+  readonly now: () => number;
+  readonly fetch: (url: URL, init: { readonly timeout: "request" | "download"; readonly urlPolicy: ValidateFeedUrlOptions }) => Promise<Response>;
+  readonly log: (line: string) => void;
 }
 
-async function readCapped(response: Response, cap: number): Promise<Buffer> {
-  if (response.body === null) throw new DeltaFallback("delta response has no body");
+/** A URL or redirect the updater may not follow, as opposed to a server that does not answer. */
+function isDisallowedUrl(error: unknown): boolean {
+  return error instanceof UpdateDiagnostic &&
+    ["updateUrlMalformed", "updateDiagnostic01", "updateDiagnostic02", "updateArtifactUrlInvalid"].includes(error.textId);
+}
+
+/** Streams a response into a new file, never past `max` bytes. */
+export async function saveCapped(response: Response, path: string, max: number): Promise<number> {
+  if (response.body === null) throw new DeltaFallback("the delta response has no body");
+  const file = await open(path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0), 0o600);
   const reader = response.body.getReader();
-  const chunks: Buffer[] = [];
-  let total = 0;
+  let size = 0;
   try {
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) break;
-      if (value === undefined) continue;
-      total += value.byteLength;
-      if (total > cap) {
-        await reader.cancel().catch(() => undefined);
-        throw new DeltaFallback("delta body exceeds its declared size");
-      }
-      chunks.push(Buffer.from(value));
+      if (done) return size;
+      size += value.byteLength;
+      if (size > max) throw new DeltaFallback("the delta download exceeds its declared size");
+      for (let at = 0; at < value.byteLength;) at += (await file.write(value, at, value.byteLength - at)).bytesWritten;
     }
   } finally {
-    reader.releaseLock();
+    await reader.cancel().catch(() => undefined);
+    await file.close();
   }
-  return Buffer.concat(chunks, total);
 }
 
-function reconstruct(container: Buffer, base: Buffer, expectedSize: number): Buffer {
-  if (container.length < 8 || !container.subarray(0, 4).equals(MAGIC)) {
-    throw new DeltaFallback("delta container magic mismatch");
+export class DesktopDeltas {
+  private readonly options: DesktopDeltasOptions;
+  /** The offered installer (its SHA-256) whose release publishes a delta for it. */
+  private publishedFor: string | null = null;
+
+  constructor(options: DesktopDeltasOptions) {
+    this.options = options;
   }
-  const headerLen = container.readUInt32BE(4);
-  if (headerLen === 0 || headerLen > MAX_HEADER || 8 + headerLen > container.length) {
-    throw new DeltaFallback("delta header length is invalid");
-  }
-  let header: unknown;
-  try {
-    header = JSON.parse(container.subarray(8, 8 + headerLen).toString("utf8"));
-  } catch {
-    throw new DeltaFallback("delta header is not json");
-  }
-  if (!isRecord(header) || header["format"] !== 1) throw new DeltaFallback("delta format is not 1");
-  const targetSize = header["targetSize"];
-  if (typeof targetSize !== "number" || !Number.isSafeInteger(targetSize) || targetSize !== expectedSize) {
-    throw new DeltaFallback("delta target size does not match the installer");
-  }
-  const ops = header["ops"];
-  if (!Array.isArray(ops) || ops.length > MAX_OPS) throw new DeltaFallback("delta ops are invalid");
-  const payload = container.subarray(8 + headerLen);
-  const out = Buffer.alloc(targetSize);
-  let outAt = 0;
-  let insertAt = 0;
-  for (const op of ops) {
-    if (!Array.isArray(op) || op.length < 2) throw new DeltaFallback("delta op is invalid");
-    if (op[0] === "c") {
-      const offset = op[1];
-      const len = op[2];
-      if (!safeLen(offset) || !safeLen(len) || offset + len > base.length || outAt + len > targetSize) {
-        throw new DeltaFallback("delta copy is out of range");
-      }
-      base.copy(out, outAt, offset, offset + len);
-      outAt += len;
-    } else if (op[0] === "i") {
-      const len = op[1];
-      if (!safeLen(len) || insertAt + len > payload.length || outAt + len > targetSize) {
-        throw new DeltaFallback("delta insert is out of range");
-      }
-      payload.copy(out, outAt, insertAt, insertAt + len);
-      insertAt += len;
-      outAt += len;
-    } else {
-      throw new DeltaFallback("delta op is unknown");
+
+  private async records(): Promise<DeltaBase[]> {
+    try {
+      const raw = JSON.parse(await readFile(join(this.options.cacheDir, DELTA_BASE_RECORD), "utf8")) as { readonly bases?: unknown };
+      if (!Array.isArray(raw.bases)) return [];
+      return (raw.bases as Array<Partial<DeltaBase>>).flatMap(({ version, file, sha256 }) => {
+        if (typeof version !== "string" || typeof file !== "string" || typeof sha256 !== "string") return [];
+        return [{ version, file: validateSafeFileName(file), sha256 }];
+      });
+    } catch {
+      return [];
     }
   }
-  if (outAt !== targetSize || insertAt !== payload.length) throw new DeltaFallback("delta did not consume its inputs");
-  return out;
-}
 
-function safeLen(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
+  /** The kept installer of the running version. Anything there but a regular file is refused. */
+  private async currentBase(): Promise<{ readonly path: string; readonly sha256: string } | null> {
+    const base = (await this.records()).find((entry) => entry.version === this.options.currentVersion);
+    if (base === undefined) return null;
+    const path = join(this.options.cacheDir, base.file);
+    const info = await lstat(path).catch(() => null);
+    if (info === null) return null;
+    if (!info.isFile()) throw new DeltaSecurityError("the kept installer is not a regular file");
+    return { path, sha256: base.sha256 };
+  }
 
+  /** Files no cache cleanup may remove: the installer of the running version, as a base for its next update. */
+  async keptFiles(): Promise<string[]> {
+    if (this.options.disabled) return [];
+    const kept = (await this.records()).filter((entry) => entry.version === this.options.currentVersion);
+    return kept.map((entry) => join(this.options.cacheDir, entry.file));
+  }
+
+  /** After a verified download: keeps the installer once its version runs, when its release publishes deltas for it. */
+  async remember(offer: PendingOffer, finalPath: string): Promise<void> {
+    if (offer.sha256 === null || this.publishedFor !== offer.sha256) return;
+    const kept = (await this.records()).filter((entry) => entry.version === this.options.currentVersion);
+    const bases: DeltaBase[] = [...kept, { version: offer.version, file: basename(finalPath), sha256: offer.sha256 }];
+    await writeFileAtomic(join(this.options.cacheDir, DELTA_BASE_RECORD), JSON.stringify({ bases }) + "\n", { mode: 0o600 });
+  }
+
+  private async fetchFile(url: URL, timeout: "request" | "download", offer: PendingOffer, max: number): Promise<string | null> {
+    let response: Response;
+    try {
+      response = await this.options.fetch(validateFeedUrl(url.toString(), offer.urlPolicy), { timeout, urlPolicy: offer.urlPolicy });
+    } catch (error) {
+      if (isDisallowedUrl(error)) throw new DeltaSecurityError("a delta URL or redirect is not allowed");
+      throw error;
+    }
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      if (response.status === 404) return null;
+      throw new DeltaFallback(`the delta server answered HTTP ${response.status}`);
+    }
+    // ".part": a file a crash leaves behind goes with the stale partial downloads (updateCache.ts).
+    const path = join(this.options.cacheDir, `.delta.${process.pid}.${randomBytes(8).toString("hex")}.part`);
+    try {
+      await saveCapped(response, path, max);
+      return path;
+    } catch (error) {
+      await rm(path, { force: true });
+      throw error;
+    }
+  }
+
+  /** The verified manifest for this offer; null when the release publishes none. */
+  private async readManifest(offer: PendingOffer): Promise<SignedDeltaManifest | null> {
+    const platform = deltaPlatform(this.options.platform, this.options.arch);
+    const path = await this.fetchFile(new URL(deltaManifestFileName(platform), offer.artifactUrl), "request", offer, MAX_DELTA_MANIFEST_BYTES);
+    if (path === null) return null;
+    let raw: unknown;
+    try {
+      raw = JSON.parse(await readFile(path, "utf8"));
+    } catch {
+      throw new DeltaSecurityError("the delta manifest is not JSON");
+    } finally {
+      await rm(path, { force: true });
+    }
+    const manifest = parseDeltaManifest(raw);
+    verifyDeltaManifest(manifest, this.options.trust);
+    checkDeltaManifestTarget(manifest, { toVersion: `goat2-v${offer.version}`, platform, now: this.options.now() });
+    return manifest;
+  }
+
+  private async rebuild(offer: PendingOffer, delta: DeltaDescriptor, basePath: string): Promise<string> {
+    if (delta.targetSha256 !== offer.sha256 || delta.targetSize !== offer.expectedSize) throw new DeltaFallback("the delta builds another installer");
+    if (delta.patchSize > Math.min(DEFAULT_G2DT_LIMITS.maxPatchBytes, this.options.maxDownloadBytes)) throw new DeltaFallback("the delta patch is too large");
+    const patchPath = await this.fetchFile(new URL(delta.url), "download", offer, delta.patchSize);
+    if (patchPath === null) throw new DeltaFallback("the delta patch is not published");
+    const outPath = join(this.options.cacheDir, `.delta.${process.pid}.${randomBytes(8).toString("hex")}.part`);
+    try {
+      await applyG2dtPatch({ basePath, patchPath, outPath, pins: delta });
+      return outPath;
+    } finally {
+      await rm(patchPath, { force: true });
+    }
+  }
+
+  /**
+   * Rebuilds the offered installer into a new scratch file in the cache and answers its path, or null for the full
+   * download. Throws DeltaSecurityError only; without a base for this update a bad manifest just means no base is kept.
+   */
+  async stage(offer: PendingOffer, feedWasSigned: boolean): Promise<string | null> {
+    this.publishedFor = null;
+    if (this.options.disabled || offer.sha256 === null) return null;
+    const forward = compareSemverVersions(offer.version, this.options.currentVersion) > 0;
+    // Until there turns out to be no base, a security error stops the update.
+    let usable = forward;
+    try {
+      const base = forward ? await this.currentBase() : null;
+      usable = base !== null;
+      const manifest = await this.readManifest(offer);
+      if (manifest !== null) {
+        if (manifest.deltas.some((delta) => delta.targetSha256 === offer.sha256)) this.publishedFor = offer.sha256;
+        const from = `goat2-v${this.options.currentVersion}`;
+        const delta = base === null ? undefined : manifest.deltas.find((entry) => entry.fromVersion === from && entry.baseSha256 === base.sha256);
+        if (base !== null && delta !== undefined) return await this.rebuild(offer, delta, base.path);
+      } else if (offer.delta !== undefined && feedWasSigned) {
+        return await applyLegacyDelta(offer, offer.delta, this.options);
+      }
+      return null;
+    } catch (error) {
+      const reason = error instanceof DeltaFallback || error instanceof DeltaSecurityError ? error.message : "error";
+      if (error instanceof DeltaSecurityError && usable) {
+        this.options.log(`updates: delta refused (${reason})`);
+        throw error;
+      }
+      this.options.log(`updates: delta not used (${reason}); downloading the full installer`);
+      return null;
+    }
+  }
+}

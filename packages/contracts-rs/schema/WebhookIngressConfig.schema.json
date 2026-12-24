@@ -48,6 +48,10 @@
     "timestampHeader": {
       "type": "string"
     },
+    "urlSecretRequired": {
+      "description": "Senders must also put a secret in the address (/v1/hooks/{id}/{secret}). The secret itself is never here.",
+      "type": "boolean"
+    },
     "webhookId": {
       "type": "string"
     }

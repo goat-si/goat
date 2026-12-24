@@ -1,18 +1,36 @@
+import {
+  asTrimmedString,
+  classifyToolActivity,
+  collectToolFilePaths,
+  formatReadToolLabel,
+  formatSearchToolLabel,
+  recordHasKeys,
+} from "@goat2/client/runtime/shared/toolActivityLabels";
 import type { ToolLifecycleItemType } from "@goat2/contracts";
+import {
+  replaceComputerUseTypedText,
+  replaceTypedValues,
+} from "@goat2/client/runtime/shared/computerUseTypedText";
+import { asRecord, dynamicToolSurface, isJavaScriptReplTool } from "@goat2/client/runtime/shared/toolSurface";
 
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
-
-function asTrimmedString(value: unknown): string | undefined {
-  if (typeof value !== "string") {
-    return undefined;
-  }
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
-}
+export {
+  type ComputerUseRedactedText,
+  computerUseTypedTextLength,
+  replaceComputerUseTypedText,
+} from "@goat2/client/runtime/shared/computerUseTypedText";
+export {
+  classifyToolActivity,
+  collectToolFilePaths,
+  formatReadToolLabel,
+  formatSearchToolLabel,
+  type ToolActivityAction,
+} from "@goat2/client/runtime/shared/toolActivityLabels";
+export {
+  COMPUTER_USE_TOOL_SOURCE,
+  cuaDriverToolName,
+  dynamicToolSurface,
+  isJavaScriptReplTool,
+} from "@goat2/client/runtime/shared/toolSurface";
 
 export function claudeSkillInvocation(
   toolName: string | null | undefined,
@@ -22,208 +40,6 @@ export function claudeSkillInvocation(
   const record = asRecord(input);
   const name = asTrimmedString(record?.skill);
   return name === undefined ? undefined : { name, args: asTrimmedString(record?.args) };
-}
-
-export function isJavaScriptReplTool(toolName: string | null | undefined): boolean {
-  return toolName === "js" || toolName === "cua_repl.js" || toolName === "node_repl.js";
-}
-
-export const COMPUTER_USE_TOOL_SOURCE = {
-  key: "computer-use",
-  name: "Computer Use",
-  kind: "computer",
-} as const;
-
-// Codex and ACP name a call `server.tool`; Claude, Cursor and Pi `mcp__server__tool`; OpenCode
-// `server_tool`, with a digest after the server name in OpenCode 2.
-const CUA_DRIVER_TOOL = /^(?:cua-driver\.|mcp__cua-driver__|cua-driver(?:-[0-9a-f]+)?_)([a-z_]+)$/u;
-
-/** The cua-driver tool a provider's call name refers to, such as `click`. */
-export function cuaDriverToolName(toolName: string | null | undefined): string | undefined {
-  return toolName ? CUA_DRIVER_TOOL.exec(toolName)?.[1] : undefined;
-}
-
-/** The input field that holds what a computer-use tool types into the screen. */
-const TYPED_TEXT_FIELDS: Readonly<Record<string, string>> = {
-  type_text: "text",
-  set_value: "value",
-};
-/**
- * What the server sends in place of typed text. Only this exact object counts as redacted: any raw
- * value, even a string that reads "N characters", is the agent's text and gets redacted again.
- */
-export interface ComputerUseRedactedText {
-  readonly redactedCharacters: number;
-}
-
-function redactedMarker(value: unknown): ComputerUseRedactedText | undefined {
-  const record = asRecord(value);
-  if (record === undefined || Object.keys(record).length !== 1) return undefined;
-  const count = record.redactedCharacters;
-  return typeof count === "number" && Number.isSafeInteger(count) && count >= 0
-    ? { redactedCharacters: count }
-    : undefined;
-}
-
-/** Where a computer-use call keeps its typed text: its input, or ACP's {server, tool, arguments}. */
-function typedTextSlot(toolName: string | null | undefined, input: unknown) {
-  const record = asRecord(input);
-  if (record === undefined) return undefined;
-  const tool =
-    cuaDriverToolName(toolName) ??
-    (record.server === "cua-driver" && typeof record.tool === "string" ? record.tool : undefined);
-  const field = tool === undefined ? undefined : TYPED_TEXT_FIELDS[tool];
-  if (field === undefined) return undefined;
-  if (record[field] !== undefined) return { record, field, value: record[field], nested: false };
-  const nested = asRecord(record.arguments);
-  return nested?.[field] === undefined
-    ? undefined
-    : { record, field, value: nested[field], nested: true };
-}
-
-const rawLength = (value: unknown) =>
-  typeof value === "string" ? value.length : (JSON.stringify(value) ?? String(value)).length;
-
-/** How many characters a computer-use call typed, read from its raw or redacted input. */
-export function computerUseTypedTextLength(
-  toolName: string | null | undefined,
-  input: unknown,
-): number | undefined {
-  const slot = typedTextSlot(toolName, input);
-  if (slot === undefined) return undefined;
-  return redactedMarker(slot.value)?.redactedCharacters ?? rawLength(slot.value);
-}
-
-const typedLength = (value: unknown) =>
-  redactedMarker(value)?.redactedCharacters ?? rawLength(value);
-
-/** A run_steps step's own fields; any other key names its tool and holds its arguments. */
-const STEP_KEYS: ReadonlySet<string> = new Set([
-  "tool",
-  "args",
-  "wait_for",
-  "expect",
-  "timeout_ms",
-]);
-/** Step tool names the driver reads as type_text and set_value. */
-const STEP_ALIASES: Readonly<Record<string, string>> = { type: "type_text", set: "set_value" };
-/** A wait_for or expect check names a field's value, which can be what a step typed into it. */
-const CHECK_VALUE_FIELDS = ["value", "value_contains"] as const;
-
-/** Receives each typed value, raw or already a marker, and returns what takes its place. */
-type ReplaceValue = (value: unknown) => unknown;
-
-/** A copy of `record` with `fields` replaced, or undefined when it has none of them. */
-function replaceFields(record: unknown, fields: ReadonlyArray<string>, replace: ReplaceValue) {
-  const object = asRecord(record);
-  const present = fields.filter((field) => object?.[field] !== undefined);
-  if (object === undefined || present.length === 0) return undefined;
-  return {
-    ...object,
-    ...Object.fromEntries(present.map((field) => [field, replace(object[field])])),
-  };
-}
-
-/**
- * A check's value fields always go. Its text is usually words on screen and stays readable,
- * unless it repeats a value the same batch typed or checked.
- */
-const replaceCheck = (check: unknown, replace: ReplaceValue, typed: ReadonlySet<string>) => {
-  const text = asRecord(check)?.text;
-  const repeats =
-    typeof text === "string" &&
-    (typed.has(text) || [...typed].some((value) => value.length >= 4 && text.includes(value)));
-  return replaceFields(
-    check,
-    repeats ? [...CHECK_VALUE_FIELDS, "text"] : CHECK_VALUE_FIELDS,
-    replace,
-  );
-};
-
-const replaceChecks = (checks: unknown, replace: ReplaceValue, typed: ReadonlySet<string>) =>
-  Array.isArray(checks)
-    ? checks.map((check) => replaceCheck(check, replace, typed) ?? check)
-    : replaceCheck(checks, replace, typed);
-
-/**
- * One run_steps step, `{tool, args}` or `{<tool>: args}` as the driver reads it, with its typed
- * text and the field values its checks name replaced. The driver skips a null key, so every other
- * key that names a typing tool is treated as the action.
- */
-function replaceStep(step: unknown, replace: ReplaceValue, typed: ReadonlySet<string>): unknown {
-  const object = asRecord(step);
-  if (object === undefined) return step;
-  const fieldOf = (tool: unknown) =>
-    typeof tool === "string" ? TYPED_TEXT_FIELDS[STEP_ALIASES[tool] ?? tool] : undefined;
-  const actions: ReadonlyArray<readonly [string, string | undefined]> =
-    object.tool !== undefined
-      ? [["args", fieldOf(object.tool)]]
-      : Object.keys(object)
-          .filter((key) => !STEP_KEYS.has(key) && object[key] !== null)
-          .map((key) => [key, fieldOf(key)]);
-  const replaced = actions.flatMap(([key, field]) => {
-    const args = field === undefined ? undefined : replaceFields(object[key], [field], replace);
-    return args === undefined ? [] : [[key, args] as const];
-  });
-  const waitFor = replaceCheck(object.wait_for, replace, typed);
-  const expect = replaceChecks(object.expect, replace, typed);
-  return {
-    ...object,
-    ...Object.fromEntries(replaced),
-    ...(waitFor === undefined ? {} : { wait_for: waitFor }),
-    ...(expect === undefined ? {} : { expect }),
-  };
-}
-
-/** A call's arguments with what it types replaced, or undefined when it types nothing. */
-function replaceArguments(tool: string, args: unknown, replace: ReplaceValue): unknown {
-  const field = TYPED_TEXT_FIELDS[tool];
-  if (field !== undefined) return replaceFields(args, [field], replace);
-  // A script's literals can hold what it types, and no parse can tell which; it shows as a length.
-  if (tool === "run_script") return replaceFields(args, ["script"], replace);
-  const steps = asRecord(args)?.steps;
-  if (tool !== "run_steps" || !Array.isArray(steps)) return undefined;
-  // What the batch types or checks, raw, so a text check that repeats it goes too.
-  const typed = new Set<string>();
-  for (const step of steps)
-    replaceStep(
-      step,
-      (value) => {
-        if (typeof value === "string" && value !== "") typed.add(value);
-        return value;
-      },
-      new Set(),
-    );
-  return { ...asRecord(args), steps: steps.map((step) => replaceStep(step, replace, typed)) };
-}
-
-function replaceTypedValues(
-  toolName: string | null | undefined,
-  input: unknown,
-  replace: ReplaceValue,
-): unknown {
-  const record = asRecord(input);
-  if (record === undefined) return input;
-  const tool =
-    cuaDriverToolName(toolName) ??
-    (record.server === "cua-driver" && typeof record.tool === "string" ? record.tool : undefined);
-  if (tool === undefined) return input;
-  const own = replaceArguments(tool, record, replace);
-  if (own !== undefined) return own;
-  const nested = replaceArguments(tool, record.arguments, replace);
-  return nested === undefined ? input : { ...record, arguments: nested };
-}
-
-/**
- * The input with its typed text, raw or redacted, replaced by what `replace` makes of its length:
- * a type_text or set_value call's own, every one inside a run_steps batch, and a run_script source.
- */
-export function replaceComputerUseTypedText(
-  toolName: string | null | undefined,
-  input: unknown,
-  replace: (length: number) => unknown,
-): unknown {
-  return replaceTypedValues(toolName, input, (value) => replace(typedLength(value)));
 }
 
 /**
@@ -348,18 +164,6 @@ export function redactComputerUseTypedOutput(
   return walk(output, 0);
 }
 
-export function dynamicToolSurface(toolName: string | null | undefined, input: unknown) {
-  if (toolName === "cua_repl.js" || cuaDriverToolName(toolName) !== undefined) {
-    return "computer" as const;
-  }
-  const code = asRecord(input)?.code;
-  return isJavaScriptReplTool(toolName) &&
-    typeof code === "string" &&
-    (/\bsky\s*\./u.test(code) || /["']@oai\/sky["']/u.test(code))
-    ? ("computer" as const)
-    : undefined;
-}
-
 export function dynamicToolTitle(
   toolName: string | null | undefined,
   input: unknown,
@@ -379,12 +183,6 @@ export function dynamicToolTitle(
   }
   const skill = claudeSkillInvocation(toolName, input);
   return skill === undefined ? undefined : `Skill: ${skill.name}`;
-}
-
-function recordHasKeys(
-  value: Record<string, unknown> | undefined,
-): value is Record<string, unknown> {
-  return value !== undefined && Object.keys(value).length > 0;
 }
 
 function normalizeCommandValue(value: unknown): string | undefined {
@@ -450,62 +248,6 @@ function extractToolCommand(data: Record<string, unknown> | undefined, title: st
   return extractCommandFromTitle(title);
 }
 
-const PATH_KEYS = [
-  "path",
-  "filePath",
-  "file_path",
-  "relativePath",
-  "filename",
-  "fileName",
-  "newPath",
-  "oldPath",
-] as const;
-
-function collectPaths(value: unknown, paths: string[], seen: Set<string>, depth: number): void {
-  if (depth > 4 || paths.length >= 8) {
-    return;
-  }
-  if (Array.isArray(value)) {
-    for (const entry of value) {
-      collectPaths(entry, paths, seen, depth + 1);
-      if (paths.length >= 8) {
-        return;
-      }
-    }
-    return;
-  }
-  const record = asRecord(value);
-  if (!record) {
-    return;
-  }
-  for (const key of PATH_KEYS) {
-    const candidate = asTrimmedString(record[key]);
-    if (!candidate || seen.has(candidate)) {
-      continue;
-    }
-    seen.add(candidate);
-    paths.push(candidate);
-    if (paths.length >= 8) {
-      return;
-    }
-  }
-  for (const nestedKey of ["locations", "item", "input", "result", "rawInput", "data", "changes"]) {
-    if (!(nestedKey in record)) {
-      continue;
-    }
-    collectPaths(record[nestedKey], paths, seen, depth + 1);
-    if (paths.length >= 8) {
-      return;
-    }
-  }
-}
-
-export function collectToolFilePaths(data: unknown): string[] {
-  const paths: string[] = [];
-  collectPaths(data, paths, new Set<string>(), 0);
-  return paths;
-}
-
 function extractPrimaryPath(data: Record<string, unknown> | undefined): string | undefined {
   return collectToolFilePaths(data)[0];
 }
@@ -558,160 +300,6 @@ function isEquivalent(left: string | undefined, right: string | undefined): bool
   const normalizedLeft = normalizeEquivalentValue(left)?.toLowerCase();
   const normalizedRight = normalizeEquivalentValue(right)?.toLowerCase();
   return normalizedLeft !== undefined && normalizedLeft === normalizedRight;
-}
-
-export type ToolActivityAction = "command" | "read" | "file_change" | "search" | "other";
-
-function toolNameToken(value: string | undefined): string | undefined {
-  const trimmed = asTrimmedString(value);
-  if (!trimmed || /__|[./]/u.test(trimmed)) {
-    return undefined;
-  }
-  return trimmed.replace(/[_\s-]/gu, "").toLowerCase();
-}
-
-export function classifyToolActivity(input: {
-  readonly itemType?: ToolLifecycleItemType | string | null | undefined;
-  readonly requestKind?: string | null | undefined;
-  readonly title?: string | undefined;
-  readonly data?: Record<string, unknown> | undefined;
-}): ToolActivityAction {
-  const itemType = input.itemType ?? undefined;
-  const requestKind = asTrimmedString(input.requestKind)?.toLowerCase();
-  const kind = asTrimmedString(input.data?.kind)?.toLowerCase();
-  const toolName = toolNameToken(
-    asTrimmedString(input.data?.toolName) ?? asTrimmedString(asRecord(input.data?.item)?.tool),
-  );
-
-  if (itemType === "command_execution") {
-    return "command";
-  }
-  if (itemType === "image_view") {
-    return "read";
-  }
-  if (itemType === "file_change") {
-    return "file_change";
-  }
-  if (itemType === "web_search") {
-    return "search";
-  }
-  if (requestKind === "command" || kind === "execute") {
-    return "command";
-  }
-  if (
-    requestKind === "file-change" ||
-    kind === "edit" ||
-    kind === "move" ||
-    kind === "delete" ||
-    kind === "write"
-  ) {
-    return "file_change";
-  }
-  if (
-    kind === "search" ||
-    toolName === "find" ||
-    toolName === "grep" ||
-    toolName === "glob" ||
-    toolName === "rg" ||
-    toolName === "ls"
-  ) {
-    return "search";
-  }
-  if (requestKind === "file-read" || kind === "read") {
-    return "read";
-  }
-  if (toolName === "terminal" || toolName === "bash" || toolName === "shell") {
-    return "command";
-  }
-  if (toolName === "read" || toolName === "readfile") {
-    return "read";
-  }
-  return "other";
-}
-
-const SEARCH_QUERY_KEYS = ["pattern", "query", "searchTerm", "regex", "grep", "needle"] as const;
-const SEARCH_GLOB_KEYS = [
-  "glob",
-  "globPattern",
-  "glob_pattern",
-  "include",
-  "filePattern",
-  "file_pattern",
-] as const;
-const SEARCH_TARGET_KEYS = [
-  "path",
-  "target_directory",
-  "targetDirectory",
-  "directory",
-  "cwd",
-  "root",
-] as const;
-
-function firstInputString(
-  record: Record<string, unknown> | undefined,
-  keys: readonly string[],
-): string | undefined {
-  if (!record) {
-    return undefined;
-  }
-  for (const key of keys) {
-    const value = asTrimmedString(record[key]);
-    if (value) {
-      return value;
-    }
-  }
-  return undefined;
-}
-
-function searchInputRecord(
-  data: Record<string, unknown> | undefined,
-): Record<string, unknown> | undefined {
-  return (
-    [data?.rawInput, data?.input, asRecord(data?.item)?.input]
-      .map(asRecord)
-      .find((record) => recordHasKeys(record ?? undefined)) ?? data
-  );
-}
-
-function searchTargetName(value: string | undefined): string | undefined {
-  if (!value) {
-    return undefined;
-  }
-  return value.split(/[\\/]/u).findLast((part) => part.length > 0 && part !== ".");
-}
-
-export function formatSearchToolLabel(
-  data: Record<string, unknown> | undefined,
-): string | undefined {
-  const input = searchInputRecord(data);
-  const query = firstInputString(input, SEARCH_QUERY_KEYS);
-  const glob = firstInputString(input, SEARCH_GLOB_KEYS);
-  const target = searchTargetName(firstInputString(input, SEARCH_TARGET_KEYS));
-  if (query && target) {
-    return `Searched ${query} in ${target}`;
-  }
-  if (glob && target) {
-    return `Searched files ${glob} in ${target}`;
-  }
-  if (glob) {
-    return `Searched files ${glob}`;
-  }
-  if (query) {
-    return `Searched ${query}`;
-  }
-  if (target) {
-    return `Searched in ${target}`;
-  }
-  return undefined;
-}
-
-export function formatReadToolLabel(path: string, extraCount = 0): string {
-  const trimmed = path.trim();
-  const suffix = extraCount > 0 ? ` +${extraCount} more` : "";
-  if (!trimmed) {
-    return `Read file${suffix}`;
-  }
-  return `Read ${trimmed}${suffix}`;
 }
 
 export interface ToolActivityPresentationInput {

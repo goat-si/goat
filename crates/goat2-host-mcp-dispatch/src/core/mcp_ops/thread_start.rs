@@ -98,6 +98,7 @@ impl McpSurface {
             let target = args.target.map(|t| crate::api::TaskCreateTarget {
                 host: None,
                 provider_instance_id: t.provider_instance_id,
+                driver: t.driver,
                 model: t.model,
                 options: t.options,
             });
@@ -147,7 +148,7 @@ impl McpSurface {
                 args.interaction_mode,
                 "Child task",
             )
-            && let Ok(selection) = child_selection(self, &parent, &args)
+            && let Ok(selection) = child_selection(self, &parent, &args, false)
         {
             let _ = crate::core::check_child_plan_support(self, &selection, &mode).await;
         }
@@ -439,7 +440,7 @@ impl McpSurface {
         {
             return crate::core::plan_mode_read_only_error("thread.start (worktree)");
         }
-        let selection = match child_selection(self, &parent_card, &args) {
+        let selection = match child_selection(self, &parent_card, &args, false) {
             Ok(selection) => selection,
             Err(e) => return *e,
         };

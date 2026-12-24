@@ -25,7 +25,7 @@ use lane_a::*;
 mod cold_pass;
 pub use cold_pass::*;
 mod cold_loop;
-pub use cold_loop::{ColdGateAnswer, spawn_cold_maintenance};
+pub use cold_loop::{ColdGateAnswer, ColdTick, spawn_cold_maintenance};
 
 #[cfg(test)]
 mod cold_pass_tests;
@@ -38,6 +38,10 @@ pub use goat2_thread_store::CardStatusCounts;
 #[cfg(any(test, feature = "test-support"))]
 pub use goat2_thread_store::Faults as StoreFaults;
 pub use goat2_thread_store::FlushWaker as StoreFlushWaker;
+/// Removing a connector's data from a thread (lane A `Store::purge_connector_data`).
+pub use goat2_thread_store::{
+    Asked, ConnectorPurge, ConnectorPurgeReport, read_copied_log, sqlite_space,
+};
 /// Cold storage of idle threads (lane A `Store::compact_cold_thread`).
 pub use goat2_thread_store::{ColdPolicy, ColdReport};
 pub use goat2_thread_store::{Result as StoreResult, StartupReport, StoreError};
@@ -75,6 +79,13 @@ pub enum ReadAfterBounded {
     Lines(Vec<LogLine>),
     /// Reading past `after` exceeded `max_events` or `max_bytes`.
     Exceeded,
+}
+
+fn no_purge() -> StoreError {
+    StoreError::Io(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "this store cannot remove connector data",
+    ))
 }
 
 /// The store operations the host uses.
@@ -179,6 +190,18 @@ pub trait ThreadStore: Send + Sync + 'static {
     fn card_count(&self) -> usize {
         self.cards().len()
     }
+    /// Whether `pred` holds for any card. [LaneAStore] runs it under its card lock and copies no
+    /// card, so `pred` may look only at the card it is given and must not call this store.
+    fn any_card(&self, pred: &mut dyn FnMut(&ThreadCard) -> bool) -> bool {
+        self.cards().iter().any(pred)
+    }
+    /// The cards `pred` holds for, ordered by `cardSeq`. Same rule for `pred` as in
+    /// [Self::any_card]; [LaneAStore] copies only the matches.
+    fn cards_where(&self, pred: &mut dyn FnMut(&ThreadCard) -> bool) -> Vec<ThreadCard> {
+        let mut cards = self.cards();
+        cards.retain(pred);
+        cards
+    }
     /// Total open asks and resends across local cards, summed without cloning cards when supported.
     fn local_open_asks_count(&self) -> u32 {
         self.cards()
@@ -232,6 +255,30 @@ pub trait ThreadStore: Send + Sync + 'static {
             std::io::ErrorKind::Unsupported,
             "staged thread restore is not supported by this store",
         )))
+    }
+    /// The blobs only lines this purge changes use, and the questions it replaces (lane A
+    /// `Store::prepare_connector_purge`).
+    fn prepare_connector_purge(
+        &self,
+        _id: &ThreadId,
+        _purge: &ConnectorPurge,
+    ) -> StoreResult<(Vec<String>, Asked)> {
+        Err(no_purge())
+    }
+    /// Rewrite the thread without the connector's data (lane A `Store::purge_connector_data`).
+    /// A store that also keeps its text elsewhere replaces that copy before this returns.
+    fn purge_connector_data(
+        &self,
+        _id: &ThreadId,
+        _purge: &ConnectorPurge,
+        _files: &[String],
+    ) -> StoreResult<ConnectorPurgeReport> {
+        Err(no_purge())
+    }
+    /// Clear what deleted rows left in this store's database files. False: a file was busy and must
+    /// be cleared later.
+    fn scrub_after_purge(&self) -> StoreResult<bool> {
+        Err(no_purge())
     }
     fn thread_epoch(&self, id: &ThreadId) -> Option<Epoch>;
     /// The thread's incarnation (lane A `Store::incarnation`): changes whenever the thread is

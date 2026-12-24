@@ -1,8 +1,9 @@
-import { useMemo, useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import type { HostStatus } from "../host/hostStatus.ts";
 import { useWebT } from "../i18n/index.ts";
+import { cacheLast } from "../lib/cacheLast.ts";
 import { machineSample, useFleetLoad } from "../surfaces.ts";
 import { StatusBanners } from "./StatusBanners.tsx";
 
@@ -26,7 +27,9 @@ function statusStore(client: StatusClient | null) {
 }
 
 function useLocalStatus(client: StatusClient | null, enabled: boolean) {
-  const store = useMemo(() => statusStore(enabled ? client : null), [client, enabled]);
+  // The store holds the last status between renders, so one is kept per watched client.
+  const [storeFor] = useState(() => cacheLast(statusStore));
+  const store = storeFor(enabled ? client : null);
   return useSyncExternalStore(store.subscribe, store.getSnapshot, () => null);
 }
 

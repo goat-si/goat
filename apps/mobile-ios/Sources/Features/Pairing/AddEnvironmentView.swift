@@ -5,7 +5,7 @@ import UIKit
 
 /// Settings › Add Environment, and the Pair / Connections form sheets (RN ConnectionsNewRouteScreen.tsx:811-999).
 /// Camera scan first, Paste pairing link, then the collapsed Advanced section. The title follows what the
-/// pairing is for (Pair a machine, Change machine, Pair another machine, Add route).
+/// pairing is for (Pair a computer, Change machine, Pair another computer, Add route).
 public struct AddEnvironmentView: View {
     public enum Presentation: Sendable, Equatable {
         /// Pushed card under the Settings stack (SettingsEnvironmentNew).
@@ -18,9 +18,13 @@ public struct AddEnvironmentView: View {
     @Environment(\.locale) private var locale
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
+    @Environment(\.dynamicTypeSize) private var textSize
     @Bindable var viewModel: PairingViewModel
     let presentation: Presentation
+    private static let contentTop: CGFloat = 8
+    private static let pageAnchor = "pairing-top"
     @State private var showsLeaveConfirm = false
+    @State private var room = PairingGuideFace.Room()
 
     public init(viewModel: PairingViewModel, presentation: Presentation = .card) {
         self.viewModel = viewModel
@@ -30,18 +34,38 @@ public struct AddEnvironmentView: View {
     public var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                AddEnvironmentContent(viewModel: viewModel, onOpenSettings: openSettings)
+                VStack(spacing: 0) {
+                    if let face { PairingGuideFace(viewModel: viewModel, size: face) }
+                    AddEnvironmentContent(viewModel: viewModel, onOpenSettings: openSettings, hasFace: face != nil) { card in
+                        let isDecided = viewModel.isFirstConnection
+                        decide { $0.measure(.init(end: card.end + Self.contentTop, width: card.width, text: card.text), isDecided: isDecided) }
+                    }
                     .padding(.horizontal, 16)
-                    .padding(.top, 8)
+                    .padding(.top, Self.contentTop)
                     .padding(.bottom, 36)
+                }
+                .id(Self.pageAnchor)
+            }
+            .background {
+                // The keyboard covers the page and does not make it smaller, so it does not send the face away.
+                Color.clear
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                        decide { $0.screen = height }
+                    }
+                    .ignoresSafeArea(.keyboard)
             }
             .scrollDismissesKeyboard(.interactively)
+            .onChange(of: room) { old, new in
+                // The page kept its place in the old layout, which can put the face under the top bar.
+                guard viewModel.isFirstConnection, old.place != new.place || old.face != new.face, face != nil, !viewModel.isTyping else { return }
+                proxy.scrollTo(Self.pageAnchor, anchor: .top)
+            }
             .onChange(of: viewModel.scrollRequest) { _, request in
                 guard let request else { return }
                 switch request.target {
                 case .pairingCard:
                     dismissKeyboard()
-                    withAnimation { proxy.scrollTo(AddEnvironmentContent.topAnchor, anchor: .top) }
+                    withAnimation { proxy.scrollTo(Self.pageAnchor, anchor: .top) }
                 case .manualInput:
                     withAnimation { proxy.scrollTo(AddEnvironmentContent.manualAnchor, anchor: .bottom) }
                 }
@@ -64,7 +88,7 @@ public struct AddEnvironmentView: View {
             pairingModel.accountCard?.onMachineConnected = { [weak pairingModel] in
                 await pairingModel?.refreshPairedMachines()
             }
-            if !pairingModel.pairingReady { await pairingModel.load() }
+            if pairingModel.pairingReady { pairingModel.noteFirstConnection() } else { await pairingModel.load() }
         }
         .onReceive(
             NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange)
@@ -115,17 +139,28 @@ public struct AddEnvironmentView: View {
         if viewModel.showsHeaderSubmit {
             ToolbarItem(placement: .confirmationAction) {
                 Button {
-                    Task { await viewModel.headerSubmit() }
+                    Task { await viewModel.submitPenLink() }
                 } label: {
-                    if viewModel.isSubmitting {
-                        ProgressView()
-                    } else {
-                        Image(systemName: "checkmark").foregroundStyle(palette.icon.color)
-                    }
+                    Image(systemName: "checkmark").foregroundStyle(palette.icon.color)
                 }
                 .disabled(viewModel.headerSubmitDisabled)
-                .accessibilityLabel(viewModel.isSubmitting ? "Connecting" : viewModel.title)
+                .accessibilityLabel(viewModel.title)
             }
+        }
+    }
+
+    /// Nil leaves the face out. Large text hides it at once, before the cards have their new places. The card of a link that
+    /// opened the page needs the room until the person answers it.
+    private var face: CGFloat? {
+        viewModel.isFirstConnection && viewModel.incomingLink == nil && !textSize.isAccessibilitySize ? room.face : nil
+    }
+
+    /// Not in the callback that measured: SwiftUI can leave a change made there until the next frame, and a page at rest has none.
+    private func decide(_ change: @escaping (inout PairingGuideFace.Room) -> Void) {
+        Task {
+            var next = room
+            change(&next)
+            if next != room { room = next }
         }
     }
 
@@ -145,38 +180,40 @@ public struct AddEnvironmentView: View {
 
 /// The screen's sections in RN order. Split from the container so headless renders can draw it without a scroll view.
 struct AddEnvironmentContent: View {
-    static let topAnchor = "pairing-top"
     static let manualAnchor = "pairing-advanced"
+    nonisolated static let ways = "pairing-ways"
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var viewModel: PairingViewModel
     let onOpenSettings: () -> Void
+    var hasFace = false
+    /// Where the scan card is below the first way to sign in.
+    var onScanCard: (PairingGuideFace.Place) -> Void = { _ in }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 26) {
             IncomingPenLinkCard(viewModel: viewModel)
-            PairingViewCard(viewModel: viewModel, onOpenSettings: onOpenSettings)
-            if let accountCard = viewModel.accountCard {
-                CloudAccountCardView(viewModel: accountCard, isDisabled: viewModel.accountCardDisabled)
-            }
-            VStack(alignment: .leading, spacing: 8) {
-                PairingScanCard(viewModel: viewModel, onOpenSettings: onOpenSettings)
-                hint(viewModel.scanHint)
-                if viewModel.cameraAvailable {
-                    hint(PairingCopy.cameraOnlyOnTap)
+            PairingViewCard(viewModel: viewModel, onOpenSettings: onOpenSettings, hasFace: hasFace)
+            VStack(alignment: .leading, spacing: 26) {
+                if let accountCard = viewModel.accountCard {
+                    CloudAccountCardView(viewModel: accountCard, isDisabled: viewModel.accountCardDisabled)
                 }
-                hint(PairingCopy.tailscaleNote)
-                if viewModel.showsNoAccountNote {
-                    hint(PairingCopy.noAccountNote)
+                VStack(alignment: .leading, spacing: 8) {
+                    hint(PairingCopy.aiProviderNote(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
+                    PairingScanCard(viewModel: viewModel, onOpenSettings: onOpenSettings, onPlace: onScanCard)
+                    hint(viewModel.scanHint)
+                    if viewModel.cameraAvailable {
+                        hint(PairingCopy.cameraOnlyOnTap)
+                    }
+                    hint(PairingCopy.tailscaleNote)
+                    if viewModel.showsNoAccountNote {
+                        hint(PairingCopy.noAccountNote)
+                    }
                 }
             }
+            .coordinateSpace(.named(Self.ways))
+            PairingNotificationCard(viewModel: viewModel, onOpenSettings: onOpenSettings)
             PairedMachinesSection(viewModel: viewModel)
-            if let diagnosis = viewModel.diagnosis {
-                PairingDiagnosticsView(
-                    diagnosis: diagnosis,
-                    errorMessage: viewModel.errorMessage ?? PairingCopy.pairFailedFallback,
-                    onOpenSettings: onOpenSettings
-                )
-            }
             if let error = viewModel.errorMessage {
                 Text(error)
                     .font(.subheadline)
@@ -186,7 +223,6 @@ struct AddEnvironmentContent: View {
             PairingManualSection(viewModel: viewModel)
                 .id(Self.manualAnchor)
         }
-        .id(Self.topAnchor)
     }
 
     private func hint(_ text: String) -> some View {
@@ -229,8 +265,18 @@ struct AddEnvironmentAlerts: ViewModifier {
             } message: { prompt in
                 Text(prompt.message)
             }
-            .alert(viewModel.leaveConfirmation?.title ?? "Cancel pairing?", isPresented: $showsLeaveConfirm) {
-                Button("Keep waiting", role: .cancel) {}
+            .alert(
+                viewModel.replacePrompt.map(CheckedMachineReplacementCopy.title) ?? "",
+                isPresented: Binding(get: { viewModel.replacePrompt != nil }, set: { _ in }),
+                presenting: viewModel.replacePrompt
+            ) { _ in
+                Button(CheckedMachineReplacementCopy.keep, role: .cancel) { viewModel.answerReplacement(replace: false) }
+                Button(CheckedMachineReplacementCopy.replace, role: .destructive) { viewModel.answerReplacement(replace: true) }
+            } message: { prompt in
+                Text(CheckedMachineReplacementCopy.message(prompt))
+            }
+            .alert(viewModel.leaveConfirmation?.title ?? GoatL10n.sourceText("Cancel pairing?", locale: effectiveLocale), isPresented: $showsLeaveConfirm) {
+                Button(GoatL10n.sourceText("Keep waiting", locale: effectiveLocale), role: .cancel) {}
                 Button(GoatL10n.string(.pairingCancel, locale: effectiveLocale), role: .destructive) {
                     viewModel.penCancel()
                     onLeave()

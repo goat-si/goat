@@ -64,6 +64,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -83,13 +84,15 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
-import si.goat.mobile.designsystem.components.GoatGlyphRenderingMode
-import si.goat.mobile.designsystem.components.GoatProviderGlyph
+import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.threads.ComposerModelOption
+import si.goat.mobile.features.threads.ComposerModelTrait
+import si.goat.mobile.features.threads.ComposerOptionValue
 import si.goat.mobile.features.threads.ComposerRuntimeMode
 import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.features.threads.accountIn
 
 internal const val MODEL_PICKER_STAGE_TITLE = "Model & reasoning"
 internal const val MODEL_FILTER_HEADER = "Model filters"
@@ -109,6 +112,14 @@ internal fun formatNoReasoningCaption(rawLabel: String): String {
     }
 }
 
+/** [ModelPickerState.noReasoningCaption] in the phone's language. The name of the model stays whole, whatever words are in it. */
+@Composable
+internal fun noReasoningText(picker: ModelPickerState, model: ComposerModelOption?): String {
+    // Without a chosen model the draft's label is only a placeholder.
+    val name = (model?.label ?: picker.draft.modelLabel.takeUnless { picker.draft.modelId.isBlank() }).orEmpty().trim()
+    return if (name.isEmpty()) stringResource(R.string.b30_picker_choose_model) else stringResource(R.string.b30_picker_no_reasoning, name)
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ComposerModelPickerSheet(
@@ -122,6 +133,8 @@ internal fun ComposerModelPickerSheet(
     onHiddenChanged: ((Set<String>) -> Unit)? = null,
     errorMessage: String? = null,
     onDismissError: (() -> Unit)? = null,
+    /** False where the caller only sends the effort and mode, so that no switch is shown that changes nothing. */
+    offersModelOptions: Boolean = true,
 ) {
     val colors = GoatTheme.colors
     val context = LocalContext.current
@@ -192,6 +205,7 @@ internal fun ComposerModelPickerSheet(
             modelId = picker.draft.modelId,
             providerInstanceId = picker.draft.providerInstanceId,
         ) ?: if (picker.draft.modelId.isBlank()) models.firstOrNull() else null
+        val shown = picker.forDisplay(activeModel)
         AnimatedContent(
             targetState = picker.stage,
             transitionSpec = { fadeIn(tween(durationMillis = 140)) togetherWith fadeOut(tween(durationMillis = 90)) },
@@ -200,19 +214,21 @@ internal fun ComposerModelPickerSheet(
             when (stage) {
                 ModelPickerStage.EFFORT -> PickerEffortStage(
                     model = activeModel,
-                    picker = picker,
+                    picker = shown,
                     onOpenModels = { picker = picker.openModelList() },
                     onEffort = { picker = picker.chooseEffort(it, activeModel) },
                     onMode = { picker = picker.chooseMode(it) },
                     onRuntimeMode = { picker = picker.chooseRuntimeMode(it) },
                     onTogglePersistent = { picker = picker.togglePersistent(activeModel) },
+                    onTrait = if (offersModelOptions) ({ trait, value -> picker = picker.chooseTrait(trait, value) }) else null,
                 )
 
                 ModelPickerStage.MODELS -> PickerModelStage(
                     models = models,
                     activeModel = activeModel,
-                    picker = picker,
+                    picker = shown,
                     onSelectTab = { tab: ModelPickerProviderTab -> picker = picker.selectTab(tab) },
+                    onSelectAccount = { picker = picker.selectAccount(it) },
                     onQueryChange = { picker = picker.updateQuery(it) },
                     onBack = { picker = picker.back() ?: picker },
                     onClose = ::closeAnimated,
@@ -258,12 +274,16 @@ internal fun PickerEffortStage(
     onMode: (String) -> Unit,
     onRuntimeMode: (String) -> Unit,
     onTogglePersistent: () -> Unit,
+    onTrait: ((ComposerModelTrait, ComposerOptionValue) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val draft = picker.draft
     val steps = ModelPickerState.effortSteps(model)
-    val effortHeading = picker.effortTitle(model)
+    val traits = if (onTrait == null) emptyList() else model?.details?.traits.orEmpty()
+    val effortHeading = pickerEffortTitle(picker, model)
     val showDefaultPill = picker.isDefaultEffort(model)
+    val accountName = model?.accountIn(draft)?.accountNameIfShared()
+    val changeModel = listOfNotNull(stringResource(R.string.b30_picker_change_model, draft.modelLabel), accountName).joinToString(", ")
 
     Column(
         modifier = Modifier
@@ -308,7 +328,7 @@ internal fun PickerEffortStage(
                                 .padding(horizontal = 6.dp, vertical = 2.dp),
                         ) {
                             Text(
-                                text = "Default",
+                                text = stringResource(R.string.b30_picker_default),
                                 fontSize = 12.sp,
                                 lineHeight = 16.sp,
                                 fontWeight = FontWeight.Medium,
@@ -323,24 +343,20 @@ internal fun PickerEffortStage(
                         .clip(RoundedCornerShape(10.dp))
                         .clickable(role = Role.Button, onClick = onOpenModels)
                         .padding(horizontal = 8.dp)
-                        .semantics { contentDescription = "Change model, current ${draft.modelLabel}" },
+                        .semantics { contentDescription = changeModel },
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                 ) {
-                    GoatProviderGlyph(
-                        provider = model?.provider ?: draft.providerInstanceId,
-                        modelId = draft.modelId,
-                        size = 14.dp,
-                        renderingMode = GoatGlyphRenderingMode.MONOCHROME,
-                        tint = colors.foreground,
-                    )
+                    ProviderAccountGlyph(model, draft, size = 14.dp, tint = colors.foreground)
                     Text(
                         text = draft.modelLabel,
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.foregroundMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
+                    accountName?.let { ProviderAccountPill(it, content = colors.foregroundMuted, container = colors.groupedCard) }
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                         contentDescription = null,
@@ -372,9 +388,9 @@ internal fun PickerEffortStage(
                 onEffort = onEffort,
                 onTogglePersistent = onTogglePersistent,
             )
-            if (steps.isEmpty()) {
+            if (steps.isEmpty() && traits.isEmpty()) {
                 Text(
-                    text = picker.noReasoningCaption(model),
+                    text = noReasoningText(picker, model),
                     fontSize = 12.sp,
                     lineHeight = 16.sp,
                     color = colors.foregroundMuted,
@@ -383,6 +399,8 @@ internal fun PickerEffortStage(
                 )
             }
         }
+
+        if (onTrait != null) PickerTraitRows(traits, draft, onTrait)
 
         PickerSettingsFooter(
             model = model,
@@ -436,12 +454,14 @@ private fun EffortRail(
         currentOnSelect(steps[index])
     }
 
+    val railLabel = stringResource(if (steps.isEmpty()) R.string.b30_picker_effort_none else R.string.b30_picker_effort)
+    val railOff = stringResource(R.string.b30_picker_off)
     val railSemantics = if (steps.isEmpty()) {
-        Modifier.clearAndSetSemantics { contentDescription = "Effort. No reasoning levels to choose from" }
+        Modifier.clearAndSetSemantics { contentDescription = railLabel }
     } else {
         Modifier.clearAndSetSemantics {
-            contentDescription = "Effort"
-            stateDescription = steps.getOrNull(selectedIndex) ?: "Off"
+            contentDescription = railLabel
+            stateDescription = steps.getOrNull(selectedIndex) ?: railOff
             progressBarRangeInfo = ProgressBarRangeInfo(
                 current = selectedIndex.coerceAtLeast(0).toFloat(),
                 range = 0f..(steps.size - 1).coerceAtLeast(1).toFloat(),
@@ -599,16 +619,20 @@ private fun ModelListRow(
     val colors = GoatTheme.colors
     val rowColors = modelRowColors(marking, colors)
     val inert = option.isUnavailable || isHidden
+    val blockText = modelBlockText(option)
+    val accountName = option.accountNameIfShared().takeIf { showProviderIcon }
+    val detail = listOfNotNull(option.subtitle?.takeIf { it.isNotBlank() }, blockText).joinToString(" · ")
     val starTint = when {
         marking.selectedFill -> rowColors.content
         isFavorite -> colors.foreground
         else -> colors.foregroundTertiary
     }
+    val spokenName = "${option.provider}, ${option.label}"
     val tags = listOfNotNull(
-        "Default".takeIf { option.isDefault },
-        "Legacy".takeIf { option.isLegacy },
-        "Hidden".takeIf { isHidden },
-        "Unavailable".takeIf { option.isUnavailable },
+        stringResource(R.string.b30_picker_default).takeIf { option.isDefault },
+        stringResource(R.string.b30_picker_legacy).takeIf { option.isLegacy },
+        stringResource(R.string.b30_picker_hidden).takeIf { isHidden },
+        stringResource(R.string.b30_picker_unavailable).takeIf { option.isUnavailable },
     )
     // Selected fill only: no border and no trailing checkmark on a filled row (PHIL-01).
     Row(
@@ -628,18 +652,12 @@ private fun ModelListRow(
                 .selectable(selected = marking.selectedFill, enabled = !inert, role = Role.RadioButton, onClick = onClick)
                 .semantics {
                     contentDescription = (
-                        listOfNotNull(option.label, option.subtitle, option.provider.takeIf { showProviderIcon }) + tags
+                        listOfNotNull(option.label, detail.ifEmpty { null }, option.provider.takeIf { showProviderIcon }) + tags
                     ).joinToString(", ")
                 },
         ) {
             if (showProviderIcon) {
-                GoatProviderGlyph(
-                    provider = option.provider,
-                    modelId = option.id,
-                    size = 15.dp,
-                    renderingMode = GoatGlyphRenderingMode.MONOCHROME,
-                    tint = rowColors.content,
-                )
+                ProviderAccountGlyph(option, size = 15.dp, tint = rowColors.content)
             }
             Column(modifier = Modifier.weight(1f).padding(vertical = 8.dp)) {
                 Row(
@@ -656,6 +674,13 @@ private fun ModelListRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
+                    accountName?.let {
+                        ProviderAccountPill(
+                            name = it,
+                            content = rowColors.secondaryContent,
+                            container = if (marking.selectedFill) rowColors.content.copy(alpha = 0.16f) else colors.groupedCard,
+                        )
+                    }
                     tags.forEach { tag ->
                         Text(
                             text = tag,
@@ -665,12 +690,12 @@ private fun ModelListRow(
                         )
                     }
                 }
-                if (!option.subtitle.isNullOrBlank()) {
+                if (detail.isNotEmpty()) {
                     Text(
-                        text = option.subtitle,
+                        text = detail,
                         style = MaterialTheme.typography.bodySmall,
                         color = rowColors.secondaryContent,
-                        maxLines = 1,
+                        maxLines = if (blockText == null) 1 else 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -683,7 +708,7 @@ private fun ModelListRow(
             ) {
                 Icon(
                     imageVector = if (isHidden) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                    contentDescription = (if (isHidden) "Show" else "Hide") + " ${option.provider}, ${option.label}",
+                    contentDescription = stringResource(if (isHidden) R.string.b30_picker_show_model else R.string.b30_picker_hide_model, spokenName),
                     tint = when {
                         marking.selectedFill -> rowColors.content
                         isHidden -> colors.foregroundTertiary
@@ -699,8 +724,7 @@ private fun ModelListRow(
         ) {
             Icon(
                 imageVector = if (isFavorite) Icons.Rounded.Star else Icons.Outlined.StarOutline,
-                contentDescription = (if (isFavorite) "Remove from" else "Add to") +
-                    " favorites: ${option.provider}, ${option.label}",
+                contentDescription = stringResource(if (isFavorite) R.string.b30_picker_favorite_remove else R.string.b30_picker_favorite_add, spokenName),
                 tint = starTint,
                 modifier = Modifier.size(18.dp),
             )

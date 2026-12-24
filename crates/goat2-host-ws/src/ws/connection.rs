@@ -1,5 +1,7 @@
 //! WebSocket connection lifecycle and frame dispatch.
 
+use super::flow_marks::FlowMarks;
+use super::writer::{Written, count_written, wire_len, write_queued};
 use super::*;
 
 mod dispatch;
@@ -10,7 +12,7 @@ mod dispatch_rest;
 /// unfocused/background presence heartbeats never extend the TTL.
 fn refreshes_keep_awake_lease(frame: &ClientFrame) -> bool {
     match frame {
-        ClientFrame::Pong { .. } => false,
+        ClientFrame::Pong { .. } | ClientFrame::ClientPing { .. } => false,
         ClientFrame::SetClientPresence {
             focused, visible, ..
         } => *focused && *visible,
@@ -35,15 +37,20 @@ struct FrameCx<'a> {
     conn_alive: &'a Arc<AtomicBool>,
     conn_id: u64,
     phone: &'a Option<phone::PhoneSession>,
+    /// The window of this computer, and not a browser that this host cannot place.
+    local_window: bool,
 }
 
 pub(super) async fn connection(
     socket: WebSocket,
     app: App,
     mut phone: Option<phone::PhoneSession>,
+    sealed_sender: crate::api::SealedSender,
 ) {
     let conn_id = NEXT_UI_CONN_ID.fetch_add(1, Ordering::Relaxed);
+    let local_window = matches!(sealed_sender, crate::api::SealedSender::LocalWindow);
     let conn_alive = Arc::new(AtomicBool::new(true));
+    let own_device = sealed_sender.may_pick_saved_item();
     let _ui_conn_guard = UiConnGuard {
         host: app.host.clone(),
         conn_id,
@@ -81,7 +88,10 @@ pub(super) async fn connection(
     let mut transport = super::transport_negotiation::ConnTransport::new_with(
         app.options.schema_binary,
         app.options.client_ws_zstd,
-    );
+    )
+    .with_adaptive_window(app.options.terminal_adaptive_window);
+    // What a phone has not confirmed reading; at its limit the writer arms below wait (flow_marks.rs).
+    let mut flow = FlowMarks::for_connection(&app.options, phone.is_some());
     let mut subs: HashMap<String, Sub> = HashMap::new();
     // The notification_dismissed forwarder, started by this connection's first set_client_presence.
     let mut dismiss_forwarder: Option<Sub> = None;
@@ -100,9 +110,10 @@ pub(super) async fn connection(
     let providers_subs: ProvidersFlush = Arc::default();
     let mut last_seen = Instant::now();
     // Terminal output has its own bounded queue: a slow client makes terminal streams wait and catch
-    // up from their buffers, never grows this process (lane P3-T).
+    // up from their buffers, never grows this process (lane P3-T), and a busy terminal does not hold
+    // up typing in another ([crate::terminal::ws::outbox]).
     let (terminal_tx, mut terminal_rx) =
-        mpsc::channel::<TaggedTerminal>(crate::terminal::ws::TERMINAL_FRAMES);
+        crate::terminal::ws::outbox::outbox(crate::terminal::ws::outbox::Limits::default());
     let mut terminal_conn = crate::terminal::ws::Conn::new(terminal_tx);
     // Changes tab reads in flight on this connection (lane P3-D): at most VCS_READS_IN_FLIGHT, and
     // each answer waits for the client to read the queue down before it is queued.
@@ -278,8 +289,11 @@ pub(super) async fn connection(
         app.options.ping_interval,
     );
     loop {
-        // Tests only ([WriterPause]): every writer arm holds its frames.
-        let held = app.pause.as_ref().is_some_and(|p| p.held());
+        terminal_rx.set_chunk(transport.vt_chunk());
+        // Tests only ([WriterPause]): every writer arm holds its frames, as they do at the flow limit.
+        let paused = app.pause.as_ref().is_some_and(|p| p.held());
+        let full = flow.full();
+        let held = paused || full;
         // A lowering that landed while this task was busy is applied before anything else is
         // written (the select below is unbiased).
         if let Some(rx) = live_access_rx.as_mut()
@@ -347,6 +361,15 @@ pub(super) async fn connection(
                             }
                             continue;
                         } };
+                        // Answered at once, ahead of queued frames: it measures the link, not the queue. It is no
+                        // activity of the person, so it never extends the keep-awake lease below.
+                        if let ClientFrame::ClientPing { id, client_ts_ms } = frame {
+                            let pong = HostFrame::ClientPong { id, client_ts_ms, host_ts_ms: u64::try_from(goat2_host_ports::thread_rules::now_ms()).unwrap_or(0) };
+                            let Ok(text) = serde_json::to_string(&pong) else { continue };
+                            if sink.send(Message::Text(text.into())).await.is_err() { break; }
+                            continue;
+                        }
+                        if let ClientFrame::Pong { at } = &frame { flow.answered(at, Instant::now()); continue; }
                         let send_trace = match &frame {
                             ClientFrame::SendInput { client_request_id, .. } => {
                                 let trace = crate::send_trace::SendTrace::new(client_request_id.clone());
@@ -360,6 +383,15 @@ pub(super) async fn connection(
                         {
                             let sub_id = value.get("subId").and_then(Value::as_str).map(str::to_owned);
                             phone::deny_frame(&tx, &frame, req_id, sub_id);
+                            continue;
+                        }
+                        // A test can bring up a 1Password prompt, so this is for the person's own devices, also when it
+                        // is about another machine.
+                        if let ClientFrame::SecretProviders { req_id, .. } = &frame
+                            && !own_device
+                        {
+                            let error = crate::api::command_error(crate::api::Reason::NotAllowed, "open GOAT on this computer or a paired phone to change its accounts");
+                            send(&tx, HostFrame::command_err(req_id.clone(), error));
                             continue;
                         }
                         // Lane W2-B12: a chat approval from a phone needs a listed owner-trust pairing.
@@ -678,12 +710,24 @@ pub(super) async fn connection(
                             let conn_alive = conn_alive.clone();
                             let authority = phone.as_ref().map(phone::PhoneSession::authority);
                             let from_phone = phone.is_some();
+                            // Removing the phone later has to find the answer it sent.
+                            let answered_by = phone.as_ref().filter(|_| matches!(frame, ClientFrame::AnswerSecretRequest { .. })).and_then(phone::PhoneSession::plain_sender);
+                            let machine_check_sender = matches!(frame, ClientFrame::MachineCheck { .. }).then(|| sealed_sender.clone());
+                            let sealed_sender = matches!(frame, ClientFrame::OpenSecretIntake { .. } | ClientFrame::AnswerSecretEnvelope { .. } | ClientFrame::RemoteVault { .. })
+                                .then(|| sealed_sender.clone());
+                            let refused_pick = !own_device && matches!(&frame, ClientFrame::AnswerSecretRequest { answer, .. } if answer.picks_saved_item());
                             tokio::spawn(async move {
                                 let run_cmd = async {
                                     let execute = async {
                                         // B-08: Settings > Bots > API is answered here (keys never reach the command path).
                                         if matches!(frame, ClientFrame::BotApi { .. }) { Box::pin(crate::bot_api_ws::command(&*host, frame)).await }
-                                        else if from_phone { Box::pin(host.command_from_phone_connection(conn_id, conn_alive, frame)).await }
+                                        else if let Some(sender) = machine_check_sender { crate::machine_check_ws::command(host.phones().as_deref(), &sender, frame) }
+                                        else if refused_pick { Err(crate::api::command_error(crate::api::Reason::NotAllowed, "a saved item can only be chosen in GOAT on this computer or on your own phone")) }
+                                        else if let Some(sender) = sealed_sender { Box::pin(host.sealed_secret_command(sender, frame)).await }
+                                        else if from_phone {
+                                            let command = Box::pin(host.command_from_phone_connection(conn_id, conn_alive, frame));
+                                            match answered_by { Some(sender) => sender.scope(command).await, None => command.await }
+                                        }
                                         else { Box::pin(host.command_from_connection(conn_id, conn_alive, frame)).await }
                                     };
                                     if let Some(trace) = send_trace {
@@ -723,66 +767,31 @@ pub(super) async fn connection(
                             });
                             continue;
                         }
-                        dispatch::dispatch(frame, FrameCx { app: &app, tx: &tx, subs: &mut subs, push_policy: &push_policy, preview_sub_counts: &preview_sub_counts, live_view_queue: &live_view_queue, vcs_slots: &vcs_slots, find_slots: &find_slots, find_cancels: &mut find_cancels, relay_seq, providers_subs: &providers_subs, dismiss_forwarder: &mut dismiss_forwarder, conn_alive: &conn_alive, conn_id, phone: &phone }).await;
+                        dispatch::dispatch(frame, FrameCx { app: &app, tx: &tx, subs: &mut subs, push_policy: &push_policy, preview_sub_counts: &preview_sub_counts, live_view_queue: &live_view_queue, vcs_slots: &vcs_slots, find_slots: &find_slots, find_cancels: &mut find_cancels, relay_seq, providers_subs: &providers_subs, dismiss_forwarder: &mut dismiss_forwarder, conn_alive: &conn_alive, conn_id, phone: &phone, local_window }).await;
                     }
                     Message::Close(_) => break,
                     _ => {}
                 }
             }
-            _ = async { if let Some(pause) = &app.pause { pause.resumed_or_tick().await } }, if held => {
+            _ = async { if let Some(pause) = &app.pause { pause.resumed_or_tick().await } }, if paused => {
                 if let Some(pause) = &app.pause { pause.note_side(terminal_rx.len() + terminal_ctrl_rx.len()); }
             }
+            // Silent for the whole wait at the limit: this client does not answer pings, so it has no limit.
+            () = tokio::time::sleep_until(flow.gives_up_at().into()), if full => flow.give_up(),
             out = rx.recv(), if !held => {
                 let Some(out)=out else { break };
                 // Not a frame (never counted in the queue): every frame before it is written.
                 if out.is(AFTER_CARDS_SENT) { if !out.retired() { app.host.cards_caught_up(); } continue; }
-                let len=out.len();
-                // An ended subscription's frame is not written; the client never asked for it.
-                if out.retired() { tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); continue; }
-                let is_preview = matches!(out.body, Body::PreviewFrame { .. });
-                let (text, write_cancel, write_commit) = match out.body {
-                    // A relay request whose gate refuses is dropped unsent (its cell already ended it).
-                    Body::Relay { mut frame, gate, .. } => {
-                        let admitted = gate.admit(&mut frame).and_then(|deadline| serde_json::to_string(&frame).ok().map(|text| (text, WriteCancel::Relay(deadline))));
-                        match admitted { Some((text, cancel)) => (text, Some(cancel), None), None => { tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); continue; } }
-                    }
-                    // A live preview frame slot pops its single newest event right before writing,
-                    // dropping any JPEG whose control-state generation changed since admission and
-                    // cancelling an in-flight backpressured JPEG write if the gate closes mid-send.
-                    Body::PreviewFrame { slot } => {
-                        match slot.take_admitted() {
-                            Some(triple) => triple,
-                            None => { tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); continue; }
-                        }
-                    }
-                    body => (Outgoing { body, live: None }.into_text(), None, None),
-                };
-                let sent = if !is_preview && write_cancel.is_none() && transport.client_ws_zstd().is_enabled() {
-                    let mode = transport.client_ws_zstd();
-                    match super::client_compression::encode_outbound_off_runtime(text, mode).await {
-                        Some((text, packed)) => {
-                            let msg = match packed {
-                                Some(bytes) => Message::Binary(bytes.into()),
-                                None => Message::Text(text.into()),
-                            };
-                            sink.send(msg).await.map_err(|_| ())
-                        }
-                        None => Err(()),
-                    }
-                } else {
-                    write_frame_with_cancel(&mut sink, text, write_cancel).await
-                };
-                if sent.is_ok()
-                    && let Some(commit) = write_commit
-                {
-                    commit.confirm();
+                match write_queued(&mut sink, &tx, &transport, out).await {
+                    Written::Bytes(bytes) => if !count_written(&mut sink, &mut flow, bytes).await { break; },
+                    Written::Dropped => {}
+                    Written::Closed => break,
                 }
-                tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); if sent.is_err() { break; }
             }
             // An ended subscription's terminal output or workspace frame is not written ([Sub]).
             // With a binary grant terminal output is S2: taken only while the credit window has room,
             // so a client that stops acknowledging makes the terminal streams wait (P9-1).
-            Some((frame, live)) = terminal_rx.recv(), if !held && transport.vt_ready() => {
+            Some((frame, live)) = terminal_rx.recv(transport.vt_chunk()), if !held && transport.vt_ready() => {
                 if !retired(&live) {
                     let msg = match frame {
                         TerminalOutFrame::Output {
@@ -790,6 +799,7 @@ pub(super) async fn connection(
                             terminal_id,
                             epoch,
                             position,
+                            seq,
                             gap,
                             reset,
                             data,
@@ -799,6 +809,7 @@ pub(super) async fn connection(
                                 &terminal_id,
                                 epoch,
                                 position,
+                                transport.terminal_seq().then_some(seq),
                                 gap,
                                 reset,
                                 &data,
@@ -823,14 +834,27 @@ pub(super) async fn connection(
                                 }
                             }
                         }
-                        other => transport.outbound_vt(within_frame_cap(other.into_json_value().to_string())),
+                        other => {
+                            let (text, rest) = transport.fit_vt(other);
+                            // The rest waits for credit like any other frame.
+                            if let Some(rest) = rest {
+                                terminal_rx.put_back((rest, live.clone()));
+                            }
+                            transport.outbound_vt(within_frame_cap(text))
+                        }
                     };
-                    if sink.send(msg).await.is_err() {
+                    let bytes = wire_len(&msg);
+                    if sink.send(msg).await.is_err() || !count_written(&mut sink, &mut flow, bytes).await {
                         break;
                     }
                 }
             }
-            Some((value, live)) = terminal_ctrl_rx.recv(), if !held => { if !retired(&live) && sink.send(Message::Text(within_frame_cap(value.to_string()).into())).await.is_err() { break; } }
+            Some((value, live)) = terminal_ctrl_rx.recv(), if !held => {
+                if retired(&live) { continue; }
+                let text = within_frame_cap(value.to_string());
+                let bytes = text.len();
+                if sink.send(Message::Text(text.into())).await.is_err() || !count_written(&mut sink, &mut flow, bytes).await { break; }
+            }
             () = async {
                 if let Some(p) = phone.as_mut() {
                     p.wait_closed().await;
@@ -907,6 +931,29 @@ mod keep_awake_lease_tests {
         }))
         .unwrap();
         assert!(refreshes_keep_awake_lease(&sub));
+    }
+
+    #[test]
+    fn phone_policy_rejects_a_public_webhook_address_update() {
+        let allowed = |patch: serde_json::Value| {
+            let mut frame = serde_json::json!({
+                "type": "update_settings", "reqId": "r1", "clientRequestId": "c1", "promptSuggestions": true
+            });
+            frame
+                .as_object_mut()
+                .unwrap()
+                .extend(patch.as_object().unwrap().clone());
+            phone::phone_frame_allowed_for_grant(
+                &serde_json::from_value(frame).unwrap(),
+                goat2_contracts::PhoneTrustLevel::Owner,
+                &crate::phones::default_owner_scopes(),
+            )
+        };
+        assert!(allowed(serde_json::json!({})));
+        assert!(!allowed(
+            serde_json::json!({"publicWebhookBaseUrl": "https://hooks.example.com"})
+        ));
+        assert!(!allowed(serde_json::json!({"publicWebhookBaseUrl": ""})));
     }
 
     #[test]

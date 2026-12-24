@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { withClientRuntimeImports } from "./testing/clientRuntimeImports.ts";
 
 // The row adds screen metadata, thumbnails, and setup refusal recovery. Strip every approved seam and check
 // that the remainder is still the v1 lift byte for byte.
@@ -375,10 +376,11 @@ const ADAPTATIONS: ReadonlyArray<readonly [string, string]> = [
 
 // Stage 3 PR-4 renamed the lifted packages' specifiers @goat/<pkg> -> @goat2/<pkg> (packages/v1 moved to packages/),
 // Stage 3 PR-6 named the web's alias answers by path when it flattened the lift, and Part 13 P13-2 imports the scoped-ref
-// helpers from @goat2/client; map them back before comparing with the GOAT 1 bytes.
+// helpers from @goat2/client, as P13-M1-A does the tool presentation; map them back before comparing with the GOAT 1 bytes.
 const undoPackageRename = (source: string) =>
   source
     .replaceAll('"@goat2/client/scoped-refs"', '"@goat2/client-runtime/environment"')
+    .replaceAll('"@goat2/client/runtime/work-log/toolPresentation"', '"@goat2/client-runtime/work-log/tool-presentation"')
     .replaceAll('"~/npm-shims/tanstack-react-router.tsx"', '"@tanstack/react-router"')
     .replace(/(["'])@goat2\/(contracts|shared|client-runtime|pen-protocol)(?=["'/])/g, "$1@goat/$2");
 
@@ -391,7 +393,7 @@ function assertV1AfterAdaptations(source: string) {
 }
 
 describe("v1 TimelineWorkEntryRow: recorded adaptations", () => {
-  const source = readFileSync(fileURLToPath(new URL("../components/chat/TimelineWorkEntryRow.tsx", import.meta.url)), "utf8");
+  const source = withClientRuntimeImports("TimelineWorkEntryRow.tsx", readFileSync(fileURLToPath(new URL("../components/chat/TimelineWorkEntryRow.tsx", import.meta.url)), "utf8"));
 
   it("is v1's byte for byte without the adaptations", () => {
     assertV1AfterAdaptations(source);

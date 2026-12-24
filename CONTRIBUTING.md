@@ -25,7 +25,7 @@ in this guide, open a pull request, and we will take it from there.
 - **Both owner and contributor PRs run fast-only by default** in [`.github/workflows/ci.yml`](./.github/workflows/ci.yml): `Repo Hygiene`, `Detect changed areas`, `PR Fast Gate`, path-filtered `Fast TypeScript checks` (`pnpm -r typecheck`, `pnpm check:ratchets`), and changed-crate-scoped `Fast Rust check` (`cargo fmt --check`, `cargo check --locked --all-targets` on affected crates + workspace reverse dependents via `scripts/ci-select-rust-crates.py`; falls back to `--workspace` when root `Cargo.toml`/`Cargo.lock`/`rust-toolchain.toml`/`.cargo/` changes).
 - **Open WIP work as a Draft PR:** Draft PRs skip expensive TS/Rust compiles (running only `Repo Hygiene`, `Detect changed areas`, and `PR Fast Gate`) so iterative pushes stay fast and avoid wasting runner minutes. When you mark the PR **Ready for review**, scoped fast checks start automatically.
 - **Fork PR runners & warm cache:** contributor fork PRs run on GitHub-hosted `ubuntu-latest` (never on self-hosted `lidge` runners) and restore the warm `shared-key: fast-check` Rust dependency cache maintained from `goat2`, while scoping `cargo check` to only the affected crates instead of all 48 crates.
-- **Docs/Rust-free skipping & v1 packages:** docs/governance-only PRs skip both fast code checks; Rust-free web/mobile/desktop-src PRs skip `Fast Rust check`. [`.github/workflows/client-packages.yml`](./.github/workflows/client-packages.yml) runs on Ready PRs (and pushes) touching `packages/{contracts,shared,client-runtime,pen-protocol}/**`, `@goat2/contracts-rs`, `@goat2/usage-model`, or root pnpm/TS manifests.
+- **Docs/Rust-free skipping & v1 packages:** docs/governance-only PRs skip both fast code checks; Rust-free web/mobile/desktop-src PRs skip `Fast Rust check`. [`.github/workflows/client-packages.yml`](./.github/workflows/client-packages.yml) runs on Ready PRs (and pushes) touching `packages/{contracts,shared,pen-protocol}/**`, `@goat2/contracts-rs`, `@goat2/usage-model`, or root pnpm/TS manifests.
 - **Selective PR slices & batched squash integration:** maintainers can opt any Draft or Ready PR into a targeted slice via labels (`ci:run`, `ci:rust-test`, `ci:rust-full`, `ci:web`, `ci:mobile`, `ci:pen`, `ci:full`). Approved PRs are squash-merged into `goat2` in batches (preserving contributor authorship / `Co-authored-by:`), and the full matrix (`Rust` lint + 6 test shards, `Cross-platform` Windows and macOS, `Pen (Go)`, `Web & Desktop`, `Web browser`, `Mobile`) runs via manual `workflow_dispatch` on the `goat2` batch tip (`scripts/ci-full.sh <sha>`).
 - **Never** add macOS/Windows `pull_request` jobs or full-suite `push` triggers to CI workflows. PRs that reverse this policy will be closed.
 
@@ -36,7 +36,7 @@ Opening a PR for a bug you hit does not require prior permission. Opening an iss
 - Fill every section of [`.github/PULL_REQUEST_TEMPLATE.md`](./.github/PULL_REQUEST_TEMPLATE.md) (`Summary`, `Verification`, `Checklist`).
 - **Evidence, not assertions:** list the exact commands you ran and their results. Claims like `"tested"` or `"CI passes"` without commands and outcomes are not evidence. Never report an unrun suite as passing.
 - **Focused regression coverage:** behavior changes in `crates/`, `apps/`, `packages/`, or `pen/` should include focused regression tests near the changed subsystem.
-- **Screenshots:** if a PR changes UI in `apps/web/`, `apps/desktop/`, or `apps/mobile/`, drag screenshots into the PR description — never commit screenshot images to the branch.
+- **Screenshots:** if a PR changes UI in `apps/web/`, `apps/desktop/`, `apps/mobile-ios/`, or `apps/mobile-android/`, drag screenshots into the PR description — never commit screenshot images to the branch.
 - **Security-boundary surfaces:** changes touching authentication, credential/secret handling, sandboxing/permissions, Pen 2 crypto/mesh, GitHub Actions workflows, or release automation require explicit maintainer security review before merge.
 - **Linked issues:** include `Closes #<number>` when the PR resolves an issue.
 
@@ -72,13 +72,17 @@ pnpm --filter @goat2/web test
 
 When touching `pen/`, also run `(cd pen && go vet ./... && go test -count=1 ./...)`.
 
+- **File size guidance:** Do not create new god files (multi-thousand-line monoliths); keep new modules cohesive within `pnpm check:ratchets`. Existing files around ~1,000 lines are readable as-is—avoid mechanical file-splitting churn unless a file is genuinely growing into a monolith.
+- **Client parity pairs:** a file that starts with `// Parity-Pair: <path>` has a counterpart in the other client core (TypeScript or Rust). Review and update that counterpart and their shared golden vector in the same PR.
+- The pairs are listed in [`scripts/client-parity-pairs.json`](./scripts/client-parity-pairs.json). Run `pnpm check:parity`, `cargo test --locked -p goat2-client-core` and `pnpm --filter @goat2/client test` after a change to either side.
+
 On Linux with glibc older than 2.38 (Ubuntu 22.04, Debian 12), add `--features goat2-host/semantic-onnx-dynamic` to the
 cargo commands above that build goat2-host (`cargo check --workspace`, `cargo test -p goat2-host`); the README's
 "Build & test" section explains why and how to run the ONNX inference tests there.
 
 If running the full workspace suite (`cargo test --workspace --locked`) is impractical locally due to resource constraints, run at least the focused regression tests exercising your change plus `cargo check`, `pnpm -r typecheck`, `python3 scripts/check-layers.py --manifests`, and `pnpm check:ratchets`, and record the exact commands, results, and unrun coverage in the PR's `Verification` section.
 
-UI changes under `apps/web/`, `apps/desktop/`, `apps/mobile/`, `packages/bot-face/`, `packages/provider-icons/`, or `packages/agent-cursor/` require a screenshot or short video in the PR description. Drag it into the description; never commit screenshots to the branch. Test files (`*.test.ts(x)`), e2e specs and snapshot directories alone are exempt. A maintainer can add `ui-screenshot-waived` or comment “no UI change” (then re-run the check); a PR author cannot waive their own PR by comment.
+UI changes under `apps/web/`, `apps/desktop/`, `packages/bot-face/`, `packages/provider-icons/`, or `packages/agent-cursor/` require a screenshot or short video in the PR description. Drag it into the description; never commit screenshots to the branch. Test files (`*.test.ts(x)`), e2e specs and snapshot directories alone are exempt. A maintainer can add `ui-screenshot-waived` or comment “no UI change” (then re-run the check); a PR author cannot waive their own PR by comment. Native app changes (`apps/mobile-ios/`, `apps/mobile-android/`) need Light and Dark captures of the current head uploaded with `scripts/pr-evidence-upload.sh` ([`AGENTS.md`](./AGENTS.md) section 8).
 
 
 ## Security reports

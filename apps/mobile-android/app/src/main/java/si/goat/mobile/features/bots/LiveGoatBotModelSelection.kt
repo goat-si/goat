@@ -11,6 +11,8 @@ import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.features.threads.accountFor
+import si.goat.mobile.features.threads.newtask.optionIn
 import si.goat.mobile.features.usage.ModelDescriptorsRecord
 import si.goat.mobile.features.usage.ModelSwitchOptionsSanitizer
 import java.util.Locale
@@ -25,6 +27,7 @@ internal data class PendingBotModelOverride(
     val baselineThreadModelSignature: String?,
     val isPrimarySessionThread: Boolean,
     val scopedThreadKey: String?,
+    val baselineRuntimeMode: String? = null,
 )
 
 /** Locally observed deferred cross-provider switch while a primary bot turn is actively running. */
@@ -77,7 +80,7 @@ internal object LiveGoatBotModelSelection {
 
     private fun threadModelSignature(sel: ComposerSelection?): String? {
         if (sel == null || sel.modelId.isBlank()) return null
-        return "${sel.providerInstanceId.orEmpty()}|${sel.modelId}|${canonicalEffortKey(sel.effort)}"
+        return "${sel.providerInstanceId.orEmpty()}|${sel.modelId}|${canonicalEffortKey(sel.effort)}|${sel.runtimeMode}"
     }
 
     fun parseModelSelectionWithDescriptors(
@@ -132,12 +135,14 @@ internal object LiveGoatBotModelSelection {
                 effectiveOverride.isPrimarySessionThread != isPrimarySessionThread
             val shouldClear = if (isPrimarySessionThread) {
                 val baselineChanged = profile?.modelJson != null &&
-                    profile.modelJson != effectiveOverride.baselineProfileJson
+                    (profile.modelJson != effectiveOverride.baselineProfileJson ||
+                        profile.runtimeMode != effectiveOverride.baselineRuntimeMode)
                 val matchesProfile = profileModel != null &&
                     effectiveOverride.selection.modelId == profileModel.modelId &&
                     (effectiveOverride.selection.providerInstanceId.isNullOrBlank() ||
                         effectiveOverride.selection.providerInstanceId == profileModel.instanceId) &&
-                    canonicalEffortKey(effectiveOverride.selection.effort) == canonicalEffortKey(profileModel.reasoningEffort)
+                    canonicalEffortKey(effectiveOverride.selection.effort) == canonicalEffortKey(profileModel.reasoningEffort) &&
+                    LiveGoatBotRuntimeMode.same(effectiveOverride.selection.runtimeMode, profile?.runtimeMode)
                 expired || threadChanged || baselineChanged || matchesProfile
             } else {
                 val curSig = threadModelSignature(threadModel)
@@ -146,7 +151,8 @@ internal object LiveGoatBotModelSelection {
                     effectiveOverride.selection.modelId == threadModel.modelId &&
                     (effectiveOverride.selection.providerInstanceId.isNullOrBlank() ||
                         effectiveOverride.selection.providerInstanceId == threadModel.providerInstanceId) &&
-                    canonicalEffortKey(effectiveOverride.selection.effort) == canonicalEffortKey(threadModel.effort)
+                    canonicalEffortKey(effectiveOverride.selection.effort) == canonicalEffortKey(threadModel.effort) &&
+                    LiveGoatBotRuntimeMode.same(effectiveOverride.selection.runtimeMode, threadModel.runtimeMode)
                 expired || threadChanged || baselineChanged || matchesThread
             }
             if (shouldClear) {
@@ -187,6 +193,8 @@ internal object LiveGoatBotModelSelection {
         return base.copy(
             modelLabel = matched?.label?.takeIf { it.isNotBlank() } ?: base.modelLabel.ifBlank { base.modelId },
             providerInstanceId = base.providerInstanceId?.takeIf { it.isNotBlank() } ?: matched?.providerInstanceId,
+            runtimeMode = effectiveOverride?.selection?.runtimeMode
+                ?: LiveGoatBotRuntimeMode.current(isPrimarySessionThread, profile, threadModel).englishLabel,
         )
     }
 
@@ -222,7 +230,7 @@ internal object LiveGoatBotModelSelection {
                 targetModelId = wirePending.modelId,
                 targetModelLabel = opt?.label?.takeIf { it.isNotBlank() } ?: wirePending.modelId,
                 targetProviderInstanceId = wirePending.instanceId,
-                targetProviderLabel = opt?.provider?.takeIf { it.isNotBlank() } ?: wirePending.instanceId,
+                targetProviderLabel = opt?.accountFor(wirePending.instanceId)?.provider?.takeIf { it.isNotBlank() } ?: wirePending.instanceId,
                 runId = activeRunId,
             )
         }
@@ -251,12 +259,23 @@ internal object LiveGoatBotModelSelection {
                 targetModelId = nextProfile.modelId,
                 targetModelLabel = opt?.label?.takeIf { it.isNotBlank() } ?: nextProfile.modelId,
                 targetProviderInstanceId = nextProfile.instanceId,
-                targetProviderLabel = opt?.provider?.takeIf { it.isNotBlank() } ?: nextProfile.instanceId,
+                targetProviderLabel = opt?.accountFor(nextProfile.instanceId)?.provider?.takeIf { it.isNotBlank() } ?: nextProfile.instanceId,
                 runId = activeRunId,
             )
         }
 
         return null
+    }
+
+    /**
+     * The one account that has [modelId], when the chosen account belongs to another provider: a switch from Claude to a Codex
+     * model can still carry the old account. Another account of the same provider is never taken; it has its own sign-in and limits.
+     * Only for a switch: with a model of [current] the person kept the model, and "default" names a different model per provider.
+     */
+    private fun otherProviderOf(instanceId: String, modelId: String, available: List<ComposerModelOption>, current: Set<String>): ComposerModelOption? {
+        if (modelId in current || modelId.equals("default", ignoreCase = true)) return null
+        val driver = available.firstOrNull { it.providerInstanceId == instanceId }?.providerDriver ?: return null
+        return available.filter { it.id == modelId }.singleOrNull()?.takeIf { it.providerDriver != null && it.providerDriver != driver }
     }
 
     suspend fun performSelectModel(
@@ -274,6 +293,8 @@ internal object LiveGoatBotModelSelection {
         onSetOverride: (PendingBotModelOverride) -> Unit,
         onClearOverrideIfGeneration: (Long) -> Unit,
         onSetDeferred: (PendingBotDeferredSwitch?) -> Unit,
+        pendingOverride: PendingBotModelOverride?,
+        relayedModeRefusal: () -> String,
         buildResult: (LiveBotProfile?) -> si.goat.mobile.features.bots.chat.GoatBotFullSnapshot,
     ): M4CResult<si.goat.mobile.features.bots.chat.GoatBotFullSnapshot> {
         val transport = route.transportEnvId
@@ -283,9 +304,15 @@ internal object LiveGoatBotModelSelection {
             return M4CResult.Failure(M4CServiceError.ValidationFailed("Choose an available model."))
         }
         val requestedInst = selection.providerInstanceId?.takeIf { it.isNotBlank() }
-        val matching = available.filter { it.id == modelId }
-        val resolvedOption = ComposerModelOption.resolve(available, modelId, requestedInst)
-            ?: if (!modelId.equals("default", ignoreCase = true) && matching.size == 1) matching.single() else null
+        val resolvedOption = if (requestedInst != null) {
+            val current = setOfNotNull(
+                (profile?.parsedModel ?: parseBotModelSelectionJson(profile?.modelJson))?.modelId,
+                rawTid?.let { runtime.frames.threadModels.current(HostScopedThreadId.format(route.effectiveEnvId, it)).modelId },
+            )
+            selection.optionIn(available) ?: otherProviderOf(requestedInst, modelId, available, current)
+        } else {
+            ComposerModelOption.resolve(available, modelId)
+        }
         val inst = resolvedOption?.providerInstanceId?.takeIf { it.isNotBlank() }
             ?: route.targetNodeId?.let { runtime.frames.usageAndCatalog.providerInstanceId(it, modelId, requestedInst) }
             ?: runtime.frames.usageAndCatalog.providerInstanceId(transport, modelId, requestedInst)
@@ -313,6 +340,13 @@ internal object LiveGoatBotModelSelection {
         val preRpcProfileJson = profile?.modelJson
         val preRpcThreadModel = scopedKey?.let { runtime.frames.threadModels.current(it) }
         val preRpcThreadSig = threadModelSignature(preRpcThreadModel)
+        val mode = LiveGoatBotRuntimeMode.plan(
+            requested = selection.runtimeMode,
+            current = LiveGoatBotRuntimeMode.current(isPrimarySessionThread, profile, preRpcThreadModel?.takeIf { it.modelId.isNotBlank() }),
+            pending = pendingOverride?.takeIf { it.scopedThreadKey == scopedKey }?.selection?.runtimeMode,
+        )
+        // The host takes a model change only for a computer behind this one (phone_roster.rs model_change).
+        if (mode.changed && route.isRemoteHub) return M4CResult.Failure(M4CServiceError.ValidationFailed(relayedModeRefusal()))
         val runningBefore = isActiveRun(scopedKey, runtime)
         val currentThreadInst = preRpcThreadModel?.providerInstanceId?.trim()?.takeIf { it.isNotEmpty() }
             ?: profile?.parsedModel?.instanceId?.trim()?.takeIf { it.isNotEmpty() }
@@ -323,6 +357,7 @@ internal object LiveGoatBotModelSelection {
             val changeParams = JSONObject()
                 .put("threadId", rawTid)
                 .put("modelSelection", modelObj)
+                .apply { if (mode.changed) put("runtimeMode", mode.mode.wireValue) }
                 .withRoute(route, runtime, includeExpectedPoolOwner = false)
             return when (val res = runtime.performCanonicalRpc(transport, LiveGoatCoreClient.METHOD_CHANGE_THREAD, changeParams, freshCid())) {
                 is CoreValueResult.Failure -> {
@@ -352,9 +387,13 @@ internal object LiveGoatBotModelSelection {
                         effort = effectiveEffort,
                         mode = selection.mode,
                         providerInstanceId = inst,
+                        runtimeMode = mode.mode.englishLabel,
                     )
                     if (scopedKey != null) {
-                        runtime.frames.threadModels.apply(scopedKey, JSONObject().put("modelSelection", modelObj))
+                        runtime.frames.threadModels.apply(
+                            scopedKey,
+                            JSONObject().put("modelSelection", modelObj).put("runtimeMode", mode.mode.wireValue),
+                        )
                     }
                     onSetOverride(
                         PendingBotModelOverride(
@@ -373,6 +412,7 @@ internal object LiveGoatBotModelSelection {
         }
 
         val params = JSONObject().put("botId", botKey).put("defaultModelSelection", modelObj)
+            .apply { if (mode.changed) put("runtimeMode", mode.mode.wireValue) }
             .withRoute(route, runtime, includeExpectedPoolOwner = route.isRemoteHub)
 
         return when (val res = runtime.performCanonicalRpc(transport, "update_bot", params, freshCid())) {
@@ -412,6 +452,7 @@ internal object LiveGoatBotModelSelection {
                     effort = effectiveEffort,
                     mode = selection.mode,
                     providerInstanceId = effectiveInst,
+                    runtimeMode = mode.mode.englishLabel,
                 )
                 // Store PRE-RPC `preRpcProfileJson` as baseline so refreshes before async `bot_changed`
                 // arrives keep the optimistic pick instead of snapping back immediately!
@@ -424,6 +465,7 @@ internal object LiveGoatBotModelSelection {
                         baselineThreadModelSignature = preRpcThreadSig,
                         isPrimarySessionThread = true,
                         scopedThreadKey = scopedKey,
+                        baselineRuntimeMode = profile?.runtimeMode,
                     ),
                 )
 

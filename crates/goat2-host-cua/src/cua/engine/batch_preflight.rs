@@ -7,7 +7,10 @@ impl CuaAppEngine {
         &self,
         calls: &[(AppCallCtx, AppMethod, Value)],
     ) -> Option<Vec<(u64, AppError)>> {
-        if calls.len() < 2 {
+        let step_batch = calls
+            .iter()
+            .any(|(_, _, args)| crate::screen::app_port::is_step_batch(args));
+        if calls.is_empty() || (calls.len() < 2 && !step_batch) {
             return None;
         }
         let earliest_deadline = calls
@@ -31,6 +34,26 @@ impl CuaAppEngine {
             );
         }
 
+        // An anchored target becomes the one element it means, or refuses the whole group.
+        let mut resolved = Vec::with_capacity(calls.len());
+        for (at, (ctx, method, args)) in calls.iter().enumerate() {
+            match self.resolve_anchored_target(inner, ctx, args) {
+                Ok(anchored) => {
+                    let args = anchored.unwrap_or_else(|| args.clone());
+                    resolved.push((ctx.clone(), *method, args));
+                }
+                Err(error) => return Some(refuse_group(calls, at, error)),
+            }
+        }
+        let calls = resolved.as_slice();
+        if step_batch
+            && let Some((at, error)) = self
+                .unsafe_batch_step(inner, calls)
+                .or_else(|| self.unsendable_batch_step(inner, calls))
+        {
+            return Some(refuse_group(calls, at, error));
+        }
+
         let strict_guards = self.strict_input_guards();
         // First ensure each bound window exists and sync its `strict_input_guards` policy, then
         // inspect ALL browser-surface batch members atomically (`DF-410`, `DF-411`).
@@ -41,6 +64,7 @@ impl CuaAppEngine {
             let tool_name = match method {
                 AppMethod::InvokeMenu => "invoke_menu",
                 AppMethod::SelectText => "select_text",
+                AppMethod::SelectOption => "select_option",
                 AppMethod::Hover => "move_cursor",
                 other => match input_tool(*other) {
                     Some(t) => t,
@@ -95,26 +119,7 @@ impl CuaAppEngine {
                 &batch_members,
                 &resolve_batch,
             ) {
-                let halted = calls[idx].0.call_id;
-                return Some(
-                    calls
-                        .iter()
-                        .enumerate()
-                        .map(|(i, (c, _, _))| {
-                            if i == idx {
-                                (c.call_id, err.clone())
-                            } else {
-                                let sib = fail(
-                                    "not_run",
-                                    format!(
-                                        "Call {halted} in this cell failed, so this call did not run. Observe in a new cell before acting again."
-                                    ),
-                                );
-                                (c.call_id, app_error(&sib))
-                            }
-                        })
-                        .collect(),
-                );
+                return Some(refuse_group(calls, idx, err));
             }
         }
 
@@ -316,4 +321,102 @@ impl CuaAppEngine {
         }
         None
     }
+
+    /// The first app.batch step that may not run in a batch at all, and why.
+    fn unsafe_batch_step(
+        &self,
+        inner: &Inner,
+        calls: &[(AppCallCtx, AppMethod, Value)],
+    ) -> Option<(usize, AppError)> {
+        use super::action_batch::plan::{Exclusion, exclusion_of, resolve_ref, step_args};
+        calls
+            .iter()
+            .enumerate()
+            .find_map(|(at, (ctx, method, raw))| {
+                let args = step_args(raw);
+                let bound = Self::bound_key(ctx).and_then(|key| inner.bound.get(&key));
+                let index = inner.observations.get(&ctx.thread).map(|seen| &seen.index);
+                let element = bound.and_then(|bound| {
+                    let named = args.get("elementRef").and_then(Value::as_object)?;
+                    let token = resolve_ref(index, named, bound)?;
+                    bound.elements_by_token.as_ref()?.get(&token)
+                });
+                let lease = bound.is_some_and(|bound| {
+                    inner.foreground_window_leases.contains(&(
+                        ctx.thread.clone(),
+                        ctx.run_id.clone(),
+                        bound.window_id,
+                    ))
+                });
+                match exclusion_of(*method, &args, element, lease) {
+                    Some(Exclusion::Unsafe(why)) => Some((at, why.refusal())),
+                    Some(Exclusion::OneByOne) | None => None,
+                }
+            })
+    }
+
+    /// The first app.batch step that would be refused at its turn, and why. All steps are prepared in
+    /// order on one copy of the window, so a later step is judged after the ones before it.
+    fn unsendable_batch_step(
+        &self,
+        inner: &Inner,
+        calls: &[(AppCallCtx, AppMethod, Value)],
+    ) -> Option<(usize, AppError)> {
+        let (first, _, _) = calls.first()?;
+        let not_bound = || Some((0, super::errors_redaction::not_bound()));
+        let Some(key) = Self::bound_key(first) else {
+            return not_bound();
+        };
+        let Some(bound) = inner.bound.get(&key) else {
+            return not_bound();
+        };
+        let mut scratch = bound.clone();
+        scratch.apply_input_guard_policy(Some(self.strict_input_guards()));
+        let index = inner
+            .observations
+            .get(&first.thread)
+            .map(|seen| &seen.index);
+        let version = inner
+            .driver
+            .as_ref()
+            .map_or(crate::cua::pin::DRIVER_VERSION, CuaDriver::version);
+        calls.iter().enumerate().find_map(|(at, (_, method, raw))| {
+            super::action_batch::plan::prepare_step(
+                *method,
+                raw,
+                &mut scratch,
+                index,
+                None,
+                version,
+            )
+            .err()
+            .map(|error| (at, error))
+        })
+    }
+}
+
+/// One refusal for a whole group: the member at fault with its reason, the others as not run.
+fn refuse_group(
+    calls: &[(AppCallCtx, AppMethod, Value)],
+    at: usize,
+    error: AppError,
+) -> Vec<(u64, AppError)> {
+    let halted = calls[at].0.call_id;
+    let mut error = Some(error);
+    calls
+        .iter()
+        .enumerate()
+        .map(|(i, (ctx, _, _))| {
+            let refusal = if i == at { error.take() } else { None };
+            let refusal = refusal.unwrap_or_else(|| {
+                app_error(&fail(
+                    "not_run",
+                    format!(
+                        "Call {halted} in this cell failed, so this call did not run. Observe in a new cell before acting again."
+                    ),
+                ))
+            });
+            (ctx.call_id, refusal)
+        })
+        .collect()
 }

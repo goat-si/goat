@@ -14,6 +14,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowToast
 import si.goat.mobile.DemoLaunch
 import si.goat.mobile.app.MainActivity
 import si.goat.mobile.core.auth.CoreActionResult
@@ -130,9 +131,10 @@ class NewTaskCapabilityEntryRobolectricTest {
         val client = RecordingClient(supportsNewTaskCatalog = false, rejection = "Thread creation denied")
         val before = client.workspace.value.threads.size
         launchShell("w411dp-h891dp-xhdpi", client) {
+            ShadowToast.reset()
             ui.click("Threads")
             ui.click("New thread")
-            ui.assertShows("Thread creation denied")
+            assertEquals("Thread creation denied", ShadowToast.getTextOfLatestToast())
             assertEquals(1, client.createThreadCalls)
             assertEquals(before, client.workspace.value.threads.size)
             assertTrue(ui.enabledStates("Choose project").isEmpty())

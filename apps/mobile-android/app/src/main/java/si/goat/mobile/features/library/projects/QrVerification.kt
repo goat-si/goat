@@ -141,12 +141,12 @@ object QrVerification {
     }
 
     fun approvalReason(payload: ApproveQrPayload): String = when (payload) {
-        is ApproveQrPayload.MeshJoin -> "Approve new computer joining your GOAT 2 mesh"
-        is ApproveQrPayload.TempWeb -> "Approve read-only temporary web session on GOAT 2"
+        is ApproveQrPayload.MeshJoin -> "Approve new computer joining your GOAT2 mesh"
+        is ApproveQrPayload.TempWeb -> "Approve read-only temporary web session on GOAT2"
     }
 
     /** QrApprovalSheet.tsx:397, the biometric reason for the one-time key pin. */
-    const val BIND_REASON = "Confirm your biometric approval key for GOAT 2"
+    const val BIND_REASON = "Confirm your biometric approval key for GOAT2"
 
     /** QrApprovalSheet.tsx:701. */
     const val BIND_TITLE = "Bind phone approval key"

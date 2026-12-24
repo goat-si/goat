@@ -48,6 +48,8 @@ fn import_of(snapshot: &WebhookGatewaySnapshot) -> StagedWebhookImport {
         scheme: snapshot.endpoint.scheme,
         timestamp_in_signed_payload: snapshot.endpoint.timestamp_in_signed_payload,
         sealed_secret: sealed(),
+        public_route: None,
+        sealed_url_secret: snapshot.endpoint.url_secret.as_ref().map(|_| sealed()),
         replay_nonces: snapshot.replay_nonces.clone(),
         outbox: snapshot.outbox.clone(),
     }
@@ -125,10 +127,10 @@ fn staged_transfer_is_quarantined_until_activation_and_keeps_72h_replay() {
 
     // Step 1: endpoint + nonces together. The staged outbox row is still invisible.
     b_store
-        .activate_staged_webhook("t1", "wh-gh", &secret)
+        .activate_staged_webhook("t1", "wh-gh", &secret, None, None)
         .unwrap();
     b_store
-        .activate_staged_webhook("t1", "wh-gh", &secret)
+        .activate_staged_webhook("t1", "wh-gh", &secret, None, None)
         .expect("activation is idempotent");
     assert!(b_store.pending_webhooks(64).unwrap().is_empty());
     // Fenced until promotion: a fresh delivery is a retryable 503, never stored.
@@ -328,7 +330,7 @@ fn rollback_and_abort_only_touch_their_own_generation() {
         .stage_webhook_transfer("t-g", &import_of(&snapshot), START_MS)
         .unwrap();
     b_store
-        .activate_staged_webhook("t-g", "wh-g", &secret)
+        .activate_staged_webhook("t-g", "wh-g", &secret, None, None)
         .unwrap();
     // Another transfer cannot activate or roll back over this generation.
     assert!(
@@ -366,6 +368,8 @@ fn staging_refuses_a_config_the_gateway_would_not_load() {
         scheme: crate::gateway::webhooks::WebhookAuthScheme::GitHub,
         timestamp_in_signed_payload: false,
         sealed_secret: sealed(),
+        public_route: None,
+        sealed_url_secret: None,
         replay_nonces: Vec::new(),
         outbox: Vec::new(),
     };
@@ -537,7 +541,7 @@ fn transfer_keeps_every_auth_scheme() {
             scheme
         );
         b_store
-            .activate_staged_webhook("t-s", "wh-s", &secret)
+            .activate_staged_webhook("t-s", "wh-s", &secret, None, None)
             .unwrap();
         b_store.promote_webhook_outbox_staging("t-s").unwrap();
         assert_eq!(
@@ -589,4 +593,74 @@ fn a_secret_less_sync_uses_the_stored_secret_of_an_uncached_endpoint() {
     let stored = store.load_webhook_endpoint("wh-s").unwrap().unwrap();
     assert!(stored.config.held);
     assert_eq!(stored.secret.as_bytes(), b"stored-only");
+}
+
+#[test]
+fn a_declared_url_secret_moves_with_the_webhook() {
+    use crate::gateway::webhooks::WebhookUrlSecret;
+    let secret_files = |dir: &std::path::Path| {
+        std::fs::read_dir(dir.join("gateway.sqlite-secrets"))
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .contains("webhook-")
+            })
+            .count()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let now = Arc::new(AtomicU64::new(START_MS));
+    let (a_dir, b_dir) = (dir.path().join("a"), dir.path().join("b"));
+    let a_store = Arc::new(GatewayStore::open(a_dir.join("gateway.sqlite")).unwrap());
+    let b_store = GatewayStore::open(b_dir.join("gateway.sqlite")).unwrap();
+    let a = WebhookIngressGateway::with_store(clock(&now), a_store.clone()).unwrap();
+    let secret = WebhookSecret::new(b"transfer-secret".to_vec()).unwrap();
+    let url_secret = WebhookUrlSecret::new("transfer-url-secret-01").unwrap();
+    a.register_endpoint(
+        WebhookEndpoint::github("wh-u", secret.clone()).with_url_secret(Some(url_secret.clone())),
+    )
+    .unwrap();
+    let snapshot = a_store.snapshot_webhook("wh-u", START_MS).unwrap().unwrap();
+    let mut import = import_of(&snapshot);
+    // A copy that lost the sealed value can not be staged, so the target never goes live without the check.
+    let sealed_url_secret = import.sealed_url_secret.take();
+    assert!(sealed_url_secret.is_some());
+    assert!(
+        b_store
+            .stage_webhook_transfer("t-u", &import, START_MS)
+            .is_err()
+    );
+    import.sealed_url_secret = sealed_url_secret;
+    b_store
+        .stage_webhook_transfer("t-u", &import, START_MS)
+        .unwrap();
+    assert!(
+        b_store.staged_webhook_transfer("t-u").unwrap()[0]
+            .sealed_url_secret
+            .is_some()
+    );
+    assert!(
+        b_store
+            .activate_staged_webhook("t-u", "wh-u", &secret, None, None)
+            .is_err()
+    );
+    for _ in 0..2 {
+        b_store
+            .activate_staged_webhook("t-u", "wh-u", &secret, Some(&url_secret), None)
+            .unwrap();
+    }
+    assert_eq!(
+        secret_files(&b_dir),
+        2,
+        "a repeated activation leaves no spare files"
+    );
+    b_store.promote_webhook_outbox_staging("t-u").unwrap();
+    let live = b_store.load_webhook_endpoint("wh-u").unwrap().unwrap();
+    assert!(live.config.url_secret_required);
+    assert_eq!(live.url_secret.unwrap().expose(), "transfer-url-secret-01");
+    a_store.fence_webhook_for_export("wh-u", "t-u").unwrap();
+    a_store.retire_exported_webhook("wh-u", "t-u").unwrap();
+    assert_eq!(secret_files(&a_dir), 0);
 }

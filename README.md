@@ -6,20 +6,23 @@
 </p>
 
 <p align="center">
-  <strong><a href="https://github.com/goat-si/goat2-releases/releases">Download Nightly</a></strong> ·
-  <a href="https://trygoat.ai">Join the Stable 1.0 waitlist</a> ·
+  <strong><a href="https://trygoat.ai/download/">Download Nightly</a></strong> ·
+  <a href="https://trygoat.ai/how-it-works/">How it works</a> ·
+  <a href="https://trygoat.ai/download/#waitlist">Get 1.0 news</a> ·
   <a href="#headless-server">Install a server</a> ·
   <a href="https://nightly.app.trygoat.ai">Web Nightly (restricted)</a> ·
   <a href="#architecture">Architecture</a>
 </p>
 
-**GOAT 2** is an open-source, bot-first Agentic Development Environment (ADE). A standalone Rust host runs your coding agents on the machine you choose. You can start a task on your laptop, send the tests to a Linux server, and review the result from your phone.
+**You sleep, GOAT works.** Claude Code, Codex and your other agents work on your own computers through the night and notify you when they need an answer or finish.
 
-Stay in one conversation while your bot delegates work. Child threads fold under the parent and report back when they finish. Each [runtime stamp](./packages/runtime-stamp) records the model, machine, permissions and workspace at the start of a run, plus the CLI version and account details when available.
+**GOAT 2** is a free, open-source, bot-first Agentic Development Environment (ADE). A standalone Rust host runs your coding agents on the machine you choose. You can start a task on your laptop, send the tests to a Linux server, and review the result from your phone.
+
+Stay in one conversation while your bot delegates work. Child threads fold under the parent and report back when they finish. Each thread's log keeps its model and permission settings, and every later change to them, on the machine that runs the thread.
 
 ## Start with Nightly
 
-Nightly builds are available now for macOS, Windows, and Linux. [Get the desktop app](https://github.com/goat-si/goat2-releases/releases) or [browse downloads](https://trygoat.ai/download/). [Join the Stable 1.0 waitlist](https://trygoat.ai) for release news.
+Nightly builds are available now for macOS, Windows, and Linux, with iPhone and Android betas beside them. The [download page](https://trygoat.ai/download/) picks the file for your device and lists every other one. All files are also on [GitHub](https://github.com/goat-si/goat2-releases/releases). [Sign up for 1.0 news](https://trygoat.ai/download/#waitlist) if you would rather wait.
 
 1. **Sign in to your agent.** Install a supported CLI such as Codex or Claude Code and sign in on the machine where you want it to work.
 2. **Open GOAT 2 (Nightly).** Give the [main bot](./docs/user-guides/bots-and-threads.md) a task in your project. Try “Find where we decide which requests to retry. Show me the tests before changing anything.”
@@ -68,14 +71,16 @@ Each machine runs [`goat2-host`](./crates/goat2-host) independently of the windo
   </picture>
 </p>
 
-The 64 Rust crates in [`crates/`](./crates) form a directed acyclic graph across layers 0 through 9. The [layer checker](./scripts/check-layers.py) enforces dependency direction and explicit same-layer exceptions. The [Rust workspace](./Cargo.toml) also includes a [mobile bridge](./apps/mobile/modules/goat-pen-rs).
+The 75 Rust crates in [`crates/`](./crates) form a directed acyclic graph across layers 0 through 9. The [layer checker](./scripts/check-layers.py) enforces dependency direction and explicit same-layer exceptions.
 
 | Client | What runs there |
 |---|---|
 | [Desktop](./apps/desktop) | A thin Electron shell provides windows, the tray and native integration for the [React UI](./apps/web). |
 | [Web](./apps/web) | The browser connects to the host over [WebSocket](./docs/structure/30_wire.md) for live threads and controls. |
-| [Mobile](./apps/mobile) | The Expo companion for iOS and Android calls the Rust client core through UniFFI ([`goat2-client-ffi`](./crates/goat2-client-ffi)). It connects over Pen 2. The [transport protocol](./crates/goat2-mobile-transport) defines QUIC, but the [current client](./apps/mobile/src/connection/transportNegotiation.ts) does not offer it. |
+| [iOS](./apps/mobile-ios) and [Android](./apps/mobile-android) | The native SwiftUI and Jetpack Compose apps call the Rust client core through UniFFI ([`goat2-client-ffi`](./crates/goat2-client-ffi)) and connect over Pen 2. |
 | [Chrome](./apps/chrome-extension) | The Manifest V3 extension connects selected tabs through Native Messaging. The bridge opens no TCP port. |
+
+The earlier React Native app (`apps/mobile`) was retired on 2026-12-23. Its source stays on branch [`archive/rn-mobile-legacy`](https://github.com/goat-si/goat/tree/archive/rn-mobile-legacy), tag `archive-rn-mobile-legacy-20261223`.
 
 ### Connect machines with Pen 2
 
@@ -143,9 +148,8 @@ The [host](./crates/goat2-host) brings together the [wire contracts](./crates/go
 | [`packages/secret-redaction`](./packages/secret-redaction) | Shared secret redaction ruleset (`rules.json`) |
 | [`packages/usage-model`](./packages/usage-model) | Token and cost usage models |
 | [`packages/shared`](./packages/shared) | `@goat2/shared`: shared helpers (Markdown pipeline, themes, relay auth, usage) |
-| [`packages/client-runtime`](./packages/client-runtime) | `@goat2/client-runtime`: shared connection, authorization and session APIs for web and mobile |
 | [`packages/pen-protocol`](./packages/pen-protocol) | `@goat2/pen-protocol`: Pen wire and client (Noise, relay, tunnel) |
-| [`packages/goat2-client`](./packages/goat2-client) | `@goat2/client` shared client logic |
+| [`packages/goat2-client`](./packages/goat2-client) | `@goat2/client`: the web and desktop client core (pure TypeScript); the native apps use `crates/goat2-client-core` |
 
 See [`native/`](./native) for terminal integration, [`scripts/`](./scripts) for builds and checks, and the [structure index](./docs/structure/README.md) for a guided tour.
 
@@ -199,6 +203,8 @@ pnpm check:ratchets                  # Enforce repository size, layer, and quali
 pnpm --filter @goat2/web test        # Run web unit tests (Vitest)
 cargo test --workspace --locked      # Run all Rust workspace tests
 ```
+
+Do not introduce new god files (multi-thousand-line monoliths); keep new modules cohesive within `pnpm check:ratchets`. Existing ~1,000-line files are readable as-is and do not need mechanical splitting.
 
 <details>
 <summary>Looking for GOAT 1?</summary>

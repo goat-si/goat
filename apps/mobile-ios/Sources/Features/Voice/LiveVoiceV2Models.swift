@@ -4,6 +4,8 @@ import Foundation
 
 public enum LiveVoiceV2Transport: String, Codable, Sendable, Equatable, Hashable, CaseIterable {
     case codexWebrtc = "codex_webrtc", openaiWebrtc = "openai_webrtc", geminiPcm = "gemini_pcm", xaiPcm = "xai_pcm", localStt = "local_stt"
+    /// The sound goes straight between the phone and the provider.
+    public var isWebRTC: Bool { self == .codexWebrtc || self == .openaiWebrtc }
 }
 public enum LiveVoiceV2Provider: String, Codable, Sendable, Equatable, Hashable, CaseIterable { case codex, openai, gemini, xai, elevenlabs, local }
 public enum LiveVoiceV2Scope: String, Codable, Sendable, Equatable, Hashable, CaseIterable { case thread, bot, project, host }
@@ -55,6 +57,8 @@ public struct LiveVoiceV2Capabilities: Sendable, Equatable {
     }
 
     public var isUsable: Bool { unavailableReason == nil && !transports.isEmpty }
+    /// Every connection this computer offers is WebRTC (ChatGPT sign-in or an OpenAI key).
+    public var needsWebRTC: Bool { isUsable && transports.allSatisfy(\.isWebRTC) }
     public func supportsTransport(_ transport: LiveVoiceV2Transport) -> Bool { unavailableReason == nil && transports.contains(transport) }
 }
 
@@ -95,6 +99,14 @@ public enum LiveVoiceV2Media: Sendable, Equatable {
         switch self {
         case .geminiPcm, .xaiPcm, .localStt: return true
         case .codexWebrtc, .openaiWebrtc: return false
+        }
+    }
+
+    /// The SDP answer of a WebRTC connection, when it is the one that was asked for.
+    func answer(for transport: LiveVoiceV2Transport) -> String? {
+        switch (self, transport) {
+        case (.codexWebrtc(let answer), .codexWebrtc), (.openaiWebrtc(let answer), .openaiWebrtc): return answer
+        default: return nil
         }
     }
 
@@ -278,12 +290,14 @@ public enum LiveVoiceV2ClientControl: Sendable, Equatable {
     case playback(outputGeneration: String, heardMs: UInt32)
     case resync(afterSeq: UInt32)
     case stop
+    case providerEvent(LiveVoiceV2ProviderEvent)
 
     var wireKind: String {
         switch self {
         case .typedInput: return "typed_input"; case .saveSummary: return "save_summary"; case .interrupt: return "interrupt"
         case .selectScope: return "select_scope"; case .propose: return "propose"; case .decide: return "decide"
         case .cancelJob: return "cancel_job"; case .playback: return "playback"; case .resync: return "resync"; case .stop: return "stop"
+        case .providerEvent: return "provider_event"
         }
     }
 
@@ -299,6 +313,7 @@ public enum LiveVoiceV2ClientControl: Sendable, Equatable {
         case .playback(let outputGeneration, let heardMs): return ["outputGeneration": outputGeneration, "heardMs": Int(heardMs)]
         case .resync(let afterSeq): return ["afterSeq": Int(afterSeq)]
         case .stop: return [:]
+        case .providerEvent(let event): return event.wireArgs
         }
     }
 }
@@ -327,6 +342,7 @@ public enum LiveVoiceV2SessionPhase: String, Sendable, Equatable, Hashable, Case
 public enum LiveVoiceErrorCause: String, Sendable, Equatable, Hashable {
     case micDenied = "mic_denied", micBusy = "mic_busy", hostOffline = "host_offline", disconnected, limit
     case hostOutdated = "host_outdated", notAllowed = "not_allowed", setupNeeded = "setup_needed", startFailed = "start_failed"
+    case connectionUnsupported = "connection_unsupported"
 
     public enum RecoveryAction: String, Sendable, Equatable { case retry, reconnect, openSettings, configureProvider, close }
 
@@ -341,6 +357,7 @@ public enum LiveVoiceErrorCause: String, Sendable, Equatable, Hashable {
         case .notAllowed: return "This device isn't allowed to use voice on that computer."
         case .setupNeeded: return "No Live Voice provider is configured on this computer. Add an API key (ElevenLabs, OpenAI, Gemini, or Grok) or install a local speech model."
         case .startFailed: return "Couldn't start the live voice session."
+        case .connectionUnsupported: return BotL10n.callNeedsOtherProvider(Locale(identifier: "en"))
         }
     }
 
@@ -349,7 +366,7 @@ public enum LiveVoiceErrorCause: String, Sendable, Equatable, Hashable {
         case .micDenied: return .openSettings
         case .micBusy, .hostOffline, .limit, .startFailed: return .retry
         case .disconnected: return .reconnect
-        case .setupNeeded: return .configureProvider
+        case .setupNeeded, .connectionUnsupported: return .configureProvider
         case .hostOutdated, .notAllowed: return .close
         }
     }

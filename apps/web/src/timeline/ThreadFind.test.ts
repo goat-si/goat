@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { item, line } from "../host/fakeHost.ts";
-import { projectGoat2Thread } from "./projectThread.ts";
+import { projectGoat2Thread } from "./testing/projectGoat2Thread.ts";
 import { findProjectedMatches } from "./ThreadFind.tsx";
 
 const time = "2026-11-28T01:00:00.000Z";

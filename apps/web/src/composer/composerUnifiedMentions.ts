@@ -1,8 +1,11 @@
+import { botMentionAliases } from "@goat2/client/bot-address";
 import { cardProjectLabel } from "@goat2/contracts-rs";
-import { webT } from "../i18n/index.ts";
+import { webT, type WebLocale } from "../i18n/index.ts";
 // Unified `@` mention assembly bridging GOAT 2's pure ranking & section engines with live composer sources:
 // Skills + Computer Use Apps/Windows + Open Browser Tabs + Workspace Files + Threads + Models.
 import type {
+  BotFace,
+  BotProfile,
   GlobalSkillEntry,
   MachineRef,
   ServerProviderEntry,
@@ -52,6 +55,19 @@ export interface UnifiedCapabilityItem {
   readonly category: "Capabilities" | "Recent";
   readonly capability: "browser" | "computer-use" | "phone";
   readonly label: "Browser" | "Computer" | "Phone";
+  readonly description: string;
+}
+
+export interface UnifiedBotItem {
+  readonly id: string;
+  readonly kind: "bot";
+  readonly category: "Bots" | "Recent";
+  readonly botId: string;
+  /** The bot's session thread. */
+  readonly threadId: string;
+  readonly main: boolean;
+  readonly face: BotFace;
+  readonly label: string;
   readonly description: string;
 }
 
@@ -161,6 +177,7 @@ export type UnifiedAtSkillItem = Omit<ComposerSkillTriggerItem, "category"> & {
 };
 
 export type UnifiedMentionItem =
+  | UnifiedBotItem
   | UnifiedCapabilityItem
   | UnifiedPathItem
   | UnifiedTabItem
@@ -173,6 +190,7 @@ export type UnifiedMentionItem =
   | UnifiedAtSkillItem;
 
 type CandidatePayload =
+  | { readonly itemType: "bot"; readonly item: UnifiedBotItem }
   | { readonly itemType: "capability"; readonly item: UnifiedCapabilityItem }
   | { readonly itemType: "path"; readonly item: UnifiedPathItem }
   | { readonly itemType: "tab"; readonly item: UnifiedTabItem }
@@ -221,6 +239,8 @@ const UNIFIED_CAPABILITY_CANDIDATES: ReadonlyArray<{
 ];
 
 export interface BuildUnifiedAtMentionItemsInput {
+  /** The language of the item descriptions (the page locale when absent). */
+  readonly locale?: WebLocale | undefined;
   readonly rawQuery: string;
   readonly cwd: string | null;
   readonly threadId: string | null;
@@ -228,6 +248,8 @@ export interface BuildUnifiedAtMentionItemsInput {
   readonly pathSearchTarget?: ComposerPathSearchTarget | null | undefined;
   readonly browserTabs: Readonly<Record<string, Goat2BrowserTab>> | null | undefined;
   readonly cards: Readonly<Record<string, ThreadCard>> | null | undefined;
+  /** The bots a message here can reach (host/botIdentity.ts reachableBots). */
+  readonly bots?: ReadonlyArray<BotProfile> | undefined;
   readonly searchedThreads?: ReadonlyArray<PaletteThreadSearchMatch> | undefined;
   readonly providers: ReadonlyArray<ServerProviderEntry> | null | undefined;
   readonly catalogSkills: ReadonlyArray<ComposerSkillEntry> | null | undefined;
@@ -267,13 +289,13 @@ function isCuAppPayload(value: unknown): value is CuApp {
   );
 }
 
-function appItemFromCuApp(app: CuApp, category: "Apps" | "Recent"): UnifiedAppItem {
+function appItemFromCuApp(app: CuApp, category: "Apps" | "Recent", locale: WebLocale | undefined): UnifiedAppItem {
   const displayName = app.localizedName?.trim() || app.name;
   const secondaryParts: string[] = [];
   if (app.localizedName?.trim() && app.localizedName.trim() !== app.name) {
     secondaryParts.push(app.name);
   }
-  secondaryParts.push(webT(app.running ? "settings.machines.card.running" : "providers.badge.installed"));
+  secondaryParts.push(webT(app.running ? "settings.machines.card.running" : "providers.badge.installed", undefined, locale));
   return {
     id: `app:${app.bundleId}`,
     kind: "app",
@@ -489,6 +511,34 @@ export function buildUnifiedAtMentionItems(
     }
   }
 
+  for (const bot of input.bots ?? []) {
+    const name = bot.name.trim() || bot.botId;
+    const purpose = bot.purpose.trim();
+    candidates.push({
+      id: `bot:${bot.botId}`,
+      kind: "bot",
+      primary: name,
+      // "@GOAT에게" still finds GOAT.
+      aliases: botMentionAliases(parsed.query, name, bot.botId),
+      ...(purpose ? { secondary: [{ text: purpose, weight: SECONDARY_WEIGHT_DESCRIPTION }] } : {}),
+      label: name,
+      data: {
+        itemType: "bot",
+        item: {
+          id: `bot:${bot.botId}`,
+          kind: "bot",
+          category: "Bots",
+          botId: bot.botId,
+          threadId: bot.sessionThreadId,
+          main: bot.role === "main",
+          face: bot.face,
+          label: name,
+          description: purpose,
+        },
+      },
+    });
+  }
+
   const threadKey = (host: string | undefined, id: string) => host ? `${host}:${id}` : `local:${id}`;
   const activeParts = input.threadId ? threadKeyParts(input.threadId) : null;
   const activeRawThreadId = activeParts?.threadId ?? input.threadId;
@@ -520,7 +570,7 @@ export function buildUnifiedAtMentionItems(
         ...(card.machine ? { host: card.machine.nodeId, machine: card.machine } : {}),
         title,
         label: title,
-        description: card.machine ? webT("composer.threadMachine", { machine: card.machine.name.trim() || card.machine.nodeId }) : cwdBase || webT("composer.thread"),
+        description: card.machine ? webT("composer.threadMachine", { machine: card.machine.name.trim() || card.machine.nodeId }, input.locale) : cwdBase || webT("composer.thread", undefined, input.locale),
       };
       const updatedMs = card.updatedAt ? Date.parse(card.updatedAt) : NaN;
       const inCurrentProject = Boolean(
@@ -554,7 +604,7 @@ export function buildUnifiedAtMentionItems(
       threadId: match.threadId,
       ...(match.host ? { host: match.host, machine: { nodeId: match.host, name: hostLabel || match.host } } : {}),
       title, label: title,
-      description: hostLabel ? webT("composer.threadMachine", { machine: hostLabel }) : webT("composer.thread"),
+      description: hostLabel ? webT("composer.threadMachine", { machine: hostLabel }, input.locale) : webT("composer.thread", undefined, input.locale),
     };
     const updatedMs = Date.parse(match.updatedAt);
     const activeProjectId = input.threadId ? input.cards?.[input.threadId]?.projectId : null;
@@ -656,10 +706,13 @@ export function buildUnifiedAtMentionItems(
       const payload = entry.ranked.candidate.data;
       if (!payload) continue;
       if (isCuAppPayload(payload)) {
-        out.push(appItemFromCuApp(payload, isRecent ? "Recent" : "Apps"));
+        out.push(appItemFromCuApp(payload, isRecent ? "Recent" : "Apps", input.locale));
         continue;
       }
       switch (payload.itemType) {
+        case "bot":
+          out.push({ ...payload.item, category: isRecent ? "Recent" : "Bots" });
+          break;
         case "capability":
           out.push({
             ...payload.item,

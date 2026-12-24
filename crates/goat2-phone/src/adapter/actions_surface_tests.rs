@@ -208,6 +208,20 @@ async fn sidecar_open_url_and_clipboard_enforce_fail_closed_security_parity() {
         Some("hard_denied_app")
     );
 
+    // A target app named by its display name matches no protected-app entry, so it is refused.
+    let named_target = adapter
+        .act(
+            target.clone(),
+            PhoneCommand::OpenUrl {
+                url: "https://example.com/docs".into(),
+                target_bundle_id: Some("1Password 8".into()),
+            },
+        )
+        .await;
+    assert_eq!(named_target.verdict, CommandVerdict::Refused);
+    assert_eq!(named_target.error_code.as_deref(), Some("invalid_argument"));
+    assert!(named_target.nothing_sent);
+
     // 2. OpenUrl refuses when locked is null (unknown lock state).
     handler_mode.store(2, Ordering::SeqCst);
     obs_mode.store(1, Ordering::SeqCst);

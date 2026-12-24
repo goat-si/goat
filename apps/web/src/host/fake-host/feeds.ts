@@ -249,7 +249,7 @@ export abstract class FakeHostFeeds extends FakeHostScenes {
 
   /** Tests: drop the connection (frames in flight are lost). */
   drop() {
-    this.cleanupSubs.clear(); this.cardSubs.clear(); this.threadSubs.clear(); this.projectSubs.clear(); this.remoteProjectSubs.clear(); this.projectCloneSubs.clear(); this.hostStatusSubs.clear(); this.fleetSubs.clear(); this.fleetUsageSubs.clear(); this.threadGroupSubs.clear(); this.phoneSubs.clear(); this.usageSubs.clear(); this.previewFrameSubs.clear(); this.terminals.resetConnection();
+    this.cleanupSubs.clear(); this.cardSubs.clear(); this.threadSubs.clear(); this.threadSubMachines.clear(); this.projectSubs.clear(); this.remoteProjectSubs.clear(); this.projectCloneSubs.clear(); this.hostStatusSubs.clear(); this.fleetSubs.clear(); this.fleetUsageSubs.clear(); this.threadGroupSubs.clear(); this.phoneSubs.clear(); this.usageSubs.clear(); this.previewFrameSubs.clear(); this.terminals.resetConnection();
     this.setState("closed");
   }
   reconnect() { this.setState("open"); }
@@ -394,6 +394,7 @@ export abstract class FakeHostFeeds extends FakeHostScenes {
     this.cleanupSubs.delete(subId);
     this.cardSubs.delete(subId);
     this.threadSubs.delete(subId);
+    this.threadSubMachines.delete(subId);
     this.terminals.unsubscribe(subId);
     this.providerSubs.get(subId)?.();
     this.providerSubs.delete(subId);

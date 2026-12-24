@@ -11,6 +11,8 @@ import {
   type AutomationRefusal,
 } from "./AutomationPort.ts";
 import type { ActionContext } from "./AutomationActions.ts";
+import type { FileUploadStatus } from "./FileChooserAndInputs.ts";
+import { checkUploadDirectory } from "./UploadDirectoryGuard.ts";
 
 const MAX_UPLOAD_FILES = 16;
 const MAX_UPLOAD_PATH_CHARS = 4_096;
@@ -18,13 +20,17 @@ const MAX_SELECT_VALUES = 64;
 const CONTROL_CHAR_PATTERN = /[\x00-\x1f\x7f]/;
 
 export function mapDomActionStatus(
-  status: "ok" | "field_mismatch" | "params_not_allowed" | "devtools_open" | "unavailable" | null,
+  status: Exclude<FileUploadStatus, "unknown_after_effect"> | "devtools_open" | null,
   tabId: string,
 ): AutomationRefusal | null {
   if (status === "ok") return null;
   if (status === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
   if (status === "field_mismatch") return refusal("field_mismatch", "The target element does not match the requested control.");
   if (status === "params_not_allowed") return refusal("params_not_allowed", "The requested target or option was not found.");
+  if (status === "expired") return refusal("expired", "The deadline passed before the browser acted.");
+  if (status === "occluded") return refusal("occluded", "Something covers the target, so it was not clicked.");
+  if (status === "scrolled_occluded") return refusal("scrolled_occluded", "The target was scrolled into view, where something covers it, so it was not clicked.");
+  if (status === "scrolled_not_in_viewport") return refusal("scrolled_not_in_viewport", "The target stays outside the visible area after scrolling, so it was not clicked.");
   if (status === null) return refusal("tab_closed", `Tab ${tabId} has no live page.`);
   return refusal("unavailable", "The page action could not be completed; try again.");
 }
@@ -68,6 +74,10 @@ export function createDomFormActions(
       if (blocked) return ctx.ledger().settle(requestId, blocked);
       try {
         const status = await ctx.tabs.selectOption(ref.tabId, backendNodeId, options);
+        if (status === "unknown_after_effect") {
+          ctx.collabGuards?.latchUnknownEffect(ref.tabId, requestId, "selectOption", ctx.now());
+          return ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" });
+        }
         const mapped = mapDomActionStatus(status, ref.tabId);
         if (mapped) return ctx.ledger().settle(requestId, mapped);
         return ctx.ledger().settle(requestId, { kind: "dispatched", requestId, ref, at: ctx.now() });
@@ -117,10 +127,22 @@ export function createDomFormActions(
         CONTROL_CHAR_PATTERN.test(file) ||
         !path.isAbsolute(file);
       if (!Number.isSafeInteger(backendNodeId) || backendNodeId <= 0 || !Array.isArray(files) || files.length === 0 || files.length > MAX_UPLOAD_FILES || files.some(invalidFile)) {
-        return refusal("params_not_allowed", "upload requires 1..16 valid absolute file paths on a file input.");
+        return refusal("params_not_allowed", "upload requires 1..16 valid absolute file paths, or one directory path, on a file input.");
       }
       if (!ctx.tabs.uploadFiles) return refusal("unavailable", "upload is not wired on this desktop build.");
-      for (const file of files) {
+      // One directory goes to a webkitdirectory input, which the DOM action checks for; Chromium enumerates it there.
+      let paths: ReadonlyArray<string> = files;
+      let directory = false;
+      const only = files.length === 1 ? files[0] : undefined;
+      if (only !== undefined && (await fs.stat(only).catch(() => null))?.isDirectory() === true) {
+        const checkedDirectory = await checkUploadDirectory(only, {
+          expired: () => options?.deadlineAt !== undefined && deadlineClock() >= options.deadlineAt,
+        });
+        if (!checkedDirectory.ok) return refusal("params_not_allowed", checkedDirectory.message);
+        paths = [checkedDirectory.directory];
+        directory = true;
+      }
+      for (const file of directory ? [] : files) {
         try {
           const stat = await fs.stat(file);
           if (!stat.isFile()) return refusal("params_not_allowed", "upload path must refer to a regular file.");
@@ -139,7 +161,7 @@ export function createDomFormActions(
       const blocked = ctx.collabGuards?.checkMutationAllowed(ref.tabId);
       if (blocked) return ctx.ledger().settle(requestId, blocked);
       try {
-        const status = await ctx.tabs.uploadFiles(ref.tabId, backendNodeId, files, options?.frameId, options?.deadlineAt);
+        const status = await ctx.tabs.uploadFiles(ref.tabId, backendNodeId, paths, options?.frameId, options?.deadlineAt, directory);
         if (status === "unknown_after_effect") {
           ctx.collabGuards?.latchUnknownEffect(ref.tabId, requestId, "uploadFiles", ctx.now());
           return ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" });

@@ -238,3 +238,49 @@ fn a_signing_secret_rotation_is_live_on_the_gateway_at_once() {
         "the old secret stops working at once"
     );
 }
+
+/// #6402: the owner's view of a routine with a relay route shows the whole address, and agent JSON never does.
+#[test]
+fn a_routine_with_a_relay_route_shows_its_public_address_to_the_owner_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let svc = ScheduledTaskService::open(dir.path(), None).unwrap();
+    let clock: goat2_host_gateway::gateway::share_links::ClockFn = Arc::new(|| 1_000_000);
+    let db = Arc::new(GatewayStore::open(dir.path().join("gateway.sqlite")).unwrap());
+    let gateway = Arc::new(WebhookIngressGateway::with_store(clock.clone(), db.clone()).unwrap());
+    let sync = GatewayRoutineSync::new(gateway, db.clone(), clock);
+    svc.install_webhook_sync(Arc::new(sync));
+    let created = svc
+        .create_task(CreateTaskRequest {
+            project_id: "default".into(),
+            title: "Token".into(),
+            prompt: "Handle it".into(),
+            enabled: true,
+            schedule: StoredSchedule::Webhook {
+                signature: None,
+                max_delivery_age_minutes: None,
+                dedupe: None,
+                filters: None,
+                allow_checks_without_pull_request: None,
+                capture_mode: None,
+            },
+            notification_policy: StoredNotificationPolicy::AllRuns,
+            ..Default::default()
+        })
+        .unwrap();
+    let id = created.scheduled_task_id.clone();
+    let owner = |view: super::TaskView| goat2_contracts::ScheduledTaskView::from(view);
+    assert_eq!(owner(created).webhook_url, None);
+
+    db.relay_offers()
+        .set([("hooks.example.com".to_owned(), 1 << 20)].into());
+    let route = db.open_public_route(&id, false, false).unwrap();
+    let view = svc.get_task_view(&id).unwrap().unwrap();
+    assert!(!serde_json::to_string(&view).unwrap().contains("whpub_"));
+    assert!(!format!("{view:?}").contains("whpub_"));
+    let shown = owner(view);
+    let path = shown.webhook_path.unwrap();
+    let url_token = path.rsplit('/').next().unwrap();
+    let address = format!("{}/{url_token}", route.address());
+    assert_eq!(shown.webhook_url, Some(address));
+    assert_eq!(shown.webhook_url_unavailable_reason, None);
+}

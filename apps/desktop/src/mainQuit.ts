@@ -35,6 +35,8 @@ export interface MainQuitContext {
     preservedHost(): { readonly pid: number } | null;
     stopOwnedEngineGroups?(dataDir: string | undefined, ownedPid: number): Promise<void>;
     dispose(): void;
+    /** The downloaded version this quit would install, or null. */
+    installOnQuitVersion(): string | null;
     installOnQuit(): Promise<boolean>;
   };
   readonly passkey: () => { dispose(): Promise<void> | void };
@@ -47,6 +49,8 @@ export interface MainQuitContext {
   readonly localPreview: () => { revokeAll(): void };
   readonly previewManager: () => { destroy(): Promise<void> };
   readonly desktopRuntime?: () => { dispose(): void } | undefined;
+  /** #7090: notifies the agent-tab host when quit begins or is cancelled so it fails fast without spawning hidden windows. */
+  readonly onQuittingChange?: (quitting: boolean) => void;
 }
 
 export function createMainQuit(ctx: MainQuitContext): {
@@ -64,7 +68,11 @@ export function createMainQuit(ctx: MainQuitContext): {
     (activeTrace ??= createQuitTrace({ trigger, log: ctx.log }));
   const tccOf = (e: Electron.Event): MacTccQuitClassification =>
     ctx.classifyMacTccQuit?.(e) ?? { isTccQuit: false, source: "none" };
-  const reset = () => { quitting = awaitingConfirm = fromSignal = fromTcc = skipInstall = false; activeTrace = null; };
+  const reset = () => {
+    quitting = awaitingConfirm = fromSignal = fromTcc = skipInstall = false;
+    activeTrace = null;
+    ctx.onQuittingChange?.(false);
+  };
   const showBox = (opts: Electron.MessageBoxOptions) => {
     const win = ctx.mainWindow();
     return win ? ctx.dialog.showMessageBox(win, opts) : ctx.dialog.showMessageBox(opts);
@@ -93,6 +101,13 @@ export function createMainQuit(ctx: MainQuitContext): {
       ctx.log("quit: the retained host changed before the update; keeping the UI open");
       return;
     }
+    // A quit that installs an update takes an idle attached host of this app along: swapping only the app would leave
+    // it behind. Work keeps it, and with it the installed app, until a later quit.
+    const installs = !updating && !skipInstall && inst() && sup.state.mode === "attached" && ctx.updater().installOnQuitVersion();
+    if (installs) {
+      const { kind } = await sup.stopForUpdate(installs, false).catch((error: unknown) => ({ kind: String(error) }));
+      ctx.log("quit: attached host before the update to " + installs + ": " + (kind === "stopped" ? kind : "kept, " + kind));
+    }
     keepHost = !updating && sup.state.mode === "attached";
     ctx.log(sup.state.mode === "attached" ? "quit: disconnecting from the host (it keeps running)" : "quit: stopping host group");
     if (inst()) ctx.cua().dispose();
@@ -109,6 +124,7 @@ export function createMainQuit(ctx: MainQuitContext): {
   }
 
   function finishWillQuit(event: Electron.Event): void {
+    ctx.onQuittingChange?.(true);
     const tcc = tccOf(event);
     if (tcc.isTccQuit) { fromTcc = true; skipInstall = true; }
     const trace = ensureTrace(fromTcc ? "restart" : "user");
@@ -171,6 +187,7 @@ export function createMainQuit(ctx: MainQuitContext): {
       }
       if (quitting || (ctx.supervisor.state.phase === "stopping" && !updating && !fromTcc)) return;
       quitting = true;
+      ctx.onQuittingChange?.(true);
       const myGen = ++gen;
       const ask = !fromSignal && !fromTcc && !updating;
       fromSignal = false;

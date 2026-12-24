@@ -257,6 +257,12 @@ extension LiveGoatCoreClient: GoatArtifactsClientProtocol {
     public func createArtifact(
         machineID: String, title: String, kind: String, text: String, projectID: String? = nil, threadID: String? = nil
     ) async throws -> ArtifactWrite {
+        try await createArtifact(machineID: machineID, title: title, kind: kind, text: text, projectID: projectID, threadID: threadID, requestKey: UUID().uuidString)
+    }
+
+    public func createArtifact(
+        machineID: String, title: String, kind: String, text: String, projectID: String?, threadID: String?, requestKey: String
+    ) async throws -> ArtifactWrite {
         ensureArtifactPersistentBackendAttached()
         let envID = try resolveDirectlyPairedArtifactEnvironment(for: machineID)
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -271,7 +277,7 @@ extension LiveGoatCoreClient: GoatArtifactsClientProtocol {
         if let threadID = threadID?.trimmingCharacters(in: .whitespacesAndNewlines), !threadID.isEmpty {
             params["threadId"] = HostScopedThreadID.rawThreadID(from: threadID)
         }
-        let root = try await performArtifactRPC(environmentID: envID, method: "artifact_create", params: params)
+        let root = try await performArtifactRPC(environmentID: envID, method: "artifact_create", params: params, requestKey: requestKey)
         let result = try Self.parseArtifactWrite(from: root)
         let ts = Self.nowMs()
         await runArtifactCacheIO {
@@ -286,6 +292,10 @@ extension LiveGoatCoreClient: GoatArtifactsClientProtocol {
     }
 
     public func updateArtifact(machineID: String, artifactID: String, expectedVersion: Int, text: String) async throws -> ArtifactWrite {
+        try await updateArtifact(machineID: machineID, artifactID: artifactID, expectedVersion: expectedVersion, text: text, requestKey: UUID().uuidString)
+    }
+
+    public func updateArtifact(machineID: String, artifactID: String, expectedVersion: Int, text: String, requestKey: String) async throws -> ArtifactWrite {
         ensureArtifactPersistentBackendAttached()
         let envID = try resolveDirectlyPairedArtifactEnvironment(for: machineID)
         let id = try Self.validatedArtifactID(artifactID)
@@ -293,7 +303,7 @@ extension LiveGoatCoreClient: GoatArtifactsClientProtocol {
         let root = try await performArtifactRPC(
             environmentID: envID, method: "artifact_update",
             params: ["artifactId": id, "expectedVersion": expectedVersion, "text": text],
-            artifactIDForEviction: id
+            artifactIDForEviction: id, requestKey: requestKey
         )
         let result = try Self.parseArtifactWrite(from: root)
         let ts = Self.nowMs()
@@ -462,14 +472,15 @@ extension LiveGoatCoreClient: GoatArtifactsClientProtocol {
         environmentID: String,
         method: String,
         params: [String: Any],
-        artifactIDForEviction: String? = nil
+        artifactIDForEviction: String? = nil,
+        requestKey: String = UUID().uuidString
     ) async throws -> [String: Any] {
         let raw: String?
         do {
             raw = try await performCanonicalRPC(
                 environmentID: environmentID, method: method,
                 paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
-                clientRequestID: UUID().uuidString
+                clientRequestID: requestKey
             )
         } catch GoatCoreError.environmentOffline {
             throw ArtifactsClientError.notConnected
@@ -569,6 +580,12 @@ extension CutoverGatedGoatCoreClient {
     public func updateArtifact(machineID: String, artifactID: String, expectedVersion: Int, text: String) async throws -> ArtifactWrite {
         try await gated("updating artifact") { try await self.artifactsBackend($0).updateArtifact(machineID: machineID, artifactID: artifactID, expectedVersion: expectedVersion, text: text) }
     }
+    public func createArtifact(machineID: String, title: String, kind: String, text: String, projectID: String?, threadID: String?, requestKey: String) async throws -> ArtifactWrite {
+        try await gated("creating artifact") { try await self.artifactsBackend($0).createArtifact(machineID: machineID, title: title, kind: kind, text: text, projectID: projectID, threadID: threadID, requestKey: requestKey) }
+    }
+    public func updateArtifact(machineID: String, artifactID: String, expectedVersion: Int, text: String, requestKey: String) async throws -> ArtifactWrite {
+        try await gated("updating artifact") { try await self.artifactsBackend($0).updateArtifact(machineID: machineID, artifactID: artifactID, expectedVersion: expectedVersion, text: text, requestKey: requestKey) }
+    }
     public func promoteArtifact(machineID: String, threadID: String, path: String, title: String?, kind: String?) async throws -> ArtifactWrite {
         try await gated("promoting artifact") { try await self.artifactsBackend($0).promoteArtifact(machineID: machineID, threadID: threadID, path: path, title: title, kind: kind) }
     }
@@ -614,6 +631,12 @@ extension DeferredLiveGoatCoreClient {
     }
     func updateArtifact(machineID: String, artifactID: String, expectedVersion: Int, text: String) async throws -> ArtifactWrite {
         try await artifactsBackend().updateArtifact(machineID: machineID, artifactID: artifactID, expectedVersion: expectedVersion, text: text)
+    }
+    func createArtifact(machineID: String, title: String, kind: String, text: String, projectID: String?, threadID: String?, requestKey: String) async throws -> ArtifactWrite {
+        try await artifactsBackend().createArtifact(machineID: machineID, title: title, kind: kind, text: text, projectID: projectID, threadID: threadID, requestKey: requestKey)
+    }
+    func updateArtifact(machineID: String, artifactID: String, expectedVersion: Int, text: String, requestKey: String) async throws -> ArtifactWrite {
+        try await artifactsBackend().updateArtifact(machineID: machineID, artifactID: artifactID, expectedVersion: expectedVersion, text: text, requestKey: requestKey)
     }
     func promoteArtifact(machineID: String, threadID: String, path: String, title: String?, kind: String?) async throws -> ArtifactWrite {
         try await artifactsBackend().promoteArtifact(machineID: machineID, threadID: threadID, path: path, title: title, kind: kind)

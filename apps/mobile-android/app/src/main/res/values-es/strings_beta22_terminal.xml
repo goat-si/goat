@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Terminal: new terminal picker, reconnect buffer, read-only phones -->
+    <string name="b22_terminal_new">Nueva terminal</string>
+    <string name="b22_terminal_search_machines">Buscar equipos</string>
+    <string name="b22_terminal_recent">Recientes</string>
+    <string name="b22_terminal_machine">Equipo</string>
+    <string name="b22_terminal_all_machines">Todos los equipos</string>
+    <string name="b22_terminal_no_match">Ningún equipo coincide con «%1$s».</string>
+    <string name="b22_terminal_machine_a11y">%1$s, %2$s</string>
+    <string name="b22_terminal_online">En línea</string>
+    <string name="b22_terminal_offline">Sin conexión</string>
+    <string name="b22_terminal_no_access">Sin acceso a la terminal</string>
+    <string name="b22_terminal_start_thread_first">Primero inicia un hilo en este equipo</string>
+    <string name="b22_terminal_folder_on">Carpeta en %1$s</string>
+    <string name="b22_terminal_folder_path">Ruta de la carpeta</string>
+    <string name="b22_terminal_folder_hint">O escribe una carpeta, p. ej. ~/code/app</string>
+    <string name="b22_terminal_summary">%1$s · %2$s</string>
+    <string name="b22_terminal_open">Abrir terminal</string>
+    <string name="b22_terminal_opening">Abriendo terminal…</string>
+    <string name="b22_terminal_block_no_machines">Vincula un equipo para abrir terminales en él.</string>
+    <string name="b22_terminal_block_none_online">No hay ningún equipo en línea.</string>
+    <string name="b22_terminal_block_offline">%1$s está sin conexión.</string>
+    <string name="b22_terminal_block_no_access">Este teléfono no puede usar terminales en %1$s.</string>
+    <string name="b22_terminal_block_needs_thread">Aún no hay carpetas en %1$s. Primero inicia un hilo allí.</string>
+    <string name="b22_terminal_block_bad_folder">Escribe la ruta completa de la carpeta, empezando por / o ~.</string>
+    <string name="b22_terminal_reconnecting_queued">Reconectando… (%1$d en cola)</string>
+    <string name="b22_terminal_queue_full">Hay demasiado en espera de la reconexión. La última entrada no se guardó.</string>
+    <string name="b22_terminal_read_only">Solo lectura. Este teléfono no puede escribir en las terminales de este equipo.</string>
+    <string name="b22_terminal_no_read_title">Sin acceso a la terminal</string>
+    <string name="b22_terminal_no_read_detail">Este teléfono se vinculó sin permiso para ver las terminales de este equipo.</string>
+    <string name="b22_terminal_queue_dropped">Puede que sea un shell nuevo, así que no se envió lo que escribiste durante la reconexión.</string>
+    <string name="b22_terminal_open_failed">No se pudo abrir la terminal. Inténtalo de nuevo.</string>
+</resources>

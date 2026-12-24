@@ -4,9 +4,10 @@
 //! (the default) deletes nothing. A deletion names exact `{id, token}` items; before the key is reserved the router
 //! checks the items against the latest scan and asks a person (`McpHost::authorize_control_write`,
 //! every runtime mode, this exact call only), and the handler then spends one consent ticket of the
-//! guard, which re-scans and re-checks each file's identity right before deleting it. Only rotated
-//! log files are ever removable; threads, blobs, active logs, indexes, keys, worktrees and temp
-//! folders are reported and never deleted here.
+//! guard, which re-scans and re-checks each item's identity right before deleting it. Removable are
+//! rotated logs, removed worktrees in the trash, and what agents left behind and nothing used for a
+//! week; threads, blobs, active logs, indexes, keys, worktrees and temp folders are reported and
+//! never deleted here.
 
 use goat2_host_diagnostics::{
     StorageCleanSelection, StorageCompactionOutcome, StorageConsentGuard, StorageUsageItem,
@@ -112,16 +113,31 @@ fn approval_digest(items: &[StorageCleanSelection], key: &str) -> String {
 /// What the person is shown: every path and size the approval covers (GOAT 1
 /// \`storageApprovalText\`, StorageConsent.ts @916b5ccc1b2).
 fn approval_plan(items: &[StorageUsageItem], bytes: u64) -> String {
-    let noun = if items.len() == 1 { "file" } else { "files" };
-    let mut lines = vec![format!(
-        "{} rotated log {noun} ({bytes} bytes):",
-        items.len()
-    )];
-    lines.extend(
-        items
-            .iter()
-            .map(|item| format!("{} ({} bytes)", item.path, item.bytes)),
-    );
+    let one = items.len() == 1;
+    let only_logs = items
+        .iter()
+        .all(|item| item.kind == goat2_host_diagnostics::StorageItemKind::RotatedLogs);
+    let what = match (only_logs, one) {
+        (true, true) => "rotated log file",
+        (true, false) => "rotated log files",
+        (false, true) => "item, deleted for good",
+        (false, false) => "items, deleted for good",
+    };
+    // A size the scan could not finish is a lower bound.
+    let at_least = |partial: bool| if partial { "at least " } else { "" };
+    let least = at_least(items.iter().any(|item| item.partial));
+    let mut lines = vec![format!("{} {what} ({least}{bytes} bytes):", items.len())];
+    lines.extend(items.iter().map(|item| {
+        if only_logs {
+            format!("{} ({} bytes)", item.path, item.bytes)
+        } else {
+            let least = at_least(item.partial);
+            format!(
+                "{}: {} ({least}{} bytes)",
+                item.label, item.path, item.bytes
+            )
+        }
+    }));
     lines.join("; ")
 }
 
@@ -306,12 +322,30 @@ mod tests {
                 selected: true,
                 reason: String::new(),
                 token: "t".into(),
+                partial: false,
             })
             .collect();
         let plan = approval_plan(&items, 200);
         for n in 0..200 {
             assert!(plan.contains(&format!("/data/logs/h.log.{n} ")), "{n}");
         }
+    }
+
+    /// The path of a cleanup area is a whole folder, so the person must read what of it goes.
+    #[test]
+    fn approval_plan_says_what_an_item_is() {
+        let item: StorageUsageItem = serde_json::from_value(json!({
+            "id": "agent_caches:providers", "kind": "agent_caches", "path": "/data/providers",
+            "label": "Unused build caches of agents (3)", "bytes": 9, "fileCount": 4,
+            "state": "removable", "selected": false, "reason": "", "token": "t"
+        }))
+        .unwrap();
+        let plan = approval_plan(&[item], 9);
+        assert!(plan.contains("Unused build caches of agents (3): /data/providers"));
+        assert!(
+            plan.contains("deleted for good") && !plan.contains("log"),
+            "{plan}"
+        );
     }
 
     #[test]

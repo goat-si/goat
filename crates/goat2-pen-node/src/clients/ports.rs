@@ -209,6 +209,15 @@ pub struct SignIn {
     pub account_id: String,
 }
 
+/// The phone a denial refuses, and what the list of denials shows of it (Go's `phoneAdmitEntry.denySubject`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DeniedPhone<'a> {
+    pub sign_pub: &'a str,
+    pub fingerprint: &'a str,
+    pub name: &'a str,
+    pub noise_pub: &'a str,
+}
+
 /// A held account lock (Go `acctSave`): logout, deletion and mesh replacement wait for it.
 pub trait AccountLock {}
 impl<T> AccountLock for T {}
@@ -227,12 +236,12 @@ pub trait AccountPort: Send + Sync {
     fn sign_in(&self) -> SignIn {
         SignIn::default()
     }
-    /// The 24 h deny cooldown holds `sign_pub` (`pending.isDenied`).
+    /// A denial holds `sign_pub` (`pending.isDenied`).
     fn denied(&self, _sign_pub: &str, _now_ms: i64) -> bool {
         false
     }
-    /// Starts `sign_pub`'s deny cooldown (`pending.denyKey`).
-    fn deny(&self, _sign_pub: &str, _now_ms: i64) -> Result<(), String> {
+    /// Denies a phone (`pending.denyKey`).
+    fn deny(&self, _who: &DeniedPhone<'_>, _now_ms: i64) -> Result<(), String> {
         Err("the account lane is not installed".into())
     }
     /// Takes the account lock (`acctSave`).

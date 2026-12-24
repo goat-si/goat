@@ -46,11 +46,24 @@ fn idempotency_keys_prevent_delimiter_collision_and_fingerprint_detects_payload_
     assert_ne!(fp1, fp2);
 }
 
+/// An unlocked Android screen with its shade closed, where a status icon can be exempt.
+fn icon_screen(fields: Value) -> Value {
+    let mut screen = json!({
+        "platform": "physical_android", "density": 1.0,
+        "locked": false, "notificationShadeOpen": false
+    });
+    for (key, value) in fields.as_object().unwrap() {
+        screen[key.as_str()] = value.clone();
+    }
+    screen
+}
+
 #[test]
 fn status_icons_require_chrome_geometry_and_no_sensitive_content() {
     let guard = DenylistPolicyGuard::default_sensitive();
     let icon = json!({
-        "bundleId": crate::DEFAULT_SENSITIVE_PHONE_BUNDLES[0], "role": "status_bar_icon",
+        "bundleId": crate::DEFAULT_SENSITIVE_PHONE_BUNDLES[0],
+        "packageName": "com.android.systemui", "role": "status_bar_icon",
         "bounds":{"x": 80, "y": 0, "width": 48, "height": 48}
     });
     for key in [
@@ -59,12 +72,8 @@ fn status_icons_require_chrome_geometry_and_no_sensitive_content() {
         "notifications",
         "elements",
     ] {
-        let inspect = |entry| {
-            detect_sensitive_surface_leak(
-                &guard,
-                &json!({"notificationShadeOpen":false, (key):[entry]}),
-            )
-        };
+        let inspect =
+            |entry| detect_sensitive_surface_leak(&guard, &icon_screen(json!({(key):[entry]})));
         assert_eq!(inspect(icon.clone()), None, "{key}");
         for (field, value) in [
             ("isSecure", json!(true)),
@@ -92,7 +101,7 @@ fn status_icons_require_chrome_geometry_and_no_sensitive_content() {
             "notifications",
             "elements",
         ] {
-            let detail = json!({(flag):true, "notificationShadeOpen":true, (key):[icon]});
+            let detail = icon_screen(json!({(flag):true, (key):[icon]}));
             let leak = detect_sensitive_surface_leak(&guard, &detail)
                 .unwrap_or_else(|| panic!("missed {flag} in {key}"));
             if matches!(key, "windows" | "visibleWindows") {
@@ -105,7 +114,7 @@ fn status_icons_require_chrome_geometry_and_no_sensitive_content() {
         json!({"inRecents":true, "windows":[icon]}),
         json!({"secureOverlay":true, "windows":[icon]}),
     ] {
-        assert!(detect_sensitive_surface_leak(&guard, &detail).is_some());
+        assert!(detect_sensitive_surface_leak(&guard, &icon_screen(detail)).is_some());
     }
 }
 
@@ -779,10 +788,12 @@ fn android_status_icon_metadata_never_overrides_surface_proof() {
     let guard = DenylistPolicyGuard::default_sensitive();
     for flag in ["isStatusBarIcon", "is_status_bar_icon"] {
         let icon = json!({
-            "packageName": crate::DEFAULT_SENSITIVE_PHONE_BUNDLES[0], "role": "icon", (flag): true,
+            "packageName": crate::DEFAULT_SENSITIVE_PHONE_BUNDLES[0],
+            "package": "com.android.systemui", "role": "icon", (flag): true,
             "bounds":{"x": 80, "y": 4, "width": 24, "height": 24}
         });
-        let check = |item| detect_sensitive_surface_leak(&guard, &json!({"windows":[item]}));
+        let check =
+            |item| detect_sensitive_surface_leak(&guard, &icon_screen(json!({"windows":[item]})));
         assert_eq!(check(icon.clone()), None);
         for (key, value) in [
             (flag, json!(false)),
@@ -808,7 +819,7 @@ fn android_status_icon_metadata_never_overrides_surface_proof() {
             json!({"notificationShadeOpen":true, "notifications":[icon]}),
             json!({"recentApps":[icon]}),
         ] {
-            assert!(detect_sensitive_surface_leak(&guard, &detail).is_some());
+            assert!(detect_sensitive_surface_leak(&guard, &icon_screen(detail)).is_some());
         }
     }
 }
@@ -817,7 +828,8 @@ fn android_status_icon_metadata_never_overrides_surface_proof() {
 fn status_icon_requires_safe_context_and_consistent_visible_area() {
     let guard = DenylistPolicyGuard::default_sensitive();
     for key in ["windows", "notifications", "overlayBundles", "elements"] {
-        let mut icon = json!({"bundleId":crate::DEFAULT_SENSITIVE_PHONE_BUNDLES[0], "role":"icon",
+        let mut icon = json!({"bundleId":crate::DEFAULT_SENSITIVE_PHONE_BUNDLES[0],
+            "package":"com.android.systemui", "role":"icon",
             "bounds":{"x":8,"y":4,"width":24,"height":24}, "visibleArea":576});
         for marked in [true, false] {
             if marked {
@@ -825,8 +837,8 @@ fn status_icon_requires_safe_context_and_consistent_visible_area() {
             } else {
                 icon.as_object_mut().unwrap().remove("isStatusBarIcon");
             }
-            let check = |detail: Value| detect_sensitive_surface_leak(&guard, &detail);
-            assert_eq!(check(json!({"locked":false, (key):[icon]})), None);
+            let check = |detail: Value| detect_sensitive_surface_leak(&guard, &icon_screen(detail));
+            assert_eq!(check(json!({(key):[icon]})), None);
             for (field, value) in [
                 ("surface", json!("lockscreen")),
                 ("surface", json!("lock_screen")),
@@ -876,10 +888,11 @@ fn status_icon_checks_area_even_with_valid_visible_area() {
         json!("invalid"),
         json!(null),
     ] {
-        let detail = json!({"windows":[{
-            "bundleId":crate::DEFAULT_SENSITIVE_PHONE_BUNDLES[0], "role":"icon",
+        let detail = icon_screen(json!({"windows":[{
+            "bundleId":crate::DEFAULT_SENSITIVE_PHONE_BUNDLES[0],
+            "package":"com.android.systemui", "role":"icon",
             "bounds":{"x":8,"y":4,"width":24,"height":24}, "visibleArea":576, "area":area
-        }]});
+        }]}));
         assert!(
             detect_sensitive_surface_leak(&guard, &detail).is_some(),
             "{area}"
@@ -894,17 +907,19 @@ fn status_icon_checks_both_box_aliases() {
     let check = |bounds: Value, bbox: Value| {
         detect_sensitive_surface_leak(
             &guard,
-            &json!({"windows":[{
-                "bundleId":crate::DEFAULT_SENSITIVE_PHONE_BUNDLES[0], "role":"icon",
+            &icon_screen(json!({"windows":[{
+                "bundleId":crate::DEFAULT_SENSITIVE_PHONE_BUNDLES[0],
+                "package":"com.android.systemui", "role":"icon",
                 "bounds":bounds, "bbox":bbox, "area":576
-            }]}),
+            }]})),
         )
     };
     assert_eq!(check(small.clone(), small.clone()), None);
-    let zero_bounds = json!({"windows":[{
-        "bundleId":crate::DEFAULT_SENSITIVE_PHONE_BUNDLES[0], "role":"icon",
+    let zero_bounds = icon_screen(json!({"windows":[{
+        "bundleId":crate::DEFAULT_SENSITIVE_PHONE_BUNDLES[0],
+        "package":"com.android.systemui", "role":"icon",
         "bounds":{"x":8,"y":4,"width":0,"height":0}, "bbox":small
-    }]});
+    }]}));
     assert!(detect_sensitive_surface_leak(&guard, &zero_bounds).is_some());
     for other in [
         json!({"x":8,"y":4,"width":400,"height":600}),

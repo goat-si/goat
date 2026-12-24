@@ -6,6 +6,7 @@ const baseParams = {
   appName: "GOAT 2 (Nightly)",
   exeName: "GOAT 2 (Nightly).exe",
   version: "0.1.0-nightly.20261206.1",
+  arch: "x64",
   stageDir: "C:\\stage\\app",
   outputExePath: "C:\\out\\setup.exe",
   uninstallInventory: { files: ["GOAT 2 (Nightly).exe"], dirs: [] },

@@ -101,6 +101,7 @@ async function until<T>(read: () => T | null | undefined): Promise<T> {
   let value: T | null | undefined = null;
   await vi.waitFor(async () => {
     await act(async () => {
+      // discipline-allow: test-fixed-sleep 0 ms: flushes queued macrotasks, no child process or deadline
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
     value = read();

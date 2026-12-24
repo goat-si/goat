@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b22_voice_privacy_title">Antes da sua primeira chamada</string>
+    <string name="b22_voice_privacy_thread">Sua voz e as mensagens recentes desta thread vão para o serviço de voz. O que você disser pode ser enviado como mensagem.</string>
+    <string name="b22_voice_privacy_bot">O serviço de voz recebe o contexto recente da conversa. Sua fala pode ser enviada diretamente para este chat.</string>
+    <string name="b22_voice_start_call">Iniciar chamada</string>
+    <string name="b22_voice_not_now">Agora não</string>
+    <string name="b22_voice_close">Fechar</string>
+    <string name="b22_voice_call_again">Ligar novamente</string>
+    <string name="b22_voice_call_ended">Chamada encerrada · %1$s</string>
+    <string name="b22_voice_nothing_said">Nada foi dito nesta chamada.</string>
+    <string name="b22_voice_open_thread">Abrir thread</string>
+    <string name="b22_voice_open_settings">Abrir configurações</string>
+    <string name="b22_voice_type">Digitar</string>
+    <string name="b22_voice_type_hint">Digite na chamada</string>
+    <string name="b22_voice_send">Enviar</string>
+    <string name="b22_voice_stop_typing">Parar de digitar</string>
+    <string name="b22_voice_type_failed">Não foi possível enviar. Tente novamente.</string>
+    <string name="b22_voice_viewing">Você está vendo %1$s.</string>
+    <string name="b22_voice_move_here">Trazer a chamada para cá</string>
+    <string name="b22_voice_headset_lost">Fone desconectado, microfone silenciado</string>
+    <string name="b22_voice_use_speaker">Usar o alto-falante</string>
+    <string name="b22_voice_use_earpiece">Usar o fone do telefone</string>
+    <string name="b22_voice_use_headset">Usar o fone de ouvido</string>
+    <string name="b22_voice_dictation_has_mic">O ditado está usando o microfone. Conclua-o e depois inicie a chamada.</string>
+    <string name="b22_voice_call_has_mic">Uma chamada está usando o microfone. Encerre-a para ditar.</string>
+    <string name="b22_voice_dictation_controls">Controles de ditado</string>
+</resources>

@@ -141,7 +141,7 @@ fn cross_frame_split_fragment_matching_redacts_secrets_across_frames() {
     let (obs, _) = finalize_observation(
         &raw,
         &ObserveLimits::default(),
-        &["partOnePartTwo99".to_owned()],
+        &DynamicSecrets::of_values(&["partOnePartTwo99"]),
     );
     let dumped = obs.to_string();
     assert!(

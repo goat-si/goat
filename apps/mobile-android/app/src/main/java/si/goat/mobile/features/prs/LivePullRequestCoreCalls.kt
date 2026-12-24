@@ -1,5 +1,6 @@
 package si.goat.mobile.features.prs
 
+import si.goat.mobile.features.prs.data.ForgeLinks
 import java.net.URLDecoder
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
@@ -40,6 +41,7 @@ import si.goat.mobile.features.prs.data.PullRequestFileViewedState
 import si.goat.mobile.features.prs.data.PullRequestFilesViewedResult
 import si.goat.mobile.features.prs.data.PullRequestFilterOptions
 import si.goat.mobile.features.prs.data.PullRequestFilterOptionsInput
+import si.goat.mobile.features.prs.data.PullRequestForgeAction
 import si.goat.mobile.features.prs.data.PullRequestHostState
 import si.goat.mobile.features.prs.data.PullRequestIdentity
 import si.goat.mobile.features.prs.data.PullRequestLabel
@@ -69,6 +71,7 @@ import si.goat.mobile.features.prs.data.ThreadPullRequestLinkSource
 import si.goat.mobile.features.prs.data.ThreadPullRequestSnapshot
 import si.goat.mobile.features.prs.data.ThreadPullRequestWatchStates
 import si.goat.mobile.features.prs.data.cardPullRequestWatches
+import si.goat.mobile.features.prs.data.toWire
 import si.goat.mobile.features.prs.list.PullRequestEnvironmentFallbackResolver
 
 /**
@@ -81,13 +84,6 @@ internal class LivePullRequestCoreCalls(
 ) : PullRequestCoreCalls {
 
     private data class ProjectTarget(val id: String, val title: String, val workspaceRoot: String)
-
-    internal data class PullRequestDeploymentSummary(
-        val id: Long,
-        val environment: String,
-        val state: String?,
-        val environmentUrl: String?,
-    )
 
     internal data class PullRequestCheckLogResult(val log: String?, val detail: String?)
     internal data class PullRequestAssigneeCandidate(val id: String, val login: String, val name: String?, val avatarUrl: String?, val isAssigned: Boolean)
@@ -133,7 +129,7 @@ internal class LivePullRequestCoreCalls(
         require(ref.number > 0) { "Pull request number must be positive." }
         require(isValidRepositorySlug(ref.repository)) { "Pull request repository is invalid." }
         return JSONObject()
-            .put("host", ref.host?.trim()?.takeIf { it.isNotEmpty() } ?: "github.com")
+            .put("host", ForgeLinks.hostOf(ref, runtime.newTaskCatalogFlow.value.projects))
             .put("repository", ref.repository.trim())
             .put("number", ref.number)
     }
@@ -293,6 +289,8 @@ internal class LivePullRequestCoreCalls(
                 is CoreValueResult.Failure -> {
                     if (firstFailure == null) firstFailure = res
                     errors.add(PullRequestListProjectError(target.id, target.title, res.message))
+                    // "Load more" asks this project for the same page again.
+                    input.cursors?.get(target.id)?.let { nextCursors[target.id] = it }
                 }
                 is CoreValueResult.Success -> {
                     succeeded += 1
@@ -637,13 +635,12 @@ internal class LivePullRequestCoreCalls(
             }
         }
 
-    internal suspend fun loadPullRequestDeployments(ref: PullRequestRef): CoreValueResult<List<PullRequestDeploymentSummary>> =
-        prRpc(ref, "pull_request_deployments") { root ->
-            val payload = root.optJSONObject("pullRequestDeployments") ?: root
-            payload.optJSONArray("deployments").mapObjects { d ->
-                PullRequestDeploymentSummary(d.optLong("id", 0L), d.optString("environment"), d.optStrOrNull("state"), d.optStrOrNull("environmentUrl"))
-            }
-        }
+    internal suspend fun runForgeAction(ref: PullRequestRef, action: PullRequestForgeAction): CoreValueResult<Unit> =
+        prUnitRpc(ref, "pull_request_run_action", action.toWire())
+
+    /** A read whose answer LivePullRequestWorkflowCalls.kt understands. */
+    internal suspend fun <T> readPullRequest(ref: PullRequestRef, method: String, extra: JSONObject, parse: (JSONObject) -> T): CoreValueResult<T> =
+        prRpc(ref, method, { extra.keys().forEach { put(it, extra.get(it)) } }, parse)
 
     internal suspend fun loadPullRequestCheckLog(ref: PullRequestRef, checkUrl: String): CoreValueResult<PullRequestCheckLogResult> =
         prRpc(ref, "pull_request_check_log", { put("checkUrl", checkUrl) }) { root ->

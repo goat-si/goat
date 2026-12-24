@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b22_voice_privacy_title">Antes de tu primera llamada</string>
+    <string name="b22_voice_privacy_thread">Tu voz y los mensajes recientes de este hilo se envían al proveedor de voz. Lo que digas puede enviarse como mensajes al chat.</string>
+    <string name="b22_voice_privacy_bot">El proveedor de voz recibe el contexto reciente. Lo que digas puede enviarse directamente a este chat.</string>
+    <string name="b22_voice_start_call">Iniciar llamada</string>
+    <string name="b22_voice_not_now">Ahora no</string>
+    <string name="b22_voice_close">Cerrar</string>
+    <string name="b22_voice_call_again">Llamar de nuevo</string>
+    <string name="b22_voice_call_ended">Llamada finalizada · %1$s</string>
+    <string name="b22_voice_nothing_said">No se dijo nada en esta llamada.</string>
+    <string name="b22_voice_open_thread">Abrir hilo</string>
+    <string name="b22_voice_open_settings">Abrir ajustes</string>
+    <string name="b22_voice_type">Escribir</string>
+    <string name="b22_voice_type_hint">Escribe en la llamada</string>
+    <string name="b22_voice_send">Enviar</string>
+    <string name="b22_voice_stop_typing">Dejar de escribir</string>
+    <string name="b22_voice_type_failed">No se pudo enviar. Inténtalo de nuevo.</string>
+    <string name="b22_voice_viewing">Estás viendo %1$s.</string>
+    <string name="b22_voice_move_here">Traer la llamada aquí</string>
+    <string name="b22_voice_headset_lost">Auriculares desconectados, micrófono silenciado</string>
+    <string name="b22_voice_use_speaker">Usar el altavoz</string>
+    <string name="b22_voice_use_earpiece">Usar el auricular del teléfono</string>
+    <string name="b22_voice_use_headset">Usar los auriculares</string>
+    <string name="b22_voice_dictation_has_mic">El dictado está usando el micrófono. Termínalo y luego inicia la llamada.</string>
+    <string name="b22_voice_call_has_mic">Una llamada está usando el micrófono. Finalízala para dictar.</string>
+    <string name="b22_voice_dictation_controls">Controles de dictado</string>
+</resources>

@@ -202,6 +202,7 @@ export interface NormalizedInboundEvent {
     | "message"
     | "interaction"
     | "slash_command"
+    | "agent_session_stopped"
     | "app_uninstalled"
     | "tokens_revoked"
     | "telegram_bound"
@@ -225,6 +226,16 @@ export interface NormalizedInboundEvent {
   readonly interactionToken?: string;
   readonly applicationId?: string;
   readonly callbackQueryId?: string;
+  /** Slack: which button was clicked. The host reads these two under Slack's own names. */
+  readonly action_id?: string;
+  readonly value?: string;
+  readonly blockId?: string;
+  readonly actionTs?: string;
+  /** Slack: the workspace of the person who clicked, which can differ from the connected one. */
+  readonly senderTeamId?: string;
+  /** Slack: when the person pressed Stop, and the streamed messages Slack ended for it. */
+  readonly eventTs?: string;
+  readonly streamingMessageTs?: readonly string[];
   readonly botId?: string;
   readonly appId?: string;
   readonly managedBotId?: string;

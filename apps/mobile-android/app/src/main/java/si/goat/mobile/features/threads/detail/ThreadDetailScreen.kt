@@ -1,18 +1,16 @@
 package si.goat.mobile.features.threads.detail
 
+import kotlinx.coroutines.flow.drop
+import androidx.compose.runtime.snapshotFlow
 import si.goat.mobile.features.liveview.overlay.Wave11FAutomationStripSlot
 import si.goat.mobile.features.liveview.overlay.Wave11FBoardSheetHost
-import si.goat.mobile.features.liveview.overlay.Wave11FDictationControl
 import si.goat.mobile.features.liveview.overlay.Wave11FFeedOverlays
 import si.goat.mobile.features.liveview.overlay.Wave11FPreviewDockStrip
 import si.goat.mobile.features.liveview.overlay.visiblePreviewChips
-import si.goat.mobile.features.liveview.overlay.wave11fDictationActive
 import si.goat.mobile.features.liveview.overlay.rememberWave11FThreadSurfaces
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -37,59 +35,30 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.zIndex
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import si.goat.mobile.features.richcontent.ProvideRichContent
 import si.goat.mobile.core.push.ClientPresenceClient
+import si.goat.mobile.R
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.bots.chat.botChatOpener
+import si.goat.mobile.features.threads.board.decodeRemoteMachineThreadId
 import si.goat.mobile.features.threads.MachineInterestLevel
-import si.goat.mobile.features.threads.ThreadListItemMetadata
-import si.goat.mobile.features.threads.ThreadRunBoundary
 import si.goat.mobile.features.threads.ThreadsListClient
-import si.goat.mobile.features.threads.agents.CapsuleStopAction
-import si.goat.mobile.features.threads.agents.CapsuleStopKind
-import si.goat.mobile.features.threads.agents.SubagentFloatingCapsule
-import si.goat.mobile.features.threads.agents.SubagentPillSegment
-import si.goat.mobile.features.threads.attach.ComposerAttachmentMenuButton
-import si.goat.mobile.features.threads.attach.resolve
-import si.goat.mobile.features.threads.composer.ThreadDraftAttachmentStrip
-import si.goat.mobile.features.threads.composer.rememberComposerSendChoice
 import si.goat.mobile.features.git.GitActionProgressOverlay
 import si.goat.mobile.features.liveview.overlay.Wave11FThreadSurfaces
-import si.goat.mobile.features.voice.live.rememberLiveVoiceCallRunning
-import si.goat.mobile.features.voice.live.rememberThreadLiveVoiceEntry
-import si.goat.mobile.navigation.GoatRoute
-import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
-import si.goat.mobile.designsystem.components.GoatFeedbackBanner
-import si.goat.mobile.designsystem.components.LocalGoatComposerSendChoice
 import si.goat.mobile.designsystem.theme.GoatTheme
 
-private const val MAX_COMPUTER_USE_HISTORY_ENTRIES = 100
 
 private data class ThreadFeedOverlaySlice(
     val environmentName: String,
     val isOffline: Boolean,
-    val isStreaming: Boolean,
-    val subagentPill: SubagentPillSegment?,
-)
-
-private data class ThreadComposerFeedSlice(
-    val errorMessage: String?,
-    val hasOpenRequest: Boolean,
-    val hasPendingApproval: Boolean,
-    val canOperateThread: Boolean,
-    val heldTurnId: String?,
-    val hasUsageLimitCard: Boolean,
 )
 
 private data class ThreadFeedActionSlice(
@@ -128,36 +97,29 @@ fun ThreadDetailScreen(
     val environmentId = ref.environmentId
     val rawId = ref.threadId
     val threadKey = coreClient.threadKey(environmentId, rawId)
-    val vmScope = remember(coreClient, threadKey) {
-        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    }
-    DisposableEffect(vmScope) {
-        onDispose { vmScope.cancel() }
-    }
     DisposableEffect(coreClient, environmentId, rawId) {
         val presence = coreClient as? ClientPresenceClient
+        // The page of the same thread that was left a moment ago can still slide out below this one.
+        val screen = Any()
         if (presence != null && environmentId.isNotBlank() && rawId.isNotBlank()) {
-            presence.setActiveThreadPresence(environmentId, rawId)
+            presence.enterThread(environmentId, rawId, screen)
         }
         onDispose {
             if (presence != null && environmentId.isNotBlank() && rawId.isNotBlank()) {
-                presence.clearActiveThreadPresence(environmentId, rawId)
+                presence.leaveThread(environmentId, rawId, screen)
             }
         }
     }
     val resources = LocalContext.current.resources
-    val viewModel = remember(coreClient, threadKey, vmScope, draftStore, resources) {
-        ThreadViewModel(
-            threadId = threadKey,
-            coreClient = coreClient,
-            scope = vmScope,
-            draftStore = draftStore,
-            resolveComposerText = { it.resolve(resources) },
-            includeLegacyPresentationRows = false,
-        )
-    }
-    val feedController = remember(coreClient, threadKey, vmScope, resources) {
-        ThreadFeedController(threadKey, coreClient, vmScope) { it.resolve(resources) }
+    val session = rememberThreadScreenSession(coreClient, threadKey, draftStore, resources)
+    val vmScope = session.scope
+    val viewModel = session.viewModel
+    val feedController = session.feedController
+    LifecycleResumeEffect(viewModel) {
+        viewModel.refreshPreferences()
+        // The kept session does not subscribe again by itself when the person comes back from another page.
+        coreClient.observeThread(threadKey)
+        onPauseOrDispose {}
     }
     val controlCoordinator = remember(coreClient, threadKey, environmentId, vmScope, viewModel) {
         ThreadControlCoordinator(
@@ -217,8 +179,11 @@ fun ThreadDetailScreen(
     ThreadBoardBindingSync(viewModel = viewModel, wave11f = wave11f)
     var showComputerUseHistory by remember(coreClient, threadKey) { mutableStateOf(false) }
     val onOpenComputerUseHistory = remember(coreClient, threadKey) { { showComputerUseHistory = true } }
-    // Keyed strictly per (coreClient, threadId) so scroll position never bleeds across threads.
-    val listState = remember(coreClient, threadKey) { LazyListState() }
+    // One per thread session, so scroll position never bleeds across threads.
+    val listState = rememberThreadListState(session)
+    ThreadLinkedPromptEffect(session)
+    ThreadPendingJumpEffect(threadKey, feedController, listState)
+    val pendingMessages = remember(coreClient, threadKey, vmScope) { ThreadPendingMessageActions(coreClient, threadKey, vmScope) }
     val workspaceRootFlow = remember(coreClient, ref) {
         coreClient.workspace.map { resolveThreadWorkspaceRoot(it, ref) }.distinctUntilChanged()
     }
@@ -247,7 +212,7 @@ fun ThreadDetailScreen(
     }
     val feedActions = remember(
         feedController, viewModel, controlCoordinator, branchDispatcher, clipboard, resolvedOnOpenThread, wave11f, coreClient,
-        environmentId, rawId, navigator, workspaceRoot, actionSlice,
+        environmentId, rawId, navigator, workspaceRoot, actionSlice, pendingMessages,
     ) {
         ThreadFeedActions(
             onToggleRunFold = feedController::toggleRunFold,
@@ -277,14 +242,27 @@ fun ThreadDetailScreen(
             } else null,
             onFork = resolvedOnOpenThread?.let { open -> { messageId -> feedController.fork(messageId, open) } },
             onOpenThread = resolvedOnOpenThread,
+            onOpenBot = botChatOpener(navigator),
+            onForkNewWorktree = resolvedOnOpenThread?.let { open ->
+                { runId ->
+                    vmScope.launch {
+                        val (result, createdId) = forkIntoNewWorktree(coreClient, feedController.extras.threadKeyOfRun(runId), runId)
+                        if (createdId != null) open(createdId) else actionResultFeedback(result)?.let(viewModel::showFeedback)
+                    }
+                }
+            },
             onOpenBoard = { wave11f.openBoard() },
             onOpenAutomation = openAutomationSettings(navigator),
-            onApprovePlan = {
-                feedController.sendPlanDecision("Approved. Please proceed with the plan.", viewModel.uiState.value.composerSelection)
+            onApprovePlan = { itemId ->
+                feedController.extras.decidePlan(itemId, ThreadPlanDecision.APPROVED) {
+                    feedController.sendPlanDecision("Approved. Please proceed with the plan.", viewModel.uiState.value.composerSelection)
+                }
             },
-            onRevisePlan = { _, feedback ->
+            onRevisePlan = { itemId, feedback ->
                 val prompt = if (feedback.isBlank()) "Please reject this plan and propose an alternative." else "Please revise the plan:\n$feedback"
-                feedController.sendPlanDecision(prompt, viewModel.uiState.value.composerSelection)
+                feedController.extras.decidePlan(itemId, if (feedback.isBlank()) ThreadPlanDecision.REJECTED else ThreadPlanDecision.REVISED) {
+                    feedController.sendPlanDecision(prompt, viewModel.uiState.value.composerSelection)
+                }
             },
             onSavePlanToWorkspace = { relPath, md ->
                 saveProposedPlanToWorkspaceRpc(coreClient, environmentId, rawId, workspaceRoot.orEmpty(), relPath, md)
@@ -296,20 +274,25 @@ fun ThreadDetailScreen(
             workspaceFlow = coreClient.workspace,
             metadataFlow = (coreClient as? ThreadsListClient)?.threadsListMetadata,
             currentEnvironmentId = environmentId,
+            currentMachine = decodeRemoteMachineThreadId(rawId)?.nodeId,
             onRetryFileChangeDiff = feedController::retryFileChangeDiff,
             onQuoteReply = { quoted ->
                 viewModel.updateDraftText(
                     ThreadMessageActionsResolver.mergeQuotedIntoDraft(viewModel.uiState.value.draftText, quoted),
                 )
             },
-            onEditAndResend = if (branchDispatcher.isAvailable) branchDispatcher::editAndResend else null,
-            onSwitchBranch = if (branchDispatcher.isAvailable) branchDispatcher::switchBranch else null,
             onPreCompactFork = if (branchDispatcher.isAvailable) branchDispatcher::preCompactFork else null,
+            branchOptions = { runId -> ThreadLogFactsStore.branchesFor(rawId).optionsFor(runId) { resources.getString(R.string.b22t_version, it) } },
+            pendingMessages = pendingMessages,
+            controlCoordinator = controlCoordinator,
+            onLoadOlder = feedController::loadOlderHistory,
         )
     }
 
     ThreadModelPickerSlot(viewModel = viewModel)
     ThreadStatusSheetSlot(viewModel, coreClient, threadKey, branchDispatcher)
+    val branchControls = rememberThreadBranchControls(session, draftStore, resolvedOnOpenThread)
+    ThreadBranchEditSheet(branchControls)
 
     Column(
         modifier = modifier
@@ -335,36 +318,47 @@ fun ThreadDetailScreen(
         }
         Wave11FAutomationStripSlot(wave11f)
 
-        ThreadFeedPane(
-            coreClient = coreClient,
-            ref = ref,
-            viewModel = viewModel,
-            feedController = feedController,
-            controlCoordinator = controlCoordinator,
-            wave11f = wave11f,
-            listState = listState,
-            feedActions = feedActions,
-            uiScope = uiScope,
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-        )
-
-        ThreadComposerSection(
-            threadId = threadId,
-            environmentId = environmentId,
-            coreClient = coreClient,
-            viewModel = viewModel,
-            feedController = feedController,
-            controlCoordinator = controlCoordinator,
-            draftStore = draftStore,
-            wave11f = wave11f,
-            onOpenThread = resolvedOnOpenThread,
-            operations = operations,
-            ref = ref,
-        )
+        CompositionLocalProvider(LocalThreadBranchControls provides branchControls) {
+            ThreadFeedPane(
+                coreClient = coreClient,
+                ref = ref,
+                viewModel = viewModel,
+                feedController = feedController,
+                controlCoordinator = controlCoordinator,
+                wave11f = wave11f,
+                listState = listState,
+                anchor = session.feedAnchor,
+                feedActions = feedActions,
+                uiScope = uiScope,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
+        }
+        CompositionLocalProvider(LocalCrossThreadBotSource provides rememberCrossThreadBotSource(feedActions)) {
+            ThreadComposerSection(
+                threadId = threadId,
+                environmentId = environmentId,
+                coreClient = coreClient,
+                viewModel = viewModel,
+                feedController = feedController,
+                controlCoordinator = controlCoordinator,
+                draftStore = draftStore,
+                wave11f = wave11f,
+                onOpenThread = resolvedOnOpenThread,
+                operations = operations,
+                ref = ref,
+                scope = vmScope,
+                requests = {
+                    ThreadRequestsSlot(feedController, viewModel, coreClient, environmentId)
+                    ThreadRewoundBranchBanner(branchControls)
+                },
+            )
+        }
     }
     Wave11FBoardSheetHost(wave11f) // Hook for Wave 11F (N5-201): RN MobileBoardHost.tsx
     if (showComputerUseHistory) {
         ThreadComputerUseHistorySlot(
+            coreClient = coreClient,
+            threadKey = threadKey,
             viewModel = viewModel,
             onDismiss = { showComputerUseHistory = false },
         )
@@ -380,19 +374,20 @@ private fun ThreadFeedPane(
     controlCoordinator: ThreadControlCoordinator,
     wave11f: Wave11FThreadSurfaces,
     listState: LazyListState,
+    anchor: ThreadFeedAnchor,
     feedActions: ThreadFeedActions,
     uiScope: CoroutineScope,
     modifier: Modifier = Modifier,
 ) {
     val feed by feedController.uiState.collectAsStateWithLifecycle()
+    val extras by feedController.extras.state.collectAsStateWithLifecycle()
+    val resources = LocalContext.current.resources
     val overlayFlow = remember(viewModel) {
         viewModel.uiState
             .map {
                 ThreadFeedOverlaySlice(
                     environmentName = it.environmentName,
                     isOffline = it.isOffline,
-                    isStreaming = it.isStreaming,
-                    subagentPill = it.subagentPill,
                 )
             }
             .distinctUntilChanged()
@@ -402,8 +397,6 @@ private fun ThreadFeedPane(
         ThreadFeedOverlaySlice(
             environmentName = current.environmentName,
             isOffline = current.isOffline,
-            isStreaming = current.isStreaming,
-            subagentPill = current.subagentPill,
         )
     }
     val overlay by overlayFlow.collectAsStateWithLifecycle(initialValue = initialOverlay)
@@ -413,37 +406,16 @@ private fun ThreadFeedPane(
     val workspaceOffline by workspaceOfflineFlow.collectAsStateWithLifecycle(
         initialValue = coreClient.workspace.value.isOffline,
     )
-    val effectiveSubagentPill = rememberEffectiveAgentsCapsulePill(ref, coreClient, overlay.subagentPill)
     val framePacedStreamState = rememberFramePacedStreamingText(viewModel.streamingDelta)
-    var pendingRevealSubagents by remember(coreClient, ref) { mutableStateOf(false) }
-    LaunchedEffect(pendingRevealSubagents, feed.rows) {
-        if (!pendingRevealSubagents) return@LaunchedEffect
-        val idx = feed.rows.asReversed().indexOfFirst { it is ThreadFeedRow.Subagents }
-        if (idx >= 0) {
-            pendingRevealSubagents = false
-            listState.animateScrollToItem(idx)
-        }
-    }
     val jumpThresholdPx = with(androidx.compose.ui.platform.LocalDensity.current) { ThreadFeedEndFollow.DEFAULT_THRESHOLD_DP.roundToPx() }
     val showJumpToBottom by remember(listState, jumpThresholdPx) {
         derivedStateOf { ThreadFeedEndFollow.shouldShowJumpToBottom(listState, jumpThresholdPx) }
     }
-    val oldestVisible by remember(listState) {
-        derivedStateOf { listState.layoutInfo.totalItemsCount > 0 && !listState.canScrollForward }
-    }
-    LaunchedEffect(feedController, oldestVisible, feed.hasMoreHistory, feed.rows.firstOrNull()?.key) {
-        if (oldestVisible && feed.hasMoreHistory) feedController.loadOlderHistory()
-    }
-    val latestUserKey = feed.rows.lastOrNull {
-        it is ThreadFeedRow.PendingMessage ||
-            (it is ThreadFeedRow.Message && it.message.item.kind == si.goat.mobile.features.threads.ThreadMessageKind.USER)
-    }?.key
-    var priorUserKey by remember(listState) { mutableStateOf(latestUserKey) }
-    LaunchedEffect(listState, latestUserKey) {
-        if (latestUserKey != null && latestUserKey != priorUserKey && feed.rows.isNotEmpty()) {
-            listState.scrollToItem(0)
-        }
-        priorUserKey = latestUserKey
+    ThreadOlderHistoryEffect(listState, feed, feedController)
+    val ownSends = remember(listState) { ThreadOwnSends(feed.rows) }
+    LaunchedEffect(listState, feed.rows) { if (ownSends.hasNew(feed.rows) && viewModel.composerSends.take()) anchor.showEnd(listState) }
+    LaunchedEffect(listState, viewModel) {
+        snapshotFlow { listState.isScrollInProgress }.drop(1).collect { if (it) viewModel.composerSends.forget() }
     }
 
     val navigator = si.goat.mobile.navigation.LocalGoatNavigator.current
@@ -463,80 +435,57 @@ private fun ThreadFeedPane(
                 viewModel.updateDraftText("Please fix this visual rendering error:\n$errorText")
             },
             mathRenderingEnabled = true,
+            onFollowUp = { text ->
+                val now = feedController.uiState.value
+                // An open request is answered first, so the words wait in the composer (web ThreadColumn.tsx:358-373).
+                if (now.approval != null || now.question != null) {
+                    viewModel.updateDraftText(listOf(viewModel.uiState.value.draftText.trimEnd(), text.trim()).filter(String::isNotEmpty).joinToString("\n"))
+                    viewModel.showFeedback(resources.getString(R.string.b24f_follow_up_waits))
+                } else feedController.extras.sendFollowUp(text, onResult = { actionResultFeedback(it)?.let(viewModel::showFeedback) }) {
+                    feedController.sendPlanDecision(it, viewModel.uiState.value.composerSelection)
+                }
+            },
+            onComposerPrefill = { draft ->
+                val current = viewModel.uiState.value
+                val isFree = current.draftText.isBlank() && current.attachments.isEmpty()
+                if (isFree) viewModel.updateDraftText(draft) else viewModel.showFeedback(resources.getString(R.string.b24f_draft_first))
+                isFree
+            },
         )
+    }
+    val preparationActions = extras.preparation?.let { state ->
+        PreparationActions(state, enabled = online && feed.canOperateThread, onRetry = feedController.extras::retryPreparation)
     }
     ProvideRichContent(richScope) {
         val chips = visiblePreviewChips(wave11f)
-        val hasFloatingBottomControl = effectiveSubagentPill != null || showJumpToBottom || chips.isNotEmpty()
         Column(modifier = modifier) {
-            ThreadWorktreeSetupSlot(feed = feed, controller = feedController, controlCoordinator = controlCoordinator)
+            CompositionLocalProvider(LocalPreparationActions provides preparationActions) {
+                ThreadWorktreeSetupSlot(feed = feed, controller = feedController, canWork = online && feed.canOperateThread, onOpenThread = feedActions.onOpenThread)
+            }
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 ThreadFeedList(
-                    hasFloatingChips = hasFloatingBottomControl,
+                    // The browser chips sit below the feed. The round button floats only while the end is out of sight.
+                    hasFloatingChips = false,
+                    hidesRows = feed.hidesRows,
+                    olderHistory = feed.olderHistory,
+                    refresh = rememberThreadRefresh(coreClient, coreClient.threadKey(ref.environmentId, ref.threadId), viewModel::showFeedback),
                     rows = feed.rows,
                     presentation = feed.presentation,
                     listState = listState,
+                    anchor = anchor,
                     streamingState = framePacedStreamState,
                     actions = feedActions,
+                    extras = extras,
                 )
 
-                if (effectiveSubagentPill != null || showJumpToBottom) {
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        val pill = effectiveSubagentPill
-                        if (pill != null) {
-                            SubagentFloatingCapsule(
-                                pill = pill,
-                                statusLabel = null,
-                                stopAction = if (overlay.isStreaming && feed.canOperateThread) {
-                                    CapsuleStopAction(
-                                        kind = CapsuleStopKind.BACKGROUND_STOP,
-                                        label = "Stop",
-                                        accessibilityLabel = "Stop active run",
-                                        enabled = true,
-                                    )
-                                } else {
-                                    null
-                                },
-                                onOpenAgents = {
-                                    if (navigator.canOpen(GoatRouteName.ThreadAgents)) {
-                                        navigator.navigate(GoatRoute.ThreadAgents(ref))
-                                    } else {
-                                        viewModel.revealLatestSubagents()
-                                        val immediateIdx = feed.rows.asReversed().indexOfFirst { it is ThreadFeedRow.Subagents }
-                                        if (immediateIdx >= 0) {
-                                            uiScope.launch { listState.animateScrollToItem(immediateIdx) }
-                                        } else {
-                                            val latestSubagentRunId = viewModel.uiState.value.items
-                                                .firstOrNull { it.subagent != null }?.runId
-                                            val foldToExpand = feed.rows.asReversed()
-                                                .filterIsInstance<ThreadFeedRow.RunFold>()
-                                                .firstOrNull { !it.expanded && (latestSubagentRunId == null || it.fold.runId == latestSubagentRunId) }
-                                                ?: feed.rows.asReversed().filterIsInstance<ThreadFeedRow.RunFold>().firstOrNull { !it.expanded }
-                                            if (foldToExpand != null) {
-                                                pendingRevealSubagents = true
-                                                feedController.toggleRunFold(foldToExpand.fold.runId)
-                                            }
-                                        }
-                                    }
-                                },
-                                onStop = { viewModel.stopRun() },
-                            )
-                        }
-                        if (showJumpToBottom) {
-                            JumpToBottomPill(
-                                onClick = {
-                                    viewModel.markScrolledToBottom()
-                                    uiScope.launch { listState.animateScrollToItem(0) }
-                                },
-                            )
-                        }
-                    }
+                if (showJumpToBottom) {
+                    JumpToBottomPill(
+                        onClick = {
+                            viewModel.markScrolledToBottom()
+                            uiScope.launch { anchor.goToEnd(listState) }
+                        },
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(horizontal = 16.dp, vertical = 10.dp),
+                    )
                 }
 
                 // RN ThreadRouteScreen.tsx:1220-1224 GitActionProgressOverlay: git actions report here after their sheet closes.
@@ -549,11 +498,15 @@ private fun ThreadFeedPane(
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                     )
                 }
-                val messages = remember(feed.rows) {
-                    feed.rows.asReversed().mapNotNull { (it as? ThreadFeedRow.Message)?.message?.item }
-                }
-                Wave11FFeedOverlays(wave11f, messages, listState, chips) { id ->
-                    feed.rows.asReversed().indexOfFirst { it is ThreadFeedRow.Message && it.message.item.id == id }
+                // Find also reads the messages a closed fold hides, and opens the fold to show one.
+                val messages = remember(feed.rows, extras.messages) { findableMessages(feed.rows, extras.messages) }
+                Wave11FFeedOverlays(
+                    wave11f, messages, listState, chips,
+                    hasOlderHistory = feed.hasMoreHistory, isLoadingOlder = feed.olderHistory == ThreadOlderHistory.LOADING, onLoadOlder = feedController::loadOlderHistory,
+                ) { id ->
+                    val index = feedListIndexOf(feed.rows) { it is ThreadFeedRow.Message && it.message.item.id == id }
+                    if (index < 0) uiScope.launch { feedController.findMessageRow(id)?.let { listState.animateScrollToItem(it) } }
+                    index
                 }
             }
 
@@ -562,169 +515,30 @@ private fun ThreadFeedPane(
                 chips = chips,
                 modifier = Modifier.fillMaxWidth(),
             )
-
-            var hadPendingResend by remember(coreClient, ref) { mutableStateOf(feed.pendingResend != null) }
-            LaunchedEffect(feed.pendingResend) {
-                val nowPresent = feed.pendingResend != null
-                if (hadPendingResend && !nowPresent) {
-                    viewModel.clearResendSwitchFeedback()
-                    feedController.dismissError()
-                }
-                hadPendingResend = nowPresent
-            }
-
-            ThreadPendingRequestSlot(
-                feed = feed,
-                controller = feedController,
-                environmentId = ref.environmentId,
-                hostCalls = coreClient,
-                onStop = viewModel::stopRun,
-                onResendResolved = { viewModel.clearResendSwitchFeedback(); feedController.dismissError() },
-            )
         }
     }
 }
 
 @Composable
-private fun ThreadComposerSection(
-    threadId: String,
-    environmentId: String,
-    coreClient: GoatCoreClient,
-    viewModel: ThreadViewModel,
-    feedController: ThreadFeedController,
-    controlCoordinator: ThreadControlCoordinator,
-    draftStore: ThreadDraftStore?,
-    wave11f: Wave11FThreadSurfaces,
-    onOpenThread: ((String) -> Unit)? = null,
-    operations: ThreadOperationsController,
-    ref: GoatThreadRef,
-) {
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val feedSliceFlow = remember(feedController) {
-        feedController.uiState
-            .map {
-                ThreadComposerFeedSlice(
-                    errorMessage = it.errorMessage,
-                    hasOpenRequest = it.question != null || it.approval != null || it.secretRequest != null || it.handoffRequest != null || it.pendingResend != null || it.usageLimitRecovery != null,
-                    hasPendingApproval = it.approval != null && !it.approvalClosed,
-                    canOperateThread = it.canOperateThread,
-                    heldTurnId = it.heldTurnId,
-                    hasUsageLimitCard = it.usageLimitRecovery != null,
-                )
-            }
-            .distinctUntilChanged()
-    }
-    val initialFeedSlice = remember(feedController) {
-        val current = feedController.uiState.value
-        ThreadComposerFeedSlice(
-            errorMessage = current.errorMessage,
-            hasOpenRequest = current.question != null || current.approval != null || current.secretRequest != null || current.handoffRequest != null || current.pendingResend != null || current.usageLimitRecovery != null,
-            hasPendingApproval = current.approval != null && !current.approvalClosed,
-            canOperateThread = current.canOperateThread,
-            heldTurnId = current.heldTurnId,
-            hasUsageLimitCard = current.usageLimitRecovery != null,
-        )
-    }
-    val feedSlice by feedSliceFlow.collectAsStateWithLifecycle(initialValue = initialFeedSlice)
-
-    val popover = state.popoverState
-    if (popover != null && popover.isVisible) {
-        ThreadComposerPopover(
-            state = popover,
-            onSelect = { row ->
-                viewModel.selectPopoverRow(
-                    row = row,
-                    onOpenBoard = { wave11f.openBoard() },
-                    onOpenThread = onOpenThread,
-                )
-            },
-            onDismiss = viewModel::dismissPopover,
-        )
-    }
-
-    if (state.feedbackMessage != null || (feedSlice.errorMessage != null && !feedSlice.hasOpenRequest)) {
-        Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
-            GoatFeedbackBanner(
-                message = state.feedbackMessage ?: feedSlice.errorMessage.orEmpty(),
-                isWarning = true,
-                onDismiss = { viewModel.dismissFeedback(); feedController.dismissError() },
-            )
+private fun ThreadRequestsSlot(feedController: ThreadFeedController, viewModel: ThreadViewModel, coreClient: GoatCoreClient, environmentId: String) {
+    val feed by feedController.uiState.collectAsStateWithLifecycle()
+    var hadPendingResend by remember(feedController) { mutableStateOf(feed.pendingResend != null) }
+    LaunchedEffect(feed.pendingResend) {
+        val nowPresent = feed.pendingResend != null
+        if (hadPendingResend && !nowPresent) {
+            viewModel.clearResendSwitchFeedback()
+            feedController.dismissError()
         }
+        hadPendingResend = nowPresent
     }
-
-    val liveVoice = rememberThreadLiveVoiceEntry(coreClient, environmentId, threadId, state.title)
-
-    val send = remember(viewModel, wave11f, onOpenThread) {
-        { viewModel.sendMessage(onOpenBoard = wave11f::openBoard, onOpenThread = onOpenThread) }
-    }
-    val sendAlternate = remember(viewModel, wave11f, onOpenThread) {
-        { viewModel.sendAlternateMessage(onOpenBoard = wave11f::openBoard, onOpenThread = onOpenThread) }
-    }
-    val context = LocalContext.current
-    val pasteScope = rememberCoroutineScope()
-    val pasteController = remember(context, coreClient, viewModel) {
-        ThreadComposerPasteController(context, coreClient, viewModel, pasteScope)
-    }
-
-    ThreadOperationalBannersSlot {
-        ThreadOperationalBanners(
-            operations = operations,
-            coreClient = coreClient,
-            ref = ref,
-            state = state,
-            canOperateThread = feedSlice.canOperateThread,
-            hasOpenRequest = feedSlice.hasOpenRequest,
-            showsUsageLimitCard = feedSlice.hasUsageLimitCard,
-            navigator = si.goat.mobile.navigation.LocalGoatNavigator.current,
-            onChangeModel = viewModel::openModelPicker,
-            onStop = viewModel::stopRun,
-        )
-    }
-
-    ThreadQueueStripSlot(
-        coreClient = coreClient,
-        isRunning = state.isStreaming,
-        onFeedback = viewModel::showFeedback,
-        outbox = state.outbox,
-        heldTurnId = feedSlice.heldTurnId,
-        canOperateThread = feedSlice.canOperateThread,
-        controlCoordinator = controlCoordinator,
-        onCancelOutbox = viewModel::cancelOutbox,
+    ThreadPendingRequestSlot(
+        feed = feed,
+        controller = feedController,
+        environmentId = environmentId,
+        hostCalls = coreClient,
+        onStop = viewModel::stopRun,
+        onResendResolved = { viewModel.clearResendSwitchFeedback(); feedController.dismissError() },
     )
-
-    // The capsule's send button reads the choice from here: a long press offers Steer or Queue while a run is active.
-    CompositionLocalProvider(
-        LocalGoatComposerSendChoice provides rememberComposerSendChoice(state.sendPresentation, onSend = send, onAlternateSend = sendAlternate),
-    ) {
-        ThreadComposerBar(
-            state = state, onDraftChange = viewModel::updateDraftText, onSend = send, onAlternateSend = sendAlternate,
-            onPasteImageUris = pasteController::paste,
-            onStop = viewModel::stopRun, onOpenModelPicker = viewModel::openModelPicker, onRemoveAttachment = viewModel::removeAttachment,
-            attachButton = {
-                ComposerAttachmentMenuButton(
-                    threadId = threadId,
-                    environmentId = environmentId,
-                    coreClient = coreClient,
-                    existingAttachmentCount = state.attachments.size,
-                    disabled = !state.hasSnapshot || state.isSending,
-                    isDraft = false,
-                    onAttachmentsAdded = viewModel::addAttachments,
-                )
-            },
-            attachmentsStrip = {
-                ThreadDraftAttachmentStrip(
-                    attachments = state.attachments,
-                    onRemove = viewModel::removeAttachment,
-                )
-            },
-            dictation = if (wave11f.dictationTranscriber == null) null else { m -> Wave11FDictationControl(wave11f, draftStore, state.title, !state.hasSnapshot || state.isSending, state.draftText, viewModel::updateDraftText, send, m) }, // Hook for Wave 11F (N5-201)
-            dictationActive = wave11fDictationActive(wave11f), // Hook for Wave 11F (N5-201)
-            sendAllowed = feedSlice.canOperateThread,
-            hasPendingApproval = feedSlice.hasPendingApproval,
-            onStartLiveVoice = liveVoice?.let { entry -> entry::open },
-            liveVoiceActive = rememberLiveVoiceCallRunning(),
-        )
-    }
 }
 
 /**

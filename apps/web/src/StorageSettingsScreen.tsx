@@ -6,17 +6,26 @@
 // and zero fake numbers or lying controls.
 // The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
 import "./i18n/groups/settings.ts";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import { useGT, useLocale } from "gt-react";
 import { useWebT } from "./i18n/index.ts";
-import type { HostDiskPressure, StorageCleanupReport } from "@goat2/contracts-rs";
+import type { HostDiskPressure, HostSettings, StorageCleanupReport, WorktreeCleanupRules } from "@goat2/contracts-rs";
 import { FoldedSettingsSection } from "./components/settings/FoldedSettingsSection";
 import { SettingsGroup } from "./components/settings/SettingsGroup";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./components/settings/settingsLayout";
 import { SettingsSkeleton } from "./settings/SettingsPageShell.tsx";
 import { storageRelativeTime } from "./components/settings/DiskUsageSettings.logic";
 import { Badge } from "./components/ui/badge";
+import {
+  AlertDialog,
+  AlertDialogClose,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogPopup,
+  AlertDialogTitle,
+} from "./components/ui/alert-dialog";
 import { useTranslatedSearchableSetting } from "./components/settings/useTranslatedSearchableSetting";
 import { Button } from "./components/ui/button";
 import { toastManager } from "./components/ui/toast";
@@ -30,6 +39,7 @@ import { useStorageMeasurement } from "./storageMeasurement";
 import { StorageMeasurementRow } from "./StorageMeasurementRow";
 import { useStorageCompaction } from "./settings/storage/storageCompaction.ts";
 import { StorageCompactionRow } from "./settings/storage/StorageCompactionRow.tsx";
+import { useHostSettingsFeed } from "./hostSettingsFeed.ts";
 import { useHostStorageSettings } from "./storageSettingsHost";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
 import { Goat2WorktreeCleanupPreviewPanel } from "./worktreeCleanup.tsx";
@@ -170,6 +180,93 @@ function FreeSpace({ disk, remote }: { readonly disk: Pick<HostDiskPressure, "le
   );
 }
 
+/** The rules a cleanup run applies: the machine's own override when it has one (off = none), else its storage rules.
+ * Same order as `rules` in crates/goat2-host-worktree/src/worktree/cleanup_core.rs. */
+function effectiveCleanupRules(settings: HostSettings): WorktreeCleanupRules | null {
+  const override = settings.worktreeCleanup;
+  if (override?.mode === "off") return null;
+  return override?.mode === "custom" ? override.rules : settings.storageCleanup;
+}
+
+function activeRuleLabels(rules: WorktreeCleanupRules | null, t: ReturnType<typeof useWebT>): ReadonlyArray<string> {
+  if (rules === null) return [];
+  return [
+    rules.worktreeAfterDays !== null && t("settings.storage.cleanupConfirm.rule.afterDays", { days: rules.worktreeAfterDays }),
+    rules.worktreeSettledAfterDays !== null && t("settings.storage.cleanupConfirm.rule.settled", { days: rules.worktreeSettledAfterDays }),
+    rules.worktreeKeepRecent !== null && t("settings.storage.cleanupConfirm.rule.keepRecent", { count: rules.worktreeKeepRecent }),
+    rules.worktreeOnArchive && t("settings.storage.cleanupConfirm.rule.onArchive"),
+    rules.worktreeOnMerge && t("settings.storage.cleanupConfirm.rule.merged"),
+    rules.worktreeOnDelete && t("settings.storage.cleanupConfirm.rule.onDelete"),
+    rules.worktreeUnchanged && t("settings.storage.cleanupConfirm.rule.unchanged"),
+  ].filter((label) => label !== false);
+}
+
+/** What happens to local files. A keep rule this client does not know keeps any local file, as the host treats it. */
+function localFilesLine(rules: WorktreeCleanupRules, t: ReturnType<typeof useWebT>): string {
+  const { worktreeKeepWhen: keepWhen } = rules;
+  if (keepWhen !== "uncommitted-changes" && keepWhen !== "tracked-changes") return t("settings.storage.cleanupConfirm.keepAny");
+  if (rules.worktreeSnapshotChanges) return t("settings.storage.cleanupConfirm.snapshot");
+  return keepWhen === "tracked-changes"
+    ? t("settings.storage.cleanupConfirm.keepTracked")
+    : t("settings.storage.cleanupConfirm.keepUncommitted");
+}
+
+function CleanupConfirmDialog({
+  open,
+  remoteLabel,
+  rules,
+  previewOn,
+  disabled,
+  onClose,
+  onConfirm,
+}: {
+  readonly open: boolean;
+  /** The other machine the run goes to; null for this one, which each language names in its own form. */
+  readonly remoteLabel: string | null;
+  readonly rules: WorktreeCleanupRules | null;
+  readonly previewOn: boolean;
+  readonly disabled: boolean;
+  readonly onClose: () => void;
+  readonly onConfirm: () => void;
+}) {
+  const t = useWebT();
+  return (
+    <AlertDialog open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
+      <AlertDialogPopup data-storage-cleanup-confirm="">
+        <AlertDialogHeader>
+          <AlertDialogTitle>
+            {remoteLabel !== null
+              ? t("settings.storage.cleanupConfirm.title", { environment: remoteLabel })
+              : t("settings.storage.cleanupConfirm.titleLocal")}
+          </AlertDialogTitle>
+          {/* The rules belong to the description: read out with it, and inside its scroll limit. */}
+          <AlertDialogDescription render={<div />} className="space-y-3">
+            <p>{t("settings.storage.cleanupConfirm.description")}</p>
+            <ul
+              aria-label={t("settings.storage.cleanupConfirm.rulesLabel")}
+              className="list-disc space-y-1 ps-5 text-foreground"
+            >
+              {activeRuleLabels(rules, t).map((label) => (
+                <li key={label}>{label}</li>
+              ))}
+            </ul>
+            {rules !== null ? <p>{localFilesLine(rules, t)}</p> : null}
+            {previewOn ? <p>{t("settings.storage.cleanupConfirm.preview")}</p> : null}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogClose render={<Button variant="outline" />}>
+            {t("settings.storage.cleanupConfirm.cancel")}
+          </AlertDialogClose>
+          <Button variant="destructive" disabled={disabled} onClick={onConfirm}>
+            {t("settings.storage.cleanupConfirm.action")}
+          </Button>
+        </AlertDialogFooter>
+      </AlertDialogPopup>
+    </AlertDialog>
+  );
+}
+
 export interface StorageSettingsScreenProps {
   /** Mounted for Disk usage when host_status.disk is reported (P5-U2's exported DiskUsageSection). */
   readonly diskUsageSection?: ReactNode;
@@ -201,16 +298,23 @@ export function StorageSettingsScreen({
     unavailableReason,
     isRemoteScope,
     targetLabel,
-    hasRules,
     cleanupFeed,
     runUnavailable,
     runPending,
     runCleanup,
+    remoteMachine,
     remoteRefusal,
     remoteDisk,
   } = useHostStorageSettings();
-  // Toasts and results name the machine the page shows (this one, or the remote machine selected in the scope).
-  const environmentLabel = isRemoteScope ? targetLabel : localMachineLabel();
+  const { liveSettings, scopeKey, scopeGeneration } = useHostSettingsFeed();
+  const cleanupRules = liveSettings !== null ? effectiveCleanupRules(liveSettings) : null;
+  const hasRules = activeRuleLabels(cleanupRules, t).length > 0;
+  // The dialog, toasts and results name the one machine a run goes to (this one, or the remote machine shown here).
+  const environmentLabel = isRemoteScope ? (remoteMachine?.name ?? targetLabel) : localMachineLabel();
+  // The scope the open confirmation was asked for. Another machine, another host or a lost connection closes it for good.
+  const [confirmForEnv, setConfirmForEnv] = useState<string | null>(null);
+  const confirmScope = `${scopeKey}#${scopeGeneration}`;
+  if (confirmForEnv !== null && (confirmForEnv !== confirmScope || status !== "live")) setConfirmForEnv(null);
 
   if (status === "loading") {
     return (
@@ -257,7 +361,9 @@ export function StorageSettingsScreen({
       ? (remoteRefusal ?? t("settings.storage.loading"))
       : t("settings.storage.cleanupRunnerUnavailable")
     : !hasRules
-      ? gt("Turn on a cleanup rule to use this.")
+      ? liveSettings?.worktreeCleanup?.mode === "off"
+        ? t("settings.storage.cleanupTurnedOff")
+        : gt("Turn on a cleanup rule to use this.")
       : report !== null
         ? [
             gt("Last run {time}. {size} recovered.", {
@@ -272,6 +378,7 @@ export function StorageSettingsScreen({
             .join(" ")
         : gt("Cleanup hasn't run yet.");
 
+  const cleanupDisabled = !cleanupFeed.ready || !hasRules || runPending || runUnavailable;
   const handleDeleteNow = async () => {
     const outcome = await runCleanup();
     if (outcome.ok) {
@@ -409,14 +516,26 @@ export function StorageSettingsScreen({
                   <Button
                     variant="outline"
                     size="sm"
-                    disabled={!cleanupFeed.ready || !hasRules || runPending || runUnavailable}
-                    onClick={() => void handleDeleteNow()}
+                    disabled={cleanupDisabled}
+                    onClick={() => setConfirmForEnv(confirmScope)}
                   >
                     {runPending ? gt("Deleting…") : gt("Delete now")}
                   </Button>
                 }
               />
             </SettingsGroup>
+            <CleanupConfirmDialog
+              open={confirmForEnv === confirmScope}
+              remoteLabel={isRemoteScope ? environmentLabel : null}
+              rules={cleanupRules}
+              previewOn={liveSettings?.storageCleanup.worktreeCleanupPreview === true}
+              disabled={cleanupDisabled}
+              onClose={() => setConfirmForEnv(null)}
+              onConfirm={() => {
+                setConfirmForEnv(null);
+                void handleDeleteNow();
+              }}
+            />
             {report !== null && (
               <FoldedSettingsSection
                 id="storage-cleanup-last-run"

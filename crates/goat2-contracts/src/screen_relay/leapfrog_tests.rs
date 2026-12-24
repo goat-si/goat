@@ -23,6 +23,8 @@ fn browser_41_ops_roundtrip_with_bounded_options() {
     for op in [
         json!({"op":"open_with_profile","url":"https://example.com/","profile":{"profileId":"work-2"}}),
         json!({"op":"open_with_profile","url":"https://example.com/","profile":{"incognito":true}}),
+        json!({"op":"dom_settle","tabRef":tab()}),
+        json!({"op":"dom_settle","tabRef":tab(),"quietMs":20,"noisyCeilingMs":50,"timeoutMs":10000}),
         json!({"op":"wait_for_function","tabRef":tab(),"expression":"window.ready === true"}),
         json!({"op":"wait_for_function","tabRef":tab(),"expression":"1","timeoutMs":30000,"pollingMs":50}),
         json!({"op":"wait_for_download","tabRef":tab()}),
@@ -54,6 +56,11 @@ fn browser_41_ops_refuse_out_of_bounds_and_unsafe_values() {
         json!({"op":"open_with_profile","url":"https://example.com/","profile":{"profileId":""}}),
         json!({"op":"open_with_profile","url":"https://example.com/","profile":{"partition":"persist:x"}}),
         // Waits.
+        json!({"op":"dom_settle","tabRef":tab(),"quietMs":19}),
+        json!({"op":"dom_settle","tabRef":tab(),"noisyCeilingMs":5001}),
+        json!({"op":"dom_settle","tabRef":tab(),"timeoutMs":10001}),
+        json!({"op":"dom_settle","tabRef":tab(),"timeoutMs":null}),
+        json!({"op":"dom_settle","tabRef":tab(),"selector":"#a"}),
         json!({"op":"wait_for_function","tabRef":tab(),"expression":"1","timeoutMs":30001}),
         json!({"op":"wait_for_function","tabRef":tab(),"expression":"1","pollingMs":10}),
         json!({"op":"wait_for_function","tabRef":tab(),"expression":"1","polling":"raf"}),

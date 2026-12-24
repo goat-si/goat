@@ -2,6 +2,7 @@
    Scoped strictly to onboarding & hosted fallback roots so it works identically both today on origin/goat2
    and when global Recessed Precision tokens land, with zero merge conflict. */
 [data-cloud-auth-gate],
+[data-mesh-join-surface],
 [data-hosted-all-offline],
 [data-hosted-tier-gated],
 [data-hosted-session-revoked],
@@ -22,12 +23,13 @@
   --onb-fg-secondary: var(--fg-secondary, #383B42);
   --onb-fg-muted: var(--fg-muted, #595D66);
   --onb-fg-faint: var(--fg-faint, #6B707A);
-  --onb-signal-needs: var(--signal-needs, #0169CC);
+  --onb-focus-ring: var(--goat2-focus-ring, #0169CC);
   --onb-keycap-hi: rgb(255 255 255 / 16%);
   --onb-keycap-hover: #24262C;
 }
 
 html.dark [data-cloud-auth-gate],
+html.dark [data-mesh-join-surface],
 html.dark [data-hosted-all-offline],
 html.dark [data-hosted-tier-gated],
 html.dark [data-hosted-session-revoked],
@@ -48,12 +50,13 @@ html.dark [data-hosted-mobile-lite] {
   --onb-fg-secondary: var(--fg-secondary, #CFD2DA);
   --onb-fg-muted: var(--fg-muted, #9EA3B0);
   --onb-fg-faint: var(--fg-faint, #8E919C);
-  --onb-signal-needs: var(--signal-needs, #3B9EFF);
+  --onb-focus-ring: var(--goat2-focus-ring, #3B9EFF);
   --onb-keycap-hi: rgb(255 255 255 / 35%);
   --onb-keycap-hover: #FFFFFF;
 }
 
 html[data-high-contrast="true"] [data-cloud-auth-gate],
+html[data-high-contrast="true"] [data-mesh-join-surface],
 html[data-high-contrast="true"] [data-hosted-all-offline],
 html[data-high-contrast="true"] [data-hosted-tier-gated],
 html[data-high-contrast="true"] [data-hosted-session-revoked],
@@ -65,6 +68,7 @@ html[data-high-contrast="true"] [data-hosted-mobile-lite] {
 }
 
 html.dark[data-high-contrast="true"] [data-cloud-auth-gate],
+html.dark[data-high-contrast="true"] [data-mesh-join-surface],
 html.dark[data-high-contrast="true"] [data-hosted-all-offline],
 html.dark[data-high-contrast="true"] [data-hosted-tier-gated],
 html.dark[data-high-contrast="true"] [data-hosted-session-revoked],
@@ -81,21 +85,21 @@ html.dark[data-high-contrast="true"] [data-hosted-mobile-lite] {
 .goat2-onb-card {
   background-color: var(--onb-bevel-inner);
   border: 1px solid var(--onb-border-bevel);
-  border-radius: 14px;
+  border-radius: var(--radius-card);
   box-shadow: inset 0 1px 0 var(--onb-bevel-hi), var(--onb-float);
 }
 
 .goat2-onb-well {
   background-color: var(--onb-code-well);
   border: 1px solid var(--onb-border-subtle);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
 }
 
 .goat2-onb-btn-primary {
   background-color: var(--onb-fg-primary);
   color: var(--onb-fg-on-primary);
   border: 1px solid transparent;
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   box-shadow: inset 0 1px 0 var(--onb-keycap-hi), 0 1px 2px var(--onb-contact);
   transition: background-color 90ms cubic-bezier(0.22, 1, 0.36, 1), transform 30ms ease-out;
 }
@@ -112,7 +116,7 @@ html.dark[data-high-contrast="true"] [data-hosted-mobile-lite] {
   background-color: var(--onb-bevel-inner);
   color: var(--onb-fg-primary);
   border: 1px solid var(--onb-border-bevel);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   box-shadow: inset 0 1px 0 var(--onb-bevel-hi), 0 1px 2px var(--onb-contact);
   transition: background-color 90ms cubic-bezier(0.22, 1, 0.36, 1), transform 30ms ease-out;
 }
@@ -129,7 +133,7 @@ html.dark[data-high-contrast="true"] [data-hosted-mobile-lite] {
 .goat2-onb-btn-quiet {
   background-color: transparent;
   border: none;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   color: var(--onb-fg-secondary);
   text-decoration: none;
   transition: background-color 90ms ease-out, color 90ms ease-out;
@@ -159,7 +163,7 @@ html[lang^="ko"] .goat2-onb-heading {
   [data-hosted-mobile-handoff],
   [data-hosted-mobile-lite]
 ) :is(button, a, input):focus-visible {
-  outline: 2px solid var(--onb-signal-needs);
+  outline: 2px solid var(--onb-focus-ring);
   outline-offset: 2px;
 }
 
@@ -173,4 +177,15 @@ html[lang^="ko"] .goat2-onb-heading {
   .goat2-onb-btn-secondary:active:not(:disabled) {
     transform: none;
   }
+}
+
+/* Error text and destructive buttons sit on a raised surface here, where the plain danger colour stays below 4.5:1 in dark. */
+[data-recovery-dialog],
+[data-replace-progress] {
+  --goat2-danger-text: color-mix(in srgb, var(--signal-danger) 60%, var(--fg-primary));
+}
+
+[data-mesh-join-invite-input]::placeholder {
+  color: var(--fg-muted);
+  opacity: 1;
 }

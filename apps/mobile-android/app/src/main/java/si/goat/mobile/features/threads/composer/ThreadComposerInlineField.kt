@@ -28,6 +28,10 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.features.secrets.LocalComposerSecretPaste
+import si.goat.mobile.features.secrets.withoutPastedKeys
+import si.goat.mobile.features.threads.detail.LocalComposerLongPaste
+import si.goat.mobile.features.threads.detail.ThreadLongPaste
 import si.goat.mobile.designsystem.components.ComposerTextFieldSynchronizer
 import si.goat.mobile.designsystem.components.extractClipboardImageUris
 import si.goat.mobile.designsystem.theme.GoatLayout
@@ -60,6 +64,8 @@ internal fun ThreadComposerInlineField(
     resetKey: Any? = null,
     onSelectionChange: ((Int) -> Unit)? = null,
     onPasteImageUris: ((List<Uri>) -> Unit)? = null,
+    /** The text on screen. The composer passes its own, to lay itself out by the same text. */
+    sync: ComposerTextFieldSynchronizer = remember(resetKey) { ComposerTextFieldSynchronizer(value, externalRevision) },
 ) {
     val colors = GoatTheme.colors
     val textColor = if (enabled) colors.foreground else colors.iconMuted
@@ -68,12 +74,8 @@ internal fun ThreadComposerInlineField(
     val visualTransformation = remember(colors) {
         ComposerInlineTokenVisualTransformation(colors = colors, includeSlashCommands = true)
     }
-    val sync = remember(resetKey) {
-        ComposerTextFieldSynchronizer(
-            initialText = value,
-            initialExternalRevision = externalRevision,
-        )
-    }
+    val longPaste = LocalComposerLongPaste.current
+    val secretPaste = LocalComposerSecretPaste.current
     val currentValue: TextFieldValue = sync.previewExternal(
         externalText = value,
         externalRevision = externalRevision,
@@ -107,7 +109,11 @@ internal fun ThreadComposerInlineField(
 
     BasicTextField(
         value = currentValue,
-        onValueChange = { next ->
+        onValueChange = change@{ typed ->
+            val whole = ComposerMentionLinks.keepWhole(sync.value, typed)
+            val next = secretPaste?.let { withoutPastedKeys(sync.value, whole, it) } ?: whole
+            // Left out of the field, which then shows its own value again.
+            if (longPaste != null && ThreadLongPaste.insertedText(sync.value.text, next.text)?.let(longPaste) == true) return@change
             val prevSelectionEnd = sync.value.selection.end
             val changedText = sync.onLocalChange(next)
             if (changedText != null) onValueChange(changedText)

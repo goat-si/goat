@@ -90,14 +90,14 @@ final class Wave11ARemoteBrowserTests: XCTestCase {
         XCTAssertEqual(viewModel.frame?.tabId, newTab)
     }
 
-    func testDisconnectedStreamShowsRNCopyAndResumesWhenFramesReturn() async throws {
+    func testDisconnectedStreamSaysItReconnectsAndResumesWhenFramesReturn() async throws {
         let (viewModel, service) = makeViewModel()
         try await loadLive(viewModel)
         let tab = try XCTUnwrap(viewModel.activeTabId)
         await service.pushUnavailable(tabId: tab, reason: "disconnected")
         try await waitUntil("disconnected") { viewModel.unavailableReason == .disconnected }
         XCTAssertNil(viewModel.frame)
-        XCTAssertEqual(viewModel.unavailableReason?.message, "Browser viewer stopped. Reconnect to try again.")
+        XCTAssertEqual(viewModel.unavailableReason?.message, "Reconnecting…")
         await service.pushFrame(tabId: tab, seq: 500)
         try await waitUntil("frame after reconnect") { viewModel.frame != nil }
         XCTAssertNil(viewModel.unavailableReason)
@@ -414,11 +414,11 @@ final class Wave11ARemoteBrowserTests: XCTestCase {
 
     // MARK: Tabs
 
-    func testTabMenuAppearsOnlyWithTwoOrMoreTabsAndSwitches() async throws {
+    func testTabMenuAppearsFromTheFirstTabAndSwitches() async throws {
         let single = PreviewRemoteBrowserService(tabs: [RemoteBrowserTab(id: "tab-a", owner: .agent)])
         let (lonely, _) = makeViewModel(service: single)
         try await loadLive(lonely)
-        XCTAssertFalse(lonely.showsTabMenu)
+        XCTAssertTrue(lonely.showsTabMenu)
         let (viewModel, _) = makeViewModel()
         try await loadLive(viewModel)
         XCTAssertTrue(viewModel.showsTabMenu)
@@ -552,7 +552,7 @@ final class Wave11ARemoteBrowserTests: XCTestCase {
             ("live_access_off", "This machine does not share its browser tabs with other devices."),
             ("live_access_view_only", "View only. This machine lets other devices watch its browser tabs but not control them."),
             ("live_access_revoked", "Live access on this machine changed. Open the live view again."),
-            ("disconnected", "Browser viewer stopped. Reconnect to try again."),
+            ("disconnected", "Reconnecting…"),
             ("captureFailed", "Browser viewer could not load. Reconnect to try again."),
         ]
         for (wire, message) in expected {

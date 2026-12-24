@@ -10,9 +10,11 @@
 
 use super::*;
 use goat2_contracts::screen_relay::{
-    ScreenTabDownloadWaitMs, ScreenTabFunctionWaitMs, ScreenTabHarQuery, ScreenTabPdfOptions,
-    ScreenTabPollingMs, ScreenTabProfile, ScreenTabRoutePattern, ScreenTabRouteSpec,
-    ScreenTabStorageKinds,
+    SCREEN_TAB_DOM_CEILING_DEFAULT_MS, SCREEN_TAB_DOM_QUIET_DEFAULT_MS,
+    SCREEN_TAB_DOM_SETTLE_DEFAULT_MS, ScreenTabDomCeilingMs, ScreenTabDomQuietMs,
+    ScreenTabDomSettleMs, ScreenTabDownloadWaitMs, ScreenTabFunctionWaitMs, ScreenTabHarQuery,
+    ScreenTabPdfOptions, ScreenTabPollingMs, ScreenTabProfile, ScreenTabRoutePattern,
+    ScreenTabRouteSpec, ScreenTabStorageKinds,
 };
 
 /// How long the end-of-cell route clear waits for each tab's answer (tried twice).
@@ -81,7 +83,7 @@ pub(super) fn wait_for_function_request(
     if is_blocked_cookie_evaluate_expression(parsed.expression.as_str()) {
         return Err(refused(
             "redaction_refused",
-            "waitForFunction cannot read or modify browser cookies, storage, or credential APIs (document.cookie / cookieStore / localStorage / sessionStorage); nothing was sent.",
+            "waitForFunction cannot read or modify browser cookies, storage, or credential APIs (document.cookie / cookieStore / localStorage / sessionStorage), open connections (fetch / XMLHttpRequest / WebSocket: use tab.fetch(url) to read one), list a window's or document's properties, run text as code, or create script elements or elements with a computed tag name; nothing was sent.",
             refusal_step("redaction_refused"),
         ));
     }
@@ -90,6 +92,48 @@ pub(super) fn wait_for_function_request(
         expression: parsed.expression,
         timeout_ms: parsed.timeout_ms,
         polling_ms: parsed.polling_ms,
+    })
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DomSettleArgs {
+    #[serde(default)]
+    quiet_ms: Option<ScreenTabDomQuietMs>,
+    #[serde(default)]
+    noisy_ceiling_ms: Option<ScreenTabDomCeilingMs>,
+    #[serde(default)]
+    timeout_ms: Option<ScreenTabDomSettleMs>,
+}
+
+/// The `dom_settle` batch step. A quiet time the page could never reach before the wait ends is refused.
+pub(super) fn dom_settle_request(
+    args: &Value,
+    tab_ref: &ScreenTabRef,
+) -> Result<ScreenTabRequest, Value> {
+    let parsed = serde_json::from_value::<DomSettleArgs>(options(args))
+        .ok()
+        .filter(|a| {
+            let quiet = a.quiet_ms.map_or(SCREEN_TAB_DOM_QUIET_DEFAULT_MS, |n| n.get());
+            let ceiling = a
+                .noisy_ceiling_ms
+                .map_or(SCREEN_TAB_DOM_CEILING_DEFAULT_MS, |n| n.get());
+            let timeout = a
+                .timeout_ms
+                .map_or(SCREEN_TAB_DOM_SETTLE_DEFAULT_MS, |n| n.get());
+            quiet <= ceiling.min(timeout)
+        })
+        .ok_or_else(|| {
+            invalid_arg(
+                "dom_settle takes quietMs (20..1000, default 80), noisyCeilingMs (50..5000, default 600) and timeoutMs (50..10000, default 1500), with quietMs at most the other two; nothing was sent.",
+                "Pass { method: 'dom_settle' } for the defaults.",
+            )
+        })?;
+    Ok(ScreenTabRequest::DomSettle {
+        tab_ref: tab_ref.clone(),
+        quiet_ms: parsed.quiet_ms,
+        noisy_ceiling_ms: parsed.noisy_ceiling_ms,
+        timeout_ms: parsed.timeout_ms,
     })
 }
 
@@ -212,7 +256,7 @@ pub(super) fn route_pattern_host(pattern: &str) -> Option<String> {
 }
 
 /// A route on a literal IdP or payment host (or any parent domain of one) is never installed.
-pub(super) fn route_host_blocked(pattern: &str) -> bool {
+pub(crate) fn route_host_blocked(pattern: &str) -> bool {
     route_pattern_host(pattern).is_some_and(|host| {
         goat2_host_secrets::blocked_hosts::evaluate_passkey_rp_id(&host).is_blocked()
     })

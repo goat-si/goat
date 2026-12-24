@@ -1,6 +1,9 @@
 package si.goat.mobile.navigation
 
 import android.util.Log
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import si.goat.mobile.BuildConfig
 
@@ -59,6 +62,7 @@ class GoatNavigator(
      * that route's params; any other name is pushed. False (and [onUnregisteredRoute]) when no screen draws it.
      */
     fun navigate(route: GoatRoute): Boolean {
+        botChatFor(route)?.let { return showBotChat(it, route.linkedPrompt) }
         if (!ensureDrawable(route)) return false
         val top = stack.lastOrNull()
         if (top != null && top.route.name == route.name) {
@@ -71,6 +75,7 @@ class GoatNavigator(
 
     /** RN `StackActions.push`: always a new entry, so Back returns to a same-name route below it. */
     fun push(route: GoatRoute): Boolean {
+        botChatFor(route)?.let { return showBotChat(it, route.linkedPrompt) }
         if (!ensureDrawable(route)) return false
         state.setStack(stack + state.entry(route))
         return true
@@ -79,6 +84,12 @@ class GoatNavigator(
     /** RN `StackActions.replace`: the topmost route becomes [route] with a new entry. */
     fun replace(route: GoatRoute): Boolean {
         check(stack.isNotEmpty()) { "replace needs a route above Home" }
+        botChatFor(route)?.let { chat ->
+            requestBotChat(chat, route.linkedPrompt)
+            val below = stack.dropLast(1)
+            state.setStack(if (below.lastOrNull()?.route?.shows(chat) == true) below else below + state.entry(chat.route))
+            return true
+        }
         if (!ensureDrawable(route)) return false
         state.setStack(stack.dropLast(1) + state.entry(route))
         return true
@@ -91,6 +102,10 @@ class GoatNavigator(
      */
     fun selectDetail(route: GoatRoute, sheet: GoatRoute? = null): Boolean {
         require(route.name in WORKSPACE_PAGES) { "selectDetail takes GoatBot, Thread or PullRequest, got ${route.name}" }
+        botChatFor(route)?.let { chat ->
+            requestBotChat(chat, route.linkedPrompt)
+            return selectDetail(chat.route, sheet)
+        }
         if (!ensureDrawable(route)) return false
         if (sheet != null && !ensureDrawable(sheet)) return false
         effects.dismissKeyboard()
@@ -114,6 +129,62 @@ class GoatNavigator(
         val current = stack.firstOrNull { it.route == page } ?: state.entry(page)
         state.setStack(listOf(list, current))
         return true
+    }
+
+    // Bot chats
+
+    /**
+     * The bot whose own chat [route] is. Every way of opening a route asks this first, so such a thread opens as Bot Chat from
+     * anywhere. Null for any other thread, and in an app without Bot Chat.
+     */
+    private fun botChatFor(route: GoatRoute): BotChatTarget? {
+        val ref = (route as? GoatRoute.Thread)?.threadRef ?: return null
+        return if (canOpen(GoatRouteName.GoatBot)) state.botChatOf(ref) else null
+    }
+
+    fun opensAsBotChat(ref: GoatThreadRef): Boolean = botChatFor(GoatRoute.Thread(GoatThreadTarget.Existing(ref))) != null
+
+    /** Opens a bot's chat over the page that names it, so Back returns there. A chat right below that page is returned to. */
+    fun openBotChat(chat: BotChatTarget): Boolean = ensureDrawable(chat.route) && showBotChat(chat, prompt = null)
+
+    /**
+     * Opens a thread that a page over the lists names. It becomes the only page, as RN does it, but a bot's chat opens over the page.
+     */
+    fun openLinkedThread(route: GoatRoute.Thread): Boolean = if (botChatFor(route) != null) push(route) else selectDetail(route)
+
+    private fun showBotChat(chat: BotChatTarget, prompt: String?): Boolean {
+        requestBotChat(chat, prompt)
+        val entries = stack
+        when {
+            entries.lastOrNull()?.route?.shows(chat) == true -> Unit
+            entries.getOrNull(entries.lastIndex - 1)?.route?.shows(chat) == true -> state.setStack(entries.dropLast(1))
+            else -> state.setStack(entries + state.entry(chat.route))
+        }
+        return true
+    }
+
+    private fun requestBotChat(chat: BotChatTarget, prompt: String?) {
+        state.botChatRequest = BotChatRequest(chat, prompt).takeIf { chat.threadId != null || prompt != null }
+    }
+
+    /** The page a link opened as a thread. Its key alone is not enough: the next thread of the list can take it over. */
+    private var linkedPage: GoatStackEntry? by mutableStateOf(null)
+
+    /** The thread on top that a link opened, while it may still turn out to be a bot's own chat. */
+    val linkedThread: GoatThreadRef?
+        get() = stack.lastOrNull()?.takeIf { it == linkedPage }?.route?.let { it as? GoatRoute.Thread }?.threadRef
+
+    /**
+     * Shows the bot's chat in place of the thread a link opened before this phone knew its bots, as after a notification that
+     * started the app. A thread the person has left or put something over stays.
+     */
+    fun followBotChat() {
+        val entry = stack.lastOrNull()?.takeIf { it == linkedPage } ?: return
+        val chat = botChatFor(entry.route) ?: return
+        linkedPage = null
+        requestBotChat(chat, entry.route.linkedPrompt)
+        if (stack.size == 1 && state.selectedTab == WorkspaceTab.THREADS) state.selectedTab = WorkspaceTab.BOTS
+        state.setStack(stack.dropLast(1) + state.entry(chat.route))
     }
 
     // Tabs
@@ -181,6 +252,35 @@ class GoatNavigator(
         state.setStack(emptyList())
     }
 
+    /** The id this phone knows a machine by, or null while it knows no such machine. */
+    var machineOf: (String) -> String? = { it }
+
+    /** The page a link opened for a machine this phone does not know yet, and the link. */
+    private var linked: Triple<Long, GoatRoute, String>? by mutableStateOf(null)
+
+    /** Whether [followMachineIds] still has something to do. */
+    val awaitsMachine: Boolean get() = linked != null
+
+    internal fun rememberLink(url: String, route: GoatRoute?) {
+        val top = stack.lastOrNull()
+        linkedPage = top?.takeIf { route is GoatRoute.Thread && it.route == route }
+        var unknown = false
+        urlWithMachines(url) { id -> machineOf(id).also { if (it == null) unknown = true } }
+        linked = if (unknown && top != null && route != null && top.route == route) Triple(top.key, route, url) else null
+    }
+
+    /** Moves the page a link opened to the machine its id turned out to be. A page the person changed since stays. */
+    fun followMachineIds() {
+        val (key, route, url) = linked ?: return
+        if (stack.none { it.key == key && it.route == route }) { linked = null; return }
+        val known = urlWithMachines(url, machineOf)
+        if (known == url) return
+        linked = null
+        val moved = GoatDeepLink.parseAppLink(known)?.singleRoute()?.takeIf(::canDraw) ?: return
+        state.setStack(stack.map { if (it.key == key) it.copy(route = moved) else it })
+        linkedPage = linkedPage?.let { page -> if (page.key == key) page.copy(route = moved) else page }
+    }
+
     // Helpers
 
     /** RN `workspaceRoutesOf` (workspace-overlay-routes.ts:62-71): pages, then the first overlay and above. */
@@ -217,6 +317,14 @@ class GoatNavigator(
         }
     }
 }
+
+private val BotChatTarget.route get() = GoatRoute.GoatBot(botId, environmentId)
+
+/** A route without a bot id shows the GOAT of its computer. Without a computer either, it could be any computer's. */
+private fun GoatRoute.shows(chat: BotChatTarget): Boolean = this is GoatRoute.GoatBot &&
+    rosterEnvironmentId == chat.environmentId && (botId == chat.botId || (botId == null && rosterEnvironmentId != null && chat.isMain))
+
+private val GoatRoute.linkedPrompt: String? get() = (this as? GoatRoute.Thread)?.prompt
 
 private fun reportUnregisteredRoute(route: GoatRoute) {
     val message = "No native screen is registered for RN route ${route.name.rnName}"

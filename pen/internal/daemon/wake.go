@@ -30,6 +30,7 @@ func (d *Daemon) wakeLoop(ctx context.Context) {
 		// A forward wall-clock step over 10 s (an NTP correction) looks the same and costs one redial.
 		if slept := wall - (awake - lastAwake); slept > wakeJump {
 			d.opt.Logf("woke after about %v asleep; redialing the relays", slept.Round(time.Second))
+			d.offline.Reset()
 			d.redialUplinks()
 			// The refresh loop's timer stopped while the machine slept too: a token that ran out meanwhile is renewed
 			// now, before its relays end the redialed uplinks 4403.

@@ -498,6 +498,9 @@ interface ThreadBoardClient {
     suspend fun ack(boardId: String, eventId: String, state: BoardReceiptState): BoardWriteResult
     suspend fun post(boardId: String, input: BoardPostInput, clientRequestId: String): BoardWriteResult
     suspend fun updatePlan(boardId: String, input: BoardPlanInput): BoardWriteResult
+    /** The plan as the host holds it now, to edit it or to merge a conflict; null when it cannot be read. */
+    suspend fun readPlan(boardId: String): BoardPlanView? = null
+
     /** Re-attaches the board so a fresh snapshot replaces a stale plan (useMobileBoard.ts:283 retry). */
     fun reload(boardId: String)
 }

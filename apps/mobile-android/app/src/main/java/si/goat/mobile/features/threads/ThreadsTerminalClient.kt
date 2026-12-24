@@ -2,6 +2,7 @@ package si.goat.mobile.features.threads
 
 import kotlinx.coroutines.flow.StateFlow
 import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.devtools.TerminalSnapshot
 import si.goat.mobile.preview.PreviewDevSurfaceStore
 import si.goat.mobile.features.devtools.TerminalStatus
 import si.goat.mobile.core.models.WorkspaceSnapshot
@@ -35,7 +36,16 @@ interface ThreadsTerminalClient {
         get() = null
 
     suspend fun loadThreadsTerminals(): CoreValueResult<List<ThreadsTerminalSummary>>
+
+    /**
+     * Ends one terminal and clears its history. All three parts come from the listed row, because every computer has its own
+     * t1. Nothing is sent when the computer cannot be reached.
+     */
+    suspend fun closeTerminal(environmentId: String, threadId: String, terminalId: String): CoreValueResult<TerminalSnapshot> =
+        CoreValueResult.Failure("Terminals unavailable.", isUnavailable = true)
 }
+
+internal const val PREVIEW_LISTED_SAMPLE_ID = "term-docs-3"
 
 internal fun previewThreadsTerminals(
     devSurfaceStore: PreviewDevSurfaceStore,
@@ -66,10 +76,10 @@ internal fun previewThreadsTerminals(
             )
         }
         val exitedFixture = snapshot.hosts
-            .firstOrNull { it.id == "host-cloud-pen" }
+            .firstOrNull { it.id == "host-cloud-pen" && !devSurfaceStore.listedSampleClosed }
             ?.let { host ->
                 ThreadsTerminalSummary(
-                    sessionId = "term-docs-3",
+                    sessionId = PREVIEW_LISTED_SAMPLE_ID,
                     environmentId = host.id,
                     threadId = "thread-fleet-sync",
                     title = "zsh · release-notes",

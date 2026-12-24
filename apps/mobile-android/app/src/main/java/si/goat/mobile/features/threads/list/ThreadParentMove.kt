@@ -11,6 +11,7 @@ import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.threads.ThreadListItemMetadata
+import si.goat.mobile.designsystem.l10n.appCopy
 
 private const val MAX_PARENT_DEPTH = 256
 
@@ -28,17 +29,24 @@ internal fun threadsHiddenUnderBots(
     threads: List<ThreadSummary>,
     metadataByThreadId: Map<String, ThreadListItemMetadata>,
     bots: List<BotSummary>,
-): Set<String> =
-    ThreadsBotVisibility.computeHiddenBotThreadIds(threads, metadataByThreadId, ThreadsBotVisibility.knownBotSessionKeys(bots))
+    showBotThreads: Boolean = false,
+): Set<String> = ThreadsBotVisibility.unlistedThreadIds(
+    threads = threads,
+    metaMap = metadataByThreadId,
+    knownBotSessions = ThreadsBotVisibility.knownBotSessionKeys(bots),
+    folded = ThreadsBotVisibility.collectRunningBotCodingThreads(threads, metadataByThreadId, null, emptyMap()),
+    showBotThreads = showBotThreads,
+)
 
 /** Finds the threads that a thread can move under. Built once per picker, because it indexes the whole list. */
 internal class ThreadParentRules(
     private val threads: List<ThreadSummary>,
     private val metadataByThreadId: Map<String, ThreadListItemMetadata>,
     bots: List<BotSummary> = emptyList(),
+    showBotThreads: Boolean = false,
 ) {
-    // The list hides a bot's conversations with everything under them, so a thread moved there would disappear.
-    private val hiddenThreadIds = threadsHiddenUnderBots(threads, metadataByThreadId, bots)
+    // A thread moved under one that the list does not show would disappear.
+    private val hiddenThreadIds = threadsHiddenUnderBots(threads, metadataByThreadId, bots, showBotThreads)
     private val byMachineAndId = threads.associateBy { it.environmentId to rawThreadIdOf(it.id) }
 
     fun candidatesFor(source: ThreadSummary): List<ThreadSummary> =
@@ -89,7 +97,7 @@ internal suspend fun setThreadParentOnHost(
     val routes = access.routesTo(thread.environmentId)
     var result: CoreActionResult? = null
     if (routes.isEmpty() || thread.environmentId in access.byEnvironment) {
-        result = rpc.send(thread.environmentId.ifBlank { null }, params)
+        result = rpc.sendThreadCommand(thread.environmentId.ifBlank { null }, "set_thread_parent", params)
     }
     // One connection to the machine may be down while another paired host still reaches it.
     for (route in routes) {
@@ -97,13 +105,13 @@ internal suspend fun setThreadParentOnHost(
         val machine = JSONObject()
             .put("nodeId", route.machineNodeId)
             .put("name", route.machineName ?: route.machineNodeId)
-        result = rpc.send(route.transportEnvironmentId, JSONObject(params.toString()).put("machine", machine))
+        result = rpc.sendThreadCommand(route.transportEnvironmentId, "set_thread_parent", JSONObject(params.toString()).put("machine", machine))
     }
     return checkNotNull(result)
 }
 
-private suspend fun LiveViewHostRpc.send(environmentId: String?, params: JSONObject): CoreActionResult =
-    when (val result = performLiveViewRpc(environmentId, "set_thread_parent", params, "crq-${UUID.randomUUID()}")) {
+internal suspend fun LiveViewHostRpc.sendThreadCommand(environmentId: String?, method: String, params: JSONObject): CoreActionResult =
+    when (val result = performLiveViewRpc(environmentId, method, params, "crq-${UUID.randomUUID()}")) {
         is CoreValueResult.Success -> CoreActionResult.Accepted
         is CoreValueResult.Failure -> if (result.isUnavailable) {
             CoreActionResult.Unavailable(result.message)
@@ -119,20 +127,22 @@ internal fun ThreadParentPicker(
     threads: List<ThreadSummary>,
     metadataByThreadId: Map<String, ThreadListItemMetadata>,
     bots: () -> List<BotSummary>,
+    showBotThreads: Boolean,
     onDismiss: () -> Unit,
     onPick: (source: ThreadListV2Entry.ThreadRow, parentThreadId: String) -> Unit,
 ) {
+    val tr = appCopy()
     if (source == null) return
-    val options = remember(source.thread, threads, metadataByThreadId) {
-        ThreadParentRules(threads, metadataByThreadId, bots()).candidatesFor(source.thread)
+    val options = remember(source.thread, threads, metadataByThreadId, showBotThreads) {
+        ThreadParentRules(threads, metadataByThreadId, bots(), showBotThreads).candidatesFor(source.thread)
             .map { ThreadPickerOption(id = it.id, title = it.title, subtitle = it.projectName) }
     }
     val ko = rememberGroupsKorean()
     ThreadPickerDialog(
-        title = if (ko) "다른 스레드 아래로 이동" else "Move under thread",
+        title = if (ko) "다른 스레드 아래로 이동" else tr("Move under thread"),
         detail = source.thread.title,
         options = options,
-        emptyText = if (ko) "이동할 수 있는 스레드가 없습니다." else "No threads it can move under.",
+        emptyText = if (ko) "이동할 수 있는 스레드가 없습니다." else tr("No threads it can move under."),
         onDismiss = onDismiss,
         onPick = { onPick(source, it) },
     )

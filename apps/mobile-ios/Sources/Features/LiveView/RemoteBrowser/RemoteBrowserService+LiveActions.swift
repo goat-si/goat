@@ -13,9 +13,19 @@ public protocol GoatCoreRemoteBrowserExtendedCalling: Sendable {
         threadID: String,
         tabID: String
     ) async throws
+
+    func liveViewOpenTab(
+        environmentID: String?,
+        threadID: String,
+        url: String
+    ) async throws -> RemoteBrowserControlState?
 }
 
 extension LiveGoatCoreClient: GoatCoreRemoteBrowserExtendedCalling {
+    public func liveViewOpenTab(environmentID: String?, threadID: String, url: String) async throws -> RemoteBrowserControlState? {
+        try await performLiveViewNavigate(environmentID: environmentID, threadID: threadID, tabID: nil, url: url, openNewTab: true)
+    }
+
     public func liveViewResumeComputerUse(
         environmentID: String?,
         surface: RemoteBrowserSurface,
@@ -80,6 +90,10 @@ extension LiveGoatCoreClient: GoatCoreRemoteBrowserExtendedCalling {
                 paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
                 clientRequestID: UUID().uuidString
             )
+            frames.livePreview.noteTabClosed(
+                environmentID: target.transportEnvironmentID, rawThreadID: target.rawThreadID,
+                remoteNodeID: target.remoteMachine?.nodeID, tabID: trimmedTab
+            )
         } catch {
             throw Self.mapLiveViewError(error)
         }
@@ -87,6 +101,15 @@ extension LiveGoatCoreClient: GoatCoreRemoteBrowserExtendedCalling {
 }
 
 extension CutoverGatedGoatCoreClient: GoatCoreRemoteBrowserExtendedCalling {
+    public func liveViewOpenTab(environmentID: String?, threadID: String, url: String) async throws -> RemoteBrowserControlState? {
+        try await gated("opening browser tab") { underlying in
+            guard let caller = underlying as? any GoatCoreRemoteBrowserExtendedCalling else {
+                throw RemoteBrowserServiceError.refused(reason: "not_available", message: RemoteBrowserL10n.string(.newTabUnavailable))
+            }
+            return try await caller.liveViewOpenTab(environmentID: environmentID, threadID: threadID, url: url)
+        }
+    }
+
     public func liveViewResumeComputerUse(
         environmentID: String?,
         surface: RemoteBrowserSurface,
@@ -116,7 +139,7 @@ extension CutoverGatedGoatCoreClient: GoatCoreRemoteBrowserExtendedCalling {
             guard let caller = underlying as? any GoatCoreRemoteBrowserExtendedCalling else {
                 throw RemoteBrowserServiceError.refused(
                     reason: "not_available",
-                    message: "Close tab is not available on this connection."
+                    message: RemoteBrowserL10n.string(.closeTabUnavailable)
                 )
             }
             try await caller.liveViewCloseTab(
@@ -129,6 +152,13 @@ extension CutoverGatedGoatCoreClient: GoatCoreRemoteBrowserExtendedCalling {
 }
 
 extension DeferredLiveGoatCoreClient: GoatCoreRemoteBrowserExtendedCalling {
+    public func liveViewOpenTab(environmentID: String?, threadID: String, url: String) async throws -> RemoteBrowserControlState? {
+        guard let caller = resolveForPenPairing() as? any GoatCoreRemoteBrowserExtendedCalling else {
+            throw RemoteBrowserServiceError.refused(reason: "not_available", message: RemoteBrowserL10n.string(.newTabUnavailable))
+        }
+        return try await caller.liveViewOpenTab(environmentID: environmentID, threadID: threadID, url: url)
+    }
+
     public func liveViewResumeComputerUse(
         environmentID: String?,
         surface: RemoteBrowserSurface,
@@ -155,7 +185,7 @@ extension DeferredLiveGoatCoreClient: GoatCoreRemoteBrowserExtendedCalling {
         guard let caller = resolveForPenPairing() as? any GoatCoreRemoteBrowserExtendedCalling else {
             throw RemoteBrowserServiceError.refused(
                 reason: "not_available",
-                message: "Close tab is not available before pairing."
+                message: RemoteBrowserL10n.string(.closeTabUnavailable)
             )
         }
         try await caller.liveViewCloseTab(
@@ -166,28 +196,12 @@ extension DeferredLiveGoatCoreClient: GoatCoreRemoteBrowserExtendedCalling {
     }
 }
 
-/// Bridges `LiveRemoteBrowserService` to `GoatCoreRemoteBrowserExtendedCalling` without editing
-/// `GoatCoreClientProtocol+LivePreview.swift` (outside this lane's zero-overlap file boundary).
+/// Bridges `LiveRemoteBrowserService` to `GoatCoreRemoteBrowserExtendedCalling`.
 /// Covered end-to-end by `Build21WorktreesQueueGitBrowserTests` for both `LiveGoatCoreClient`
 /// and `CutoverGatedGoatCoreClient`.
 extension LiveRemoteBrowserService {
     private func resolveExtendedCaller() -> (caller: any GoatCoreRemoteBrowserExtendedCalling, environmentID: String?)? {
-        var foundCaller: (any GoatCoreRemoteBrowserExtendedCalling)?
-        var foundEnvID: String?
-        for child in Mirror(reflecting: self).children {
-            switch child.label {
-            case "client":
-                foundCaller = child.value as? any GoatCoreRemoteBrowserExtendedCalling
-            case "environmentID":
-                if let optionalString = child.value as? String? {
-                    foundEnvID = optionalString
-                }
-            default:
-                break
-            }
-        }
-        guard let foundCaller else { return nil }
-        return (foundCaller, foundEnvID)
+        (client as? any GoatCoreRemoteBrowserExtendedCalling).map { ($0, environmentID) }
     }
 
     public func resumeBrowserControl(surface: RemoteBrowserSurface, threadId: String) async throws {
@@ -204,11 +218,18 @@ extension LiveRemoteBrowserService {
         )
     }
 
+    public func openTab(threadId: String, url: String) async throws -> RemoteBrowserControlState? {
+        guard let resolved = resolveExtendedCaller() else {
+            throw RemoteBrowserServiceError.refused(reason: "not_available", message: RemoteBrowserL10n.string(.newTabUnavailable))
+        }
+        return try await resolved.caller.liveViewOpenTab(environmentID: resolved.environmentID, threadID: threadId, url: url)
+    }
+
     public func closeTab(threadId: String, tabId: String) async throws {
         guard let resolved = resolveExtendedCaller() else {
             throw RemoteBrowserServiceError.refused(
                 reason: "not_available",
-                message: "Closing browser tabs is not available on this host."
+                message: RemoteBrowserL10n.string(.closeTabUnavailable)
             )
         }
         try await resolved.caller.liveViewCloseTab(

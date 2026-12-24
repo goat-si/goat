@@ -76,81 +76,6 @@ internal fun launchSettingsMemoryUndoOp(
 }
 
 /**
- * Saves the active Memory V2 file draft while preserving any typing the user enters while the write
- * RPC is in flight (`S1-P1-15`): advances `originalContent` and `baseRevision` without wiping newer
- * editor text, and tracks `activeMutations` honestly.
- */
-internal fun launchSaveMemoryV2DraftOp(
-    scope: CoroutineScope,
-    writeMutex: Mutex,
-    state: MutableStateFlow<SettingsSuiteUiState>,
-    service: SettingsSuiteService,
-    draft: SettingsMemoryV2FileDraft,
-    gen: Int,
-    currentEditorGen: () -> Int,
-    bumpLoadGeneration: () -> Unit,
-    reconcile: (SettingsSuiteUiState) -> SettingsSuiteUiState,
-) {
-    state.update {
-        it.copy(
-            memoryV2Editor = draft.copy(saving = true, error = null),
-            activeMutations = it.activeMutations + 1,
-        )
-    }
-    scope.launch {
-        try {
-            writeMutex.withLock {
-                when (val res = service.writeMemoryFile(draft.environmentId, draft.path, draft.content, draft.baseRevision)) {
-                    is M4CResult.Success -> {
-                        bumpLoadGeneration()
-                        state.update { current ->
-                            val active = current.memoryV2Editor
-                            val stillSameEditor = gen == currentEditorGen() &&
-                                active?.environmentId == draft.environmentId &&
-                                active.path == draft.path
-                            val updatedEditor = if (!stillSameEditor) {
-                                active
-                            } else if (active.content != draft.content) {
-                                // Preserve keystrokes entered while save was in flight; keep dirty=true with new revision.
-                                active.copy(
-                                    originalContent = res.value.second.originalContent,
-                                    baseRevision = res.value.second.baseRevision,
-                                    saving = false,
-                                    error = null,
-                                )
-                            } else {
-                                res.value.second
-                            }
-                            reconcile(
-                                current.copy(
-                                    loadState = SettingsSuiteLoadState.Loaded(res.value.first),
-                                    memoryV2Editor = updatedEditor,
-                                    statusBannerMessage = "Saved ${draft.path.substringAfterLast('/')}",
-                                    actionErrorMessage = null,
-                                ),
-                            )
-                        }
-                    }
-                    is M4CResult.Failure -> state.update { current ->
-                        val active = current.memoryV2Editor
-                        val stillSameEditor = gen == currentEditorGen() &&
-                            active?.environmentId == draft.environmentId &&
-                            active.path == draft.path
-                        if (stillSameEditor) {
-                            current.copy(memoryV2Editor = active.copy(saving = false, error = res.error.message))
-                        } else {
-                            current.copy(actionErrorMessage = res.error.message)
-                        }
-                    }
-                }
-            }
-        } finally {
-            state.update { it.copy(activeMutations = (it.activeMutations - 1).coerceAtLeast(0)) }
-        }
-    }
-}
-
-/**
  * Tracks in-flight optimistic Memory V2 config patches per environment (`S1-P1-15`) so concurrent
  * toggles fold deterministically: when write #1 finishes (success or failure), write #2's pending
  * patch never snaps back, and a failed patch is cleanly removed without dropping sibling writes.
@@ -243,7 +168,7 @@ internal fun launchUpdateMemoryV2ConfigOp(
     if (patch.isEmpty()) return
     val opId = pendingConfigs.enqueue(environmentId, patch)
     state.update { current ->
-        val base = (current.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot?.memoryConfigByEnvironment?.get(environmentId)
+        val base = current.visibleSnapshot?.memoryConfigByEnvironment?.get(environmentId)
             ?: current.memoryV2Config
         current.copy(
             memoryV2ConfigOverrides = pendingConfigs.computeOverrides(environmentId, current.memoryV2ConfigOverrides, base),
@@ -270,7 +195,7 @@ internal fun launchUpdateMemoryV2ConfigOp(
         },
         onFailure = { current, message ->
             pendingConfigs.finish(environmentId, opId)
-            val base = (current.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot?.memoryConfigByEnvironment?.get(environmentId)
+            val base = current.visibleSnapshot?.memoryConfigByEnvironment?.get(environmentId)
                 ?: current.memoryV2Config
             current.copy(
                 memoryV2ConfigOverrides = pendingConfigs.computeOverrides(environmentId, current.memoryV2ConfigOverrides, base),

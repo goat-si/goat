@@ -1,5 +1,7 @@
 package si.goat.mobile.features.devtools.terminal
 
+import si.goat.mobile.R
+import androidx.compose.ui.res.stringResource
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.foundation.BorderStroke
@@ -237,34 +239,6 @@ class TerminalLiveInput {
     }
 }
 
-/** Keys of a hardware keyboard that a text field would swallow or use for its own cursor. Null leaves the key alone. */
-internal fun terminalHardwareKeySequence(key: Key, shift: Boolean, ctrl: Boolean, alt: Boolean): String? {
-    if (ctrl && !alt) {
-        val letter = (key.nativeKeyCodeLetter() ?: return null)
-        return TerminalControlSequence.encodeCtrl(letter)
-    }
-    if (ctrl || alt) return null
-    return when (key) {
-        Key.Enter, Key.NumPadEnter -> "\r"
-        Key.Tab -> if (shift) TerminalQuickKey.SHIFT_TAB.sequence else TerminalQuickKey.TAB.sequence
-        Key.Escape -> TerminalQuickKey.ESCAPE.sequence
-        Key.DirectionUp -> TerminalQuickKey.ARROW_UP.sequence
-        Key.DirectionDown -> TerminalQuickKey.ARROW_DOWN.sequence
-        Key.DirectionLeft -> if (shift) TerminalQuickKey.SHIFT_LEFT.sequence else TerminalQuickKey.ARROW_LEFT.sequence
-        Key.DirectionRight -> TerminalQuickKey.ARROW_RIGHT.sequence
-        Key.MoveHome -> TerminalQuickKey.HOME.sequence
-        Key.MoveEnd -> TerminalQuickKey.END.sequence
-        Key.PageUp -> TerminalQuickKey.PAGE_UP.sequence
-        Key.PageDown -> TerminalQuickKey.PAGE_DOWN.sequence
-        else -> null
-    }
-}
-
-private fun Key.nativeKeyCodeLetter(): Char? {
-    val code = (keyCode shr 32).toInt()
-    return if (code in android.view.KeyEvent.KEYCODE_A..android.view.KeyEvent.KEYCODE_Z) 'a' + (code - android.view.KeyEvent.KEYCODE_A) else null
-}
-
 /** The invisible field that receives the keyboard while keys go straight to the shell. */
 @Composable
 internal fun TerminalLiveInputField(
@@ -275,6 +249,7 @@ internal fun TerminalLiveInputField(
     onPasteShortcut: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val inputLabel = stringResource(R.string.b25_a4_keyboard_input)
     fun sendAfterPending(keys: String) {
         onKeys(input.flush() + keys)
     }
@@ -293,20 +268,22 @@ internal fun TerminalLiveInputField(
             .alpha(0f)
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown || event.isMetaPressed) return@onPreviewKeyEvent false
-                if (event.isCtrlPressed && event.key == Key.V) {
+                // Right Alt types a layout's extra characters, such as @ on a German keyboard: that is text.
+                if (event.nativeKeyEvent.typesLayoutCharacterWithAlt()) return@onPreviewKeyEvent false
+                if (event.isCtrlPressed && !event.isAltPressed && event.key == Key.V) {
                     onPasteShortcut()
                     return@onPreviewKeyEvent true
                 }
-                if (event.key == Key.Backspace && input.isEmpty) {
+                val chord = terminalHardwareKeySequence(event.key, event.isShiftPressed, event.isCtrlPressed, event.isAltPressed)
+                if (chord == null && event.key == Key.Backspace && input.isEmpty) {
                     onKeys(TerminalLiveInput.DEL)
                     return@onPreviewKeyEvent true
                 }
-                val keys = terminalHardwareKeySequence(event.key, event.isShiftPressed, event.isCtrlPressed, event.isAltPressed)
-                    ?: return@onPreviewKeyEvent false
+                val keys = chord ?: return@onPreviewKeyEvent false
                 sendAfterPending(keys)
                 true
             }
-            .semantics { contentDescription = "Terminal keyboard input" },
+            .semantics { contentDescription = inputLabel },
     )
 }
 
@@ -325,6 +302,7 @@ fun TerminalQuickKeysRow(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
+    val dismissLabel = stringResource(R.string.b25_a4_dismiss_keyboard)
     Column(modifier = modifier.fillMaxWidth()) {
         HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.border)
         Row(
@@ -341,7 +319,7 @@ fun TerminalQuickKeysRow(
                     when (action) {
                         is TerminalBarAction.Send -> TerminalAccessoryKeyButton(
                             label = action.key.label,
-                            contentDescription = action.key.contentDescription,
+                            contentDescription = action.key.spokenLabel(),
                             enabled = enabled,
                             isCircle = action.key.label.length == 1,
                             onClick = { onSendKey(action.key) },
@@ -349,18 +327,18 @@ fun TerminalQuickKeysRow(
                         is TerminalBarAction.Modify -> TerminalAccessoryKeyButton(
                             label = action.label,
                             contentDescription = when {
-                                action.modifier == TerminalModifier.CTRL -> "Control modifier"
-                                platform == TerminalHostPlatform.MAC -> "Command modifier"
-                                else -> "Alt modifier"
+                                action.modifier == TerminalModifier.CTRL -> stringResource(R.string.b25_a4_mod_ctrl)
+                                platform == TerminalHostPlatform.MAC -> stringResource(R.string.b25_a4_mod_cmd)
+                                else -> stringResource(R.string.b25_a4_mod_alt)
                             },
                             enabled = enabled,
                             active = activeModifier == action.modifier,
-                            stateText = if (activeModifier == action.modifier) "Active" else "Inactive",
+                            stateText = stringResource(if (activeModifier == action.modifier) R.string.b25_a4_active else R.string.b25_a4_inactive),
                             onClick = { onToggleModifier(action.modifier) },
                         )
-                        TerminalBarAction.Paste -> TerminalAccessoryKeyButton("Paste", "Paste clipboard into terminal", enabled, onClick = onPaste)
-                        TerminalBarAction.Clear -> TerminalAccessoryKeyButton("Clear", "Clear terminal scrollback", enabled, onClick = onClear)
-                        TerminalBarAction.Compose -> TerminalAccessoryKeyButton("Compose", "Compose multi-line terminal paste", enabled, onClick = onOpenCompose)
+                        TerminalBarAction.Paste -> TerminalAccessoryKeyButton(stringResource(R.string.b25_a4_paste), stringResource(R.string.b25_a4_paste_a11y), enabled, onClick = onPaste)
+                        TerminalBarAction.Clear -> TerminalAccessoryKeyButton(stringResource(R.string.b25_a4_clear), stringResource(R.string.b25_a4_clear_a11y), enabled, onClick = onClear)
+                        TerminalBarAction.Compose -> TerminalAccessoryKeyButton(stringResource(R.string.b25_a4_compose), stringResource(R.string.b25_a4_compose_a11y), enabled, onClick = onOpenCompose)
                     }
                 }
             }
@@ -369,7 +347,7 @@ fun TerminalQuickKeysRow(
                     .size(GoatTokens.MinTouchTarget)
                     .clip(CircleShape)
                     .clickable(role = Role.Button, onClick = onDismissKeyboard)
-                    .semantics { contentDescription = "Dismiss keyboard" },
+                    .semantics { contentDescription = dismissLabel },
                 contentAlignment = Alignment.Center,
             ) {
                 Surface(
@@ -426,6 +404,7 @@ private fun TerminalAccessoryKeyButton(
 @Composable
 internal fun TerminalFitPill(grid: TerminalDimensions, label: String, onFit: () -> Unit, modifier: Modifier = Modifier) {
     val colors = GoatTheme.colors
+    val sizeText = stringResource(R.string.b25_a4_grid_size, grid.cols, grid.rows)
     Surface(
         onClick = onFit,
         shape = CircleShape,
@@ -433,7 +412,7 @@ internal fun TerminalFitPill(grid: TerminalDimensions, label: String, onFit: () 
         border = BorderStroke(GoatTokens.BorderWidth, colors.border),
         modifier = modifier
             .heightIn(min = GoatTokens.MinTouchTarget)
-            .semantics { contentDescription = label; stateDescription = "${grid.cols} by ${grid.rows}" },
+            .semantics { contentDescription = label; stateDescription = sizeText },
     ) {
         Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
             Text(label, style = GoatTokens.TabularNumericStyle, color = colors.foreground, maxLines = 1)

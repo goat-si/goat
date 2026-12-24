@@ -264,15 +264,48 @@ pub struct OfferedMember {
     #[serde(rename = "noisePub")]
     pub noise_pub: String,
     pub name: String,
+    /// `host` or `phone`; a service that does not say lists machines only.
+    #[serde(rename = "deviceKind", skip_serializing_if = "String::is_empty")]
+    pub device_kind: String,
 }
 
 impl OfferedMember {
+    /// Whether the entry is a machine that can admit another one (a phone cannot).
+    pub fn is_host(&self) -> bool {
+        self.device_kind.is_empty() || self.device_kind == "host"
+    }
+
     fn apply_members(&mut self, d: &mut Dec, v: &Value) {
-        let f = Dec::fields(v, &["nodeId", "signPub", "noisePub", "name"]);
+        let f = Dec::fields(v, &["nodeId", "signPub", "noisePub", "name", "deviceKind"]);
         d.string(&f, "nodeId", &mut self.node_id);
         d.string(&f, "signPub", &mut self.sign_pub);
         d.string(&f, "noisePub", &mut self.noise_pub);
         d.string(&f, "name", &mut self.name);
+        d.string(&f, "deviceKind", &mut self.device_kind);
+    }
+}
+
+/// `Capabilities`: what the login service says it can do for this sign-in. Anything it does not understand is absent: a
+/// capability of an unknown shape must not end a sign-in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct Capabilities {
+    /// The person may make another fleet the account's (`POST /v1/account/fleet/reset`).
+    #[serde(rename = "fleetReset", skip_serializing_if = "is_false")]
+    pub fleet_reset: bool,
+}
+
+impl Capabilities {
+    fn is_none(&self) -> bool {
+        *self == Capabilities::default()
+    }
+    fn of(v: &Value) -> Self {
+        let Value::Object(m) = v else {
+            return Capabilities::default();
+        };
+        let last = m.iter().rev().find(|(k, _)| k == "fleetReset");
+        Capabilities {
+            fleet_reset: matches!(last, Some((_, Value::Bool(true)))),
+        }
     }
 }
 
@@ -308,6 +341,8 @@ pub struct Token {
     pub mesh: Option<OfferedMesh>,
     #[serde(skip_serializing_if = "Secret::is_empty")]
     pub entitlement: Secret,
+    #[serde(skip_serializing_if = "Capabilities::is_none")]
+    pub capabilities: Capabilities,
 }
 
 impl GoJson for Token {
@@ -315,7 +350,14 @@ impl GoJson for Token {
     fn apply(&mut self, d: &mut Dec, v: &Value) {
         let f = Dec::fields(
             v,
-            &["assertion", "account", "loginKey", "mesh", "entitlement"],
+            &[
+                "assertion",
+                "account",
+                "loginKey",
+                "mesh",
+                "entitlement",
+                "capabilities",
+            ],
         );
         for a in f.each("assertion") {
             if *a == Value::Null {
@@ -356,6 +398,34 @@ impl GoJson for Token {
                 }
             }
         }
+        secret(d, &f, "entitlement", &mut self.entitlement);
+        for v in f.each("capabilities") {
+            self.capabilities = Capabilities::of(v);
+        }
+    }
+}
+
+/// `FleetResetResult`: the 200 answer of POST /v1/account/fleet/reset.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FleetResetResult {
+    pub ok: bool,
+    pub mesh_id: String,
+    pub node_id: String,
+    pub displaced_count: i64,
+    pub entitlement: Secret,
+}
+
+impl GoJson for FleetResetResult {
+    const NAME: &'static str = "login.FleetResetResult";
+    fn apply(&mut self, d: &mut Dec, v: &Value) {
+        let f = Dec::fields(
+            v,
+            &["ok", "meshId", "nodeId", "displacedCount", "entitlement"],
+        );
+        d.boolean(&f, "ok", &mut self.ok);
+        d.string(&f, "meshId", &mut self.mesh_id);
+        d.string(&f, "nodeId", &mut self.node_id);
+        d.int(&f, "displacedCount", "int", &mut self.displaced_count);
         secret(d, &f, "entitlement", &mut self.entitlement);
     }
 }

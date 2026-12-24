@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/followUpMode.ts
 //! Controls of the running turn: Stop and Force stop, steering, the mode a follow-up is sent with
 //! and the "Starting Codex" label. One rule for the iOS and Android apps, matching
 //! apps/web/src/threads/thread-mode/useThreadRunControls.ts,

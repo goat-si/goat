@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b24m_model_signed_out">Melde dich auf dem Computer bei %1$s an</string>
+    <string name="b24m_model_not_installed">%1$s ist auf dem Computer nicht installiert</string>
+    <string name="b24m_approval_needs_tap">Tippe auf die Karte, um zu antworten.</string>
+    <string name="b24m_approval_changed">Die Freigabe hat sich geändert. Tippe auf die Karte, um sie zu prüfen.</string>
+    <string name="b24m_open_parent">Übergeordneten Thread öffnen</string>
+    <string name="b24m_read_aloud">Vorlesen</string>
+    <string name="b24m_read_aloud_stop">Vorlesen stoppen</string>
+    <string name="b24m_read_aloud_failed">Diese Antwort konnte nicht vorgelesen werden</string>
+    <string name="b24m_read_aloud_code">Codeblock ausgelassen.</string>
+</resources>

@@ -67,7 +67,11 @@ internal class HostedVoiceInputSession(
         if (phase != VoicePhase.IDLE && phase != VoicePhase.ERROR) return
         if (registry.isAnotherSessionActive(this)) return
         // A live call owns the microphone (RN `VoiceInputProvider.tsx:78,86`).
-        if (LiveVoiceCallStore.Default.call.value != null) return
+        if (LiveVoiceCallStore.Default.call.value?.controller?.snapshot?.value?.isActive == true) {
+            currentTarget = target
+            enterErrorWithoutActiveLock(VoiceInputMessages.CALL_HAS_MICROPHONE, VoiceErrorAction.RETRY)
+            return
+        }
         clearPendingSend()
 
         val initiating = registry.resolveDraft(target.ownerKey)?.capture()
@@ -249,6 +253,10 @@ internal class HostedVoiceInputSession(
                 return
             }
             capturedDraft = recaptured
+            active.setMeterListener { db ->
+                // The recorder has a thread of its own, and the session's state belongs to this one.
+                teardownScope.launch { if (isCurrent(op) && currentPhase == VoicePhase.RECORDING) onMeterForOwner(target.ownerKey, db) }
+            }
             try {
                 active.record(VOICE_RECORDING_LIMIT_SECONDS)
             } catch (error: CancellationException) {
@@ -291,7 +299,7 @@ internal class HostedVoiceInputSession(
             )
         }
         publishState()
-        if (active == null || target == null) {
+        if (active == null) {
             clearPendingSend()
             if (isCurrent(op)) enterError(VoiceInputMessages.FINISH_FAILED, VoiceErrorAction.RETRY)
             return
@@ -379,6 +387,7 @@ internal class HostedVoiceInputSession(
 
     private fun releaseRecording(active: VoiceTranscriber, uri: String?) {
         try {
+            active.setMeterListener(null)
             active.release(uri)
         } catch (error: CancellationException) {
             throw error

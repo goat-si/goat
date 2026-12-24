@@ -24,6 +24,11 @@ class Wave11FParity4N5209RemoteTest {
     private val allowedNonUiLiterals: Map<String, String> = listOf(
         // Empty / formatting / separator tokens
         AllowedLiteral("", "Empty draft / clear string"),
+        AllowedLiteral("browser", "Computer use target on the wire"),
+        AllowedLiteral("phone", "Computer use target on the wire"),
+        AllowedLiteral("desktop", "Computer use target on the wire"),
+        AllowedLiteral("finished", "Reason of a run that ended by itself, shown as b26_live_finished"),
+        AllowedLiteral("remote-browser-dock", "Test tag"),
         AllowedLiteral(" · ", "Metadata bullet separator matching RN threadDevicePreviews.ts:99"),
         AllowedLiteral(":", "URL scheme separator"),
         AllowedLiteral("://", "URL scheme authority separator"),
@@ -123,7 +128,7 @@ class Wave11FParity4N5209RemoteTest {
     ).associate { it.value to it.reason }
 
     /** Key names, JSON fields and host error codes only. Its UI slots are still checked. */
-    private val wireCodecFiles = setOf("DevicePreviewLiveInput.kt")
+    private val wireCodecFiles = setOf("DevicePreviewLiveInput.kt", "RemoteBrowserKey.kt")
 
     private val uiSlotPatterns = listOf(
         Regex("""\bText\s*\([^)]*""""),

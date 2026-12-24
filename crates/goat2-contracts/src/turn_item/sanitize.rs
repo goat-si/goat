@@ -98,6 +98,7 @@ pub fn screen_call_verb(method: &str) -> Option<&'static str> {
         | "get_accessibility_tree"
         | "verify_state"
         | "screenshot"
+        | "find_text"
         | "list_tabs"
         | "observe"
         | "tab_status"
@@ -122,6 +123,7 @@ pub fn screen_call_verb(method: &str) -> Option<&'static str> {
         "close_tab" => "close tab",
         "select" => "select",
         "select_text" => "select text",
+        "select_option" => "select option",
         "invoke_menu" => "menu",
         "fetch_tab" => "fetch",
         "tab_dialog" => "dialog",
@@ -134,7 +136,8 @@ pub fn screen_call_verb(method: &str) -> Option<&'static str> {
         | "app_fill_secret"
         | "app_fill_login" => "fill secret",
         "phone_bind" | "phone_describe" | "phone_observe" | "phone_wait_for"
-        | "phone_wait_gone" | "phone_wait_stable" | "phone_wait_auth" => "observe",
+        | "phone_wait_gone" | "phone_wait_stable" | "phone_wait_auth" | "phone_list_apps"
+        | "phone_assert" => "observe",
         "phone_tap" => "tap",
         "phone_type" => "type",
         "phone_swipe" => "swipe",

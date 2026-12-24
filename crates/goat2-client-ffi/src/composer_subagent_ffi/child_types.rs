@@ -574,6 +574,18 @@ pub struct FfiTurnThreadTarget {
     /// Provider instance the thread was started on.
     #[uniffi(default = None)]
     pub provider_label: Option<String>,
+    /// The bot whose own chat a message reached.
+    #[uniffi(default = None)]
+    pub target_bot_id: Option<String>,
+    /// That bot's name when the message was sent.
+    #[uniffi(default = None)]
+    pub target_bot_name: Option<String>,
+    /// The thread is a bot's own chat.
+    #[uniffi(default = false)]
+    pub target_is_bot: bool,
+    /// The latest message the run sent there, on one line.
+    #[uniffi(default = None)]
+    pub message_preview: Option<String>,
 }
 
 impl From<core::TurnThreadTarget> for FfiTurnThreadTarget {
@@ -591,6 +603,10 @@ impl From<core::TurnThreadTarget> for FfiTurnThreadTarget {
             source_item_id: v.source_item_id,
             model_label: v.model_label,
             provider_label: v.provider_label,
+            target_bot_id: v.target_bot_id,
+            target_bot_name: v.target_bot_name,
+            target_is_bot: v.target_is_bot,
+            message_preview: v.message_preview,
         }
     }
 }

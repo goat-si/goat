@@ -94,7 +94,7 @@ pub(super) async fn probe(
 ) -> Outcome<super::super::FleetHubFeatures> {
     require(v.online.contains(peer), "Hub target not caught up")?;
     if peer == v.me {
-        return Ok(super::super::FleetHubFeatures { boards: true });
+        return Ok(goat2_host_peer::peer::hub_features(|_| true));
     }
     let (reply, features) = call_with_features(host, v, peer, Request::Probe {}).await?;
     expect_ok(reply)?;
@@ -404,6 +404,7 @@ pub(super) async fn incoming(
             })
             .await
         }
+        request @ Request::Proactive { .. } => proactive::receive(host, &key, request).await,
         _ => Err("unsupported Hub transfer request".into()),
     }
 }
@@ -482,7 +483,7 @@ fn stall_limit(_host: &Host) -> Duration {
 }
 
 /// One RPC of a copy. A receiver that stops answering ends its own copy only.
-async fn copy_call(
+pub(super) async fn copy_call(
     host: &Host,
     v: &View,
     to: &str,
@@ -523,6 +524,7 @@ async fn send_copy(
         start <= body.len().div_ceil(CHUNK),
         "invalid Hub resume offset",
     )?;
+    proactive::send(host, v, to, &operation, features).await?;
     for (index, bytes) in body.chunks(CHUNK).enumerate().skip(start) {
         current(host, v, manifest, Some(to)).await?;
         let digest = hash(bytes);

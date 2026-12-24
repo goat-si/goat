@@ -4,12 +4,16 @@
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
+use goat2_host_core::sandbox::workflow_access::{
+    WorkflowExtraAccess, evaluate_workflow_asks, resolve_workflow_asks,
+};
 use goat2_host_core::sandbox::workflow_sandbox::{
     DEFAULT_WORKFLOW_TIMEOUT_MS, WorkflowError, WorkflowNetworkMode, WorkflowResourceLimits,
     WorkflowRunRequest, WorkflowScriptSource, run_sandboxed_workflow,
 };
+use goat2_host_core::sandbox::{FilesystemAccessDecision, FilesystemAskOutcome, FilesystemAskRule};
 use goat2_host_ports::mcp::control_extended::WorkflowRunArgs;
-use goat2_host_ports::mcp::provider_lifecycle::workflow_run_gate_target;
+use goat2_host_ports::mcp::provider_lifecycle::workflow_run_gate_target_with;
 use serde_json::{Value, json};
 
 use crate::api::{Caller, ErrorCode, SurfaceResult};
@@ -84,6 +88,28 @@ fn validate_script_path_syntax(raw: &str) -> Result<PathBuf, Box<SurfaceResult>>
     Ok(raw_path.to_path_buf())
 }
 
+/// The decisions about `asks` for a run in the caller's workspace, or why one can never be granted.
+fn decide_asks(
+    workspace_root: &Path,
+    args: &WorkflowRunArgs,
+    asks: &[FilesystemAskRule],
+) -> Result<Vec<FilesystemAccessDecision>, Box<SurfaceResult>> {
+    let write = args.allow_workspace_write.unwrap_or(false);
+    let decisions = evaluate_workflow_asks(workspace_root, write, asks)
+        .map_err(|err| Box::new(map_workflow_error(err)))?;
+    for decision in &decisions {
+        if let FilesystemAccessDecision::Deny { path, reason } = decision {
+            return Err(Box::new(SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "filesystem_ask_denied",
+                format!("filesystemAsk {path:?}: {reason}"),
+                false,
+            )));
+        }
+    }
+    Ok(decisions)
+}
+
 pub(super) fn precheck_workflow_run(
     host: &Host,
     caller: &Caller,
@@ -91,14 +117,14 @@ pub(super) fn precheck_workflow_run(
 ) -> Result<(), Box<SurfaceResult>> {
     let decoded: WorkflowRunArgs = serde_json::from_value(args.clone())
         .map_err(|err| Box::new(invalid_params(err.to_string())))?;
-    if host.store().card(&caller.thread_id).is_none() {
+    let Some(card) = host.store().card(&caller.thread_id) else {
         return Err(Box::new(SurfaceResult::err(
             ErrorCode::NotFound,
             "thread_not_found",
             "calling thread not found",
             false,
         )));
-    }
+    };
     let _ = resolve_allowlisted_interpreter(&decoded.interpreter)?;
     match (&decoded.script_path, &decoded.script) {
         (Some(raw_path), None) => {
@@ -127,6 +153,19 @@ pub(super) fn precheck_workflow_run(
             "network must be 'deny' or 'loopback_only'",
         )));
     }
+    if decoded
+        .allow_local_ports
+        .as_ref()
+        .is_some_and(|ports| !ports.is_empty())
+        && decoded.network.as_deref() != Some("loopback_only")
+    {
+        return Err(Box::new(invalid_params(
+            "allowLocalPorts needs network 'loopback_only'",
+        )));
+    }
+    // Refused here, before anyone is asked about a path that can never be granted.
+    let asks = resolve_workflow_asks(decoded.filesystem_ask.as_deref().unwrap_or_default());
+    decide_asks(Path::new(card.resolved_cwd()), &decoded, &asks)?;
     Ok(())
 }
 
@@ -205,7 +244,8 @@ pub(super) async fn handle_workflow_run(
     // Exact bound approval target (dedicated `workflow.run` scope, allow_session = false).
     // Script resolution and `openat(..., O_NOFOLLOW)` happen AFTER authorization inside
     // `run_sandboxed_workflow`, closing pre-approval TOCTOU and intermediate-symlink windows.
-    let gate_target = workflow_run_gate_target(&args);
+    let asks = resolve_workflow_asks(args.filesystem_ask.as_deref().unwrap_or_default());
+    let gate_target = workflow_run_gate_target_with(&args, &asks);
     let _fenced = match crate::control::gate::fence_and_authorize_write(
         host,
         caller,
@@ -218,6 +258,25 @@ pub(super) async fn handle_workflow_run(
         Err(res) => return res,
     };
 
+    // With any ask the gate above passes only on a person's approval of these resolved paths.
+    let decisions = match decide_asks(&workspace_root, &args, &asks) {
+        Ok(decisions) => decisions,
+        Err(res) => return *res,
+    };
+    let filesystem = match crate::control::exec_approval::global_control_exec_policy_gate()
+        .grant_filesystem_asks(decisions, FilesystemAskOutcome::ApprovedByPerson)
+    {
+        Ok(grants) => grants,
+        Err(err) => {
+            return SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                err.code(),
+                err.to_string(),
+                false,
+            );
+        }
+    };
+
     let req = WorkflowRunRequest {
         interpreter,
         interpreter_args: Vec::new(),
@@ -226,6 +285,10 @@ pub(super) async fn handle_workflow_run(
         workspace_root,
         allow_workspace_write: args.allow_workspace_write.unwrap_or(false),
         network,
+        extra_access: WorkflowExtraAccess {
+            allow_local_ports: args.allow_local_ports.unwrap_or_default(),
+            filesystem,
+        },
         timeout: Duration::from_millis(args.timeout_ms.unwrap_or(DEFAULT_WORKFLOW_TIMEOUT_MS)),
         limits: WorkflowResourceLimits::default(),
         launcher_bin: None,

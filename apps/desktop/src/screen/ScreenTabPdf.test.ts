@@ -11,6 +11,7 @@ import { createAutomationPorts, runtimeTabIdFor } from "../preview/automation/Au
 import { readyCdpStub } from "../preview/automation/testing/automationPorts.test.harness.ts";
 import { createAutomationDomHelpers } from "../preview/automation/AutomationDomHelpers.ts";
 import type { DomSnapshot } from "../preview/automation/ObservationDraftBuilder.ts";
+import { isLikelyPdfUrl } from "./InlinePdfRead.ts";
 import { extractPdfText, PDF_TEXT_LIMITS, scanPdfText } from "./PdfText.ts";
 import { serveRequest } from "./ScreenRelay.ts";
 
@@ -32,12 +33,12 @@ const STRUCTURED_TEXT = "Invoice #2041\nAmount due: 1,250.00 EUR\nfinal notice \
 type Node = { type: 1 | 3 | 9; name?: string; parent: number; attrs?: Record<string, string>; text?: string };
 
 /** A one-document DOM snapshot: the PDF viewer page Chromium shows (an embed plus whatever stub text it paints). */
-function viewerSnapshot(url: string, stubText: string): DomSnapshot {
+function viewerSnapshot(url: string, stubText: string, hostTag = "EMBED"): DomSnapshot {
   const nodes: Node[] = [
     { type: 9, parent: -1 },
     { type: 1, name: "HTML", parent: 0 },
     { type: 1, name: "BODY", parent: 1 },
-    { type: 1, name: "EMBED", parent: 2, attrs: { type: "application/pdf", src: "about:blank" } },
+    { type: 1, name: hostTag, parent: 2, attrs: { type: "application/pdf", src: "about:blank" } },
     { type: 1, name: "DIV", parent: 2 },
     { type: 3, parent: 4, text: stubText },
   ];
@@ -78,7 +79,7 @@ function viewerSnapshot(url: string, stubText: string): DomSnapshot {
   } as unknown as DomSnapshot;
 }
 
-function pdfTab(pdfUrl: string, served: { contentType: string; body: Buffer; stub?: string }) {
+function pdfTab(pdfUrl: string, served: { contentType: string; body: Buffer; stub?: string; hostTag?: string }) {
   const store = createTabStore(makeTestPort("darwin").port);
   const ports = createAutomationPorts({
     epoch: EPOCH,
@@ -105,7 +106,7 @@ function pdfTab(pdfUrl: string, served: { contentType: string; body: Buffer; stu
       goBack: async () => undefined,
       goForward: async () => undefined,
       observeSources: async () => ({
-        snapshot: viewerSnapshot(pdfUrl, served.stub ?? "---"),
+        snapshot: viewerSnapshot(pdfUrl, served.stub ?? "---", served.hostTag),
         ax: [],
         frameTree: { frame: { id: "F_PDF", url: pdfUrl } },
         title: "report.pdf",
@@ -177,6 +178,22 @@ test("tab.read() of a PDF tab answers the document's text even when the viewer s
   const value = read.value as { text: string; contentType?: string };
   assert.equal(value.contentType, "application/pdf");
   assert.equal(value.text, CHROME_REPORT_TEXT);
+  destroy();
+});
+
+test("tab.read() reads a PDF behind a /pdf/<id> address when nothing on the page says it is one", async () => {
+  assert.equal(isLikelyPdfUrl("https://papers.example.test/pdf/2401.01234v2"), true);
+  assert.equal(isLikelyPdfUrl("https://papers.example.test/pdf/2401.01234v2/?download=1#page=2"), true);
+  assert.equal(isLikelyPdfUrl("https://docs.example.test/q3.PDF?x=1"), true);
+  assert.equal(isLikelyPdfUrl("https://docs.example.test/pdf/"), false);
+  assert.equal(isLikelyPdfUrl("https://docs.example.test/pdf/tools/merge"), false);
+  assert.equal(isLikelyPdfUrl("https://docs.example.test/?file=/pdf/1"), false);
+  const url = "https://papers.example.test/pdf/2401.01234v2";
+  const { port, destroy } = pdfTab(url, { contentType: "application/pdf", body: fixture("chrome-report.pdf"), stub: "---", hostTag: "DIV" });
+  const tabRef = (await port.openAgentTab({ requestId: reqId(40), url })) as AgentTabRef;
+  const read = await serveRequest(port, reqId(41), { op: "read_page", tabRef, format: "text" }, 60_000, () => 0);
+  assert.equal(read.kind, "ok");
+  assert.equal((read.value as { text: string }).text, CHROME_REPORT_TEXT);
   destroy();
 });
 

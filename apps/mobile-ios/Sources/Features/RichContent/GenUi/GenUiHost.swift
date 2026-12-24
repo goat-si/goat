@@ -92,8 +92,8 @@ struct GenUiCardCopy: Equatable {
 /// Which fenced blocks of one message render as GenUI cards: RN splitAssistantMarkdownBlocks
 /// (assistantMarkdownGenUi.ts:21-66) with splitLiveVisualBlocks' budget (liveVisualBlocks.ts:216-227), over the blocks
 /// the native renderer draws. One budget of 8 cards and 256 KiB is spent in document order; a card over it stays a code
-/// block. Native draws no <details> folds (their tags stay text), so a fold's cards are simply counted where they stand.
-/// RN's fold depth bound holds too: after a fold nested deeper than 8 closes, nothing more is counted.
+/// block. A fold gets what the blocks before it left and is charged for its own cards, counted by this same plan of its
+/// body, so counting and drawing agree. A fold nested deeper than 8 keeps what is left, and nothing after it counts.
 struct GenUiBlockPlan: Equatable {
     struct Card: Equatable {
         let language: String
@@ -103,16 +103,31 @@ struct GenUiBlockPlan: Equatable {
 
     static let maxFoldDepth = 8
 
+    /// Every card of the message: a top-level card by its block's id, and a card inside a fold by a negative number of
+    /// its own, since a fold's blocks are numbered from the start again. The fold's renderer plans its body itself.
     private(set) var cards: [Int: Card] = [:]
+    /// What is left for each fold, by its block's id.
+    private(set) var foldBudgets: [Int: GenUiBudget] = [:]
     private(set) var remaining: GenUiBudget
 
     /// Whether any fence could open a card, so messages without one skip the plan (and its <details> scan) on every
     /// streamed token.
-    static func mayHoldCards(_ blocks: [MarkdownBlock]) -> Bool {
+    static func mayHoldCards(_ blocks: [MarkdownBlock], foldBlocks: [Int: [MarkdownBlock]] = [:]) -> Bool {
         blocks.contains { block in
-            if case .codeBlock(_, let info, _) = block { return cardLanguage(info: info) != nil }
-            return false
+            switch block {
+            case .codeBlock(_, let info, _):
+                return cardLanguage(info: info) != nil
+            case .details(let id, _, let body, _):
+                // Parsed folds hold their body as blocks. Only the plan bounds their depth, so any such fold is planned.
+                return foldBlocks[id] != nil || mayHoldCards(foldBody: body)
+            default:
+                return false
+            }
         }
+    }
+
+    private static func mayHoldCards(foldBody: String) -> Bool {
+        ["genui", "interactive-card"].contains { foldBody.range(of: $0, options: .caseInsensitive) != nil }
     }
 
     /// The fence's language when it opens a card: the info string's first word (JavaScript whitespace), ASCII-lowercased.
@@ -190,10 +205,18 @@ struct GenUiBlockPlan: Equatable {
         return tags
     }
 
-    /// - Parameter lastBlockOpen: the last block is a fence that has not closed while the reply streams.
-    init(blocks: [MarkdownBlock], lastBlockOpen: Bool, budget: GenUiBudget = .message) {
+    /// - Parameters:
+    ///   - lastBlockOpen: the last block is a fence, or a fold that ends in one, that has not closed while the reply streams.
+    ///   - foldBlocks: the blocks of folds the parser already parsed. The body of any other fold is parsed here.
+    init(blocks: [MarkdownBlock], lastBlockOpen: Bool, budget: GenUiBudget = .message, foldBlocks: [Int: [MarkdownBlock]] = [:]) {
+        self.init(blocks: blocks, lastBlockOpen: lastBlockOpen, budget: budget, foldBlocks: foldBlocks, foldDepth: 0)
+    }
+
+    private init(
+        blocks: [MarkdownBlock], lastBlockOpen: Bool, budget: GenUiBudget, foldBlocks: [Int: [MarkdownBlock]], foldDepth: Int
+    ) {
         remaining = budget
-        var depth = 0
+        var depth = foldDepth
         var deepFoldOpen = false
         let lastID = blocks.last?.id
         for block in blocks {
@@ -206,12 +229,36 @@ struct GenUiBlockPlan: Equatable {
                 remaining.bytes -= size
                 cards[id] = Card(language: fence.language, title: GenUiFence.title(fromMeta: fence.meta),
                                  isFinal: !(lastBlockOpen && id == lastID))
+            case .details(let id, _, let body, _):
+                foldBudgets[id] = remaining
+                guard depth < Self.maxFoldDepth else {
+                    remaining = .none
+                    continue
+                }
+                // A fold without cards spends nothing, so its body is not parsed. Only the folds in it can end the count.
+                if foldBlocks[id] == nil, !Self.mayHoldCards(foldBody: body) {
+                    var nested = 0, deepest = 0
+                    for tag in Self.foldTags(in: body) {
+                        nested = max(0, nested + tag)
+                        deepest = max(deepest, nested)
+                    }
+                    if depth + deepest >= Self.maxFoldDepth { remaining = .none }
+                    continue
+                }
+                // The same cached parse the fold is drawn from.
+                let parsed = foldBlocks[id] == nil ? RustRichMarkdownBridge.parseDocumentCached(body) : nil
+                let fold = GenUiBlockPlan(
+                    blocks: foldBlocks[id] ?? parsed?.blocks ?? [], lastBlockOpen: lastBlockOpen && id == lastID,
+                    budget: remaining, foldBlocks: parsed?.detailsChildBlocksByBlockID ?? foldBlocks, foldDepth: depth + 1
+                )
+                remaining = fold.remaining
+                for card in fold.cards.values { cards[-cards.count - 1] = card }
             default:
                 for tag in Self.foldTags(in: Self.text(of: block)) {
                     if tag > 0 {
                         depth += 1
                         if depth > Self.maxFoldDepth { deepFoldOpen = true }
-                    } else if depth > 0 {
+                    } else if depth > foldDepth {
                         depth -= 1
                         // RN: the too-deep fold keeps what was left; everything after it gets nothing.
                         if deepFoldOpen, depth <= Self.maxFoldDepth { remaining = .none }
@@ -229,8 +276,7 @@ struct GenUiBlockPlan: Equatable {
         case .bulletList(_, let items), .orderedList(_, _, let items): return items.joined(separator: "\n")
         case .nestedBulletList(_, let items): return items.map(\.text).joined(separator: "\n")
         case .nestedOrderedList(_, let items): return items.map(\.text).joined(separator: "\n")
-        case .details(_, let summary, let body, _): return summary + "\n" + body
-        case .table, .mathBlock, .horizontalRule, .codeBlock: return ""
+        case .details, .table, .mathBlock, .horizontalRule, .codeBlock: return ""
         }
     }
 }

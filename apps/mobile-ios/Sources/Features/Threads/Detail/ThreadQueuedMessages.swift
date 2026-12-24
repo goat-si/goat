@@ -15,16 +15,17 @@ public enum ThreadQueuedMessages {
 
     public static func rows(for entries: [OutboxMessageEntry]) -> [ThreadQueuedMessageRow] {
         entries.map { entry in
-            let names = entry.attachments.map(\.fileName)
-            let text = names.isEmpty ? entry.text : entry.text + "\n\nAttachments: " + names.joined(separator: ", ")
-            return ThreadQueuedMessageRow(id: entry.id, entry: entry, bubbleText: text)
+            ThreadQueuedMessageRow(id: entry.id, entry: entry, bubbleText: entry.text)
         }
     }
 
     /// The outbox entries as user messages marked queued; their footer reads "Pending" and the wait reason.
-    public static func messages(for entries: [OutboxMessageEntry]) -> [ThreadMessageItem] {
+    public static func messages(for entries: [OutboxMessageEntry]) -> [ThreadMessageItem] { messages(for: entries, sent: ThreadSentMessages()) }
+
+    /// A message that was on its way already keeps the row it had.
+    static func messages(for entries: [OutboxMessageEntry], sent: ThreadSentMessages) -> [ThreadMessageItem] {
         rows(for: entries).map { row in
-            ThreadMessageItem(
+            let message = ThreadMessageItem(
                 id: messageIDPrefix + row.id,
                 role: .user,
                 authorLabel: "You",
@@ -32,15 +33,22 @@ public enum ThreadQueuedMessages {
                 timestampLabel: QueuedMessagePresentation.statusLabel(for: row.entry),
                 isStreaming: false,
                 createdAt: row.entry.createdAt,
-                localTime: .queued(row.entry)
+                localTime: .queued(row.entry),
+                attachments: row.entry.attachments.map(ThreadMessageAttachment.init(onPhone:))
             )
+            return ThreadSentMessages.requestID(ofOutboxEntry: row.entry.id).map { sent.placing(message, sentAs: $0) } ?? message
         }
     }
 
     /// The loaded thread as the feed shows it: the host's messages, then the queued ones.
     public static func feedDetail(_ detail: ThreadDetailSnapshot, outbox entries: [OutboxMessageEntry]) -> ThreadDetailSnapshot {
-        let hostIDs = Set(detail.messages.map(\.id))
-        let queued = messages(for: entries).filter { !hostIDs.contains($0.id) }
+        feedDetail(detail, outbox: entries, sent: ThreadSentMessages())
+    }
+
+    static func feedDetail(_ detail: ThreadDetailSnapshot, outbox entries: [OutboxMessageEntry], sent: ThreadSentMessages) -> ThreadDetailSnapshot {
+        // The host's copy of a message can arrive before the outbox lets go of it.
+        let taken = Set(detail.messages.compactMap(\.clientRequestID))
+        let queued = messages(for: entries.filter { entry in ThreadSentMessages.requestID(ofOutboxEntry: entry.id).map(taken.contains) != true }, sent: sent)
         guard !queued.isEmpty else { return detail }
         return detail.replacing(
             messages: detail.messages + queued,

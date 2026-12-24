@@ -126,7 +126,11 @@ pub(super) fn project_tool(part: &Value, turn_id: &str, now: &str, instance_id: 
             ]),
         );
     }
-    let mcp = norm.starts_with("mcp__") || norm.starts_with("goat_");
+    // A Google Workspace tool stays a tool row whatever its name contains, so the store can tell
+    // that its output must not be kept.
+    let mcp = norm.starts_with("mcp__")
+        || norm.starts_with("goat_")
+        || goat2_contracts::google_connector_of_tool_name(name).is_some();
     if !mcp && (norm.contains("bash") || norm.contains("shell")) {
         let mut fields = body([("input", json!(text(&["command", "cmd"])))]);
         fields.extend(tool_output_fields(output, TOOL_OUTPUT_READ_MAX_BYTES));

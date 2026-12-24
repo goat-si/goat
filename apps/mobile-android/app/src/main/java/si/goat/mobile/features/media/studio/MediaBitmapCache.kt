@@ -2,13 +2,18 @@ package si.goat.mobile.features.media.studio
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
+import android.graphics.drawable.Animatable
+import android.graphics.drawable.Drawable
 import android.media.ExifInterface
 import android.os.Build
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import java.io.ByteArrayInputStream
 import java.io.File
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asContextElement
@@ -21,6 +26,12 @@ internal const val MAX_MEDIA_BITMAP_CACHE_BYTES: Int = 32 * 1024 * 1024
 internal const val DEFAULT_MEDIA_PAGINATION_THRESHOLD: Int = 6
 private const val DECODE_WIDTH_BUCKET_PX: Int = 64
 private const val MAX_DECODE_WIDTH_PX: Int = 2048
+
+/** Widest box a feed image is decoded for. */
+internal const val MAX_FEED_DECODE_WIDTH_PX: Int = 1200
+
+/** Longest side of a cropped feed image. A long page needs more than [MAX_DECODE_WIDTH_PX] to fill its tile sharply. */
+private const val MAX_CROPPED_DECODE_SIDE_PX: Int = 4096
 
 internal data class CachedMediaBitmap(
     val image: ImageBitmap,
@@ -197,6 +208,104 @@ internal fun applyMediaExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap
     }.getOrDefault(bitmap)
 }
 
+/**
+ * The box, in pixels, an image is drawn in. A 1179x2556 screenshot takes 11.5 MiB at full size, so only two of them fit
+ * in the memory cache. Decoded for its box it takes 2 to 8 MiB on most phones.
+ *
+ * [cover] is true when the image fills the box and is cropped, false when all of it is shown.
+ */
+internal data class MediaDecodeTarget(val widthPx: Int, val heightPx: Int, val cover: Boolean) {
+    /** Appended to the memory cache key, so the same image can be cached for several boxes. */
+    val cacheKeySuffix: String get() = "#${widthPx}x$heightPx${if (cover) "c" else "f"}"
+
+    /** Never larger than the source, and bounded on its longest side. */
+    fun decodedSize(sourceWidth: Int, sourceHeight: Int): Pair<Int, Int> {
+        val byWidth = widthPx.toFloat() / sourceWidth
+        val byHeight = heightPx.toFloat() / sourceHeight
+        val scale = minOf(
+            1f,
+            if (cover) maxOf(byWidth, byHeight) else minOf(byWidth, byHeight),
+            (if (cover) MAX_CROPPED_DECODE_SIDE_PX else MAX_DECODE_WIDTH_PX).toFloat() / maxOf(sourceWidth, sourceHeight),
+        )
+        return (sourceWidth * scale).roundToInt().coerceAtLeast(1) to (sourceHeight * scale).roundToInt().coerceAtLeast(1)
+    }
+}
+
+/** [reduced] is true when the file has more pixels than [bitmap]. */
+internal class DisplaySizedBitmap(val bitmap: Bitmap, val reduced: Boolean)
+
+/** Decodes [file] for [target], with its EXIF orientation applied. */
+internal fun decodeBitmapForTarget(file: File, target: MediaDecodeTarget): DisplaySizedBitmap? =
+    if (!file.isFile || file.length() <= 0L) null
+    else decodeForTarget(target, { ExifInterface(file.absolutePath) }) { BitmapFactory.decodeFile(file.absolutePath, it) }
+
+/** Decodes [bytes] for [target], with their EXIF orientation applied. */
+internal fun decodeBitmapForTarget(bytes: ByteArray, target: MediaDecodeTarget): DisplaySizedBitmap? =
+    if (bytes.isEmpty()) null
+    else decodeForTarget(target, { ExifInterface(ByteArrayInputStream(bytes)) }) {
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, it)
+    }
+
+private fun decodeForTarget(
+    target: MediaDecodeTarget,
+    openExif: () -> ExifInterface,
+    decode: (BitmapFactory.Options) -> Bitmap?,
+): DisplaySizedBitmap? = runCatching {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    decode(bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    val orientation = runCatching {
+        openExif().getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+    // The target describes the upright image. A quarter turn swaps the sides of the stored pixels.
+    val quarterTurn = orientation in ExifInterface.ORIENTATION_TRANSPOSE..ExifInterface.ORIENTATION_ROTATE_270
+    val (width, height) = if (quarterTurn) {
+        target.decodedSize(bounds.outHeight, bounds.outWidth).let { (w, h) -> h to w }
+    } else {
+        target.decodedSize(bounds.outWidth, bounds.outHeight)
+    }
+    var sampleSize = 1
+    while (bounds.outWidth / (sampleSize * 2) >= width && bounds.outHeight / (sampleSize * 2) >= height) sampleSize *= 2
+    val sampled = decode(
+        BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        },
+    ) ?: return null
+    val scaled = if (sampled.width > width || sampled.height > height) {
+        Bitmap.createScaledBitmap(sampled, width, height, true).also { if (it !== sampled) sampled.recycle() }
+    } else {
+        sampled
+    }
+    DisplaySizedBitmap(
+        bitmap = applyMediaExifOrientation(scaled, orientation),
+        reduced = width < bounds.outWidth || height < bounds.outHeight,
+    )
+}.getOrNull()
+
+/** True for a GIF, or a WebP whose header sets the animation flag. A GIF with one frame also counts. */
+internal fun isAnimatedImageHeader(head: ByteArray): Boolean {
+    fun textAt(offset: Int, text: String) =
+        head.size >= offset + text.length && text.indices.all { head[offset + it] == text[it].code.toByte() }
+    if (textAt(0, "GIF8")) return true
+    return textAt(0, "RIFF") && textAt(8, "WEBPVP8X") && head.size > 20 && (head[20].toInt() and 0x02) != 0
+}
+
+/**
+ * The moving image in [file], or null when it has one frame, cannot be read, or Android is older than 9 (API 28),
+ * where the caller keeps showing the first frame.
+ */
+internal fun decodeAnimatedDrawable(file: File, target: MediaDecodeTarget?): Drawable? {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P || !file.isFile) return null
+    val box = target ?: MediaDecodeTarget(MAX_DECODE_WIDTH_PX, MAX_DECODE_WIDTH_PX, cover = false)
+    return runCatching {
+        ImageDecoder.decodeDrawable(ImageDecoder.createSource(file)) { decoder, info, _ ->
+            val (width, height) = box.decodedSize(info.size.width, info.size.height)
+            decoder.setTargetSize(width, height)
+        }
+    }.getOrNull()?.takeIf { it is Animatable }
+}
+
 /** Decoded media entry held in unified L1 memory cache (never retains raw ByteArray). */
 internal sealed interface CachedDecodedMedia {
     val byteCount: Int
@@ -208,6 +317,10 @@ internal sealed interface CachedDecodedMedia {
         val name: String = "",
         val mimeType: String = "image/png",
         val diskFile: File? = null,
+        /** The file has more pixels than [bitmap]. */
+        val reduced: Boolean = false,
+        /** The file is a GIF or an animated WebP, and [bitmap] is its first frame. */
+        val animated: Boolean = false,
     ) : CachedDecodedMedia
 
     data class Svg(

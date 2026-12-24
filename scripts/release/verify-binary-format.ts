@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto";
 import { lstat, open, readdir, readFile } from "node:fs/promises";
 import { basename, join } from "node:path";
+import { APPLE_EVENTS_ENTITLEMENT_KEY, CAMERA_ENTITLEMENT_KEY, misplacedMainOnlyKeys } from "../lib/mac-main-only-entitlements.ts";
 import * as rt from "./release-types.ts";
 import type { CommandRunner, CrossArch, CrossPlatform, MacVerifyInput, MacVerifyReport, PlatformVerifyReport, ReleaseChannel } from "./release-types.ts";
 import {
@@ -312,7 +313,7 @@ export async function inspectLinuxDesktopTree(params: {
   let penRustOk = false;
   // goat2-pen and goat2-pen-rust: the Pen 2 nodes, beside goat2-host where the host looks for the selected one first.
   const penBins: readonly string[] = rt.GOAT2_PEN_BINARIES;
-  for (const bin of [...rt.GOAT2_CLI_BINARIES, "hc", ...penBins, "libonnxruntime.so"]) {
+  for (const bin of [...rt.GOAT2_CLI_BINARIES, "hc", ...penBins, rt.GOAT2_SANDBOX_BINARY, "libonnxruntime.so"]) {
     const binPath = join(appRoot, "resources", "bin", bin);
     const elf = await inspectElfArch(binPath);
     if (!elf.ok) problems.push(`${label}: resources/bin/${bin}: ${elf.error}`);
@@ -320,7 +321,7 @@ export async function inspectLinuxDesktopTree(params: {
       problems.push(`${label}: resources/bin/${bin}: ELF arch mismatch (expected ${arch}, got ${elf.arch})`);
     } else {
       let executable = true;
-      if (bin === "hc" || penBins.includes(bin)) {
+      if (bin === "hc" || bin === rt.GOAT2_SANDBOX_BINARY || penBins.includes(bin)) {
         const st = await lstat(binPath);
         executable = (st.mode & 0o111) !== 0;
         if (!executable) problems.push(`${label}: resources/bin/${bin} is not executable`);
@@ -401,6 +402,12 @@ export async function inspectWindowsStagedAppDir(params: {
   else if (appPe.machine !== params.arch) {
     params.problems.push(`${label}: ${exeName}: PE arch mismatch (expected ${params.arch}, got ${appPe.machine})`);
   } else params.checks.push(`${label}: ${exeName} PE arch (${appPe.machine})`);
+  // #7235: Electron writes a Start Menu shortcut named after this ProductName, so "Electron" must never ship.
+  // Loaded here because it needs the resedit package, and the assemble job imports this file without node_modules.
+  const { windowsExeIdentityIssues } = await import("../../apps/desktop/scripts/windows-exe-identity.ts");
+  const identityIssues = appPe.ok ? await windowsExeIdentityIssues(join(params.stagedAppDir, exeName), { displayName: appName }) : [];
+  params.problems.push(...identityIssues.map((issue) => `${label}: ${issue}`));
+  if (appPe.ok && identityIssues.length === 0) params.checks.push(`${label}: ${exeName} ProductName (${appName})`);
 
   const asarPath = join(params.stagedAppDir, "resources", "app.asar");
   const asarSt = await statRegularNonSymlink(asarPath);
@@ -481,7 +488,6 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
 }
 
 const AUDIO_INPUT_ENT = "com.apple.security.device.audio-input";
-const CAMERA_ENT = "com.apple.security.device.camera";
 const DISABLE_LIB_VAL_ENT = "com.apple.security.cs.disable-library-validation";
 
 export function checkInfoPlistProblems(
@@ -504,16 +510,33 @@ export function checkInfoPlistProblems(
   if (info["GOAT2Dirty"] !== false) problems.push(`GOAT2Dirty must be false (got ${String(info["GOAT2Dirty"])})`);
   const mic = info["NSMicrophoneUsageDescription"];
   if (typeof mic !== "string" || mic.trim().length === 0) problems.push("missing NSMicrophoneUsageDescription");
-  if ("NSCameraUsageDescription" in info) problems.push("declares forbidden NSCameraUsageDescription");
+  const camera = info["NSCameraUsageDescription"];
+  if (typeof camera !== "string" || !/iPhone or iPad/u.test(camera)) {
+    problems.push("NSCameraUsageDescription must say the camera is for the screen of an iPhone or iPad");
+  }
+  const appleEvents = info["NSAppleEventsUsageDescription"];
+  if (typeof appleEvents !== "string" || !/control other apps/u.test(appleEvents)) {
+    problems.push("NSAppleEventsUsageDescription must say commands may control other apps");
+  }
   return problems;
 }
 
+/** The main app executable's entitlements. Every other file in the bundle goes through checkNestedEntitlementsProblems. */
 export function checkEntitlementsProblems(entitlements: Record<string, unknown>): string[] {
   const problems: string[] = [];
   if (entitlements[AUDIO_INPUT_ENT] !== true) problems.push(`missing or false ${AUDIO_INPUT_ENT}`);
-  if (CAMERA_ENT in entitlements) problems.push(`claims forbidden ${CAMERA_ENT}`);
+  for (const key of [CAMERA_ENTITLEMENT_KEY, APPLE_EVENTS_ENTITLEMENT_KEY]) {
+    if (entitlements[key] !== true) problems.push(`missing or false ${key}`);
+  }
   if (DISABLE_LIB_VAL_ENT in entitlements) problems.push(`claims forbidden ${DISABLE_LIB_VAL_ENT}`);
   return problems;
+}
+
+/** Any signed file inside the app other than its main executable (file: its path in the .app): see misplacedMainOnlyKeys. */
+export function checkNestedEntitlementsProblems(entitlements: Record<string, unknown>, file = ""): string[] {
+  const forbidden = [...misplacedMainOnlyKeys(Object.keys(entitlements), file)];
+  if (DISABLE_LIB_VAL_ENT in entitlements) forbidden.push(DISABLE_LIB_VAL_ENT);
+  return forbidden.map((key) => `claims forbidden ${key}`);
 }
 
 export function validateMacZipListingEntries(

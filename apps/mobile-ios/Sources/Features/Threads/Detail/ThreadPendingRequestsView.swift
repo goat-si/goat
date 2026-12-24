@@ -9,12 +9,57 @@ public struct ThreadPendingRequestsView: View {
     @State private var secretIndex = 0
     @State private var handoffIndex = 0
     @State private var questionCollapsed = false
+    /// Bumped when a computer use grant ends, so its card leaves without waiting for a host update.
+    @State private var grantClock = 0
+    /// Opens a child thread whose request shows here; nil hides the control (the shell has no thread destination).
+    private var onOpenThread: ((ThreadSummary) -> Void)?
 
     public init(viewModel: ThreadDetailViewModel) {
         self.viewModel = viewModel
     }
 
+    /// Offers "Open worker" on child requests.
+    func opensChildThreads(_ open: ((ThreadSummary) -> Void)?) -> Self {
+        var copy = self
+        copy.onOpenThread = open
+        return copy
+    }
+
     public var body: some View {
+        VStack(spacing: 0) {
+            // RN shows child requests above the parent's own cards (ThreadDetailScreen.tsx:1687-1694).
+            ThreadChildRequestsSection(viewModel: viewModel, onOpenThread: onOpenThread)
+            ownRequests
+        }
+        // Hoisted outside the conditional card slot so errors surface even if the last pending card closes (P1-3).
+        .alert(
+            viewModel.pendingRequestError?.title ?? "",
+            isPresented: Binding(
+                get: { viewModel.pendingRequestError != nil },
+                set: { if !$0 { viewModel.pendingRequestError = nil } }
+            ),
+            presenting: viewModel.pendingRequestError
+        ) { _ in
+            Button("OK", role: .cancel) { viewModel.pendingRequestError = nil }
+        } message: { error in
+            Text(error.message)
+        }
+        .task(id: nextGrantEnd) {
+            guard let end = nextGrantEnd else { return }
+            try? await Task.sleep(for: .seconds(max(0, end.timeIntervalSinceNow) + 0.05))
+            if !Task.isCancelled { grantClock &+= 1 }
+        }
+    }
+
+    private var nextGrantEnd: Date? {
+        _ = grantClock
+        let now = Date()
+        return viewModel.messages.compactMap { $0.humanHandoff?.computerUseGrantLiveUntil(now: now) }.min()
+    }
+
+    @ViewBuilder
+    private var ownRequests: some View {
+        let _ = grantClock
         let approvals = ThreadPendingRequests.approvals(in: viewModel.messages)
         let questions = ThreadPendingRequests.questions(in: viewModel.messages)
         let secrets = ThreadPendingRequests.secretRequests(in: viewModel.messages)
@@ -40,16 +85,7 @@ public struct ThreadPendingRequestsView: View {
                     if let secret = secrets[safe: min(secretIndex, secrets.count - 1)] {
                         VStack(spacing: 8) {
                             ThreadPendingPagerBar(label: "Pending secrets", index: $secretIndex, count: secrets.count)
-                            ThreadSecretRequestCardView(
-                                card: secret,
-                                isSubmitting: viewModel.isDecisionBusy(secret.decisionID),
-                                onSubmit: { submission in
-                                    await viewModel.submitSecretRequest(decisionID: secret.decisionID, submission: submission)
-                                },
-                                onDecline: {
-                                    await viewModel.declineSecretRequest(decisionID: secret.decisionID)
-                                }
-                            )
+                            SecretRequestDock(viewModel: viewModel, card: secret).id(secret.decisionID)
                         }
                         .threadFeedTapExcluded()
                     }
@@ -59,6 +95,9 @@ public struct ThreadPendingRequestsView: View {
                             ThreadHumanHandoffCardView(
                                 card: handoff,
                                 isResponding: viewModel.isDecisionBusy(handoff.decisionID),
+                                isUnconfirmed: !viewModel.opening.requestsConfirmed,
+                                human: viewModel.handoffHuman(decisionID: handoff.decisionID),
+                                isOffline: viewModel.isMachineOffline,
                                 onAction: { action in
                                     Task { _ = await viewModel.respondToHumanHandoff(decisionID: handoff.decisionID, action: action) }
                                 }
@@ -72,6 +111,7 @@ public struct ThreadPendingRequestsView: View {
                         ThreadPendingApprovalCard(
                             approval: approval,
                             isResponding: viewModel.isDecisionBusy(approval.decisionID),
+                            isUnconfirmed: !viewModel.opening.requestsConfirmed,
                             isClosed: viewModel.closedApprovalDecisionIDs.contains(approval.decisionID),
                             onRespond: { action in
                                 Task { await viewModel.resolveInlineApproval(decisionID: approval.decisionID, action: action) }
@@ -118,22 +158,13 @@ public struct ThreadPendingRequestsView: View {
             // Requests that go away pull the pager back into range.
             .onChange(of: approvals.count) { _, count in approvalIndex = min(approvalIndex, max(0, count - 1)) }
             .onChange(of: questions.count) { _, count in questionIndex = min(questionIndex, max(0, count - 1)) }
-            .onChange(of: secrets.count) { _, count in secretIndex = min(secretIndex, max(0, count - 1)) }
+            // A secret request answered elsewhere must not swap the one on screen, or its open form would close.
+            .onChange(of: secrets.map(\.decisionID)) { old, new in
+                let shown = old[safe: min(secretIndex, old.count - 1)]
+                secretIndex = shown.flatMap(new.firstIndex(of:)) ?? min(secretIndex, max(0, new.count - 1))
+            }
             .onChange(of: handoffs.count) { _, count in handoffIndex = min(handoffIndex, max(0, count - 1)) }
             }
-        }
-        // Hoisted outside the conditional card slot so errors surface even if the last pending card closes (P1-3).
-        .alert(
-            viewModel.pendingRequestError?.title ?? "",
-            isPresented: Binding(
-                get: { viewModel.pendingRequestError != nil },
-                set: { if !$0 { viewModel.pendingRequestError = nil } }
-            ),
-            presenting: viewModel.pendingRequestError
-        ) { _ in
-            Button("OK", role: .cancel) { viewModel.pendingRequestError = nil }
-        } message: { error in
-            Text(error.message)
         }
     }
 }
@@ -154,8 +185,11 @@ enum ThreadPendingRequests {
         pending(messages.compactMap(\.secretRequest), id: \.decisionID) { !$0.isPending }
     }
 
-    static func humanHandoffs(in messages: [ThreadMessageItem]) -> [ThreadHumanHandoffCard] {
-        pending(messages.compactMap(\.humanHandoff), id: \.decisionID) { !$0.isPending }
+    /// Open handoffs, and approved computer use grants while they still last (they offer "End computer use").
+    static func humanHandoffs(in messages: [ThreadMessageItem], now: Date = Date()) -> [ThreadHumanHandoffCard] {
+        pending(messages.compactMap(\.humanHandoff), id: \.decisionID) {
+            !$0.isPending && $0.computerUseGrantLiveUntil(now: now) == nil
+        }
     }
 
     static func usageLimitRecoveries(in messages: [ThreadMessageItem]) -> [ThreadUsageLimitRecoveryCard] {
@@ -230,14 +264,16 @@ struct ThreadPendingApprovalCard: View {
     @Environment(\.goatPalette) private var palette
     let approval: ThreadInlineApprovalCard
     let isResponding: Bool
+    /// The request comes from a saved page. Its buttons are off, but no answer is on its way.
+    var isUnconfirmed = false
     var isClosed: Bool = false
     let onRespond: (InboxDecisionAction) -> Void
 
     var body: some View {
         let presentation = ThreadApprovalPresentation.resolve(approval)
-        let options = approval.options.isEmpty ? presentation.fallbackOptions : approval.options
+        let options = approval.offeredOptions(fallback: presentation.fallbackOptions)
         let warning = options.compactMap(\.warning).first
-        let disabled = isResponding || !approval.canRespond || isClosed
+        let disabled = isResponding || isClosed
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 6) {
@@ -262,6 +298,7 @@ struct ThreadPendingApprovalCard: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
+            if let codeCell = approval.codeCell { ThreadCodeCellApprovalView(approval: codeCell) }
             if !approval.canRespond {
                 Text("The provider process for this request is no longer available. Interrupt or restart the run to continue.")
                     .font(.subheadline)
@@ -279,14 +316,14 @@ struct ThreadPendingApprovalCard: View {
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
-            } else {
+            } else if !options.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     ThreadWrappingButtons {
                         ForEach(options, id: \.decision) { option in
                             decision(option, disabled: disabled)
                         }
                     }
-                    if isResponding {
+                    if isResponding, !isUnconfirmed {
                         Text("Waiting for thread update…").font(.caption).foregroundStyle(palette.foregroundMuted.color)
                     }
                 }
@@ -309,11 +346,23 @@ struct ThreadPendingApprovalCard: View {
                 .foregroundStyle(colors.foreground.color)
                 .lineLimit(1)
                 .padding(.horizontal, 16)
-                .frame(minHeight: 42)
+                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
                 .background(Capsule().fill(colors.background.color))
         }
         .buttonStyle(.plain)
         .disabled(disabled)
+    }
+}
+
+extension ThreadInlineApprovalCard {
+    /// The choices the card offers: none once the provider process is gone, and only this exact call for a code cell
+    /// approval (RN `singleCallApprovalOptions`, `threadProjection.ts:249-262`).
+    func offeredOptions(fallback: [ThreadApprovalOption]) -> [ThreadApprovalOption] {
+        guard canRespond else { return [] }
+        guard singleCallOnly else { return options.isEmpty ? fallback : options }
+        if options.isEmpty { return ThreadApprovalPresentation.singleCallOptions }
+        let allowed = options.filter { [.accept, .decline, .cancel].contains($0.decision) }
+        return allowed.isEmpty ? [ThreadApprovalOption(decision: .cancel, label: "Dismiss")] : allowed
     }
 }
 
@@ -366,12 +415,15 @@ enum ThreadApprovalPresentation {
                 ThreadApprovalOption(decision: .accept, label: "Check again"), ThreadApprovalOption(decision: .cancel, label: "Not now"),
             ])
         }
+        // A request for one app also takes "Always allow this session", and its text says so (cua_approvals.rs:436-475). The
+        // other computer use cards and a code cell's single call do not.
+        let grantsApp = isCua && !approval.singleCallOnly && matches(#"always\s+allow\s+this\s+session"#)
         if appName.hasPrefix("Computer use") || isCua {
             let target = appName.hasPrefix("Computer use:")
                 ? appName.dropFirst("Computer use:".count).trimmingCharacters(in: .whitespaces)
                 : appName
             return Resolved(badge: "Computer use approval", title: target.isEmpty ? "Computer use" : target,
-                            symbol: "desktopcomputer", fallbackOptions: singleCallOptions)
+                            symbol: "desktopcomputer", fallbackOptions: grantsApp ? defaultOptions : singleCallOptions)
         }
         return Resolved(badge: "Approval needed", title: appName, symbol: "exclamationmark.shield",
                         fallbackOptions: matches(singleCall) ? singleCallOptions : defaultOptions)

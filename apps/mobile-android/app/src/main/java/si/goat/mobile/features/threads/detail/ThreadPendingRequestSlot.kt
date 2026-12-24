@@ -13,12 +13,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import si.goat.mobile.R
 import si.goat.mobile.features.inbox.InboxHandoffAction
 import si.goat.mobile.features.threads.ComposerAttachHostCalls
 import si.goat.mobile.features.threads.attach.QuestionAttachments
+import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.adaptive.goatChatColumn
+import si.goat.mobile.features.secrets.rememberHeldSecretRequest
+import si.goat.mobile.features.secrets.rememberSecretCardConnections
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.navigation.LocalGoatNavigator
 
@@ -49,7 +54,8 @@ internal fun ThreadPendingRequestSlot(
 ) {
     val approval = feed.approval
     val question = feed.question
-    val secret = feed.secretRequest
+    val heldSecret = rememberHeldSecretRequest(feed.secretRequest, feed.secretIndex, feed.secretCount, feed.isOffline, controller::selectSecret)
+    val secret = heldSecret.request
     val handoff = feed.handoffRequest
     val pendingResend = feed.pendingResend
     val usageLimit = feed.usageLimitRecovery
@@ -58,6 +64,7 @@ internal fun ThreadPendingRequestSlot(
         usageLimit == null && childRequests.isEmpty()
     ) return
     val colors = GoatTheme.colors
+    val isChecking = !feed.presentation.confirmsRequests && (approval != null || question != null || pendingResend != null)
     val screenHeightDp = LocalConfiguration.current.screenHeightDp
     val presentCount = listOfNotNull(approval, question, secret, handoff, pendingResend, usageLimit).size + childRequests.size
     val bothPresent = presentCount > 1
@@ -72,6 +79,7 @@ internal fun ThreadPendingRequestSlot(
             .padding(bottom = if (bothPresent) 8.dp else 12.dp),
         verticalArrangement = Arrangement.spacedBy(if (bothPresent) 8.dp else 12.dp),
     ) {
+        if (isChecking) Text(stringResource(R.string.b24o_request_checking), style = PendingNoteStyle, color = colors.foregroundMuted)
         if (approval != null && feed.approvalPresentation != null) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 ThreadPendingRequestPager(
@@ -86,6 +94,7 @@ internal fun ThreadPendingRequestSlot(
                     presentation = feed.approvalPresentation,
                     canOperateThread = feed.canOperateThread,
                     responding = feed.respondingRequestId == approval.requestId,
+                    isChecking = isChecking,
                     closed = feed.approvalClosed,
                     compact = bothPresent,
                     onRespond = { decision -> controller.respondToApproval(approval.requestId, decision) },
@@ -109,7 +118,7 @@ internal fun ThreadPendingRequestSlot(
                     ),
                     canSubmit = feed.questionAnswers != null,
                     canOperateThread = feed.canOperateThread,
-                    responding = feed.respondingRequestId == question.requestId,
+                    responding = isChecking || feed.respondingRequestId == question.requestId,
                     collapsed = feed.questionCollapsed,
                     maxHeight = maxQuestionHeight,
                     onToggleCollapsed = controller::toggleQuestionCollapsed,
@@ -147,6 +156,7 @@ internal fun ThreadPendingRequestSlot(
             )
         }
         if (secret != null) {
+            val connections = rememberSecretCardConnections(secret, hostCalls as? GoatCoreClient)
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 ThreadPendingRequestPager(
                     index = feed.secretIndex,
@@ -155,13 +165,19 @@ internal fun ThreadPendingRequestSlot(
                     onPrev = { controller.selectSecret(-1) },
                     onNext = { controller.selectSecret(1) },
                 )
-                ThreadSecretRequestCard(
+                val summary = secret.inboxItem?.takeUnless { secret.isNamed }
+                if (summary != null) ThreadRequestSummaryCard(summary) { controller.listedRequests.retry(summary) } else ThreadSecretRequestCard(
                     request = secret,
                     canOperateThread = feed.canOperateThread,
                     responding = feed.respondingRequestId == secret.requestId,
-                    onSubmit = { reply -> controller.submitSecret(secret.requestId, reply) },
+                    onSubmit = { reply, path ->
+                        val calls = connections.calls
+                        controller.submitSecret(secret.requestId, reply, if (calls != null && path != null) ({ calls.answer(path, secret.requestId, reply) }) else null)
+                    },
                     onDecline = { controller.declineSecret(secret.requestId) },
                     onMarkOpened = { controller.markSecretOpened(secret.requestId) },
+                    connections = connections,
+                    gone = heldSecret.gone,
                 )
             }
         }
@@ -174,7 +190,8 @@ internal fun ThreadPendingRequestSlot(
                     onPrev = { controller.selectHandoff(-1) },
                     onNext = { controller.selectHandoff(1) },
                 )
-                ThreadHumanHandoffCard(
+                val summary = handoff.inboxItem?.takeUnless { handoff.isNamed }
+                if (summary != null) ThreadRequestSummaryCard(summary) { controller.listedRequests.retry(summary) } else ThreadHumanHandoffCard(
                     request = handoff,
                     canOperateThread = feed.canOperateThread,
                     isOffline = feed.isOffline,
@@ -198,7 +215,7 @@ internal fun ThreadPendingRequestSlot(
             ThreadUnconfirmedResendBanner(
                 request = pendingResend,
                 canOperateThread = feed.canOperateThread,
-                responding = resendInFlight != null || feed.respondingRequestId == pendingResend.requestId,
+                responding = isChecking || resendInFlight != null || feed.respondingRequestId == pendingResend.requestId,
                 inFlightAction = resendInFlight,
                 onResend = { controller.respondToResend(pendingResend.requestId, resend = true, onResolved = onResendResolved) },
                 onDrop = { controller.respondToResend(pendingResend.requestId, resend = false, onResolved = onResendResolved) },
@@ -210,11 +227,9 @@ internal fun ThreadPendingRequestSlot(
                 canOperateThread = feed.canOperateThread,
                 responding = feed.respondingRequestId == usageLimit.requestId ||
                     feed.respondingRequestId == "usage-retry:${usageLimit.runId}" ||
-                    feed.respondingRequestId == "usage-auto-resume:${usageLimit.runId ?: usageLimit.requestId}" ||
                     feed.respondingRequestId == "usage-snooze:${usageLimit.runId ?: usageLimit.requestId}",
                 onRetry = { usageLimit.runId?.let(controller::retryUsageLimit) },
                 onDismiss = { controller.dismissUsageLimit(usageLimit.requestId, usageLimit.runId) },
-                onToggleAutoResume = if (usageLimit.canSchedule) controller::toggleUsageLimitAutoResume else null,
                 onToggleSnooze = if (usageLimit.canSchedule) controller::toggleUsageLimitSnooze else null,
             )
         }

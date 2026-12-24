@@ -42,6 +42,8 @@
   "settings.developer.notReported": "報告なし",
   "settings.developer.offForNewThreads": "新しいスレッドではオフ",
   "settings.developer.outboxQueue": "送信待ちのキュー",
+  "settings.developer.penRuns": "このマシンの接続は {program} で動いています。",
+  "settings.developer.penTitle": "Pen",
   "settings.developer.projects": "プロジェクト",
   "settings.developer.providerTotals": "有効 {enabled} / 全体 {total}",
   "settings.developer.providersEmpty": "プロバイダーインスタンスはまだ報告されていません。",

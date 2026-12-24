@@ -55,6 +55,12 @@ interface TerminalNativeBridge {
   fun nativeClearSelection(handle: Long)
 
   fun nativeGetSelectionText(handle: Long): ByteArray?
+
+  /** Bits of [TerminalModes]. */
+  fun nativeModes(handle: Long): Int
+
+  /** The line and link at a cell of the viewport, as [TerminalTap.decode] reads it, or null outside the screen. */
+  fun nativeTapTarget(handle: Long, col: Int, row: Int): ByteArray?
 }
 
 object TerminalNativeBridges {
@@ -64,4 +70,18 @@ object TerminalNativeBridges {
   }
 
   fun ghostty(): TerminalNativeBridge = defaultBridge
+
+  /** Why libghostty-vt did not load in this process, or null when it did. */
+  val nativeLoadError: LinkageError? by lazy {
+    try {
+      // A null session is a no-op in the native code, so this only loads the two libraries.
+      defaultBridge.nativeClearSelection(0L)
+      null
+    } catch (error: LinkageError) {
+      error
+    }
+  }
+
+  /** libghostty-vt, or the Kotlin terminal where the native libraries are absent (JVM unit tests). */
+  fun available(): TerminalNativeBridge = if (nativeLoadError == null) defaultBridge else TerminalKotlinBridge
 }

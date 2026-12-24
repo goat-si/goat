@@ -370,7 +370,7 @@ fn overlay_action_verb(tool: Option<&str>) -> &'static str {
         Some("drag") => "Dragging in",
         Some("bring_to_front") => "Focusing",
         Some("invoke_menu") => "Using menu in",
-        Some("select_text") => "Selecting in",
+        Some("select_text" | "select_option") => "Selecting in",
         Some("launch_app") => "Launching",
         _ => "Controlling",
     }

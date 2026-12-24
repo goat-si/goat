@@ -211,7 +211,7 @@ final class M3IntiOSBotSettingsTests: XCTestCase {
         bridge.penHttpRequestHandler = { req in
             switch (req.method, req.path) {
             case ("GET", "/api/connectors/snapshot"):
-                return PenHttpUploadResponse(status: 200, contentType: "application/json", body: #"{"machineId":"env-mbp","isLocal":true,"connectors":[{"id":"gmail","displayName":"Gmail","enabled":true,"onboardingState":"needs_auth","health":"needs_auth","surfaceHash":"h1","spec":{"tierKind":"oauth","oauth_supported":true}}],"channels":[{"platform":"github","displayName":"GitHub","connected":true,"settingsPath":"/settings/source-control"}],"standingGrants":[{"grantId":"g1","accountId":"a1","connectorId":"gmail","action":"send","recipientOrTarget":"team@example.com"}],"pendingApprovals":[{"kind":"install_preview","approvalId":"ap1","approvalHash":"ah1","connectorId":"linear","displayName":"Linear","serverUrl":"https://mcp.linear.app","allowedDomains":["linear.app"],"scopes":["read"],"readTools":["list_issues"],"writeTools":[],"externalSendTools":[],"origin":{"threadId":"t1","botName":"GOAT","role":"main","depth":0}}]}"#)
+                return PenHttpUploadResponse(status: 200, contentType: "application/json", body: #"{"machineId":"env-mbp","isLocal":true,"connectors":[{"id":"gmail","displayName":"Gmail","enabled":true,"onboardingState":"needs_auth","health":"needs_auth","surfaceHash":"h1","spec":{"tierKind":"oauth","oauth_supported":true}}],"channels":[{"platform":"github","displayName":"GitHub","connected":true,"settingsPath":"/settings/source-control"},{"platform":"slack","displayName":"Slack","connected":true,"settingsPath":"/settings/bots-channels?channel=slack"}],"standingGrants":[{"grantId":"g1","accountId":"a1","connectorId":"gmail","action":"send","recipientOrTarget":"team@example.com"}],"pendingApprovals":[{"kind":"install_preview","approvalId":"ap1","approvalHash":"ah1","connectorId":"linear","displayName":"Linear","serverUrl":"https://mcp.linear.app","allowedDomains":["linear.app"],"scopes":["read"],"readTools":["list_issues"],"writeTools":[],"externalSendTools":[],"origin":{"threadId":"t1","botName":"GOAT","role":"main","depth":0}}]}"#)
             case ("GET", "/api/connectors/bots"):
                 return PenHttpUploadResponse(status: 200, contentType: "application/json", body: #"{"bots":[{"botId":"goat","name":"GOAT Bot","role":"main","connectors":{"defaultAccess":"read_only","policyVersion":1,"connectors":{"gmail":{"access":"read_write"}}}}]}"#)
             case ("POST", "/api/connectors/oauth/login"):
@@ -222,7 +222,7 @@ final class M3IntiOSBotSettingsTests: XCTestCase {
         }
 
         let snap = try await client.loadBotSettingsConnectors()
-        guard case let .detailed(connectors, bots, grants, approvals, builtIns) = snap else {
+        guard case let .detailed(connectors, bots, grants, approvals, builtIns, _) = snap else {
             return XCTFail("Expected .detailed connectors snapshot, got \(snap)")
         }
         XCTAssertEqual(connectors.first?.id, "gmail")
@@ -230,7 +230,7 @@ final class M3IntiOSBotSettingsTests: XCTestCase {
         XCTAssertEqual(bots.first?.connectorAccess["gmail"], .readWrite)
         XCTAssertEqual(grants.first?.id, "g1")
         XCTAssertEqual(approvals.first?.id, "ap1")
-        XCTAssertEqual(builtIns.first?.platform, "github")
+        XCTAssertEqual(builtIns.map(\.platform), ["slack"], "GitHub is under Source Control")
 
         try await client.setBotSettingsConnectorEnabled(id: "gmail", enabled: false)
         let authURL = try await client.performSettingsConnectorAction(.startOAuth(server: "gmail", mobileScheme: "goat2-dev"))
@@ -357,6 +357,36 @@ final class M3IntiOSBotSettingsTests: XCTestCase {
         XCTAssertTrue(bridge.recordedRPCs.contains(where: { $0.method == "archive_bot" }))
         XCTAssertTrue(bridge.recordedRPCs.contains(where: { $0.method == "restore_bot" }))
         XCTAssertTrue(bridge.recordedRPCs.contains(where: { $0.method == "reset_bot_memory" }))
+    }
+
+    func testProactiveSettingsAreNotSavedBeforeTheyArriveAndKeepTheDeliveryMode() async throws {
+        let (client, bridge, _) = try await makeConnectedClient()
+        let socketID = bridge.openedSockets.first?.socketID ?? "sock-env-mbp"
+        bridge.rpcResponder = { _, _ in (true, "{}", nil) }
+
+        let before = try await client.loadSettingsBotProactive(environmentID: "env-mbp")
+        XCTAssertFalse(before.settingsLoaded)
+        do {
+            try await client.saveSettingsBotProactive(environmentID: "env-mbp", settings: before.settings)
+            XCTFail("Settings that never arrived must not be saved")
+        } catch {}
+        XCTAssertFalse(bridge.recordedRPCs.contains(where: { $0.method == "update_settings" }))
+
+        bridge.emitInboundFrame(
+            environmentID: "env-mbp",
+            socketID: socketID,
+            rawJSON: #"{"type":"settings","subId":"s","settings":{"proactiveBot":{"enabled":false,"deliveryMode":"card_only"}}}"#
+        )
+        let loaded = try await client.loadSettingsBotProactive(environmentID: "env-mbp")
+        XCTAssertTrue(loaded.settingsLoaded)
+        XCTAssertFalse(loaded.settings.enabled)
+        var next = loaded.settings
+        next.enabled = true
+        try await client.saveSettingsBotProactive(environmentID: "env-mbp", settings: next)
+        let rpc = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "update_settings" }))
+        let sent = try XCTUnwrap(decode(rpc.paramsJSON)["proactiveBot"] as? [String: Any])
+        XCTAssertEqual(sent["deliveryMode"] as? String, "card_only")
+        XCTAssertEqual(sent["enabled"] as? Bool, true)
     }
 
     func testCutoverGatedAndDeferredLiveClientForwardsBotSettingsPostCutover() async throws {

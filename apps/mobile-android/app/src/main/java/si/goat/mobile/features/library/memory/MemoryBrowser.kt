@@ -28,10 +28,12 @@ import si.goat.mobile.features.library.GoatMemoryClient
 import si.goat.mobile.designsystem.components.GoatLibraryCard
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /** RN features/library/HostMemoryBrowser.tsx:126-687 and workspace/LibraryTabScreen.tsx:635-697. */
 @Composable
 fun MemoryBrowser(client: GoatMemoryClient?, environmentId: String?, machine: String?, connected: Boolean, supported: Boolean?, botNotes: Boolean, query: String, onBrowseFiles: () -> Unit, onPair: (() -> Unit)?, backEnabled: Boolean = true, notesConnected: Boolean = connected) {
+    val tr = appCopy()
     val scope = rememberCoroutineScope()
     val controller = remember(environmentId, client) { MemoryController(client, environmentId, scope) }
     val state = controller.state
@@ -60,8 +62,8 @@ fun MemoryBrowser(client: GoatMemoryClient?, environmentId: String?, machine: St
                 OutlinedButton(onClick = onBrowseFiles) { Text(libraryText("Browse files")) }
                 if (supported != false) OutlinedButton(onClick = controller::load) { Text(libraryText("Retry")) }
             }
-            state is MemoryLoad.Loading -> MemoryCard("Loading host memory...", null) { CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) }
-            state is MemoryLoad.Error -> MemoryCard("Could not load memory", (state as MemoryLoad.Error).message) {
+            state is MemoryLoad.Loading -> MemoryCard(tr("Loading host memory..."), null) { CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) }
+            state is MemoryLoad.Error -> MemoryCard(tr("Could not load memory"), (state as MemoryLoad.Error).message) {
                 Button(onClick = controller::load) { Text(libraryText("Retry")) }; OutlinedButton(onClick = onBrowseFiles) { Text(libraryText("Browse files")) }
             }
             reader != MemoryReader.Closed -> {

@@ -274,11 +274,14 @@ data class LiveV2Capabilities(
 }
 
 sealed interface LiveV2Offer {
+    /** The rate the microphone is recorded at. Null when the WebView has the microphone. */
+    val sampleRateHz: Int? get() = null
+
     data class CodexWebrtc(val offer: String) : LiveV2Offer
     data class OpenaiWebrtc(val offer: String) : LiveV2Offer
-    data class GeminiPcm(val format: LiveV2AudioFormat, val sampleRateHz: Int) : LiveV2Offer
-    data class XaiPcm(val format: LiveV2AudioFormat, val sampleRateHz: Int) : LiveV2Offer
-    data class LocalStt(val format: LiveV2AudioFormat, val sampleRateHz: Int) : LiveV2Offer
+    data class GeminiPcm(val format: LiveV2AudioFormat, override val sampleRateHz: Int) : LiveV2Offer
+    data class XaiPcm(val format: LiveV2AudioFormat, override val sampleRateHz: Int) : LiveV2Offer
+    data class LocalStt(val format: LiveV2AudioFormat, override val sampleRateHz: Int) : LiveV2Offer
 }
 
 sealed interface LiveV2Media {
@@ -406,9 +409,15 @@ data class LiveV2WorkNotice(
     val summary: String? = null,
     /** The label of the thread this work belongs to, when the host names one. */
     val threadLabel: String? = null,
+    /** The id of that thread on the call's computer. A bot's chat has no thread page, so it has none here. */
+    val threadId: String? = null,
     val requestId: String? = null,
     val canApprove: Boolean = false,
 )
+
+/** The thread in a "thread:<id>" reference. Null for a bot's chat ("bot:<bot>:thread:<id>") and anything else. */
+internal fun liveVoiceThreadId(targetRef: String): String? =
+    targetRef.takeIf { it.startsWith("thread:") }?.removePrefix("thread:")?.trim()?.takeIf { it.isNotEmpty() }
 
 sealed interface LiveV2ServerPayload {
     data class Caption(val caption: LiveV2Caption) : LiveV2ServerPayload
@@ -444,6 +453,9 @@ sealed interface LiveV2ClientControl {
     data class Decide(val requestId: String, val approve: Boolean) : LiveV2ClientControl
     data class CancelJob(val jobId: String) : LiveV2ClientControl
     data class Playback(val outputGeneration: String, val heardMs: Long) : LiveV2ClientControl
+
+    /** What the provider told this phone directly. The host records it. */
+    data class ProviderEvent(val event: LiveV2ProviderEvent) : LiveV2ClientControl
 }
 
 data class LiveV2BargeInRequest(
@@ -530,8 +542,16 @@ data class LiveVoiceV2UiSnapshot(
     val activeOutputGeneration: String? = null,
     val reconnectAttempt: Int = 0,
     val capabilities: LiveV2Capabilities? = null,
+    /** The voice service this call really uses. Null until one is picked. */
+    val transport: LiveV2Transport? = null,
     val byok: LiveVoiceByokUiState = LiveVoiceByokUiState(),
     val error: LiveVoiceV2Error? = null,
+    /** This session's voice service also takes typed words. */
+    val canType: Boolean = false,
+    /** Null until the audio starts. */
+    val audioRoute: LiveVoiceAudioRoute? = null,
+    /** The microphone was muted because the headset went away. */
+    val headsetLost: Boolean = false,
     /** The session's own card and speaker actions, so every overlay mount can answer an approval. */
     val actions: LiveVoiceCallActions? = null,
 ) {
@@ -553,6 +573,12 @@ data class LiveVoiceV2UiSnapshot(
 interface LiveVoiceCallActions {
     fun decide(requestId: String, approve: Boolean)
     fun toggleSpeaker()
+
+    /** Plays through the loudspeaker, or through the headset or earpiece. */
+    fun setSpeakerOn(on: Boolean) = Unit
+
+    /** Sends typed words as one turn of the person. [onSent] says whether they left the phone. */
+    fun typeReply(text: String, onSent: (Boolean) -> Unit) = onSent(false)
 }
 
 class LiveVoiceV2Error(
@@ -561,6 +587,8 @@ class LiveVoiceV2Error(
     val httpStatus: Int? = null,
     val retryAfterMs: Long? = null,
     val detail: String = defaultErrorDetail(code),
+    /** The computer only offers calls over WebRTC (ChatGPT sign-in or an OpenAI key), and this phone's WebView cannot make them. */
+    val needsWebRtc: Boolean = false,
 ) : Exception(detail) {
     override fun toString(): String =
         "LiveVoiceV2Error(code=${code.wireValue}, recoverable=$recoverable, httpStatus=$httpStatus)"

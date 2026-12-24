@@ -600,6 +600,19 @@ describe("WINDOWS_INSTALL_HELPER_SCRIPT", () => {
     assert.match(script, /\$Code -eq 8\) \{\s+\$folder = \$base\s/u);
   });
 
+  it("does not install GOAT again after an uninstall, and leaves it closed while another setup works on its files", () => {
+    const script = WINDOWS_INSTALL_HELPER_SCRIPT;
+    const atStart = script.indexOf("$registeredAtStart = Get-RegisteredDir");
+    const waiting = script.indexOf("# W6: Wait directly on captured SYNCHRONIZE handles first.");
+    const gone = script.indexOf("if ((Get-RegisteredDir) -eq '' -and ($registeredAtStart -ne '' -or -not (Test-Path -LiteralPath $CurrentExe -PathType Leaf))) {");
+    const install = script.indexOf("running the installer silently");
+    assert.ok(atStart > 0 && atStart < waiting && waiting < gone && gone < install, "read before the wait, compared after it, before setup runs");
+    const stop = script.slice(gone, script.indexOf("}", gone));
+    assert.match(stop, /Release-Lock\s+exit 0/u);
+    assert.doesNotMatch(stop, /Start-Previous|Start-App/u);
+    assert.match(script, /if \(\$code -ne 11\) \{ Start-Previous \}/u);
+  });
+
   it("records a result for every exit after GOAT quit, before it starts the previous version (no silent failure)", () => {
     const script = WINDOWS_INSTALL_HELPER_SCRIPT;
     const expected: Array<[number, string]> = [[2, "blocked"], [3, "setup-missing"], [4, "installer-timeout"], [5, "installer"], [6, "installed-missing"], [7, "helper-error"], [8, "helper-error"], [9, "helper-error"]];

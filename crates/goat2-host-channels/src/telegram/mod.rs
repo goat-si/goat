@@ -75,11 +75,9 @@ pub use self::rate_limit::{
     is_group_chat_id,
 };
 pub use self::turn_control::{
-    DEFAULT_STOP_BUTTON_DELAY, DEFAULT_TYPING_INTERVAL, MAX_ACTIVE_TELEGRAM_TURNS,
-    MAX_TYPING_DURATION, StartTelegramTurnRequest, StopCallbackOutcome, StopCallbackRequest,
-    StopPrecheckOutcome, TELEGRAM_STOP_CALLBACK_PREFIX, TelegramTurnConfig, TelegramTurnTracker,
-    TelegramTurnTransport, TypingSendResult, build_stop_reply_markup, empty_reply_markup,
-    is_stop_callback_data,
+    StartTelegramTurnRequest, StopCallbackOutcome, StopCallbackRequest, StopPrecheckOutcome,
+    TELEGRAM_STOP_CALLBACK_PREFIX, TelegramStopControl, TelegramTurnTracker,
+    build_stop_reply_markup, empty_reply_markup, is_stop_callback_data,
 };
 
 pub(super) const SQLITE_BUSY_TIMEOUT_MS: u64 = 5000;

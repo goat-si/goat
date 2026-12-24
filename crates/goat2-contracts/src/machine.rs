@@ -500,6 +500,18 @@ pub struct HostSample {
     #[ts(optional)]
     #[schemars(with = "HostAvailability")]
     pub availability: Option<HostAvailability>,
+    /// The agents using most here, by memory then CPU, at most [HOST_TOP_AGENTS_MAX]; absent when
+    /// none is measured (and from hosts before it).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<HostAgentLoad>>")]
+    #[schemars(length(max = 8))]
+    pub top_agents: Vec<HostAgentLoad>,
+    /// Where an agent could move while this machine is under pressure; set by the host that sends
+    /// the fleet feed, from the machines it sees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    #[schemars(with = "HostOffloadRecommendation")]
+    pub offload_plan: Option<HostOffloadRecommendation>,
 }
 impl<'de> Deserialize<'de> for HostSample {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -524,9 +536,13 @@ impl<'de> Deserialize<'de> for HostSample {
             folders_not_responding: Vec<HostFolderNotResponding>,
             #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
             availability: Option<HostAvailability>,
+            #[serde(default)]
+            top_agents: Vec<HostAgentLoad>,
+            #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+            offload_plan: Option<HostOffloadRecommendation>,
         }
         let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid HostSample"))?;
-        if r.folders_not_responding.len() > 32 {
+        if r.folders_not_responding.len() > 32 || r.top_agents.len() > HOST_TOP_AGENTS_MAX {
             return Err(serde::de::Error::custom("invalid HostSample"));
         }
         Ok(Self {
@@ -541,12 +557,16 @@ impl<'de> Deserialize<'de> for HostSample {
             admission: r.admission,
             folders_not_responding: r.folders_not_responding,
             availability: r.availability,
+            top_agents: r.top_agents,
+            offload_plan: r.offload_plan,
         })
     }
 }
 
+mod agents;
 mod fleet;
 mod host;
 
+pub use agents::*;
 pub use fleet::*;
 pub use host::*;

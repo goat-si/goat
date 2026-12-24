@@ -80,7 +80,7 @@ impl DiscordToolApi for Fake {
             })
     }
 }
-fn manager(ids: &[&str], listed: bool) -> (DiscordChannelManager, tempfile::TempDir) {
+pub(super) fn manager(ids: &[&str], listed: bool) -> (DiscordChannelManager, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(DiscordStateStore::open_in_memory().unwrap());
     let secrets = Arc::new(FileSecretStore::open(dir.path().to_path_buf()).unwrap());
@@ -368,7 +368,11 @@ async fn every_channel_tool_checks_guild_before_read_or_mutation() {
     assert!(f.sends.lock().unwrap().is_empty());
 }
 
-fn configure(m: &DiscordChannelManager, mode: ChannelConnectionMode, guild: Option<&str>) {
+pub(super) fn configure(
+    m: &DiscordChannelManager,
+    mode: ChannelConnectionMode,
+    guild: Option<&str>,
+) {
     let mut row = m.store().get_connection("a").unwrap().unwrap();
     row.guild_id = guild.map(str::to_owned);
     row.mode = mode;
@@ -455,12 +459,12 @@ async fn byob_dm_requires_known_channel_or_verified_guild_member() {
     assert!(r.run_with_api(&f, "discord.history", args).await.is_ok());
 }
 
-struct Bridge {
+pub(super) struct Bridge {
     calls: Mutex<Vec<(String, Value)>>,
     results: Mutex<VecDeque<Value>>,
 }
 impl Bridge {
-    fn new(results: Vec<Value>) -> Self {
+    pub(super) fn new(results: Vec<Value>) -> Self {
         Self {
             calls: Mutex::default(),
             results: Mutex::new(results.into()),

@@ -52,14 +52,12 @@ public struct MediaViewerResolutionKey: Hashable, Sendable {
 }
 
 struct ViewerGestureState {
-    enum DragOutcome { case none, dismiss, snapBack }
-
     var zoomScale: CGFloat = ImageLightboxPhysics.minZoomScale
     var panOffset: CGSize = .zero
     var dragDismissOffset: CGFloat = 0
     var baseScale: CGFloat = ImageLightboxPhysics.minZoomScale
     var basePan: CGSize = .zero
-    var isPinching = false, isPanning = false, isVerticalDismissDragging = false, isHorizontalPagingDrag = false
+    var isPinching = false, isPanning = false
 
     var isZoomed: Bool { zoomScale > ImageLightboxPhysics.minZoomScale + ImageLightboxPhysics.zoomResetEpsilon }
 
@@ -78,28 +76,25 @@ struct ViewerGestureState {
         return !isZoomed
     }
 
-    mutating func updateDrag(_ translation: CGSize, allowPan: Bool, viewportSize: CGSize, fittedSize: CGSize?) {
-        if allowPan && isZoomed {
-            if isVerticalDismissDragging { isVerticalDismissDragging = false; dragDismissOffset = 0 }
-            isHorizontalPagingDrag = false
-            if !isPanning { isPanning = true; basePan = panOffset }
-            let proposed = CGSize(width: basePan.width + translation.width, height: basePan.height + translation.height)
-            panOffset = ImageLightboxPhysics.clampedPanOffset(proposed, zoomScale: zoomScale, viewportSize: viewportSize, fittedContentSize: fittedSize)
-        } else if !isHorizontalPagingDrag {
-            if !isVerticalDismissDragging {
-                if abs(translation.height) > abs(translation.width) { isVerticalDismissDragging = true }
-                else { isHorizontalPagingDrag = true; return }
-            }
-            dragDismissOffset = ImageLightboxPhysics.rubberBandTranslation(rawTranslation: translation.height)
-        }
+    mutating func updatePan(_ translation: CGSize, viewportSize: CGSize, fittedSize: CGSize?) {
+        guard isZoomed else { return }
+        if !isPanning { isPanning = true; basePan = panOffset }
+        let proposed = CGSize(width: basePan.width + translation.width, height: basePan.height + translation.height)
+        panOffset = ImageLightboxPhysics.clampedPanOffset(proposed, zoomScale: zoomScale, viewportSize: viewportSize, fittedContentSize: fittedSize)
     }
 
-    mutating func endDrag(translation: CGFloat, predictedEnd: CGFloat) -> DragOutcome {
-        isHorizontalPagingDrag = false
-        if isPanning { isPanning = false; basePan = panOffset; return .none }
-        guard isVerticalDismissDragging else { return .none }
-        isVerticalDismissDragging = false
-        return ImageLightboxPhysics.shouldDismiss(verticalTranslation: translation, predictedEndTranslation: predictedEnd, zoomScale: zoomScale) ? .dismiss : .snapBack
+    mutating func endPan() {
+        guard isPanning else { return }
+        isPanning = false
+        basePan = panOffset
+    }
+
+    mutating func updateDismissDrag(_ translation: CGFloat) {
+        dragDismissOffset = isZoomed ? 0 : ImageLightboxPhysics.rubberBandTranslation(rawTranslation: translation)
+    }
+
+    func closes(translation: CGFloat, predictedEnd: CGFloat) -> Bool {
+        ImageLightboxPhysics.shouldDismiss(verticalTranslation: translation, predictedEndTranslation: predictedEnd, zoomScale: zoomScale)
     }
 }
 

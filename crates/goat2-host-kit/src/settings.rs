@@ -11,7 +11,7 @@
 //! [SettingsStore::read_issue], and the file is still never rewritten.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 use goat2_contracts::{
     HostSettings, HostSettingsFile, HostSettingsReadIssue, HostSettingsReadIssueKind,
@@ -109,7 +109,7 @@ impl SettingsStore {
         if let Some(why) = self.read_issue.as_ref().map(refusal) {
             return Err(why);
         }
-        let _guard = self.write.lock().expect("settings write");
+        let _guard = self.write.lock().unwrap_or_else(PoisonError::into_inner);
         let current = self.get();
         let mut next = current.clone();
         change(&mut next);
@@ -145,7 +145,7 @@ impl SettingsStore {
         if let Some(why) = self.read_issue.as_ref().map(refusal) {
             return Err(why);
         }
-        let _guard = self.write.lock().expect("settings write");
+        let _guard = self.write.lock().unwrap_or_else(PoisonError::into_inner);
         if std::fs::symlink_metadata(&self.path).is_ok() {
             return Ok(false);
         }
@@ -282,6 +282,11 @@ fn unreadable_defaults() -> HostSettings {
     HostSettings {
         enable_agent_browser_access: false,
         memory_sync_enabled: false,
+        // The file may hold a person's "off" that this build cannot read.
+        proactive_bot: goat2_contracts::ProactiveBotSettings {
+            enabled: false,
+            ..Default::default()
+        },
         ..HostSettings::default()
     }
 }
@@ -481,6 +486,7 @@ mod tests {
             let store = SettingsStore::open(dir.path());
             assert!(store.get().mcp_servers.is_empty(), "{body}");
             assert!(!store.get().enable_agent_browser_access, "{body}");
+            assert!(!store.get().proactive_bot.enabled, "{body}");
             assert_eq!(store.read_issue().map(|i| i.kind), Some(kind), "{body}");
             assert_eq!(store.unknown_mcp_servers(), None, "{body}");
             assert!(!store.knows_mcp_server("good"), "{body}");

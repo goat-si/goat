@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Beta .22 lane A3: live voice and dictation. Shared wording follows apps/mobile/src/i18n/translations. -->
+<resources>
+    <string name="b22_voice_privacy_title">Before your first call</string>
+    <string name="b22_voice_privacy_thread">Your voice and this thread’s recent messages go to the voice provider. What you say can be sent as chat messages.</string>
+    <string name="b22_voice_privacy_bot">Live voice shares recent chat context with the voice provider. Your speech may be sent directly to this chat.</string>
+    <string name="b22_voice_start_call">Start call</string>
+    <string name="b22_voice_not_now">Not now</string>
+    <string name="b22_voice_close">Close</string>
+    <string name="b22_voice_call_again">Call again</string>
+    <string name="b22_voice_call_ended">Call ended · %1$s</string>
+    <string name="b22_voice_nothing_said">Nothing was said in this call.</string>
+    <string name="b22_voice_open_thread">Open thread</string>
+    <string name="b22_voice_open_settings">Open settings</string>
+    <string name="b22_voice_type">Type</string>
+    <string name="b22_voice_type_hint">Type to the call</string>
+    <string name="b22_voice_send">Send</string>
+    <string name="b22_voice_stop_typing">Stop typing</string>
+    <string name="b22_voice_type_failed">Couldn’t send that. Try again.</string>
+    <string name="b22_voice_viewing">You are viewing %1$s.</string>
+    <string name="b22_voice_move_here">Move call here</string>
+    <string name="b22_voice_headset_lost">Headset disconnected, microphone muted</string>
+    <string name="b22_voice_use_speaker">Use the speaker</string>
+    <string name="b22_voice_use_earpiece">Use the phone earpiece</string>
+    <string name="b22_voice_use_headset">Use the headset</string>
+    <string name="b22_voice_dictation_has_mic">Dictation is using the microphone. Finish it, then start the call.</string>
+    <string name="b22_voice_call_has_mic">A live call is using the microphone. End the call to dictate.</string>
+    <string name="b22_voice_dictation_controls">Dictation controls</string>
+</resources>

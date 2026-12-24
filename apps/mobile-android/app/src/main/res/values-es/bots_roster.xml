@@ -37,11 +37,12 @@
     <string name="bot_roster_its_computer">su ordenador</string>
     <string name="bot_roster_computer_offline">No disponible mientras %1$s esté sin conexión</string>
     <string name="bot_roster_offline_detail">Comprueba que GOAT Desktop esté activo y accesible, o abre Máquinas para revisar el estado de la conexión.</string>
-    <string name="bot_roster_pair_detail">En GOAT Desktop, abre Configuración › Equipos › Dispositivos que pueden conectarse › Emparejar un dispositivo y escanea el código QR para gestionar bots, hilos y aprobaciones desde el teléfono.</string>
+    <string name="bot_roster_pair_detail">En GOAT Desktop, abre Ajustes › Equipos › Dispositivos que pueden conectarse › Emparejar un dispositivo y escanea el código QR para gestionar bots, hilos y aprobaciones desde el teléfono.</string>
     <string name="bot_roster_main">Asistente principal</string>
     <string name="bot_roster_member">Bot miembro</string>
     <string name="bot_roster_needs_computer">Requiere tu atención · %1$s</string>
     <string name="bot_roster_working_computer">Trabajando · %1$s</string>
+    <string name="bot_roster_empty">Aún no hay bots disponibles.</string>
     <string name="bot_roster_no_computer">No disponible hasta que se conecte un ordenador con GOAT Bot</string>
     <string name="bot_roster_update_computer">Actualiza GOAT en %1$s para añadir bots</string>
     <string name="bot_roster_no_permission">No tienes permiso para añadir bots en %1$s</string>

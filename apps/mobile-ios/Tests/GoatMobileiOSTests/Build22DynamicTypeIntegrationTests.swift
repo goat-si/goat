@@ -183,7 +183,7 @@ final class Build22DynamicTypeIntegrationTests: XCTestCase {
 
     func testTheFeedUsesTheZenAndTextSizeHelpers() throws {
         let scroll = try Self.code("Features/Threads/Detail/ThreadFeedScrollView.swift")
-        XCTAssertTrue(scroll.contains("ThreadFeedSearchReveal.show(rowID, in: feedState, rows: currentRows)"))
+        XCTAssertTrue(scroll.contains("ThreadFeedSearchReveal.show(target, in: feedState, rows: currentRows)"))
         XCTAssertTrue(scroll.contains("ThreadFeedSearchReveal.show(targetID, in: feedState, rows: currentRows)"))
         XCTAssertTrue(try Self.code("Features/Threads/Detail/ThreadFeedRowView.swift")
             .contains("ThreadToolVisibilityPreference.liveLabel(label, streaming: viewModel.streamingTail.text)"))

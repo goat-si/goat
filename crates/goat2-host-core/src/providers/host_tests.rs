@@ -1812,6 +1812,8 @@ mod acp_local_and_antigravity_settings_tests {
             windows: vec![],
             status: None,
             status_detail: None,
+            credits: None,
+            reset_credits: None,
         };
         let ep = providers.usage_epoch("mcode-1");
         providers.record_probe_usage(&host, ep.wrapping_add(99), snap("2026-11-30T00:00:01Z"));
@@ -1961,6 +1963,8 @@ mod probe_full_usage_tests {
             }],
             status: None,
             status_detail: None,
+            credits: None,
+            reset_credits: None,
         }
     }
 
@@ -2169,6 +2173,8 @@ mod probe_full_usage_tests {
             windows: Vec::new(),
             status: Some(goat2_contracts::ProviderUsageStatus::Unavailable),
             status_detail: None,
+            credits: None,
+            reset_credits: None,
         }));
         providers.refresh(&host, Some("codex")).await.unwrap();
         let third = wire(&host).expect("the unavailable read of the new login");
@@ -2238,6 +2244,8 @@ mod probe_full_usage_tests {
             windows: Vec::new(),
             status: Some(goat2_contracts::ProviderUsageStatus::Unavailable),
             status_detail: None,
+            credits: None,
+            reset_credits: None,
         }));
         providers.refresh(&host, Some("codex")).await.unwrap();
         let u2b = wire_usage(&host).expect("unavailable probe must keep existing good usage");
@@ -2259,6 +2267,8 @@ mod probe_full_usage_tests {
                 windows: usage_snap("2026-11-30T01:30:00Z", 67.0).windows,
                 status: None,
                 status_detail: None,
+                credits: None,
+                reset_credits: None,
             },
         );
         factory.set_usage(ProbeUsageUpdate::Snapshot(usage_snap(
@@ -3534,6 +3544,84 @@ mod first_run_tests {
         assert_eq!(e.probe.status, ServerProviderState::Disabled, "{e:?}");
         assert!(!e.probe.installed, "{e:?}");
         assert_eq!(e.probe.cli, Some(ServerProviderCli::Missing), "{e:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_provider_list_says_which_claude_auto_compact_window_is_saved() {
+        let dir = crate::server::test_support::private_tempdir();
+        let claude = Driver::new(ready());
+        let host = open(dir.path(), &[("claudeAgent", &claude)]).await;
+        assert_eq!(
+            settled(&host, "claudeAgent", |_| true)
+                .await
+                .auto_compact_window,
+            None
+        );
+        let save = |key: &'static str, window: Option<&str>| ClientFrame::SetProviderInstance {
+            req_id: key.into(),
+            client_request_id: key.into(),
+            instance_id: "claudeAgent".into(),
+            driver: "claudeAgent".into(),
+            acp_agent_id: None,
+            enabled: true,
+            display_name: Some("Personal".into()),
+            config: goat2_contracts::ProviderConfigPatch(BTreeMap::from([(
+                settings::AUTO_COMPACT_WINDOW.to_owned(),
+                window.map(str::to_owned),
+            )])),
+            environment: Vec::new(),
+            machine: None,
+        };
+        host.command(save("set", Some("400000"))).await.unwrap();
+        let set = settled(&host, "claudeAgent", |e| e.auto_compact_window.is_some()).await;
+        assert_eq!(set.auto_compact_window, Some(400_000));
+        assert_eq!(set.config, vec![settings::AUTO_COMPACT_WINDOW.to_owned()]);
+
+        host.command(save("clear", None)).await.unwrap();
+        let cleared = settled(&host, "claudeAgent", |e| e.auto_compact_window.is_none()).await;
+        assert!(cleared.config.is_empty(), "{:?}", cleared.config);
+        assert_eq!(cleared.display_name.as_deref(), Some("Personal"));
+        host.shutdown().await;
+    }
+
+    /// The composer reads "Compact context" and the models from the row, so choosing a window there must not blank it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn saving_only_the_auto_compact_window_keeps_the_checked_row() {
+        let dir = crate::server::test_support::private_tempdir();
+        let claude = Driver::new(ready());
+        let host = open(dir.path(), &[("claudeAgent", &claude)]).await;
+        let before = settled(&host, "claudeAgent", |_| true).await;
+        assert_eq!(before.probe.status, ServerProviderState::Ready);
+        let save = |key: &str, value: Option<&str>| {
+            let config = goat2_contracts::ProviderConfigPatch(BTreeMap::from([(
+                key.to_owned(),
+                value.map(str::to_owned),
+            )]));
+            let instance = crate::providers::ProviderInstance {
+                instance_id: "claudeAgent".into(),
+                driver: "claudeAgent".into(),
+                enabled: true,
+                ..Default::default()
+            };
+            // Straight to the store: the command also starts a new check, which would hide a blanked row again.
+            host.inner
+                .providers
+                .set_instance(&host, instance, &config, &[])
+                .unwrap();
+            entry(&host, "claudeAgent").unwrap()
+        };
+        for window in [Some("400000"), Some("300000"), None] {
+            let row = save(settings::AUTO_COMPACT_WINDOW, window);
+            assert_eq!(row.probe, before.probe, "{window:?}");
+            assert_eq!(
+                row.auto_compact_window,
+                window.map(|w| w.parse::<u32>().unwrap())
+            );
+        }
+        // Any other setting can change what the check finds: the row is checked again.
+        let row = save(settings::LAUNCH_ARGS, Some("--verbose"));
+        assert_eq!(row.probe.status, ServerProviderState::Warning);
+        host.shutdown().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

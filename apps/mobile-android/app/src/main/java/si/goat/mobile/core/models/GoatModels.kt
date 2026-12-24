@@ -3,6 +3,7 @@ package si.goat.mobile.core.models
 import si.goat.mobile.core.auth.ClientCacheSummary
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.HostConnectionSummary
+import si.goat.mobile.features.bots.face.ThreadFaceFacts
 import si.goat.mobile.features.threads.ThreadListStatus
 
 /**
@@ -88,6 +89,9 @@ data class BotSummary(
     val defaultModelId: String? = null,
     val defaultProviderInstanceId: String? = null,
     val defaultReasoningEffort: String = "",
+    /** The threads of the bot's further chats that are open. */
+    val chatThreadIds: List<String> = emptyList(),
+    val closedChatThreadIds: List<String> = emptyList(),
 )
 
 enum class PullRequestBadgeState {
@@ -132,6 +136,8 @@ data class ThreadSummary(
     val isSettled: Boolean = false,
     val snoozedUntilEpochMs: Long? = null,
     val providerId: String? = null,
+    /** What a bot's face reads from the card. Null for a card from this phone's cache. */
+    val face: ThreadFaceFacts? = null,
 )
 
 data class ThreadPageCursor(

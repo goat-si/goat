@@ -16,6 +16,8 @@
   "settings.devices.expiresIn": "Expires in {time}",
   "settings.devices.inviteConnectionLost": "The connection to GOAT dropped, so this pairing code may no longer work. Choose {action} to show a new code.",
   "settings.devices.inviteEnded": "This pairing code no longer works. Choose {action} to show a new code.",
+  "settings.devices.inviteExpired": "This pairing code expired.",
+  "settings.devices.inviteGenerateNew": "Generate new code",
   "settings.devices.inviteReplaced": "A newer pairing code replaced this one. Choose {action} to show a new code.",
   "settings.devices.lanFailed": "This computer couldn't accept connections on this network: {message}",
   "settings.devices.lanOfferAction": "Turn on and pair",

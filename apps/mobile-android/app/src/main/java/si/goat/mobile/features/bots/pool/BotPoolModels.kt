@@ -22,11 +22,32 @@ data class BotPoolBrain(
 )
 
 /** What the bot chat reads from one paired computer's host_status frame. */
-data class BotHostStatus(val poolBrain: BotPoolBrain? = null, val executionMachineDefaults: Boolean = false)
+data class BotHostStatus(
+    val poolBrain: BotPoolBrain? = null,
+    val executionMachineDefaults: Boolean = false,
+    /** host_status carries poolOwner: the Hub picks who answers, and the host refuses pool_primary_set (poolBrain.ts). */
+    val automaticHub: Boolean = false,
+    /** The host keeps the stall ledger. Rows of a host that does not say so are not shown (BotStallDock.tsx). */
+    val stallAlerts: Boolean = false,
+    /** The host can stop exactly the stalled run (work_stall_stop). */
+    val stallStop: Boolean = false,
+    /** The host keeps limits on a bot's tools. One that does not would drop them and answer as if they were saved. */
+    val botTools: Boolean = false,
+    /** The host also takes a list of skills to leave out. */
+    val botSkillsDenylist: Boolean = false,
+    /** The host keeps a bot's prompt cache warm. One that does not would drop the setting. */
+    val botCacheKeepwarm: Boolean = false,
+)
 
 internal fun parseBotHostStatus(frame: JSONObject): BotHostStatus = BotHostStatus(
     poolBrain = frame.optJSONObject("poolBrain")?.let(::parsePoolBrain),
     executionMachineDefaults = frame.optBoolean("executionMachineDefaults", false),
+    automaticHub = frame.optJSONObject("poolOwner") != null,
+    stallAlerts = frame.optBoolean("botStallAlerts", false),
+    stallStop = frame.optBoolean("botStallStop", false),
+    botTools = frame.optBoolean("botTools", false),
+    botSkillsDenylist = frame.optBoolean("botSkillsDenylist", false),
+    botCacheKeepwarm = frame.optBoolean("botTurnEconomy", false) && frame.optBoolean("botCacheKeepwarm", false),
 )
 
 private fun parsePoolBrain(obj: JSONObject): BotPoolBrain? {

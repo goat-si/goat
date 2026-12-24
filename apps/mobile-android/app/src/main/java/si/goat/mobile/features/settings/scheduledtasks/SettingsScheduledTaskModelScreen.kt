@@ -38,6 +38,7 @@ import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.settings.SettingsActions
 import si.goat.mobile.features.settings.pages.selected
+import si.goat.mobile.features.settings.localizedSettingsText
 
 /**
  * Model and runtime-mode picker for Scheduled Tasks
@@ -67,22 +68,22 @@ fun SettingsScheduledTaskModelScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = actions.back) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = localizedSettingsText("Back"))
             }
             Text(
-                if (draft == null) "Scheduled task" else "Model",
+                localizedSettingsText(if (draft == null) "Scheduled task" else "Model"),
                 Modifier.weight(1f),
                 style = MaterialTheme.typography.titleLarge,
                 color = colors.foreground,
             )
             if (draft != null) {
-                TextButton(onClick = actions.back) { Text("Done") }
+                TextButton(onClick = actions.back) { Text(localizedSettingsText("Done")) }
             }
         }
 
         if (draft == null) {
             Text(
-                "Open a scheduled task form first.",
+                localizedSettingsText("Open a scheduled task form first."),
                 modifier = Modifier.padding(20.dp),
                 style = MaterialTheme.typography.bodyLarge,
                 color = colors.foregroundMuted,
@@ -98,7 +99,7 @@ fun SettingsScheduledTaskModelScreen(
         ) {
             if (grouped.isEmpty()) {
                 item {
-                    Text("No models available", style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+                    Text(localizedSettingsText("No models available"), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
                 }
             } else {
                 grouped.forEach { (providerName, options) ->
@@ -123,11 +124,11 @@ fun SettingsScheduledTaskModelScreen(
                                     Column(Modifier.weight(1f)) {
                                         Text(option.label, style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
                                         if (option.isDefault) {
-                                            Text("Default", style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                                            Text(localizedSettingsText("Default"), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                                         }
                                     }
                                     if (isSelected) {
-                                        Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = colors.foreground)
+                                        Icon(Icons.Rounded.Check, contentDescription = localizedSettingsText("Selected"), tint = colors.foreground)
                                     }
                                 }
                             }
@@ -137,7 +138,7 @@ fun SettingsScheduledTaskModelScreen(
             }
 
             item {
-                TaskSectionCard("Permissions") {
+                TaskSectionCard(localizedSettingsText("Permissions")) {
                     ScheduledTaskRuntimeMode.entries.forEachIndexed { index, mode ->
                         if (index > 0) HorizontalDivider(color = colors.divider)
                         val selected = draft.runtimeMode == mode
@@ -153,7 +154,7 @@ fun SettingsScheduledTaskModelScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             RadioButton(selected = selected, onClick = null)
-                            Text(mode.label, style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+                            Text(localizedSettingsText(mode.label), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
                         }
                     }
                 }

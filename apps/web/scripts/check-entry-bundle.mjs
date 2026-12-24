@@ -46,9 +46,12 @@ export const ENTRY_BASELINE = Object.freeze({ commit: "9091d282f2", raw: 10_286_
  */
 export const ENTRY_BUDGET = Object.freeze({ raw: 4_877_000, gzip: 1_428_000 });
 export const FIRST_FRAME_BUDGETS = Object.freeze({
-  bots: Object.freeze({ raw: 8_450_000, gzip: 2_590_000 }),
+  // Raised by 3,000 B on 2026-12-24 (devlog 2026-12-24-pane-chrome-and-split-dividers, "Bundle ceiling").
+  bots: Object.freeze({ raw: 8_450_000, gzip: 2_593_000 }),
   "bots with a split thread": Object.freeze({ raw: 9_455_000, gzip: 2_919_000 }),
-  "bots with a worker panel": Object.freeze({ raw: 8_476_000, gzip: 2_599_000 }),
+  // Raised by 2,000 B on 2026-12-23 (devlog 2026-12-23-desktop-renderer-leak-idle-cpu-watchdog, "Bundle ceiling")
+  // and by 2,000 B on 2026-12-24 (devlog 2026-12-24-pane-chrome-and-split-dividers, "Bundle ceiling").
+  "bots with a worker panel": Object.freeze({ raw: 8_476_000, gzip: 2_603_000 }),
   threads: Object.freeze({ raw: 9_500_000, gzip: 2_934_000 }),
   "threads with a terminal drawer": Object.freeze({ raw: 9_636_000, gzip: 2_960_000 }),
 });

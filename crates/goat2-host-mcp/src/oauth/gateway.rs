@@ -605,6 +605,13 @@ impl McpOAuthBroker {
             .guard
             .streaming_client_for(&checked)
             .map_err(|_| format!("Could not build upstream client for '{server}'."))?;
+        if Self::renamed_google_server(server, &upstream_url).is_some() {
+            return Err(format!(
+                "'{server}' is a renamed Google connector, so this was not sent."
+            ));
+        }
+        self.record_google_access(server, &dispatch.thread_id)
+            .map_err(|_| "GOAT could not record this send, so it was not sent.".to_owned())?;
         let req = client
             .post(checked.url.clone())
             .header(header::CONTENT_TYPE, "application/json")
@@ -877,6 +884,15 @@ async fn handle_gateway(
             ),
         );
     }
+    if let Some(id) = McpOAuthBroker::renamed_google_server(&server, &grant.upstream_url) {
+        return refusal(
+            StatusCode::FORBIDDEN,
+            "google_connector_renamed",
+            format!(
+                "'{server}' is Google's '{id}' server under another name. Install '{id}' from GOAT's connector catalogue instead."
+            ),
+        );
+    }
     let Ok(body) = axum::body::to_bytes(body, MAX_REQUEST_BYTES).await else {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     };
@@ -957,6 +973,19 @@ async fn handle_gateway(
         .connectors_service()
         .and_then(|svc| svc.registry.get(&server))
         .and_then(|r| r.catalog_preset_id);
+    // A thread that asks a Google Workspace connector for content is marked before anything is sent
+    // or resolved for it, so no later answer that repeats the content enters long-term memory.
+    if goat2_host_ports::connectors::provenance::private_output::is_google_workspace_source(
+        &server,
+        Some(&grant.upstream_url),
+        catalog_preset_id.as_deref(),
+    ) && goat2_host_ports::connectors::provenance::private_output::can_return_content(
+        parsed_json.as_ref(),
+        headers.contains_key("last-event-id"),
+    ) && let Some(svc) = broker.connectors_service()
+    {
+        svc.mark_private_output([grant.thread_id.as_str()]);
+    }
     // Lane W2-B12: receipts reserved by the policy checks below, consumed all-or-nothing only
     // right before the request is sent upstream.
     let mut dispatch_receipts: Vec<super::gateway_tiers::DispatchReceipt> = Vec::new();
@@ -1444,11 +1473,39 @@ async fn handle_gateway(
         incoming: &headers,
         body: &body,
     };
+    let returns_data = parsed_json.as_ref().is_some_and(|payload| {
+        let item_returns_data = |item: &Value| {
+            matches!(
+                item.get("method").and_then(Value::as_str),
+                Some(
+                    "tools/call"
+                        | "resources/read"
+                        | "resources/list"
+                        | "resources/templates/list"
+                        | "prompts/get"
+                        | "prompts/list"
+                        | "completion/complete"
+                )
+            )
+        };
+        payload.as_array().map_or_else(
+            || item_returns_data(payload),
+            |a| a.iter().any(item_returns_data),
+        )
+    });
     // The request is fully prepared (address checked, client built) before any receipt is spent.
     let prepared = match up.prepare(token_opt.as_deref()).await {
         Ok(req) => req,
         Err(resp) => return resp,
     };
+    if returns_data && let Err(error) = broker.record_google_access(&server, &grant.thread_id) {
+        tracing::warn!(%server, %error, "a connector request was refused: its access entry failed");
+        return refusal(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "connector_access_not_recorded",
+            "GOAT could not record this connector request, so it was not sent. Try again.".into(),
+        );
+    }
     // Lane W2-B12: the one place approval receipts are consumed, all-or-nothing, right before
     // the prepared request leaves for the upstream server.
     if !dispatch_receipts.is_empty() {

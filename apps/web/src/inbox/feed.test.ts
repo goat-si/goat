@@ -499,4 +499,71 @@ describe("GOAT 2 inbox feed", () => {
     expect(pending?.approvals).toHaveLength(1);
     expect(pending?.approvals[0]?.responseCapability).toBe("not_resumable");
   });
+
+  describe("requests the host lists without their thread loaded", () => {
+    const machine = { nodeId: "peer-west", name: "West Studio" };
+    const hostItem = (kind: string | undefined, patch: Record<string, unknown> = {}) => ({
+      id: "pending:t1:req-1", source: "pending_request", kind, counted: true,
+      dock: { threadId: "t1", requestId: "req-1" }, from: { threadId: "t1", threadTitle: "Thread t1" },
+      title: "The engine could not start. Retry or drop?", context: "", options: [], recommended: null, expiresAt: null,
+      status: "open", answer: null, answeredBy: null, createdAt: "2026-12-06T03:00:00Z", updatedAt: "2026-12-06T03:00:00Z",
+      humanRequired: true, routedTo: "person", pending: { threadId: "t1", requestId: "req-1", questions: [] }, ...patch,
+    });
+    // What another machine's asks look like: a summary with no request id of its own (host ws/feeds_inbox.rs).
+    const remoteSummary = (kind: string) => hostItem(kind, {
+      id: "pending:t1:remote-peer-west-" + kind, machine, dock: null, pending: undefined, truncated: true,
+    });
+    const requestOf = (item: ReturnType<typeof hostItem>, key = "t1") => {
+      const source = { connected: true, waiting: [], cards: {}, threads: {}, inbox: { loaded: true, items: [item], unavailable: null } } as unknown as Goat2InboxSource;
+      return inboxPendingRequestsForThread(source, key)!.userInputs[0]!;
+    };
+
+    it("offers exactly Resend and Drop, with the failure reason, and no Dismiss", () => {
+      const request = requestOf(hostItem("resend", { context: "Codex is not signed in." }));
+      expect(request).toMatchObject({ requestId: "req-1", responseCapability: "live", dismissible: false });
+      expect(request.questions).toHaveLength(1);
+      expect(request.questions[0]).toMatchObject({
+        id: "resend",
+        header: "Message not confirmed",
+        question: "The engine could not start. Retry or drop?\n\nCodex is not signed in.",
+        allowCustomAnswer: false,
+        multiSelect: false,
+        options: [
+          { label: "Resend", value: "Resend", description: "Send the message again" },
+          { label: "Drop", value: "Drop", description: "Leave it unsent" },
+        ],
+      });
+    });
+
+    it("builds the same resend and sign-in question as the thread's dock", () => {
+      for (const kind of ["resend", "signin"]) {
+        const docked = inboxDockRequests({
+          open: [{ type: "request.opened", requestId: "req-1", runId: "r", itemId: null, kind, summary: "Go on?", context: "Because", at: "2026-12-06T03:00:00Z" }],
+          items: {}, caughtUp: true,
+        } as unknown as Goat2InboxSource["threads"][string]).userInputs[0];
+        expect(requestOf(hostItem(kind, { title: "Go on?", context: "Because" }))).toEqual(docked);
+      }
+    });
+
+    it("never asks for typed words for a sign-in, secret, handoff, unread question or newer kind", () => {
+      for (const kind of ["signin", "secret", "handoff", "question", "newer_kind", undefined]) {
+        for (const item of [hostItem(kind), ...(kind ? [remoteSummary(kind)] : [])]) {
+          const request = requestOf(item, item.id.includes("remote-") ? threadKey("t1", machine) : "t1");
+          expect(request.questions.map((q) => q.allowCustomAnswer), String(kind)).toEqual([false]);
+        }
+      }
+      expect(requestOf(hostItem("secret")).questions[0]?.id).toBe("secret");
+      expect(requestOf(hostItem("handoff")).questions[0]?.id).toBe("handoff");
+      // The host takes only a dismissal for these until their question is read.
+      for (const kind of ["question", "newer_kind"]) {
+        expect(requestOf(hostItem(kind))).toMatchObject({ responseCapability: "not_resumable", dismissible: true });
+      }
+    });
+
+    it("cannot answer another machine's summary before its thread names the request", () => {
+      for (const kind of ["resend", "signin", "question"]) {
+        expect(requestOf(remoteSummary(kind), threadKey("t1", machine)), kind).toMatchObject({ responseCapability: "not_resumable", dismissible: false });
+      }
+    });
+  });
 });

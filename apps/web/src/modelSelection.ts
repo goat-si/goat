@@ -1,4 +1,4 @@
-import { resolveModelShortName } from "@goat2/client-runtime/model-short-name";
+import { resolveModelShortName } from "@goat2/client/model-short-name";
 import {
   DEFAULT_TEXT_GENERATION_MODEL,
   defaultInstanceIdForDriver,
@@ -15,7 +15,7 @@ import {
   normalizeCustomModelSlug,
   readCustomModelEntries,
   resolveSelectableModel,
-} from "@goat2/shared/model";
+} from "@goat2/client/runtime/shared/model";
 import { getComposerProviderState } from "./components/chat/composerProviderState";
 import type { ClientSettings, UnifiedSettings } from "@goat2/contracts/settings";
 import { resolveModelPreferences, resolveTextGenerationRoute } from "@goat2/shared/serverSettings";

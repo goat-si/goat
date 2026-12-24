@@ -9,6 +9,7 @@ import si.goat.mobile.features.threads.ThreadHistoryArchive
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadListStatus
 import si.goat.mobile.features.threads.ThreadPrLinkKind
+import si.goat.mobile.core.models.BotSummary
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatThreadRef
@@ -164,6 +165,8 @@ sealed interface ThreadListV2Entry {
         val thread: ThreadSummary,
         val botName: String,
         val machineLabel: String?,
+        /** The bot whose face the row shows; null when no known bot started the work, then it is GOAT's. */
+        val bot: BotSummary? = null,
         override val key: String = "v2-bots-fold-row:${thread.environmentId}:${thread.id}",
     ) : ThreadListV2Entry
 
@@ -216,6 +219,8 @@ sealed interface ThreadListV2Entry {
         val canMoveDown: Boolean = false,
         val historyArchive: ThreadHistoryArchive? = null,
         val childKind: ThreadChildKind? = null,
+        /** The message a search listed this row for. The row opens its thread there. */
+        val searchMessageId: String? = null,
         override val key: String = "v2-thread:${thread.environmentId}:${thread.id}",
     ) : ThreadListV2Entry
 

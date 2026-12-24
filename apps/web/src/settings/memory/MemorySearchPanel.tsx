@@ -1,6 +1,7 @@
 import { HostErrorText } from "../../i18n/HostErrorText";
 import type { FormEvent } from "react";
-import { V1Boundary, V1SettingsSelect } from "../../surfaces.ts";
+import { V1Boundary } from "../../surfaces.ts";
+import { V1SettingsSelect } from "../../surfaces.settings.ts";
 import type { MemoryIncompleteReason, MemoryScope, MemorySearchResult } from "../../host/memory.ts";
 import { useWebT, type WebTranslationKey, type WebTranslationVars } from "../../i18n/index.ts";
 import { Button, FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
@@ -8,6 +9,7 @@ import { SearchIcon } from "./memoryIcons.tsx";
 import { formatRelativeMemoryTime, type MemoryOverviewScopeFilter } from "./memoryViewModel.ts";
 import "./memoryStyles.css";
 import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
+import { CARD_SURFACE } from "../../cardSurface.ts";
 
 export interface MemorySearchBotOption {
   readonly botId: string;
@@ -116,9 +118,7 @@ export function MemorySearchPanel({
       aria-label={webT("settings.memory.search.aria")}
       data-memory-search-panel=""
       style={{
-        backgroundColor: "var(--goat2-surface, #FFFFFF)",
-        border: "1px solid var(--goat2-border, #ECECEC)",
-        borderRadius: 12,
+        ...CARD_SURFACE,
         padding: "12px 14px",
         display: "flex",
         flexDirection: "column",
@@ -365,13 +365,7 @@ export function MemorySearchPanel({
                           {badgeText ? (
                             <span
                               data-memory-match-kind={matchKind}
-                              style={{
-                                backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-                                border: "1px solid var(--goat2-border, #ECECEC)",
-                                borderRadius: 999,
-                                padding: "0 6px",
-                                ...text(12, MUTED, 600),
-                              }}
+                              style={text(12, MUTED)}
                             >
                               {badgeText}
                             </span>

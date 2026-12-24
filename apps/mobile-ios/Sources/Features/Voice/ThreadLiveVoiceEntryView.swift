@@ -181,7 +181,7 @@ struct ThreadLiveVoicePresentationModifier: ViewModifier {
     @Environment(\.scenePhase) private var scenePhase
     let store: ThreadLiveVoiceSessionStore
     let presenterID: UUID
-    /// Ends the call when the app goes to the background. The root overlay does that from the app's own window.
+    /// Follows the app into the background and back. The root overlay does that from the app's own window.
     let ownsLifecycle: Bool
     /// Set only by a composer that owns its call: switching to another thread then ends it.
     var boundThreadID: String?
@@ -190,8 +190,13 @@ struct ThreadLiveVoicePresentationModifier: ViewModifier {
     func body(content: Content) -> some View {
         presenting(content)
             .onChange(of: scenePhase) { _, next in
-                guard next == .background, ownsLifecycle else { return }
-                Task { await store.handleBackgroundTransition() }
+                guard ownsLifecycle else { return }
+                if next == .background { Task { await store.handleBackgroundTransition() } }
+                if next == .active { Task { await store.handleForegroundTransition() } }
+            }
+            .onChange(of: store.controller?.phase) { previous, next in
+                // A new call begins idle too, in the place of one that had dropped.
+                if next == .idle, previous?.isActiveSession == true { store.callDidGoIdle() }
             }
             .onChange(of: boundThreadID) { previous, next in
                 guard previous != nil, next != nil else { return }
@@ -215,7 +220,21 @@ struct ThreadLiveVoicePresentationModifier: ViewModifier {
 
     @ViewBuilder
     private var overlayContent: some View {
-        if let controller = store.controller,
+        if let target = store.activeTarget, store.awaitsStart {
+            LiveVoiceNoticeView(
+                target: target, computerName: store.computerName,
+                onStart: { store.startAfterNotice() },
+                onCancel: { Task { await store.endAndDismiss() } }
+            )
+            .environment(\.goatPalette, palette)
+        } else if let target = store.activeTarget, let ended = store.endedCall {
+            LiveVoiceEndedCallView(
+                call: ended, target: target, computerName: store.computerName,
+                onCallAgain: { store.callAgain() },
+                onClose: { Task { await store.endAndDismiss() } }
+            )
+            .environment(\.goatPalette, palette)
+        } else if let controller = store.controller,
            let byokViewModel = store.byokViewModel,
            let target = store.activeTarget {
             LiveVoiceV2OverlayView(
@@ -228,6 +247,7 @@ struct ThreadLiveVoicePresentationModifier: ViewModifier {
                 onDismiss: {
                     Task { await store.endAndDismiss(reason: "user_end") }
                 },
+                onEnd: { Task { await store.endCall() } },
                 onOpenThread: onOpenThread.map { navigate in
                     { threadID in store.openThread(threadID, navigate: navigate) }
                 }

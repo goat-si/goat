@@ -1,0 +1,14 @@
+{
+  "terminalPaste.cancel": "Отмена",
+  "terminalPaste.clean": "Вставить без управляющих символов",
+  "terminalPaste.hazard.bracketed_paste_escape": "В тексте есть код, который может прервать вставку, и остальное будет введено как команды.",
+  "terminalPaste.hazard.dangerous_control": "В тексте есть управляющие символы, на которые терминал может отреагировать.",
+  "terminalPaste.hazard.large_payload": "Текст большой.",
+  "terminalPaste.hazard.multiline_unbracketed": "Эта программа воспринимает каждую строку как нажатие Enter, поэтому команды могут выполниться сразу.",
+  "terminalPaste.hazard.nul_byte": "В тексте есть байты NUL.",
+  "terminalPaste.paste": "Всё равно вставить",
+  "terminalPaste.preview": "Текст для вставки",
+  "terminalPaste.previewCut": "Показано только начало.",
+  "terminalPaste.summary": "Строк: {lines} · Размер: {size}",
+  "terminalPaste.title": "Проверьте вставку перед отправкой"
+}

@@ -7,6 +7,26 @@ macro_rules! command_value_ops {
     ($($fields:tt)*) => {
         command_value_struct! {
             $($fields)*
+            /// Result of `open_secret_intake`.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[ts(optional)]
+            pub secret_intake: Option<Box<crate::SecretIntakeReply>>,
+            /// Result of `answer_secret_envelope`.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[ts(optional)]
+            pub secret_receipt: Option<Box<crate::SecretReceipt>>,
+            /// Result of `remote_vault` with the action locate.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[ts(optional)]
+            pub remote_vault: Option<Box<crate::RemoteVaultReply>>,
+            /// Result of `machine_check`.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[ts(optional)]
+            pub machine_check: Option<Box<crate::MachineCheckReply>>,
+            /// Result of `secret_providers`.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[ts(optional)]
+            pub secret_providers: Option<Box<crate::SecretProvidersReply>>,
             /// Result of `memory_list_files`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
@@ -759,6 +779,33 @@ macro_rules! command_value_ops {
             #[ts(optional)]
             #[schemars(with = "crate::BoardWsActionResult")]
             pub board_action: Option<Box<crate::BoardWsActionResult>>,
+            /// Result of patch_provider_accounts: the driver's account settings right after the edit.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::ProviderAccounts")]
+            pub provider_accounts: Option<Box<crate::ProviderAccounts>>,
+            /// Result of `offload_thread`.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::ThreadOffloadResult")]
+            pub thread_offload: Option<Box<crate::ThreadOffloadResult>>,
+            /// Result of `cloud_agent`.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::CloudAgentResult")]
+            pub cloud_agent: Option<Box<crate::CloudAgentResult>>,
         }
     };
 }

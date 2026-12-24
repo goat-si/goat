@@ -31,10 +31,9 @@ ZERO_SHA = "0" * 40
 # Paths independent of `cargo fmt` / `cargo check` (mirrors .github/workflows/ci.yml
 # and scripts/lane-merge.sh RUST_FREE + docs). Nested READMEs such as
 # `crates/goat2-parity/README.md` are intentionally NOT matched because Rust tests
-# embed them via `include_str!`. apps/mobile/modules/goat-pen-rs is a workspace member
-# (the mobile Rust bridge, goat2-pen-rs), so it is not Rust-free.
+# embed them via `include_str!`.
 RUST_FREE_RE = re.compile(
-    r"^(apps/web/|apps/mobile/(?!modules/goat-pen-rs/)|apps/mobile-ios/|apps/mobile-android/|apps/desktop/src/|packages/(?:contracts|shared|client-runtime|pen-protocol)/|packages/goat2-client/|docs/|assets/|LICENSES/|"
+    r"^(apps/web/|apps/mobile-ios/|apps/mobile-android/|apps/desktop/src/|packages/(?:contracts|shared|pen-protocol)/|packages/goat2-client/|docs/|assets/|LICENSES/|"
     r"\.github/PULL_REQUEST_TEMPLATE\.md$|[^/]+\.md$|LICENSE$|NOTICE$)"
 )
 
@@ -49,7 +48,7 @@ WORKSPACE_FALLBACK_RE = re.compile(
 # on `push` to `goat2` so contributor fork PRs restore warm dependencies.
 RUST_DEPS_CHANGED_RE = re.compile(
     r"^(?:Cargo\.toml|Cargo\.lock|rust-toolchain(?:\.toml)?|"
-    r"\.cargo/.*|crates/[^/]+/Cargo\.toml|apps/mobile/modules/goat-pen-rs/Cargo\.toml)$"
+    r"\.cargo/.*|crates/[^/]+/Cargo\.toml)$"
 )
 
 # Non-crate paths embedded or consumed by specific workspace crates (`include_str!`
@@ -74,6 +73,9 @@ PEN_PROTO, PEN_STORE, PEN_NET, PEN_DISCOVERY, PEN_NODE, PEN_RELAY, PEN_CLI = (
 )
 CROSS_BOUNDARY_PATH_CRATES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("packages/contracts-rs/", ("goat2-contracts",)),
+    # goat2-bot-face embeds the rig and replays the golden files, and the phone library carries both.
+    ("packages/bot-face/rig/", ("goat2-bot-face", "goat2-client-ffi")),
+    ("packages/bot-face/fixtures/", ("goat2-bot-face", "goat2-client-ffi")),
     ("packages/secret-redaction/", ("goat2-secret-redaction",)),
     ("apps/server/", ("goat2-host-device",)),
     ("pen/conformance-vectors/host/", (PEN_PROTO, PEN_STORE, PEN_NET, PEN_DISCOVERY)),

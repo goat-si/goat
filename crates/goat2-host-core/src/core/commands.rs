@@ -31,6 +31,7 @@ pub(crate) use goat2_host_ports::core::commands::require_local_thread_for_comman
 // names through `use super::*;` and its items are re-exported here, so `commands::<item>` paths hold.
 pub mod artifact_ui;
 mod bot_writes;
+mod cloud_agent;
 mod computer_use;
 mod create;
 mod dedupe;
@@ -47,10 +48,13 @@ pub use execute_6_7::STALL_STOP_HOOK;
 mod execute_8_9_14;
 mod merge_back;
 mod part2_ops;
+mod provider_accounts;
 mod providers;
 mod refresh;
+mod remote_vault;
 pub(super) mod reset_bot_memory;
 mod routing;
+pub(crate) mod secret_intake;
 mod secrets;
 mod send;
 pub(in crate::core) mod send_owner;
@@ -73,6 +77,7 @@ use self::execute_10_16::*;
 use self::execute_11_13::*;
 use self::merge_back::*;
 use self::part2_ops::*;
+pub use self::provider_accounts::{patch_provider_accounts, patch_provider_accounts_for_peer};
 pub use self::providers::patch_existing_provider_instance_idempotent;
 pub(crate) use self::providers::*;
 #[cfg(not(any(test, feature = "test-support")))]

@@ -1,3 +1,4 @@
+import "../i18n/groups/providers.ts";
 import { useLatestRef } from "../lib/useLatest";
 import { localizeHostError } from "../i18n/hostErrors";
 // GOAT 2 seam: Right panel `Pull Request` detail tab (`surface.kind === "pull-request"`).
@@ -43,7 +44,7 @@ import { AuthOrchestrationOperateScope, AuthSourceControlWriteScope } from "@goa
 import { useEnvironmentScope } from "../state/session";
 import { PullRequestMarkdownContext } from "../components/pullRequest/PullRequestMarkdown";
 import { pullRequestMarkdownPlugins } from "../components/pullRequest/pullRequestMarkdown.logic";
-import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
+import { sourceControlClients } from "@goat2/client/runtime/sourceControlClients";
 import { usePrActions } from "./usePrActions.ts";
 import { usePrDiscussion } from "./usePrDiscussion.ts";
 import { usePrReview } from "./usePrReview.ts";

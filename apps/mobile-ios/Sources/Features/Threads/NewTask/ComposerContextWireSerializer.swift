@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 /// Origin machine reference for a remote mentioned thread (`crates/goat2-contracts/src/context.rs` & `machine.rs`).
 public struct ComposerContextWireMachine: Sendable, Equatable, Hashable {
@@ -33,12 +36,12 @@ public struct ComposerContextWireMachine: Sendable, Equatable, Hashable {
 /// Typed representation of a Rust `ComposerContextRecord` (`crates/goat2-contracts/src/context.rs`).
 public enum ComposerContextWireRecord: Sendable, Equatable, Hashable {
     case app(mentionID: String, appBundleID: String, name: String?)
-    case thread(mentionID: String, threadID: String, title: String?, machine: ComposerContextWireMachine?)
+    case thread(mentionID: String, threadID: String, title: String?, machine: ComposerContextWireMachine?, bot: CrossThreadBot? = nil)
     case bot(mentionID: String, botID: String, name: String?)
 
     public var mentionID: String {
         switch self {
-        case .app(let id, _, _), .thread(let id, _, _, _), .bot(let id, _, _):
+        case .app(let id, _, _), .thread(let id, _, _, _, _), .bot(let id, _, _):
             return id
         }
     }
@@ -53,7 +56,7 @@ public enum ComposerContextWireRecord: Sendable, Equatable, Hashable {
             ]
             if let name, !name.isEmpty { dict["name"] = name }
             return dict
-        case .thread(let mentionID, let threadID, let title, let machine):
+        case .thread(let mentionID, let threadID, let title, let machine, let bot):
             var dict: [String: Any] = [
                 "kind": "thread",
                 "mentionId": mentionID,
@@ -61,6 +64,10 @@ public enum ComposerContextWireRecord: Sendable, Equatable, Hashable {
             ]
             if let title, !title.isEmpty { dict["title"] = title }
             if let machineObj = machine?.wireObject { dict["machine"] = machineObj }
+            if let bot {
+                dict["botId"] = bot.botID
+                dict["botName"] = ComposerContextWireSerializer.sanitizeLabel(bot.name)
+            }
             return dict
         case .bot(let mentionID, let botID, let name):
             var dict: [String: Any] = [
@@ -167,6 +174,7 @@ public enum ComposerContextWireSerializer {
     /// Strips `goat-context://`, `goat-thread://`, and `capability:` links to plain labels for thread title seeding
     /// so raw `goat-context://v1/app/com.apple.Safari` links never leak into `start_thread.title`.
     public static func plainTextForTitleSeed(_ text: String) -> String {
+        let text = ThreadUserMessageText.replacingApps(in: ThreadUserMessageText.draft(text)) { $0 }
         guard let regex = tokenRegex else { return text }
         let ns = text as NSString
         let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
@@ -222,13 +230,11 @@ public enum ComposerContextWireSerializer {
         }
 
         if let botTarget {
-            let rawBotID = HostScopedThreadID.rawThreadID(from: botTarget.botID)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if let validBotID = sanitizeRequiredField(rawBotID) {
-                let cleanName = sanitizeOptionalLabel(botTarget.name)
-                usedMentionIDs.insert("bot-target")
-                mentionIDByTargetKey["bot:\(validBotID)"] = "bot-target"
-                records.append(.bot(mentionID: "bot-target", botID: validBotID, name: cleanName))
+            let record = botRecipientContextRecord(botId: botTarget.botID, name: botTarget.name)
+            if let validBotID = sanitizeRequiredField(record.primaryId) {
+                usedMentionIDs.insert(record.mentionId)
+                mentionIDByTargetKey["bot:\(validBotID)"] = record.mentionId
+                records.append(.bot(mentionID: record.mentionId, botID: validBotID, name: sanitizeOptionalLabel(record.label)))
             }
         }
 
@@ -254,7 +260,8 @@ public enum ComposerContextWireSerializer {
                             mentionID: allocated.mentionID,
                             threadID: threadID,
                             title: cleanTitle,
-                            machine: machine
+                            machine: machine,
+                            bot: ComposerThreadMentionRegistry.shared.lookup(rawThreadID: threadID)?.bot
                         ))
                     }
                 },
@@ -308,14 +315,11 @@ public enum ComposerContextWireSerializer {
             if let cap = parseCapability(href: rawHref) {
                 onCapability(cap)
                 output += cap.marker
-            } else if rawHref.hasPrefix("goat-context://v1/app/") {
-                let rawBundle = String(rawHref.dropFirst("goat-context://v1/app/".count))
-                let decodedBundle = rawBundle.removingPercentEncoding ?? rawBundle
+            } else if let decodedBundle = appBundleID(inHref: rawHref) {
                 let cleanName = sanitizeOptionalLabel(rawLabel)
                 if let validBundle = sanitizeRequiredField(decodedBundle),
-                   let mentionID = registerApp(validBundle, cleanName) {
-                    let display = cleanName ?? validBundle
-                    output += "[App: \(display); ref=\(mentionID)]"
+                   registerApp(validBundle, cleanName) != nil {
+                    output += appLink(name: cleanName ?? validBundle, bundleID: validBundle)
                 } else {
                     output += cleanName ?? sanitizeLabel(rawLabel)
                 }
@@ -341,6 +345,27 @@ public enum ComposerContextWireSerializer {
             output += ns.substring(from: cursor)
         }
         return output
+    }
+
+    /// New Task names an app by its bundle ID. The thread composer, which edits a queued new task, uses a context ID.
+    private static func appBundleID(inHref href: String) -> String? {
+        if href.hasPrefix("goat-context://v1/app/") {
+            let bundleID = String(href.dropFirst("goat-context://v1/app/".count))
+            return bundleID.removingPercentEncoding ?? bundleID
+        }
+        guard href.hasPrefix("goat-context://v1/capability/") else { return nil }
+        return ComposerContextSerializer.appID(fromContextID: String(href.dropFirst("goat-context://v1/capability/".count)))
+    }
+
+    /// An app as every other composer writes it (`composerMarkdown.ts:363`), so that each client draws it as a mention.
+    private static func appLink(name: String, bundleID: String) -> String {
+        let label = name.hasPrefix("@") ? String(name.dropFirst()) : name
+        return "[@\(label.replacingOccurrences(of: "\\", with: "\\\\"))](\(appLinkTarget(bundleID)))"
+    }
+
+    static func appLinkTarget(_ bundleID: String) -> String {
+        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.~")
+        return "app:" + (bundleID.addingPercentEncoding(withAllowedCharacters: allowed) ?? bundleID)
     }
 
     private static func parseCapability(href: String) -> CapabilitySlug? {

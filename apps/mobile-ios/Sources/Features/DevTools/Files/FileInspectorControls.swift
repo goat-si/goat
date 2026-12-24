@@ -8,10 +8,10 @@ struct FileInspectorControls {
     let toggleNavigator: () -> Void
     let returnToThread: () -> Void
 
-    static let returnToChatLabel = "Return to chat"
+    static var returnToChatLabel: String { GoatL10n.sourceText("Return to chat") }
 
     static func navigatorLabel(visible: Bool) -> String {
-        visible ? "Hide file navigator" : "Show file navigator"
+        visible ? GoatL10n.sourceText("Hide file navigator") : GoatL10n.sourceText("Show file navigator")
     }
 }
 

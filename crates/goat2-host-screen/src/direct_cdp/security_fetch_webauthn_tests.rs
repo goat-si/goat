@@ -18,14 +18,14 @@ use std::time::Duration;
 use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
 
-struct RecordingTransport {
+pub(super) struct RecordingTransport {
     calls: Arc<Mutex<Vec<(CdpTarget, String, Value)>>>,
-    fail_methods: Arc<Mutex<Vec<String>>>,
+    pub(super) fail_methods: Arc<Mutex<Vec<String>>>,
     notify: Arc<Notify>,
 }
 
 impl RecordingTransport {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             calls: Arc::new(Mutex::new(Vec::new())),
             fail_methods: Arc::new(Mutex::new(Vec::new())),
@@ -33,7 +33,7 @@ impl RecordingTransport {
         }
     }
 
-    fn recorded(&self) -> Vec<(CdpTarget, String, Value)> {
+    pub(super) fn recorded(&self) -> Vec<(CdpTarget, String, Value)> {
         self.calls.lock().unwrap().clone()
     }
 }
@@ -78,8 +78,8 @@ impl CdpTransport for RecordingTransport {
     async fn close(&self) {}
 }
 
-async fn make_test_browser(
-    transport: Arc<RecordingTransport>,
+pub(super) async fn make_test_browser<T: CdpTransport + 'static>(
+    transport: Arc<T>,
     blocked_hosts: Vec<String>,
 ) -> (
     Arc<Browser>,
@@ -115,7 +115,7 @@ async fn make_test_browser(
         thread_key: "thread-1".to_owned(),
         ephemeral: false,
         grants: LoopbackGrants::default(),
-        _proxy: proxy,
+        _proxy: Some(proxy),
     });
     browser
         .state
@@ -126,7 +126,7 @@ async fn make_test_browser(
     (browser, ctx, tx)
 }
 
-fn insert_tab(browser: &Browser, ctx: &Arc<Context>, main_url: &str) {
+pub(super) fn insert_tab(browser: &Browser, ctx: &Arc<Context>, main_url: &str) {
     let mut state = browser.state.lock().unwrap();
     state.frames.navigated("main-frame-1", main_url, None);
     state
@@ -156,6 +156,9 @@ fn insert_tab(browser: &Browser, ctx: &Arc<Context>, main_url: &str) {
             controller: Controller::Agent,
             live: Default::default(),
             logs: Default::default(),
+            network: Default::default(),
+            routes: Default::default(),
+            downloads: Default::default(),
             uploads: Default::default(),
             popup: None,
             seen_secrets: Vec::new(),
@@ -169,6 +172,7 @@ fn insert_tab(browser: &Browser, ctx: &Arc<Context>, main_url: &str) {
             emulation: None,
             world: None,
             pierced_closed_nodes: Default::default(),
+            oopif: Default::default(),
             pending_file_chooser: None,
             screenshot_scale: None,
             op_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -470,7 +474,10 @@ async fn malformed_request_paused_without_url_replies_fail_and_untracked_or_oopi
     let transport = Arc::new(RecordingTransport::new());
     let (browser, ctx, _tx) = make_test_browser(transport.clone(), vec![]).await;
     // Tab on a loopback origin with a grant for 127.0.0.1:3000.
-    ctx.grants.grant("http://127.0.0.1:3000/");
+    ctx.grants
+        .begin("http://127.0.0.1:3000/")
+        .expect("a loopback origin")
+        .commit();
     insert_tab(&browser, &ctx, "http://127.0.0.1:3000/");
     {
         let mut state = browser.state.lock().unwrap();

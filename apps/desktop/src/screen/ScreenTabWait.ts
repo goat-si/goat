@@ -15,13 +15,14 @@ import {
   type ScreenTabOutcome,
   type ScreenTabTarget,
 } from "./ScreenTabVerify.ts";
+import { INCOMPLETE_RECORD_GRACE_MS, NETWORK_RECORD_INCOMPLETE, networkIdleOf } from "./ScreenTabNetworkIdle.ts";
 
 const STATUS_POLL_MS = 50;
 const MAX_IN_PAGE_FAILURES = 20;
 // Refusals that end the wait; any other refusal (a secret fence on a text wait) falls back to the observe() poll.
 const FINAL_REFUSALS: ReadonlySet<string> = new Set(["tab_closed", "devtools_open", "expired", "user_in_control", "not_owner", "stale_tab"]);
 
-type Status = { readonly met: boolean; readonly url: string; readonly title: string; readonly navPhase: string };
+type Status = { readonly met: boolean; readonly url: string; readonly title: string; readonly navPhase: string; readonly reason?: string };
 
 /**
  * The node a CSS-selector target names, for pre/post action verification (one DOM.querySelector). Role selectors and
@@ -59,11 +60,27 @@ export function inPageWaitArgs(condition: ScreenTabCondition): Omit<PageWaitArgs
 async function statusCheck(port: AutomationPort, tabRef: AgentTabRef, condition: ScreenTabCondition): Promise<Status | ScreenTabOutcome> {
   const status = await port.tabStatus(tabRef);
   if (isRefusal(status)) return refused(status.reason);
+  const idle = await networkIdleOf(port, tabRef, condition.loadState);
+  if (isRefusal(idle)) return refused(idle.reason);
   const met =
+    idle === "quiet" &&
     (condition.loadState === undefined || loadStateMet(status.navPhase, condition.loadState)) &&
     (condition.urlIncludes === undefined || status.url.includes(condition.urlIncludes)) &&
     (condition.urlGlob === undefined || globMatches(condition.urlGlob, status.url));
-  return { met, url: status.url, title: status.title, navPhase: status.navPhase };
+  return { met, url: status.url, title: status.title, navPhase: status.navPhase, ...(idle === "incomplete" ? { reason: NETWORK_RECORD_INCOMPLETE } : {}) };
+}
+
+/** Whether to stop waiting: the page's earlier requests are unknown and no new document came in the grace time. */
+function createIncompleteWatch(now: () => number): (status: Status) => boolean {
+  let since: number | null = null;
+  return (status) => {
+    if (status.reason !== NETWORK_RECORD_INCOMPLETE || status.navPhase !== "loaded") {
+      since = null;
+      return false;
+    }
+    since ??= now();
+    return now() - since >= INCOMPLETE_RECORD_GRACE_MS;
+  };
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -82,7 +99,7 @@ const timeoutValue = (status: Status, elapsedMs: number, diag: PageWaitResult | 
     title: status.title,
     navPhase: status.navPhase,
     elapsedMs,
-    ...(diag?.reason !== undefined ? { reason: diag.reason } : {}),
+    ...(status.reason !== undefined ? { reason: status.reason } : diag?.reason !== undefined ? { reason: diag.reason } : {}),
     ...(diag?.selectorMatched !== undefined ? { selectorMatched: diag.selectorMatched } : {}),
   },
 });
@@ -103,12 +120,13 @@ async function waitInPage(input: {
   const left = () => Math.min(until, deadline) - now();
   let diag: PageWaitResult | null = null;
   let failures = 0;
+  const gaveUp = createIncompleteWatch(now);
   // The first round always runs, so a zero timeout still checks once.
   for (let first = true; first || left() > 0; first = false) {
     const status = await statusCheck(port, tabRef, condition);
     if ("kind" in status) return status;
     if (!status.met) {
-      if (left() <= 0) break;
+      if (left() <= 0 || gaveUp(status)) break;
       await sleep(Math.min(STATUS_POLL_MS, Math.max(1, left())));
       continue;
     }
@@ -163,6 +181,7 @@ export async function serveWaitForOp(input: {
   }
   const maxPolls = Math.ceil(waitBudget / 100) + 2;
   let polls = 0;
+  const gaveUp = createIncompleteWatch(now);
   while (true) {
     if (now() >= deadline) return refused("expired");
     const checked = await checkCondition(port, tabRef, condition);
@@ -172,8 +191,8 @@ export async function serveWaitForOp(input: {
     }
     polls += 1;
     const left = Math.min(until, deadline) - now();
-    if (left <= 0 || polls >= maxPolls) {
-      return { kind: "ok", value: { status: "timeout", met: false, url: checked.url, title: checked.title, navPhase: checked.navPhase } };
+    if (left <= 0 || polls >= maxPolls || gaveUp(checked)) {
+      return { kind: "ok", value: { status: "timeout", met: false, url: checked.url, title: checked.title, navPhase: checked.navPhase, ...(checked.reason !== undefined ? { reason: checked.reason } : {}) } };
     }
     await sleep(Math.min(100, left));
   }

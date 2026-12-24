@@ -5,7 +5,7 @@ import { useCustomModelSaves } from "./useCustomModelSaves";
 import {
   openCodexRouteSummary,
   resolveProviderInstanceDisplayName,
-} from "@goat2/client-runtime/state/provider-instance-display";
+} from "@goat2/client/runtime/state/providerInstanceDisplay";
 import { Spinner } from "~/components/ui/spinner";
 import {
   TriangleAlertIcon as AlertTriangleIcon,
@@ -42,7 +42,7 @@ import {
   type ServerSettings,
 } from "@goat2/contracts";
 
-import { type CustomModelDefinition } from "@goat2/shared/model";
+import { type CustomModelDefinition } from "@goat2/client/runtime/shared/model";
 import { cn } from "../../lib/utils";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { normalizeProviderAccentColor } from "../../providerInstances";

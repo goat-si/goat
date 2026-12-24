@@ -178,7 +178,7 @@ fn is_bare_url_cjk_stop(c: char) -> bool {
     )
 }
 
-fn is_uri_autolink(s: &str) -> bool {
+pub(super) fn is_uri_autolink(s: &str) -> bool {
     let Some(colon) = s.find(':') else {
         return false;
     };
@@ -190,7 +190,7 @@ fn is_uri_autolink(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'.' | b'-'))
 }
 
-fn is_email(s: &str) -> bool {
+pub(super) fn is_email(s: &str) -> bool {
     let Some((local, domain)) = s.split_once('@') else {
         return false;
     };

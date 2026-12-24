@@ -50,6 +50,8 @@ describe("desktop boot bundle", async () => {
       "app/restartAttachedHost.ts",
       // Reached only through Settings › Notifications' status row and its Open settings button (mainIpcHandlers.ts).
       "notifications/desktopNotificationStatus.ts",
+      // Windows Start Menu upkeep, loaded once the app is ready (mainReady.ts).
+      "notifications/windowsStartMenu.ts",
       // Reached only through Settings > General's Open at login row (mainSettingsBridge.ts -> mainSubsystems.ts).
       "settings/loginItemSettings.ts",
       "settings/loginItemIpc.ts",
@@ -70,11 +72,14 @@ describe("desktop boot bundle", async () => {
     }
   });
 
-  it("puts the subsystems in a chunk main.ts imports dynamically", () => {
-    const chunk = output.output.find((item) => item.type === "chunk" && item.moduleIds.some((id) => id.endsWith("/src/mainSubsystems.ts")));
-    assert.ok(chunk !== undefined && chunk.type === "chunk" && chunk.isDynamicEntry, "mainSubsystems.ts is not a dynamic chunk");
-    assert.ok(!boot.files.includes(chunk.fileName));
-  });
+  for (const module of ["mainSubsystems.ts", "notifications/windowsStartMenu.ts"]) {
+    it("puts " + module + " in a chunk main.ts imports dynamically", () => {
+      const isModule = (id: string) => id.replaceAll("\\", "/").endsWith("/src/" + module);
+      const chunk = output.output.find((item) => item.type === "chunk" && item.moduleIds.some(isModule));
+      assert.ok(chunk !== undefined && chunk.type === "chunk" && chunk.isDynamicEntry, module + " is not a dynamic chunk");
+      assert.ok(!boot.files.includes(chunk.fileName));
+    });
+  }
 
   it("emits pure ASCII across every main chunk so V8 keeps source strings in 1-byte Latin-1", () => {
     for (const item of output.output) {
@@ -101,8 +106,8 @@ describe("desktop boot bundle", async () => {
 describe("desktop preload bundles", async () => {
   const preloads = await bundlePreloads(false);
 
-  it("builds the three preloads at the paths main.ts and the permission guide load", () => {
-    assert.deepEqual(preloads.map(([file]) => file), ["preload.cjs", "mac-permission-preload.cjs", "preview/guestPreload.cjs"]);
+  it("builds the four preloads at the paths main.ts and the permission guide load", () => {
+    assert.deepEqual(preloads.map(([file]) => file), ["preload.cjs", "mac-permission-preload.cjs", "preview/guestPreload.cjs", "preview/popupPreload.cjs"]);
   });
 
   it("emits pure ASCII across every preload bundle", () => {

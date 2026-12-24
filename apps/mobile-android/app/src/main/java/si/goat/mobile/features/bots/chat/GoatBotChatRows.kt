@@ -56,6 +56,8 @@ import si.goat.mobile.features.richcontent.markdown.LocalInsideSelectionContaine
 import si.goat.mobile.features.richcontent.markdown.RichMarkdownDocument
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
+import si.goat.mobile.features.threads.ReportAiOutputDialog
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -132,16 +134,19 @@ internal fun GoatBotProseRow(
     loadAvatarImage: (suspend (String) -> ByteArray?)? = null,
     visualScopeId: String? = null,
     entryId: String? = null,
+    fold: GoatBotReplyFold? = null,
     canQuote: Boolean = false,
     onQuote: ((String) -> Unit)? = null,
     onCopyFeedback: ((String) -> Unit)? = null,
     onActionError: ((String) -> Unit)? = null,
+    failureDetail: String? = null,
 ) {
     val colors = GoatTheme.colors
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     var actionSheetOpen by remember(entryId, text) { mutableStateOf(false) }
     var selectTextOpen by remember(entryId, text) { mutableStateOf(false) }
+    var isReporting by remember(entryId) { mutableStateOf(false) }
     val messageActions = remember(text, isStreaming, canQuote, onQuote) {
         GoatBotMessageActionsResolver.actionsForBotMessage(
             text = text,
@@ -152,7 +157,7 @@ internal fun GoatBotProseRow(
     val performAction: (GoatBotMessageActionKind) -> Unit = { action ->
         when (action) {
             GoatBotMessageActionKind.COPY -> {
-                if (copyBotMessageToClipboard(context, text)) {
+                if (copyBotMessageToClipboard(context, if (failureDetail == null) text else "$text\n\n$failureDetail")) {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     onCopyFeedback?.invoke(GoatBotMessageActionsCopy.COPIED)
                 } else {
@@ -165,7 +170,8 @@ internal fun GoatBotProseRow(
                     onActionError?.invoke(GoatBotMessageActionsCopy.SHARE_FAILED)
                 }
             }
-            GoatBotMessageActionKind.QUOTE_REPLY -> onQuote?.invoke(text)
+            GoatBotMessageActionKind.QUOTE_REPLY -> onQuote?.invoke(InlineMarkScanner.strip(text))
+            GoatBotMessageActionKind.REPORT -> isReporting = true
             else -> Unit
         }
     }
@@ -182,6 +188,8 @@ internal fun GoatBotProseRow(
             onDismiss = { selectTextOpen = false },
         )
     }
+    if (isReporting) ReportAiOutputDialog(onDismiss = { isReporting = false })
+    val spokenActions = messageActions.map { it to it.shownLabel() }
     val showsTime = !isStreaming &&
         createdAtMillis > 0L &&
         (position == GoatBotGroupPosition.LAST || position == GoatBotGroupPosition.SINGLE)
@@ -209,7 +217,7 @@ internal fun GoatBotProseRow(
                     loadAvatarImage = loadAvatarImage,
                 )
                 Text(
-                    text = "$botName · Update",
+                    text = stringResource(R.string.b26_bot_update_header, botName),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.foregroundMuted,
                 )
@@ -231,8 +239,8 @@ internal fun GoatBotProseRow(
                                 )
                             }
                             .semantics(mergeDescendants = false) {
-                                customActions = messageActions.map { act ->
-                                    CustomAccessibilityAction(act.label) {
+                                customActions = spokenActions.map { (act, name) ->
+                                    CustomAccessibilityAction(name) {
                                         performAction(act)
                                         true
                                     }
@@ -258,25 +266,29 @@ internal fun GoatBotProseRow(
             ) {
                 if (isFailure) {
                     Text(
-                        text = text,
+                        text = InlineMarkScanner.strip(text),
                         style = MaterialTheme.typography.bodyLarge,
                         color = colors.danger,
                         textAlign = TextAlign.Start,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .semantics { contentDescription = "$botName: $text" },
+                            .semantics { contentDescription = "$botName: ${InlineMarkScanner.strip(text)}" },
                     )
+                    if (failureDetail != null) GoatBotFailureDetails(entryId, failureDetail)
                 } else {
                     // Suppress inner SelectionContainer so bubble long-press opens the message action
                     // sheet (with partial selection in GoatBotSelectTextSheet) while nested links keep taps.
                     CompositionLocalProvider(LocalInsideSelectionContainer provides true) {
-                        RichMarkdownDocument(
-                            markdown = text,
-                            visualScopeId = visualScopeId,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .semantics { contentDescription = "$botName: $text" },
-                        )
+                        GoatBotFoldableReply(text = text, isStreaming = isStreaming, surface = colors.card, fold = fold) {
+                            RichMarkdownDocument(
+                                markdown = text,
+                                streaming = isStreaming,
+                                visualScopeId = visualScopeId,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .semantics { contentDescription = "$botName: ${InlineMarkScanner.strip(text)}" },
+                            )
+                        }
                     }
                 }
             }
@@ -324,6 +336,7 @@ internal fun GoatBotUserBubble(
     val colors = GoatTheme.colors
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    val shownText = remember(entry.text) { GoatBotUserText.shown(entry.text) }
     var actionSheetOpen by remember(entry.id, entry.text, entry.delivery) { mutableStateOf(false) }
     var selectTextOpen by remember(entry.id, entry.text) { mutableStateOf(false) }
     val messageActions = remember(entry, canRetry, canQuote, onRetry, onEdit, onDiscard, onQuote) {
@@ -339,7 +352,7 @@ internal fun GoatBotUserBubble(
     val performAction: (GoatBotMessageActionKind) -> Unit = { action ->
         when (action) {
             GoatBotMessageActionKind.COPY -> {
-                if (copyBotMessageToClipboard(context, entry.text)) {
+                if (copyBotMessageToClipboard(context, shownText)) {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     onCopyFeedback?.invoke(GoatBotMessageActionsCopy.COPIED)
                 } else {
@@ -348,16 +361,18 @@ internal fun GoatBotUserBubble(
             }
             GoatBotMessageActionKind.SELECT_TEXT -> selectTextOpen = true
             GoatBotMessageActionKind.SHARE -> {
-                if (!shareBotMessage(context, entry.text)) {
+                if (!shareBotMessage(context, shownText)) {
                     onActionError?.invoke(GoatBotMessageActionsCopy.SHARE_FAILED)
                 }
             }
-            GoatBotMessageActionKind.QUOTE_REPLY -> onQuote?.invoke(entry.text)
+            GoatBotMessageActionKind.QUOTE_REPLY -> onQuote?.invoke(shownText)
             GoatBotMessageActionKind.RETRY -> onRetry?.invoke()
             GoatBotMessageActionKind.EDIT -> onEdit?.invoke()
             GoatBotMessageActionKind.CANCEL_QUEUED,
             GoatBotMessageActionKind.DISCARD_FAILED,
             -> onDiscard?.invoke()
+            // Only for what a bot wrote.
+            GoatBotMessageActionKind.REPORT -> Unit
         }
     }
     if (actionSheetOpen) {
@@ -369,7 +384,7 @@ internal fun GoatBotUserBubble(
     }
     if (selectTextOpen) {
         GoatBotSelectTextSheet(
-            text = entry.text,
+            text = shownText,
             onDismiss = { selectTextOpen = false },
         )
     }
@@ -383,41 +398,26 @@ internal fun GoatBotUserBubble(
             if (entry.attachments.isNotEmpty()) {
                 GoatBotUserAttachments(entry.attachments, Modifier.widthIn(max = bubbleMaxWidth))
             }
-            if (entry.text.isNotBlank()) {
-                Text(
+            if (shownText.isNotBlank()) {
+                GoatBotUserBubbleText(
                     text = entry.text,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = colors.foreground,
+                    plainText = shownText,
                     modifier = Modifier
                         .widthIn(max = bubbleMaxWidth)
                         .clip(RoundedCornerShape(18.dp))
-                        .background(colors.groupedCard, RoundedCornerShape(18.dp))
-                        .then(
-                            if (messageActions.isNotEmpty()) {
-                                Modifier.pointerInput(entry.id, entry.text, messageActions) {
-                                    detectTapGestures(
-                                        onLongPress = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            actionSheetOpen = true
-                                        },
-                                    )
-                                }
-                            } else {
-                                Modifier
-                            },
-                        )
-                        .padding(horizontal = 14.dp, vertical = 9.dp)
-                        .semantics {
-                            contentDescription = "You: " + entry.text
-                            if (messageActions.isNotEmpty()) {
-                                customActions = messageActions.map { act ->
-                                    CustomAccessibilityAction(act.label) {
-                                        performAction(act)
-                                        true
-                                    }
-                                }
-                            }
-                        },
+                        .background(colors.groupedCard, RoundedCornerShape(18.dp)),
+                    menuActions = messageActions.map { act ->
+                        CustomAccessibilityAction(act.label) {
+                            performAction(act)
+                            true
+                        }
+                    },
+                    onLongPress = if (messageActions.isEmpty()) null else {
+                        {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            actionSheetOpen = true
+                        }
+                    },
                 )
             }
             if (showReceipt && entry.delivery != GoatBotDelivery.FAILED) {
@@ -439,6 +439,13 @@ internal fun GoatBotUserBubble(
                     horizontalAlignment = Alignment.End,
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
+                    entry.routedTo?.let { other ->
+                        Text(
+                            text = stringResource(R.string.b27_bot_target_sending_to, other.name),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.foregroundMuted,
+                        )
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),

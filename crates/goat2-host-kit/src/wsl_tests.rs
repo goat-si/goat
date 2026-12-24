@@ -402,3 +402,148 @@ fn clamps_probe_timeout_and_resolves_system32_wsl_exe() {
         Path::new(r"C:\Windows\System32").join("wsl.exe")
     );
 }
+
+#[test]
+fn registry_entries_become_distros_without_a_state() {
+    let entry = |guid: &str, name: Option<&str>, version| LxssRegistryEntry {
+        guid: guid.to_owned(),
+        distribution_name: name.map(str::to_owned),
+        version,
+    };
+    let distros = parse_lxss_registry_entries(
+        Some("{AAAA-1}"),
+        &[
+            entry("{bbbb-2}", Some("Debian"), Some(1)),
+            entry("{aaaa-1}", Some("Ubuntu-24.04"), Some(2)),
+            entry("{cccc-3}", Some("Newer"), Some(9)),
+            // Broken entries hide only themselves: no name, a flag as a name, a repeated name.
+            entry("{dddd-4}", None, Some(2)),
+            entry("{eeee-5}", Some("--shutdown"), Some(2)),
+            entry("{ffff-6}", Some("debian"), Some(2)),
+        ],
+    );
+    let distro = |name: &str, version, is_default| WslDistro {
+        name: name.to_owned(),
+        state: None,
+        version,
+        is_default,
+    };
+    assert_eq!(
+        distros,
+        vec![
+            distro("Debian", Some(WslVersion::V1), false),
+            distro("Ubuntu-24.04", Some(WslVersion::V2), true),
+            distro("Newer", None, false),
+        ]
+    );
+    assert!(parse_lxss_registry_entries(None, &[]).is_empty());
+}
+
+#[test]
+fn registry_entries_are_bounded() {
+    let entries: Vec<_> = (0..MAX_LXSS_ENTRIES + 5)
+        .map(|i| LxssRegistryEntry {
+            guid: format!("{{{i}}}"),
+            distribution_name: Some(format!("d{i}")),
+            version: Some(2),
+        })
+        .collect();
+    assert_eq!(
+        parse_lxss_registry_entries(None, &entries).len(),
+        MAX_LXSS_ENTRIES
+    );
+}
+
+#[test]
+fn locality_on_windows_names_the_distribution_and_keeps_other_paths_native() {
+    let on = |path: &str| classify_path_locality_on(PathHost::Windows, path, "/mnt");
+    let unc = Ok(WslPathLocality::WindowsWslUnc {
+        distro: "Ubuntu".to_owned(),
+        linux_path: "/home/dev/repo".to_owned(),
+    });
+    for path in [
+        r"\\wsl.localhost\Ubuntu\home\dev\repo",
+        r"\\WSL$\Ubuntu\home\dev\repo\",
+        r"\\?\UNC\wsl.localhost\Ubuntu\home\dev\repo",
+        "//wsl.localhost/Ubuntu/home/dev/repo",
+    ] {
+        assert_eq!(on(path), unc, "{path}");
+    }
+    for path in [
+        r"C:\Users\dev\repo",
+        r"\\?\C:\Users\dev\repo",
+        r"\\server\share\repo",
+        r"\\wsl.localhost.example\share",
+    ] {
+        assert_eq!(on(path), Ok(WslPathLocality::Native), "{path}");
+    }
+}
+
+#[test]
+fn locality_in_wsl_names_the_drive_and_keeps_linux_paths_native() {
+    let on = |path: &str, root: &str| classify_path_locality_on(PathHost::Wsl, path, root);
+    assert_eq!(
+        on("/mnt/c/Users/dev/repo", "/mnt"),
+        Ok(WslPathLocality::WslWindowsDriveMount {
+            drive: 'C',
+            windows_path: r"C:\Users\dev\repo".to_owned(),
+        })
+    );
+    assert!(on("/d/repo", "/").is_ok_and(|l| l.crosses_bridge()));
+    for path in ["/home/dev/repo", "/mnt/data/repo", "/mnt", "/mntc/x"] {
+        assert_eq!(on(path, "/mnt"), Ok(WslPathLocality::Native), "{path}");
+    }
+}
+
+#[test]
+fn a_malformed_bridge_path_is_refused_and_never_native() {
+    for path in [
+        r"\\wsl.localhost\Ubuntu\home\..\etc",
+        r"\\wsl.localhost\Ubuntu\file:stream",
+        r"\\wsl$\-bad\home",
+        "\\\\wsl$\\Ubuntu\\a\0b",
+    ] {
+        assert!(
+            classify_path_locality_on(PathHost::Windows, path, "/mnt").is_err(),
+            "{path:?}"
+        );
+    }
+    for path in ["/mnt/c/../../etc", "/mnt/c/a:b", "/mnt/c/a\0b"] {
+        assert!(
+            classify_path_locality_on(PathHost::Wsl, path, "/mnt").is_err(),
+            "{path:?}"
+        );
+    }
+}
+
+#[test]
+fn an_ordinary_machine_has_no_slow_paths() {
+    for path in ["/mnt/c/repo", r"\\wsl.localhost\Ubuntu\repo"] {
+        assert_eq!(
+            classify_path_locality_on(PathHost::Other, path, "/mnt"),
+            Ok(WslPathLocality::Native)
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_active_probe_runs_once_and_a_failure_is_not_kept() {
+    let cache = tokio::sync::Mutex::new(None);
+    let runs = std::cell::Cell::new(0);
+    let failed = cached_probe(&cache, || async {
+        runs.set(runs.get() + 1);
+        Err(WslError::EmptyInput)
+    })
+    .await;
+    assert!(failed.is_err());
+    for _ in 0..3 {
+        let distros = cached_probe(&cache, || async {
+            runs.set(runs.get() + 1);
+            parse_wsl_list_quiet(b"Ubuntu\n")
+        })
+        .await
+        .unwrap();
+        assert_eq!(distros.len(), 1);
+    }
+    assert_eq!(runs.get(), 2, "one failed run, then one kept answer");
+}

@@ -35,6 +35,7 @@ import {
   UpToDateMachines,
 } from "./UpdateEverythingRows.tsx";
 import { DesktopAppRow } from "./DesktopAppRow.tsx";
+import { HostCoreNotice } from "./HostCoreNotice.tsx";
 import { AutoUpdateSwitches } from "./AutoUpdateParts.tsx";
 import { ForceUpdateConfirm, WaitingUpdatesBanner, type ForceRequest } from "./ForceUpdateNow.tsx";
 import { MachineCheckNotices, useFleetHostNotice } from "./MachineCheckNotices.tsx";
@@ -99,6 +100,7 @@ export function UpdateEverythingDialog({
   const appHasUpdate =
     appStatus === "available" || appStatus === "downloading" || appStatus === "staging" ||
     appStatus === "ready" || appStatus === "downloaded" || desktop.restartingPending;
+  const hostCoreStale = inDesktopApp && !!desktop.state?.hostCore;
   const desktopAppNeedsUpdate =
     inDesktopApp && (appHasUpdate || (isErrorDesktopUpdateStatus(appStatus) &&
       (desktop.state?.errorContext === "download" || desktop.state?.errorContext === "install" || desktop.state?.availableVersion !== null)));
@@ -113,7 +115,7 @@ export function UpdateEverythingDialog({
     initialTab ?? resolveDefaultActiveTab(initialCheck, {}),
   );
   const [userPickedTab, setUserPickedTab] = useState<boolean>(initialTab !== undefined);
-  const activeTab = !userPickedTab && appHasUpdate ? "app_and_servers" : inventoryTab;
+  const activeTab = !userPickedTab && (appHasUpdate || hostCoreStale) ? "app_and_servers" : inventoryTab;
   const [loadingCheck, setLoadingCheck] = useState<boolean>(false);
   const [checkError, setCheckError] = useState<string | null>(null);
   const [pollStopped, setPollStopped] = useState<boolean>(false);
@@ -253,10 +255,9 @@ export function UpdateEverythingDialog({
   }, [open, client]);
 
   const fleetTabCounts = countFleetUpdateTabs(check, rowProgress);
-  // The app's own update counts on its tab, as on the rail control (ProviderUpdatesAction).
-  const tabCounts = appHasUpdate
-    ? { ...fleetTabCounts, appAndServers: fleetTabCounts.appAndServers + 1, total: fleetTabCounts.total + 1 }
-    : fleetTabCounts;
+  // The app's own update and its stale host core count on its tab, as on the rail control (ProviderUpdatesAction).
+  const own = Number(appHasUpdate) + Number(hostCoreStale);
+  const tabCounts = { ...fleetTabCounts, appAndServers: fleetTabCounts.appAndServers + own, total: fleetTabCounts.total + own };
   const hubUpdatePending = isHubUpdatePending(check, rowProgress, desktopAppNeedsUpdate);
   const selectedCount = countSelectedActionable(check, selectedIds, rowProgress, {
     tab: activeTab,
@@ -634,7 +635,9 @@ export function UpdateEverythingDialog({
           <div
             role="tablist"
             aria-label={t("fleetUpdates.dialog.tabsAriaLabel")}
-            className="grid grid-cols-2 gap-1 rounded-lg border border-border/80 bg-muted/45 p-0.5"
+            className="goat2-segmented"
+            data-size="lg"
+            data-fill=""
           >
             {TAB_ORDER.map((tab, index) => {
               const selected = activeTab === tab;
@@ -658,13 +661,7 @@ export function UpdateEverythingDialog({
                   data-fleet-tab={tab}
                   onClick={() => handleSelectTab(tab)}
                   onKeyDown={(event) => handleTabKeyDown(event, index)}
-                  className={cn(
-                    "inline-flex cursor-pointer items-center justify-center gap-2 rounded-[6px] px-3 py-1.5 text-xs font-medium transition-colors duration-[90ms] ease-out hover:duration-0 motion-reduce:transition-none",
-                    "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
-                    selected
-                      ? "bg-[var(--surface-bevel-inner)] text-foreground shadow-xs"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
+                  className="goat2-segment"
                 >
                   <span>{label}</span>
                   {count > 0 && <span
@@ -701,6 +698,7 @@ export function UpdateEverythingDialog({
         </DialogHeader>
 
         <DialogPanel className="space-y-3 px-5 pb-4 pt-1">
+          {inDesktopApp ? <HostCoreNotice desktop={desktop} /> : null}
           {activeTab === "runtimes" || check === null ? null : (
             <MachineCheckNotices check={check} disabled={loadingCheck} onRetry={(host) => void runCheck({ force: true, ...retryScope(check, host) })} />
           )}

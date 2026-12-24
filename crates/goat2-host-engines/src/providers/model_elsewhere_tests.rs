@@ -67,6 +67,8 @@ fn entry(id: &str, driver: &str, agent: Option<&str>, models: &[&str]) -> Server
         environment: Vec::new(),
         code_mode: None,
         code_mode_note: None,
+        auto_compact_window: None,
+        account_health: None,
         capability_manifest: None,
     }
 }

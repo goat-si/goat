@@ -1,5 +1,7 @@
 package si.goat.mobile.core.rpc
 
+import si.goat.mobile.features.library.projects.signing.AndroidBiometricApprovalSigner
+import si.goat.mobile.features.bots.LiveGoatBotOutbox
 import android.content.Context
 import android.net.Uri
 import kotlinx.coroutines.CoroutineDispatcher
@@ -54,6 +56,8 @@ import si.goat.mobile.core.push.ClientPresenceClient
 import si.goat.mobile.core.push.GoatPushMessageHandler
 import si.goat.mobile.core.push.LivePushGateway
 import si.goat.mobile.core.push.PhoneAlertPoster
+import si.goat.mobile.core.push.SealedPushProvisioner
+import si.goat.mobile.core.push.SealedPushStore
 import si.goat.mobile.core.push.PushRegistrationClient
 import si.goat.mobile.core.storage.AppPreferencesStore
 import si.goat.mobile.core.storage.SecureSecretStore
@@ -93,6 +97,7 @@ import si.goat.mobile.features.prs.data.PullRequestCoreCalls
 import si.goat.mobile.features.richcontent.markdown.RichMarkdownBlockCache
 import si.goat.mobile.features.settings.LiveSettingsSuiteService
 import si.goat.mobile.features.settings.SettingsSuiteService
+import si.goat.mobile.features.settings.provideraccounts.ProviderAccentPreferences
 import si.goat.mobile.features.threads.ComposerAttachHostCalls
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerSelection
@@ -234,7 +239,7 @@ class LiveGoatCoreClient private constructor(
                 ctx.applicationContext.getSharedPreferences(CARDS_CURSORS_PREFS_NAME, Context.MODE_PRIVATE),
             )
         },
-    )
+    ).also { it.frames.usageAndCatalog.accentPreferences = ProviderAccentPreferences(alertContext ?: applicationContext) }
 
     private val penHttp = LiveGoatCoreClientHostConnector.createPenHttp(
         penChannel, runtime, { pairingController }, ioDispatcher, penHttpExecute ?: penHttpExecutorOverride,
@@ -256,8 +261,9 @@ class LiveGoatCoreClient private constructor(
         cloudHttpTransportOverride, browserLauncherOverride, ioDispatcher, clockMs,
     )
 
+    private val sealedPush: SealedPushProvisioner? = secretStore?.let { SealedPushProvisioner(SealedPushStore(it)) }
     private val pushController = LiveGoatCoreClientHostConnector.createPushController(
-        bridge, runtime, { pairingController }, cloudAuthController, pushGatewayOverride, ioDispatcher,
+        bridge, runtime, { pairingController }, cloudAuthController, pushGatewayOverride, ioDispatcher, sealedPush,
     ) { pushRegisteredFlag = it }
 
     private val roster = LiveBotRoster(
@@ -305,7 +311,7 @@ class LiveGoatCoreClient private constructor(
     init {
         hostConnector = LiveGoatCoreClientHostConnector(
             bridge, runtime, _workspace, { pairingController }, pushController, botAvatarCache,
-            terminalsStore, missingKeyText, { visible }, { pushRegisteredFlag = it }, clockMs,
+            terminalsStore, missingKeyText, { visible }, { pushRegisteredFlag = it }, clockMs, sealedPush,
         )
         pairingController = LiveGoatCoreClientPairing(
             bridge = bridge, penChannel = penChannel, secretStore = secretStore,
@@ -322,6 +328,7 @@ class LiveGoatCoreClient private constructor(
             },
             onOpenManagedSocket = { host, identity -> runtime.openManagedSocket(host, identity) },
             ioDispatcher = ioDispatcher, clockMs = clockMs,
+            approvalSigner = { applicationContext?.let(::AndroidBiometricApprovalSigner) },
         )
         hostDelegates.roster = roster; hostDelegates.actions = actions
         hostDelegates.push = pushController; hostDelegates.liveView = LiveGoatCoreClientLiveViewRpc(runtime, penHttp)
@@ -329,6 +336,7 @@ class LiveGoatCoreClient private constructor(
         surfaces.media = LiveMediaHostCalls(penHttp); surfaces.pullRequests = LivePullRequestCoreCalls(runtime)
         surfaces.richContent = LiveRichContentHost(runtime, penHttp); surfaces.terminals = terminalsStore
 
+        sealedPush?.let { keys -> runtime.onPushSealKey = { env, socket, raw -> LiveGoatCoreClientHostConnector.onPushSealKey(runtime, keys, env, socket, raw) } }
         runtime.frames.onTerminalFrame = terminalsStore::handleInboundTerminalFrame
         runtime.onInboundBinaryFrame = { envId, payload -> terminalsStore.handleInboundTerminalBinaryFrame(envId, payload) != null }
         runtime.frames.onCardsCaughtUp = { envId -> terminalsStore.onCardsCaughtUp(envId); maybeSendSetPushPolicy(envId) }
@@ -340,7 +348,10 @@ class LiveGoatCoreClient private constructor(
             terminalsStore.onEnvironmentDisconnected(envId)
         }
         runtime.outboxSync.onEnsureRemoteProviders = ::ensureRemoteProvidersSubscribed
-        applicationContext?.applicationContext?.let { ctx -> runtime.outboxSync.appStorageDirsProvider = { listOfNotNull(ctx.filesDir, ctx.cacheDir) } }
+        applicationContext?.applicationContext?.let { ctx ->
+            runtime.outboxSync.appStorageDirsProvider = { listOfNotNull(ctx.filesDir, ctx.cacheDir) }
+            runtime.outboxSync.uploads.attach(ctx)
+        }
         runtime.frames.onArtifactFrame = { envId, frame -> richContent.handleArtifactUpdatedFrame(envId, frame) }
         runtime.frames.onRecordAttachmentThread = { envId, tid, attId ->
             optimisticAttachments.recordThread(envId, tid, attId)
@@ -389,7 +400,7 @@ class LiveGoatCoreClient private constructor(
             lastForegroundSurface = surface
             runCatching { bridge.setActiveSurface(surface, clockMs()) }
             ensureRemoteProvidersForEnvironment(scoped.environmentId)
-            runtime.ensureThreadSubscribed(scoped)
+            runtime.subscribeForScreen(scoped)
             runtime.setActiveThreadPresence(scoped.environmentId, scoped.threadId)
         }
         runtime.evictIdleThreadFlowsIfNeeded()
@@ -414,8 +425,8 @@ class LiveGoatCoreClient private constructor(
     override suspend fun toggleThreadPin(threadId: String) = actions.toggleThreadPin(threadId)
     override suspend fun setThreadArchived(threadId: String, archived: Boolean) = actions.setThreadArchived(threadId, archived)
     override suspend fun loadMoreThreads() = actions.loadMoreThreads()
-    override suspend fun respondToInboxItem(itemId: String, approve: Boolean) = actions.respondToInboxItem(itemId, approve)
-    override suspend fun answerInboxQuestion(itemId: String, answer: String) = actions.answerInboxQuestion(itemId, answer)
+    override suspend fun respondToInboxItem(itemId: String, approve: Boolean) = surfaces.inboxAndThreads.respondToInboxItem(itemId, approve)
+    override suspend fun answerInboxQuestion(itemId: String, answer: String) = surfaces.inboxAndThreads.answerInboxText(itemId, answer.trim())
     override suspend fun snoozeInboxItem(itemId: String, durationLabel: String) = actions.snoozeInboxItem(itemId, durationLabel)
     override suspend fun unsnoozeInboxItem(itemId: String) = actions.unsnoozeInboxItem(itemId)
     override suspend fun markInboxItemRead(itemId: String) = actions.markInboxItemRead(itemId)
@@ -435,8 +446,15 @@ class LiveGoatCoreClient private constructor(
     override suspend fun answerInlineAsk(threadId: String, askId: String, answer: String, attachments: List<ComposerAttachment>) =
         actions.answerInlineAsk(threadId, askId, answer, attachments)
     override suspend fun dismissInlineAsk(threadId: String, askId: String) = actions.dismissInlineAsk(threadId, askId)
-    override suspend fun retryOutboxItem(threadId: String, outboxId: String) = actions.retryOutboxItem(threadId, outboxId)
-    override suspend fun cancelOutboxItem(threadId: String, outboxId: String) = actions.cancelOutboxItem(threadId, outboxId)
+    override suspend fun retryOutboxItem(threadId: String, outboxId: String) = thenSendWaiting(outboxId) { actions.retryOutboxItem(threadId, outboxId) }
+    override suspend fun cancelOutboxItem(threadId: String, outboxId: String) = thenSendWaiting(outboxId) { actions.cancelOutboxItem(threadId, outboxId) }
+
+    /** The messages behind this one waited for it, so they go out now. */
+    private suspend fun thenSendWaiting(outboxId: String, action: suspend () -> CoreActionResult): CoreActionResult {
+        val carrier = runtime.bridge.listOutboxEntries(null).firstOrNull { it.entryId == outboxId }?.environmentId
+        return action().also { if (carrier != null) LiveGoatBotOutbox.drain(runtime, carrier) }
+    }
+
     override suspend fun promoteQueuedToSteer(threadId: String, inputId: String) = actions.promoteQueuedToSteer(threadId, inputId)
     override suspend fun loadOlderThreadHistory(threadId: String) = runtime.loadOlderThreadHistory(threadId)
 
@@ -488,6 +506,8 @@ class LiveGoatCoreClient private constructor(
     override suspend fun clearTerminalScrollback(sessionId: String) = devSurfaces.clearTerminalScrollback(sessionId)
     override suspend fun reconnectTerminalSession(sessionId: String) = devSurfaces.reconnectTerminalSession(sessionId)
     override suspend fun closeTerminalSession(sessionId: String) = devSurfaces.closeTerminalSession(sessionId)
+    override suspend fun closeTerminal(environmentId: String, threadId: String, terminalId: String) =
+        devSurfaces.closeTerminal(environmentId, threadId, terminalId)
     override fun observeTerminalSession(sessionId: String): StateFlow<TerminalSessionItem?> = runtime.frames.terminalState.observeSession(sessionId)
     override suspend fun resizeTerminalSession(sessionId: String, cols: Int, rows: Int, threadId: String?): CoreValueResult<TerminalDimensions> =
         devSurfaces.resizeTerminalSession(sessionId, cols, rows, threadId)
@@ -527,8 +547,19 @@ class LiveGoatCoreClient private constructor(
 
     override fun setActiveThreadPresence(environmentId: String, rawThreadId: String) = runtime.setActiveThreadPresence(environmentId, rawThreadId)
 
+    override fun enterThread(environmentId: String, rawThreadId: String, screen: Any) = runtime.enterThread(environmentId, rawThreadId, screen)
+
+    override fun leaveThread(environmentId: String, rawThreadId: String, screen: Any) {
+        if (runtime.leaveThread(environmentId, rawThreadId, screen)) leaveSurface(environmentId, rawThreadId)
+    }
+
+    override fun resubscribeThread(environmentId: String, rawThreadId: String) = runtime.resubscribeThread(environmentId, rawThreadId)
+
     override fun clearActiveThreadPresence(environmentId: String?, rawThreadId: String?) {
-        runtime.clearActiveThreadPresence(environmentId, rawThreadId)
+        if (runtime.clearActiveThreadPresence(environmentId, rawThreadId)) leaveSurface(environmentId, rawThreadId)
+    }
+
+    private fun leaveSurface(environmentId: String?, rawThreadId: String?) {
         val surface = lastForegroundSurface
         if (surface is NativeClientSurface.Thread && (environmentId == null || (surface.environmentId == environmentId && (rawThreadId == null || surface.threadId == rawThreadId)))) {
             lastForegroundSurface = NativeClientSurface.Workspace
@@ -638,7 +669,11 @@ class LiveGoatCoreClient private constructor(
         runtime.scheduleDrain()
     }
 
-    fun onNetworkAvailable() = runtime.retryOfflineHostsImmediately(reason = "network", supersedePending = false)
+    /** Wi-Fi to 5G and back: a connection of the old network still looks fine, so the connected ones are asked for an answer. */
+    fun onNetworkAvailable() {
+        runtime.retryOfflineHostsImmediately(reason = "network", supersedePending = false)
+        if (visible) runtime.probeConnectedSockets()
+    }
 
     override fun onUiHidden() {
         runtime.evictIdleThreadFlowsIfNeeded()

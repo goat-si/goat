@@ -27,7 +27,28 @@ data class ScheduledTaskRecord(
     val notificationPolicy: String? = "all_runs",
     val goatBotRoutine: Boolean = false,
     val webhookUrl: String? = null,
+    /** Null when the computer did not report it. */
+    val lastRunStatus: ScheduledTaskRunStatus? = null,
+    val lastRunAt: String? = null,
+    val lastRunError: String? = null,
+    val nextRunAt: String? = null,
+    /** The thread of the last run, on the routine's own computer. */
+    val lastRunThreadId: String? = null,
+    /** A trigger this app shows but cannot edit. [schedule] says nothing about the task then. */
+    val readOnlyTrigger: ScheduledTaskReadOnlyTrigger? = null,
 )
+
+/** What starts a task that is set up on the computer. The phone can only pause and resume it. */
+sealed interface ScheduledTaskReadOnlyTrigger {
+    /** An event of an app, such as a new message or a push. [provider] is the app's name on the wire. */
+    data class AppEvent(val provider: String) : ScheduledTaskReadOnlyTrigger
+
+    /** From a newer computer. A guess would name a time at which nothing happens. */
+    data object Unknown : ScheduledTaskReadOnlyTrigger
+}
+
+/** A bot a new task can be given to. Its runs go to [threadId], the bot's own chat. */
+data class ScheduledTaskBot(val threadId: String, val name: String)
 
 data class ScheduledTaskProjectOption(
     val id: String,
@@ -54,6 +75,7 @@ data class ScheduledTaskBranchOption(
 data class ScheduledTaskEnvironmentCatalog(
     val environmentId: String,
     val label: String,
+    /** The zone the computer keeps its times in; null when it did not say. */
     val timeZone: String? = "UTC",
     val supportsThreadModes: Boolean = true,
     val canOperate: Boolean = true,
@@ -82,6 +104,8 @@ data class ScheduledTaskWebhookSecretRotation(
 data class ScheduledTaskEditorCatalog(
     val environments: List<ScheduledTaskEnvironmentCatalog> = emptyList(),
     val tasks: List<ScheduledTaskRecord> = emptyList(),
+    /** Why a computer's tasks could not be read, by environment id. Its list is unknown then, which is not the same as empty. */
+    val taskErrors: Map<String, String> = emptyMap(),
 )
 
 data class ScheduledTaskUpsertRequest(

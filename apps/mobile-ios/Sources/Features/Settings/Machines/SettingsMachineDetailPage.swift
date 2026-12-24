@@ -8,6 +8,8 @@ public struct SettingsMachineDetailPage: View {
     @Bindable private var model: SettingsMachineDetailViewModel
     @State private var showPermissions = false
     @State private var showComputerUseAdvanced = false
+    @State private var worktrees: WorktreeInventoryViewModel?
+    @State private var cloudAgents: CloudAgentsModel?
 
     public init(model: SettingsMachineDetailViewModel) {
         self.model = model
@@ -29,12 +31,28 @@ public struct SettingsMachineDetailPage: View {
                     hubRoleSection(role)
                 }
 
-                if model.showsProviderSection {
+                if model.showsProviderSection || model.canRefreshProviders {
                     Section {
                         ForEach(model.providerStatusRows) { providerStatusRow($0) }
                         ForEach(model.providerSignInActions) { action in
                             SettingsMachineActionRow(title: action.title, systemImage: "person.crop.circle",
                                                      accessibilityLabel: action.title) { model.openProviderSignIn(action) }
+                                .listRowBackground(palette.card.color)
+                        }
+                        if model.canRefreshProviders {
+                            let title = model.isRefreshingProviders
+                                ? SettingsL10n.pair(en: "Refreshing providers…", ko: "프로바이더 새로 고치는 중…", locale: locale)
+                                : SettingsL10n.pair(en: "Refresh providers", ko: "프로바이더 새로 고침", locale: locale)
+                            SettingsMachineActionRow(title: title, systemImage: "arrow.clockwise", accessibilityLabel: title) {
+                                Task { await model.refreshProviders() }
+                            }
+                            .disabled(model.isRefreshingProviders)
+                            .listRowBackground(palette.card.color)
+                        }
+                        if let error = model.providersRefreshError {
+                            Text(error)
+                                .font(.footnote)
+                                .foregroundStyle(palette.danger.color)
                                 .listRowBackground(palette.card.color)
                         }
                     } header: {
@@ -56,7 +74,19 @@ public struct SettingsMachineDetailPage: View {
                     serverControlsSection
                 }
 
-                if model.canCheckForUpdates {
+                if model.showsWorktrees {
+                    worktreesSection
+                }
+
+                if model.showsCloudAgents {
+                    Section {
+                        SettingsMachineActionRow(title: CloudAgentsText.title(), systemImage: "cloud",
+                                                 accessibilityLabel: CloudAgentsText.title()) { cloudAgents = model.makeCloudAgents() }
+                            .listRowBackground(palette.card.color)
+                    }
+                }
+
+                if model.canCheckForUpdates || model.showsGoatVersion {
                     updatesSection
                 }
 
@@ -85,6 +115,31 @@ public struct SettingsMachineDetailPage: View {
                                 Image(systemName: "chevron.right")
                                     .font(.footnote.weight(.semibold))
                                     .foregroundStyle(palette.iconMuted.color)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .listRowBackground(palette.card.color)
+                    }
+                }
+
+                if model.showsSecretProviders {
+                    Section {
+                        Button { model.openSecretProviders() } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "key")
+                                    .font(.body)
+                                    .foregroundStyle(palette.icon.color)
+                                    .frame(width: 24)
+                                    .accessibilityHidden(true)
+                                Text(SecretProvidersL10n.title)
+                                    .font(.body)
+                                    .foregroundStyle(palette.foreground.color)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(palette.iconMuted.color)
+                                    .accessibilityHidden(true)
                             }
                             .contentShape(Rectangle())
                         }
@@ -130,11 +185,11 @@ public struct SettingsMachineDetailPage: View {
         .scrollContentBackground(.hidden)
         .background(palette.screen.color)
         .navigationTitle(model.title)
-        .alert(model.removePrompt?.title ?? "", isPresented: promptPresented) {
-            Button(model.removePrompt?.cancelTitle ?? "Cancel", role: .cancel) { model.cancelRemove() }
-            Button(model.removePrompt?.confirmTitle ?? "Remove", role: .destructive) { Task { await model.confirmRemove() } }
-        } message: {
-            Text(model.removePrompt?.message ?? "")
+        .alert(model.removePrompt?.title ?? "", isPresented: promptPresented, presenting: model.removePrompt) { prompt in
+            Button(prompt.cancelTitle, role: .cancel) { model.cancelRemove() }
+            Button(prompt.confirmTitle, role: .destructive) { Task { await model.confirmRemove(prompt) } }
+        } message: { prompt in
+            Text(prompt.message)
         }
         .alert(model.setAsHubPrompt?.title ?? "", isPresented: setAsHubPresented) {
             Button("Cancel", role: .cancel) { model.cancelSetAsHub() }
@@ -142,8 +197,19 @@ public struct SettingsMachineDetailPage: View {
         } message: {
             Text(model.setAsHubPrompt?.message ?? "")
         }
+        .sheet(item: $worktrees) { WorktreeInventorySheetView(viewModel: $0) }
+        .sheet(item: $cloudAgents) { CloudAgentsSheet(model: $0) }
+        .onReceive(NotificationCenter.default.publisher(for: .goatCloudAgentsDidChange)) { change in
+            guard change.object as? String == model.environmentID else { return }
+            Task {
+                await model.loadCloudAgents()
+                if model.showsCloudAgents { await cloudAgents?.load() }
+            }
+        }
         .task(id: model.providerConnected) {
             await model.load()
+            // After a reconnect the open page shows what the computer says now.
+            if !Task.isCancelled, model.showsCloudAgents { await cloudAgents?.load() }
             if !Task.isCancelled { await model.observeProviders() }
         }
     }
@@ -171,35 +237,75 @@ public struct SettingsMachineDetailPage: View {
         .listRowBackground(palette.card.color)
     }
 
-    private var updatesSection: some View {
+    private var worktreesSection: some View {
         Section {
-            Button {
-                Task { await model.checkForUpdates() }
-            } label: {
+            Button { worktrees = model.makeWorktreeInventory() } label: {
                 HStack(spacing: 12) {
-                    Image(systemName: "arrow.triangle.2.circlepath")
+                    Image(systemName: "square.stack.3d.up")
+                        .font(.body)
                         .foregroundStyle(palette.icon.color)
                         .frame(width: 24)
                         .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Check for updates now")
-                            .font(.body)
-                            .foregroundStyle(palette.foreground.color)
-                        if let text = model.updateCheckText {
-                            Text(text)
-                                .font(.caption)
-                                .foregroundStyle(palette.foregroundMuted.color)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
+                    Text(SettingsMachinePageL10n.worktrees)
+                        .font(.body)
+                        .foregroundStyle(palette.foreground.color)
                     Spacer()
-                    if model.isCheckingForUpdates { ProgressView() }
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(palette.iconMuted.color)
+                        .accessibilityHidden(true)
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(model.isCheckingForUpdates)
             .listRowBackground(palette.card.color)
+        }
+    }
+
+    private var updatesSection: some View {
+        Section {
+            if let version = model.goatVersion {
+                HStack(spacing: 12) {
+                    Text(SettingsMachinePageL10n.goatVersion)
+                        .foregroundStyle(palette.foreground.color)
+                    Spacer(minLength: 8)
+                    Text(version)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .textSelection(.enabled)
+                }
+                .font(.body)
+                .accessibilityElement(children: .combine)
+                .listRowBackground(palette.card.color)
+            }
+            if model.canCheckForUpdates {
+                Button {
+                    Task { await model.checkForUpdates() }
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .foregroundStyle(palette.icon.color)
+                            .frame(width: 24)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Check for updates now")
+                                .font(.body)
+                                .foregroundStyle(palette.foreground.color)
+                            if let text = model.updateCheckText {
+                                Text(text)
+                                    .font(.caption)
+                                    .foregroundStyle(palette.foregroundMuted.color)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        Spacer()
+                        if model.isCheckingForUpdates { ProgressView() }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(model.isCheckingForUpdates)
+                .listRowBackground(palette.card.color)
+            }
         } header: {
             sectionHeader("Updates")
         }
@@ -211,7 +317,7 @@ public struct SettingsMachineDetailPage: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Circle()
-                            .fill((connection.statusText == "Connected" ? palette.statusOnline : palette.iconMuted).color)
+                            .fill((connection.isConnected ? palette.statusOnline : palette.iconMuted).color)
                             .frame(width: 8, height: 8)
                             .accessibilityHidden(true)
                         Image(systemName: connection.machineSymbol)

@@ -1,10 +1,10 @@
 // "Add a provider" (board 1QAN-2): one catalog in the main pane. Built-in kinds, v1's local presets, the ACP registry
 // and cloud platforms, ordered On this Mac -> More, with outcome badges and the All / Ready on this Mac / Cloud filters.
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import type { ServerProviderEntry } from "./wire.ts";
 import { useProviderCall } from "./context.tsx";
 import { catalog, type CatalogFilter, type CatalogItem } from "./view.ts";
-import { addCustomAcpAgent, isAddableCatalogItem, performCatalogItem, useAcpRegistrySearch, useCatalogAction } from "./catalogActions.ts";
+import { addCustomAcpAgent, isAddableCatalogItem, performCatalogItem, useAcpRegistrySearch, useCatalogAction, useCopyFeedback } from "./catalogActions.ts";
 import { useCatalogRecheck } from "./catalogRecheck.ts";
 import { Button, ErrorLine, FAINT, INK, LINE, LinkButton, Logo, MUTED, Plus, Row, text } from "./ui.tsx";
 import { openUrl } from "./ProviderDetail.tsx";
@@ -26,32 +26,31 @@ export function Catalog({
   initialCustomName?: string | undefined;
 }) {
   const tr = useWebT();
-  // catalog() translates badges and blurbs, so a language switch (or a catalog that finished loading) rebuilds it.
+  // catalog() words badges and blurbs in locale, so React Compiler caches the rows on it too: a language switch (or a
+  // catalog that finished loading) rebuilds them.
   const locale = useWebLocale();
   const call = useProviderCall();
   const { running: busy, error } = useCatalogAction();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<CatalogFilter>("all");
   const { registry, registryError } = useAcpRegistrySearch(query, true);
-  const [copied, setCopied] = useState<string | null>(null);
+  const copy = useCopyFeedback();
   const [customOpen, setCustomOpen] = useState(Boolean(initialCustomName));
   const [customName, setCustomName] = useState(initialCustomName ?? "");
   const [customCommand, setCustomCommand] = useState("");
   const [customArgs, setCustomArgs] = useState("");
-  const items = useMemo(() => catalog(entries, keptOff, registry, filter, query, hidden), [entries, keptOff, registry, filter, query, hidden, locale]);
   // Whether any built-in CLI is missing here, whatever the search and filter show: a CLI installed in a terminal
   // meanwhile is picked up when the catalog opens or the window comes back.
   const missing = catalog(entries, keptOff, [], "all", "", hidden).some((i) => i.recheck);
   const recheck = useCatalogRecheck(missing);
+  // After the last hook, so React Compiler caches the rows.
+  const items = catalog(entries, keptOff, registry, filter, query, hidden, locale);
   const mac = items.filter((i) => i.section === "mac");
   const more = items.filter((i) => i.section === "more");
   const firstAction = items.find(isAddableCatalogItem)?.key;
 
   const perform = (i: CatalogItem) => {
-    void performCatalogItem(call, entries, i, onAdded, setCopied);
-  };
-  const copyHint = (key: string, hint: string) => {
-    void navigator.clipboard?.writeText(hint).then(() => setCopied(key)).catch(() => {});
+    void performCatalogItem(call, entries, i, onAdded, copy.report);
   };
   const addCustomAgent = () => {
     void addCustomAcpAgent(
@@ -77,18 +76,17 @@ export function Catalog({
         <input aria-label={tr("providers.catalog.search")} placeholder={tr("providers.catalog.search")} value={query} onChange={(e) => setQuery(e.target.value)}
           style={{ all: "unset", flex: 1, ...text(13) }} />
       </label>
-      <div role="group" aria-label={tr("providers.catalog.filterGroup")} style={{ display: "flex", gap: 8, marginTop: 12 }}>
+      <div role="group" aria-label={tr("providers.catalog.filterGroup")} className="goat2-segmented" data-size="lg" style={{ alignSelf: "flex-start", marginTop: 12 }}>
         {FILTERS.map(([id, labelKey]) => (
           <button key={id} type="button" aria-pressed={filter === id} onClick={() => setFilter(id)}
-            style={{ all: "unset", boxSizing: "border-box", alignItems: "center", borderRadius: 99, display: "flex", height: 28, paddingInline: 12, cursor: "pointer",
-              ...(filter === id ? { backgroundColor: INK } : { boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset" }) }}>
-            <span style={text(12, filter === id ? "var(--goat2-primary-ink, #FFFFFF)" : INK, 500)}>{tr(labelKey)}</span>
+            className="goat2-segment">
+            {tr(labelKey)}
           </button>
         ))}
       </div>
       <ErrorLine error={error ?? recheck.error} />
-      {mac.length > 0 ? <Group title={tr("providers.catalog.groupMac")} first items={mac} primary={firstAction} busy={busy} copied={copied} recheck={recheck} onAct={perform} onCopy={copyHint} /> : null}
-      {more.length > 0 ? <Group title={tr("providers.catalog.groupMore")} items={more} primary={firstAction} busy={busy} copied={copied} recheck={recheck} onAct={perform} onCopy={copyHint} /> : null}
+      {mac.length > 0 ? <Group title={tr("providers.catalog.groupMac")} first items={mac} primary={firstAction} busy={busy} copied={copy.copied} copyFailed={copy.failed} recheck={recheck} onAct={perform} onCopy={copy.copy} /> : null}
+      {more.length > 0 ? <Group title={tr("providers.catalog.groupMore")} items={more} primary={firstAction} busy={busy} copied={copy.copied} copyFailed={copy.failed} recheck={recheck} onAct={perform} onCopy={copy.copy} /> : null}
       {items.length === 0 ? <div style={{ ...text(13, MUTED), marginTop: 16 }}>{query ? tr("providers.catalog.noMatchQuery", { query }) : tr("providers.catalog.noMatchFilter")}</div> : null}
       {registryError ? <div style={{ ...text(12, FAINT), marginTop: 8 }}>{tr("providers.catalog.registryUnavailable", { reason: registryError })}</div> : null}
       <div style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: 14, paddingInline: 4 }}>
@@ -127,8 +125,8 @@ export function Catalog({
 
 type Recheck = { checking: boolean; check: () => void };
 
-function Group({ title, items, first, primary, busy, copied, recheck, onAct, onCopy }: {
-  title: string; items: CatalogItem[]; first?: boolean; primary: string | undefined; busy: string | null; copied: string | null; recheck: Recheck; onAct: (i: CatalogItem) => void; onCopy: (key: string, text: string) => void;
+function Group({ title, items, first, primary, busy, copied, copyFailed, recheck, onAct, onCopy }: {
+  title: string; items: CatalogItem[]; first?: boolean; primary: string | undefined; busy: string | null; copied: string | null; copyFailed: string | null; recheck: Recheck; onAct: (i: CatalogItem) => void; onCopy: (key: string, text: string) => void;
 }) {
   const tr = useWebT();
   return (
@@ -137,7 +135,7 @@ function Group({ title, items, first, primary, busy, copied, recheck, onAct, onC
         <div style={{ ...text(12, FAINT, 600), letterSpacing: "0.02em", textTransform: "uppercase" }}>{title}</div>
       </div>
       {items.map((i) => (
-        <div key={i.key} data-catalog-item={i.key} style={{ alignItems: "center", borderTop: `1px solid ${LINE}`, display: "flex", gap: 12, paddingBlock: 12, paddingInline: 4 }}>
+        <div key={i.key} data-catalog-item={i.key} style={{ alignItems: "center", borderTop: `1px solid ${LINE}`, display: "flex", ...(copyFailed === i.key ? { flexWrap: "wrap" } : {}), gap: 12, paddingBlock: 12, paddingInline: 4 }}>
           <Logo icon={i.icon} tile={32} />
           <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 2, minWidth: 0 }}>
             <div style={text(14, INK, 600)}>{i.name}</div>
@@ -150,9 +148,21 @@ function Group({ title, items, first, primary, busy, copied, recheck, onAct, onC
             </Button>
           ) : null}
           <ItemAction i={i} primary={primary === i.key} busy={busy === i.key} locked={busy !== null} copied={copied === i.key} onAct={onAct} onCopy={onCopy} />
+          {copyFailed === i.key && (i.action.kind === "copy" || i.action.kind === "localPreset") ? <CopyByHand command={i.action.text} /> : null}
         </div>
       ))}
     </section>
+  );
+}
+
+/** Under a row whose command could not be copied: why nothing happened, and the command itself to select. */
+function CopyByHand({ command }: { command: string }) {
+  const tr = useWebT();
+  return (
+    <div data-copy-failed="" style={{ display: "flex", flexBasis: "100%", flexDirection: "column", gap: 4, minWidth: 0, paddingInlineStart: 44 }}>
+      <ErrorLine error={tr("providers.action.copyFailed")} />
+      <code style={{ ...text(12, MUTED), fontFamily: "ui-monospace, Menlo, monospace", overflowWrap: "anywhere", userSelect: "text" }}>{command}</code>
+    </div>
   );
 }
 

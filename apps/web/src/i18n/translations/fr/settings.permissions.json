@@ -3,6 +3,7 @@
   "settings.permissions.computerUseLink.description": "Vérifiez l’état de partage de l’utilitaire, les étapes de dépannage et les autorisations d’applications par conversation.",
   "settings.permissions.computerUseLink.open": "Ouvrir Utilisation de l’ordinateur",
   "settings.permissions.computerUseLink.title": "Utilitaire d’utilisation de l’ordinateur et applications autorisées",
+  "settings.permissions.copyFailed": "Copie impossible. Sélectionnez le texte et copiez-le vous-même.",
   "settings.permissions.disabled": "L’utilisation de l’ordinateur est désactivée sur cet hôte. Réactivez-la dans Paramètres › Utilisation de l’ordinateur.",
   "settings.permissions.grant.granted": "Accordé",
   "settings.permissions.grant.missing": "Non accordé",

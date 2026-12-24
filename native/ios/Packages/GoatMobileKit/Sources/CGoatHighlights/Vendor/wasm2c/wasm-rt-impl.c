@@ -1,1 +1,1 @@
-../../../../../../../../apps/mobile/modules/goat-highlights/Vendor/wasm2c/wasm-rt-impl.c
+../../../../../../../goat-highlights/Vendor/wasm2c/wasm-rt-impl.c

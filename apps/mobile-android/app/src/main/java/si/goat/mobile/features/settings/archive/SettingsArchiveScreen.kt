@@ -63,6 +63,7 @@ import si.goat.mobile.features.settings.SettingsSuiteUiState
 import si.goat.mobile.features.settings.SettingsSuiteViewModel
 import si.goat.mobile.features.settings.pages.selected
 import si.goat.mobile.features.settings.pages.threads
+import si.goat.mobile.features.threads.list.ThreadHostAccessStore
 
 /** Swipe actions available on an operable archived thread row (RN ArchivedThreadsScreen.tsx:261-283). */
 internal enum class ArchivedThreadSwipeAction { UNARCHIVE, DELETE }
@@ -72,8 +73,9 @@ internal fun archivedThreadSwipeAction(
     value: SwipeToDismissBoxValue,
     canOperate: Boolean,
     isRemoteMachine: Boolean,
+    remoteDeleteArchive: Boolean = false,
 ): ArchivedThreadSwipeAction? = when {
-    !canOperate || isRemoteMachine -> null
+    !canOperate || (isRemoteMachine && !remoteDeleteArchive) -> null
     value == SwipeToDismissBoxValue.StartToEnd -> ArchivedThreadSwipeAction.UNARCHIVE
     value == SwipeToDismissBoxValue.EndToStart -> ArchivedThreadSwipeAction.DELETE
     else -> null
@@ -107,10 +109,15 @@ internal fun SettingsArchiveScreen(
     val targetRecoveryEnv = state.archivedEnvironmentId
         ?: snapshot.environments.firstOrNull { it.connected }?.id
         ?: snapshot.environments.firstOrNull()?.id
-    val activeRecoveryController = recoveryController ?: remember(recoveryRpc, targetRecoveryEnv) {
+    // "All environments" covers every connected computer, since each one keeps its own deleted threads.
+    val recoveryMachines = snapshot.environments
+        .filter { if (state.archivedEnvironmentId == null) it.connected else it.id == state.archivedEnvironmentId }
+        .map { DeletedThreadMachine(it.id, it.label) }
+    val activeRecoveryController = recoveryController ?: remember(recoveryRpc, targetRecoveryEnv, recoveryMachines) {
         DeletedThreadRecoveryController(
             rpc = recoveryRpc,
             environmentId = targetRecoveryEnv,
+            machines = recoveryMachines,
             scope = recoveryScope,
             onRestored = { _, _ -> viewModel.refreshArchivedThreads() },
         )
@@ -272,7 +279,13 @@ internal fun SettingsArchiveScreen(
                                                     )
                                                 },
                                                 onDelete = {
-                                                    viewModel.request(SettingsArchiveLogic.deleteConfirmation(thread))
+                                                    viewModel.request(
+                                                        SettingsArchiveLogic.deleteConfirmation(
+                                                            thread,
+                                                            // What this computer said about keeping deleted threads for 7 days.
+                                                            ThreadHostAccessStore.snapshot.value.accessFor(thread.environmentId)?.softDeleteReceipts,
+                                                        ),
+                                                    )
                                                 },
                                             )
                                         }
@@ -306,7 +319,7 @@ private fun ArchivedThreadRowItem(
     onUnarchive: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    val operable = thread.canOperate && !thread.isRemoteMachine
+    val operable = thread.isOperable
     if (!operable) {
         ArchivedThreadRowContent(thread = thread, busy = busy, operable = false, onUnarchive = onUnarchive, onDelete = onDelete)
         return
@@ -317,7 +330,7 @@ private fun ArchivedThreadRowItem(
     val dismissState = rememberSwipeToDismissBoxState(
         confirmValueChange = { target ->
             if (!currentBusy) {
-                when (archivedThreadSwipeAction(target, thread.canOperate, thread.isRemoteMachine)) {
+                when (archivedThreadSwipeAction(target, thread.canOperate, thread.isRemoteMachine, thread.remoteDeleteArchive)) {
                     ArchivedThreadSwipeAction.UNARCHIVE -> currentOnUnarchive()
                     ArchivedThreadSwipeAction.DELETE -> currentOnDelete()
                     null -> Unit

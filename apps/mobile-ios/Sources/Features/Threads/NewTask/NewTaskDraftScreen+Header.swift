@@ -190,7 +190,7 @@ public enum NewTaskDraftPresentation: Sendable {
         sendBlockReason: String?,
         isDeliveryDeferred: Bool = false
     ) -> String {
-        sendBlockReason ?? (isDeliveryDeferred ? "Queue" : "Send")
+        sendBlockReason ?? (isDeliveryDeferred ? GoatL10n.sourceText("Queue") : GoatL10n.sourceText("Send"))
     }
 
     /// Draft `+` menu items: Photo Library, Take Photo, Choose Files (no Media Studio or Persistence).

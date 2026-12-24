@@ -133,7 +133,12 @@ fn build_workspace_policy_constructs_valid_policies_and_rejects_invalid_config()
         #[cfg(target_os = "macos")]
         {
             let lb_policy = build_workspace_policy(&workspace, &[], &[], &lb_cfg).unwrap();
-            assert_eq!(lb_policy.network, NetworkPolicy::LoopbackOnly);
+            assert_eq!(
+                lb_policy.network,
+                NetworkPolicy::LoopbackOnly {
+                    allow_local_ports: Vec::new()
+                }
+            );
         }
 
         // Relative workspace path rejected fail-closed.
@@ -432,6 +437,7 @@ fn managed_egress_proxy_fences_lowercase_vars_and_revalidates_container_mounts()
         network: goat2_sandbox::NetworkPolicy::ProxyOnly {
             proxy_port: Some(8899),
             proxy_socket: Some(PathBuf::from("/run/goat2/proxy.sock")),
+            allow_local_ports: Vec::new(),
         },
         ..Default::default()
     };
@@ -479,4 +485,48 @@ fn managed_egress_proxy_fences_lowercase_vars_and_revalidates_container_mounts()
     ));
     gate.revalidate_before_start().unwrap();
     assert_eq!(gate.mark_started().unwrap(), 1);
+}
+
+#[test]
+fn local_ports_limit_the_loopback_and_proxy_modes_only() {
+    assert_eq!(
+        super::parse_local_ports(" 3000, 5173 ,").unwrap(),
+        [3000, 5173]
+    );
+    for bad in ["x", "70000", "-1", "3000;5173"] {
+        assert!(super::parse_local_ports(bad).is_err(), "{bad}");
+    }
+    let ports = vec![3000];
+    assert_eq!(
+        SandboxExecutionMode::EnforceLoopback.network_policy(ports.clone()),
+        NetworkPolicy::LoopbackOnly {
+            allow_local_ports: ports.clone()
+        }
+    );
+    assert_eq!(
+        SandboxExecutionMode::Enforce.network_policy(ports),
+        NetworkPolicy::Deny
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_launcher_is_the_one_beside_the_real_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let (install, links) = (root.join("versions/1"), root.join("bin"));
+    for folder in [&install, &links] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let host = install.join("goat2-host");
+    std::fs::write(&host, "program").unwrap();
+    std::os::unix::fs::symlink(&host, links.join("goat2-host")).unwrap();
+    // A launcher beside the link, where an agent can write, does not count.
+    std::fs::write(links.join(LAUNCHER_NAME), "planted").unwrap();
+    assert_eq!(launcher_beside_host(&links.join("goat2-host")), None);
+    let launcher = install.join(LAUNCHER_NAME);
+    std::fs::write(&launcher, "program").unwrap();
+    for exe in [host, links.join("goat2-host")] {
+        assert_eq!(launcher_beside_host(&exe), Some(launcher.clone()));
+    }
 }

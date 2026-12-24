@@ -294,7 +294,10 @@ final class S8PickerTruthTests: XCTestCase {
         let saved = client.recordedComposerConfigurations
         XCTAssertEqual(saved.count, 5)
         XCTAssertEqual(saved[0].effort, .medium)
-        XCTAssertEqual(saved[1].optionSelections, [ProviderOptionSelection(id: "serviceTier", value: .string("fast"))])
+        XCTAssertEqual(saved[1].optionSelections, [
+            ProviderOptionSelection(id: "reasoningEffort", value: .string("medium")),
+            ProviderOptionSelection(id: "serviceTier", value: .string("fast")),
+        ], "the earlier effort choice travels with the speed choice")
         XCTAssertTrue(saved[2].optionSelections.contains(ProviderOptionSelection(id: "contextWindow", value: .string("1m"))))
         XCTAssertEqual(saved[3].runtimeMode, .auto)
         XCTAssertEqual(saved[4].modelID, "claude")

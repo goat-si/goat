@@ -1,5 +1,6 @@
 // Server core archive checks for verify-release-artifacts.ts (mac, linux, windows): the pieces a headless host
-// needs beside goat2-host (rt.releaseServerArchiveEntries: rt.requiredServerArchiveEntries and the Rust Pen 2 node).
+// needs beside goat2-host (rt.releaseServerArchiveEntries: rt.requiredServerArchiveEntries, the Rust Pen 2 node
+// and, on Linux and macOS, the sandbox launcher).
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import * as rt from "./release-types.ts";
@@ -78,6 +79,7 @@ export async function checkServerPieces(params: {
   // Windows herdr-core 0.1.22 ships x64 only (native on x64, Windows 11 ARM64 emulation on arm64).
   hcArchOk = await checkBin(hcRel, platform === "windows" ? "x64" : arch, true);
   for (const penRel of penRels) penArchOk.set(penRel, await checkBin(penRel, arch, true));
+  for (const rel of rt.serverSandboxRelPaths(platform)) await checkBin(rel, arch, true);
   // goat2-pen-rust.exe is a Rust binary like goat2-host.exe: static CRT, the same forbidden hard imports.
   const penRustRel = rt.serverPenRustRelPath(platform);
   if (platform === "windows" && penArchOk.get(penRustRel) === true) {

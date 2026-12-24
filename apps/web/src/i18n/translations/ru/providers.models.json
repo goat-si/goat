@@ -1,0 +1,10 @@
+{
+  "providers.models.afterInstall": "Появятся после установки.",
+  "providers.models.andMore": "{models} и ещё {count}",
+  "providers.models.available": "Доступно",
+  "providers.models.default": "По умолчанию",
+  "providers.models.noneYet": "Модели пока не сообщены.",
+  "providers.models.refresh": "Обновить модели",
+  "providers.models.refreshing": "Обновление…",
+  "providers.models.title": "Модели"
+}

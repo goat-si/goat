@@ -32,6 +32,7 @@ const MAX_KEEP_REASON_CHARS = 256;
 
 export interface ActionTabRecord {
   readonly threadKey: string;
+  readonly origin?: "agent" | "person";
   readonly asleep?: { readonly state: DesktopPreviewTabState } | undefined;
   readonly tabId: string;
   generation: number;
@@ -129,6 +130,7 @@ export function createAutomationActions(ctx: ActionContext): Omit<Pick<Automatio
   scrollAtPoint(ref: AgentTabRef, input: { readonly x: number; readonly y: number; readonly deltaX: number; readonly deltaY: number; readonly frameId?: string }): Promise<{ readonly scrolled: boolean } | AutomationRefusal>;
   scrollOffsetsAtPoint(ref: AgentTabRef, point: { readonly x: number; readonly y: number; readonly frameId?: string }): Promise<{ readonly left: number; readonly top: number } | AutomationRefusal>;
   settleFrame?(ref: AgentTabRef, frameId?: string): Promise<void>;
+  surfaceOf(ref: AgentTabRef): number | null;
 } {
   const readDoc = createDocIdentityReader(ctx.tabs);
   const historyWired = typeof ctx.tabs.mainFrameHistoryEntryId === "function";
@@ -195,11 +197,16 @@ export function createAutomationActions(ctx: ActionContext): Omit<Pick<Automatio
       ...(captured.dpr !== undefined ? { dpr: captured.dpr } : {}),
       ...(captured.pageScaleFactor !== undefined ? { pageScaleFactor: captured.pageScaleFactor } : {}),
       ...(captured.visualViewport !== undefined ? { visualViewport: captured.visualViewport } : {}),
+      ...(captured.source !== undefined ? { source: captured.source } : {}),
       mimeType: captured.mimeType ?? "image/png",
     };
   };
 
   return {
+    surfaceOf: (ref) => {
+      const checked = ctx.live(ref);
+      return "kind" in checked ? null : checked.tab.surfaceGeneration;
+    },
     capturePng,
     captureLiveFrame,
 
@@ -247,6 +254,7 @@ export function createAutomationActions(ctx: ActionContext): Omit<Pick<Automatio
           surfaceGeneration: entry.tab.surfaceGeneration,
           kept: entry.tab.kept,
           ...(entry.tab.keptReason !== undefined ? { keptReason: entry.tab.keptReason } : {}),
+          ...(entry.tab.origin === "person" ? { openedBy: "person" as const } : {}),
           ...popupSummaryMeta(entry.tab, ctx.tabs.getPopup?.(entry.runtimeTabId)),
         };
       });

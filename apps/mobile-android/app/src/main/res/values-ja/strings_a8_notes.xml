@@ -120,23 +120,22 @@
     <string name="a8_notes_toolbar_show_markdown">Markdown を表示</string>
     <string name="a8_notes_toolbar_hide_keyboard">キーボードを隠す</string>
     <string name="a8_notes_open_thread">スレッドを開く</string>
-    <!-- Copy RN does not wrap in gt(); stays English in every locale. -->
     <!-- RN untranslated (NotesRouteScreen.tsx placeholder (not wrapped in gt())) -->
     <string name="a8_notes_path_placeholder">folder/note.md</string>
     <!-- RN untranslated (note-editor-support.ts:13) -->
-    <string name="a8_notes_editor_source_cr">This note uses carriage-return line breaks, so it opens as markdown source.</string>
+    <string name="a8_notes_editor_source_cr">このメモは改行に CR を使用しているため、Markdown ソースとして開きます。</string>
     <!-- RN untranslated (note-editor-support.ts:19) -->
-    <string name="a8_notes_editor_source_mixed">This note mixes Windows and Unix line breaks, so it opens as markdown source.</string>
+    <string name="a8_notes_editor_source_mixed">このメモは Windows と Unix の改行が混在しているため、Markdown ソースとして開きます。</string>
     <!-- RN untranslated (rpc/delivery.ts:10) -->
-    <string name="a8_notes_err_could_not_load">Notes could not be loaded. Try again when connected.</string>
+    <string name="a8_notes_err_could_not_load">メモを読み込めませんでした。接続してからもう一度お試しください。</string>
     <!-- RN untranslated (outbox-controller.ts:198) -->
-    <string name="a8_notes_err_could_not_sync">Note could not sync.</string>
+    <string name="a8_notes_err_could_not_sync">メモを同期できませんでした。</string>
     <!-- RN untranslated (useNoteFiles.ts:132) -->
-    <string name="a8_notes_err_could_not_open_file">Could not open file</string>
+    <string name="a8_notes_err_could_not_open_file">ファイルを開けませんでした</string>
     <!-- RN untranslated (Android multiline editor placeholder (not in RN en.json)) -->
-    <string name="a8_notes_editor_placeholder">Write markdown…</string>
+    <string name="a8_notes_editor_placeholder">Markdown で入力…</string>
     <!-- RN untranslated (Android TalkBack checkbox label (not in RN en.json)) -->
-    <string name="a8_notes_checkbox_checked">Checked: %1$s</string>
+    <string name="a8_notes_checkbox_checked">チェック済み: %1$s</string>
     <!-- RN untranslated (Android TalkBack checkbox label (not in RN en.json)) -->
-    <string name="a8_notes_checkbox_unchecked">Unchecked: %1$s</string>
+    <string name="a8_notes_checkbox_unchecked">未チェック: %1$s</string>
 </resources>

@@ -13,7 +13,7 @@ public struct ConversationFindEntry: Identifiable, Sendable, Equatable, Hashable
 
     public init(message: ThreadMessageItem) {
         self.id = message.id
-        self.text = message.body
+        self.text = message.role == .user ? ThreadUserMessageText.plain(message.body) : message.body
     }
 }
 
@@ -141,7 +141,7 @@ public enum ConversationFindEngine {
         if let cached = plainCache.get(markdown) {
             return cached
         }
-        var text = markdown
+        var text = InlineMarkScanner.strip(markdown)
         text = replacing(text, regex: fenceRegex, with: "")
         // RN's image and link patterns (conversationFindMatches.ts:41-42) as a scan (P19G-03).
         var reads = 0

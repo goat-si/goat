@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
-import { CloudRunRegisterInput, cloudRunUrl, parseCloudRunReference } from "./cloudAgents.ts";
+import { CloudRunRegisterInput, cloudRunUrl, isCloudAgentProvider, parseCloudRunReference } from "./cloudAgents.ts";
 
 const agent = "bc-1a2b3c4d-5e6f-7a8b-9c0d-112233445566";
 
@@ -21,6 +21,21 @@ describe("parseCloudRunReference", () => {
     expect(
       parseCloudRunReference("devinCloud", { url: "https://app.devin.ai/sessions/abc123def456" }),
     ).toMatchObject({ ok: true, externalId: "abc123def456" });
+    for (const id of ["cse_ABCdef12345", "cshk_ABCdef12345"]) {
+      const url = `https://claude.ai/code/${id}`;
+      expect(parseCloudRunReference("claudeCloud", { url })).toEqual({ ok: true, externalId: id, url });
+    }
+    const task = "task_e_68ab12cd34ef";
+    const url = `https://chatgpt.com/codex/tasks/${task}`;
+    expect(parseCloudRunReference("codexCloud", { url })).toEqual({ ok: true, externalId: task, url });
+  });
+
+  it("refuses providers whose run page is not confirmed", () => {
+    for (const provider of ["grokCloud", "antigravityCloud"] as const) {
+      expect(isCloudAgentProvider(provider)).toBe(true);
+      expect(parseCloudRunReference(provider, { externalId: agent }).ok).toBe(false);
+      expect(parseCloudRunReference(provider, { url: `https://cursor.com/agents/${agent}` }).ok).toBe(false);
+    }
   });
 
   it.each([
@@ -43,6 +58,8 @@ describe("parseCloudRunReference", () => {
       false,
     );
     expect(parseCloudRunReference("claudeCloud", { externalId: agent }).ok).toBe(false);
+    expect(parseCloudRunReference("claudeCloud", { externalId: "cse_../../etc" }).ok).toBe(false);
+    expect(parseCloudRunReference("codexCloud", { externalId: "cse_ABCdef12345" }).ok).toBe(false);
     expect(parseCloudRunReference("cursorCloud", { externalId: "bc-../../etc" }).ok).toBe(false);
     expect(
       parseCloudRunReference("cursorCloud", {

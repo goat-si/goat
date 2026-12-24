@@ -127,7 +127,9 @@ pub(crate) fn render_block(
                 }
             }
             Kind::ThematicBreak => NodeKind::ThematicBreak,
-            Kind::Document => unreachable!("the document is not a block"),
+            Kind::Document | Kind::HtmlBlock | Kind::ArtifactDirective | Kind::Footnote => {
+                unreachable!("not a block of the feed dialect")
+            }
         };
         out.push(BlockNode {
             parent,

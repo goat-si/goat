@@ -1,7 +1,6 @@
 // Part 13 P13-0 visit-only TypeScript AST scanners (no oxlint dependency), wired into scripts/lib/ratchets.ts:
 // store subscriptions that re-render on any change of a whole store or collection, strings built with += in a loop
-// (Hermes copies the whole string each time), Enter-key handlers in DOM code with no IME composition guard, and
-// import() of native mobile modules outside the reviewed lazy-load list (scripts/mobile-lazy-import-allowlist.json).
+// (some engines copy the whole string each time), and Enter-key handlers in DOM code with no IME composition guard.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,7 +17,6 @@ export const PERF_SAFETY_RATCHET_IDS = [
   "loop-string-concat",
   "ime-enter-guard-missing",
   "form-ime-submit-guard-missing",
-  "mobile-unsafe-dynamic-imports",
 ] as const;
 
 export type PerfSafetyRatchetId = (typeof PERF_SAFETY_RATCHET_IDS)[number];
@@ -34,39 +32,17 @@ export const PERF_SAFETY_DESCRIPTIONS: Readonly<Record<PerfSafetyRatchetId, stri
     "Enter key checks (key/code Enter or NumpadEnter, keyCode 13) in DOM code with no isImeComposingEvent, isComposing or keyCode 229 guard on the same event in their function chain",
   "form-ime-submit-guard-missing":
     "<form onSubmit> elements in DOM code without the IME form props (useImeSafeFormProps / createImeSafeFormProps from ui-state/imeForm, not overridden by a later key, composition, blur or pointer handler): a form submits on Enter by itself, also on the Enter that ends an IME composition (#5660)",
-  "mobile-unsafe-dynamic-imports":
-    "import() of react-native, expo, @expo, @react-native, react-native-* or @goat/mobile modules in mobile and package code beyond scripts/mobile-lazy-import-allowlist.json; any import, re-export or require of apps/mobile/src/native/lazy/ outside lazyNativeModules.ts, and bridges other than one export * from an expo or @goat/mobile package",
 };
 
-export interface MobileLazyImportEntry {
-  readonly file: string;
-  readonly specifier: string;
-  readonly count: number;
-  readonly reason: string;
-}
-
-/** Reviewed lazy native imports; the list only shrinks (scripts/check-frontend-layers.py --changed). */
-export const MOBILE_LAZY_IMPORT_ALLOWLIST_FILE = "scripts/mobile-lazy-import-allowlist.json";
-export const MOBILE_LAZY_IMPORTS: readonly MobileLazyImportEntry[] = (
-  JSON.parse(
-    NodeFS.readFileSync(
-      NodePath.join(NodePath.dirname(fileURLToPath(import.meta.url)), "../..", MOBILE_LAZY_IMPORT_ALLOWLIST_FILE),
-      "utf8",
-    ),
-  ) as { entries: MobileLazyImportEntry[] }
-).entries;
-
-/** Production app and package source: apps/<app>/src, an app's root index, apps/mobile/modules and packages/<pkg>/src, no tests. */
+/** Production app and package source: apps/<app>/src, an app's root index and packages/<pkg>/src, no tests. */
 export function isPerfSafetySource(filePath: string): boolean {
   const file = normalizeRepoPath(filePath);
   return (
-    /^(?:apps\/[^/]+\/src\/|apps\/[^/]+\/index\.[cm]?[jt]sx?$|apps\/mobile\/modules\/|packages\/[^/]+\/src\/)/u.test(file) &&
+    /^(?:apps\/[^/]+\/src\/|apps\/[^/]+\/index\.[cm]?[jt]sx?$|packages\/[^/]+\/src\/)/u.test(file) &&
     CODE_FILE_PATTERN.test(file) && !DECLARATION_FILE_PATTERN.test(file) && !isTestCode(file) &&
     !GENERATED_PATTERN.test(file) && !IGNORED_DIRS_PATTERN.test(file)
   );
 }
-
-const isMobile = (file: string) => file.startsWith("apps/mobile/");
 
 function unwrap(node: ts.Expression): ts.Expression {
   let current = node;
@@ -215,13 +191,7 @@ export interface HotMapContextReader {
  * else are findings. The list is exact: an entry whose file is gone, whose hook no longer reads context or that allows more
  * calls than the file has is a finding (`hotMapContextReaderStaleFindings`). Never list a hook whose context value changes.
  */
-export const HOT_MAP_CONTEXT_READERS: Readonly<Record<string, readonly HotMapContextReader[]>> = {
-  "apps/mobile/src/features/threads/existing-thread-settings-route.tsx": [{
-    hook: "useExistingThreadSettingsRouteStore",
-    count: 2,
-    reason: "reads the route store object its provider creates once with useState; the session subscription is the useSyncExternalStore(store.subscribe, store.getSession) beside it, and the presentation hook reads only its stable actions",
-  }],
-};
+export const HOT_MAP_CONTEXT_READERS: Readonly<Record<string, readonly HotMapContextReader[]>> = {};
 
 /** React's use(X) / useContext(X) (by the names this file imports them under from "react") of a context this file creates. */
 function isContextCall(node: ts.Expression | undefined, react: ReactContextNames): boolean {
@@ -537,120 +507,23 @@ function formImeFindings(file: string, source: ts.SourceFile, lineOf: (node: ts.
   return findings;
 }
 
-// mobile-unsafe-dynamic-imports -------------------------------------------------------------------------------------
-const NATIVE_SPECIFIER = /^(?:react-native(?:$|[/-])|expo(?:$|[/-])|@expo(?:$|\/)|@react-native(?:$|[/-])|@goat\/mobile(?:$|[/-]))/u;
-/** The one module that may load the bridges, and the bridges: each is one `export * from` an expo or app package. */
-export const LAZY_NATIVE_LOADER = "apps/mobile/src/native/lazyNativeModules.ts";
-export const LAZY_NATIVE_BRIDGES = "apps/mobile/src/native/lazy/";
-/**
- * What a bridge may re-export: Expo and app packages, ESM builds with plain exports. Metro compiles `export *` into a
- * read of every export, so a CommonJS package with getters (react-native's PushNotificationIOS) would throw in Release.
- */
-const BRIDGEABLE_SPECIFIER = /^(?:expo(?:$|[/-])|@expo\/|@goat\/mobile(?:$|[/-]))/u;
-
-/** The native module an import() loads (a template literal's leading text for import(`expo-${x}`)), or null. */
-function nativeImportSpecifier(node: ts.Node): string | null {
-  if (!ts.isCallExpression(node) || node.expression.kind !== ts.SyntaxKind.ImportKeyword) return null;
-  const arg = node.arguments[0];
-  const text = !arg ? null : ts.isStringLiteralLike(arg) ? arg.text : ts.isTemplateExpression(arg) ? arg.head.text : null;
-  return text !== null && NATIVE_SPECIFIER.test(text) ? text : null;
-}
-
-function nativeImports(source: ts.SourceFile): ts.CallExpression[] {
-  const out: ts.CallExpression[] = [];
-  const visit = (node: ts.Node): void => {
-    if (nativeImportSpecifier(node) !== null) out.push(node as ts.CallExpression);
-    ts.forEachChild(node, visit);
-  };
-  visit(source);
-  return out;
-}
-
-/** The fixed leading text of a module specifier: a literal, a template's head or the left end of a + chain. */
-function specifierHead(arg: ts.Expression | undefined): { readonly text: string; readonly computed: boolean } | null {
-  if (!arg) return null;
-  if (ts.isStringLiteralLike(arg)) return { text: arg.text, computed: false };
-  if (ts.isTemplateExpression(arg)) return { text: arg.head.text, computed: true };
-  if (ts.isParenthesizedExpression(arg)) return specifierHead(arg.expression);
-  if (ts.isBinaryExpression(arg) && arg.operatorToken.kind === ts.SyntaxKind.PlusToken) {
-    const left = specifierHead(arg.left);
-    return left && { text: left.text, computed: true };
-  }
-  return null;
-}
-
-/** True when the specifier, relative to `file`, lands in the bridge folder or, being computed, could. */
-function reachesLazyBridges(file: string, head: { readonly text: string; readonly computed: boolean }): boolean {
-  if (!head.text.startsWith(".")) return false;
-  const target = NodePath.posix.normalize(NodePath.posix.join(NodePath.posix.dirname(file), head.text));
-  const dir = target.endsWith("/") ? target : `${target}/`;
-  return dir.startsWith(LAZY_NATIVE_BRIDGES) || (head.computed && LAZY_NATIVE_BRIDGES.startsWith(target));
-}
-
-/** Value imports, re-exports, require() and import() in `file` that reach a bridge (each would load a native module). */
-function lazyBridgeReaches(file: string, node: ts.Node): string | null {
-  let head: ReturnType<typeof specifierHead> = null;
-  if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) head = specifierHead(node.arguments[0]);
-  else if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "require") head = specifierHead(node.arguments[0]);
-  else if (ts.isImportDeclaration(node) && !node.importClause?.isTypeOnly) head = specifierHead(node.moduleSpecifier);
-  else if (ts.isExportDeclaration(node) && !node.isTypeOnly && node.moduleSpecifier) head = specifierHead(node.moduleSpecifier);
-  return head !== null && reachesLazyBridges(file, head) ? head.text : null;
-}
-
-/** Statements of a bridge past its one `export * from "<expo or app package>"`. */
-function bridgeStrayStatements(source: ts.SourceFile): ts.Statement[] {
-  return source.statements.filter(
-    (statement, index) =>
-      index > 0 ||
-      !(
-        ts.isExportDeclaration(statement) &&
-        !statement.isTypeOnly &&
-        statement.exportClause === undefined &&
-        statement.moduleSpecifier !== undefined &&
-        ts.isStringLiteral(statement.moduleSpecifier) &&
-        BRIDGEABLE_SPECIFIER.test(statement.moduleSpecifier.text)
-      ),
-  );
-}
-
 function parse(file: string, text: string): ts.SourceFile {
   return ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindFor(file));
-}
-
-/** Allowlist entries that allow more lazy imports than their file still has (or whose file is gone). */
-export function mobileLazyImportStaleFindings(
-  entries: readonly MobileLazyImportEntry[],
-  read: (file: string) => string | undefined,
-): RatchetFinding[] {
-  const findings: RatchetFinding[] = [];
-  for (const entry of entries) {
-    const text = read(entry.file);
-    const found = text === undefined ? 0 : nativeImports(parse(entry.file, text)).filter((node) => nativeImportSpecifier(node) === entry.specifier).length;
-    if (found < entry.count) {
-      const now = text === undefined ? "the file is gone" : `the file has ${found}`;
-      findings.push({ ratchet: "mobile-unsafe-dynamic-imports", file: entry.file, line: 1, detail: `${MOBILE_LAZY_IMPORT_ALLOWLIST_FILE} allows ${entry.count} import("${entry.specifier}"), ${now}: lower or remove the entry` });
-    }
-  }
-  return findings;
 }
 
 // One parse per file, only when a cheap text test says a rule could apply.
 export function perfSafetyFindings(
   filePath: string,
   text: string,
-  lazyImports: readonly MobileLazyImportEntry[] = MOBILE_LAZY_IMPORTS,
   contextReaders: Readonly<Record<string, readonly HotMapContextReader[]>> = HOT_MAP_CONTEXT_READERS,
 ): RatchetFinding[] {
   const file = normalizeRepoPath(filePath);
   if (!isPerfSafetySource(file)) return [];
   const wantStores = /\buse[A-Z]\w*Store\s*\(/u.test(text);
   const wantConcat = text.includes("+=") || /\b([A-Za-z_$][\w$]*)\s*=\s*\1\s*(?:\+|\.concat\()/u.test(text);
-  const wantEnter = !isMobile(file) && (/Enter["'`]/u.test(text) || /\b(?:keyCode|which)\b/u.test(text));
-  const wantForms = !isMobile(file) && /<form\b/u.test(text);
-  const isBridge = file.startsWith(LAZY_NATIVE_BRIDGES);
-  const wantNative =
-    isBridge || ((isMobile(file) || file.startsWith("packages/")) && (/\bimport\s*\(/u.test(text) || (isMobile(file) && text.includes("lazy"))));
-  if (!wantStores && !wantConcat && !wantEnter && !wantForms && !wantNative) return [];
+  const wantEnter = /Enter["'`]/u.test(text) || /\b(?:keyCode|which)\b/u.test(text);
+  const wantForms = /<form\b/u.test(text);
+  if (!wantStores && !wantConcat && !wantEnter && !wantForms) return [];
   const source = parse(file, text);
   const lineOf = (node: ts.Node) => source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
   const findings: RatchetFinding[] = [];
@@ -673,38 +546,12 @@ export function perfSafetyFindings(
   if (wantConcat) findings.push(...loopStringConcatFindings(file, source, lineOf));
   if (wantEnter) findings.push(...imeEnterFindings(file, source, lineOf));
   if (wantForms) findings.push(...formImeFindings(file, source, lineOf));
-  if (wantNative) {
-    const remaining = new Map(lazyImports.filter((entry) => entry.file === file).map((entry) => [entry.specifier, entry.count]));
-    for (const node of nativeImports(source)) {
-      const specifier = nativeImportSpecifier(node) ?? "";
-      const left = remaining.get(specifier) ?? 0;
-      if (left > 0) {
-        remaining.set(specifier, left - 1);
-        continue;
-      }
-      findings.push({ ratchet: "mobile-unsafe-dynamic-imports", file, line: lineOf(node), detail: `import("${specifier}")` });
-    }
-    if (file !== LAZY_NATIVE_LOADER) {
-      const visit = (node: ts.Node): void => {
-        const bridge = lazyBridgeReaches(file, node);
-        if (bridge !== null) findings.push({ ratchet: "mobile-unsafe-dynamic-imports", file, line: lineOf(node), detail: `"${bridge}" loads a native bridge outside ${LAZY_NATIVE_LOADER}` });
-        ts.forEachChild(node, visit);
-      };
-      visit(source);
-    }
-    if (isBridge) {
-      for (const statement of bridgeStrayStatements(source)) {
-        findings.push({ ratchet: "mobile-unsafe-dynamic-imports", file, line: lineOf(statement), detail: "a native bridge holds one export * from an expo or @goat/mobile package" });
-      }
-    }
-  }
   return findings;
 }
 
-
 /**
  * The lifted v1 package files sit outside the code budget (scripts/lifted-v1-package-files.json), not outside these
- * scanners: client-runtime runs on Hermes too. Every listed file not already scanned is read here.
+ * scanners. Every listed file not already scanned is read here.
  */
 export function liftedPerfSafetyFindings(
   listed: Iterable<string>,

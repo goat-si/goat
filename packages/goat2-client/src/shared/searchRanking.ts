@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-core/src/composer_subagent/composer_scoring.rs
 // Moved from packages/v1 shared (Cut 2B): query normalizing and match scoring shared by pickers on the web and phone.
 export type RankedSearchResult<T> = {
   item: T;

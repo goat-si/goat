@@ -15,6 +15,7 @@ private final class AttributedMarkdownLRUCache: @unchecked Sendable {
         let focus: GoatHexColor
         let groupedCard: GoatHexColor
         let mdCodeBg: GoatHexColor
+        let marks: GoatMarkKey
         /// The font itself: its description names neither its size nor its weight.
         let font: Font
         let baseColorKey: String
@@ -95,6 +96,7 @@ public enum ThreadInlineMarkdownRenderer {
         attributedCache.trimMemory()
         RustRichMarkdownBridge.trimMemory()
         ThreadMarkdownLinkIcons.trimMemory()
+        NativeInlineMath.trimMemory()
     }
 
     /// Posted when a `goat-thread://` reference is tapped without an explicit SwiftUI closure,
@@ -119,6 +121,7 @@ public enum ThreadInlineMarkdownRenderer {
             focus: palette.focus,
             groupedCard: palette.groupedCard,
             mdCodeBg: ThreadRNFeedStyle.mdCodeBg(for: palette),
+            marks: GoatMarkKey(palette),
             font: baseFont,
             baseColorKey: baseColor.map { String(describing: $0) } ?? "default",
             codeBgKey: inlineCodeBackground.map { String(describing: $0) } ?? "default",
@@ -128,9 +131,10 @@ public enum ThreadInlineMarkdownRenderer {
         if let cached = attributedCache.get(key) {
             return cached
         }
-        let spans = RustRichMarkdownBridge.parseInlineSpansCached(source)
+        let parsed = RustRichMarkdownBridge.parseInlineTextCached(source)
         let built = attributedString(
-            from: spans,
+            from: parsed.spans,
+            styles: parsed.styles,
             palette: palette,
             baseFont: baseFont,
             baseColor: baseColor,
@@ -145,6 +149,7 @@ public enum ThreadInlineMarkdownRenderer {
     /// Builds `AttributedString` directly from already-parsed spans so views never parse a block more than once.
     public static func attributedString(
         from spans: [MarkdownInlineSpan],
+        styles: MarkdownSpanStyles = [:],
         palette: GoatColorPalette,
         baseFont: Font = ThreadRNFeedStyle.bodyFont,
         baseColor: Color? = nil,
@@ -156,52 +161,57 @@ public enum ThreadInlineMarkdownRenderer {
         let resolvedCodeBg = inlineCodeBackground ?? ThreadRNFeedStyle.mdCodeBg(for: palette).color
         var result = AttributedString()
 
-        for span in spans {
+        for (index, span) in spans.enumerated() {
+            let mark = styles[index].flatMap(InlineMark.init(styleBits:))
+            let baseFont = mark.flatMap(palette.look)?.isBold == true ? baseFont.weight(.semibold) : baseFont
+            func append(_ part: AttributedString) { result.append(mark?.applied(to: part, palette: palette) ?? part) }
             switch span {
             case .text(let value):
                 var part = AttributedString(value)
                 part.font = baseFont
                 part.foregroundColor = resolvedBaseColor
-                result.append(part)
+                append(part)
 
             case .bold(let value):
                 var part = AttributedString(value)
                 part.font = baseFont.weight(.semibold)
                 part.foregroundColor = resolvedBaseColor
-                result.append(part)
+                append(part)
 
             case .italic(let value):
                 var part = AttributedString(value)
                 part.font = baseFont.italic()
                 part.foregroundColor = resolvedBaseColor
-                result.append(part)
+                append(part)
 
             case .boldItalic(let value):
                 var part = AttributedString(value)
                 part.font = baseFont.weight(.semibold).italic()
                 part.foregroundColor = resolvedBaseColor
-                result.append(part)
+                append(part)
 
             case .strikethrough(let value):
                 var part = AttributedString(value)
                 part.font = baseFont
                 part.foregroundColor = palette.foregroundMuted.color
                 part.strikethroughStyle = .single
-                result.append(part)
+                append(part)
 
             case .inlineCode(let value):
                 var part = AttributedString(value)
                 part.font = ThreadRNFeedStyle.inlineCodeFont
                 part.foregroundColor = palette.foreground.color
                 part.backgroundColor = resolvedCodeBg
-                result.append(part)
+                if canOpenFeedFile { part.link = ThreadInlineCodePath.href(value).flatMap(URL.init(string:)) }
+                append(part)
 
             case .inlineMath(let value):
+                // SwiftUI draws no images from an attributed string, so this is the source. text(from:) sets the formula.
                 var part = AttributedString("\u{00A0}\(value)\u{00A0}")
                 part.font = ThreadRNFeedStyle.inlineCodeFont
                 part.foregroundColor = palette.foreground.color
                 part.backgroundColor = resolvedCodeBg
-                result.append(part)
+                append(part)
 
             case .link(let label, let urlString), .boldLink(let label, let urlString):
                 let isBoldLink: Bool = if case .boldLink = span { true } else { false }
@@ -227,7 +237,7 @@ public enum ThreadInlineMarkdownRenderer {
                     if let url = URL(string: urlString) {
                         part.link = url
                     }
-                    result.append(part)
+                    append(part)
                 } else {
                     var part = AttributedString(label)
                     part.font = isBoldLink ? baseFont.weight(.semibold) : baseFont
@@ -236,7 +246,7 @@ public enum ThreadInlineMarkdownRenderer {
                     if !inertFile, let url = URL(string: urlString) {
                         part.link = url
                     }
-                    result.append(part)
+                    append(part)
                 }
 
             case .threadReference(let label, let urlString):
@@ -248,12 +258,67 @@ public enum ThreadInlineMarkdownRenderer {
                 if let url = URL(string: urlString) {
                     part.link = url
                 }
-                result.append(part)
+                append(part)
             }
         }
 
         return result
     }
+
+    /// The spans as SwiftUI text with their formulas set. A formula that cannot be set shows its source.
+    static func text(
+        from spans: [MarkdownInlineSpan],
+        palette: GoatColorPalette,
+        baseFont: Font,
+        baseSize: CGFloat,
+        baseColor: Color,
+        inlineCodeBackground: Color? = nil,
+        maximumWidth: CGFloat = NativeInlineMath.defaultMaximumWidth,
+        canOpenFeedFile: Bool = true,
+        canOpenFeedMedia: Bool = false
+    ) -> Text {
+        var result = Text(verbatim: "")
+        var pending: [MarkdownInlineSpan] = []
+        func flush() {
+            guard !pending.isEmpty else { return }
+            result = result + Text(attributedString(
+                from: pending, palette: palette, baseFont: baseFont, baseColor: baseColor, inlineCodeBackground: inlineCodeBackground,
+                canOpenFeedFile: canOpenFeedFile, canOpenFeedMedia: canOpenFeedMedia
+            ))
+            pending.removeAll()
+        }
+        for span in spans {
+            if case .inlineMath(let latex) = span,
+               let formula = NativeInlineMath.text(latex, size: baseSize, color: baseColor, maximumWidth: maximumWidth) {
+                flush()
+                result = result + formula
+            } else {
+                pending.append(span)
+            }
+        }
+        flush()
+        return result
+    }
+
+    /// The size and weight of a system font, which SwiftUI does not tell. Any other font counts as body text.
+    static func systemFontSpec(of font: Font) -> ThreadSelectableFontSpec {
+        systemFontSpecs[font] ?? ThreadSelectableFontSpec(size: ThreadRNFeedStyle.bodyFontSize, bold: false)
+    }
+
+    /// Every half point the feed can use (GoatDynamicTypeMetrics.pointSize).
+    private static let systemFontSpecs: [Font: ThreadSelectableFontSpec] = {
+        var specs: [Font: ThreadSelectableFontSpec] = [:]
+        for half in 16...160 {
+            let size = CGFloat(half) / 2
+            specs[.system(size: size)] = ThreadSelectableFontSpec(size: size, bold: false)
+            for weight in [Font.Weight.regular, .medium, .semibold, .bold] {
+                let spec = ThreadSelectableFontSpec(size: size, bold: weight == .bold, isSemibold: weight == .semibold)
+                specs[.system(size: size, weight: weight)] = spec
+                specs[.system(size: size, weight: weight, design: .default)] = spec
+            }
+        }
+        return specs
+    }()
 
     /// Extracts a target thread identifier from an internal `goat-thread://` URL
     /// (e.g. `goat-thread://v1/thr_abc` -> `"thr_abc"`, `goat-thread://thr_abc` -> `"thr_abc"`).
@@ -294,6 +359,15 @@ public enum ThreadInlineMarkdownRenderer {
         }
         if scheme == "http" || scheme == "https" || scheme == "mailto" {
             return .fallbackToSystemURL(url)
+        }
+        // The shared classifier decides about links into the app and sent mentions. It blocks pairing, sign-in and approvals.
+        if scheme == "thread" || GoatAppLink.isAppLink(url) {
+            switch RustRichMarkdownBridge.classifyMarkdownLink(url.absoluteString) {
+            case .thread(let threadID):
+                return URL(string: RustRichMarkdownBridge.threadReferenceURL(threadID)).map { resolveOpenURL($0, handler: handler) } ?? .discarded
+            case .context: return .fallbackToSystemURL(url)
+            default: return .discarded
+            }
         }
         return .discarded
     }
@@ -446,16 +520,19 @@ struct ThreadInlineProseView: View {
             }
         } else if let selectable = selectableProse(spans) {
             selectable
+        } else if let formulas = formulaProse(spans) {
+            formulas
         } else if ThreadMarkdownInlineAttachments.spansRequireInlineSwiftUIIcons(
             spans,
             canOpenFeedFile: openFeedFile != nil,
             canOpenFeedMedia: workspaceMediaLoader != nil
         ) {
-            // Mixed prose + inline thread ref / source-control link / file chip icons
+            // Mixed prose + formula / inline thread ref / source-control link / file chip icons
             ThreadMarkdownInlineAttachments.buildSwiftUIInlineTextWithIcons(
                 from: spans,
                 palette: palette,
                 baseFont: baseFont,
+                baseSize: ThreadInlineMarkdownRenderer.systemFontSpec(of: baseFont).size,
                 baseColor: baseColor,
                 inlineCodeBackground: resolvedInlineCodeBackground,
                 chipBackground: insideBorderedSurface ? palette.card.color : palette.groupedCard.color,
@@ -535,6 +612,19 @@ struct ThreadInlineProseView: View {
         #endif
     }
 
+    /// Text with formulas and no links, such as a fold's summary. It takes no touches, so the button around it still works.
+    private func formulaProse(_ spans: [MarkdownInlineSpan]) -> AnyView? {
+        #if canImport(UIKit)
+        guard !staticRendering, NativeInlineMath.isSet(in: spans), !spans.contains(where: \.isLink) else { return nil }
+        return AnyView(NativeInlineMathProse(
+            spans: spans, font: ThreadInlineMarkdownRenderer.systemFontSpec(of: baseFont), baseColor: baseColor,
+            inlineCodeBackground: resolvedInlineCodeBackground, lineSpacing: lineSpacing, canOpenFeedFile: false, takesTouches: false
+        ))
+        #else
+        return nil
+        #endif
+    }
+
     /// RN's link menu actions (useThreadFeedMarkdown.tsx:326-380): open the thread or file as a tap does, or copy.
     private func performLinkAction(_ action: ThreadFeedLinkMenu.Action) {
         switch action {
@@ -558,11 +648,14 @@ struct ThreadInlineProseView: View {
 
     private enum LinkRoute { case handled, discarded, system }
 
+    /// The screen's own handler takes web links, such as one that opens pull requests in the app. `.systemAction` would skip it.
     private func handleOpenURL(_ url: URL) -> OpenURLAction.Result {
         switch routeLink(url) {
-        case .handled: .handled
-        case .discarded: .discarded
-        case .system: .systemAction
+        case .handled: return .handled
+        case .discarded: return .discarded
+        case .system:
+            parentOpenURL(url)
+            return .handled
         }
     }
 
@@ -645,5 +738,14 @@ private struct ThreadProseMediaPreview: ViewModifier {
             isPresented: Binding(get: { item != nil }, set: { if !$0 { item = nil } }),
             items: item.map { [$0] } ?? [], index: 0, loader: loader
         )
+    }
+}
+
+private extension MarkdownInlineSpan {
+    var isLink: Bool {
+        switch self {
+        case .link, .boldLink, .threadReference: true
+        default: false
+        }
     }
 }

@@ -406,6 +406,10 @@ describe("Settings › Appearance", () => {
     expect(document.documentElement.style.getPropertyValue("--goat2-ink")).toBe("#15171b");
     expect(document.documentElement.style.getPropertyValue("--goat2-accent-blue")).toBe("#126847");
     expect(document.documentElement.style.getPropertyValue("--goat2-focus-ring")).toBe("#126847");
+    expect(document.documentElement.style.getPropertyValue("--fg-link")).toBe("#126847");
+    expect(document.documentElement.style.getPropertyValue("--signal-unread")).toBe("#126847");
+    // Needs you keeps its own colour in every palette (DESIGN.md 2.2).
+    expect(document.documentElement.style.getPropertyValue("--signal-needs")).toBe("#9a4708");
     expect(localStorage.getItem(ACTIVE_THEME_PALETTE_STORAGE_KEY)).toBe("grove");
 
     const resetBtn = container.querySelector<HTMLButtonElement>(

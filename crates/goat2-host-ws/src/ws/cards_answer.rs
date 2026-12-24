@@ -290,6 +290,20 @@ pub(super) async fn cards_answer(
             );
         }
     }
+    // An unread briefing or a waiting draft: a client that connects shows it at once. With neither
+    // nothing is sent, so an empty start costs no byte.
+    if let Some(status) = host
+        .proactive_status()
+        .filter(|s| s.unread_briefings > 0 || s.pending_drafts > 0)
+    {
+        send(
+            tx,
+            HostFrame::ProactiveChanged {
+                sub_id: sub_id.to_owned(),
+                status: Box::new((*status).clone()),
+            },
+        );
+    }
     // The store's cursor, read under its lock: the answer covers every change up to it, a
     // deletion included. The newest card's seq would sit below a later deletion, and every
     // answer for that cursor would be a reset.

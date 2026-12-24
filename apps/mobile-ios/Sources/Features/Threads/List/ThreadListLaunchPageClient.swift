@@ -663,10 +663,10 @@ extension ThreadsViewModel {
     }
 }
 
-// MARK: - Subtle Indented Loading / Syncing / Retry Row Under Expanded Launch Groups
+// MARK: - Loading, syncing and retry line under an open launch fold
 
-/// Recessed-precision indented status row shown beneath an expanded `v N threads` pill while
-/// nested child threads are fetching/syncing or when a retry is available (never an empty void).
+/// Status line under an open launch fold while its threads are fetched, or when they can be asked for again, so the
+/// fold is never open over nothing. It sits where "+N more" does.
 struct ThreadLaunchGroupStatusRowView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
@@ -674,54 +674,35 @@ struct ThreadLaunchGroupStatusRowView: View {
     let state: ThreadListLaunchStatusState
     let onRetry: () -> Void
 
-    private var clampedDepth: Int {
-        min(max(depth, 0), LaunchFoldConstants.maxIndent)
-    }
-
     var body: some View {
         let isKo = GoatL10n.isKoreanLocale(GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
         Group {
             switch state {
             case .loading, .syncing:
-                HStack(spacing: 0) {
-                    LaunchIndentGuideView(depth: clampedDepth + 1)
-                    HStack(spacing: 6) {
-                        ProgressView()
-                            .controlSize(.mini)
-                            .tint(palette.foregroundMuted.color)
-                        Text(state == .loading
-                             ? (isKo ? "스레드 불러오는 중…" : "Loading threads…")
-                             : (isKo ? "스레드 동기화 중…" : "Syncing threads…"))
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(palette.foregroundMuted.color)
-                            .lineLimit(1)
-                    }
-                    .padding(.leading, 4)
-                    Spacer(minLength: 0)
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(palette.foregroundMuted.color)
+                    Text(state == .loading
+                         ? (isKo ? "스레드 불러오는 중…" : "Loading threads…")
+                         : (isKo ? "스레드 동기화 중…" : "Syncing threads…"))
+                        .lineLimit(1)
                 }
-                .padding(.horizontal, 20)
-                .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                .launchFoldLine(depth: depth, inset: ThreadLaunchMoreRowView.inset)
             case .failed:
                 Button(action: onRetry) {
-                    HStack(spacing: 0) {
-                        LaunchIndentGuideView(depth: clampedDepth + 1)
-                        HStack(spacing: 6) {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.caption2.weight(.semibold))
-                            Text(isKo ? "스레드를 불러오지 못했습니다 · 다시 시도" : "Couldn't load threads · Retry")
-                                .font(.caption.weight(.medium))
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(palette.foregroundMuted.color)
-                        .padding(.leading, 4)
-                        Spacer(minLength: 0)
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(isKo ? "스레드를 불러오지 못했습니다 · 다시 시도" : "Couldn't load threads · Retry")
+                            .lineLimit(1)
                     }
-                    .padding(.horizontal, 20)
-                    .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
-                    .contentShape(Rectangle())
+                    .launchFoldLine(depth: depth, inset: ThreadLaunchMoreRowView.inset)
                 }
                 .buttonStyle(.plain)
             }
         }
+        .agentText(size: 12, relativeTo: .caption)
+        .foregroundStyle(palette.foregroundMuted.color)
     }
 }

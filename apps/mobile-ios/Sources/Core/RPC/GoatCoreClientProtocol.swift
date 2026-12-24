@@ -66,6 +66,15 @@ public protocol GoatCoreClientProtocol: Sendable, GoatCoreNewTaskClient, GoatCor
         configuration: ComposerConfiguration?,
         dispatchMode: ComposerDispatchMode
     ) async throws -> ComposerDispatchResult
+    /// The same with the ID the message leaves with, so its sender finds it again in the thread's log.
+    func dispatchMessage(
+        threadID: String,
+        text: String,
+        attachments: [ComposerAttachmentItem],
+        configuration: ComposerConfiguration?,
+        dispatchMode: ComposerDispatchMode,
+        clientRequestID: String
+    ) async throws -> ComposerDispatchResult
     /// Continues a resumable run or releases a held queue (RN `resume-thread.ts:70-108`).
     func resumeThread(threadID: String) async throws -> ThreadDetailSnapshot
     /// Forks or reuses the thread's side chat child, starts the prompt there and returns the child
@@ -304,6 +313,8 @@ public protocol GoatCoreClientProtocol: Sendable, GoatCoreNewTaskClient, GoatCor
     func logoutProviderAuth(environmentID: String, instanceID: String) async throws -> SettingsProviderAuthState
     func removeProviderAuthMethod(environmentID: String, instanceID: String, methodID: String) async throws -> SettingsProviderAuthState
     func mutateProviderInstance(environmentID: String, mutation: SettingsProviderInstanceMutation) async throws -> SettingsProviderEnvironment
+    /// Keeps the account's colour on this phone; nil goes back to the default one.
+    func setProviderAccountAccent(environmentID: String, instanceID: String, accentColor: String?) async throws
     func refreshProviderStatus(environmentID: String, instanceID: String, fresh: Bool, refreshModels: Bool) async throws -> SettingsProviderEnvironment
     // Scheduled tasks (Settings lane).
     func loadScheduledTasks(environmentID: String) async throws -> GoatScheduledTasksResult
@@ -335,6 +346,16 @@ public extension GoatCoreClientProtocol {
         }
         let message = try await sendMessage(threadID: threadID, text: text, attachments: attachments, configuration: configuration)
         return ComposerDispatchResult(message: message, runState: .idle)
+    }
+
+    /// Clients that make the ID themselves.
+    func dispatchMessage(
+        threadID: String, text: String, attachments: [ComposerAttachmentItem], configuration: ComposerConfiguration?,
+        dispatchMode: ComposerDispatchMode, clientRequestID: String
+    ) async throws -> ComposerDispatchResult {
+        try await dispatchMessage(
+            threadID: threadID, text: text, attachments: attachments, configuration: configuration, dispatchMode: dispatchMode
+        )
     }
 
     func resumeThread(threadID: String) async throws -> ThreadDetailSnapshot {

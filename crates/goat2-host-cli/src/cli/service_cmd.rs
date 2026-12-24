@@ -377,7 +377,12 @@ fn resolve_host_bin_with(
     ))
 }
 
-fn resolve_host_bin(explicit: Option<&Path>) -> Result<PathBuf, CliOutcome> {
+/// The `goat2-host` beside this command, or the one `GOAT2_HOST_BIN` names.
+pub(super) fn installed_host_bin() -> Option<PathBuf> {
+    resolve_host_bin(None).ok()
+}
+
+pub(super) fn resolve_host_bin(explicit: Option<&Path>) -> Result<PathBuf, CliOutcome> {
     let env_override = std::env::var_os("GOAT2_HOST_BIN")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);

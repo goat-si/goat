@@ -31,10 +31,12 @@ import si.goat.mobile.designsystem.components.GoatFilterPill
 import si.goat.mobile.designsystem.components.GoatLibraryRow
 import si.goat.mobile.designsystem.components.GoatLibrarySectionHeader
 import si.goat.mobile.designsystem.components.GoatLibrarySheet
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /** RN features/goat-bot/MobileBotLibrary.tsx:41-213. */
 @Composable
 internal fun BotLibrary(client: GoatBotLibraryClient, environmentId: String, connected: Boolean) {
+    val tr = appCopy()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var attempt by remember(environmentId) { mutableIntStateOf(0) }
@@ -78,7 +80,7 @@ internal fun BotLibrary(client: GoatBotLibraryClient, environmentId: String, con
                 if (matching.isEmpty()) Text(if (query.isBlank()) libraryText("No files of this kind yet.") else libraryFormat("No files match “{query}”.", "query" to query.trim()))
                 val today = LocalDate.now()
                 val shown = matching.take(limit)
-                listOf("Today", "This week", "Older").forEach { period ->
+                listOf(tr("Today"), tr("This week"), tr("Older")).forEach { period ->
                     val files = shown.filter { file ->
                         val date = Instant.ofEpochMilli(file.modifiedAtMs).atZone(ZoneId.systemDefault()).toLocalDate()
                         val days = java.time.temporal.ChronoUnit.DAYS.between(date, today)
@@ -101,7 +103,7 @@ internal fun BotLibrary(client: GoatBotLibraryClient, environmentId: String, con
                                             if (content.mimeType.startsWith("image/")) preview = file to content
                                             else shareBotLibraryFile(context, file.relativePath, content)
                                         } catch (cancelled: CancellationException) { throw cancelled }
-                                        catch (_: Exception) { message = "Couldn't load GOAT Bot's files." }
+                                        catch (_: Exception) { message = tr("Couldn't load GOAT Bot's files.") }
                                         finally { opening = null }
                                     }
                                 }) else null, leading = { Icon(if (isMedia) Icons.Rounded.Image else Icons.Rounded.Description, contentDescription = null) })

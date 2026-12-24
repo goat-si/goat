@@ -1,0 +1,8 @@
+{
+  "type": "offload_thread",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "threadId": "t",
+  "sourceNodeId": "node-1",
+  "targetNodeId": "node-2"
+}

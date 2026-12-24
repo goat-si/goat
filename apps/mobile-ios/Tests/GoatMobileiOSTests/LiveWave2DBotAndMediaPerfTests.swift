@@ -860,7 +860,7 @@ final class LiveWave2DBotAndMediaPerfTests: XCTestCase {
         XCTAssertEqual(readPageCount, 0, "Streaming deltas must NOT trigger per-delta read_page RPCs")
     }
 
-    func testGoatBotListParallel21HostsAndErrorIsolation() async throws {
+    func testGoatBotListAfterPairing21HostsServesConnectedHostsWithoutListBots() async throws {
         let (client, bridge, _) = makeLiveClient()
         for idx in 1...21 {
             let envID = "env-\(idx)"
@@ -886,12 +886,14 @@ final class LiveWave2DBotAndMediaPerfTests: XCTestCase {
         let listBotsBefore = bridge.recordedRPCs.filter { $0.method == "list_bots" }.count
 
         let bots = try await client.goatBotList()
-        XCTAssertEqual(bots.count, 21)
-        XCTAssertEqual(bots.first?.id, "env-1::goat")
+        // The phone holds two sockets: the home machine and the one paired last. The other 19 were released.
+        XCTAssertEqual(client.connectedEnvironmentIDs(), ["env-1", "env-21"])
+        XCTAssertEqual(bridge.closedSockets.count, 19)
+        XCTAssertEqual(bots.map(\.id), ["env-1::goat", "env-21::bot-21"])
         XCTAssertEqual(
             bridge.recordedRPCs.filter { $0.method == "list_bots" }.count,
             listBotsBefore,
-            "Hydrated 21-host roster must not fire serial list_bots RPC waterfall"
+            "Pairing 21 hosts must not fire a serial list_bots RPC waterfall"
         )
     }
 

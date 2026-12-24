@@ -11,6 +11,8 @@ public enum GoatDeepLink: Equatable, Sendable {
     case settingsPage(GoatRoute)
     case detail(GoatRoute)
     case draft(GoatThreadDraft, then: GoatRoute?)
+    /// A thread link's `?prompt=`: the thread to open and the text for its composer, or why the text was dropped.
+    case threadPrompt(GoatThreadRef, Result<LinkedPrompt, PromptLinkError>)
     case promptLink(Result<NewThreadLink, PromptLinkError>)
     case shareHandoff(id: String?)
     case route(GoatRoute)
@@ -39,13 +41,18 @@ public enum GoatDeepLink: Equatable, Sendable {
         if scheme == "https" || scheme == "http" {
             return parseUniversalLink(url)
         }
+        return carryingThreadPrompt(url, parse: parseAppSchemeLink)
+    }
+
+    private static func parseAppSchemeLink(_ url: URL) -> GoatDeepLink? {
         let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         let host = components?.host ?? "", path = components?.path ?? ""
         let hasEmptyPathSegment = path.contains("//")
         #if canImport(GoatClientCore)
         do {
-            let parsed = try GoatClientCore.parseDeepLinkUrl(rawUrl: url.absoluteString)
-            if !hasEmptyPathSegment, let mapped = mapRustDeepLinkTarget(parsed.target, url: url) { return mapped }
+            let parsed = try GoatClientCore.parseDeepLinkUrl(rawUrl: urlForCoreCheck(url).absoluteString)
+            // The Rust parser drops a thread link's `?machine=`, which the path form reads.
+            if !hasEmptyPathSegment, !namesMachine(url), let mapped = mapRustDeepLinkTarget(parsed.target, url: url) { return mapped }
         } catch let error as GoatClientCore.FfiCorePlatformError {
             if case .LinkBlocked(let reason, _) = error {
                 switch reason {
@@ -61,7 +68,62 @@ public enum GoatDeepLink: Equatable, Sendable {
             return .promptLink(PromptLinksResolver.parseNewThreadLink(query: components?.percentEncodedQuery ?? ""))
         }
         let query = Dictionary((components?.queryItems ?? []).compactMap { item in item.value.map { (item.name, $0) } }, uniquingKeysWith: { first, _ in first })
-        return parse(path: rawPath, query: query)
+        // Segments are split before they are decoded, so `%2F` stays inside its segment.
+        return parse(path: host + (components?.percentEncodedPath ?? ""), query: query)
+    }
+
+    /// The Rust parser refuses every encoded slash as a climb out of its segment. A GitLab repository in a pull request link
+    /// (`group%2Fapp`) and a note in a folder need them, so that one segment is checked here and Rust checks the link without its
+    /// slashes. A computer name this app cannot use is left out as well: such a link opens the Threads tab. Rust still sees and
+    /// refuses one with a control character.
+    static func urlForCoreCheck(_ url: URL) -> URL {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        var segments = components.percentEncodedPath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        let index: Int
+        switch components.host?.lowercased() {
+        case "threads":
+            let items = components.percentEncodedQueryItems ?? []
+            let usable = items.filter { item in
+                guard item.name == "machine", let name = item.value?.removingPercentEncoding, !containsControlChar(name) else { return true }
+                return machineName(name) != nil
+            }
+            guard usable.count < items.count else { return url }
+            components.percentEncodedQueryItems = usable.isEmpty ? nil : usable
+            return components.url ?? url
+        case "pull-requests" where segments.count == 5: index = 3
+        case "notes" where segments.count == 3: index = 2
+        default: return url
+        }
+        guard let place = segments[index].removingPercentEncoding, place.contains("/"),
+              !place.split(separator: "/", omittingEmptySubsequences: false).contains(where: { ["", ".", ".."].contains($0) })
+        else { return url }
+        segments[index] = segments[index].replacingOccurrences(of: "%2F", with: "-", options: .caseInsensitive)
+        components.percentEncodedPath = segments.joined(separator: "/")
+        return components.url ?? url
+    }
+
+    /// Whether a thread link says which computer it is on. The computer may go by another id than the app's.
+    public static func namesMachine(_ url: URL) -> Bool {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return false }
+        let isWeb = ["https", "http"].contains(components.scheme?.lowercased() ?? "")
+        let path = (isWeb ? "" : components.host ?? "") + components.percentEncodedPath
+        guard path.split(separator: "/").first?.lowercased() == "threads" else { return false }
+        return components.queryItems?.first { $0.name == "machine" }.flatMap { machineName($0.value) } != nil
+    }
+
+    private static func machineName(_ raw: String?) -> String? {
+        guard let name = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty, !containsControlChar(name),
+              name != ".", name != "..", !name.contains(where: { $0 == "/" || $0 == "\\" || $0.isWhitespace }) else { return nil }
+        return name
+    }
+
+    /// A copied thread link: `threads/<id>?machine=<machine>`. When the path names an environment too, the machine wins (Web
+    /// `parseThreadAppLinkHref`).
+    private static func machineThreadLink(_ segments: [String], query: [String: String]) -> GoatDeepLink? {
+        guard segments.first?.lowercased() == "threads", segments.count == 2 || segments.count == 3, !segments.contains(""),
+              let machine = machineName(query["machine"]), let id = segments[segments.count - 1].removingPercentEncoding,
+              !id.isEmpty, !id.contains("/"), !containsControlChar(id) else { return nil }
+        return .detail(.thread(.existing(GoatThreadRef(environmentId: machine, threadId: id))))
     }
 
     /// Parses an `https://` Universal Link strictly against `allowedHosts`, failing closed on HTTP,
@@ -71,6 +133,35 @@ public enum GoatDeepLink: Equatable, Sendable {
         _ url: URL,
         allowedHosts: Set<String> = universalLinkAllowedHosts
     ) -> GoatDeepLink? {
+        carryingThreadPrompt(url) { parseUniversalLinkWithoutThreadPrompt($0, allowedHosts: allowedHosts) }
+    }
+
+    /// A thread link's `?prompt=` is free text that may hold encoded newlines, so it leaves the URL before the strict
+    /// link checks run and is bounded and cleaned on its own, as Rust `links/prompt.rs` and RN `useThreadPromptLink` do.
+    private static func carryingThreadPrompt(_ url: URL, parse: (URL) -> GoatDeepLink?) -> GoatDeepLink? {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let query = components.percentEncodedQuery else { return parse(url) }
+        let pairs = query.split(separator: "&", omittingEmptySubsequences: false)
+        let kept = pairs.filter { !SearchParams(String($0)).contains("prompt") }
+        guard kept.count < pairs.count else { return parse(url) }
+        components.percentEncodedQuery = kept.isEmpty ? nil : kept.joined(separator: "&")
+        guard let bare = components.url, let link = parse(bare),
+              case .detail(.thread(.existing(let ref))) = link else { return parse(url) }
+        switch PromptLinksResolver.parseThreadLinkPrompt(query: query) {
+        case .success(nil): return link
+        case .success(let prompt?): return .threadPrompt(ref, .success(prompt))
+        case .failure(let error): return .threadPrompt(ref, .failure(error))
+        }
+    }
+
+    /// The computer, project, thread and bot of a web link are one segment each, as Rust requires of app links.
+    private static func hasSlashInID(_ percentEncodedPath: String) -> Bool {
+        let segments = percentEncodedPath.lowercased().split(separator: "/")
+        guard let head = segments.first, ["threads", "bot", "bots", "pull-requests", "projects"].contains(head) else { return false }
+        return segments.dropFirst().prefix(2).contains { $0.contains("%2f") || $0.contains("%5c") }
+    }
+
+    private static func parseUniversalLinkWithoutThreadPrompt(_ url: URL, allowedHosts: Set<String>) -> GoatDeepLink? {
         let rawAbsolute = url.absoluteString
         guard !containsControlChar(rawAbsolute),
               !isBlockedExternalApprovalDeepLink(rawAbsolute),
@@ -101,7 +192,7 @@ public enum GoatDeepLink: Equatable, Sendable {
         let hasTraversal = [rawPath, decodedPath, doubleDecodedPath].contains { candidate in
             candidate.split(whereSeparator: { $0 == "/" || $0 == "\\" }).contains("..")
         }
-        guard !hasTraversal else { return nil }
+        guard !hasTraversal, !hasSlashInID(components.percentEncodedPath) else { return nil }
         for item in components.queryItems ?? [] {
             let decodedName = item.name.removingPercentEncoding ?? item.name
             if containsControlChar(item.name) || containsControlChar(decodedName) {
@@ -130,7 +221,7 @@ public enum GoatDeepLink: Equatable, Sendable {
             (components.queryItems ?? []).compactMap { item in item.value.map { (item.name, $0) } },
             uniquingKeysWith: { first, _ in first }
         )
-        return parse(path: trimmedPath, query: query)
+        return parse(path: components.percentEncodedPath, query: query)
     }
 
     #if canImport(GoatClientCore)
@@ -172,6 +263,7 @@ public enum GoatDeepLink: Equatable, Sendable {
             return .shareHandoff(id: nil)
         }
         if segments.count == 1, let tab = WorkspaceTab(rawValue: segments[0].lowercased()) { return .tab(tab) }
+        if let link = machineThreadLink(segments, query: query) { return link }
         if segments.first?.lowercased() == "threads", segments.count >= 2, segments.count == 2 || segments[1].isEmpty || segments[2].isEmpty { return .tab(.threads) }
         if let head = segments.first?.lowercased(), head == "bot" || head == "bots", segments.count >= 2,
            segments[1].isEmpty || (segments.count >= 3 && segments[2].isEmpty) || (head == "bots" && segments.count == 2) { return .tab(.bots) }
@@ -201,7 +293,7 @@ public enum GoatDeepLink: Equatable, Sendable {
     private enum NormalizedPushRoute {
         case thread(env: String?, threadID: String)
         case bot(env: String?, botID: String?)
-        case decision(decisionID: String?)
+        case decision(env: String?, decisionID: String?, threadID: String?)
         case handoff(env: String?, threadID: String?)
         case pullRequest(env: String?, repo: String?, number: Int?, host: String?, threadID: String?)
         case artifact(env: String?, artifactID: String?, threadID: String?)
@@ -293,7 +385,9 @@ public enum GoatDeepLink: Equatable, Sendable {
                 ))
             }
             return threadID.map { .route(.threadPullRequests(scopedRef(env: env, threadID: $0))) } ?? .route(.pullRequests)
-        case .decision(let decisionID):
+        case .decision(let env, let decisionID, let threadID):
+            // The question is asked in its thread, which is where it is answered.
+            if rawKind != "needs_you", let threadID { return .detail(.thread(.existing(scopedRef(env: env, threadID: threadID)))) }
             return (rawKind == "needs_you" || (decisionID == nil && !decisionKinds.contains(rawKind))) ? .tab(.inbox) : .route(.decisions)
         case .handoff(let env, let threadID):
             return threadID.map { .detail(.thread(.existing(scopedRef(env: env, threadID: $0)))) } ?? .route(.decisions)
@@ -313,7 +407,7 @@ public enum GoatDeepLink: Equatable, Sendable {
         let route: NormalizedPushRoute = switch n.route {
         case .thread(let e, let m, let t, _): .thread(env: e ?? m, threadID: t)
         case .bot(let e, let m, let b, _): .bot(env: e ?? m, botID: b)
-        case .decision(_, _, let d, _, _): .decision(decisionID: d)
+        case .decision(let e, let m, let d, _, let t): .decision(env: e ?? m, decisionID: d, threadID: t)
         case .handoff(let e, let m, _, let t): .handoff(env: e ?? m, threadID: t)
         case .pullRequest(let e, let m, let r, let num, let h, let t): .pullRequest(env: e ?? m, repo: r, number: num.flatMap(Int.init(exactly:)), host: h, threadID: t)
         case .artifact(let e, let m, let a, let t): .artifact(env: e ?? m, artifactID: a, threadID: t)
@@ -341,7 +435,7 @@ public enum GoatDeepLink: Equatable, Sendable {
         if botKinds.contains(kind) { route = .bot(env: env, botID: bid) }
         else if artifactKinds.contains(kind) || artID != nil { route = .artifact(env: env, artifactID: artID, threadID: tid) }
         else if isPR || prNum != nil { route = .pullRequest(env: env, repo: safeNotificationID(in: payload, keys: ["repository", "repo", "prRepository", "pr_repository"]), number: prNum, host: safeNotificationID(in: payload, keys: ["host", "prHost", "pr_host"]), threadID: tid) }
-        else if decisionKinds.contains(kind) || safeNotificationID(in: payload, keys: ["decisionId", "decision_id"]) != nil { route = .decision(decisionID: safeNotificationID(in: payload, keys: ["decisionId", "decision_id"])) }
+        else if decisionKinds.contains(kind) || safeNotificationID(in: payload, keys: ["decisionId", "decision_id"]) != nil { route = .decision(env: env, decisionID: safeNotificationID(in: payload, keys: ["decisionId", "decision_id"]), threadID: tid) }
         else if handoffKinds.contains(kind) || safeNotificationID(in: payload, keys: ["handoffId", "handoff_id"]) != nil { route = .handoff(env: env, threadID: tid) }
         else if let tid { route = .thread(env: env, threadID: tid) }
         else if bid != nil { route = .bot(env: env, botID: bid) }
@@ -455,14 +549,22 @@ public enum GoatDeepLink: Equatable, Sendable {
 }
 
 extension GoatNavigator {
+    /// A thread link's `prompt` fills the opened thread's empty composer draft and is never sent. A draft the person
+    /// already typed stays.
     @discardableResult
-    public func open(_ link: GoatDeepLink) -> Bool {
+    public func open(_ link: GoatDeepLink, draftStore: ComposerDraftStore? = nil) -> Bool {
         if deliverPairingLink(link) { return true }
         switch link {
         case .tab(let tab): presentations = []; showTab(tab, force: true); path = []; return true
         case .settingsTab: presentations = []; return showSettingsTab(force: true)
         case .settingsPage(let page): return openSettings(page)
         case .detail(let route): return selectDetail(route)
+        case .threadPrompt(let ref, let prompt):
+            guard selectDetail(.thread(.existing(ref))) else { return false }
+            (draftStore ?? .live).applyLinkedPrompt(
+                prompt, for: ComposerDraftStore.key(environmentID: ref.environmentId, threadID: ref.threadId)
+            )
+            return true
         case .draft(let draft, let screen): guard selectDetail(.thread(.draft(draft))) else { return false }; return screen.map { navigate($0) } ?? true
         case .promptLink(let link): return openPromptLink(link)
         case .shareHandoff(let id):
@@ -473,11 +575,13 @@ extension GoatNavigator {
     }
 
     @discardableResult
-    public func open(url: URL) -> Bool {
-        guard let scheme = url.scheme else { return false }
-        let accepted = GoatDeepLink.acceptsScheme(scheme, registered: linkSchemes)
-            || scheme.lowercased() == "https"
-        guard accepted, let link = GoatDeepLink.parse(url) else { return false }
-        return open(link)
+    public func open(url: URL, draftStore: ComposerDraftStore? = nil) -> Bool {
+        link(from: url).map { open($0, draftStore: draftStore) } ?? false
+    }
+
+    /// The link of a URL this build takes.
+    func link(from url: URL) -> GoatDeepLink? {
+        guard let scheme = url.scheme, GoatDeepLink.acceptsScheme(scheme, registered: linkSchemes) || scheme.lowercased() == "https" else { return nil }
+        return GoatDeepLink.parse(url)
     }
 }

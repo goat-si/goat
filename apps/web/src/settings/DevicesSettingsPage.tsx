@@ -2,11 +2,11 @@
 // live preview & agent device access (DeviceSettingsScreen), plus paired mobile devices & QR pairing (DevicesSection).
 // Device config belongs to the host this app is connected to, so the page edits that machine; another machine picked
 // in the scope selector gets a notice until device settings reach other machines.
-import { Suspense, useEffect, useState, type CSSProperties } from "react";
-import type { Project } from "@goat2/contracts-rs";
+import { Suspense, useState, type CSSProperties } from "react";
 import { LazyRouteBoundary, LazyRouteLoaded } from "../components/LazyRouteBoundary.tsx";
 import { DeviceSettingsScreen, V1Boundary, type V1DeviceSettingsTarget } from "../surfaces.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
+import { useProjectTitles } from "../host/useProjectTitles.ts";
 import { useWebT } from "../i18n/index.ts";
 import { DevicesSection } from "./DevicesSection.tsx";
 import { PhoneUseSetupDialog } from "./setup/PhoneUseSetupDialog.tsx";
@@ -15,6 +15,7 @@ import { SETTINGS_SINGLE_COLUMN_MAX_WIDTH, SettingsSkeleton } from "./SettingsPa
 import { useSettingsMachineScope, type ResolvedSettingsMachineScope } from "./settingsScope.tsx";
 import { useSettingsV1Location } from "./useSettingsV1Location.ts";
 import { INK, MUTED, text } from "../providers/ui.tsx";
+import { CARD_SURFACE } from "../cardSurface.ts";
 
 export { SETTINGS_DEVICES_PATH };
 
@@ -35,9 +36,7 @@ const PAIRED_HEADING_STYLE: CSSProperties = {
 };
 
 const PAIRED_UNAVAILABLE_STYLE: CSSProperties = {
-  backgroundColor: "var(--goat2-surface, #FFFFFF)",
-  border: "1px solid var(--goat2-border, #ECECEC)",
-  borderRadius: 12,
+  ...CARD_SURFACE,
   color: "var(--goat2-muted, #5D5D5D)",
   fontFamily: 'var(--font-sans, -apple-system, BlinkMacSystemFont, "Pretendard Variable", "Pretendard", "Inter", system-ui, sans-serif)',
   fontSize: 13,
@@ -76,14 +75,6 @@ export function deviceSettingsTarget(scope: ResolvedSettingsMachineScope | null)
   }
 }
 
-function useProjectTitles(): Readonly<Record<string, string>> {
-  const client = useOptionalHostClient();
-  const [projects, setProjects] = useState<ReadonlyArray<Project>>([]);
-  // oxlint-disable-next-line goat/react-effect-budget -- subscribe to the host's projects feed for override row names
-  useEffect(() => (client ? client.watchProjects((feed) => setProjects(feed.projects)) : undefined), [client]);
-  return Object.fromEntries(projects.map((project) => [project.id, project.title]));
-}
-
 export function DevicesSettingsMain({ onOpenFleetControlCenter }: { readonly onOpenFleetControlCenter?: (() => void) | undefined } = {}) {
   const webT = useWebT();
   const client = useOptionalHostClient();
@@ -112,7 +103,7 @@ export function DevicesSettingsMain({ onOpenFleetControlCenter }: { readonly onO
   return (
     <V1Boundary
       data-settings-page="devices"
-      style={{ backgroundColor: "var(--surface-well, var(--background))", display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0, minWidth: 0, height: "100%" }}
+      style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0, minWidth: 0, height: "100%" }}
     >
       <header
         id="phone-use-overview"

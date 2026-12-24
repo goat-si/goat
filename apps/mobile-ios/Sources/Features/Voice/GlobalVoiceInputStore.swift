@@ -78,6 +78,9 @@ public final class GlobalVoiceInputStore {
 
     // MARK: - Composers
 
+    /// Whether a composer of this draft is on screen.
+    func isShown(_ ownerKey: String) -> Bool { visibleComposers[ownerKey]?.isEmpty == false }
+
     public func composerDidAppear(_ composerID: UUID, ownerKey: String, hostID: UUID?, draft: VoiceDraftEndpoint) {
         visibleComposers[ownerKey, default: [:]].updateValue(hostID, forKey: composerID)
         drafts[ownerKey] = draft

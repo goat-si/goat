@@ -2514,6 +2514,14 @@ async fn isolated_bot_cannot_send_to_personal_bot() {
     for (path, args) in [
         ("skill.list", json!({"scope":"global"})),
         ("secret.list", json!({})),
+        (
+            "secret.locate_peer_vault",
+            json!({"origin": "https://a.example"}),
+        ),
+        (
+            "secret.fetch",
+            json!({"secret":"K", "url":"https://api.example.com/", "headers":{"Authorization":"Bearer {{secret}}"}}),
+        ),
     ] {
         let result = crate::mcp::control_extended::handle_host(&host, &caller, path, args)
             .await
@@ -3198,6 +3206,7 @@ async fn thread_list_returns_both_threads_and_children_includes_launched_and_fil
                 workspace_strategy: None,
                 message: None,
                 notify_on_completion: None,
+                linked: None,
                 report_delivery: None,
                 client_request_id: Some("launch-local-1".into()),
                 bot_work_kind: None,

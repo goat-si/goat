@@ -8,6 +8,7 @@ import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSuggestion
 import si.goat.mobile.features.threads.OutboxMessageItem
 import si.goat.mobile.features.threads.SuggestionTrigger
+import si.goat.mobile.features.threads.ThreadCardState
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.agents.ComposerTrigger
@@ -20,6 +21,28 @@ internal data class SubagentRevealTarget(
     val foldToExpand: String?,
 ) {
     val stableKey: String get() = "subagent-group:$groupId"
+}
+
+/** What the thread screen shows for a moment: open sheets, notices and the state of a stop. */
+internal data class ThreadChromeUiState(
+    val showModelPickerSheet: Boolean = false,
+    val showAttachPickerSheet: Boolean = false,
+    val showStatusSheet: Boolean = false,
+    val statusUsageSummary: String? = null,
+    val chosenFollowUp: ComposerDispatchMode? = null,
+    val preferences: ThreadPreferences = ThreadPreferences(),
+    val card: ThreadCardState = ThreadCardState(),
+    val isSyncing: Boolean = false,
+    val runStopPhase: ThreadRunStopPhase = ThreadRunStopPhase.NONE,
+    val isForceStopping: Boolean = false,
+    val feedbackMessage: String? = null,
+    val isRetryingLoad: Boolean = false,
+    val loadErrorMessage: String? = null,
+    val dismissedPopoverTrigger: ActiveTriggerQuery? = null,
+    val hasBoard: Boolean = false,
+    val cursorOffset: Int? = null,
+) {
+    val followUpBehavior: ComposerDispatchMode get() = ThreadTurnControl.followUp(chosenFollowUp, preferences.followUp, card)
 }
 
 internal fun mergeLiveComposerSuggestions(
@@ -96,13 +119,17 @@ internal fun mergeLiveComposerSuggestions(
             }
         }
     }
-    for (m in availableModels.take(10)) {
+    // The list is cut to size after the typed words filtered it.
+    for (m in availableModels) {
+        if (m.isLegacy || m.isHidden || m.isUnavailable) continue
+        val instanceId = m.providerInstanceId?.ifBlank { null } ?: continue
         out.putIfAbsent(
-            "model:${m.id}",
+            "model:${m.selectionKey}",
             ComposerSuggestion(
-                id = "model:${m.id}",
+                id = "model:${m.selectionKey}",
                 trigger = SuggestionTrigger.MENTION,
-                insertText = "@model:${m.id} ",
+                // Without an @, which the editor would turn into a file chip (composerModelMentions.ts:51-54).
+                insertText = "model:$instanceId/${m.id} ",
                 title = m.label,
                 subtitle = m.provider,
             ),

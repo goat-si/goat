@@ -67,6 +67,9 @@ pub fn validate_udid(udid: &str) -> Result<(), DeviceError> {
     if udid.starts_with('[') {
         return super::android_adb::validate_adb_address(udid).map(|_| ());
     }
+    if super::android_adb::is_spaced_mdns_serial(udid) {
+        return Ok(());
+    }
     if udid.is_empty()
         || udid.len() > 256
         || !udid.as_bytes()[0].is_ascii_alphanumeric()
@@ -241,6 +244,7 @@ pub async fn list_devices(
         ios_available,
         android_available,
         android_available && super::toolchain::android_avds_available(),
+        &super::android_tools::SystemAndroidTools,
     )
     .await
 }
@@ -252,6 +256,7 @@ pub async fn list_devices_with_avds(
     ios_available: bool,
     android_available: bool,
     avds_available: bool,
+    android: &dyn super::android_tools::AndroidTools,
 ) -> Result<ListedDevices, DeviceError> {
     let url = format!("{origin}/api/devices");
     let response = match tokio::time::timeout(LIST_TIMEOUT, http.get(&url).send()).await {
@@ -365,40 +370,59 @@ pub async fn list_devices_with_avds(
         &discovery,
         &mut details,
     );
-    if android_available && needs_own_adb_listing(&hub_list.errors) {
-        if let Some((found, notes)) = super::android_adb::list_adb_devices(host_id).await {
-            for device in found {
-                // A running emulator replaces its AVD's stopped entry, so it is opened by its serial.
-                if !device.physical {
-                    devices.retain(|d| {
-                        d.platform != DevicePlatform::Android
-                            || d.physical
-                            || d.booted
-                            || d.name != device.name
-                    });
-                }
-                if !devices.iter().any(|d| d.id == device.id) {
-                    devices.push(device);
+    // Read once per listing: the hub leaves out phones adb cannot use yet without saying why.
+    let mut android_unlisted = false;
+    if android_available {
+        let hub_failed = needs_own_adb_listing(&hub_list.errors);
+        match android.adb_devices().await {
+            Some(entries) => {
+                details.extend(super::android_adb::adb_state_notes(&entries));
+                details.extend(super::android_adb::unstreamable_notes(&entries, |serial| {
+                    hub_list.emulators.iter().any(|d| d.id == serial)
+                }));
+                if hub_failed {
+                    let (found, notes) = android.describe(host_id, entries).await;
+                    for device in found {
+                        // A running emulator replaces its AVD's stopped entry, so it is opened by its serial.
+                        if !device.physical {
+                            devices.retain(|d| {
+                                d.platform != DevicePlatform::Android
+                                    || d.physical
+                                    || d.booted
+                                    || d.name != device.name
+                            });
+                        }
+                        if !devices.iter().any(|d| d.id == device.id) {
+                            devices.push(device);
+                        }
+                    }
+                    details.extend(notes);
                 }
             }
-            details.extend(notes);
-        } else {
-            android_discovery_incomplete = true;
-            details.push("Could not list Android devices (adb devices -l).".into());
-            if discovery.sdk.is_none() {
-                let msg = discovery.missing_tool_message(super::android_env::AndroidTool::Adb);
-                if !details.contains(&msg) {
-                    details.push(msg);
+            None if hub_failed => {
+                android_unlisted = true;
+                android_discovery_incomplete = true;
+                details.push("Could not list Android devices (adb devices -l).".into());
+                if discovery.sdk.is_none() {
+                    let msg = discovery.missing_tool_message(super::android_env::AndroidTool::Adb);
+                    if !details.contains(&msg) {
+                        details.push(msg);
+                    }
+                } else if let Some(problem) = super::android_adb::adb_server_problem().await
+                    && !details.contains(&problem)
+                {
+                    details.push(problem);
                 }
-            } else if let Some(problem) = super::android_adb::adb_server_problem().await
-                && !details.contains(&problem)
-            {
-                details.push(problem);
             }
+            // The hub's own list is good; only the reasons for missing phones are not known.
+            None => details.push(
+                "Could not check for unauthorized or offline Android phones (adb devices -l)."
+                    .into(),
+            ),
         }
     }
     if avds_available {
-        match super::android_adb::list_avds().await {
+        match android.list_avds().await {
             Ok(names) => {
                 for name in names {
                     if !devices
@@ -447,15 +471,18 @@ pub async fn list_devices_with_avds(
             .errors
             .iter()
             .any(|e| simulator_list_failed_re().is_match(&e.message));
+    let incomplete_platforms = [
+        (simulators_unlisted, DevicePlatform::Ios),
+        (android_unlisted, DevicePlatform::Android),
+    ]
+    .into_iter()
+    .filter_map(|(unlisted, platform)| unlisted.then_some(platform))
+    .collect();
     Ok(ListedDevices {
         devices,
         detail: (!details.is_empty()).then(|| details.join("\n")),
         android_discovery_incomplete,
-        incomplete_platforms: if simulators_unlisted {
-            vec![DevicePlatform::Ios]
-        } else {
-            Vec::new()
-        },
+        incomplete_platforms,
     })
 }
 

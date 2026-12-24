@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b24o_untitled">Тред без названия</string>
+    <string name="b24o_subtitle_loading">Загрузка сообщений…</string>
+    <string name="b24o_subtitle_syncing">Синхронизация сообщений…</string>
+    <string name="b24o_subtitle_slow">Медленное соединение</string>
+    <string name="b24o_subtitle_offline">%1$s · Не в сети</string>
+    <string name="b24o_subtitle_reconnecting">Повторное подключение…</string>
+    <string name="b24o_skeleton_slow">Медленное соединение. Загрузка продолжается.</string>
+    <string name="b24o_row_slow">Медленное соединение · Показаны сохранённые сообщения</string>
+    <string name="b24o_row_stale">Не удалось обновить · Сохранено %1$s</string>
+    <string name="b24o_row_stale_undated">Не удалось обновить · Показаны сохранённые сообщения</string>
+    <string name="b24o_row_offline">%1$s не в сети · Сохранено %2$s</string>
+    <string name="b24o_row_offline_undated">%1$s не в сети</string>
+    <string name="b24o_row_reconnecting">Повторное подключение: %1$s…</string>
+    <string name="b24o_age_now">только что</string>
+    <string name="b24o_age_minutes">%1$d мин назад</string>
+    <string name="b24o_age_hours">%1$d ч назад</string>
+    <string name="b24o_age_days">%1$d дн. назад</string>
+    <string name="b24o_retry">Повторить</string>
+    <string name="b24o_copy_details">Скопировать подробности</string>
+    <string name="b24o_failed_title">Не удалось загрузить сообщения</string>
+    <string name="b24o_failed_slow">Соединение медленное, или %1$s не отвечает.</string>
+    <string name="b24o_failed_nothing_saved">На этом устройстве нет сохранённых сообщений. Они загрузятся, когда %1$s снова будет в сети.</string>
+    <string name="b24o_failed_sign_in">Войдите ещё раз: %1$s.</string>
+    <string name="b24o_failed_deleted">Этот тред удалён или больше недоступен.</string>
+    <string name="b24o_failed_host">%1$s: произошла ошибка.</string>
+    <string name="b24o_queued_waiting">Ожидание соединения</string>
+    <string name="b24o_queued_sending">Отправка…</string>
+    <string name="b24o_request_checking">Проверка текущего состояния…</string>
+    <string name="b24o_the_computer">компьютер</string>
+    <string name="b24o_say_loading">Загрузка сообщений</string>
+    <string name="b24o_say_slow">Медленное соединение</string>
+    <string name="b24o_say_stale">Не удалось обновить. Показаны сохранённые сообщения</string>
+    <string name="b24o_say_offline">%1$s не в сети</string>
+    <string name="b24o_say_updated">Сообщения обновлены</string>
+    <string name="b24o_say_retry">Загрузить сообщения ещё раз</string>
+</resources>

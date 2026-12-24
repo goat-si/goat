@@ -260,7 +260,34 @@ pub(super) fn map_uds_error(err: Option<super::UdsError>) -> PhoneError {
         return PhoneError::Transport("UDS error response missing error details".to_owned());
     };
     let code = err.code.trim().to_ascii_lowercase();
+    if code == "accessibility_busy" && err.dispatched == Some(false) {
+        return PhoneError::Busy {
+            code,
+            reason: err.message,
+        };
+    }
+    if err.dispatched == Some(false) && crate::ios_diagnostics::is_ddi_not_mounted_code(&code) {
+        return ddi_not_mounted_error();
+    }
     map_normalized_error(code, err.message)
+}
+
+fn ddi_not_mounted_error() -> PhoneError {
+    PhoneError::PolicyDenied {
+        code: crate::ios_diagnostics::DDI_NOT_MOUNTED_CODE.to_owned(),
+        reason: crate::ios_diagnostics::DDI_NOT_MOUNTED_REASON.to_owned(),
+    }
+}
+
+/// [map_uds_error] for a read other than `observe`: a missing Developer Disk Image keeps its code,
+/// because a read never sends input.
+pub(super) fn map_read_uds_error(err: Option<super::UdsError>) -> PhoneError {
+    match err {
+        Some(e) if crate::ios_diagnostics::is_ddi_not_mounted_code(&e.code) => {
+            ddi_not_mounted_error()
+        }
+        other => map_uds_error(other),
+    }
 }
 
 /// Allowlisted Apple / CoreSimulator error domains permitted to surface in sanitized
@@ -426,7 +453,8 @@ fn map_normalized_error(code: String, message: String) -> PhoneError {
             code,
             reason: message,
         },
-        // Only a read can establish that accessibility contention had no side effects.
+        // Only a read, or a sidecar that says it never dispatched ([map_uds_error]), can establish
+        // that accessibility contention had no side effects.
         "accessibility_busy" => PhoneError::Transport(format!("{code}: {message}")),
         "launch_rejected" => PhoneError::PolicyDenied {
             code: "launch_rejected".to_owned(),
@@ -472,6 +500,9 @@ pub(super) fn map_observe_uds_error(err: Option<super::UdsError>) -> PhoneError 
             code: crate::ios_diagnostics::DEVELOPER_MODE_DISABLED_CODE.to_owned(),
             reason: crate::ios_diagnostics::DEVELOPER_MODE_REMEDIATION.to_owned(),
         };
+    }
+    if crate::ios_diagnostics::is_ddi_not_mounted_code(&code) {
+        return ddi_not_mounted_error();
     }
     match code.as_str() {
         "accessibility_busy"

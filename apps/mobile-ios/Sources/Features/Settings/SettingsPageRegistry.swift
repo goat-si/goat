@@ -116,8 +116,7 @@ extension SettingsPageDestinations {
                     bundleIdentifier: context.identity.bundleIdentifier,
                     penChannel: context.identity.penChannel
                 ),
-                onOpen: open,
-                onOpenURL: { await SettingsSystemLinks.open($0) }
+                onOpen: open
             )) { SettingsAboutPage(model: $0) }) },
             .settingsDiagnostics: { _, _ in AnyView(SettingsStatefulPage(SettingsDiagnosticsViewModel(
                 crashes: LocalCrashLogSource(),
@@ -136,6 +135,7 @@ extension SettingsPageDestinations {
             .settingsClientStorage: { _, _ in AnyView(SettingsStatefulPage(SettingsClientStorageViewModel(
                 service: LibraryClientStorageService(client: context.client, identity: context.identity)
             )) { SettingsClientStoragePage(model: $0) }) },
+            .settingsSecretProviders: secretProvidersBuilder(context),
             .settingsArchive: { _, _ in AnyView(SettingsStatefulPage(SettingsArchivedThreadsViewModel(
                 source: GoatClientArchivedThreadsSource(client: context.client), machines: context.machines()
             )) { SettingsArchivedThreadsPage(model: $0) }) },

@@ -1,11 +1,14 @@
 package si.goat.mobile.features.threads.list
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.AccessibilityAction
@@ -85,6 +88,17 @@ internal class ComposeTestScreen(content: @Composable () -> Unit) : AutoCloseabl
             node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
 
     fun texts(): List<String> = nodes().flatMap(::labels)
+
+    /** Where the element with [label] is on the screen, in pixels. */
+    fun boundsOf(label: String): Rect =
+        nodes().firstOrNull { node -> labels(node).any { it.contains(label) } }?.boundsInRoot
+            ?: throw AssertionError("No '$label' in ${texts()}")
+
+    /** What the activity's window draws. Needs native graphics. */
+    fun capture(): Bitmap {
+        val view = controller.get().window.decorView
+        return Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888).also { view.draw(Canvas(it)) }
+    }
 
     fun awaitText(label: String) {
         repeat(50) {

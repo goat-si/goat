@@ -16,6 +16,8 @@
   "settings.devices.expiresIn": "有効期限：残り {time}",
   "settings.devices.inviteConnectionLost": "GOAT との接続が切れたため、このペアリングコードは使えない可能性があります。「{action}」を選ぶと新しいコードを表示できます。",
   "settings.devices.inviteEnded": "このペアリングコードは使えなくなりました。「{action}」を選ぶと新しいコードを表示できます。",
+  "settings.devices.inviteExpired": "このペアリングコードは有効期限が切れました。",
+  "settings.devices.inviteGenerateNew": "新しいコードを作成",
   "settings.devices.inviteReplaced": "新しいペアリングコードがこのコードを置き換えました。「{action}」を選ぶと新しいコードを表示できます。",
   "settings.devices.lanFailed": "このコンピュータはこのネットワークでの接続を受け付けられませんでした: {message}",
   "settings.devices.lanOfferAction": "オンにしてペアリング",

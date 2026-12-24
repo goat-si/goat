@@ -42,22 +42,28 @@ public struct NewTaskDraftAttachment: Identifiable, Sendable, Equatable, Hashabl
 public enum NewTaskUnavailableModelReason: Sendable, Equatable {
     case disabledForProject
     case antigravityUnavailable
+    /// The account is signed out or its program is not installed; the text says what to do.
+    case providerNotReady(String)
 
     public var alertTitle: String {
         switch self {
         case .disabledForProject:
-            return "Model turned off for this project"
+            return GoatL10n.sourceText("Model turned off for this project")
         case .antigravityUnavailable:
-            return "Antigravity model unavailable"
+            return GoatL10n.sourceText("Antigravity model unavailable")
+        case .providerNotReady:
+            return GoatL10n.sourceText("This model is not available", ko: "사용할 수 없는 모델입니다")
         }
     }
 
     public var alertMessage: String {
         switch self {
         case .disabledForProject:
-            return "Turn it back on from web or desktop, or choose another model."
+            return GoatL10n.sourceText("Turn it back on from web or desktop, or choose another model.")
         case .antigravityUnavailable:
-            return "Set up Antigravity on web or desktop, or choose another model."
+            return GoatL10n.sourceText("Set up Antigravity on web or desktop, or choose another model.")
+        case .providerNotReady(let note):
+            return GoatL10n.sourceText("\(note). Or choose another model.", ko: "\(note). 또는 다른 모델을 선택하세요.")
         }
     }
 }
@@ -199,6 +205,9 @@ public final class NewTaskDraftViewModel {
         return flow.store.record(draftId)
     }
 
+    @ObservationIgnored var composerMentions = ComposerMentionText()
+
+    /// The stored draft. The editor shows `composerText`, where a picked reference reads as a mention.
     public var text: String {
         get { record?.text ?? "" }
         set {
@@ -375,18 +384,6 @@ public final class NewTaskDraftViewModel {
         environmentModels?.traits ?? [:]
     }
 
-    public var unavailableModelReason: NewTaskUnavailableModelReason? {
-        guard isEnvironmentConnected else { return nil }
-        if let override = unavailableModelOverride { return override }
-        guard let envModels = environmentModels, let config = configuration else { return nil }
-        guard !envModels.models.contains(where: { $0.id == config.modelID }) else { return nil }
-        if config.modelID.localizedCaseInsensitiveContains("antigravity")
-            || config.modelLabel.localizedCaseInsensitiveContains("antigravity") {
-            return .antigravityUnavailable
-        }
-        return .disabledForProject
-    }
-
     public var draftNotice: String? {
         flow.draftNotices[draftId]
     }
@@ -405,14 +402,14 @@ public final class NewTaskDraftViewModel {
         guard !items.isEmpty else { return nil }
         for item in items {
             if case .failed = uploadState(for: item.id) {
-                return "Retry or remove the failed attachment"
+                return GoatL10n.sourceText("Retry or remove the failed attachment")
             }
         }
         if fleetTarget != nil {
             for item in items {
                 switch uploadState(for: item.id) {
                 case .idle, .uploading:
-                    return "Uploading attachments…"
+                    return GoatL10n.sourceText("Uploading attachments…")
                 case .uploaded, .failed:
                     continue
                 }
@@ -424,13 +421,13 @@ public final class NewTaskDraftViewModel {
     /// Visible block reason in RN `setupBlockReason` + `ThreadComposer.sendBlockedReason` order.
     public var sendBlockReason: String? {
         if isCloneBlocking {
-            return "Wait for the project clone to finish."
+            return GoatL10n.sourceText("Wait for the project clone to finish.")
         }
         if isSubmitting {
-            return "Starting the thread…"
+            return GoatL10n.sourceText("Starting the thread…")
         }
         if workspace.mode == .worktree && (workspace.branch == nil || project?.isGitRepository == false) {
-            return "Choose a base branch before creating a worktree."
+            return GoatL10n.sourceText("Choose a base branch before creating a worktree.")
         }
         if let attachmentReason = attachmentUploadBlockReason {
             return attachmentReason
@@ -466,47 +463,5 @@ public final class NewTaskDraftViewModel {
     public func syncFromStore() {
         storeRevision &+= 1
         syncFleetUploads()
-    }
-
-    // MARK: - Model resolution
-
-    private func resolveConfiguration() -> ComposerConfiguration? {
-        if let explicit = record?.configuration?.configuration {
-            return explicit
-        }
-        let envModels = environmentModels
-        let models = envModels?.models ?? []
-        if let defaultModelID = project?.defaultModelID {
-            if let option = models.first(where: { $0.id == defaultModelID }) {
-                return configuration(for: option, traits: envModels?.traits[option.id])
-            }
-            if envModels == nil {
-                return ComposerConfiguration(modelID: defaultModelID, modelLabel: defaultModelID)
-            }
-        }
-        if let sticky = flow.store.stickyConfiguration?.configuration {
-            let inherited = withoutPersistence(sticky)
-            if envModels == nil || models.contains(where: { $0.id == inherited.modelID }) {
-                return inherited
-            }
-        }
-        if let preferred = models.first(where: { envModels?.traits[$0.id]?.isDefault == true }) ?? models.first {
-            return configuration(for: preferred, traits: envModels?.traits[preferred.id])
-        }
-        return nil
-    }
-
-    private func configuration(for option: ComposerModelOption, traits: ComposerModelTraits?) -> ComposerConfiguration {
-        ComposerConfiguration(
-            modelID: option.id,
-            modelLabel: option.displayName,
-            effort: traits?.defaultEffort ?? ComposerConfiguration().effort
-        )
-    }
-
-    private func withoutPersistence(_ config: ComposerConfiguration) -> ComposerConfiguration {
-        var copy = config
-        copy.optionSelections.removeAll { $0.id == "persistenceMode" }
-        return copy
     }
 }

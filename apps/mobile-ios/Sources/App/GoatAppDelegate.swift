@@ -305,6 +305,7 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         GoatAppBootstrap.configureSharedURLCache()
+        _ = GoatDeviceFamily.isPad
         _ = bootstrap.crashCaptureManager.start()
         LiveStreamDiagnosticsStore.install()
         let inBackground = application.applicationState == .background
@@ -371,6 +372,18 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
         return true
     }
 
+    /// A quick action that launches the app, or opens a new window, arrives here. Later ones go to the scene delegate.
+    public func application(
+        _ application: UIApplication,
+        configurationForConnecting connectingSceneSession: UISceneSession,
+        options: UIScene.ConnectionOptions
+    ) -> UISceneConfiguration {
+        guard connectingSceneSession.role == .windowApplication else { return connectingSceneSession.configuration }
+        let configuration = UISceneConfiguration(name: nil, sessionRole: connectingSceneSession.role)
+        configuration.delegateClass = GoatQuickActionSceneDelegate.self
+        return configuration
+    }
+
     public func application(
         _ application: UIApplication,
         didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data
@@ -403,6 +416,23 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
         didReceiveRemoteNotification userInfo: [AnyHashable: Any],
         fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
     ) {
+        #if canImport(UserNotifications)
+        if SealedPushEnvelope.isPresent(in: userInfo) {
+            guard let clear = SealedPushProvisioner.live(identity: bootstrap.identity).openClear(userInfo) else {
+                completionHandler(.noData)
+                return
+            }
+            _ = MultiHostBadgeCoordinator.shared.applyHostDismiss(
+                environmentID: clear.pairedAs,
+                reportedBadgeCount: clear.payload.badgeCount
+            )
+            Task { @MainActor in
+                await clear.removeDelivered()
+                completionHandler(.newData)
+            }
+            return
+        }
+        #endif
         if GoatDeepLink.isSilentNotificationDismiss(userInfo) {
             guard MultiHostBadgeCoordinator.shared.shouldProcessSilentDismiss(userInfo: userInfo) else {
                 completionHandler(.noData)
@@ -570,6 +600,10 @@ extension GoatAppDelegate: UNUserNotificationCenterDelegate {
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
         let userInfo = notification.request.content.userInfo
+        if SealedPushEnvelope(userInfo: userInfo)?.op == .clear {
+            completionHandler([.badge])
+            return
+        }
         if GoatDeepLink.isSilentNotificationDismiss(userInfo) {
             if MultiHostBadgeCoordinator.shared.shouldProcessSilentDismiss(userInfo: userInfo) {
                 let ids = GoatDeepLink.notificationDismissIdentifiers(from: userInfo)
@@ -589,7 +623,8 @@ extension GoatAppDelegate: UNUserNotificationCenterDelegate {
             identifier: notification.request.identifier,
             userInfo: userInfo,
             isRemotePush: isRemotePush,
-            presence: ForegroundPresenceStore.shared.snapshot
+            presence: ForegroundPresenceStore.shared.snapshot,
+            resolveMachine: { [client = bootstrap.coreClient] in LiveGoatCoreClient.pairedEnvironmentID(forPushMachine: $0, client: client) }
         )
         switch disposition {
         case .suppress:

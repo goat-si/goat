@@ -20,11 +20,12 @@ import { Spinner } from "../ui/spinner";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { useComposerStopState } from "./useComposerStopState";
 import { composerFloatingLayerProps } from "./composerEventScope";
+import { QUIET_CARD_BUTTON } from "../../dock/requestCardStyles.ts";
 import { ComposerVoiceButton, type ComposerVoiceButtonProps } from "./ComposerVoiceButton";
 import {
   alternateComposerDispatchAction,
   resolveComposerDispatchMode,
-} from "@goat2/client-runtime/state/composer-dispatch";
+} from "@goat2/client/composer-dispatch";
 
 interface PendingActionState {
   questionIndex: number;
@@ -85,8 +86,8 @@ const formatPendingPrimaryActionLabel = (input: {
   return input.t(input.questionIndex > 0 ? "ux.decision.submitAnswers" : "ux.decision.submitAnswer");
 };
 
-const messageActionPillClassName =
-  "relative inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full bg-composer-send font-medium text-base text-message-action-foreground shadow-xs shadow-message-action/24 outline-none hover:bg-message-action focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-64 disabled:shadow-none sm:text-sm pointer-coarse:after:absolute pointer-coarse:after:size-full pointer-coarse:after:min-h-11";
+const messageActionButtonClassName =
+  "relative inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-(--radius-control) bg-composer-send font-medium text-base text-message-action-foreground shadow-xs shadow-message-action/24 outline-none hover:bg-message-action focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-64 disabled:shadow-none sm:text-sm pointer-coarse:after:absolute pointer-coarse:after:size-full pointer-coarse:after:min-h-11";
 
 /**
  * Round primary actions (send, stop) stay within the footer's 28px control row, visually no
@@ -201,7 +202,8 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
           compact ? (
             <Button
               size="icon-sm"
-              variant="outline"
+              variant="secondary"
+              className={QUIET_CARD_BUTTON}
               {...pointerFocusProps}
               onClick={onPreviousPendingQuestion}
               disabled={pendingAction.isResponding}
@@ -212,7 +214,8 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
           ) : (
             <Button
               size="sm"
-              variant="outline"
+              variant="secondary"
+              className={QUIET_CARD_BUTTON}
               {...pointerFocusProps}
               onClick={onPreviousPendingQuestion}
               disabled={pendingAction.isResponding}
@@ -223,7 +226,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
         ) : null}
         <button
           type="submit"
-          className={cn(messageActionPillClassName, compact ? "px-3" : "px-4")}
+          className={cn(messageActionButtonClassName, compact ? "px-3" : "px-4")}
           {...pointerFocusProps}
           onClick={(event) => {
             if (stop.phase === "landed") event.preventDefault();
@@ -257,7 +260,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
           {voiceButton}
           <button
             type="submit"
-            className={cn(messageActionPillClassName, compact ? "px-3" : "px-4")}
+            className={cn(messageActionButtonClassName, compact ? "px-3" : "px-4")}
             {...pointerFocusProps}
             disabled={isSendBusy || isSendDisabled || isConnecting || isEnvironmentUnavailable}
           >
@@ -276,7 +279,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
         <div data-chat-composer-implement-actions="true" className="flex items-center justify-end">
           <button
             type="submit"
-            className={cn(messageActionPillClassName, "rounded-r-none px-4")}
+            className={cn(messageActionButtonClassName, "rounded-r-none px-4")}
             {...pointerFocusProps}
             disabled={isSendBusy || isSendDisabled || isConnecting || isEnvironmentUnavailable}
           >
@@ -290,7 +293,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
                 <button
                   type="button"
                   className={cn(
-                    messageActionPillClassName,
+                    messageActionButtonClassName,
                     "rounded-l-none border-l border-message-action-foreground/20 px-2",
                   )}
                   aria-label={t("composer.actions.implementationActions")}

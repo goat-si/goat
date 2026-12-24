@@ -35,6 +35,8 @@ use crate::store::ThreadStore;
 
 /// Threads per batch.
 pub const BATCH: usize = 8;
+/// Rows whose second copy of pair terms one transaction clears.
+const PAIR_TEXT_BATCH: usize = 256;
 /// Pause between batches.
 const BATCH_GAP: Duration = Duration::from_millis(25);
 /// How often a paused backfill looks at the pressure again.
@@ -482,7 +484,11 @@ impl SearchIndex {
                     Some(rowid) => rowid,
                     None => alloc_rowid(&tx, &m.at)?,
                 };
-                let bigrams = m.indexed.then(|| super::cjk_bigrams_opt(&m.text)).flatten();
+                let bigrams = if m.indexed {
+                    super::index_pairs(&tx, rowid, &m.text)?
+                } else {
+                    None
+                };
                 tx.execute(
                     "INSERT INTO messages (rowid, thread_id, message_id, role, created_at, text,
                        indexed, run_id, cjk_bigrams) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -531,6 +537,7 @@ impl SearchIndex {
             if state.started
                 || (self.is_complete()
                     && self.pairs_complete()
+                    && !self.pair_text_pending()
                     && !self.needs_auto_vacuum_migration())
                 || self.stop.load(Ordering::SeqCst)
             {
@@ -551,10 +558,7 @@ impl SearchIndex {
     fn run_backfill(&self, store: Weak<dyn ThreadStore>, pressure: Arc<dyn Pressure>) {
         lower_thread_priority();
         if self.is_complete() && self.pairs_complete() {
-            if !self.stop.load(Ordering::SeqCst) {
-                self.migrate_auto_vacuum_if_needed();
-                self.maintain(true);
-            }
+            self.finish_backfill(&*pressure);
             return;
         }
         let started = std::time::Instant::now();
@@ -604,8 +608,7 @@ impl SearchIndex {
             }
             match step {
                 Step::Done | Step::Stalled => {
-                    self.migrate_auto_vacuum_if_needed();
-                    self.maintain(true);
+                    self.finish_backfill(&*pressure);
                     tracing::info!(
                         ?step,
                         progress = ?lock(&self.backfill).progress,
@@ -618,6 +621,49 @@ impl SearchIndex {
                 Step::Paused => self.pause(PAUSE_RECHECK),
             }
         }
+    }
+
+    /// What follows a finished backfill: the auto-vacuum migration, then the second copies of pair
+    /// terms an earlier build left, whose pages go back to the file system.
+    fn finish_backfill(&self, pressure: &dyn Pressure) {
+        if self.stop.load(Ordering::SeqCst) {
+            return;
+        }
+        self.migrate_auto_vacuum_if_needed();
+        if self.pairs_complete()
+            && self.pair_text_pending()
+            && let Err(why) = self.clear_pair_text(pressure)
+        {
+            tracing::warn!(%why, "search index pair text not cleared; the next start tries again");
+        }
+        self.maintain(true);
+    }
+
+    /// Clears every second copy, a small batch at a time, waiting while the host is under pressure.
+    /// Stopping midway loses nothing: the next start finds the rows that are left.
+    fn clear_pair_text(&self, pressure: &dyn Pressure) -> SearchResult<()> {
+        let mut cursor = i64::MIN;
+        let mut cleared = false;
+        loop {
+            if self.stop.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            if !pressure.ok() {
+                self.pause(PAUSE_RECHECK);
+                continue;
+            }
+            let Some(last) = self.clear_pair_text_batch(cursor, PAIR_TEXT_BATCH)? else {
+                break;
+            };
+            cursor = last;
+            cleared = true;
+            self.pause(BATCH_GAP);
+        }
+        self.pair_text_pending.store(false, Ordering::SeqCst);
+        while cleared && !self.stop.load(Ordering::SeqCst) && self.vacuum_step()? {
+            self.pause(BATCH_GAP);
+        }
+        Ok(())
     }
 
     /// Wait up to `time`, or until [SearchIndex::stop_backfill].

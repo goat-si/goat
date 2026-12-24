@@ -66,7 +66,6 @@ fun penPairingInviteKey(input: String): String {
 fun pairingViewAfterAttempt(view: PenPairingView, resumedNodeId: String?): PenPairingView =
     if (resumedNodeId != null && view == PenPairingView.NotConfirmed) PenPairingView.PendingUnresolved(resumedNodeId) else view
 
-enum class ManualField { HUB, PEN }
 
 /** The incoming `goat2://pair?pen=` card (IncomingPenLinkCard): the invite's machine once inspected. */
 data class IncomingPenLinkState(val link: PenPairingDeepLink, val inspecting: Boolean, val machine: String?)
@@ -75,6 +74,9 @@ data class IncomingPenLinkState(val link: PenPairingDeepLink, val inspecting: Bo
 sealed interface PairingDialog {
     /** confirmHubRemoval.ts: "Remove {hub}?". */
     data class RemoveOldHub(val hubLabel: String, val notice: String) : PairingDialog
+
+    /** A computer that was confirmed on this phone answers with other keys. */
+    data class ConfirmedMachineChanged(val machine: String) : PairingDialog
 
     /** "Client not supported" (ConnectionsNewRouteScreen.tsx:697-704). */
     data class ClientNotSupported(val message: String) : PairingDialog
@@ -96,7 +98,7 @@ sealed interface PairingEffect {
     data class ClearClipboardIfText(val text: String) : PairingEffect
     /** Scrolls the page to the pairing card at the top (`revealPairingCardAtTop`). */
     data object RevealTop : PairingEffect
-    /** Scrolls the Advanced fields into view (`scrollManualInputIntoView`). */
+    /** Scrolls the Advanced fields into view (`scrollManualInputIntoView`) and puts the cursor in the link field. */
     data object RevealManual : PairingEffect
     /** RN `leaveSettingsPage` / `StackActions.replace("Home")`: the pairing is done. */
     data object Leave : PairingEffect
@@ -111,10 +113,7 @@ data class PairingRouteUiState(
     val hostAttached: Boolean = true,
     val hasAccount: Boolean = false,
     val networkOffline: Boolean = false,
-    val hostInput: String = "",
-    val codeInput: String = "",
     val penLinkInput: String = "",
-    val lastEditedManualField: ManualField = ManualField.HUB,
     val isSubmitting: Boolean = false,
     val pairingConnectionError: String? = null,
     val completionError: String? = null,
@@ -138,6 +137,8 @@ data class PairingRouteUiState(
     val penRetryingIdentity: Boolean = false,
     val notificationStatus: NotificationStatus = NotificationStatus.CHECKING,
     val dialog: PairingDialog? = null,
+    /** Whether this phone had no machine when the page opened. Null until its saved machines are read. */
+    val isFirstConnection: Boolean? = null,
 ) {
     val selectingHub: Boolean get() = intent == ConnectHubIntent.HUB || intent == ConnectHubIntent.CHANGE_HUB
 
@@ -159,7 +160,6 @@ data class PairingRouteUiState(
         get() = (if (pairedMachineRemoved) null else penView)
             ?: pendingPenNodeId?.takeIf { penError == null }?.let { PenPairingView.PendingUnresolved(it) }
 
-    val connectDisabled: Boolean get() = isSubmitting || penPairingActive || !pairingReady || hostInput.isBlank()
 
     /** The account card's buttons (RN `MobileAccountSignInCard disabled`), also off without a pairing host. */
     val accountActionsDisabled: Boolean get() = isSubmitting || penPairingActive || !hostAttached
@@ -170,13 +170,6 @@ data class PairingRouteUiState(
 
     val effectiveNetworkNotice: String?
         get() = if (networkOffline) "This phone is offline. Reconnect to Wi-Fi or cellular to finish pairing." else networkPathNotice
-
-    /** RN `headerSubmitsPen`: the header check submits the field edited last. */
-    val headerSubmitsPen: Boolean
-        get() = (lastEditedManualField == ManualField.PEN && penLinkInput.isNotBlank()) ||
-            (hostInput.isBlank() && penLinkInput.isNotBlank())
-
-    val headerActionDisabled: Boolean get() = if (headerSubmitsPen) penLinkSubmitDisabled else connectDisabled
 
     /** The paired machines list without the ones still pending (ConnectionsNewRouteScreen.tsx:945). */
     val listedPenMachines: List<PenMachine> get() = penMachines.filterNot { it.nodeId in pendingPenNodeIds }

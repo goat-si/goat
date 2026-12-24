@@ -22,6 +22,13 @@ pub enum PhoneFramePolicy {
 #[path = "phone_policy_routines.rs"]
 mod routines;
 pub use routines::ROUTINE_WRITE_SCOPES;
+#[path = "phone_policy_bot_ops.rs"]
+mod bot_ops;
+pub use bot_ops::{bot_api_policy, slack_channel_policy};
+
+#[path = "phone_policy_bot_channel.rs"]
+mod bot_channel;
+pub use bot_channel::bot_channel_policy;
 
 /// Exhaustive frame -> required scope / policy mapping for every [ClientFrame] variant.
 ///
@@ -54,6 +61,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         // Protocol housekeeping allowed for any authenticated Pen session.
         // The connection's own push policy (lane goat2_perf_host_push): no data, only pacing.
         ClientFrame::Pong { .. }
+        | ClientFrame::ClientPing { .. }
         | ClientFrame::Unsubscribe { .. }
         | ClientFrame::UnsubscribeBoard { .. }
         | ClientFrame::SetPush { .. }
@@ -92,6 +100,18 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::DeviceSettings { .. }
         // Fleet > Routing's Remote MCP Connect for another machine is desktop-only.
         | ClientFrame::FleetRouting { .. } => PhoneFramePolicy::LocalUiOnly,
+        // Cloud agents: a phone reaches every machine itself (1-hop). Every answer names accounts and repositories,
+        // so a temporary web session gets none of them.
+        ClientFrame::CloudAgent {
+            machine: Some(_), ..
+        } => PhoneFramePolicy::LocalUiOnly,
+        ClientFrame::CloudAgent { request, .. } => {
+            PhoneFramePolicy::OwnerScopes(if request.needs_operate() {
+                &["orchestration:operate"]
+            } else {
+                &["orchestration:read"]
+            })
+        }
         // Durable artifacts (ART-UX, Build 19 Hub-pivoted alignment):
         // - Local reads stay open to orchestration:read (including read-only TemporaryWeb);
         // - Hub-pivoted (`machine: Some(_)`) reads & safe mutations require an Owner pairing holding
@@ -203,22 +223,28 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ClearSession {
             machine: Some(_), ..
         }
-        | ClientFrame::RewindBranch {
-            machine: Some(_), ..
-        }
-        | ClientFrame::RewindBranch {
-            restore_checkpoint_turn: Some(_),
-            ..
-        }
-        | ClientFrame::SwitchBranch {
-            machine: Some(_), ..
-        }
         | ClientFrame::SlackChannel {
             machine: Some(_), ..
         }
         | ClientFrame::BotChannel {
             machine: Some(_), ..
         } => PhoneFramePolicy::LocalUiOnly,
+
+        // A rewind that restores files (here or on another machine) also needs `filesystem:write`, and the
+        // owning machine applies only the plan hash it previewed. Another machine's thread needs an owner phone.
+        ClientFrame::RewindBranch {
+            restore_checkpoint_turn: Some(_),
+            ..
+        } => PhoneFramePolicy::OwnerScopes(&["orchestration:operate", "filesystem:write"]),
+        ClientFrame::RewindBranch { machine: Some(_), .. }
+        | ClientFrame::SwitchBranch {
+            machine: Some(_), ..
+        } => PhoneFramePolicy::OwnerScopes(&["orchestration:operate"]),
+        // The dry run reads changed paths and their diff and writes nothing: the plan a file-bearing rewind
+        // names. Applying a restore alone and undoing one stay desktop-only.
+        ClientFrame::CheckpointRestore { dry_run: true, .. } => {
+            PhoneFramePolicy::OwnerScopes(&["orchestration:operate", "filesystem:read"])
+        }
 
         // orchestration:read (includes remote-thread reads routed to bound peers)
         ClientFrame::SubscribeThread { .. }
@@ -283,6 +309,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ListBotProposals { .. }
         | ClientFrame::ListBotWork { .. }
         | ClientFrame::ListQueued { .. }
+        | ClientFrame::PushSealKey { .. }
         | ClientFrame::SurfaceIconUrl { .. } => PhoneFramePolicy::Scope("orchestration:read"),
 
         // A project script edit sets commands this machine runs: `settings:write` beside operate, as
@@ -367,6 +394,9 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::CreateAttachmentUploadUrl { .. }
         | ClientFrame::DeleteAttachmentUpload { .. }
         | ClientFrame::AnswerSecretRequest { .. }
+        | ClientFrame::OpenSecretIntake { .. }
+        | ClientFrame::AnswerSecretEnvelope { .. }
+        | ClientFrame::RemoteVault { .. }
         | ClientFrame::UpdateProject { .. }
         | ClientFrame::DeleteProject { .. }
         | ClientFrame::RemoveWorktree { .. }
@@ -386,6 +416,9 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::LiveViewCloseTab { .. } => PhoneFramePolicy::Scope("orchestration:operate"),
         // The person at this machine pauses or cuts remote viewers here; a phone is a remote viewer.
         ClientFrame::LiveViewRemoteGuard { .. } => PhoneFramePolicy::LocalUiOnly,
+        // A move stops and archives the thread and starts one on another machine under this
+        // machine's trust there: from the desktop only.
+        ClientFrame::OffloadThread { .. } => PhoneFramePolicy::LocalUiOnly,
 
         // Routine create, edit, delete and signing-secret rotation (W2-B09): owner scopes, with gate
         // scripts, team-routine prompts, thread bindings and webhook schedules local-UI only.
@@ -574,6 +607,10 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             }
             goat2_contracts::ProactiveAction::PrepareDraftSend { .. }
             | goat2_contracts::ProactiveAction::SendDraft { .. }
+            // Like the settings they are part of.
+            | goat2_contracts::ProactiveAction::AddWatch { .. }
+            | goat2_contracts::ProactiveAction::SetWatchMuted { .. }
+            | goat2_contracts::ProactiveAction::RemoveWatch { .. }
             | goat2_contracts::ProactiveAction::UpdateDiscordToken { .. } => {
                 PhoneFramePolicy::Scope("settings:write")
             }
@@ -585,6 +622,14 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             notifications,
             proactive_bot,
             allowed_model_providers,
+            driver_default_accounts,
+            provider_account_order,
+            paused_accounts,
+            automatic_account_switching,
+            exclude_api_keys_from_auto_switch,
+            codex_allow_extra_credits,
+            running_session_switch_policy,
+            claude_oauth_usage_checks,
             storage_cleanup,
             worktree_cleanup,
             snooze_presets,
@@ -595,6 +640,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             hub_standby_replication,
             hub_standby_machines,
             lan_connections,
+            public_webhook_base_url,
             direct_mode,
             pen_impl,
             automatic_runtime_updates,
@@ -669,6 +715,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 && hub_standby_replication.is_none()
                 && hub_standby_machines.is_none()
                 && lan_connections.is_none()
+                && public_webhook_base_url.is_none()
                 && direct_mode.is_none()
                 && pen_impl.is_none()
                 && automatic_runtime_updates.is_none()
@@ -705,13 +752,29 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 && provider_order.is_none()
                 && remote_live_access.is_none()
                 && pull_request_watch_policy.is_none()
-                && allowed_model_providers.is_none();
+                && allowed_model_providers.is_none()
+                && driver_default_accounts.is_none()
+                && provider_account_order.is_none()
+                && paused_accounts.is_none()
+                && automatic_account_switching.is_none()
+                && exclude_api_keys_from_auto_switch.is_none()
+                && codex_allow_extra_credits.is_none()
+                && running_session_switch_policy.is_none()
+                && claude_oauth_usage_checks.is_none();
             if has_phone_patch && only_phone_fields {
                 PhoneFramePolicy::Scope("settings:write")
             } else {
                 PhoneFramePolicy::LocalUiOnly
             }
         }
+
+        // The check with six digits is about the phone's own connection. A browser that is signed in to the account has
+        // owner trust as well, so PhoneSession::frame_allowed refuses it for both frames.
+        ClientFrame::MachineCheck { .. } => {
+            PhoneFramePolicy::OwnerScopes(&["orchestration:operate"])
+        }
+        // Names of 1Password accounts, never a value.
+        ClientFrame::SecretProviders { .. } => PhoneFramePolicy::OwnerScopes(&["settings:write"]),
 
         // LocalUiOnly: explicit product & security boundaries preserved from existing policy.
         // - Desktop screen relay
@@ -761,6 +824,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::PrepareAcpRegistryAgent { .. }
         | ClientFrame::ListAcpRegistrySessions { .. }
         | ClientFrame::SetProviderInstance { .. }
+        | ClientFrame::PatchProviderAccounts { .. }
         | ClientFrame::DeleteProviderInstance { .. }
         // - Storage cleanup, machine trust/admin, CUA app revocation & resume (StopComputerUse is allowed above)
         | ClientFrame::RunStorageCleanup { .. }
@@ -794,7 +858,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         // - Git branch delete & checkpoint file revert
         | ClientFrame::GitDeleteBranch { .. }
         | ClientFrame::RevertCheckpoint { .. }
-        | ClientFrame::CheckpointRestore { .. }
+        | ClientFrame::CheckpointRestore { dry_run: false, .. }
         | ClientFrame::CheckpointRedo { .. }
         // - Verdict 49: bot waits and the team routine catalog stay desktop-only (routine create and
         //   delete moved to owner phones with ROUTINE_WRITE_SCOPES, W2-B09)
@@ -853,73 +917,6 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         ClientFrame::SlackChannel { request, .. } => slack_channel_policy(request),
         ClientFrame::BotChannel { request, .. } => bot_channel_policy(request),
         ClientFrame::BotApi { request, .. } => bot_api_policy(request),
-    }
-}
-
-/// B-08: a paired phone may read a bot's API status and call audit; turning the API on or off,
-/// minting or replacing a key and the owner grant stay on this computer (a key is shown once, and
-/// the owner grant widens what an outside caller can do). No wildcard arm.
-pub fn bot_api_policy(op: &goat2_contracts::bot_api::BotApiOp) -> PhoneFramePolicy {
-    use goat2_contracts::bot_api::BotApiOp as Op;
-    match op {
-        Op::Status { .. } | Op::ListAttempts { .. } => {
-            PhoneFramePolicy::Scope("orchestration:read")
-        }
-        Op::Enable { .. }
-        | Op::RotateKey { .. }
-        | Op::Disable { .. }
-        | Op::SetActsAsOwner { .. } => PhoneFramePolicy::LocalUiOnly,
-    }
-}
-
-/// The `slack_channel` ops a paired phone may run: none that carries or changes a Slack token.
-/// Reads take `orchestration:read` (v1 RpcAuthorization.ts:88 `slackChannel.getSettings`); the
-/// ops that act on the connection or its linked people take `settings:write`. `configure` (which
-/// carries the write-only `xapp-`/`xoxb-` tokens) and `disconnect` stay on this computer, as v1
-/// kept `slackChannel.configure`/`disconnect` off its phone table. No wildcard arm: a new op
-/// needs its own decision before it compiles.
-pub fn slack_channel_policy(op: &goat2_contracts::SlackChannelOp) -> PhoneFramePolicy {
-    use goat2_contracts::SlackChannelOp as Op;
-    match op {
-        Op::GetSettings | Op::ListChannels { .. } => PhoneFramePolicy::Scope("orchestration:read"),
-        Op::TestPing { .. }
-        | Op::Reconnect { .. }
-        | Op::IssueLinkCode { .. }
-        | Op::UnlinkUser { .. }
-        | Op::SetToolOptIns { .. } => PhoneFramePolicy::Scope("settings:write"),
-        Op::Configure { .. } | Op::SetSearchToken { .. } | Op::Disconnect { .. } => {
-            PhoneFramePolicy::LocalUiOnly
-        }
-    }
-}
-
-/// Exhaustive paired-phone policy for every [goat2_contracts::BotChannelOp] variant (no wildcard).
-/// Reads require `orchestration:read`, routing/OAuth/ping/link/BYOB config ops require
-/// `settings:write`, and destructive disconnect/connection removal stay strictly `LocalUiOnly`.
-/// Sidecar slots: listing is a read, a stream reconnect (no `POST /shutdown`) is
-/// `settings:write`, and upsert (it carries the write-only bearer token), stop-and-restart (it
-/// sends `POST /shutdown`) and removal stay `LocalUiOnly`.
-pub fn bot_channel_policy(op: &goat2_contracts::BotChannelOp) -> PhoneFramePolicy {
-    use goat2_contracts::BotChannelOp as Op;
-    match op {
-        Op::ListConnections { .. }
-        | Op::GetConnection { .. }
-        | Op::ListScopes { .. }
-        | Op::ListSidecarSlots => PhoneFramePolicy::Scope("orchestration:read"),
-        Op::StartOAuth { .. }
-        | Op::CompleteOAuth { .. }
-        | Op::ConfigureByob { .. }
-        | Op::TestPing { .. }
-        | Op::Reconnect { .. }
-        | Op::IssueLinkCode { .. }
-        | Op::UnlinkUser { .. }
-        | Op::UpdateRouting { .. }
-        | Op::ReconnectSidecarSlot { .. } => PhoneFramePolicy::Scope("settings:write"),
-        Op::Disconnect { .. }
-        | Op::RemoveConnection { .. }
-        | Op::UpsertSidecarSlot { .. }
-        | Op::StopAndRestartSidecarSlot { .. }
-        | Op::RemoveSidecarSlot { .. } => PhoneFramePolicy::LocalUiOnly,
     }
 }
 

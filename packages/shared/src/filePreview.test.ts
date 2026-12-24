@@ -4,7 +4,6 @@ import {
   filePreviewKind,
   decodeFilePreviewText,
   FILE_TEXT_PREVIEW_MAX_BYTES,
-  hostPreviewMimeTypeFromExtension,
   isWorkspaceFontPreviewPath,
   isWorkspaceImagePreviewPath,
   isWorkspacePreviewEntryPath,
@@ -37,7 +36,6 @@ describe("workspace file previews", () => {
     expect(filePreviewKind({ name: "download", mimeType })).toBe(kind);
     expect(isWorkspacePreviewEntryPath(name)).toBe(true);
     expect(isWorkspacePreviewEntryPath(`${name}?download=1`)).toBe(false);
-    expect(hostPreviewMimeTypeFromExtension(`.${extension}`)).toBe(mimeType);
   });
   it("previews a TypeScript file the OS labels as MPEG transport stream as text", () => {
     expect(filePreviewKind({ name: "clamp.ts", mimeType: "video/mp2t" })).toBe("text");
@@ -57,7 +55,6 @@ describe("workspace file previews", () => {
       expect(filePreviewKind({ name: "download", mimeType: `font/${extension}` })).toBe("font");
       expect(isWorkspaceFontPreviewPath(`/tmp/sample.${extension.toUpperCase()}`)).toBe(true);
       expect(isWorkspacePreviewEntryPath(`sample.${extension}`)).toBe(true);
-      expect(hostPreviewMimeTypeFromExtension(`.${extension}`)).toBe(`font/${extension}`);
       expect(isWorkspaceFontPreviewPath(`sample.${extension}?download=1`)).toBe(false);
       expect(filePreviewKind({ name: `sample.${extension}`, mimeType: "application/zip" })).toBe(
         "archive",
@@ -99,7 +96,6 @@ describe("workspace file previews", () => {
       expect(filePreviewKind({ name, mimeType: genericMime })).toBe(kind);
     }
     expect(isWorkspacePreviewEntryPath(name)).toBe(true);
-    expect(hostPreviewMimeTypeFromExtension(`.${kind}`)).toBe(mimeType);
     expect(filePreviewKind({ name: "download", mimeType })).toBe(kind);
     expect(filePreviewKind({ name, mimeType: "application/zip" })).toBe("archive");
   });
@@ -127,25 +123,6 @@ describe("workspace file previews", () => {
       expect(isWorkspacePreviewEntryPath(path)).toBe(true);
     },
   );
-
-  it("serves audio in place from the host like video and browser documents", () => {
-    expect(hostPreviewMimeTypeFromExtension(".m4a")).toBe("audio/mp4");
-    expect(hostPreviewMimeTypeFromExtension(".weba")).toBe("audio/webm");
-    expect(hostPreviewMimeTypeFromExtension(".mp4")).toBe("video/mp4");
-    expect(hostPreviewMimeTypeFromExtension(".txt")).toBeNull();
-    expect(hostPreviewMimeTypeFromExtension(".constructor")).toBeNull();
-    expect(hostPreviewMimeTypeFromExtension(".toString")).toBeNull();
-    expect(hostPreviewMimeTypeFromExtension(".__proto__")).toBeNull();
-    expect(hostPreviewMimeTypeFromExtension(".webm-audio")).toBe("audio/webm");
-  });
-
-  it.each([
-    [".HEIC", "image/heic"],
-    [".heif", "image/heif"],
-  ])("serves %s with its native image MIME type", (extension, mimeType) => {
-    expect(hostPreviewMimeTypeFromExtension(extension)).toBe(mimeType);
-    expect(hostPreviewMimeTypeFromExtension(`${extension}.txt`)).toBeNull();
-  });
 });
 
 describe("media path parsing", () => {

@@ -7,6 +7,7 @@ import type { DesktopPreviewTabState } from "../preview/previewContracts.ts";
 import { createTabStore } from "../preview/TabLife.ts";
 import { newAutomationEpoch, type AgentTabRef } from "../preview/automation/AutomationPort.ts";
 import { createAutomationPorts, runtimeTabIdFor } from "../preview/automation/AutomationPorts.ts";
+import { actionabilityPauseMs, retryOnLadder } from "../preview/automation/ActionabilityRetry.ts";
 import { CLICK_TARGET_SCRIPT } from "../preview/automation/ClickTargetProbe.ts";
 import { makeTestPort } from "../test-fixtures/previewTestkit.ts";
 import { serveExtendedTabOp } from "./ScreenTabOps.ts";
@@ -15,14 +16,15 @@ const EPOCH = newAutomationEpoch();
 const THREAD = "env-1:thread-click-target";
 const reqId = (n: number) => `${EPOCH}.click-target:${n}`;
 
-type ProbeAnswer = "visible" | "not_in_viewport" | "occluded" | "unknown" | "unavailable";
+type ProbeAnswer = "visible" | "via_label" | "not_in_viewport" | "occluded" | "unknown" | "unavailable";
 
-/** probe: one answer for every probe, or [before the scroll, after it]. */
-async function setup(opts: { readonly probe?: ProbeAnswer | readonly [ProbeAnswer, ProbeAnswer]; readonly quadTop?: number; readonly frameId?: string }) {
+/** probe: one answer for every probe, or one for each (the last one repeats). */
+async function setup(opts: { readonly probe?: ProbeAnswer | readonly ProbeAnswer[]; readonly quadTop?: number; readonly frameId?: string }) {
   const store = createTabStore(makeTestPort("darwin").port);
   const sent: Array<{ readonly method: string; readonly params: Record<string, unknown> }> = [];
   const probes: Array<{ readonly backendNodeId: number; readonly point?: { readonly x: number; readonly y: number }; readonly frameId?: string }> = [];
   const top = opts.quadTop ?? 100;
+  let leaseCount = 0;
   const answers = opts.probe === undefined ? [] : typeof opts.probe === "string" ? [opts.probe, opts.probe] : [...opts.probe];
   const ports = createAutomationPorts({
     epoch: EPOCH,
@@ -56,7 +58,7 @@ async function setup(opts: { readonly probe?: ProbeAnswer | readonly [ProbeAnswe
             },
           }
         : {}),
-      cdp: async () => ({
+      cdp: async () => ((leaseCount += 1), {
         devtoolsOpen: () => false,
         onEvent: () => () => undefined,
         onDetach: () => () => undefined,
@@ -72,16 +74,18 @@ async function setup(opts: { readonly probe?: ProbeAnswer | readonly [ProbeAnswe
   });
   const port = ports.portFor(THREAD);
   const ref = (await port.openAgentTab({ requestId: reqId(1), url: "https://example.com/list" })) as AgentTabRef;
-  const click = (n: number) =>
+  const leasesAtOpen = leaseCount;
+  const click = (n: number, extra: Record<string, unknown> = {}) =>
     serveExtendedTabOp({
       port, op: "click", id: reqId(n), tabRef: ref,
-      request: { op: "click", tabRef: ref, target: { kind: "ref", elementRef: { backendNodeId: 77, ...(opts.frameId ? { frameId: opts.frameId } : {}) } } },
+      request: { op: "click", tabRef: ref, target: { kind: "ref", elementRef: { backendNodeId: 77, ...(opts.frameId ? { frameId: opts.frameId } : {}) } }, ...extra },
       deadline: Date.now() + 60_000, now: () => Date.now(), maxReplyBytes: 65_536,
     });
   const count = (method: string) => sent.filter((each) => each.method === method).length;
   const mouseEvents = () => count("Input.dispatchMouseEvent");
+  const leases = () => leaseCount - leasesAtOpen;
   const scrolls = () => count("DOM.scrollIntoViewIfNeeded");
-  return { click, mouseEvents, scrolls, probes, destroy: () => ports.destroy() };
+  return { click, mouseEvents, scrolls, leases, probes, destroy: () => ports.destroy() };
 }
 
 test("a covered ref in view is refused occluded before anything is sent, not even the scroll", async () => {
@@ -114,6 +118,47 @@ test("a visible ref is clicked as before", async () => {
   assert.equal((await h.click(2)).kind, "ok");
   assert.equal(h.mouseEvents(), 3, "move, press and release");
   h.destroy();
+});
+
+test("a hit on the target's label takes a left click and still covers it for a right click", async () => {
+  const left = await setup({ probe: "via_label" });
+  assert.equal((await left.click(2)).kind, "ok");
+  assert.equal(left.mouseEvents(), 3, "move, press and release");
+  left.destroy();
+  const right = await setup({ probe: "via_label" });
+  assert.deepEqual(await right.click(2, { button: "right" }), { kind: "refused", reason: "occluded" });
+  assert.equal(right.mouseEvents() + right.scrolls(), 0, "nothing went out");
+  right.destroy();
+});
+
+test("with timeoutMs a covered target is probed again on the ladder, and nothing goes out while it is covered", async () => {
+  const clears = await setup({ probe: ["occluded", "occluded", "occluded", "visible"] });
+  const started = performance.now();
+  assert.equal((await clears.click(2, { timeoutMs: 5_000 })).kind, "ok");
+  assert.ok(performance.now() - started >= 215, "waited 20, 100 and 100 ms");
+  assert.equal(clears.probes.length, 6, "four until the layer left, then the click's own two");
+  assert.equal(clears.mouseEvents(), 3);
+  clears.destroy();
+
+  const stays = await setup({ probe: "occluded" });
+  const asked = performance.now();
+  assert.deepEqual(await stays.click(2, { timeoutMs: 150 }), { kind: "refused", reason: "occluded" });
+  assert.ok(performance.now() - asked < 1_500, "the refusal comes when timeoutMs ends");
+  assert.ok(stays.probes.length >= 2 && stays.probes.length <= 4, `at most at 0, 20, 120 and 150 ms: ${stays.probes.length}`);
+  assert.equal(stays.leases(), 1, "one lease for the whole wait");
+  assert.equal(stays.mouseEvents() + stays.scrolls(), 0, "nothing went out");
+  stays.destroy();
+});
+
+test("the retry ladder starts at once, repeats its last pause, and ends even when the clock stands still", async () => {
+  assert.deepEqual([0, 1, 2, 3, 4, 5, 9].map(actionabilityPauseMs), [0, 20, 100, 100, 500, 500, 500]);
+  let tries = 0;
+  const attempt = async () => (tries += 1);
+  await retryOnLadder({ attempt, retry: () => true, until: 130, now: () => 0 });
+  assert.equal(tries, 4, "pauses of 20, 100 and the 10 ms left");
+  tries = 0;
+  await retryOnLadder({ attempt, retry: () => true, until: undefined, now: () => 0 });
+  assert.equal(tries, 1, "no timeoutMs, no retry");
 });
 
 test("a frame ref hands its frame id to the probe, which tells the top frame from a child frame", async () => {

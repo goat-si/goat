@@ -104,6 +104,12 @@ pub fn validate(path: &str, args: &Value) -> Option<Result<(), serde_json::Error
         "board.leave" => Some(check_decode::<goat2_contracts::BoardLeaveInput>(args)),
         "board.plan.read" => Some(check_decode::<goat2_contracts::BoardPlanReadInput>(args)),
         "board.plan.update" => Some(check_decode::<goat2_contracts::BoardPlanUpdateInput>(args)),
+        // Cloud agents
+        "cloud.capabilities" | "cloud.preflight" | "cloud.status" | "cloud.start"
+        | "cloud.sleep" | "cloud.wake" | "cloud.keep_awake" | "cloud.raise_budget"
+        | "cloud.stop" => {
+            goat2_host_ports::mcp::cloud::step(path, args).map(|step| step.map(|_| ()))
+        }
         // Remote update orchestration
         _ => None,
     }
@@ -211,7 +217,16 @@ pub async fn dispatch(
         | "board.join"
         | "board.leave"
         | "board.plan.read"
-        | "board.plan.update" => {
+        | "board.plan.update"
+        | "cloud.capabilities"
+        | "cloud.preflight"
+        | "cloud.status"
+        | "cloud.start"
+        | "cloud.sleep"
+        | "cloud.wake"
+        | "cloud.keep_awake"
+        | "cloud.raise_budget"
+        | "cloud.stop" => {
             if let Some(Err(err)) = validate(path, &args) {
                 return Some(super::invalid(e, err.to_string()));
             }

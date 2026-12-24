@@ -2,22 +2,22 @@ import Foundation
 
 /// RN `lib/newFolder.ts`: what the New folder sheet accepts and what it says when the host refuses.
 enum NewFolderRules {
-    static let invalidName = "Use a plain folder name: no “..”, control characters or reserved names."
-    static let outsideWorkspace = "The folder has to stay inside this workspace."
-    static let fallback = "The folder could not be created."
+    static var invalidName: String { GoatL10n.sourceText("Use a plain folder name: no “..”, control characters or reserved names.") }
+    static var outsideWorkspace: String { GoatL10n.sourceText("The folder has to stay inside this workspace.") }
+    static var fallback: String { GoatL10n.sourceText("The folder could not be created.") }
 
     /// RN `newFolderErrorMessage` (`newFolder.ts:5-42`).
     static func errorMessage(for error: any Error) -> String {
         guard let refusal = error as? GoatFolderRefusal else { return fallback }
         switch refusal.reason {
-        case "already_exists": return "A file or folder with this name already exists."
+        case "already_exists": return GoatL10n.sourceText("A file or folder with this name already exists.")
         case "invalid_name": return invalidName
         case "workspace_path_outside_root", "resolved_path_outside_root": return outsideWorkspace
-        case "permission_denied": return "Permission denied creating the folder."
-        case "parent_missing": return "The parent folder no longer exists."
-        case "protected_location": return "Folders cannot be created in this location."
-        case "not_connected": return "The environment is not connected."
-        case "unsupported", "bad_frame", "unknown_frame", "not_authorized": return "This connection cannot make folders."
+        case "permission_denied": return GoatL10n.sourceText("Permission denied creating the folder.")
+        case "parent_missing": return GoatL10n.sourceText("The parent folder no longer exists.")
+        case "protected_location": return GoatL10n.sourceText("Folders cannot be created in this location.")
+        case "not_connected": return GoatL10n.sourceText("The environment is not connected.")
+        case "unsupported", "bad_frame", "unknown_frame", "not_authorized": return GoatL10n.sourceText("This connection cannot make folders.")
         case "create_directory_failed": return fallback
         default:
             let message = refusal.message?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

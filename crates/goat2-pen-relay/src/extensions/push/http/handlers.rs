@@ -20,6 +20,9 @@ use super::{
 use crate::extensions::EntitlementGate;
 use crate::extensions::EntitlementRefusal;
 use crate::extensions::push::provider::{PUSH_KIND_DISMISS, PUSH_KIND_NEEDS_YOU, valid_push_kind};
+use crate::extensions::push::sealed::{
+    MAX_PUSH_ENVELOPES, MAX_PUSH_SEALED_TTL_SECS, MAX_PUSH_WITHHELD,
+};
 use crate::extensions::push::service::valid::{
     valid_account_id, valid_push_device_id, valid_push_env, valid_push_event_id,
     valid_push_opaque_id, valid_push_platform, valid_push_token,
@@ -143,7 +146,7 @@ fn registry_status(err: RegistryError) -> Response<Body> {
         RegistryError::AccountFull => {
             text(StatusCode::CONFLICT, "too many devices for this account")
         }
-        RegistryError::Full | RegistryError::Closed => {
+        RegistryError::Full | RegistryError::Closed | RegistryError::Erased => {
             text(StatusCode::SERVICE_UNAVAILABLE, "push registry unavailable")
         }
         RegistryError::Store => text(StatusCode::SERVICE_UNAVAILABLE, "push store unavailable"),
@@ -221,10 +224,7 @@ where
     if !ed25519_verify(&sign_pub, &msg, &sig) {
         return text(StatusCode::UNAUTHORIZED, "bad signature");
     }
-    if let Err((status, msg)) = entitlement(gate, &parts, peer, &b.account_id, &sign_pub, false) {
-        return text(status, msg);
-    }
-    let reg = Registration {
+    let mut reg = Registration {
         account: b.account_id,
         device: device_id,
         platform: b.platform,
@@ -232,9 +232,22 @@ where
         token: b.push_token,
         owner: sign_pub,
         ts_ms: b.ts,
+        erasures: 0,
     };
-    let p = Arc::clone(push);
-    match blocking(move || p.register(reg)).await {
+    let registered = loop {
+        // Read before the check: an account erased after it makes register refuse, and the entitlement is checked again.
+        reg.erasures = push.erasures();
+        if let Err((status, msg)) = entitlement(gate, &parts, peer, &reg.account, &reg.owner, false)
+        {
+            return text(status, msg);
+        }
+        let (p, r) = (Arc::clone(push), reg.clone());
+        match blocking(move || p.register(r)).await {
+            Some(Err(RegistryError::Erased)) => {}
+            done => break done,
+        }
+    };
+    match registered {
         Some(Ok(at)) => json(
             StatusCode::OK,
             strictjson::encode(&Value::Object(vec![
@@ -325,6 +338,9 @@ where
     let Ok(q) = PushNotifyRequest::from_json(&raw) else {
         return text(StatusCode::BAD_REQUEST, "malformed body");
     };
+    if q.sealed_envelopes.is_some() || q.withheld_device_ids.is_some() {
+        return sealed_notify(push, gate, &parts, peer, q).await;
+    }
     if !valid_account_id(&q.account_id)
         || !valid_push_event_id(&q.event_id)
         || !valid_push_kind(&q.kind)
@@ -402,10 +418,87 @@ where
         bot_id: q.bot_id,
         environment_id: q.environment_id,
         host: pub_key,
+        ..Notify::default()
     };
     let p = Arc::clone(push);
     match blocking(move || p.notify(n)).await {
         Some(Ok(res)) => json(StatusCode::ACCEPTED, res.to_json()),
+        Some(Err(NotifyError::HostLimited)) => too_many_requests(),
+        Some(Err(_)) | None => text(StatusCode::SERVICE_UNAVAILABLE, "push unavailable"),
+    }
+}
+
+/// `handleSealedNotify` (pen-push/3): carries envelopes the relay cannot read. The request may not name a kind, a
+/// target list or any routing id, so nothing about the alert is here in the clear. The answer also names the account's
+/// registrations that no envelope covered.
+async fn sealed_notify(
+    push: &Arc<PushService>,
+    gate: &dyn EntitlementGate,
+    parts: &Parts,
+    peer: Peer,
+    q: PushNotifyRequest,
+) -> Response<Body> {
+    let bad = |msg| text(StatusCode::BAD_REQUEST, msg);
+    if !valid_account_id(&q.account_id) || !valid_push_event_id(&q.event_id) {
+        return bad("bad notify request");
+    }
+    let plain = [&q.kind, &q.thread_id, &q.bot_id, &q.environment_id];
+    if q.target_device_ids.is_some() || plain.iter().any(|v| !v.is_empty()) {
+        return bad("a sealed notify carries no kind, targets or routing ids");
+    }
+    let Some(envelopes) = &q.sealed_envelopes else {
+        return bad("withheldDeviceIds needs sealedEnvelopes");
+    };
+    let mut seen = HashSet::with_capacity(envelopes.len());
+    if envelopes.len() > MAX_PUSH_ENVELOPES
+        || !envelopes
+            .iter()
+            .all(|e| e.is_valid() && seen.insert(e.device_id.as_str()))
+    {
+        return bad("bad sealedEnvelopes");
+    }
+    let withheld = q.withheld_device_ids.as_deref().unwrap_or_default();
+    if withheld.len() > MAX_PUSH_WITHHELD || !withheld.iter().all(|id| valid_push_device_id(id)) {
+        return bad("bad withheldDeviceIds");
+    }
+    let ttl = match q.ttl_sec {
+        Some(t) if (1..=MAX_PUSH_SEALED_TTL_SECS).contains(&t) => {
+            Duration::from_secs(t.unsigned_abs())
+        }
+        _ => return bad("bad ttlSec"),
+    };
+    // An alert's badge travels sealed; a clear's is for iOS, which sets it without waking the app.
+    if q.badge_hint.is_some_and(|b| {
+        !(0..=PUSH_BADGE_MAX).contains(&b) || !envelopes.iter().all(|e| e.is_clear())
+    }) {
+        return bad("bad badgeHint");
+    }
+    let (Some(pub_key), Some(sig)) = (decode_key::<32>(&q.pub_key), decode_key::<64>(&q.signature))
+    else {
+        return bad("bad key or signature");
+    };
+    if !fresh(push, q.ts_ms) || fenced(push, q.ts_ms) {
+        return text(StatusCode::UNAUTHORIZED, "timestamp outside allowed skew");
+    }
+    if !ed25519_verify(&pub_key, &q.signed_message(), &sig) {
+        return text(StatusCode::UNAUTHORIZED, "bad signature");
+    }
+    if let Err((status, msg)) = entitlement(gate, parts, peer, &q.account_id, &pub_key, true) {
+        return text(status, msg);
+    }
+    let n = Notify {
+        account: q.account_id,
+        event_id: q.event_id,
+        ttl,
+        badge: q.badge_hint,
+        host: pub_key,
+        sealed: q.sealed_envelopes,
+        withheld: q.withheld_device_ids.unwrap_or_default(),
+        ..Notify::default()
+    };
+    let p = Arc::clone(push);
+    match blocking(move || p.notify_sealed(n)).await {
+        Some(Ok((res, roster))) => json(StatusCode::ACCEPTED, res.to_json_with(&roster)),
         Some(Err(NotifyError::HostLimited)) => too_many_requests(),
         Some(Err(_)) | None => text(StatusCode::SERVICE_UNAVAILABLE, "push unavailable"),
     }

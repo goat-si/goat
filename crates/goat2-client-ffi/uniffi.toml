@@ -9,5 +9,5 @@ package_name = "expo.modules.goatpenrs.core"
 cdylib_name = "goat2_client_ffi"
 # Android: pick SystemCleaner at run time where present (API 33+), else JNA's cleaner.
 android = true
-# The app's minSdkVersion is 24 (apps/mobile/app.config.ts); Reference.reachabilityFence needs 28.
+# The app's minSdkVersion is 24 (apps/mobile-android/app/build.gradle.kts); Reference.reachabilityFence needs 28.
 java_8_compatible = true

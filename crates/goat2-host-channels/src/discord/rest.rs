@@ -16,6 +16,8 @@ use crate::attachments::{MultipartField, MultipartFile, build_multipart_form_dat
 use super::SecretToken;
 use super::format::{allowed_mentions_none, encode_reaction_emoji};
 use super::rate_limit::{DiscordRateLimiter, parse_seconds_to_ms};
+use super::rest_interactions::build_file_payload_json;
+use super::rest_live::DiscordLiveCall;
 
 /// Canonical Discord REST API v10 base URL.
 pub const DISCORD_API_BASE_URL: &str = "https://discord.com/api/v10";
@@ -227,6 +229,29 @@ pub trait DiscordApiClient: Send + Sync {
         _ephemeral: bool,
     ) -> Result<(), DiscordRestError> {
         Ok(())
+    }
+
+    /// Acknowledges a button press without a visible answer.
+    async fn ack_component(
+        &self,
+        _interaction_id: &str,
+        _interaction_token: &str,
+    ) -> Result<(), DiscordRestError> {
+        Ok(())
+    }
+
+    /// One call of live progress. `body` is the message for calls that write one.
+    async fn live_call(
+        &self,
+        _token: &SecretToken,
+        _call: DiscordLiveCall<'_>,
+        _body: &Value,
+    ) -> SendOutcome {
+        SendOutcome::Permanent {
+            status: 501,
+            code: None,
+            message: "live progress unsupported".into(),
+        }
     }
 
     async fn edit_interaction_original(
@@ -782,6 +807,24 @@ impl DiscordApiClient for DiscordRestClient {
             .await
     }
 
+    async fn ack_component(
+        &self,
+        interaction_id: &str,
+        interaction_token: &str,
+    ) -> Result<(), DiscordRestError> {
+        self.ack_interaction_impl(interaction_id, interaction_token, json!({ "type": 6 }))
+            .await
+    }
+
+    async fn live_call(
+        &self,
+        token: &SecretToken,
+        call: DiscordLiveCall<'_>,
+        body: &Value,
+    ) -> SendOutcome {
+        self.live_call_impl(token, call, body).await
+    }
+
     async fn edit_interaction_original(
         &self,
         application_id: &str,
@@ -912,27 +955,6 @@ impl DiscordRestClient {
             message: extract_error_message(&body, status),
         })
     }
-}
-
-pub(super) fn build_file_payload_json(
-    content: Option<&str>,
-    reply_to_message_id: Option<&str>,
-    filename: &str,
-) -> String {
-    let mut obj = json!({
-        "allowed_mentions": allowed_mentions_none(),
-        "attachments": [{ "id": 0, "filename": filename }],
-    });
-    if let Some(text) = content.filter(|t| !t.is_empty()) {
-        obj["content"] = Value::String(text.to_owned());
-    }
-    if let Some(reply_id) = reply_to_message_id.map(str::trim).filter(|s| !s.is_empty()) {
-        obj["message_reference"] = json!({
-            "message_id": reply_id,
-            "fail_if_not_exists": false,
-        });
-    }
-    obj.to_string()
 }
 
 pub(super) fn validate_path_segment<'a>(

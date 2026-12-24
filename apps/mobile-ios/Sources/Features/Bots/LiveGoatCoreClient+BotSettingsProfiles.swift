@@ -86,7 +86,7 @@ extension LiveGoatCoreClient {
             supportsAvatarUpload: true,
             supportsColor: true,
             supportsInstructions: true,
-            supportsTools: true,
+            supportsTools: frames.botSettings.botWork.keepsBotTools(environmentID: envID),
             imageModels: imageModels,
             bots: bots
         )
@@ -330,6 +330,10 @@ extension LiveGoatCoreClient {
             resolvedEnvID,
             message: "Permission required to create a bot."
         )
+        // A picked model or picture exists only on the computer it was picked on.
+        guard envID == request.machineID || (request.model == nil && request.imagePath == nil) else {
+            throw NewBotError.computerChanged(id: envID, name: botSettingsDisplayName(for: envID, record: botSettingsMachineSnapshot().records[envID]))
+        }
         let trimmedName = request.name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedName.isEmpty else {
             throw GoatCoreError.rpcFailure(message: "Bot name cannot be empty.")
@@ -339,11 +343,15 @@ extension LiveGoatCoreClient {
         let shape = rawShape.isEmpty ? "round" : rawShape
         let color = request.colorHex?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
             ?? BotFaceContractBridge.deriveBotFace(botID: trimmedName).colorHex
-        let face: [String: Any] = [
+        var face: [String: Any] = [
             "shape": shape,
             "color": color,
             "goat": false,
         ]
+        if let imagePath = request.imagePath {
+            face["imageUrl"] = imagePath
+            face["imageCrop"] = request.imageCrop
+        }
 
         // Inherit the host's main bot default model selection (RN botMethods.ts:1084-1088).
         let existingBots = (try? await fetchRawBotProfiles(environmentID: envID)) ?? []
@@ -369,7 +377,7 @@ extension LiveGoatCoreClient {
             "name": trimmedName,
             "purpose": trimmedPurpose,
             "face": face,
-            "modelSelection": inheritedSelection,
+            "modelSelection": request.model.map(Self.encodeModelSelection) ?? inheritedSelection,
         ]
         let raw = try await performCanonicalRPC(
             environmentID: envID,
@@ -538,19 +546,22 @@ extension LiveGoatCoreClient {
         BotFaceContractBridge.validateHostAvatarPath(raw)
     }
 
-    private static func parseSettingsBotProfile(_ obj: [String: Any]) -> SettingsBotProfile? {
+    static func parseSettingsBotProfile(_ obj: [String: Any]) -> SettingsBotProfile? {
         guard let id = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["botId"]) else { return nil }
         let name = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["name"]) ?? id
         let role = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["role"])?.lowercased() ?? "member"
         let isMain = role == "main" || id == "goat" || id == "main"
         let archived = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["archivedAt"]) != nil
         let face = obj["face"] as? [String: Any]
-        let tools = (obj["tools"] as? [String: Any]).map { toolsObj -> SettingsBotTools in
-            SettingsBotTools(
-                mcpServers: parseToolSelection(toolsObj["mcpServers"]),
+        let tools: SettingsBotTools? = (obj["tools"] as? [String: Any]).map { toolsObj -> SettingsBotTools in
+            guard Set(toolsObj.keys).isSubset(of: ["mcpServers", "skills"]) else {
+                return SettingsBotTools(mcpServers: .unknown, skills: .unknown)
+            }
+            return SettingsBotTools(
+                mcpServers: parseToolSelection(toolsObj["mcpServers"], allowExcept: false),
                 skills: parseToolSelection(toolsObj["skills"])
             )
-        }
+        } ?? (obj["tools"] == nil || obj["tools"] is NSNull ? nil : SettingsBotTools(mcpServers: .unknown, skills: .unknown))
         return SettingsBotProfile(
             id: id,
             name: name,
@@ -570,15 +581,15 @@ extension LiveGoatCoreClient {
         )
     }
 
-    private static func parseToolSelection(_ raw: Any?) -> SettingsBotToolSelection {
+    static func parseToolSelection(_ raw: Any?, allowExcept: Bool = true) -> SettingsBotToolSelection {
         if let str = raw as? String, str == "all" { return .all }
-        if let arr = raw as? [Any] {
-            return .names(arr.compactMap { $0 as? String })
+        if let arr = raw as? [String] {
+            return .names(arr)
         }
-        if let dict = raw as? [String: Any], let names = dict["names"] as? [Any] {
-            return .names(names.compactMap { $0 as? String })
+        if allowExcept, let dict = raw as? [String: Any], dict.count == 1, let names = dict["except"] as? [String] {
+            return .except(names)
         }
-        return .all
+        return .unknown
     }
 }
 

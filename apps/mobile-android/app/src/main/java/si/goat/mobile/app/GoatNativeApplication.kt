@@ -49,6 +49,7 @@ import si.goat.mobile.core.storage.MigrationReport
 import si.goat.mobile.core.storage.SQLiteCatalogMetadataProvider
 import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.features.media.studio.UnifiedMediaCache
+import si.goat.mobile.features.threads.detail.ThreadDraftStore
 import java.io.File
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.atomic.AtomicBoolean
@@ -201,6 +202,8 @@ class GoatNativeApplication : Application() {
         super.onCreate()
         // Failure-isolated synchronous handler installation (in-memory only, zero main-thread disk I/O).
         runCatching { crashCaptureManager.install() }
+        // Before any activity: it only starts the read, and the first composer needs the saved drafts.
+        ThreadDraftStore.installDefaultPersistence(this)
         lifecycleDriver.attach(this)
         lifecycleDriver.registerMemoryParticipant(jvmCacheTrimParticipant)
         lifecycleDriver.registerLifecycleParticipant(jvmCacheTrimParticipant)
@@ -220,6 +223,12 @@ class GoatNativeApplication : Application() {
         }
         registerNetworkRetryCallback()
         scheduleLegacySecureStoreMigration()
+    }
+
+    /** Only test runtimes call this. The next test's app must not read this one's drafts. */
+    override fun onTerminate() {
+        ThreadDraftStore.defaultPersistence = null
+        super.onTerminate()
     }
 
     private fun registerNetworkRetryCallback() {

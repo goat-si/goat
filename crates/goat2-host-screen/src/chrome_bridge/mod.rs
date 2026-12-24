@@ -14,10 +14,12 @@
 
 pub mod auth;
 pub mod broker;
+pub mod event_bus;
 pub mod framing;
 pub mod installer;
 pub mod ipc;
 pub mod shim;
+pub mod uninstall;
 
 #[cfg(test)]
 mod tests;

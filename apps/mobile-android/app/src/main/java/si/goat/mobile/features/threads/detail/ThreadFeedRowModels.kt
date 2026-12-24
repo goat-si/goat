@@ -20,6 +20,10 @@ sealed interface ThreadFeedRow {
         val showsAssistantMeta: Boolean,
         val canRead: Boolean = false,
         val responseText: String = message.item.body,
+        /** Titles the feed itself gives the threads this message comes from, by the id written in it. */
+        val sourceTitles: Map<String, String> = emptyMap(),
+        /** Threads of this turn that already have a card in the feed. */
+        val cardThreadIds: Set<String> = emptySet(),
     ) : ThreadFeedRow
     data class RunFold(
         override val key: String,
@@ -74,6 +78,8 @@ sealed interface ThreadFeedRow {
         val runId: String,
         val targets: List<TurnThreadCardTarget>,
     ) : ThreadFeedRow
+    /** Sits above a steer whose arrival stopped the work before it. */
+    data class CutOffBySteer(override val key: String) : ThreadFeedRow
     data class Thinking(override val key: String, val label: String) : ThreadFeedRow
     data class ErrorRow(override val key: String, val message: String, val usageLimit: Boolean) : ThreadFeedRow
     data class PendingMessage(

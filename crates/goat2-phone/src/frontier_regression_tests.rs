@@ -946,6 +946,7 @@ async fn unattested_false_probe_foreground_fails_closed_when_observe_fallback_is
                 "elements": []
             }),
             "surface_metadata_invalid",
+            2,
         ),
         (
             "observe_also_null_foreground",
@@ -966,10 +967,11 @@ async fn unattested_false_probe_foreground_fails_closed_when_observe_fallback_is
                 "elements": []
             }),
             "foreground_app_unknown",
+            1,
         ),
     ];
 
-    for (label, probe_result, obs_detail, expected_code) in cases {
+    for (label, probe_result, obs_detail, expected_code, reads) in cases {
         let observe_calls = Arc::new(AtomicUsize::new(0));
         let obs_ref = Arc::clone(&observe_calls);
         let act_calls = Arc::new(AtomicUsize::new(0));
@@ -1036,9 +1038,191 @@ async fn unattested_false_probe_foreground_fails_closed_when_observe_fallback_is
             Some(expected_code),
             "{label}: {receipt:?}"
         );
-        assert_eq!(observe_calls.load(Ordering::SeqCst), 1, "{label}");
+        assert_eq!(observe_calls.load(Ordering::SeqCst), reads, "{label}");
         assert_eq!(act_calls.load(Ordering::SeqCst), 0, "{label}");
 
+        server.abort();
+    }
+}
+
+/// A Home press may leave an app that cannot be read, unless a frame speaks against it. So the first
+/// frame decides, and no second read can replace what it said.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_home_press_never_reads_past_an_unattested_frame() {
+    let background = Arc::new(AtomicUsize::new(0));
+    let sent = Arc::new(AtomicUsize::new(0));
+    let (reads_ref, sent_ref) = (Arc::clone(&background), Arc::clone(&sent));
+    let (_dir, sock_path, server) = spawn_sidecar(move |method, _params| match method {
+        "status" => json!({ "ok": true, "result": { "capabilities": {
+            "foregroundBinding": true, "backgroundObserve": true
+        } } }),
+        "observe" if reads_ref.fetch_add(1, Ordering::SeqCst) == 0 => {
+            crate::test_sidecar::observed(json!({
+                "deviceId": "dev-1", "platform": "ios_simulator",
+                "foregroundBundle": "si.goat.goat2.native", "locked": false,
+                "secureScreenDetected": false, "privacyCurtainActive": false,
+                "has_password_field": true, "surfaceAttested": false, "elements": []
+            }))
+        }
+        "observe" => json!({ "ok": false, "error": { "code": "ax_timeout", "message": "slow" } }),
+        "lock_state" => json!({ "ok": true, "result": { "lockState": "unlocked" } }),
+        "act" => {
+            sent_ref.fetch_add(1, Ordering::SeqCst);
+            json!({ "ok": true, "result": {
+                "verdict": "confirmed", "effect": "done", "snapshotId": null,
+                "errorCode": null, "nothingSent": false, "detail": {}
+            } })
+        }
+        _ => json!({ "ok": false, "error": { "code": "method_not_found", "message": "unknown" } }),
+    })
+    .await;
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock_path);
+    let home = PhoneCommand::Button {
+        button: "home".to_owned(),
+    };
+    let pressed = adapter
+        .act(CommandTarget::with_epoch("dev-1", 1), home)
+        .await;
+    assert_eq!(pressed.verdict, CommandVerdict::Refused, "{pressed:?}");
+    assert_eq!(background.load(Ordering::SeqCst), 1);
+    assert_eq!(sent.load(Ordering::SeqCst), 0);
+    server.abort();
+}
+
+/// A page that keeps changing can leave one read unattested. A touch then reads once more, like
+/// `observe()` does, and is sent only when that read is attested (#7028).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_touch_reads_once_more_after_one_unattested_frame() {
+    let clear = json!({
+        "deviceId": "dev-1", "platform": "ios_simulator",
+        "foregroundBundle": "si.goat.goat2.native", "locked": false,
+        "secureScreenDetected": false, "privacyCurtainActive": false,
+        "hasPasswordField": false, "surfaceAttested": true,
+        "elements": [
+            { "refId": "@e1", "role": "search_field", "isSecure": false,
+              "bounds": { "x": 16.0, "y": 530.0, "width": 370.0, "height": 40.0 } },
+            { "refId": "@e2", "role": "keyboard_key", "isSecure": false,
+              "bounds": { "x": 54.0, "y": 759.0, "width": 49.0, "height": 54.0 } }
+        ],
+        "keyboardSummary": { "visible": true, "omittedKeyCount": 31 }
+    });
+    let with = |changes: Value| {
+        let mut detail = clear.clone();
+        for (key, value) in changes.as_object().unwrap() {
+            detail[key] = value.clone();
+        }
+        detail
+    };
+    // Recorded on an iOS 27.3 Simulator while an app was starting.
+    let unattested = with(json!({
+        "surfaceAttested": false, "truncated": true,
+        "banners": ["ax_tree_truncated", "read_only"]
+    }));
+    // Recorded with sidecar v0.1.0-alpha.24: one text longer than 256 characters is on screen, and
+    // that alone made it report the whole list as cut short.
+    let long_text = with(json!({
+        "truncated": true, "banners": ["ax_tree_truncated", "read_only"]
+    }));
+    let password = json!([{ "refId": "@e1", "role": "secure_text_field", "isSecure": true,
+        "bounds": { "x": 100.0, "y": 380.0, "width": 200.0, "height": 100.0 } }]);
+    // (case, first frame, every later frame, refusal, reads)
+    let cases = [
+        ("long text", long_text, clear.clone(), None, 1),
+        ("one bad frame", unattested.clone(), clear.clone(), None, 2),
+        (
+            "still unattested",
+            unattested.clone(),
+            unattested.clone(),
+            Some("surface_metadata_invalid"),
+            2,
+        ),
+        (
+            "password under the touch",
+            unattested.clone(),
+            with(json!({ "elements": password })),
+            Some("policy_denied"),
+            2,
+        ),
+        (
+            "another app in front",
+            unattested.clone(),
+            with(json!({ "foregroundBundle": "com.example.mail" })),
+            Some("foreground_changed"),
+            2,
+        ),
+        (
+            "password field",
+            with(json!({ "surfaceAttested": false, "hasPasswordField": true })),
+            clear.clone(),
+            Some("surface_metadata_invalid"),
+            1,
+        ),
+        (
+            "malformed",
+            with(json!({ "surfaceAttested": null })),
+            clear.clone(),
+            Some("surface_metadata_invalid"),
+            1,
+        ),
+    ];
+    for (case, first, later, refusal, reads) in cases {
+        let background = Arc::new(AtomicUsize::new(0));
+        let sent = Arc::new(AtomicUsize::new(0));
+        let (reads_ref, sent_ref) = (Arc::clone(&background), Arc::clone(&sent));
+        let clear = clear.clone();
+        let (_dir, sock_path, server) = spawn_sidecar(move |method, params| match method {
+            "status" => json!({ "ok": true, "result": { "capabilities": {
+                "foregroundBinding": true, "tapPoint": true, "backgroundObserve": true
+            } } }),
+            "observe" if params["background"] == json!(true) => {
+                let detail = match reads_ref.fetch_add(1, Ordering::SeqCst) {
+                    0 => first.clone(),
+                    _ => later.clone(),
+                };
+                crate::test_sidecar::observed(detail)
+            }
+            "observe" => crate::test_sidecar::observed(clear.clone()),
+            "act" | "tap_point" | "live_input" => {
+                sent_ref.fetch_add(1, Ordering::SeqCst);
+                json!({ "ok": true, "result": {
+                    "verdict": "confirmed", "effect": "done", "snapshotId": null,
+                    "errorCode": null, "nothingSent": false, "detail": {}
+                } })
+            }
+            _ => json!({ "ok": false, "error": { "code": "method_not_found", "message": "unknown" } }),
+        })
+        .await;
+        let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock_path);
+        let target = CommandTarget::with_epoch("dev-1", 1);
+        let seen = adapter.observe(target.clone()).await;
+        assert_eq!(seen.verdict, CommandVerdict::Confirmed, "{case}: {seen:?}");
+        let tap = adapter
+            .try_atomic_tap_point(target, 200.0, 430.0, None)
+            .await
+            .unwrap();
+        assert_eq!(tap.error_code.as_deref(), refusal, "{case}: {tap:?}");
+        assert_eq!(background.load(Ordering::SeqCst), reads, "{case}");
+        assert_eq!(sent.load(Ordering::SeqCst) > 0, refusal.is_none(), "{case}");
+        if refusal.is_none() {
+            let flick = crate::SwipeRequest {
+                start_x: 200.0,
+                start_y: 440.0,
+                end_x: 200.0,
+                end_y: 340.0,
+                duration_ms: 300,
+                motion: crate::SwipeMotion::Flick,
+                edge: crate::DigitizerEdge::None,
+            };
+            let target = CommandTarget::with_epoch("dev-1", 1);
+            let swipe = adapter.swipe_with_options(target, flick).await;
+            assert_eq!(
+                swipe.verdict,
+                CommandVerdict::Confirmed,
+                "{case}: {swipe:?}"
+            );
+        }
         server.abort();
     }
 }

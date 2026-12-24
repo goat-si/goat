@@ -115,7 +115,10 @@ func (d *Daemon) pushWithin(ctx context.Context, members []mesh.Member, limit ti
 				if err := ctx.Err(); err != nil {
 					res = "error: " + err.Error()
 				} else {
+					// Read before the push: a record signed while it runs may not be in it.
+					carried := d.recordSet()
 					res = pushOne(ctx, m, limit)
+					d.pushed.note(m.NodeID, carried, res)
 				}
 				out[i] = PushResult{NodeID: m.NodeID, Name: m.Name, Result: res}
 			}
@@ -302,6 +305,9 @@ func Join(ctx context.Context, st *state.Store, id *ident.Identity, tok mesh.Tok
 	sec.Close(wire.CodeNormal)
 	return mesh.CheckJoined(st, id, meshID, recs)
 }
+
+// AccountJoinError is joinError for goat2-pen login: AccountJoin returns a failed dial as it is.
+func AccountJoinError(err error) error { return joinError(err) }
 
 func joinError(err error) error {
 	var refused *mesh.RefusedError

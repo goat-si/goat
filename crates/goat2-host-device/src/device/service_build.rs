@@ -211,8 +211,14 @@ impl DeviceService {
             paused_devices: std::collections::HashSet::new(),
             android_avd_aliases: HashMap::new(),
             android_control_grants: HashMap::new(),
+            emulator_session_avds: HashMap::new(),
+            replaced_emulator_sessions: Vec::new(),
             android_control_generation: 0,
             pending_android_revokes: Vec::new(),
+            #[cfg(feature = "native-rust-ios")]
+            android_bridge_rows: Vec::new(),
+            missing_devices: HashMap::new(),
+            left_android_phones: HashMap::new(),
             shutting_down: false,
         }));
         let android_keep_awake_store = data_dir.join("device").join("android-keep-awake.json");
@@ -223,11 +229,15 @@ impl DeviceService {
             shared_phone_daemon: shared_phone_daemon.clone(),
             allow_usbmuxd_auto_poll: std::sync::atomic::AtomicBool::new(false),
             phone_guards,
+            #[cfg(feature = "native-rust-ios")]
+            android_bridges: service_android_bridge::AndroidBridges::new(&data_dir),
             host,
             data_dir,
             local_host_base_url: StdMutex::new(None),
             ui_token,
             lifecycle_lock: AsyncMutex::new(()),
+            hub_restart: Default::default(),
+            hub_warnings: Default::default(),
             close_lock: AsyncMutex::new(()),
             shutdown_gate: StdMutex::new(std::collections::HashSet::new()),
             inner,
@@ -274,8 +284,18 @@ impl DeviceService {
                 let probe: PresenceProbe = Arc::new(|| Box::pin(probe_device_presence()));
                 probe
             }),
+            reconnect_pause: StdMutex::new(Arc::new(|pause| Box::pin(tokio::time::sleep(pause)))),
             phone_bridge: StdRwLock::new(None),
             human_input_sink: StdRwLock::new(None),
+            simulator_probe: StdMutex::new({
+                // Unit tests never run real simctl unless a test injects a probe.
+                #[cfg(test)]
+                let probe: SimulatorProbe = Arc::new(|| Box::pin(async { None }));
+                #[cfg(not(test))]
+                let probe: SimulatorProbe =
+                    Arc::new(|| Box::pin(service_absence::booted_simulators()));
+                probe
+            }),
         });
         // The shared sidecar daemon starts with, and follows, the person's choice.
         #[cfg(feature = "native-rust-ios")]
@@ -285,6 +305,10 @@ impl DeviceService {
         {
             service.follow_phone_guards(toggles);
         }
+        #[cfg(feature = "native-rust-ios")]
+        service.follow_phone_guards(service.android_bridges.toggles());
+        #[cfg(feature = "native-rust-ios")]
+        service.android_bridges.set_service(&service);
         service.start_idle_sweeper();
         service.start_presence_watch();
         service

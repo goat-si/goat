@@ -1,0 +1,16 @@
+{
+  "revision": "abc",
+  "accounts": [
+    {
+      "id": "work",
+      "account": "team.1password.com"
+    }
+  ],
+  "uses": [
+    {
+      "kind": "project",
+      "name": "Shop"
+    }
+  ],
+  "test": "ok"
+}

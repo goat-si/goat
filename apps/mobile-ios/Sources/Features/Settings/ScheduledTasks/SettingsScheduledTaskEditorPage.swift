@@ -18,7 +18,7 @@ public struct SettingsScheduledTaskEditorPage: View {
         List {
             if model.environmentUnavailable {
                 Section {
-                    Text("This environment is disconnected. Reconnect before saving.")
+                    Text(GoatL10n.sourceText("This environment is disconnected. Reconnect before saving."))
                         .foregroundStyle(palette.danger.color)
                 }
             }
@@ -26,6 +26,7 @@ public struct SettingsScheduledTaskEditorPage: View {
             runsOnSection
             taskSection
             contextSection
+            if model.showsDestination { SettingsScheduledTaskDestinationSection(model: model) }
             scheduleSection
             submitSection
         }
@@ -46,9 +47,9 @@ public struct SettingsScheduledTaskEditorPage: View {
                     Button {
                         model.requestLeave { performDismiss() }
                     } label: {
-                        Label("Back", systemImage: "chevron.backward")
+                        Label(GoatL10n.sourceText("Back"), systemImage: "chevron.backward")
                     }
-                    .accessibilityLabel("Back")
+                    .accessibilityLabel(GoatL10n.sourceText("Back"))
                 }
             }
         }
@@ -56,7 +57,7 @@ public struct SettingsScheduledTaskEditorPage: View {
             get: { model.alertError != nil },
             set: { if !$0 { model.alertError = nil } }
         ), presenting: model.alertError) { _ in
-            Button("OK", role: .cancel) { model.alertError = nil }
+            Button(GoatL10n.sourceText("OK"), role: .cancel) { model.alertError = nil }
         } message: { error in
             Text(error.message)
         }
@@ -66,10 +67,10 @@ public struct SettingsScheduledTaskEditorPage: View {
         ), presenting: model.leaveGuardAlert) { guardKind in
             switch guardKind {
             case .saving:
-                Button("OK", role: .cancel) { model.cancelLeaveGuard() }
+                Button(GoatL10n.sourceText("OK"), role: .cancel) { model.cancelLeaveGuard() }
             case .discardChanges:
-                Button("Keep editing", role: .cancel) { model.cancelLeaveGuard() }
-                Button("Discard changes", role: .destructive) {
+                Button(GoatL10n.sourceText("Keep editing"), role: .cancel) { model.cancelLeaveGuard() }
+                Button(GoatL10n.sourceText("Discard changes"), role: .destructive) {
                     model.confirmDiscard { performDismiss() }
                 }
             }
@@ -77,10 +78,10 @@ public struct SettingsScheduledTaskEditorPage: View {
             Text(guardKind.message)
         }
         .alert(model.rotateConfirmationTitle, isPresented: $model.showRotateSecretConfirmation) {
-            Button("Rotate", role: .destructive) {
+            Button(GoatL10n.sourceText("Rotate"), role: .destructive) {
                 model.startRotateSigningSecret()
             }
-            Button("Cancel", role: .cancel) {
+            Button(GoatL10n.sourceText("Cancel"), role: .cancel) {
                 model.cancelRotateSigningSecret()
             }
         } message: {
@@ -112,13 +113,13 @@ public struct SettingsScheduledTaskEditorPage: View {
         Section {
             if model.isEnvironmentLocked || model.availableEnvironments.count <= 1 {
                 HStack {
-                    Text("Runs on")
+                    Text(GoatL10n.sourceText("Runs on"))
                     Spacer()
                     Label(model.environmentLabel, systemImage: "desktopcomputer")
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
             } else {
-                Picker("Runs on", selection: Binding(
+                Picker(GoatL10n.sourceText("Runs on"), selection: Binding(
                     get: { model.draft.environmentID },
                     set: { model.selectEnvironment($0) }
                 )) {
@@ -132,14 +133,14 @@ public struct SettingsScheduledTaskEditorPage: View {
     }
 
     private var taskSection: some View {
-        Section("Task") {
-            TextField("Check for issues", text: $model.draft.title)
+        Section(GoatL10n.sourceText("Task")) {
+            TextField(GoatL10n.sourceText("Check for issues"), text: $model.draft.title)
                 .disabled(model.isSaving || model.isWebhookReadOnly)
-                .accessibilityLabel("Name")
-            TextField("Prompt", text: $model.draft.prompt, axis: .vertical)
+                .accessibilityLabel(GoatL10n.sourceText("Name"))
+            TextField(GoatL10n.sourceText("Prompt"), text: $model.draft.prompt, axis: .vertical)
                 .lineLimit(3...8)
                 .disabled(model.isPromptLocked)
-                .accessibilityLabel("Prompt")
+                .accessibilityLabel(GoatL10n.sourceText("Prompt"))
             if model.showsDictation, let voice = model.voice {
                 HStack(spacing: 0) {
                     ComposerDictationStatusRow(voice: voice)
@@ -162,21 +163,21 @@ public struct SettingsScheduledTaskEditorPage: View {
         if model.isGoatBotRoutine {
             Section {
                 HStack {
-                    Text("Model")
+                    Text(GoatL10n.sourceText("Model"))
                     Spacer()
-                    Text("GOAT Bot's model")
+                    Text(GoatL10n.sourceText("GOAT Bot's model"))
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
             } header: {
                 Text("GOAT Bot")
             } footer: {
-                Text("This routine sends its prompt to GOAT Bot. GOAT Bot answers with its own model settings, so a model chosen here would not be used.")
+                Text(GoatL10n.sourceText("This routine sends its prompt to GOAT Bot. GOAT Bot answers with its own model settings, so a model chosen here would not be used."))
             }
         } else {
             Section {
                 if model.isProjectLocked {
                     HStack {
-                        Text("Project")
+                        Text(GoatL10n.sourceText("Project"))
                         Spacer()
                         Text(model.selectedProjectTitle)
                             .foregroundStyle(palette.foregroundMuted.color)
@@ -184,13 +185,13 @@ public struct SettingsScheduledTaskEditorPage: View {
                     }
                 } else if model.projects.isEmpty {
                     HStack {
-                        Text("Project")
+                        Text(GoatL10n.sourceText("Project"))
                         Spacer()
-                        Text("No projects available")
+                        Text(GoatL10n.sourceText("No projects available"))
                             .foregroundStyle(palette.foregroundMuted.color)
                     }
                 } else {
-                    Picker("Project", selection: Binding(
+                    Picker(GoatL10n.sourceText("Project"), selection: Binding(
                         get: { model.draft.projectID ?? "" },
                         set: { model.selectProject($0) }
                     )) {
@@ -201,7 +202,7 @@ public struct SettingsScheduledTaskEditorPage: View {
                     .disabled(model.isSaving)
                 }
             } header: {
-                Text("Context")
+                Text(GoatL10n.sourceText("Context"))
             } footer: {
                 Text(model.fixedContextNote)
             }
@@ -210,7 +211,7 @@ public struct SettingsScheduledTaskEditorPage: View {
 
     private var scheduleSection: some View {
         Section {
-            Picker("Schedule", selection: $model.draft.scheduleMode) {
+            Picker(GoatL10n.sourceText("Schedule"), selection: $model.draft.scheduleMode) {
                 ForEach(model.availableScheduleModes, id: \.self) { mode in
                     Text(mode.label).tag(mode)
                 }
@@ -229,14 +230,14 @@ public struct SettingsScheduledTaskEditorPage: View {
 
             notificationPolicyRow
 
-            Toggle("Enabled", isOn: $model.draft.enabled)
-                .accessibilityLabel("Task enabled")
+            Toggle(GoatL10n.sourceText("Enabled"), isOn: $model.draft.enabled)
+                .accessibilityLabel(GoatL10n.sourceText("Task enabled"))
                 .disabled(model.isSaving || model.isWebhookReadOnly)
         } header: {
-            Text("Schedule")
+            Text(GoatL10n.sourceText("Schedule"))
         } footer: {
             if model.draft.scheduleMode == .fixedTime {
-                Text("Time uses the environment's time zone, which may differ from your phone's.")
+                Text(GoatL10n.sourceText("Time uses the environment's time zone, which may differ from your phone's."))
             } else if model.isWebhookReadOnly {
                 Text(model.webhookScheduleReadOnlyNote)
             }
@@ -247,7 +248,7 @@ public struct SettingsScheduledTaskEditorPage: View {
     private var fixedTimeRows: some View {
         HStack {
             DatePicker(
-                "Time",
+                GoatL10n.sourceText("Time"),
                 selection: timeOfDayBinding,
                 displayedComponents: .hourAndMinute
             )
@@ -264,18 +265,18 @@ public struct SettingsScheduledTaskEditorPage: View {
                 model.selectEveryDay()
             } label: {
                 if Set(model.draft.weekdays).count == 7 {
-                    Label("Every day", systemImage: "checkmark")
+                    Label(GoatL10n.sourceText("Every day"), systemImage: "checkmark")
                 } else {
-                    Text("Every day")
+                    Text(GoatL10n.sourceText("Every day"))
                 }
             }
             Button {
                 model.selectWeekdays()
             } label: {
                 if Set(model.draft.weekdays) == Set([1, 2, 3, 4, 5]) {
-                    Label("Weekdays", systemImage: "checkmark")
+                    Label(GoatL10n.sourceText("Weekdays"), systemImage: "checkmark")
                 } else {
-                    Text("Weekdays")
+                    Text(GoatL10n.sourceText("Weekdays"))
                 }
             }
             Divider()
@@ -292,7 +293,7 @@ public struct SettingsScheduledTaskEditorPage: View {
             }
         } label: {
             HStack {
-                Text("Repeat")
+                Text(GoatL10n.sourceText("Repeat"))
                     .foregroundStyle(palette.foreground.color)
                 Spacer()
                 Text(ScheduledTaskPresentation.repeatLabel(weekdays: model.draft.weekdays))
@@ -305,7 +306,7 @@ public struct SettingsScheduledTaskEditorPage: View {
     @ViewBuilder
     private var intervalRows: some View {
         HStack {
-            Text("Minutes between runs")
+            Text(GoatL10n.sourceText("Minutes between runs"))
             Spacer()
             TextField("15", text: $model.draft.intervalMinutes)
                 .multilineTextAlignment(.trailing)
@@ -315,11 +316,11 @@ public struct SettingsScheduledTaskEditorPage: View {
                 .disabled(model.isSaving)
         }
         if model.isIntervalInvalid {
-            Text("Intervals must be at least 1 minute. Update this interval before saving.")
+            Text(GoatL10n.sourceText("Intervals must be at least 1 minute. Update this interval before saving."))
                 .font(.footnote)
                 .foregroundStyle(palette.danger.color)
         } else if model.showsLegacySubMinuteIntervalNote {
-            Text("This task previously ran more than once per minute. Saving requires an interval of at least 1 minute.")
+            Text(GoatL10n.sourceText("This task previously ran more than once per minute. Saving requires an interval of at least 1 minute."))
                 .font(.footnote)
                 .foregroundStyle(palette.foregroundMuted.color)
         }
@@ -342,7 +343,7 @@ public struct SettingsScheduledTaskEditorPage: View {
             }
         } label: {
             HStack {
-                Text("Notifications")
+                Text(GoatL10n.sourceText("Notifications"))
                     .foregroundStyle(palette.foreground.color)
                 Spacer()
                 Text(model.notificationPolicyLabel)
@@ -352,7 +353,7 @@ public struct SettingsScheduledTaskEditorPage: View {
         .disabled(model.isSaving || model.isWebhookReadOnly)
 
         if !model.isKnownNotificationPolicy {
-            Text("This environment uses a newer policy. It stays saved unless you choose another option.")
+            Text(GoatL10n.sourceText("This environment uses a newer policy. It stays saved unless you choose another option."))
                 .font(.footnote)
                 .foregroundStyle(palette.foregroundMuted.color)
         }
@@ -380,9 +381,9 @@ public struct SettingsScheduledTaskEditorPage: View {
 
     private func policyLabel(_ policy: GoatScheduledTaskNotificationPolicy) -> String {
         switch policy {
-        case .allRuns: "All runs"
-        case .failedRunsOnly: "Failed runs only"
-        case .importantUpdates: "Important updates"
+        case .allRuns: GoatL10n.sourceText("All runs")
+        case .failedRunsOnly: GoatL10n.sourceText("Failed runs only")
+        case .importantUpdates: GoatL10n.sourceText("Important updates")
         }
     }
 

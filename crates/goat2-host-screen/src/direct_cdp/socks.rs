@@ -14,6 +14,10 @@ use tokio::{
 };
 
 pub(crate) type LoopbackAuthorizer = dyn Fn(&str, u16) -> bool + Send + Sync;
+/// How long a loopback connection waits for its grant: the browser announces a WebSocket on another
+/// channel than the one it connects on, so the connection may come first.
+const GRANT_WAIT: Duration = Duration::from_secs(1);
+const GRANT_POLL: Duration = Duration::from_millis(20);
 pub(crate) struct ProxyConfig {
     pub allow_loopback: bool,
     pub authorize_loopback: Option<Arc<LoopbackAuthorizer>>,
@@ -130,6 +134,18 @@ async fn wait_with_early<T>(
         }
     }
 }
+async fn granted_soon(authorize: &LoopbackAuthorizer, host: &str, port: u16) -> bool {
+    let until = tokio::time::Instant::now() + GRANT_WAIT;
+    loop {
+        if authorize(host, port) {
+            return true;
+        }
+        if !egress::is_explicit_loopback_host(host) || tokio::time::Instant::now() >= until {
+            return false;
+        }
+        tokio::time::sleep(GRANT_POLL).await;
+    }
+}
 async fn handle(mut client: TcpStream, config: Arc<ProxyConfig>) -> io::Result<()> {
     let request = tokio::time::timeout(Duration::from_secs(15), handshake(&mut client)).await;
     let Ok(Ok(Some((host, port)))) = request else {
@@ -148,13 +164,16 @@ async fn handle(mut client: TcpStream, config: Arc<ProxyConfig>) -> io::Result<(
         reply(&mut client, 2).await?;
         return Ok(());
     }
-    let allow_loopback = config.allow_loopback
-        && config
-            .authorize_loopback
-            .as_ref()
-            .is_none_or(|f| f(&host, port));
-    let lookup: &Lookup = config.lookup.as_deref().unwrap_or(&egress::default_lookup);
     let mut early = Vec::new();
+    let allow_loopback = config.allow_loopback
+        && match config.authorize_loopback.as_deref() {
+            None => true,
+            Some(authorize) => {
+                let granted = granted_soon(authorize, &host, port);
+                wait_with_early(&mut client, &mut early, granted).await?
+            }
+        };
+    let lookup: &Lookup = config.lookup.as_deref().unwrap_or(&egress::default_lookup);
     let addresses = wait_with_early(
         &mut client,
         &mut early,

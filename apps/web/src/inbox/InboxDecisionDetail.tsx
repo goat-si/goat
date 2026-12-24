@@ -8,13 +8,15 @@ import {
   type DecisionItem,
 } from "../lib/decisionInboxAtoms";
 import { Button } from "../components/ui/button";
-import { CheckIcon, ChevronRightIcon } from "../components/solar";
+import { CheckIcon, ChevronRightIcon, CircleAlertIcon, SearchIcon } from "../components/solar";
+import { EmptyState } from "../components/ui/empty";
 import {
   deriveThreadCached,
   useOptionalHostClient,
   useOptionalHostNow,
 } from "../host/HostProvider.tsx";
 import type { HostClient } from "../host/client.ts";
+import { isOwnerOnlyRequestId } from "@goat2/client/inbox-requests";
 import { cardProjectLabel } from "@goat2/contracts-rs";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { setActiveInboxThreadId } from "./inboxSelection.ts";
@@ -33,12 +35,14 @@ import {
   decisionAge,
   extractDecisionView,
   itemKindLabel,
+  liveRequestForItem,
   nextSelectionAfterResolve,
   resolveInboxItemMeta,
   resolveInboxSubmission,
   type InboxFilter,
 } from "./inboxModel";
 import { inboxSourceAtom } from "./source";
+import { releaseHeldAnswers } from "./uncertainAnswers";
 import { InboxDetailLoadingSkeleton, humanizeInboxReason } from "./InboxStates";
 import "./inbox.css";
 import "../motion/microMotion.css";
@@ -127,15 +131,19 @@ function SelectedItemDetail({
   const parentShell = useThreadShell(item.routing.parentRef ?? null);
   const live = useLiveHostThread(hostClient, meta.threadId);
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [failure, setFailure] = useState<{ readonly requestId: string; readonly message: string } | null>(null);
+  // The request this card shows, kept while it is open: a newer ask of the same thread never replaces it mid-answer.
+  const [shownRequestId, setShownRequestId] = useState<string | null>(null);
   const mountedRef = useRef(true);
-  // ratchet-allow react-effect-hooks -- guards async submission state updates if the user switches away mid-request
+  const itemThreadId = meta.threadId;
+  // ratchet-allow react-effect-hooks -- guards async submission state updates if the user switches away mid-request, and lets a reopened card answer afresh
   useEffect(() => {
     mountedRef.current = true;
+    releaseHeldAnswers(itemThreadId);
     return () => {
       mountedRef.current = false;
     };
-  }, []);
+  }, [itemThreadId]);
 
   const card: ThreadCard | undefined = live.card ?? source.cards[meta.threadId];
   const title = shell?.title || card?.title || item.routing.threadTitle || t("inbox.untitledThread");
@@ -147,9 +155,13 @@ function SelectedItemDetail({
 
   const sourceThread = source.threads[meta.threadId];
   const liveOpen =
-    live.derived.openRequests.find((r) => r.requestId === meta.requestId) ??
-    sourceThread?.open.find((r) => r.requestId === meta.requestId) ??
-    null;
+    liveRequestForItem(item, meta, live.derived.openRequests, shownRequestId) ??
+    liveRequestForItem(item, meta, sourceThread?.open ?? [], shownRequestId);
+  const requestId = liveOpen?.requestId ?? shownRequestId ?? meta.requestId;
+  if (liveOpen !== null && liveOpen.requestId !== shownRequestId) setShownRequestId(liveOpen.requestId);
+  const error = failure?.requestId === requestId ? failure.message : null;
+  // The other machine refuses this answer from anywhere but its own app: show what it asks, with no live controls.
+  const ownerOnlyMachine = machineName !== null && isOwnerOnlyRequestId(requestId) ? machineName : null;
 
   const effectiveDock =
     live.openDock ??
@@ -174,7 +186,7 @@ function SelectedItemDetail({
           threadId: meta.threadId,
           machine: meta.machine,
           card,
-          requestId: meta.requestId,
+          requestId,
           hostRequestKind: meta.hostItem?.pending?.approval?.kind,
           liveApprovals: effectiveDock?.approvals ?? [],
           summary: item.request.detail ?? meta.hostItem?.title,
@@ -190,24 +202,24 @@ function SelectedItemDetail({
       | { readonly outcome: "decided"; readonly optionId: string },
     requestIdOverride?: string,
   ) => {
-    if (submitting) return;
+    if (submitting || ownerOnlyMachine !== null) return;
     const hostHasAuthRequestId =
       meta.hostItem === undefined ||
       Boolean(meta.hostItem.pending?.requestId?.trim()) ||
       Boolean(meta.hostItem.dock?.requestId?.trim());
     if (
       requestIdOverride === undefined &&
-      decisionView === null &&
+      (decisionView === null || decisionView.truncated) &&
       liveOpen === null &&
       (meta.truncated || !hostHasAuthRequestId)
     ) {
       return;
     }
     setSubmitting(true);
-    setError(null);
+    setFailure(null);
     const result = await resolveInboxSubmission({
       threadId: meta.threadId,
-      requestId: requestIdOverride ?? decisionView?.requestId ?? meta.requestId,
+      requestId: requestIdOverride ?? decisionView?.requestId ?? requestId,
       machine: meta.machine,
       body,
       hostClient,
@@ -216,7 +228,7 @@ function SelectedItemDetail({
     if (mountedRef.current) {
       setSubmitting(false);
       if (!result.ok) {
-        setError(result.message);
+        setFailure({ requestId, message: result.message });
         return;
       }
     } else if (!result.ok) {
@@ -225,22 +237,15 @@ function SelectedItemDetail({
     onResolved(item.id);
   };
 
-  const disabled = !source.connected;
+  const disabled = !source.connected || ownerOnlyMachine !== null;
+  // A choice belongs to one request: another machine's item keeps its id when its thread asks again.
+  const requestKey = item.id + "\0" + requestId;
   // Preserve #6023 offline isolation: never render cached private request details while disconnected.
   if (!source.connected) {
     return (
       <div data-inbox-detail={item.id} className="goat2-inbox-detail">
         <div className="goat2-inbox-empty-well">
-          <div
-            role="status"
-            data-inbox-offline=""
-            className="flex max-w-md flex-col items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-code-well)] px-5 py-4 text-center"
-          >
-            <p className="m-0 text-[max(12px,0.875rem)] font-medium text-foreground">{t("context.offline")}</p>
-            <p className="m-0 text-[max(12px,0.75rem)] leading-relaxed text-muted-foreground">
-              {t("inbox.error.notConnected")}
-            </p>
-          </div>
+          <EmptyState role="status" data-inbox-offline="" icon={<CircleAlertIcon aria-hidden />} title={t("context.offline")} description={t("inbox.error.notConnected")} />
         </div>
       </div>
     );
@@ -291,7 +296,7 @@ function SelectedItemDetail({
           {item.routing.escalation ? (
             <div
               data-inbox-escalation=""
-              className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-code-well)] px-3.5 py-2.5 text-[max(12px,0.75rem)] text-foreground/85"
+              className="rounded-(--radius-control) bg-(--surface-card) px-3.5 py-2.5 text-[max(12px,0.75rem)] text-foreground/85"
             >
               {t("inbox.escalatedBy", {
                 by: item.routing.escalation.by,
@@ -303,7 +308,7 @@ function SelectedItemDetail({
           {item.routing.routedTo === "parent" ? (
             <div
               data-inbox-parent-handling=""
-              className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-code-well)] px-3.5 py-2.5 text-[max(12px,0.75rem)] text-muted-foreground"
+              className="rounded-(--radius-control) bg-(--surface-card) px-3.5 py-2.5 text-[max(12px,0.75rem)] text-muted-foreground"
             >
               {t("inbox.parentHandling", {
                 parent: parentTitle || t("inbox.parentFallback"),
@@ -321,9 +326,19 @@ function SelectedItemDetail({
             </div>
           ) : null}
 
+          {ownerOnlyMachine !== null ? (
+            <div
+              role="status"
+              data-inbox-owner-only=""
+              className="rounded-(--radius-control) bg-(--surface-card) px-3.5 py-2.5 text-[max(12px,0.75rem)] text-foreground/85"
+            >
+              {t("inbox.answerOnMachine", { machine: ownerOnlyMachine })}
+            </div>
+          ) : null}
+
           {decisionView ? (
             <DecisionCardBody
-              key={item.id}
+              key={requestKey}
               decision={decisionView}
               threadId={meta.threadId}
               cwd={threadCwd}
@@ -339,7 +354,7 @@ function SelectedItemDetail({
             <CodexHooksInboxPanel
               key={item.id}
               target={codexHooks}
-              requestId={codexHooks.requestId ?? meta.requestId}
+              requestId={codexHooks.requestId ?? requestId}
               createdAt={item.createdAt}
               nowMs={nowMs}
               submitting={submitting}
@@ -349,8 +364,9 @@ function SelectedItemDetail({
             />
           ) : item.kind === "approval" ? (
             <ApprovalCardBody
-              key={item.id}
+              key={requestKey}
               item={item}
+              requestId={requestId}
               threadId={meta.threadId}
               liveDock={effectiveDock}
               createdAt={item.createdAt}
@@ -363,8 +379,9 @@ function SelectedItemDetail({
             />
           ) : item.kind === "user_input" ? (
             <QuestionCardBody
-              key={item.id}
+              key={requestKey}
               item={item}
+              requestId={requestId}
               threadId={meta.threadId}
               machine={meta.machine}
               cwd={threadCwd}
@@ -525,16 +542,7 @@ export function InboxDetail({
       return (
         <main aria-label={t("inbox.detailAria")} className="goat2-inbox-detail">
           <div className="goat2-inbox-empty-well">
-            <div
-              role="status"
-              data-inbox-offline=""
-              className="flex max-w-md flex-col items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-code-well)] px-5 py-4 text-center"
-            >
-              <p className="m-0 text-[max(12px,0.875rem)] font-medium text-foreground">{t("context.offline")}</p>
-              <p className="m-0 text-[max(12px,0.75rem)] leading-relaxed text-muted-foreground">
-                {t("inbox.error.notConnected")}
-              </p>
-            </div>
+            <EmptyState role="status" data-inbox-offline="" icon={<CircleAlertIcon aria-hidden />} title={t("context.offline")} description={t("inbox.error.notConnected")} />
           </div>
         </main>
       );
@@ -544,19 +552,19 @@ export function InboxDetail({
       return (
         <main aria-label={t("inbox.detailAria")} className="goat2-inbox-detail">
           <div className="goat2-inbox-empty-well">
-            <div
+            <EmptyState
               role="status"
               data-inbox-filtered-empty=""
-              className="flex max-w-sm flex-col items-center gap-2 text-center"
+              icon={<SearchIcon aria-hidden />}
+              title={t("inbox.filteredEmptyTitle")}
+              description={t("inbox.filteredEmptyDescription")}
             >
-              <p className="m-0 text-[max(12px,0.875rem)] font-medium text-foreground">{t("inbox.filteredEmptyTitle")}</p>
-              <p className="m-0 text-[max(12px,0.75rem)] text-muted-foreground">{t("inbox.filteredEmptyDescription")}</p>
               {onClearFilters ? (
-                <Button size="sm" variant="outline" onClick={onClearFilters} className="mt-2">
+                <Button size="sm" variant="outline" onClick={onClearFilters}>
                   {t("inbox.clearFilters")}
                 </Button>
               ) : null}
-            </div>
+            </EmptyState>
           </div>
         </main>
       );
@@ -575,19 +583,7 @@ export function InboxDetail({
     return (
       <main aria-label={t("inbox.detailAria")} className="goat2-inbox-detail">
         <div className="goat2-inbox-empty-well">
-          <div
-            role="status"
-            data-inbox-empty=""
-            className="flex max-w-md flex-col items-center gap-2.5 text-center"
-          >
-            <span className="inline-flex size-9 items-center justify-center rounded-full border border-border bg-muted/30 text-muted-foreground">
-              <CheckIcon className="size-4" aria-hidden />
-            </span>
-            <h1 className="m-0 text-[max(12px,0.875rem)] font-semibold text-foreground">{t("inbox.emptyTitle")}</h1>
-            <p className="m-0 text-[max(12px,0.75rem)] leading-relaxed text-muted-foreground">
-              {t("inbox.emptyDescription")}
-            </p>
-          </div>
+          <EmptyState role="status" data-inbox-empty="" icon={<CheckIcon aria-hidden />} titleAs="h1" title={t("inbox.emptyTitle")} />
         </div>
       </main>
     );

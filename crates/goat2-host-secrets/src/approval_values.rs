@@ -165,7 +165,7 @@ impl ApprovalValues {
         for marker in ["[REDACTED]", "[hidden]", "■", "●"] {
             let mut output = String::with_capacity(input.len());
             let mut rest = input;
-            while !rest.is_empty() {
+            while let Some(c) = rest.chars().next() {
                 if let Some(value) = values
                     .keys()
                     .filter(|value| rest.starts_with(value.as_str()))
@@ -174,7 +174,6 @@ impl ApprovalValues {
                     output.push_str(marker);
                     rest = &rest[value.len()..];
                 } else {
-                    let c = rest.chars().next().expect("nonempty");
                     output.push(c);
                     rest = &rest[c.len_utf8()..];
                 }

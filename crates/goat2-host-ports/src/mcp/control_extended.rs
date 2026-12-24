@@ -10,6 +10,8 @@ use serde_json::Value;
 use crate::api::{ErrorCode, SurfaceResult};
 use crate::skills::builtin::{built_in_skill_names_for_display, canonical_built_in_skill_name};
 
+pub use super::secret_fetch::*;
+
 /// Returns `true` when `path` is handled by this module.
 pub fn handles(path: &str) -> bool {
     matches!(
@@ -26,6 +28,8 @@ pub fn handles(path: &str) -> bool {
             | "skill.list"
             | "skill.set_enabled"
             | "secret.list"
+            | "secret.fetch"
+            | "secret.locate_peer_vault"
             | "channel.list"
             | "channel.status"
     )
@@ -184,6 +188,12 @@ pub struct WorkflowRunArgs {
     pub allow_workspace_write: Option<bool>,
     #[serde(default)]
     pub timeout_ms: Option<u64>,
+    /// Loopback ports the script may use; needs `network: "loopback_only"`.
+    #[serde(default)]
+    pub allow_local_ports: Option<Vec<u16>>,
+    /// Paths outside the workspace a person must approve for this run.
+    #[serde(default)]
+    pub filesystem_ask: Option<Vec<goat2_host_projects::sandbox::FilesystemAskRule>>,
 }
 
 /// `skill.list` arguments.
@@ -461,7 +471,85 @@ pub struct SettingSchemaSpec {
     pub reason: Option<&'static str>,
 }
 
-pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 61] = [
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 70] = [
+    SettingSchemaSpec {
+        key: "driverDefaultAccounts",
+        value_type: "object",
+        description: "The account each provider uses when a new session names none ({driver: instance id}).",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some(
+            "A person chooses which account a provider uses. An agent changes one with provider.use, which has its own approval.",
+        ),
+    },
+    SettingSchemaSpec {
+        key: "providerAccountOrder",
+        value_type: "object",
+        description: "Per provider, the order its other accounts are tried in when the default cannot take work ({driver: [instance id]}).",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some(
+            "A person chooses the order of their accounts. An agent changes it with provider.update, which has its own approval.",
+        ),
+    },
+    SettingSchemaSpec {
+        key: "pausedAccounts",
+        value_type: "object",
+        description: "Per provider, accounts that are never chosen for a session that names no account ({driver: [instance id]}).",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some(
+            "A person decides which of their accounts are paused. An agent pauses one with provider.update, which has its own approval.",
+        ),
+    },
+    SettingSchemaSpec {
+        key: "automaticAccountSwitching",
+        value_type: "boolean",
+        description: "Let GOAT move work off an account that cannot take it (on by default).",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("A person decides whether work may move between their accounts."),
+    },
+    SettingSchemaSpec {
+        key: "excludeApiKeysFromAutoSwitch",
+        value_type: "boolean",
+        description: "Never choose an API key account in place of a closed one, since it bills per use (on by default).",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("It decides whether work may bill an API key. A person chooses it."),
+    },
+    SettingSchemaSpec {
+        key: "codexAllowExtraCredits",
+        value_type: "boolean",
+        description: "Let Codex go on with paid credits after the plan limits are used up (off by default).",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("It spends paid credits. A person chooses it."),
+    },
+    SettingSchemaSpec {
+        key: "runningSessionSwitchPolicy",
+        value_type: "string",
+        description: "What running sessions do when their provider account is switched (ask, restart or keep).",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: Some(&["ask", "restart", "keep"]),
+        reason: Some("A person decides what happens to running sessions."),
+    },
+    SettingSchemaSpec {
+        key: "claudeOAuthUsageChecks",
+        value_type: "boolean",
+        description: "Let GOAT read Claude usage with the account's own sign-in when a person asks for it (off by default).",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("It uses the person's Claude sign-in. A person allows it."),
+    },
     SettingSchemaSpec {
         key: "defaultExecutionMachine",
         value_type: "string",
@@ -748,7 +836,7 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 61] = [
     SettingSchemaSpec {
         key: "penImpl",
         value_type: "enum",
-        description: "Labs: which Pen implementation this machine runs at its next start, go (default) or rust; GOAT_PEN_IMPL in the host's environment wins.",
+        description: "Labs: which Pen implementation this machine runs at its next start, rust (default) or go (a temporary opt-out); GOAT_PEN_IMPL in the host's environment wins.",
         writable_by: "person_only",
         readable_by_agent: false,
         allowed_values: Some(&["go", "rust"]),
@@ -963,6 +1051,17 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 61] = [
         ),
     },
     SettingSchemaSpec {
+        key: "publicWebhookBaseUrl",
+        value_type: "string|null",
+        description: "Public https address senders use to reach this host's webhooks.",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some(
+            "A person chooses the public address webhook senders are given for this machine.",
+        ),
+    },
+    SettingSchemaSpec {
         key: "cliProxyEndpoint",
         value_type: "string|null",
         description: "Optional loopback or Tailscale endpoint URL for the secondary CLI proxy.",
@@ -1017,7 +1116,7 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 61] = [
         readable_by_agent: false,
         allowed_values: None,
         reason: Some(
-            "Proactive bot harvesting, channel opt-ins, and briefing schedules are person-only.",
+            "Proactive bot harvesting, channel opt-ins, and briefing schedules are person-only. The main bot changes them only in its own chat with the person, with bot.proactive_update, where it also picks the channels it reads. Reading never lets it post.",
         ),
     },
     SettingSchemaSpec {

@@ -3,12 +3,14 @@
 //! Split out of `remote_dispatch.rs` (PART_HOT W3 slice 5); items keep their `remote_dispatch::` paths.
 
 use super::*;
+use goat2_host_peer::rpc::outdated_if_bad_frame;
 
 pub(crate) async fn ui_thread_control(
     host: &Host,
     machine: &MachineRef,
     mut frame: goat2_contracts::ClientFrame,
     from_phone: bool,
+    device: Option<Box<goat2_host_peer::rpc::EnvelopeDevice>>,
 ) -> crate::api::CommandReply {
     let surface_error = |result: SurfaceResult| match result {
         SurfaceResult::Error { error } => goat2_contracts::CommandError {
@@ -159,6 +161,16 @@ pub(crate) async fn ui_thread_control(
                 "Update the remote machine to answer its secret requests from here",
             ));
         }
+        Some(ThreadCommandKind::SecretEnvelope) if !client.supports_ui_secret_envelopes => {
+            return Err(outdated(
+                "Update the remote machine to send it sealed answers from here",
+            ));
+        }
+        Some(ThreadCommandKind::RemoteVault)
+            if !client.supports(goat2_host_peer::peer::MESH_CAP_REMOTE_VAULT) =>
+        {
+            return Err(outdated(&format!("Update GOAT 2 on {}", client.peer_name)));
+        }
         Some(ThreadCommandKind::MoreCommand) if !client.supports_ui_more_thread_commands => {
             return Err(outdated(&format!(
                 "Update GOAT 2 on {} to reorder its pinned threads or stop its held Codex turns from another machine",
@@ -181,10 +193,25 @@ pub(crate) async fn ui_thread_control(
                 }
             )));
         }
+        Some(ThreadCommandKind::Offload)
+            if !client.supports(goat2_host_peer::peer::MESH_CAP_UI_OFFLOAD) =>
+        {
+            return Err(outdated(&format!("Update GOAT 2 on {}", client.peer_name)));
+        }
         // An older owner refuses the frame shape: say so before anything is sent.
         Some(ThreadCommandKind::McpApp) if !client.supports_ui_mcp_apps => {
             return Err(outdated(&format!(
                 "Update GOAT 2 on {} to use the app views of its threads from another machine",
+                if machine.name.trim().is_empty() {
+                    &machine.node_id
+                } else {
+                    &machine.name
+                }
+            )));
+        }
+        Some(ThreadCommandKind::Branch) if !client.supports_ui_branch => {
+            return Err(outdated(&format!(
+                "Update GOAT 2 on {} to edit earlier messages and switch versions of its threads from another machine",
                 if machine.name.trim().is_empty() {
                     &machine.node_id
                 } else {
@@ -293,6 +320,7 @@ pub(crate) async fn ui_thread_control(
             ..
         }
     );
+    let detaches = matches!(&frame, goat2_contracts::ClientFrame::SetThreadParent { detach, .. } if *detach == Some(true));
     let is_delete = matches!(frame, goat2_contracts::ClientFrame::DeleteThread { .. });
     let is_artifact_read = matches!(frame, goat2_contracts::ClientFrame::ArtifactReadText { .. });
     // GOAT 1 #3148: read the caller's authority again before the bytes go and before the message goes.
@@ -301,13 +329,20 @@ pub(crate) async fn ui_thread_control(
     }
     // The person's files are this host's draft uploads: the thread's machine gets the bytes first, on
     // this stream, and the message names its own uploads (ui_thread_control.attachments/1).
-    if let goat2_contracts::ClientFrame::SendInput {
-        thread_id,
-        attachments,
-        ..
-    } = &mut frame
-        && let Some(list) = attachments.as_mut().filter(|l| !l.is_empty())
-    {
+    let uploads = match &mut frame {
+        goat2_contracts::ClientFrame::SendInput {
+            thread_id,
+            attachments,
+            ..
+        } => attachments.as_mut().map(|list| (&*thread_id, list)),
+        goat2_contracts::ClientFrame::RewindBranch {
+            thread_id,
+            attachments,
+            ..
+        } => Some((&*thread_id, attachments)),
+        _ => None,
+    };
+    if let Some((thread_id, list)) = uploads.filter(|(_, list)| !list.is_empty()) {
         if !client.supports_ui_attachments {
             return Err(outdated(&format!(
                 "Update {} to send attachments to its threads. Send the message without them, or update that machine first.",
@@ -335,6 +370,11 @@ pub(crate) async fn ui_thread_control(
             goat2_host_peer::thread_commands::thread_command_machine(&frame),
             Some((_, ThreadCommandKind::Workspace))
         );
+    // A rewind may fork the provider session (up to 20 s) and restore files before it answers.
+    if matches!(frame, goat2_contracts::ClientFrame::RewindBranch { .. }) {
+        client.deadline = tokio::time::Instant::now()
+            + host.inner.mesh.remote_dispatch().rpc_timeout() * FILE_RESTORE_DEADLINES;
+    }
     clear_thread_command_machine(&mut frame);
     if let Some(ended) = caller_authority_ended() {
         return Err(ended);
@@ -344,12 +384,13 @@ pub(crate) async fn ui_thread_control(
     let retry_hint = if matches!(
         frame,
         goat2_contracts::ClientFrame::AnswerSecretRequest { .. }
+            | goat2_contracts::ClientFrame::AnswerSecretEnvelope { .. }
     ) {
         "The remote machine may have taken this answer; check the request before answering again"
     } else {
         "The remote machine may have applied this command; retry with the same request key"
     };
-    let (response, _, _) = send_peer_rpc(client, PeerRpcBody::UiThreadControl { frame, from_phone })
+    let (response, _, _) = send_peer_rpc(client, PeerRpcBody::UiThreadControl { frame, from_phone, device })
         .await
         .map_err(|result| {
             if matches!(&result, SurfaceResult::Error { error } if error.reason == "payload_too_large" || (error.code == ErrorCode::Internal && error.reason == "internal")) {
@@ -371,7 +412,10 @@ pub(crate) async fn ui_thread_control(
             machine,
             has_send_context_records,
             has_send_model_override,
-        ) {
+        )
+        .or_else(|| {
+            detaches.then(|| outdated_if_bad_frame(&error, machine, "detach its threads"))?
+        }) {
             return Err(outdated_err);
         }
         return Err(goat2_contracts::CommandError {
@@ -698,30 +742,13 @@ fn translate_send_input_bad_frame_if_outdated(
     has_context_records: bool,
     has_model_override: bool,
 ) -> Option<goat2_contracts::CommandError> {
-    if (!has_context_records && !has_model_override)
-        || error.code != ErrorCode::InvalidRequest
-        || error.reason != "bad_frame"
-    {
-        return None;
-    }
-    let label = if machine.name.trim().is_empty() {
-        machine.node_id.as_str()
-    } else {
-        machine.name.trim()
-    };
     let feature = match (has_context_records, has_model_override) {
         (true, true) => "send context mentions and one-reply model overrides to its threads",
         (true, false) => "send context mentions to its threads",
         (false, true) => "send one-reply model overrides to its threads",
-        (false, false) => unreachable!(),
+        (false, false) => return None,
     };
-    Some(goat2_contracts::CommandError {
-        code: ErrorCode::FailedPrecondition,
-        reason: "remote_outdated".into(),
-        message: format!("Update GOAT 2 on {label} to {feature}"),
-        retryable: false,
-        details: None,
-    })
+    outdated_if_bad_frame(error, machine, feature)
 }
 
 #[cfg(test)]

@@ -146,13 +146,17 @@ public protocol GoatMediaDiskCacheBackend: AnyObject, Sendable {
 
 /// Immutable decoded bitmap + natural dimensions stored in `GoatImageCache`.
 public struct GoatCachedImage: @unchecked Sendable {
+    /// The image, or the first frame of an animated one.
     public let platformImage: GoatPlatformImage
     public let pixelSize: CGSize
     public let costBytes: Int
+    /// The frames of an animated GIF, or nil for a still image.
+    public let animation: GoatImageAnimation?
 
-    public init(platformImage: GoatPlatformImage, pixelSize: CGSize, costBytes: Int? = nil) {
+    public init(platformImage: GoatPlatformImage, pixelSize: CGSize, costBytes: Int? = nil, animation: GoatImageAnimation? = nil) {
         self.platformImage = platformImage
         self.pixelSize = pixelSize
+        self.animation = animation
         let computedCost = max(1, Int(max(1, pixelSize.width) * max(1, pixelSize.height) * 4))
         self.costBytes = max(1, costBytes ?? computedCost)
     }

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Verifies GOAT 2's @electron/fuses 7 security locks,
-// ASAR integrity metadata, and 4-plist minimal macOS entitlements (0% disable-library-validation).
+// ASAR integrity metadata, and 5-plist minimal macOS entitlements (0% disable-library-validation).
 //
 // Usage:
 //   node scripts/verify-electron-fuses.ts
@@ -9,8 +9,8 @@
 //   node scripts/verify-electron-fuses.ts --app "<path>" --expect-run-as-node=enabled|disabled|any
 //   node scripts/verify-electron-fuses.ts --json
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
+import { basename, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   ELECTRON_FUSE_SPECS,
@@ -27,7 +27,14 @@ import {
   type AsarDirectoryEntry,
 } from "../apps/desktop/scripts/pack-app-asar.ts";
 import { MAC_ENTITLEMENT_FILENAMES, type MacEntitlementRole } from "../apps/desktop/scripts/sign-macos-ad-hoc.ts";
+import {
+  APPLE_EVENTS_ENTITLEMENT_KEY,
+  CAMERA_ENTITLEMENT_KEY,
+  MAIN_ONLY_ENTITLEMENT_KEYS,
+  misplacedMainOnlyKeys,
+} from "./lib/mac-main-only-entitlements.ts";
 
+export { CAMERA_ENTITLEMENT_KEY };
 export const DISABLE_LIBRARY_VALIDATION_KEY = "com.apple.security.cs.disable-library-validation";
 
 export const FORBIDDEN_MAC_ENTITLEMENTS: readonly string[] = [
@@ -35,7 +42,6 @@ export const FORBIDDEN_MAC_ENTITLEMENTS: readonly string[] = [
   "com.apple.security.cs.allow-unsigned-executable-memory",
   "com.apple.security.cs.allow-dyld-environment-variables",
   "com.apple.security.cs.debugger",
-  "com.apple.security.device.camera",
 ] as const;
 
 export interface RequiredEntitlementPlistSpec {
@@ -48,6 +54,16 @@ export const REQUIRED_MAC_ENTITLEMENT_PLISTS: readonly RequiredEntitlementPlistS
   {
     role: "main",
     filename: MAC_ENTITLEMENT_FILENAMES.main,
+    allowedTrueKeys: [
+      "com.apple.security.cs.allow-jit",
+      "com.apple.security.device.audio-input",
+      CAMERA_ENTITLEMENT_KEY,
+      APPLE_EVENTS_ENTITLEMENT_KEY,
+    ],
+  },
+  {
+    role: "helper",
+    filename: MAC_ENTITLEMENT_FILENAMES.helper,
     allowedTrueKeys: ["com.apple.security.cs.allow-jit", "com.apple.security.device.audio-input"],
   },
   {
@@ -168,6 +184,10 @@ export function parsePlistBooleanKeys(xml: string): ParsedPlistResult {
     return { valid: true, keys: [], trueKeys: [], falseKeys: [] };
   }
   const body = dictMatch?.[1] ?? "";
+  if (/<dict\b/u.test(body)) {
+    // The match ends at the first </dict>, so keys after a nested dictionary would go unseen.
+    return { valid: false, error: "nested <dict> is not supported", keys: [], trueKeys: [], falseKeys: [] };
+  }
   const keys: string[] = [];
   const trueKeys: string[] = [];
   const falseKeys: string[] = [];
@@ -199,7 +219,7 @@ export function parsePlistBooleanKeys(xml: string): ParsedPlistResult {
   return { valid: true, keys, trueKeys, falseKeys };
 }
 
-/** Verifies the 4-plist minimal macOS entitlements set and enforces 0% disable-library-validation. */
+/** Verifies the 5-plist minimal macOS entitlements set and enforces 0% disable-library-validation. */
 export function verifyMacEntitlementPlists(
   resourcesDir: string,
   extraPlists: readonly string[] = [],
@@ -237,9 +257,14 @@ export function verifyMacEntitlementPlists(
         entryIssues.push(`${spec.filename}: forbidden entitlement present (${forbidden})`);
       }
     }
+    if (spec.role !== "main") {
+      for (const key of misplacedMainOnlyKeys(parsed.keys, spec.filename)) {
+        entryIssues.push(`${spec.filename}: only the main app may claim ${key}`);
+      }
+    }
     const allowed = new Set(spec.allowedTrueKeys);
     for (const key of parsed.trueKeys) {
-      if (!allowed.has(key) && !FORBIDDEN_MAC_ENTITLEMENTS.includes(key)) {
+      if (!allowed.has(key) && !FORBIDDEN_MAC_ENTITLEMENTS.includes(key) && !MAIN_ONLY_ENTITLEMENT_KEYS.includes(key)) {
         entryIssues.push(`${spec.filename}: unexpected entitlement key (${key})`);
       }
     }
@@ -268,6 +293,10 @@ export function verifyMacEntitlementPlists(
     const hasDisableLibVal = parsed.keys.includes(DISABLE_LIBRARY_VALIDATION_KEY);
     if (hasDisableLibVal) {
       entryIssues.push(`${resolvedExtra}: forbidden entitlement present (${DISABLE_LIBRARY_VALIDATION_KEY})`);
+    }
+    for (const key of misplacedMainOnlyKeys(parsed.keys, filename)) {
+      if (key === APPLE_EVENTS_ENTITLEMENT_KEY && resolvedExtra === COMPUTER_USE_HELPER_PLIST) continue;
+      entryIssues.push(`${resolvedExtra}: only the main app may claim ${key}`);
     }
     issues.push(...entryIssues);
     plists.push({
@@ -541,20 +570,76 @@ export function verifyAsarBundleIntegrity(appPath: string, integrity?: AsarInteg
   };
 }
 
-/** Verifies embedded codesign entitlements on a macOS .app bundle and its helpers contain 0% disable-library-validation. */
-export function verifySignedAppEntitlements(appPath: string): SignedEntitlementsAuditResult {
-  const resolvedApp = resolve(appPath);
-  const targets: string[] = [resolvedApp];
-  const nodePath = join(resolvedApp, "Contents", "Resources", "node", "bin", "node");
-  if (existsSync(nodePath)) targets.push(nodePath);
-  const frameworksDir = join(resolvedApp, "Contents", "Frameworks");
-  if (existsSync(frameworksDir)) {
-    for (const entry of readdirSync(frameworksDir).sort()) {
-      if (entry.endsWith(".app")) {
-        targets.push(join(frameworksDir, entry));
-      }
-    }
+const MACH_O_MAGICS: ReadonlySet<number> = new Set([0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe, 0xcafebabe, 0xcafebabf]);
+
+function isMachOFile(path: string): boolean {
+  const head = Buffer.alloc(4);
+  const fd = openSync(path, "r");
+  try {
+    return readSync(fd, head, 0, 4, 0) === 4 && MACH_O_MAGICS.has(head.readUInt32BE(0));
+  } finally {
+    closeSync(fd);
   }
+}
+
+/**
+ * Every Mach-O file of a macOS .app except its main executable: helpers, Contents/Resources/bin, the shipped Node,
+ * frameworks and unpacked modules. Each carries its own signature and so its own entitlements. Links are not followed.
+ */
+export function listNestedMachOFiles(appPath: string, mainExecutable: string | undefined): readonly string[] {
+  const contents = join(resolve(appPath), "Contents");
+  const main = mainExecutable === undefined ? undefined : join(contents, "MacOS", mainExecutable);
+  const found: string[] = [];
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) walk(path);
+      else if (entry.isFile() && path !== main && isMachOFile(path)) found.push(path);
+    }
+  };
+  if (existsSync(contents)) walk(contents);
+  return found.sort();
+}
+
+/** The entitlements XML in a file's signature: empty when it claims none or is not signed. Throws when unreadable. */
+function readEmbeddedEntitlements(target: string): string {
+  try {
+    return execFileSync("/usr/bin/codesign", ["-d", "--entitlements", ":-", target], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch (error) {
+    const stderr = String((error as { readonly stderr?: unknown }).stderr ?? "");
+    if (stderr.includes("code object is not signed at all")) return "";
+    throw error;
+  }
+}
+
+function readMainExecutableName(appPath: string): string {
+  return execFileSync("/usr/bin/plutil", ["-extract", "CFBundleExecutable", "raw", "-o", "-", join(appPath, "Contents", "Info.plist")], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
+}
+
+export interface SignedEntitlementsSource {
+  readonly mainExecutable: (appPath: string) => string;
+  readonly entitlements: (target: string) => string;
+}
+
+/**
+ * Verifies the entitlements in the signatures of a macOS .app and of every Mach-O file inside it: none may disable
+ * library validation or claim another forbidden key, and only the main executable may claim the camera or Apple Events
+ * (Apple Events also the computer use helper, see misplacedMainOnlyKeys).
+ */
+export function verifySignedAppEntitlements(
+  appPath: string,
+  source: SignedEntitlementsSource = { mainExecutable: readMainExecutableName, entitlements: readEmbeddedEntitlements },
+): SignedEntitlementsAuditResult {
+  const resolvedApp = resolve(appPath);
+  const nodePath = join(resolvedApp, "Contents", "Resources", "node", "bin", "node");
+  const targets = [resolvedApp, ...listNestedMachOFiles(resolvedApp, source.mainExecutable(resolvedApp))];
+  const nameOf = (target: string): string => (target === resolvedApp ? basename(target) : target.slice(resolvedApp.length + sep.length));
 
   const entries: SignedEntitlementsAuditEntry[] = [];
   const issues: string[] = [];
@@ -563,13 +648,10 @@ export function verifySignedAppEntitlements(appPath: string): SignedEntitlements
     const targetIssues: string[] = [];
     let xml = "";
     try {
-      xml = execFileSync("/usr/bin/codesign", ["-d", "--entitlements", ":-", target], {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-      });
+      xml = source.entitlements(target);
     } catch (error) {
       targetIssues.push(
-        `codesign -d --entitlements failed for ${basename(target)}: ${error instanceof Error ? error.message : String(error)}`,
+        `codesign -d --entitlements failed for ${nameOf(target)}: ${error instanceof Error ? error.message : String(error)}`,
       );
       issues.push(...targetIssues);
       entries.push({
@@ -583,7 +665,7 @@ export function verifySignedAppEntitlements(appPath: string): SignedEntitlements
 
     const parsed = xml.trim() === "" ? { valid: true, keys: [], trueKeys: [], falseKeys: [] } : parsePlistBooleanKeys(xml);
     if (!parsed.valid) {
-      targetIssues.push(`${basename(target)}: invalid embedded entitlements XML (${parsed.error ?? "parse error"})`);
+      targetIssues.push(`${nameOf(target)}: invalid embedded entitlements XML (${parsed.error ?? "parse error"})`);
     }
     if (target === nodePath && !parsed.trueKeys.includes("com.apple.security.cs.allow-jit")) {
       targetIssues.push("bundled Node is missing the allow-jit entitlement");
@@ -594,7 +676,12 @@ export function verifySignedAppEntitlements(appPath: string): SignedEntitlements
     const hasDisableLibVal = parsed.keys.includes(DISABLE_LIBRARY_VALIDATION_KEY);
     for (const forbidden of FORBIDDEN_MAC_ENTITLEMENTS) {
       if (parsed.keys.includes(forbidden)) {
-        targetIssues.push(`${basename(target)}: forbidden embedded entitlement (${forbidden})`);
+        targetIssues.push(`${nameOf(target)}: forbidden embedded entitlement (${forbidden})`);
+      }
+    }
+    if (target !== resolvedApp) {
+      for (const key of misplacedMainOnlyKeys(parsed.keys, nameOf(target).replaceAll(sep, "/"))) {
+        targetIssues.push(`${nameOf(target)}: only the main app may claim ${key}`);
       }
     }
     issues.push(...targetIssues);
@@ -617,11 +704,12 @@ export function verifySignedAppEntitlements(appPath: string): SignedEntitlements
 
 const DEFAULT_REPO_ROOT = resolve(fileURLToPath(new URL(".", import.meta.url)), "..");
 const DEFAULT_ENTITLEMENTS_DIR = join(DEFAULT_REPO_ROOT, "apps", "desktop", "resources");
+const COMPUTER_USE_HELPER_PLIST = join(DEFAULT_REPO_ROOT, "apps", "desktop", "native", "computer-use-helper", "entitlements.plist");
 const DEFAULT_EXTRA_PLISTS = [
-  join(DEFAULT_REPO_ROOT, "apps", "desktop", "native", "computer-use-helper", "entitlements.plist"),
+  COMPUTER_USE_HELPER_PLIST,
 ];
 
-/** Runs the full verification suite: 4-plist minimal entitlements, and (when --app is given) binary fuses, ASAR integrity, and codesign entitlements. */
+/** Runs the full verification suite: 5-plist minimal entitlements, and (when --app is given) binary fuses, ASAR integrity, and codesign entitlements. */
 export async function verifyElectronFusesAndEntitlements(
   options: VerifyElectronFusesOptions = {},
 ): Promise<FullVerificationReport> {
@@ -673,7 +761,7 @@ export function formatVerificationReport(report: FullVerificationReport): string
   lines.push("GOAT 2 Electron Fuses & macOS Entitlements Verification");
   lines.push("");
   lines.push(
-    `4-plist Minimal macOS Entitlements: ${report.entitlements.ok ? "PASS" : "FAIL"} ` +
+    `5-plist Minimal macOS Entitlements: ${report.entitlements.ok ? "PASS" : "FAIL"} ` +
       `(disable-library-validation: ${report.entitlements.disableLibraryValidationCount}/${report.entitlements.requiredPlistCount} = ${report.entitlements.disableLibraryValidationPercent}%)`,
   );
   for (const entry of report.entitlements.plists) {

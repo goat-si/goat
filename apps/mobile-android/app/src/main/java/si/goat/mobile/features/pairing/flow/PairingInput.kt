@@ -3,7 +3,6 @@ package si.goat.mobile.features.pairing.flow
 import si.goat.mobile.core.transport.PenChannel
 import java.net.URI
 import java.net.URLDecoder
-import java.net.URLEncoder
 
 /** RN `classifyPairingInput` (features/connection/pairingClipboard.ts) and pairing URL helpers. */
 sealed interface ClassifiedPairingInput {
@@ -84,30 +83,6 @@ object PairingInput {
         readHostedPairingRequest(parsed)?.let { (host, token) -> return HostAndCode(host.removeSuffix("/"), token) }
         val code = parsed.hashParam("token")?.takeIf { it.isNotEmpty() } ?: parsed.queryParam("token").orEmpty()
         return HostAndCode(parsed.origin(), code)
-    }
-
-    fun buildPairingUrl(host: String, code: String): String {
-        val h = host.trim()
-        val c = code.trim()
-        if (h.isEmpty()) return ""
-        if (c.isEmpty()) return h
-        val withScheme = if (h.contains("://")) h else "${if (isIpLiteral(h)) "http" else "https"}://$h"
-        val parsed = LiteUrl.parse(withScheme) ?: return "$h#token=$c"
-        val path = parsed.path.ifEmpty { if (parsed.special) "/" else "" }
-        return "${parsed.scheme}:${parsed.authorityPart()}$path#token=" + URLEncoder.encode(c, Charsets.UTF_8.name())
-    }
-
-    fun looksLikeGoat2Pairing(host: String, code: String): Boolean {
-        if (BARE_SAS_CODE.matches(code.trim())) return true
-        val port = Regex(":(\\d+)/?$").find(host.trim().split('?', '#').first())?.groupValues?.get(1)
-        return port == "47021" || port == "47022"
-    }
-
-    private fun isIpLiteral(host: String): Boolean {
-        val hostname = (LiteUrl.parse("http://$host")?.host ?: return false).removePrefix("[").removeSuffix("]")
-        if (hostname.contains(':')) return true
-        val octets = hostname.split('.')
-        return octets.size == 4 && octets.all { it.matches(Regex("\\d{1,3}")) && it.toInt() <= 255 }
     }
 
     private fun penClassification(schemeRaw: String, token: String, currentChannel: PenChannel?): ClassifiedPairingInput.PenLink? {

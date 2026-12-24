@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b24_voice_needs_webrtc">Die Live-Sprache dieses Computers nutzt die ChatGPT-Anmeldung oder einen OpenAI-Schlüssel. Solche Anrufe brauchen WebRTC, das diese App noch nicht unterstützt. Richte auf dem Computer Gemini, Grok oder lokale Sprache ein, um von diesem Telefon aus anzurufen.</string>
+    <string name="b24_notes_unavailable_title">Notizen sind nicht verfügbar</string>
+    <string name="b24_notes_unavailable_message">Keiner deiner Computer bietet Notizen an. Auf diesem Telefon gespeicherte Notizen bleiben erhalten.</string>
+</resources>

@@ -63,6 +63,18 @@ pub type Reply<T> = oneshot::Sender<Result<T, Refusal>>;
 pub struct InputAck {
     pub input_id: InputId,
     pub run_id: Option<RunId>,
+    /// The thread already had this input: a redelivery, answered from its log.
+    pub repeated: bool,
+}
+
+impl InputAck {
+    pub(super) fn prior(input_id: InputId) -> Self {
+        Self {
+            input_id,
+            run_id: None,
+            repeated: true,
+        }
+    }
 }
 
 /// Queue edits (`input.changed`).
@@ -305,8 +317,11 @@ pub enum Msg {
     /// actor so it cannot race with an in-flight `InterruptWithCeiling` / `InputWithCeiling` /
     /// `OrganizeWithCeiling`.
     ChangeThread(Box<goat2_contracts::ThreadChanged>, Reply<()>),
-    /// Promote a child thread by detaching it from its parent into a top-level thread.
-    Promote(Reply<goat2_contracts::ThreadCard>),
+    /// Cut the thread off its parent or launcher, never above the ceiling ([Host::detach_thread]).
+    Detach(
+        Option<goat2_contracts::RuntimeMode>,
+        Reply<goat2_contracts::ThreadCard>,
+    ),
     /// The thread's own agent settles it during its turn: arm a settle for when `run_id` ends
     /// (v1 ThreadManagementService.ts:1661-1673). Answers false when that run is not active.
     ArmSettleAfter {
@@ -318,6 +333,12 @@ pub enum Msg {
     Delete(Reply<()>),
     /// Person or MCP deletion: refuse while work is live.
     DeleteIdle(Reply<()>),
+    /// A confirmed connector disconnect rewrites this thread next: end its run and its engine
+    /// session. With `clear` the thread no longer names that session.
+    StopForPurge {
+        clear: bool,
+        reply: Reply<()>,
+    },
     /// After [Msg::Delete]: the store delete is done (or failed) and the host forgets this actor;
     /// it ends once no engine start is still to be answered.
     Forget,
@@ -441,6 +462,8 @@ pub enum Msg {
     },
     SwitchBranch {
         target_run_id: RunId,
+        /// The remote caller's live access, read again before the session ends and before the write.
+        authority: Option<goat2_host_mesh::caller_authority::CallerAuthority>,
         reply: oneshot::Sender<Result<goat2_contracts::BranchSwitchedResult, Refusal>>,
     },
     /// P0-01.8: the withdrawal of session `pgen` failed or timed out: stop that session.
@@ -452,6 +475,7 @@ pub enum Msg {
 impl std::fmt::Debug for Msg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Msg::StopForPurge { .. } => "stop_for_purge",
             Msg::AcquireForkHead { .. } => "acquire_fork_head",
             Msg::ReleaseForkHead { .. } => "release_fork_head",
             Msg::Input(..)
@@ -485,7 +509,7 @@ impl std::fmt::Debug for Msg {
             Msg::Queue(..) => "queue",
             Msg::Organize(..) | Msg::OrganizeWithCeiling(..) => "organize",
             Msg::ChangeThread(..) => "change_thread",
-            Msg::Promote(..) => "promote",
+            Msg::Detach(..) => "detach",
             Msg::ArmSettleAfter { .. } => "arm_settle_after",
             Msg::Delete(_) | Msg::DeleteIdle(_) => "delete",
             Msg::Forget => "forget",

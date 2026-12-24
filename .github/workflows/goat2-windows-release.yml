@@ -72,13 +72,13 @@ jobs:
       parent_run_attempt: ${{ steps.request.outputs.parent_run_attempt }}
     steps:
       - name: Checkout this run's commit
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26.12.1"
 
@@ -204,14 +204,14 @@ jobs:
         shell: bash
     steps:
       - name: Checkout tagged commit
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.sha }}
           persist-credentials: false
           clean: true
 
       - name: Setup Rust 1.95
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-10
         with:
           toolchain: "1.95"
           targets: ${{ matrix.rust_target }}
@@ -341,7 +341,7 @@ jobs:
 
       - name: Restore the MSVC CRT and Windows SDK
         if: ${{ runner.environment == 'github-hosted' && needs.prepare.outputs.channel == 'nightly' }}
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/xwin-cache/xwin
           key: goat2-release-xwin-v0.24.2-${{ matrix.rust_target }}
@@ -358,6 +358,11 @@ jobs:
               packages=(-p goat2-host --bin goat2 --features goat2-host/semantic-onnx-dynamic
                 -p goat2-acp-mcp-bridge --bin goat2-acp-mcp-bridge -p goat2-screen-cell --bin goat2-screen-cell) ;;
             *) echo "::error::unknown XBUILD_PART '${XBUILD_PART:-}'"; exit 1 ;;
+          esac
+          # The sandbox launcher goes with aux or all. Linux only: Windows has no Vault fence.
+          case "$PLATFORM-$XBUILD_PART" in
+            linux-all) packages+=(-p goat2-sandbox) ;;
+            linux-aux) packages+=(-p goat2-sandbox --bin goat2-sandbox-exec) ;;
           esac
           # --timings writes target/cargo-timings/cargo-timing.html (step "Upload the build timings").
           read -r -a xwin_args <<< "${XWIN_ARGS:-}"
@@ -386,7 +391,7 @@ jobs:
       # Per-crate compile and link times of this build (cargo --timings), kept a week to compare runs.
       - name: Upload the build timings
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.key }}-${{ matrix.part }}-cargo-timings
           path: target/cargo-timings/cargo-timing.html
@@ -409,6 +414,7 @@ jobs:
             aux) bins=(goat2 goat2-acp-mcp-bridge goat2-screen-cell goat2-pen-rust) ;;
             *) echo "::error::unknown XBUILD_PART '${XBUILD_PART:-}'"; exit 1 ;;
           esac
+          case "$PLATFORM-$XBUILD_PART" in linux-all | linux-aux) bins+=(goat2-sandbox-exec) ;; esac
           names=()
           for b in "${bins[@]}"; do names+=("$b$suffix"); done
           fail=0
@@ -450,7 +456,7 @@ jobs:
           cat "$out/SHA256SUMS"
 
       - name: Upload the host binaries
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.key }}-host-bin-${{ matrix.part }}
           path: ${{ runner.temp }}/host-bin/*
@@ -530,7 +536,7 @@ jobs:
           }
 
       - name: Checkout tagged commit
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.sha }}
           persist-credentials: false
@@ -554,7 +560,7 @@ jobs:
 
       - name: Setup Rust 1.95
         if: env.HOST_PREBUILT != 'true'
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-10
         with:
           toolchain: "1.95"
           targets: ${{ matrix.rust_target }}
@@ -563,7 +569,7 @@ jobs:
         uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
 
       - name: Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26.12.1"
           # Hosted goat2 runs only: a tag's cache cannot be reused by later releases, a persistent runner has its own store.
@@ -571,7 +577,7 @@ jobs:
 
       # The Pen 2 node (goat2-pen) ships beside goat2-host in the desktop bundle and the server archive.
       - name: Setup Go (Pen 2)
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: pen/go.mod
           cache: ${{ runner.environment == 'github-hosted' && github.ref == 'refs/heads/goat2' }}
@@ -644,7 +650,8 @@ jobs:
               -p goat2-host \
               --features goat2-host/semantic-onnx-dynamic \
               -p goat2-acp-mcp-bridge \
-              -p goat2-screen-cell
+              -p goat2-screen-cell \
+              -p goat2-sandbox
           else
             GOAT2_BUILD_VERSION="$TAG" GOAT2_BUILD_COMMIT="$SHA" cargo build --release --locked \
               --target "$RUST_TARGET" \
@@ -790,6 +797,9 @@ jobs:
           for b in goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell goat2-pen-rust; do
             [ -f "$bin_dir/$b$suffix" ] || { echo "::error::no cross-built $b$suffix for $MATRIX_KEY"; exit 1; }
           done
+          if [ "$PLATFORM" = "linux" ] && [ ! -f "$bin_dir/goat2-sandbox-exec" ]; then
+            echo "::error::no cross-built goat2-sandbox-exec for $MATRIX_KEY"; exit 1
+          fi
 
       # The staged speech engine must load through this target's own goat2-host, built here or unpacked above.
       - name: Probe the staged speech engine
@@ -843,7 +853,7 @@ jobs:
         id: signpath_bin_upload
         if: success() && steps.signpath_bin_stage.outcome == 'success'
         continue-on-error: true
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.key }}-signpath-unsigned-bin
           path: ${{ runner.temp }}/signpath-unsigned-bin/*.exe
@@ -930,7 +940,7 @@ jobs:
         id: signpath_exe_upload
         if: success() && steps.signpath_plan.outputs.mode == 'sign'
         continue-on-error: true
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.key }}-signpath-unsigned-desktop-exe
           path: ${{ runner.temp }}/ws/app/${{ needs.prepare.outputs.channel == 'nightly' && 'GOAT 2 (Nightly).exe' || 'GOAT 2.exe' }}
@@ -989,7 +999,7 @@ jobs:
         id: signpath_setup_upload
         if: success() && steps.signpath_plan.outputs.mode == 'sign'
         continue-on-error: true
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.key }}-signpath-unsigned-installer
           path: release-platform/GOAT-2-${{ needs.prepare.outputs.channel }}-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.short_sha }}-win-${{ matrix.arch }}-setup.exe
@@ -1179,7 +1189,7 @@ jobs:
             --out "handoff/$MATRIX_KEY-handoff.json"
 
       - name: Upload platform release assets
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.key }}-assets
           path: release-platform/*
@@ -1187,7 +1197,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload platform verification reports
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.key }}-reports
           path: reports/*
@@ -1195,7 +1205,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload the Windows handoff manifest
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.key }}-handoff
           path: handoff/*

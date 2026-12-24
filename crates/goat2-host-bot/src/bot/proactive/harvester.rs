@@ -10,24 +10,28 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use goat2_contracts::{
     CardCursor, LatestRunOutcome, ProactiveBotSettings, ProactiveBriefingItem, ProactiveDraft,
     ProactiveDraftPlatform, ProactiveDraftStatus, ProactiveSourceKind, ProactiveUrgencyTier,
-    PullRequestRef, ThreadCard, ThreadKind, ThreadStatus,
+    ProactiveWatchRule, PullRequestRef, ThreadCard, ThreadKind, ThreadStatus,
 };
-use goat2_host_channels::discord_passive::{DiscordPassiveClient, compare_snowflakes};
-use goat2_host_core::channels::slack_runtime;
+use goat2_host_channels::discord_passive::compare_snowflakes;
+use goat2_host_channels::watch::PageMiss;
 use goat2_host_core::core::Host;
-use goat2_host_forge::host::RepoActivityHarvestInput;
+use goat2_host_forge::host::{
+    ForgeCredentialSweep, ForgeHostError, HarvestedRelease, HarvestedWorkflowRun,
+    RepoActivityHarvestInput,
+};
 use goat2_host_forge::protocol::WatchFingerprintRead;
 use goat2_host_ports::untrusted::neutralize_channel_text;
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 
-use super::drafts::load_discord_passive_token;
+use super::channels::{self, can_draft, label};
 use super::memory_sync::{
     StructuredCiState, StructuredPrState, StructuredProjectActivity, StructuredReviewState,
     StructuredThreadState, sanitize_slug,
 };
 use super::store::{ProactiveStore, SourceWatermark, sha256_hex};
+use super::watches::{rules_for, signal};
 
 const MAX_THREADS_PER_SWEEP: usize = 40;
 const MAX_THREADS_PER_PROJECT: usize = 20;
@@ -37,6 +41,13 @@ const MAX_ISSUES_PER_REPO: usize = 20;
 const MAX_OPEN_PRS_TO_WATCH: usize = 15;
 const MAX_MESSAGES_PER_CHANNEL: usize = 30;
 const MAX_SLACK_BACKLOG_PAGES: usize = 5;
+/// How far behind a channel's reading may fall while a backlog is worked off.
+const MAX_BEHIND_MS: i64 = 3 * 24 * 60 * 60 * 1000;
+/// How long a channel is left alone after the platform refused it.
+const REFUSED_WAIT_MS: i64 = 60 * 60 * 1000;
+
+mod github_signals;
+use github_signals::{HostBreaker, push_failed_runs, push_releases};
 
 /// Aggregated output from one incremental harvest sweep across all enabled sources.
 #[derive(Debug, Default)]
@@ -57,11 +68,69 @@ struct StoredOpenPrFingerprint {
     head_sha: String,
 }
 
-/// Runs all enabled incremental harvesters respecting caps, watermarks, and muted lists.
-pub async fn harvest_all_sources(
+/// What one check reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HarvestScope {
+    /// A change in a local thread: no network.
+    ThreadsOnly,
+    AllEnabled,
+}
+
+/// The first check of a source looks back one day and no further.
+pub(super) const FIRST_RUN_MS: i64 = 24 * 60 * 60 * 1000;
+const MAX_FIRST_RUN_ITEMS_PER_REPO: usize = 5;
+/// A forge host without a usable login is asked again after 15 minutes, doubling up to 4 hours.
+const HOST_COOLDOWN_MS: i64 = 15 * 60 * 1000;
+const MAX_HOST_COOLDOWN_MS: i64 = 4 * 60 * 60 * 1000;
+const HOST_KIND: &str = "github_host";
+
+pub(super) fn host_cooldown_ms(failures: u32) -> i64 {
+    HOST_COOLDOWN_MS
+        .saturating_mul(1 << failures.saturating_sub(1).min(8))
+        .min(MAX_HOST_COOLDOWN_MS)
+}
+
+/// Marks the first run on this machine: the thread cursor goes to now, and only threads that need
+/// the person and changed in the last day become items. Returns whether this was the first run.
+pub(super) fn seed_first_run(
     host: &Host,
     store: &ProactiveStore,
     settings: &ProactiveBotSettings,
+    now_ms: i64,
+) -> Result<bool, String> {
+    if store.baseline_ms()?.is_some() {
+        return Ok(false);
+    }
+    let first = store.get_watermark("threads", "global")?.is_none();
+    let mut batch = HarvestBatch::default();
+    if first {
+        harvest_threads(host, store, settings, now_ms, &mut batch);
+    }
+    batch.pending_watermarks.push(SourceWatermark {
+        source_kind: "baseline".into(),
+        source_id: "global".into(),
+        updated_at_ms: now_ms,
+        ..Default::default()
+    });
+    store.commit_harvest_batch_atomic(
+        &batch.items,
+        &[],
+        &batch.pending_watermarks,
+        // Held for the morning briefing, so turning proactive on never interrupts by itself.
+        super::store::DedupStatus::Deferred,
+        now_ms,
+    )?;
+    Ok(first)
+}
+
+/// Runs the harvesters of `scope` respecting caps, watermarks, and muted lists. `manual` is the
+/// person's own "Run now", which also tries a host that is waiting after a failure.
+pub async fn harvest_sources(
+    host: &Host,
+    store: &ProactiveStore,
+    settings: &ProactiveBotSettings,
+    scope: HarvestScope,
+    manual: bool,
     now_ms: i64,
 ) -> HarvestBatch {
     let mut batch = HarvestBatch::default();
@@ -69,8 +138,11 @@ pub async fn harvest_all_sources(
     if settings.sources.threads_enabled {
         harvest_threads(host, store, settings, now_ms, &mut batch);
     }
+    if scope == HarvestScope::ThreadsOnly {
+        return batch;
+    }
     if settings.sources.github_enabled {
-        harvest_github(host, store, settings, now_ms, &mut batch).await;
+        harvest_github(host, store, settings, manual, now_ms, &mut batch).await;
     }
     if settings.sources.slack_enabled && !settings.sources.slack_channel_ids.is_empty() {
         harvest_slack_passive(host, store, settings, now_ms, &mut batch).await;
@@ -117,6 +189,14 @@ fn harvest_threads(
     let read = host.store().cards_after(cursor.as_ref());
     let is_reset = read.reset.is_some();
     let mut cards = read.cards;
+    let first_run = wm.cursor.is_none();
+    let head = read.cursor.card_seq;
+    if first_run {
+        cards.retain(|card| {
+            (card.needs_you.is_some() || card.status == ThreadStatus::Failed)
+                && parse_rfc3339_ms(&card.updated_at).is_some_and(|at| at >= now_ms - FIRST_RUN_MS)
+        });
+    }
     let next_epoch = Some(read.cursor.epoch.as_str().to_owned());
 
     if is_reset {
@@ -201,6 +281,10 @@ fn harvest_threads(
     if truncated {
         batch.incomplete_sources.push("threads".into());
     }
+    if first_run {
+        // Everything before now is history, whatever the caps above left out.
+        last_processed_seq = Some(head);
+    }
 
     let updated_wm = SourceWatermark {
         source_kind: "threads".into(),
@@ -242,7 +326,7 @@ fn classify_thread_card(
         let item = ProactiveBriefingItem {
             cause_key: format!("thread_needs_you:{}:{}", card.id, &state_hash[..12]),
             source_kind: ProactiveSourceKind::Threads,
-            urgency: ProactiveUrgencyTier::Nudge,
+            urgency: ProactiveUrgencyTier::Interrupt,
             title: if title_clean.is_empty() {
                 "Thread waiting for your input".into()
             } else {
@@ -258,6 +342,7 @@ fn classify_thread_card(
             project_id: card.project_id.as_ref().map(|p| p.as_str().to_owned()),
             draft_id: None,
             why_surfaced: "Thread is waiting for your decision or input".into(),
+            watch: None,
         };
         return Some((item, StructuredThreadState::NeedsYou));
     }
@@ -278,7 +363,7 @@ fn classify_thread_card(
         let item = ProactiveBriefingItem {
             cause_key: format!("thread_failed:{}:{}", card.id, &state_hash[..12]),
             source_kind: ProactiveSourceKind::Threads,
-            urgency: ProactiveUrgencyTier::Nudge,
+            urgency: ProactiveUrgencyTier::Interrupt,
             title: if title_clean.is_empty() {
                 "Thread run failed".into()
             } else {
@@ -294,6 +379,7 @@ fn classify_thread_card(
             project_id: card.project_id.as_ref().map(|p| p.as_str().to_owned()),
             draft_id: None,
             why_surfaced: "Recent thread run failed".into(),
+            watch: None,
         };
         return Some((item, StructuredThreadState::Failed));
     }
@@ -330,6 +416,7 @@ fn classify_thread_card(
             project_id: card.project_id.as_ref().map(|p| p.as_str().to_owned()),
             draft_id: None,
             why_surfaced: "Thread finished work since last check".into(),
+            watch: None,
         };
         return Some((item, StructuredThreadState::Completed));
     }
@@ -345,6 +432,7 @@ async fn harvest_github(
     host: &Host,
     store: &ProactiveStore,
     settings: &ProactiveBotSettings,
+    manual: bool,
     now_ms: i64,
     batch: &mut HarvestBatch,
 ) {
@@ -400,8 +488,14 @@ async fn harvest_github(
     }
     batch.sources_scanned.push("github".into());
     let forge = host.forge();
+    let mut hosts = HostBreaker::default();
+    // One login read per host and account for this sweep.
+    let logins = ForgeCredentialSweep::new();
 
     for (forge_host, repo, workspace_root, project_name, project_id) in repo_targets {
+        if !hosts.may_ask(store, &forge_host, manual, now_ms) {
+            continue;
+        }
         let source_id = format!("{forge_host}/{repo}");
         let wm = store
             .get_watermark("github_repo", &source_id)
@@ -412,21 +506,29 @@ async fn harvest_github(
                 source_id: source_id.clone(),
                 ..Default::default()
             });
-        if wm.backoff_until_ms.is_some_and(|until| now_ms < until) {
+        if !manual && wm.backoff_until_ms.is_some_and(|until| now_ms < until) {
             continue;
         }
+        let first_run = wm.cursor.is_none();
+        let day_ago = rfc3339(now_ms - FIRST_RUN_MS);
 
         let input = RepoActivityHarvestInput {
             cwd: Some(workspace_root.clone()),
             host: forge_host.clone(),
             repository: repo.clone(),
-            watermark_iso: wm.cursor.clone(),
+            watermark_iso: wm.cursor.clone().or_else(|| Some(day_ago.clone())),
             pr_watermark_iso: None,
             issue_watermark_iso: None,
             limit: Some(30),
+            include_releases_and_runs: true,
         };
-        let harvest = match forge.harvest_repo_activity(input).await {
-            Ok(h) => h,
+        let mut harvest = match forge.harvest_repo_activity_with(input, &logins).await {
+            Ok(h) => {
+                hosts.answered(&forge_host);
+                h
+            }
+            // The whole host is out for a while: the other repositories on it are not tried.
+            Err(error) if hosts.stops(&forge_host, &error, now_ms, batch) => continue,
             Err(_) => {
                 let failures = wm.consecutive_failures.saturating_add(1);
                 let backoff_ms = (5_000i64 << failures.min(6)).min(300_000);
@@ -443,7 +545,25 @@ async fn harvest_github(
 
         let viewer = harvest.viewer_login.as_deref();
         let slug = sanitize_slug(&project_name);
-        let mut last_cursor_iso = wm.cursor.clone();
+        if first_run {
+            let prs = harvest.pull_requests.len();
+            harvest
+                .pull_requests
+                .drain(..prs.saturating_sub(MAX_FIRST_RUN_ITEMS_PER_REPO));
+            let room = MAX_FIRST_RUN_ITEMS_PER_REPO - harvest.pull_requests.len();
+            let issues = harvest.issues.len();
+            harvest.issues.drain(..issues.saturating_sub(room));
+        }
+        // Releases and runs carry their own ids, so the ledger drops repeats; only age is checked.
+        let since = (now_ms - FIRST_RUN_MS).min(if first_run {
+            i64::MAX
+        } else {
+            wm.updated_at_ms
+        });
+        push_releases(&harvest.releases, &repo, &project_id, since, batch);
+        push_failed_runs(&harvest.workflow_runs, &repo, &project_id, since, batch);
+
+        let mut last_cursor_iso = wm.cursor.clone().or(Some(day_ago));
         let mut tie_ids: Vec<String> = wm.cursor_tie_ids.clone();
         let mut open_pr_targets: Vec<(u64, String, String, String)> = Vec::new();
         let mut pr_count = 0usize;
@@ -524,6 +644,7 @@ async fn harvest_github(
                 project_id: Some(project_id.clone()),
                 draft_id: None,
                 why_surfaced: why.into(),
+                watch: None,
             });
 
             batch
@@ -600,6 +721,7 @@ async fn harvest_github(
                 } else {
                     "Repository issue updated".into()
                 },
+                watch: None,
             });
 
             batch
@@ -645,7 +767,7 @@ async fn harvest_github(
                 })
                 .collect();
             if let Ok(reads) = forge
-                .pull_request_watch_sweep_fingerprints(&watch_targets)
+                .pull_request_watch_sweep_fingerprints_with(&watch_targets, &logins)
                 .await
             {
                 for ((_, pr_ref), read) in watch_targets.iter().zip(reads) {
@@ -694,6 +816,7 @@ async fn harvest_github(
                             why_surfaced: format!(
                                 "Detected same-SHA {kind} state change on open PR"
                             ),
+                            watch: None,
                         });
                     }
                     let head_sha = meta.map(|(_, s, _, _)| s.clone()).unwrap_or_default();
@@ -728,12 +851,187 @@ async fn harvest_github(
         };
         batch.pending_watermarks.push(updated_wm);
     }
+    hosts.finish(now_ms, batch);
+}
+
+/// Where a channel without a reading position starts: one day back, as every other source does.
+fn first_cursor(source: ProactiveSourceKind, now_ms: i64) -> String {
+    const DISCORD_EPOCH_MS: i64 = 1_420_070_400_000;
+    let from = now_ms - FIRST_RUN_MS;
+    match source {
+        ProactiveSourceKind::Discord => ((from - DISCORD_EPOCH_MS).max(0) << 22).to_string(),
+        _ => format!("{}.000000", from / 1000),
+    }
+}
+
+/// A backlog that still is not worked off after [MAX_BEHIND_MS], in checks the platform cut short, is more
+/// than it lets through. One that is only deep, after days offline, is read to its end.
+/// Reading goes on a day back, so that briefings tell news. What was handled already is not read again.
+fn give_up_old_backlog(wm: &mut SourceWatermark, source: ProactiveSourceKind, now_ms: i64) {
+    let (Some(bottom), Some(_)) = (&wm.state_fingerprint, &wm.etag) else {
+        return;
+    };
+    let limit = format!("{}.000000", (now_ms - MAX_BEHIND_MS) / 1000);
+    if wm.cursor.as_ref().is_none_or(|cursor| *cursor >= limit) {
+        return;
+    }
+    let from = first_cursor(source, now_ms);
+    wm.cursor_tie_ids.clear();
+    if *bottom > from {
+        wm.cursor = Some(from);
+    } else {
+        // The gap is all older than that.
+        wm.cursor = wm.etag.take().max(Some(from));
+        wm.state_fingerprint = None;
+    }
+}
+
+/// The reading positions of the channels to read now, the one whose last turn is longest ago first. A
+/// platform that allows few reads a minute may not get to all of them in one check, and neither a busy
+/// channel nor one that fails may keep the others waiting.
+fn due_channels(
+    store: &ProactiveStore,
+    settings: &ProactiveBotSettings,
+    source: ProactiveSourceKind,
+    now_ms: i64,
+) -> Vec<SourceWatermark> {
+    let kind = match source {
+        ProactiveSourceKind::Discord => "discord_channel",
+        _ => "slack_channel",
+    };
+    let mut due: Vec<SourceWatermark> = settings
+        .sources
+        .channel_ids(source)
+        .iter()
+        .filter(|id| settings.reads_channel(source, id))
+        .map(|id| {
+            let mut wm = store
+                .get_watermark(kind, id)
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| SourceWatermark {
+                    source_kind: kind.into(),
+                    source_id: id.clone(),
+                    ..Default::default()
+                });
+            if wm.cursor.is_none() {
+                wm.cursor = Some(first_cursor(source, now_ms));
+                wm.state_fingerprint = None;
+                wm.etag = None;
+            }
+            give_up_old_backlog(&mut wm, source, now_ms);
+            wm
+        })
+        .filter(|wm| wm.backoff_until_ms.is_none_or(|until| now_ms >= until))
+        .collect();
+    due.sort_by_key(|wm| wm.updated_at_ms);
+    due
 }
 
 // ---------------------------------------------------------------------------
 // Source 3A: Slack Passive Context Sweep (oldest-first pagination, read-only)
 // ---------------------------------------------------------------------------
 
+/// A Slack channel being read.
+struct SlackChannel {
+    id: String,
+    /// `slack:<id>`, as mutes name it.
+    key: String,
+    shown: String,
+    connection: String,
+    draftable: bool,
+    /// What the person asked to look out for here.
+    rules: Vec<ProactiveWatchRule>,
+}
+
+/// Turns one message into an item when it matters. False for one that says nothing: a bot's, or empty.
+fn take_slack_message(
+    batch: &mut HarvestBatch,
+    channel: &SlackChannel,
+    ts: &str,
+    msg: &serde_json::Value,
+    now_ms: i64,
+) -> bool {
+    // Skip bots/apps.
+    if msg.get("botId").is_some() || msg.get("isBot").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return false;
+    }
+    let raw_text = msg.get("text").and_then(|v| v.as_str()).unwrap_or("");
+    let safe_text = neutralize_channel_text(raw_text);
+    if safe_text.trim().is_empty() {
+        return false;
+    }
+    let Some(found) = signal(&safe_text, &channel.rules) else {
+        return true;
+    };
+    let author = msg
+        .get("user")
+        .or_else(|| msg.get("author"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("teammate");
+    let (channel_id, shown) = (&channel.id, &channel.shown);
+    let state_hash = sha256_hex(format!("slack:{channel_id}:{ts}").as_bytes());
+    let cause_key = format!("slack_msg:{channel_id}:{ts}:{}", &state_hash[..8]);
+    let draft_id = (found.needs_draft && channel.draftable).then(|| {
+        let id = format!("drf_{}", uuid::Uuid::new_v4().simple());
+        let thread_ts = msg.get("threadTs").and_then(|v| v.as_str()).unwrap_or(ts);
+        batch.drafts.push(ProactiveDraft {
+            id: id.clone(),
+            briefing_id: String::new(),
+            platform: ProactiveDraftPlatform::Slack,
+            connection_id: channel.connection.clone(),
+            channel_id: channel_id.clone(),
+            channel_name: shown.clone(),
+            thread_ts: Some(thread_ts.to_owned()),
+            reply_to_message_id: Some(ts.to_owned()),
+            author_label: author.to_owned(),
+            source_excerpt: truncate_chars(&safe_text, 220),
+            draft_text: suggest_private_draft(&safe_text),
+            status: ProactiveDraftStatus::Pending,
+            external_message_id: None,
+            error_message: None,
+            created_at_ms: now_ms,
+            spent_at_ms: None,
+        });
+        id
+    });
+    batch.items.push(ProactiveBriefingItem {
+        cause_key,
+        source_kind: ProactiveSourceKind::Slack,
+        urgency: found.urgency,
+        title: format!("Slack {shown}: message from {author}"),
+        summary: truncate_chars(&safe_text, 200),
+        source_label: format!("Slack {shown}"),
+        mute_source_id: channel.key.clone(),
+        updated_at_ms: now_ms,
+        thread_id: None,
+        external_url: None,
+        repo: None,
+        project_id: None,
+        draft_id,
+        why_surfaced: found.why,
+        watch: found.watch,
+    });
+    true
+}
+
+/// How a walk over a channel's new messages ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Walk {
+    /// Down to the reading position.
+    Whole,
+    /// [MAX_SLACK_BACKLOG_PAGES] read, and there are more.
+    TooDeep,
+    /// Slack let no more pages through.
+    Missed(PageMiss),
+}
+
+/// Reads the listed Slack channels. A reading position has three parts:
+/// - `cursor`: everything up to here was handled.
+/// - `state_fingerprint`: while a backlog is worked off, the next walk starts below this message. Slack
+///   answers newest first, so each walk narrows the gap down to `cursor` without skipping any.
+/// - `etag`: everything from `state_fingerprint` up to this message was handled already, in walks Slack
+///   cut short. Once the gap is closed, reading goes on from here.
 async fn harvest_slack_passive(
     host: &Host,
     store: &ProactiveStore,
@@ -741,260 +1039,165 @@ async fn harvest_slack_passive(
     now_ms: i64,
     batch: &mut HarvestBatch,
 ) {
-    let Some(rt) = slack_runtime::runtime(host) else {
-        return;
-    };
-    if !rt.serves() {
+    let platforms = channels::platforms(host);
+    let running = platforms.connections(host, ProactiveSourceKind::Slack);
+    if running.is_empty() {
         return;
     }
     batch.sources_scanned.push("slack".into());
-    let tools = rt.tools();
-    let Some((connection_id, lease_seq)) = tools
-        .default_running()
-        .map(|c| (c.connection_id.clone(), c.lease_seq))
-    else {
-        return;
-    };
+    // Connections that let nothing more through for now.
+    let mut held_back: Vec<String> = Vec::new();
 
-    for channel_id in &settings.sources.slack_channel_ids {
-        let mute_key = format!("slack:{channel_id}");
-        if settings.muted_channels.iter().any(|m| m == &mute_key) {
+    for wm in due_channels(store, settings, ProactiveSourceKind::Slack, now_ms) {
+        let id = wm.source_id.clone();
+        let key = format!("slack:{id}");
+        let sources = &settings.sources;
+        let slack = ProactiveSourceKind::Slack;
+        let connection = channels::reader(host, slack, sources, &id, &running).await;
+        let Some(connection) = connection.filter(|c| !held_back.contains(c)) else {
+            // Its turn comes first the next time, because its row is not touched.
+            batch.incomplete_sources.push(key);
             continue;
-        }
-        let wm = store
-            .get_watermark("slack_channel", channel_id)
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| SourceWatermark {
-                source_kind: "slack_channel".into(),
-                source_id: channel_id.clone(),
-                ..Default::default()
-            });
-
-        // Walk Slack's newest-first pages via `nextCursor` (up to MAX_SLACK_BACKLOG_PAGES).
-        // When a backlog exceeds MAX_SLACK_BACKLOG_PAGES * 30 messages, persist the oldest
-        // seen `ts` in `wm.state_fingerprint` as the `latest` upper bound for the next sweep so
-        // successive sweeps strictly narrow toward `oldest` and drain the full backlog oldest-first
-        // without ever skipping messages or re-fetching the same newest pages forever.
-        let active_drain_latest = wm.state_fingerprint.clone();
-        let mut collected: Vec<serde_json::Value> = Vec::new();
-        let mut cursor: Option<String> = None;
-        let mut reached_watermark_boundary = true;
-        let mut fetch_error = false;
-
-        for page_idx in 0..MAX_SLACK_BACKLOG_PAGES {
-            let mut params = serde_json::Map::new();
-            params.insert(
-                "connectionId".into(),
-                serde_json::Value::String(connection_id.clone()),
-            );
-            params.insert("leaseSeq".into(), serde_json::Value::from(lease_seq));
-            params.insert(
-                "channelId".into(),
-                serde_json::Value::String(channel_id.clone()),
-            );
-            params.insert("limit".into(), serde_json::Value::from(30));
-            if let Some(ref oldest) = wm.cursor {
-                params.insert("oldest".into(), serde_json::Value::String(oldest.clone()));
-            }
-            if let Some(ref latest) = active_drain_latest {
-                params.insert("latest".into(), serde_json::Value::String(latest.clone()));
-            }
-            if let Some(ref cur) = cursor {
-                params.insert("cursor".into(), serde_json::Value::String(cur.clone()));
-            }
-            let Ok(resp) = tools
-                .slot
-                .request(
-                    "slack/channel_history",
-                    serde_json::Value::Object(params),
-                    std::time::Duration::from_secs(15),
-                )
-                .await
-            else {
-                reached_watermark_boundary = false;
-                fetch_error = true;
-                break;
-            };
-            if let Some(msgs) = resp.get("messages").and_then(|v| v.as_array()) {
-                collected.extend(msgs.iter().cloned());
-            }
-            let has_more = resp
-                .get("hasMore")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let next_cursor = resp
-                .get("nextCursor")
-                .and_then(|v| v.as_str())
-                .map(ToOwned::to_owned);
-            if !has_more || next_cursor.is_none() {
-                break;
-            }
-            if page_idx + 1 >= MAX_SLACK_BACKLOG_PAGES {
-                reached_watermark_boundary = false;
-                batch.incomplete_sources.push(mute_key.clone());
-                break;
-            }
-            cursor = next_cursor;
-        }
-
-        if fetch_error {
-            let failures = wm.consecutive_failures.saturating_add(1);
-            let backoff_ms = (5_000i64 << failures.min(6)).min(300_000);
-            batch.pending_watermarks.push(SourceWatermark {
-                consecutive_failures: failures,
-                backoff_until_ms: Some(now_ms + backoff_ms),
-                updated_at_ms: now_ms,
-                ..wm
-            });
-            continue;
-        }
-
-        // Deduplicate by `ts` and sort strictly ascending by Slack ts.
-        let mut by_ts: BTreeMap<String, serde_json::Value> = BTreeMap::new();
-        for msg in collected {
-            if let Some(ts) = msg.get("ts").and_then(|v| v.as_str()) {
-                by_ts.insert(ts.to_owned(), msg);
-            }
-        }
-
-        if !reached_watermark_boundary {
-            // Backlog deeper than MAX_SLACK_BACKLOG_PAGES: persist the oldest ts observed in this
-            // sweep as `latest` (`state_fingerprint`) without advancing `wm.cursor` so the next
-            // sweep walks strictly older messages until reaching `wm.cursor`.
-            let next_drain_latest = next_slack_drain_latest(
-                by_ts.keys().next().map(String::as_str),
-                active_drain_latest.as_deref(),
-            );
-            batch.pending_watermarks.push(SourceWatermark {
-                source_kind: "slack_channel".into(),
-                source_id: channel_id.clone(),
-                epoch: None,
-                cursor: wm.cursor.clone(),
-                cursor_tie_ids: wm.cursor_tie_ids.clone(),
-                etag: None,
-                state_fingerprint: next_drain_latest,
-                open_pr_fps_json: None,
-                consecutive_failures: 0,
-                backoff_until_ms: None,
-                updated_at_ms: now_ms,
-            });
-            continue;
-        }
-
-        let mut processed = 0usize;
-        let mut hit_message_cap = false;
-        let mut last_ts = wm.cursor.clone();
-        let mut tie_ids = wm.cursor_tie_ids.clone();
-
-        for (ts, msg) in by_ts {
-            if wm.cursor.as_deref() == Some(ts.as_str())
-                && wm.cursor_tie_ids.iter().any(|t| t == &ts)
-            {
-                continue;
-            }
-            if processed >= MAX_MESSAGES_PER_CHANNEL {
-                hit_message_cap = true;
-                batch.incomplete_sources.push(mute_key.clone());
-                break;
-            }
-            // Skip bots/apps.
-            if msg.get("botId").is_some()
-                || msg.get("isBot").and_then(|v| v.as_bool()).unwrap_or(false)
-            {
-                advance_iso_cursor(&mut last_ts, &mut tie_ids, &ts, &ts);
-                continue;
-            }
-            let raw_text = msg.get("text").and_then(|v| v.as_str()).unwrap_or("");
-            let safe_text = neutralize_channel_text(raw_text);
-            if safe_text.trim().is_empty() {
-                advance_iso_cursor(&mut last_ts, &mut tie_ids, &ts, &ts);
-                continue;
-            }
-            processed += 1;
-
-            let author = msg
-                .get("user")
-                .or_else(|| msg.get("author"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("teammate");
-            let thread_ts = msg
-                .get("threadTs")
-                .and_then(|v| v.as_str())
-                .map(ToOwned::to_owned)
-                .or_else(|| Some(ts.clone()));
-
-            if let Some((urgency, why, needs_draft)) = classify_passive_channel_text(&safe_text) {
-                let state_hash = sha256_hex(format!("slack:{channel_id}:{ts}").as_bytes());
-                let cause_key = format!("slack_msg:{channel_id}:{ts}:{}", &state_hash[..8]);
-                let draft_id = if needs_draft {
-                    let id = format!("drf_{}", uuid::Uuid::new_v4().simple());
-                    batch.drafts.push(ProactiveDraft {
-                        id: id.clone(),
-                        briefing_id: String::new(),
-                        platform: ProactiveDraftPlatform::Slack,
-                        connection_id: slack_runtime::DEFAULT_CONNECTION_ID.to_owned(),
-                        channel_id: channel_id.clone(),
-                        channel_name: format!("#{channel_id}"),
-                        thread_ts,
-                        reply_to_message_id: Some(ts.clone()),
-                        author_label: author.to_owned(),
-                        source_excerpt: truncate_chars(&safe_text, 220),
-                        draft_text: suggest_private_draft(&safe_text),
-                        status: ProactiveDraftStatus::Pending,
-                        external_message_id: None,
-                        error_message: None,
-                        created_at_ms: now_ms,
-                        spent_at_ms: None,
-                    });
-                    Some(id)
-                } else {
-                    None
-                };
-
-                batch.items.push(ProactiveBriefingItem {
-                    cause_key,
-                    source_kind: ProactiveSourceKind::Slack,
-                    urgency,
-                    title: format!("Slack #{channel_id}: message from {author}"),
-                    summary: truncate_chars(&safe_text, 200),
-                    source_label: format!("Slack #{channel_id}"),
-                    mute_source_id: mute_key.clone(),
-                    updated_at_ms: now_ms,
-                    thread_id: None,
-                    external_url: None,
-                    repo: None,
-                    project_id: None,
-                    draft_id,
-                    why_surfaced: why.into(),
-                });
-            }
-
-            advance_iso_cursor(&mut last_ts, &mut tie_ids, &ts, &ts);
-        }
-
-        // If we drained the entire bounded window, clear `drain_latest` so the next sweep moves
-        // forward to the live channel head. If we hit MAX_MESSAGES_PER_CHANNEL inside the window,
-        // retain `drain_latest` so the next sweep finishes the remaining chunk of this window.
-        let next_drain_latest = if hit_message_cap {
-            active_drain_latest
-        } else {
-            None
         };
-        let updated_wm = SourceWatermark {
-            source_kind: "slack_channel".into(),
-            source_id: channel_id.clone(),
-            epoch: None,
-            cursor: last_ts,
-            cursor_tie_ids: tie_ids,
-            etag: None,
-            state_fingerprint: next_drain_latest,
-            open_pr_fps_json: None,
+        let channel = SlackChannel {
+            shown: label(sources, slack, &id),
+            draftable: can_draft(host, slack, &connection),
+            rules: rules_for(settings, &key, now_ms),
+            id,
+            key,
+            connection,
+        };
+
+        let mut by_ts: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+        let mut next_page: Option<String> = None;
+        let mut walk = Walk::TooDeep;
+        for _ in 0..MAX_SLACK_BACKLOG_PAGES {
+            let mut params = serde_json::json!({ "channelId": channel.id, "limit": 30 });
+            for (name, value) in [
+                ("oldest", &wm.cursor),
+                ("latest", &wm.state_fingerprint),
+                ("cursor", &next_page),
+            ] {
+                if let Some(value) = value {
+                    params[name] = serde_json::Value::from(value.as_str());
+                }
+            }
+            let page = platforms
+                .slack_page(host, &channel.connection, params)
+                .await;
+            let page = match page {
+                Ok(page) => page,
+                Err(miss) => {
+                    walk = Walk::Missed(miss);
+                    break;
+                }
+            };
+            for msg in page["messages"].as_array().into_iter().flatten() {
+                if let Some(ts) = msg["ts"].as_str() {
+                    by_ts.insert(ts.to_owned(), msg.clone());
+                }
+            }
+            next_page = page["nextCursor"].as_str().map(ToOwned::to_owned);
+            if page["hasMore"] != true || next_page.is_none() {
+                walk = Walk::Whole;
+                break;
+            }
+        }
+        if walk != Walk::Whole {
+            batch.incomplete_sources.push(channel.key.clone());
+        }
+        if walk == Walk::Missed(PageMiss::Later) {
+            held_back.push(channel.connection.clone());
+        }
+
+        let mark = SourceWatermark {
             consecutive_failures: 0,
             backoff_until_ms: None,
             updated_at_ms: now_ms,
+            ..wm.clone()
         };
-        batch.pending_watermarks.push(updated_wm);
+        let drain_latest = || {
+            next_slack_drain_latest(
+                by_ts.keys().next().map(String::as_str),
+                wm.state_fingerprint.as_deref(),
+            )
+        };
+        let mark = match walk {
+            Walk::Missed(miss) if by_ts.is_empty() => {
+                let failures = wm.consecutive_failures.saturating_add(1);
+                let (wait_ms, turn_ms) = match miss {
+                    PageMiss::Refused => (REFUSED_WAIT_MS, now_ms),
+                    // Its turn comes before that of the channels read in this check, and after that
+                    // of those that were not asked.
+                    PageMiss::Failed | PageMiss::Later => {
+                        ((5_000i64 << failures.min(6)).min(300_000), now_ms - 1)
+                    }
+                };
+                SourceWatermark {
+                    consecutive_failures: failures,
+                    backoff_until_ms: Some(now_ms + wait_ms),
+                    updated_at_ms: turn_ms,
+                    ..wm
+                }
+            }
+            // These messages are read again, oldest first, once the bottom is reached.
+            Walk::TooDeep if wm.etag.is_none() => SourceWatermark {
+                state_fingerprint: drain_latest(),
+                ..mark
+            },
+            // Slack may let only one short page through a minute, so what was read counts right away
+            // and is not asked for again.
+            Walk::Missed(_) | Walk::TooDeep => {
+                for (ts, msg) in &by_ts {
+                    take_slack_message(batch, &channel, ts, msg, now_ms);
+                }
+                SourceWatermark {
+                    etag: wm.etag.clone().max(by_ts.keys().next_back().cloned()),
+                    state_fingerprint: drain_latest(),
+                    ..mark
+                }
+            }
+            Walk::Whole => {
+                let mut processed = 0usize;
+                let mut capped = false;
+                let mut last_ts = wm.cursor.clone();
+                let mut tie_ids = wm.cursor_tie_ids.clone();
+                for (ts, msg) in &by_ts {
+                    if wm.cursor.as_ref() == Some(ts) && wm.cursor_tie_ids.contains(ts) {
+                        continue;
+                    }
+                    if processed >= MAX_MESSAGES_PER_CHANNEL {
+                        capped = true;
+                        batch.incomplete_sources.push(channel.key.clone());
+                        break;
+                    }
+                    if take_slack_message(batch, &channel, ts, msg, now_ms) {
+                        processed += 1;
+                    }
+                    advance_iso_cursor(&mut last_ts, &mut tie_ids, ts, ts);
+                }
+                if capped {
+                    // The rest of this window is read in the next check.
+                    SourceWatermark {
+                        cursor: last_ts,
+                        cursor_tie_ids: tie_ids,
+                        ..mark
+                    }
+                } else {
+                    if let Some(top) = &wm.etag {
+                        advance_iso_cursor(&mut last_ts, &mut tie_ids, top, top);
+                    }
+                    SourceWatermark {
+                        cursor: last_ts,
+                        cursor_tie_ids: tie_ids,
+                        state_fingerprint: None,
+                        etag: None,
+                        ..mark
+                    }
+                }
+            }
+        };
+        batch.pending_watermarks.push(mark);
     }
 }
 
@@ -1009,43 +1212,45 @@ async fn harvest_discord_passive(
     now_ms: i64,
     batch: &mut HarvestBatch,
 ) {
-    let Ok(Some(token)) = load_discord_passive_token(host) else {
+    let platforms = channels::platforms(host);
+    let running = platforms.connections(host, ProactiveSourceKind::Discord);
+    if running.is_empty() {
         return;
-    };
-    let Ok(client) = DiscordPassiveClient::new() else {
-        return;
-    };
+    }
     batch.sources_scanned.push("discord".into());
 
-    for channel_id in &settings.sources.discord_channel_ids {
+    for wm in due_channels(store, settings, ProactiveSourceKind::Discord, now_ms) {
+        let channel_id = &wm.source_id.clone();
         let mute_key = format!("discord:{channel_id}");
-        if settings.muted_channels.iter().any(|m| m == &mute_key) {
+        let shown = label(&settings.sources, ProactiveSourceKind::Discord, channel_id);
+        let Some(connection_id) = channels::reader(
+            host,
+            ProactiveSourceKind::Discord,
+            &settings.sources,
+            channel_id,
+            &running,
+        )
+        .await
+        else {
+            batch.incomplete_sources.push(mute_key);
             continue;
-        }
-        let wm = store
-            .get_watermark("discord_channel", channel_id)
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| SourceWatermark {
-                source_kind: "discord_channel".into(),
-                source_id: channel_id.clone(),
-                ..Default::default()
-            });
-        if wm.backoff_until_ms.is_some_and(|until| now_ms < until) {
-            continue;
-        }
+        };
+        let draftable = can_draft(host, ProactiveSourceKind::Discord, &connection_id);
+        let rules = rules_for(settings, &mute_key, now_ms);
 
-        let messages = match client
-            .fetch_messages_after(
-                token.expose(),
+        let messages = match platforms
+            .discord_messages(
+                host,
+                &connection_id,
                 channel_id,
                 wm.cursor.as_deref(),
                 MAX_MESSAGES_PER_CHANNEL as u8,
             )
             .await
         {
-            Ok(m) => m,
-            Err(_) => {
+            Some(m) => m,
+            None => {
+                batch.incomplete_sources.push(mute_key);
                 let failures = wm.consecutive_failures.saturating_add(1);
                 let backoff_ms = (5_000i64 << failures.min(6)).min(300_000);
                 batch.pending_watermarks.push(SourceWatermark {
@@ -1075,18 +1280,18 @@ async fn harvest_discord_passive(
                 continue;
             }
 
-            if let Some((urgency, why, needs_draft)) = classify_passive_channel_text(&safe_text) {
+            if let Some(found) = signal(&safe_text, &rules) {
                 let state_hash = sha256_hex(format!("discord:{channel_id}:{}", msg.id).as_bytes());
                 let cause_key = format!("discord_msg:{channel_id}:{}:{}", msg.id, &state_hash[..8]);
-                let draft_id = if needs_draft {
+                let draft_id = if found.needs_draft && draftable {
                     let id = format!("drf_{}", uuid::Uuid::new_v4().simple());
                     batch.drafts.push(ProactiveDraft {
                         id: id.clone(),
                         briefing_id: String::new(),
                         platform: ProactiveDraftPlatform::Discord,
-                        connection_id: "discord-passive".into(),
+                        connection_id: connection_id.clone(),
                         channel_id: channel_id.clone(),
-                        channel_name: format!("#{channel_id}"),
+                        channel_name: shown.clone(),
                         thread_ts: None,
                         reply_to_message_id: Some(msg.id.clone()),
                         author_label: msg.author_username.clone(),
@@ -1106,13 +1311,10 @@ async fn harvest_discord_passive(
                 batch.items.push(ProactiveBriefingItem {
                     cause_key,
                     source_kind: ProactiveSourceKind::Discord,
-                    urgency,
-                    title: format!(
-                        "Discord #{channel_id}: message from {}",
-                        msg.author_username
-                    ),
+                    urgency: found.urgency,
+                    title: format!("Discord {shown}: message from {}", msg.author_username),
                     summary: truncate_chars(&safe_text, 200),
-                    source_label: format!("Discord #{channel_id}"),
+                    source_label: format!("Discord {shown}"),
                     mute_source_id: mute_key.clone(),
                     updated_at_ms: parse_rfc3339_ms(&msg.timestamp).unwrap_or(now_ms),
                     thread_id: None,
@@ -1120,7 +1322,8 @@ async fn harvest_discord_passive(
                     repo: None,
                     project_id: None,
                     draft_id,
-                    why_surfaced: why.into(),
+                    why_surfaced: found.why,
+                    watch: found.watch,
                 });
             }
 
@@ -1223,6 +1426,12 @@ fn advance_iso_cursor(
             tie_ids.push(tie_id.to_owned());
         }
     }
+}
+
+fn rfc3339(at_ms: i64) -> String {
+    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(at_ms)
+        .unwrap_or_default()
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
 fn parse_rfc3339_ms(raw: &str) -> Option<i64> {
@@ -1468,5 +1677,32 @@ mod tests {
                 "{kind} {summary:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_backlog_older_than_three_days_is_given_up() {
+        const DAY: i64 = 24 * 60 * 60 * 1000;
+        let now = 1_800_000_000_000;
+        let ts = |days: i64| format!("{}.000000", (now - days * DAY) / 1000);
+        let left = |cursor: i64, bottom: Option<i64>, top: Option<i64>| {
+            let mut wm = SourceWatermark {
+                cursor: Some(ts(cursor)),
+                state_fingerprint: bottom.map(ts),
+                etag: top.map(ts),
+                ..Default::default()
+            };
+            give_up_old_backlog(&mut wm, ProactiveSourceKind::Slack, now);
+            (wm.cursor.unwrap(), wm.state_fingerprint, wm.etag)
+        };
+        // No backlog, or a young one: a long weekend is still told.
+        assert_eq!(left(9, None, None), (ts(9), None, None));
+        assert_eq!(left(3, Some(2), Some(0)), (ts(3), Some(ts(2)), Some(ts(0))));
+        // An old one that Slack never cut short: the computer was off, and the next checks read it all.
+        assert_eq!(left(5, Some(2), None), (ts(5), Some(ts(2)), None));
+        // The gap is older than a day: on from what was handled, or from a day back.
+        assert_eq!(left(5, Some(2), Some(0)), (ts(0), None, None));
+        assert_eq!(left(5, Some(3), Some(2)), (ts(1), None, None));
+        // Part of the gap is from the last day: only that part is left.
+        assert_eq!(left(5, Some(0), Some(0)), (ts(1), Some(ts(0)), Some(ts(0))));
     }
 }

@@ -96,17 +96,6 @@ class PairingInputTest {
     }
 
     @Test
-    fun buildPairingUrlFollowsRn() {
-        assertEquals("http://192.168.1.100:3773/#token=pairing-token", PairingInput.buildPairingUrl("192.168.1.100:3773", "pairing-token"))
-        assertEquals("https://remote.example.com/#token=pairing-token", PairingInput.buildPairingUrl("remote.example.com", "pairing-token"))
-        assertEquals("https://192.168.1.100:3773/#token=pairing-token", PairingInput.buildPairingUrl("https://192.168.1.100:3773", "pairing-token"))
-        assertEquals(
-            "https://remote.example.com/#token=pairing-token",
-            PairingInput.buildPairingUrl("https://remote.example.com/?host=https%3A%2F%2Fother.example.com", "pairing-token"),
-        )
-    }
-
-    @Test
     fun parsePairingUrlReadsHostedLinks() {
         assertEquals(
             HostAndCode("https://desktop.tailnet.ts.net", "pairing-token"),
@@ -114,17 +103,6 @@ class PairingInputTest {
         )
         assertEquals(HostAndCode("https://hub.example.com", "abc"), PairingInput.parsePairingUrl("https://hub.example.com/x?token=abc"))
         assertEquals(HostAndCode("not a url", ""), PairingInput.parsePairingUrl("not a url"))
-    }
-
-    @Test
-    fun looksLikeGoat2PairingKnowsTheCodeAndPenPorts() {
-        assertTrue(PairingInput.looksLikeGoat2Pairing("100.101.102.103", "482913"))
-        assertTrue(PairingInput.looksLikeGoat2Pairing("192.168.1.20", " 482 913 "))
-        assertTrue(PairingInput.looksLikeGoat2Pairing("100.101.102.103:47021", ""))
-        assertTrue(PairingInput.looksLikeGoat2Pairing("http://[fd7a:115c:a1e0::9]:47022/", "x"))
-        assertFalse(PairingInput.looksLikeGoat2Pairing("192.168.1.100:3773", "pairing-token"))
-        assertFalse(PairingInput.looksLikeGoat2Pairing("https://hub.tail1234.ts.net", "1234567"))
-        assertFalse(PairingInput.looksLikeGoat2Pairing("hub.example.com:470210", ""))
     }
 
     @Test

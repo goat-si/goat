@@ -8,6 +8,10 @@ import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import si.goat.mobile.designsystem.theme.GoatAccessibilityColors
+import si.goat.mobile.designsystem.theme.GoatAccessibilityColorsStore
+import si.goat.mobile.designsystem.theme.GoatDiffColors
+import si.goat.mobile.features.threads.list.ThreadHostAccessStore
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.push.PhoneAlertPreferences
@@ -15,9 +19,9 @@ import si.goat.mobile.core.rpc.LiveProjectRecord
 import si.goat.mobile.designsystem.theme.GoatTextAppearance
 import si.goat.mobile.designsystem.theme.GoatTextAppearanceStore
 import si.goat.mobile.features.bots.parseBotModelSelectionJson
-import si.goat.mobile.features.inbox.DecisionHistoryParser
 import si.goat.mobile.features.prs.files.PullRequestFileFilterPreferences
 import si.goat.mobile.features.settings.account.PR_ROUTING_CONTROL_PREFIX
+import si.goat.mobile.features.settings.bot.channelsHomeComputer
 import si.goat.mobile.features.settings.bot.SettingsModelChoice
 import si.goat.mobile.features.settings.diagnostics.SettingsThreadStreamDiagnosticsRegistry
 import si.goat.mobile.features.settings.memory.SettingsMemoryV2Parsers
@@ -31,10 +35,13 @@ import java.util.Locale
 
 private const val DEFAULT_CODE_FONT_PT = 12
 
+private fun codeFontPtOf(steps: Map<String, Int>): Int =
+    (steps[SettingsControlIds.APPEARANCE_CODE_SIZE] ?: DEFAULT_CODE_FONT_PT).coerceIn(GoatTextAppearance.CODE_SIZE_RANGE)
+
 private fun textAppearanceOf(toggles: Map<String, Boolean>, steps: Map<String, Int>) = GoatTextAppearance(
-    textSizePt = steps[SettingsControlIds.APPEARANCE_TEXT_SIZE] ?: GoatTextAppearance.DEFAULT_TEXT_SIZE_PT,
+    textSizePt = (steps[SettingsControlIds.APPEARANCE_TEXT_SIZE] ?: GoatTextAppearance.DEFAULT_TEXT_SIZE_PT).coerceIn(GoatTextAppearance.TEXT_SIZE_RANGE),
     codeFontPt = if (toggles[SettingsControlIds.APPEARANCE_CODE_CUSTOM] == true) {
-        steps[SettingsControlIds.APPEARANCE_CODE_SIZE] ?: DEFAULT_CODE_FONT_PT
+        codeFontPtOf(steps)
     } else {
         null
     },
@@ -50,6 +57,18 @@ private fun readTextAppearance(prefs: SettingsLocalPrefsStore): GoatTextAppearan
 /** The saved text settings, read for the first themed frame before any settings service has run. */
 internal fun readSavedTextAppearance(context: Context): GoatTextAppearance =
     readTextAppearance(SettingsLocalPrefsStore { context })
+
+/** The saved color choices, read for the first themed frame like the text settings. */
+internal fun readSavedAccessibilityColors(context: Context): GoatAccessibilityColors =
+    accessibilityColorsOf(SettingsLocalPrefsStore { context })
+
+private fun accessibilityColorsOf(prefs: SettingsLocalPrefsStore): GoatAccessibilityColors {
+    val (toggles, choices, _) = prefs.snapshot()
+    return GoatAccessibilityColors(
+        highContrast = toggles[SettingsControlIds.APPEARANCE_HIGH_CONTRAST] ?: false,
+        diffColors = choices[SettingsControlIds.APPEARANCE_DIFF_COLORS]?.let(GoatDiffColors.entries::getOrNull) ?: GoatDiffColors.RED_GREEN,
+    )
+}
 
 /**
  * Carries the Word break setting into the pull request diffs. Only a changed setting is applied, so a diff's own
@@ -67,8 +86,10 @@ private object DiffWordBreakSetting {
     }
 }
 
-internal suspend fun LiveSettingsSuiteService.buildSnapshotImpl(tasks: List<SettingsScheduledTask> = emptyList()): SettingsSuiteSnapshot {
-    val appCacheBytes = computeAppCacheBytesImpl()
+/** Days without activity before the computer settles a thread. Null turns it off, and a host may leave it out. */
+private const val AUTO_SETTLE_DAYS_KEY = "sidebarAutoSettleAfterDays"
+
+internal fun LiveSettingsSuiteService.buildSnapshotImpl(): SettingsSuiteSnapshot {
     val ws = runtime.workspaceFlow.value
     val targetEnvId = targetEnvironmentId()
     val hostSettings = targetEnvId?.let { runtime.frames.hostSettingsFor(it) }
@@ -77,9 +98,11 @@ internal suspend fun LiveSettingsSuiteService.buildSnapshotImpl(tasks: List<Sett
     val rustPrefs = preferencesStore.snapshot()
     val (toggles, choices, steps) = snapshotLocalPrefs()
     val textAppearance = GoatTextAppearanceStore.publish(contextProvider()) { readTextAppearance(localPrefsStore) }
+    val accessibility = GoatAccessibilityColorsStore.publish(contextProvider()) { accessibilityColorsOf(localPrefsStore) }
     SettingsThreadStreamDiagnosticsRegistry.recordWorkspaceThreads(ws.threads)
 
     val envs = ws.hosts.map { host ->
+        val access = SettingsHostPermissionStore.current(host.id)
         val connected = host.isOnline || runtime.isConnected(host.id)
         val memoryReachable = runtime.frames.phoneCapabilities.value[host.id]?.supportsHostMemory
             ?: (runtime.frames.hostSupportsCapability(host.id, "host_memory") || runtime.frames.memoryStatusFor(host.id) != null || connected)
@@ -87,8 +110,10 @@ internal suspend fun LiveSettingsSuiteService.buildSnapshotImpl(tasks: List<Sett
             id = host.id, label = host.name, kind = SettingsEnvironmentKind.GOAT2,
             displayUrl = host.endpointSummary.ifBlank { null }, supportsHome = true,
             memoryReachable = memoryReachable, connected = connected, penTarget = host.id,
-            platform = cachedServerMetaByEnv[host.id]?.platform, mobileRoutineCrud = true,
-            settingsWrite = true, canOperateRoutines = true, canToggleRoutines = true, canRunRoutines = true,
+            platform = cachedServerMetaByEnv[host.id]?.platform ?: computerUseByEnv[host.id]?.platform, mobileRoutineCrud = access.canEditRoutines,
+            settingsWrite = access.canWriteSettings, canOperateRoutines = access.canOperate,
+            canToggleRoutines = access.canOperate, canRunRoutines = access.canOperate,
+            computerUseToolsAvailable = computerUseByEnv[host.id]?.ready,
         )
     }
     val machines = ws.hosts.map { host ->
@@ -133,8 +158,10 @@ internal suspend fun LiveSettingsSuiteService.buildSnapshotImpl(tasks: List<Sett
                 ?: steps[SettingsControlIds.APPEARANCE_TERMINAL_SIZE]?.toDouble()
                 ?: 10.5,
             codeCustomFont = toggles[SettingsControlIds.APPEARANCE_CODE_CUSTOM] ?: false,
-            codeFontPt = steps[SettingsControlIds.APPEARANCE_CODE_SIZE] ?: DEFAULT_CODE_FONT_PT,
+            codeFontPt = codeFontPtOf(steps),
             codeWordBreak = textAppearance.codeWordBreak,
+            highContrast = accessibility.highContrast,
+            diffColors = accessibility.diffColors,
         ),
         locale = SettingsLocale.entries.firstOrNull { it.code.equals(rustPrefs.locale, ignoreCase = true) } ?: SettingsLocale.SYSTEM,
         keyboard = SettingsKeyboardPrefs(
@@ -150,8 +177,10 @@ internal suspend fun LiveSettingsSuiteService.buildSnapshotImpl(tasks: List<Sett
             resumeAfterUsageLimits = hostToggles[SettingsControlIds.THREAD_RESUME_LIMITS] ?: hostSettings?.optBoolean("autoResumeLimitedThreads", false) ?: false,
             snoozeUntilLimitsReset = hostToggles[SettingsControlIds.THREAD_SNOOZE] ?: hostSettings?.optBoolean("snoozeLimitedThreads", false) ?: false,
             autoSettleMerged = hostToggles[SettingsControlIds.THREAD_AUTO_SETTLE_MERGED] ?: hostSettings?.optBoolean("sidebarAutoSettleOnMerge", false) ?: false,
-            autoSettleInactive = toggles[SettingsControlIds.THREAD_AUTO_SETTLE_INACTIVE] ?: false,
-            inactiveDays = steps[SettingsControlIds.THREAD_INACTIVE_DAYS] ?: 7,
+            // The computer settles threads. A value this phone once kept for itself never changed anything (G3-03).
+            autoSettleInactive = (hostSettings?.opt(AUTO_SETTLE_DAYS_KEY) as? Number)?.let { it.toInt() > 0 } ?: false,
+            inactiveDays = (hostSettings?.opt(AUTO_SETTLE_DAYS_KEY) as? Number)?.toInt()?.coerceIn(1, 90) ?: 7,
+            autoSettleInactiveReported = hostSettings?.has(AUTO_SETTLE_DAYS_KEY) == true,
             workingSection = toggles[SettingsControlIds.THREAD_WORKING_SECTION] ?: true,
             toolCalls = choices[SettingsControlIds.THREAD_TOOL_CALLS]?.let(SettingsToolCallVisibility.entries::getOrNull) ?: SettingsToolCallVisibility.SHOW_ALL,
         ),
@@ -159,11 +188,15 @@ internal suspend fun LiveSettingsSuiteService.buildSnapshotImpl(tasks: List<Sett
         archived = buildArchivedThreads(ws),
         memory = cachedMemoryByEnv.values.flatten(),
         memoryConfigByEnvironment = buildMemoryConfigs(ws),
+        memoryFactsByEnvironment = memoryCache.facts(),
         goatBot = buildGoatBotPrefs(ws, targetEnvId, hostSettings, toggles, hostToggles),
-        channels = targetEnvId?.let { cachedChannelsByEnv[it] } ?: cachedChannelsByEnv.values.flatten(),
-        connectors = targetEnvId?.let { cachedConnectorsByEnv[it] } ?: cachedConnectorsByEnv.values.flatten(),
-        connectorApprovals = targetEnvId?.let { cachedApprovalsByEnv[it] } ?: cachedApprovalsByEnv.values.flatten(),
-        scheduledTasks = tasks,
+        channels = channelsHomeComputer()?.let { cachedChannelsByEnv[it.environmentId].orEmpty() } ?: cachedChannelsByEnv.values.flatten(),
+        connectors = if (targetEnvId == null) cachedConnectorsByEnv.values.flatten() else cachedConnectorsByEnv[targetEnvId].orEmpty(),
+        connectorApprovals = if (targetEnvId == null) cachedApprovalsByEnv.values.flatten() else cachedApprovalsByEnv[targetEnvId].orEmpty(),
+        connectorGrants = targetEnvId?.let { cachedConnectorGrantsByEnv[it] }.orEmpty(),
+        connectorBotId = targetEnvId?.let(::connectorBotIdImpl),
+        connectorsReachable = targetEnvId == null || !isRelayedImpl(targetEnvId),
+        scheduledTasks = targetEnvId?.let { cachedTasksByEnv[it] }.orEmpty(),
         providers = buildProviders(ws, targetEnvId),
         server = run {
             val confirmed = targetEnvId?.let { confirmedServerControlsByEnv[it] }
@@ -174,9 +207,11 @@ internal suspend fun LiveSettingsSuiteService.buildSnapshotImpl(tasks: List<Sett
             )
             si.goat.mobile.features.settings.pages.ServerControlsWireCodec.decodeFromHostSettings(hostSettings, fallback = fallback)
         },
-        caches = buildCaches(ws, appCacheBytes),
+        caches = cacheRows(ws, cacheSizes),
         about = SettingsAboutState(versionLabel = versionLabelProvider()),
         webSessions = cachedWebSessions,
+        webSessionsError = webSessionsError,
+        microphoneAvailable = contextProvider()?.packageManager?.hasSystemFeature(PackageManager.FEATURE_MICROPHONE) ?: true,
         webSessionsPendingRevokeNotice = pendingWebSessionRevokeNotice,
         checklist = SettingsChecklistPrefs(dismissed = toggles["onboarding.checklistDismissed"] ?: false),
         voiceModelsByEnvironment = HashMap(cachedVoiceByEnv),
@@ -245,39 +280,6 @@ private fun LiveSettingsSuiteService.buildNotificationsPrefs(targetEnvId: String
     )
 }
 
-internal suspend fun LiveSettingsSuiteService.refreshDecisionHistoryFromHosts(includeClosed: Boolean) {
-    val ws = runtime.workspaceFlow.value
-    val hostLabels = ws.hosts.associate { it.id to it.name }
-    val scopedIds = targetDecisionEnvironmentIds()
-    val params = DecisionHistoryParser.buildListParams(
-        status = if (includeClosed) null else "open",
-        limit = 100,
-    )
-    for (envId in scopedIds) {
-        val currentSocketId = runtime.resolveAttachedSocket(envId)?.socketId.orEmpty()
-        if (currentSocketId.isNotEmpty() && decisionListUnsupportedSocketByEnv[envId] == currentSocketId) {
-            continue
-        }
-        when (val res = performScopedRpc(envId, DecisionHistoryParser.METHOD_DECISION_LIST, params)) {
-            is si.goat.mobile.features.devtools.CoreValueResult.Success -> {
-                if (DecisionHistoryParser.hasCanonicalItemsArray(res.value)) {
-                    cachedDecisionHistoryByEnv[envId] = DecisionHistoryParser.parseSettingsItems(
-                        rawJson = res.value,
-                        fallbackEnvironmentId = envId,
-                        hostLabelFallback = hostLabels[envId],
-                    )
-                    hydratedDecisionHistoryEnvs.add(envId)
-                }
-            }
-            is si.goat.mobile.features.devtools.CoreValueResult.Failure -> {
-                if (currentSocketId.isNotEmpty() && DecisionHistoryParser.isUnsupportedDecisionListFailure(res)) {
-                    decisionListUnsupportedSocketByEnv[envId] = currentSocketId
-                }
-            }
-        }
-    }
-}
-
 private fun LiveSettingsSuiteService.buildMemoryConfigs(
     ws: WorkspaceSnapshot,
 ): Map<String, si.goat.mobile.features.settings.memory.SettingsMemoryV2Config> =
@@ -285,19 +287,13 @@ private fun LiveSettingsSuiteService.buildMemoryConfigs(
         val hostSettings = runtime.frames.hostSettingsFor(host.id)
         val status = runtime.frames.memoryStatusFor(host.id)
         val parsed = SettingsMemoryV2Parsers.parseConfigFromHostSettings(hostSettings, status)
-        val confirmedPatch = confirmedMemoryConfigPatchFor(host.id, hostSettings)
+        val confirmedPatch = memoryCache.confirmedPatchFor(host.id, hostSettings)
         host.id to if (confirmedPatch != null) parsed.applyPatch(confirmedPatch) else parsed
     }
 
 private fun LiveSettingsSuiteService.syncDecisionsFromWorkspace(ws: WorkspaceSnapshot): List<SettingsDecisionItem> {
     val hostLabels = ws.hosts.associate { it.id to it.name }
     val merged = LinkedHashMap<String, SettingsDecisionItem>()
-    for ((envId, items) in cachedDecisionHistoryByEnv) {
-        for (item in items) {
-            val resolvedEnv = item.environmentId ?: envId
-            merged["$resolvedEnv::${item.id}"] = item
-        }
-    }
     val activeIds = HashSet<String>(ws.inboxItems.size)
     for (item in ws.inboxItems) {
         activeIds.add(item.id)
@@ -313,15 +309,13 @@ private fun LiveSettingsSuiteService.syncDecisionsFromWorkspace(ws: WorkspaceSna
         knownDecisionsById[item.id] = liveOpen
         merged["${envId.orEmpty()}::${item.id}"] = liveOpen
     }
-    if (hydratedDecisionHistoryEnvs.isEmpty()) {
-        for ((id, existing) in knownDecisionsById.entries.toList()) {
-            val resolved = if (existing.state == SettingsDecisionState.OPEN && id !in activeIds) {
-                existing.copy(state = SettingsDecisionState.ANSWERED).also { knownDecisionsById[id] = it }
-            } else {
-                existing
-            }
-            merged.putIfAbsent("${resolved.environmentId.orEmpty()}::$id", resolved)
+    for ((id, existing) in knownDecisionsById.entries.toList()) {
+        val resolved = if (existing.state == SettingsDecisionState.OPEN && id !in activeIds) {
+            existing.copy(state = SettingsDecisionState.ANSWERED).also { knownDecisionsById[id] = it }
+        } else {
+            existing
         }
+        merged.putIfAbsent("${resolved.environmentId.orEmpty()}::$id", resolved)
     }
     return merged.values.let { all ->
         if (lastIncludeClosedDecisions) all.toList() else all.filter { it.state == SettingsDecisionState.OPEN }
@@ -348,10 +342,12 @@ private fun LiveSettingsSuiteService.buildArchivedThreads(ws: WorkspaceSnapshot)
     val hostLabels = ws.hosts.associate { it.id to it.name }
     val localHubIds = runtime.pairedHostIds()
     val metaMap = runtime.frames.threadsListMetadata.value
+    val hostAccess = ThreadHostAccessStore.snapshot.value
     return ws.threads.filter { it.isArchived }.map { t ->
         val envId = t.environmentId
         val isRemote = envId.isNotBlank() && localHubIds.isNotEmpty() && envId !in localHubIds && runtime.frames.fleetState.relayHubForMachine(envId) != null
-        SettingsArchivedThread(t.id, t.title.ifBlank { "Untitled thread" }, hostLabels[envId] ?: t.environmentName.ifBlank { envId }, t.updatedEpochMs, envId, t.projectName, metaMap[t.id]?.originLabel?.takeIf { it.isNotBlank() }, metaMap[t.id]?.canOperate ?: true, isRemote)
+        SettingsArchivedThread(t.id, t.title.ifBlank { "Untitled thread" }, hostLabels[envId] ?: t.environmentName.ifBlank { envId }, t.updatedEpochMs, envId, t.projectName, metaMap[t.id]?.originLabel?.takeIf { it.isNotBlank() }, metaMap[t.id]?.canOperate ?: true, isRemote,
+            remoteDeleteArchive = isRemote && hostAccess.accessFor(envId)?.remoteDeleteArchive == true)
     }
 }
 
@@ -381,22 +377,6 @@ private fun LiveSettingsSuiteService.buildDevices(ws: WorkspaceSnapshot): List<S
     return out.values.toList()
 }
 
-internal suspend fun LiveSettingsSuiteService.computeAppCacheBytesImpl(): Long = withContext(diskIoDispatcher) {
-    runCatching {
-        contextProvider()?.cacheDir?.takeIf { it.isDirectory }
-            ?.walkTopDown()
-            ?.filter { it.isFile }
-            ?.sumOf { it.length().coerceAtLeast(0L) }
-            ?: 0L
-    }.getOrDefault(0L)
-}
-
-private fun LiveSettingsSuiteService.buildCaches(ws: WorkspaceSnapshot, appCacheBytes: Long): List<SettingsEnvironmentCache> {
-    val perEnv = if (ws.hosts.isNotEmpty() && appCacheBytes > 0L) (appCacheBytes / ws.hosts.size).coerceAtLeast(1L)
-    else (ws.cacheSummary.cachedThreadsCount.toLong() * 4096L).coerceAtLeast(if (ws.threads.isNotEmpty()) 4096L else 0L)
-    return ws.hosts.map { host -> SettingsEnvironmentCache(host.id, host.name, if (host.id in clearedCacheEnvs) 0L else perEnv) }
-}
-
 private fun LiveSettingsSuiteService.buildGoatBotPrefs(
     ws: WorkspaceSnapshot,
     targetEnvId: String?,
@@ -404,7 +384,7 @@ private fun LiveSettingsSuiteService.buildGoatBotPrefs(
     toggles: Map<String, Boolean>,
     hostToggles: Map<String, Boolean>,
 ): SettingsGoatBotPrefs {
-    val homeEnvId = chosenHomeEnvId ?: targetEnvId ?: ws.hosts.firstOrNull { it.isOnline || runtime.isConnected(it.id) }?.id ?: ws.hosts.firstOrNull()?.id
+    val homeEnvId = botPageEnvironmentImpl(targetEnvId)
     val mainBotId = resolvedMainBotId(homeEnvId)
     val rosterProfiles = homeEnvId?.let { runtime.frames.botRoster.machines.value[it]?.profiles?.values.orEmpty() }.orEmpty()
     val mainProfile = rosterProfiles.firstOrNull { it.entry.isMain } ?: rosterProfiles.firstOrNull { it.entry.id == mainBotId }
@@ -423,7 +403,7 @@ private fun LiveSettingsSuiteService.buildGoatBotPrefs(
     }
     return SettingsGoatBotPrefs(
         homeComputer = ws.hosts.firstOrNull { it.id == homeEnvId }?.name,
-        showGoatBotThreads = toggles[SettingsControlIds.GOAT_BOT_SHOW_THREADS] ?: toggles[SettingsControlIds.THREAD_SHOW_GOAT_BOT] ?: false,
+        showGoatBotThreads = toggles[SettingsControlIds.THREAD_SHOW_GOAT_BOT] ?: toggles[SettingsControlIds.GOAT_BOT_SHOW_THREADS] ?: false,
         keepMemorySeparate = cachedBotExcludeSharedMemoryByKey[botCacheKey(homeEnvId, mainBotId)] ?: toggles[SettingsControlIds.GOAT_BOT_SEPARATE_MEMORY] ?: false,
         autoWorker = hostToggles[SettingsControlIds.GOAT_BOT_AUTO_WORKER] ?: hostSettings?.optBoolean("autoWorker", false) ?: false,
         model = models.firstOrNull { it.id == activeModelId }?.label ?: activeModelId,
@@ -434,11 +414,13 @@ private fun LiveSettingsSuiteService.buildGoatBotPrefs(
         mainBotPurpose = mainProfile?.entry?.purpose ?: mainSummary?.roleSummary.orEmpty(),
         mainBotInstructions = cachedBotInstructionsByKey[botCacheKey(homeEnvId, mainBotId)].orEmpty(),
         homeEnvironmentId = homeEnvId,
+        channelsHome = channelsHomeComputer(),
         modelProvider = parsedModel?.instanceId ?: mainSummary?.defaultProviderInstanceId.orEmpty(),
         modelChoices = models.map {
             val providerId = it.providerInstanceId ?: it.provider.lowercase(Locale.US)
             SettingsModelChoice(id = "$providerId:${it.id}", label = it.label, provider = providerId, modelSlug = it.id)
         },
-        sessionRouting = cachedBotFastRoutingByKey[botCacheKey(homeEnvId, mainBotId)] ?: true,
+        fastReplies = fastRoutingImpl(homeEnvId, mainBotId)?.optBoolean("enabled", false),
+        alerts = botAlertsImpl(homeEnvId),
     )
 }
