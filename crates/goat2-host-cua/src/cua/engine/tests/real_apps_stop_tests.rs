@@ -376,7 +376,10 @@ def iter_requests():
                         c_args = req.get("args") or {{}}
                         log_event({{"daemon_method": "host_cursor_forget", "args": c_args}})
                         resp = {{"ok": True, "result": {{"forgotten": True}}}}
-                        conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
+                        try:
+                            conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
+                        except OSError:
+                            pass  # The host stopped waiting while a slow call was running.
                     elif method == "shutdown":
                         resp = {{"ok": True, "result": {{"shutdown": True}}}}
                         conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))

@@ -5,7 +5,7 @@ import { describe, it } from "node:test";
 import { runInNewContext } from "node:vm";
 import { type BenchProbeDom, type BenchProbeElement, installBenchProbe } from "./benchProbe.ts";
 import { IPC_CHANNELS } from "../ipcChannels.ts";
-import * as docViewerPreload from "../security/docViewerPreload.ts";
+import { preloadRequire } from "../testing/preloadRequire.ts";
 
 // Part 14 P14-0: the preload's bench probe (bench/benchProbe.ts). The preload loads and installs it only when main's
 // host-info answer says bench: true for a trusted page; otherwise the page gets no listener, observer or channel.
@@ -27,11 +27,12 @@ function loadPreload(options: { trusted: boolean; bench: boolean }) {
     removeListener: () => undefined,
   };
   const electron = { ipcRenderer, contextBridge: { exposeInMainWorld: () => undefined }, webFrame: {}, webUtils: {} };
+  const loadBundled = preloadRequire(() => electron);
   runInNewContext(source, {
     require: (id: string) => {
       required.push(id);
       if (id.includes("benchProbe")) return { installPreloadBenchProbe: (...args: unknown[]) => void installs.push(args) };
-      return id === "./security/docViewerPreload.ts" ? docViewerPreload : electron;
+      return loadBundled(id);
     },
     process: { platform: "darwin" },
     Date,
@@ -42,15 +43,15 @@ function loadPreload(options: { trusted: boolean; bench: boolean }) {
 describe("preload: bench probe gate", () => {
   it("loads nothing for bench mode on a normal launch", () => {
     const page = loadPreload({ trusted: true, bench: false });
-    // A trusted page also gets the document viewer bridge (security/docViewerPreload.ts); nothing for bench mode.
-    assert.deepEqual(page.required, ["electron", "./security/docViewerPreload.ts"]);
+    // A trusted page also gets its bundled bridges (testing/preloadRequire.ts); nothing for bench mode.
+    assert.deepEqual(page.required, ["electron", "./updates/readySnoozePreload.ts", "./cua/autoStagePreload.ts", "./security/docViewerPreload.ts"]);
     assert.deepEqual(page.installs, []);
     assert.equal(page.listeners.has(IPC_CHANNELS.BENCH_COMMAND), false);
   });
 
   it("installs the probe for a trusted page in bench mode, never for an untrusted one", () => {
     const page = loadPreload({ trusted: true, bench: true });
-    assert.deepEqual(page.required, ["electron", "./bench/benchProbe.ts", "./security/docViewerPreload.ts"]);
+    assert.deepEqual(page.required, ["electron", "./bench/benchProbe.ts", "./updates/readySnoozePreload.ts", "./cua/autoStagePreload.ts", "./security/docViewerPreload.ts"]);
     assert.equal(page.installs.length, 1);
     const [, hostStatus] = page.installs[0] as [unknown, () => string];
     assert.equal(hostStatus(), "ready", "the probe reads the preload's own host endpoint");

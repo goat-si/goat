@@ -167,6 +167,8 @@ pub struct NativeOverlayBridge {
     /// Pending cross-OS daemon cursor keys that must be released via `host_cursor_forget` after
     /// `unbind_target`, `unbind_thread`, `unbind_run`, `end_turn`, or suppression/emergency stop.
     pending_cursor_forgets: Vec<String>,
+    /// The window placed beside GOAT: its border shows and stays until it is put back.
+    staged_window: Option<u64>,
     /// Latest host-clock-stamped desktop cursor snapshot per `(thread_id, window_id)` for
     /// single-clock pairing inside `LiveFramesHub::deliver`.
     live_cursors: HashMap<(ThreadId, u64), LiveFrameCursorCandidate>,

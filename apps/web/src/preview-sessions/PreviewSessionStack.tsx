@@ -20,6 +20,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip"
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore.ts";
 import { useAssetUrlState } from "../assets/assetUrls.ts";
 import { buildNativeAppIconRef } from "../assets/NativeAppLogo.tsx";
+import { FinalScreenshotCard } from "./FinalScreenshotCard.tsx";
 import { AgentStackLayoutContext, PreviewSessionStackSurface } from "./PreviewSessionStackSurface.tsx";
 import { isPreviewStackShown, usePreviewSessionStack } from "./previewSessionStackStore.ts";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
@@ -733,5 +734,5 @@ export function PreviewSessionStack({ threadId }: { readonly onOpenThread: (thre
   const desktopActive = hostDesktopActive ?? (!stopped && combinedCards.some((card) => card.kind === "desktop" && card.status !== "stopped"));
   const selectedCards = threadId ? combinedCards.filter((card) => card.threadId === threadId) : combinedCards;
   const dockedHidden = panelOpen || !shown;
-  return <PreviewSessionStackSurface anchorKey={threadId} dockedHidden={dockedHidden} allowNarrow={allowNarrow}><PreviewSessionCards threadId={threadId} cards={selectedCards} desktopActive={desktopActive} dockedHidden={dockedHidden} stopped={stopped} onStop={stopCard} onTakeOver={takeOver} onResume={resumeSession} /></PreviewSessionStackSurface>;
+  return <PreviewSessionStackSurface anchorKey={threadId} dockedHidden={dockedHidden} allowNarrow={allowNarrow}><PreviewSessionCards threadId={threadId} cards={selectedCards} desktopActive={desktopActive} dockedHidden={dockedHidden} stopped={stopped} onStop={stopCard} onTakeOver={takeOver} onResume={resumeSession} />{threadId ? <FinalScreenshotCard client={client} threadId={threadId} /> : null}</PreviewSessionStackSurface>;
 }

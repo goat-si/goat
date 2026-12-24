@@ -24,8 +24,10 @@ it("keeps sandboxed preload channels and main handlers in sync", () => {
   const appWindowLifecycle = readFileSync(new URL("./window/appWindowLifecycle.ts", import.meta.url), "utf8");
   const literals = new Set([...preload.matchAll(/["'](goat2:[a-z-]+)["']/gu)].map((match) => match[1]));
   for (const match of helperPreload.matchAll(/["'](goat2:[a-z-]+)["']/gu)) literals.add(match[1]);
-  const docViewerPreload = readFileSync(new URL("./security/docViewerPreload.ts", import.meta.url), "utf8");
-  for (const match of docViewerPreload.matchAll(/["'](goat2:[a-z-]+)["']/gu)) literals.add(match[1]);
+  for (const bundled of ["./security/docViewerPreload.ts", "./cua/autoStagePreload.ts", "./updates/readySnoozePreload.ts"]) {
+    const source = readFileSync(new URL(bundled, import.meta.url), "utf8");
+    for (const match of source.matchAll(/["'](goat2:[a-z-]+)["']/gu)) literals.add(match[1]);
+  }
   for (const match of benchProbe.matchAll(/["'](goat2:[a-z-]+)["']/gu)) literals.add(match[1]);
   const values = Object.values(IPC_CHANNELS);
   assert.equal(new Set(values).size, values.length);

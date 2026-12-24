@@ -6,6 +6,7 @@ export { syncCliShimsAtStartup } from "./cliShim.ts";
 export { installDesktopSystemWake } from "./app/DesktopSystemWake.ts";
 export { installDesktopTray } from "./tray/DesktopTray.ts";
 export { createCuaSafetyBridge } from "./cua/cuaSafetyBridge.ts";
+export { withAutoStage } from "./cua/autoStage.ts";
 export { DesktopShellEnvironment } from "./shell/DesktopShellEnvironment.ts";
 export {
   createExternalLauncher,
