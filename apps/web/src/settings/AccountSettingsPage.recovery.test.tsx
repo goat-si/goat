@@ -3,7 +3,7 @@
 import type { FleetSnapshot } from "@goat2/contracts-rs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setWebLocaleForTest } from "../i18n/index.ts";
-import { accountHost, FINGERPRINT, hostClient, INVITE, liveAccount, machine, mount, NOW_MS, resetRecoveryStores, signedInAccount, tick, type AccountHost } from "../test/accountRecoveryKit.tsx";
+import { accountHost, FINGERPRINT, hostClient, hubStatus, INVITE, liveAccount, machine, mount, NOW_MS, resetRecoveryStores, signedInAccount, tick, type AccountHost } from "../test/accountRecoveryKit.tsx";
 import type { CloudAccountStatusPayload } from "../auth/cloudAccountCodec.ts";
 import { AccountSettingsMain } from "./AccountSettingsPage.tsx";
 
@@ -33,13 +33,13 @@ afterEach(async () => {
 async function show(fleet: FleetSnapshot | null, routes: AccountHost["routes"] = {}, account: Partial<CloudAccountStatusPayload> = {}) {
   const host = accountHost({ logout: () => [200, { authenticated: false }], ...routes });
   liveAccount(host, signedInAccount(account));
-  const { client, fake } = hostClient(fleet);
+  const { client, fake, report } = hostClient(fleet);
   const createInvite = vi.spyOn(client, "machineInviteCreate").mockResolvedValue({
     ok: true, value: { token: INVITE, relay: "https://relay.example", expiresAt: new Date(NOW_MS + 600_000).toISOString() },
   });
   ui = mount(<AccountSettingsMain cloudAuthEnabled />, client, fake);
   await tick();
-  return { host, createInvite };
+  return { host, createInvite, report };
 }
 
 const dialog = () => ui.find("[data-recovery-dialog]")?.getAttribute("data-recovery-dialog") ?? null;
@@ -69,16 +69,27 @@ describe("signing out", () => {
     expect(dialog()).toBeNull();
   });
 
-  it("keeps the plain question while the fleet is unknown or another computer can approve", async () => {
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  it("says that it cannot tell while the fleet is unknown", async () => {
     await show(null);
     await ui.click("[data-account-sign-out]");
-    expect(dialog(), "no Hub on either side is not this computer being the Hub").toBeNull();
-    ui.unmount();
+    expect(dialog()).toBe("sign-out-guard");
+    expect(ui.find('[data-sign-out-reason="unknown"]')).not.toBeNull();
+    expect(ui.find('[data-sign-out-reason="hub"]'), "no Hub on either side is not this computer being the Hub").toBeNull();
+  });
+
+  it("warns while the Hub is still on its way to the other computer", async () => {
+    const { report } = await show(fleetOf("old", LOCAL, OLD));
+    await report(fleetOf("old", LOCAL, OLD), hubStatus(null));
+    await ui.click("[data-account-sign-out]");
+    expect(ui.find('[data-sign-out-reason="moving"]')).not.toBeNull();
+  });
+
+  it("keeps the plain question while another computer can approve", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     await show(fleetOf("old", LOCAL, OLD));
     await ui.click("[data-account-sign-out]");
     expect(dialog()).toBeNull();
-    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(confirm).toHaveBeenCalledOnce();
   });
 });
 
@@ -183,6 +194,14 @@ describe("taking another computer's place", () => {
     expect(ui.find("[data-replace-note]")).not.toBeNull();
     expect(ui.find("[data-replace-check]")).toBeNull();
     expect(ui.find("[data-replace-retry]")).toBeNull();
+  });
+
+  it("says where the Hub went after a finished replacement", async () => {
+    await show(fleetOf("third", LOCAL, OLD, THIRD), { "replace-device/status": () => [200, status("completed", { currentHubNodeId: "third" })] });
+    const card = ui.find('[data-replace-progress="completed"]')?.textContent;
+    expect(card).toContain("The Hub is on Studio now");
+    expect(card).not.toContain("ready to use");
+    expect(ui.find("[data-account-move-hub]")).not.toBeNull();
   });
 
   it("offers a retry after a failure and keeps a closed result closed", async () => {

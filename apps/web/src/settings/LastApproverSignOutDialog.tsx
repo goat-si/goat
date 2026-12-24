@@ -1,17 +1,17 @@
-// Before signing out of the last computer that can approve others, or of the main Hub: says what that would block and
-// offers the replacement first. Signing out anyway stays possible.
+// Before signing out of the last computer that can approve others, of the main Hub or while the Hub moves, and when GOAT
+// cannot tell: says what that would block and offers the replacement first. Signing out anyway stays possible.
 import { RecoveryDialog, DIALOG_TEXT } from "../auth/RecoveryDialog.tsx";
 import { useWebT } from "../i18n/index.ts";
+import type { SignOutRisk } from "./replaceGuide.ts";
 
 export interface LastApproverSignOutDialogProps {
-  readonly isHub: boolean;
-  readonly isLastApprover: boolean;
+  readonly risk: SignOutRisk;
   readonly onReplace: () => void;
   readonly onSignOut: () => void;
   readonly onClose: () => void;
 }
 
-export function LastApproverSignOutDialog({ isHub, isLastApprover, onReplace, onSignOut, onClose }: LastApproverSignOutDialogProps) {
+export function LastApproverSignOutDialog({ risk, onReplace, onSignOut, onClose }: LastApproverSignOutDialogProps) {
   const webT = useWebT();
   return (
     <RecoveryDialog
@@ -29,8 +29,11 @@ export function LastApproverSignOutDialog({ isHub, isLastApprover, onReplace, on
         </>
       }
     >
-      {isLastApprover ? <p data-sign-out-reason="approver" style={DIALOG_TEXT}>{webT("settings.account.recovery.guardApprover")}</p> : null}
-      {isHub ? <p data-sign-out-reason="hub" style={DIALOG_TEXT}>{webT("settings.account.recovery.guardHub")}</p> : null}
+      {risk.approver === "last" ? <p data-sign-out-reason="approver" style={DIALOG_TEXT}>{webT("settings.account.recovery.guardApprover")}</p> : null}
+      {risk.approver === "unknown" ? <p data-sign-out-reason="unknown" style={DIALOG_TEXT}>{webT("settings.account.recovery.guardUnknown")}</p> : null}
+      {risk.hub === "here" ? <p data-sign-out-reason="hub" style={DIALOG_TEXT}>{webT("settings.account.recovery.guardHub")}</p> : null}
+      {risk.hub === "moving" ? <p data-sign-out-reason="moving" style={DIALOG_TEXT}>{webT("settings.account.recovery.guideMoving")}</p> : null}
+      <p style={DIALOG_TEXT}>{webT("settings.account.recovery.guardAdvice", { action: webT("settings.account.recovery.replaceAction") })}</p>
     </RecoveryDialog>
   );
 }
