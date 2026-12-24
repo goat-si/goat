@@ -82,7 +82,55 @@ final class BotsHeaderCompactTests: XCTestCase {
         XCTAssertLessThan(search, plug)
         XCTAssertLessThan(plug, plus)
         XCTAssertEqual(shown.filter { $0 == "Search bots" }.count, 1, "the field stays away until the button is tapped")
-        XCTAssertGreaterThan(shown.filter { $0.hasPrefix("Connect apps") }.count, 1, "a second way in under the bots: \(shown)")
+    }
+
+    private static let entrySubtitle = "Choose the apps your bots can use"
+    private static let needsSignIn = ConnectAppsText.needsSignInHint.string(Locale(identifier: "en"))
+
+    private func tab(_ connectors: [SettingsBotConnector]) async -> Build25Screen {
+        let client = PreviewGoatCoreClient()
+        client.previewConnectors = connectors
+        let workspace = WorkspaceViewModel(client: client, identity: .preview)
+        await workspace.refresh()
+        return Build25Screen(BotsTabView(workspace: workspace), size: CGSize(width: 393, height: 1600))
+    }
+
+    func testConnectAppsOpensFromTheHeaderAndHasNoCardUnderTheBots() async throws {
+        let screen = await tab([ConnectAppsFixtures.connector("linear")])
+        defer { screen.close() }
+        let shown = screen.settled().labels
+        XCTAssertTrue(shown.contains("Open GOAT"), "the bots are on screen: \(shown)")
+        XCTAssertFalse(shown.contains { $0.contains(Self.entrySubtitle) }, "a card under the bots: \(shown)")
+        let plug = screen.frames("Connect apps")
+        XCTAssertEqual(plug.count, 1, "\(shown)")
+        XCTAssertLessThan(try XCTUnwrap(plug.first).maxY, 53, "inside the header")
+        XCTAssertTrue(screen.sheetLabels.isEmpty)
+        XCTAssertTrue(screen.press("Connect apps"))
+        XCTAssertTrue(screen.sheetLabels.contains("Connect apps"), "\(screen.sheetLabels)")
+    }
+
+    func testAnAppThatNeedsASignInMarksTheHeaderAndAddsNoCard() async throws {
+        let screen = await tab([ConnectAppsFixtures.connector("linear", accounts: [ConnectAppsFixtures.account(needsSignIn: true)])])
+        defer { screen.close() }
+        var shown = screen.settled().labels
+        // The tab reads its apps in a task of its own, so this lets go of the main actor until they are in.
+        for _ in 0..<100 where !shown.contains(where: { $0.contains(Self.needsSignIn) }) {
+            try await Task.sleep(for: .milliseconds(50)) // discipline-allow: test-fixed-sleep one tick of a bounded 5 s poll
+            shown = screen.settled().labels
+        }
+        XCTAssertEqual(shown.filter { $0.contains(Self.needsSignIn) }.count, 1, "the plug alone says so: \(shown)")
+        XCTAssertEqual(screen.frames("Connect apps").count, 1, "\(shown)")
+    }
+
+    func testSettingsKeepsItsConnectAppsRow() async {
+        let model = SettingsBotConnectorsModel(
+            load: { ConnectAppsFixtures.snapshot([ConnectAppsFixtures.connector("linear")]) }, canOpen: { _ in true }, onOpen: { _ in }
+        )
+        await model.refresh()
+        let screen = Build25Screen(SettingsBotConnectorsPage(model: model), size: CGSize(width: 393, height: 852))
+        defer { screen.close() }
+        let shown = screen.settled().labels
+        XCTAssertTrue(shown.contains { $0.contains(Self.entrySubtitle) }, "\(shown)")
     }
     #endif
 }

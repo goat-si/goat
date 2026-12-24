@@ -22,6 +22,7 @@ import ns_changes from "./ru/changes.json";
 import ns_chart from "./ru/chart.json";
 import ns_chat from "./ru/chat.json";
 import ns_childApprovals from "./ru/childApprovals.json";
+import ns_cloudAgents from "./ru/cloudAgents.json";
 import ns_codeCell from "./ru/codeCell.json";
 import ns_codexHooks from "./ru/codexHooks.json";
 import ns_composer from "./ru/composer.json";
@@ -119,6 +120,7 @@ import ns_settings_lead from "./ru/settings.lead.json";
 import ns_settings_machines from "./ru/settings.machines.json";
 import ns_settings_memory from "./ru/settings.memory.json";
 import ns_settings_notifications from "./ru/settings.notifications.json";
+import ns_settings_onePassword from "./ru/settings.onePassword.json";
 import ns_settings_permissions from "./ru/settings.permissions.json";
 import ns_settings_projects from "./ru/settings.projects.json";
 import ns_settings_routines from "./ru/settings.routines.json";
@@ -185,6 +187,7 @@ const catalog = {
   ...ns_chart,
   ...ns_chat,
   ...ns_childApprovals,
+  ...ns_cloudAgents,
   ...ns_codeCell,
   ...ns_codexHooks,
   ...ns_composer,
@@ -282,6 +285,7 @@ const catalog = {
   ...ns_settings_machines,
   ...ns_settings_memory,
   ...ns_settings_notifications,
+  ...ns_settings_onePassword,
   ...ns_settings_permissions,
   ...ns_settings_projects,
   ...ns_settings_routines,

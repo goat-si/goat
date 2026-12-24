@@ -5,6 +5,7 @@ import { useId, useState } from "react";
 import { confirmDialog } from "../surfaces.ts";
 import { useWebT, webT, type WebTranslationKey } from "../i18n/index.ts";
 import { ANTIGRAVITY_AUTH_MODES, AntigravityDetailsFields } from "./AntigravityAuthSection.tsx";
+import { AutoCompactPresets, autoCompactWindowPayload, formatAutoCompactWindow, savedAutoCompactWindow } from "./AutoCompactPresets.tsx";
 import { useAction, useProviderCall } from "./context.tsx";
 import { INSTALLING, wireInstance } from "./providerInstance.ts";
 import { Button, Chevron, ErrorLine, FAINT, INK, LinkButton, Row, Toggle, text } from "./ui.tsx";
@@ -109,6 +110,7 @@ export function ProviderDetailsSection({ e, open, onToggle }: { e: ServerProvide
   const homeKey = HOME_KEYS[e.driver];
   const customHome = homeKey ? config.includes(homeKey) : false;
   const isClaude = e.driver === "claudeAgent";
+  const autoCompactSaved = savedAutoCompactWindow(e);
   const isOpencode = e.driver === "opencode";
   const isCodexExtra = e.driver === "codex" && e.instanceId !== e.driver;
   const isAntigravity = e.driver === "antigravity";
@@ -182,17 +184,20 @@ export function ProviderDetailsSection({ e, open, onToggle }: { e: ServerProvide
                   setAutoCompactError(null);
                   void patch("auto-compact", { config: { autoCompactWindow: trimmed } }).then((ok) => { if (ok) setAutoCompactWindow(""); });
                 }} disabled={act.busy !== null || !autoCompactWindow.trim()}>{tr("providers.action.set")}</Button>}>
-              {config.includes("autoCompactWindow") ? (
-                tr("providers.details.configured")
-              ) : (
-                <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                  {field(tr("providers.details.autoCompact"), autoCompactWindow, (v) => {
+              <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 6 }}>
+                <AutoCompactPresets value={autoCompactSaved} disabled={act.busy !== null} label={tr("providers.details.autoCompact")}
+                  onPick={(tokens) => {
+                    setAutoCompactError(null);
+                    void act.run("auto-compact-preset", () => call("goat2.setProviderInstance", autoCompactWindowPayload(e, tokens))).then((ok) => { if (ok) setAutoCompactWindow(""); });
+                  }} />
+                {config.includes("autoCompactWindow")
+                  ? <span>{tr("providers.details.configured")}{typeof autoCompactSaved === "number" ? " · " + formatAutoCompactWindow(autoCompactSaved) : null}</span>
+                  : field(tr("providers.details.autoCompact"), autoCompactWindow, (v) => {
                     setAutoCompactWindow(v);
                     setAutoCompactError(v.trim() ? validateAutoCompactWindow(v) : null);
                   }, tr("providers.details.autoCompactPlaceholder"))}
-                  <ErrorLine error={autoCompactError} />
-                </div>
-              )}
+                <ErrorLine error={autoCompactError} />
+              </div>
             </Row>
           ) : null}
           {isOpencode ? (

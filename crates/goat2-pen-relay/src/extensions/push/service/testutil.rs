@@ -233,12 +233,15 @@ impl Grant for FakeGrant {
     }
 }
 
+type AfterVerify = Box<dyn FnOnce(&FakeGate) + Send>;
+
 /// An entitlement verifier over tokens the test mints.
 pub(crate) struct FakeGate {
     pub(crate) configured: AtomicBool,
     multi_tenant: bool,
     grants: Mutex<HashMap<String, Arc<FakeGrant>>>,
     revoked: Mutex<HashSet<String>>,
+    after_verify: Mutex<Option<AfterVerify>>,
     next: AtomicU64,
 }
 
@@ -249,6 +252,7 @@ impl FakeGate {
             multi_tenant,
             grants: Mutex::new(HashMap::new()),
             revoked: Mutex::new(HashSet::new()),
+            after_verify: Mutex::new(None),
             next: AtomicU64::new(1),
         }
     }
@@ -271,6 +275,11 @@ impl FakeGate {
             .unwrap()
             .insert(token.clone(), Arc::new(grant));
         token
+    }
+
+    /// Runs `f` once, right after the next token was accepted and before its request goes on.
+    pub(crate) fn after_next_verify(&self, f: impl FnOnce(&FakeGate) + Send + 'static) {
+        *self.after_verify.lock().unwrap() = Some(Box::new(f));
     }
 
     pub(crate) fn revoke(&self, token: &str) {
@@ -310,8 +319,13 @@ impl EntitlementGate for FakeGate {
         _peer: Peer,
         token: &str,
     ) -> Result<Arc<dyn Grant>, EntitlementRefusal> {
-        if let Some(g) = self.grants.lock().unwrap().get(token) {
-            return Ok(g.clone());
+        let grant = self.grants.lock().unwrap().get(token).cloned();
+        if let Some(g) = grant {
+            let f = self.after_verify.lock().unwrap().take();
+            if let Some(f) = f {
+                f(self);
+            }
+            return Ok(g);
         }
         if self.revoked.lock().unwrap().contains(token) {
             return Err(EntitlementRefusal::Revoked);

@@ -371,16 +371,17 @@ fn the_fixed_vector_matches_byte_for_byte() {
     let offer_signed = offer_bytes(&offer.meta).unwrap();
     let host_sig = offer.host_sig;
     let verified = verify_offer(offer, &expected(&host.node_id())).unwrap();
-    let envelope = seal_with(
+    let prepared = prepare_fixed(
         &verified,
         "dev_1",
         device.sign_pub(),
         b"correct horse",
-        sign_with(&device),
         &[6; 32],
         [7; 12],
     )
     .unwrap();
+    let signature = device.sign_ed25519(prepared.bytes_to_sign()).unwrap();
+    let envelope = prepared.finish(signature, NOW).unwrap();
     let made = serde_json::json!({
         "suite": SUITE_V1,
         "hostSignSeed": hex(&[1; 32]),

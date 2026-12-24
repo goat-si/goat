@@ -45,7 +45,13 @@ pub enum RevocationError {
     StoreFull,
     /// `ErrTooManyRevocationSubscribers`.
     TooManySubscribers,
+    /// `ErrPushErase`: a deleted account's push registrations are gone from memory, but not from the store's files yet.
+    PushErase,
 }
+
+/// The reason goat-cloud sends when a person deletes their account. Deletion is final, so it also erases the account's
+/// push registrations; every other reason keeps them.
+pub const REVOCATION_REASON_ACCOUNT_DELETED: &str = "account_deleted";
 
 impl fmt::Display for RevocationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -57,6 +63,9 @@ impl fmt::Display for RevocationError {
             RevocationError::StoreFull => "relayserver: revocation store is full",
             RevocationError::TooManySubscribers => {
                 "relayserver: too many revocation stream subscribers"
+            }
+            RevocationError::PushErase => {
+                "relayserver: push registrations are not erased from the store yet"
             }
         })
     }

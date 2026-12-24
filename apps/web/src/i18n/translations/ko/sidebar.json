@@ -11,6 +11,8 @@
   "sidebar.childMenu.deleteFailed": "스레드를 삭제하지 못했습니다: {reason}",
   "sidebar.childMenu.open": "열기",
   "sidebar.childMenu.stop": "중지",
+  "sidebar.cloud.busy": "스레드 작업이 끝날 때까지 기다려 주세요.",
+  "sidebar.cloud.continue": "클라우드에서 이어 하기…",
   "sidebar.copied.branch": "브랜치를 복사했어요",
   "sidebar.copied.other": "복사했어요",
   "sidebar.copied.path": "경로를 복사했어요",

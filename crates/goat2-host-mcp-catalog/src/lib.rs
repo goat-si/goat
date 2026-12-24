@@ -131,17 +131,20 @@ interface Tab extends TargetBase { status(): Promise<object>; claim(): Promise<o
   unroute(pattern?: string): Promise<object> }
 // App Condition: { role?, name?, value?, enabled?, selected? } | { window: "exists" | "gone" | "hidden" }. "gone" requires driver proof.
 // waitFor({gone: true, role?, name?}) needs complete check; else { met: false, reason: "still_present" | "incomplete_read" } (never complete on Windows). Narrow with { role, value } or { name, value }.
-// Batch decided steps in one app window with Promise.all([...]); awaiting in a loop sends each alone. With strict guards, later members skip after a failure; check nothingSent on each.
+// Batch decided steps in one app window with app.batch([...]) or Promise.all([...]); awaiting in a loop sends each alone. With strict guards, later members skip after a failure; check nothingSent on each.
 // Bind newly opened windows from otherWindows: screen.app({ bundle_id, window_id }).
 // Large windows: observe({ after: n }) paginates; observe({ query: { role?, name?, text?, id? } }) searches up to 4,096 elements; observe({ mode: "diff", deltaOnly: true }) returns { unchanged, added, changed, removed, basis, axRevision?, treeAgeMs? }; observe({ depth: 1..10 }) maps to depth with "(+K)", observe({ within: n }) expands [n] from same read.
 interface App extends TargetBase { menu(path: string[], o?: { send?: boolean; verify?: boolean; throwOnRefusal?: boolean; waitForSettle?: SettleWait }): Promise<Done | RefusedResult>; launch(): Promise<Done>; // macOS: background closed-menu press; menu_item_disabled = off now (do not bringToFront). Win non-HMENU may refuse background_unavailable: use observe()/shortcuts/bringToFront()
   bringToFront(): Promise<Done | RefusedResult>; endForeground(): Promise<Done | RefusedResult>; // while held, pre-dispatch background_unavailable inputs auto-escalate once per call to foreground until endForeground() (never with send: true); yield on user_interacting/foreground_user_active
   selectText(t: Target, text: string, o?: { occurrence?: number; prefix?: string; suffix?: string; selection?: "text" | "cursor_before" | "cursor_after" }): Promise<Done | RefusedResult>;
+  batch(steps: { method: string; target?: Target; [arg: string]: unknown }[], o?: { settle?: boolean; observeDiff?: boolean }): Promise<AppBatch>; // 1..25 element steps (click, rightClick, type, setValue, press, scroll, menu, selectText); no points
   selectOption(t: Target, title: string, o?: { match?: "exact" | "prefix"; throwOnRefusal?: boolean }): Promise<Done | RefusedResult>; // macOS pop-up/menu/combo by option title
   findText(text: string, o?: { accuracy?: "fast" | "accurate"; languages?: string[]; caseSensitive?: boolean; timeoutMs?: number }): Promise<object | RefusedResult>; // macOS 14+: { unique, total, matches: [{ text, line, exact, bounds, target }], timedOut, warming }
   hover(t: Target, o?: { throwOnRefusal?: boolean }): Promise<(Done & { hovered: true | "unknown"; hoverRoute?: string; helpText?: string }) | RefusedResult>; // never moves cursor; hover_not_delivered if app didn't see it
   fillSecret(t: Target, secretRef: string): Promise<object>; fillLogin(secretRef: string, usernameTarget?: Target, passwordTarget?: Target): Promise<object>; // observed elements only, never points; never echoed
   windowId?: number; launched: boolean }
+type AppBatch = { ok: boolean; verdict: string; completedSteps: number; halted: boolean; nothingSent: boolean; steps: object[]; settle?: Settle; observation?: Observation; observationError?: object };
+// batch checks all steps before sending, stops on first failure, throws unsent on secrets/copy/paste/password/foreground/quit keys (local only). Repeated labels: { name, rowAnchor } or { name, nearLabel }; else ambiguous_target.
 declare const screen: {
   // Native apps & browser dialogs only; web pages go through tab()/openTab().
   // app() without window_id binds sole running window (never launches second); closed app launches in background (5s wait); minimized/hidden needs window_id from discover(); path picks macOS copy.
@@ -162,7 +165,7 @@ declare const screen: {
 type PhoneTarget = ElementHandle | string | { ref: string; snapshotId?: string };
 interface Phone { kind: "phone"; identity: string; deviceId?: string; environment: string; generation: number; controlEpoch?: number; capabilities: string[];
   describe(): Promise<object>;
-  observe(o?: { includeMedia?: boolean; screenshot?: boolean; maxElements?: number; skipUnchanged?: boolean }): Promise<object & { unchanged?: true; unchangedFromImageRef?: string; snapshotId?: string; ref(idOrIndex: number | string): ElementHandle }>;
+  observe(o?: { includeMedia?: boolean; screenshot?: boolean; annotate?: boolean; ifChangedSince?: string; maxElements?: number; skipUnchanged?: boolean }): Promise<object & { unchanged?: boolean; unchangedFromImageRef?: string; snapshotId?: string; ref(idOrIndex: number | string): ElementHandle }>; // annotate: numbered marks; ifChangedSince: earlier snapshotId; unchanged: true without elements = its refs still stand
   tap(t: PhoneTarget | { x: number; y: number }, o?: { coordSpace?: "logical" | "screenshot"; holdMs?: number }): Promise<object>; // holdMs 1..10000 refused on ref
   type(t: PhoneTarget, text: string): Promise<object>; // TARGET FIRST, TEXT SECOND (opposite of tab.type/app.type!)
   swipe(from: { x: number; y: number }, to: { x: number; y: number }, o?: { durationMs?: number; motion?: "flick" | "place"; edge?: "none" | "top" | "bottom" | "left" | "right"; coordSpace?: "logical" | "screenshot" }): Promise<object>; // durationMs 60..5000
@@ -171,10 +174,12 @@ interface Phone { kind: "phone"; identity: string; deviceId?: string; environmen
   rotate(center: { x: number; y: number }, angleRadians: number, o?: { radiusPt?: number; durationMs?: number; coordSpace?: "logical" | "screenshot" }): Promise<object>;
   press(button: string): Promise<object>;
   pressKey(key: string): Promise<object>; // "enter"|"delete"|"tab"
-  openApp(bundleId: string): Promise<object>;
+  listApps(o?: { query?: string; filter?: "user" | "system" | "all" }): Promise<{ apps: { bundleId: string; name: string }[]; total: number; truncated: boolean }>;
+  openApp(app: string): Promise<object>; // bundle/package ID or display name; ambiguous_app returns candidates
   openUrl(url: string, o?: { targetBundleId?: string }): Promise<object>;
   clipboard(o: { action: "read" | "write"; text?: string; scope?: "none" | "read_only" | "write_only" | "read_write" }): Promise<object>; // refused by default (clipboard_scope_denied)
-  batch(steps: { method: string; target?: PhoneTarget | { x: number; y: number }; args?: object }[], o?: { expectedForegroundBundle?: string }): Promise<object>; // 1..16 steps, stops on failure
+  assert(c: { text?: string; gone?: string; label?: string; role?: string; value?: string; enabled?: boolean; foregroundBundle?: string }): Promise<object>; // one read, all must hold, else assertion_failed
+  batch(steps: { method: string; target?: PhoneTarget | { x: number; y: number }; args?: object }[], o?: { expectedForegroundBundle?: string; finalObserve?: boolean | { includeMedia?: boolean; screenshot?: boolean; annotate?: boolean; ifChangedSince?: string; maxElements?: number } }): Promise<object>; // 1..16 steps, stops on failure; finalObserve adds finalObservation
   fillSecret(handle: string, mode?: "keypad" | "ax_press" | "text", target?: PhoneTarget): Promise<object>;
   claimControl(): Promise<object>;
   releaseControl(): Promise<object>;
@@ -195,14 +200,14 @@ pub const SCREEN_TARGET_API_CORE: &str = r#"// screen-target/36. Await calls (ma
 type ElementHandle={elementHandle:string};
 type Target=ElementHandle|number|string|{window:[number,number]}|[number,number]|{role?:string;name:string}|{id:string};
 type Done={ok:true;verdict:"confirmed"|"unverifiable"|"suspected_noop";note?:string;warnings?:string[]};
-type RefusedResult={ok:false;verdict:"refused";recoverable:true;effectStarted:boolean;nothingSent:boolean;code:string;refusalCode:string;recoveryAction:"retry"|"use_different_tool";reason:string;nextStep:string;nextCall?:string;playbook?:string;retryAfterMs?:number;warnings?:string[];result?};
+type RefusedResult={ok:false;verdict:"refused";recoverable:true;effectStarted:boolean;nothingSent:boolean;code:string;refusalCode:string;recoveryAction:"retry"|"use_different_tool";reason:string;nextStep:string;nextCall?;playbook?;retryAfterMs?;warnings?:string[];result?};
 type Shot={imageRef:string;pixelWidth:number;pixelHeight:number};
 // Tier 2/unknown: RefusedResult ({throwOnRefusal:true} throws); Tier 1: ScreenError
 interface TargetBase{kind:"app"|"tab";identity:string;capabilities:string[];note?:string;observe(o?);screenshot(o?):Promise<Shot>;click(t,o?);hover(t,o?);type(s,t?,o?);press(k,t?,o?);scroll(t,d,n?);setValue(t,v);drag(a,b,o?);waitFor(c,o?);verify(c);fillSecret(t,r);fillLogin(r,t?,p?)}
 interface Tab extends TargetBase{status();claim();keep(r?);goto(u);back();forward();reload();close();select(t,v);read():Promise<object>;fetch(u,o?);fillCard(r,t?);fillOneTimeCode(r,t?);upload(t,f);dialog(a,p?);evaluate(e);logs(o?);emulate(o);network(o?);wsFrames(o?);analyze();waitForFunction(e,o?);pdf(o?);route(p,s);unroute(p?)}
-interface App extends TargetBase{menu(path:string[],o?);launch();bringToFront();endForeground();selectText(t,s,o?);selectOption(t,s,o?);findText(s,o?);windowId?;launched:boolean}
-interface Phone{kind:"phone";deviceId?;describe();observe(o?);tap(t,o?);type(t,text);swipe(a,b,o?);scrollUntilVisible(o);pinch(c,s,o?);rotate(c,a,o?);press(b);pressKey(k);openApp(id);openUrl(u,o?);clipboard(o);batch(steps,o?);fillSecret(h,m?,t?);waitFor(s,o?);waitGone(s,o?);waitStable(o?);waitAuth(r,o?);claimControl();releaseControl();releaseHid();emergencyStop(o?)}
-declare const screen:{app(q:any):Promise<App>;phone(q?:any):Promise<Phone>;launch(q:any);menuBarExtras(o?);tab(q:any):Promise<Tab>;openTab(q:any):Promise<Tab>;listTabs();discover():Promise<any>;contactSheet(shots);state:object;values:object;debug:boolean;cursor:{state();setEnabled(b)}};
+interface App extends TargetBase{menu(path:string[],o?);batch(s,o?);launch();bringToFront();endForeground();selectText(t,s,o?);selectOption(t,s,o?);findText(s,o?);windowId?;launched}
+interface Phone{kind:"phone";deviceId?;describe();observe(o?);tap(t,o?);type(t,text);swipe(a,b,o?);scrollUntilVisible(o);pinch(c,s,o?);rotate(c,a,o?);press(b);pressKey(k);listApps(o?);openApp(a);openUrl(u,o?);clipboard(o);assert(c);batch(s,o?);fillSecret(h,m?,t?);waitFor(s,o?);waitGone(s,o?);waitStable(o?);waitAuth(r,o?);claimControl();releaseControl();releaseHid();emergencyStop(o?)}
+declare const screen:{app(q:any):Promise<App>;phone(q?:any):Promise<Phone>;launch(q:any);menuBarExtras(o?);tab(q:any):Promise<Tab>;openTab(q:any):Promise<Tab>;listTabs();discover():Promise<{}>;contactSheet(s);state:object;values:object;debug:boolean;cursor:{state();setEnabled(b)}};
 // Traps: tab/app.type(text,target), phone.type(target,text)
 // Topics: goat_describe {path:"screen.run",detail:"full",topic:"tab"|"app"|"phone"|"errors"|"all"}"#;
 
@@ -238,7 +243,7 @@ pub const SCREEN_TARGET_API_APP: &str = r#"// screen.run topic=app (contract scr
 // indexedText marks: switches/checkboxes/toggles end with [on]/[off], selected rows/tabs/radios with [selected]; none = mixed/unreported.
 // waitFor({ gone: true, role?, name? }) needs complete check; else { met: false, reason: "still_present" | "incomplete_read" }. Narrow with { role, value } or { name, value }.
 // Large windows: observe() before numeric indices; observe({ depth: 1..10 }) shows "(+K)" omitted counts; observe({ within: n }) expands [n] from same read; observe({ after: n }) paginates; observe({ mode: "diff", deltaOnly: true }) returns only changes; observe({ query: { role?, name?, text?, id? } }) searches up to 4,096 elements.
-// Batch decided steps in one window with Promise.all([...]); awaiting in a loop sends each alone. With strict guards, later members skip after a failure.
+// app.batch([{ method, target, ... }], { settle?, observeDiff? }): 1..25 element steps (click/rightClick/type/setValue/press/scroll/menu/selectText), all checked before sending; stops on first failure (no secrets/copy/paste/foreground/quit keys). Repeated labels: { name, rowAnchor } or { name, nearLabel }. Promise.all([...]) also sends steps as one ordered group.
 // Bind newly opened windows from res.note, cell windowsOpened, or next observe().otherWindows (Done has NO windows property): screen.app({ bundleId, windowId }).
 // Foreground: ONLY App.press takes delivery_mode/deliveryMode: "foreground" (never with send: true); click/type/setValue/drag/menu reject it unsent. For other actions or covered Chromium/Electron webviews, call await app.bringToFront(), act, then await app.endForeground(). Under an active bringToFront() lease, supported single-window inputs (click/rightClick/drag/scroll/type/press, non-macOS setValue; excluding moveCursor, macOS setValue, send:true, batched steps) returning pre-dispatch background_unavailable auto-escalate once per call to foreground until endForeground(). Yield on user_interacting/foreground_user_active (wait retryAfterMs or ~3s, re-observe).
 // Modifiers: cmd/option (macOS), ctrl/alt (Win/Linux). macOS pop-ups: use setValue. Win pixel clicks need proven geometry (stale_basis/stale_reference -> re-screenshot); non-HMENU Win apps (WinUI 3/UWP/WPF/Ribbon/Chromium) and Linux Wayland can refuse with background_unavailable (use UIA observe()/shortcuts/bringToFront()).
@@ -250,38 +255,39 @@ pub const SCREEN_TARGET_API_APP: &str = r#"// screen.run topic=app (contract scr
 // Remote machine: screen.app({ host, bundleId?, name?, windowId? }) over Pen 2; remoteLiveAccess.desktop off -> live_access_off, view -> live_access_view_only, control -> all; computer use off -> computer_use_disabled; workers -> remote_app_not_allowed; secrets -> remote_secret_refused."#;
 
 /// Detailed mobile / `Phone` topic notes for `goat_describe { path: "screen.run", topic: "phone" }`.
-pub const SCREEN_TARGET_API_PHONE: &str = r#"// screen.run topic=phone (contract screen-target/36): physical iPhone (USB/Wi-Fi), iOS Simulator, and Android / foldable via screen.phone().
-// Bind: const phone = await screen.phone() (auto) or await screen.phone(deviceId) / await screen.phone({ deviceId?, device_id?, target?, host? }).
-// host: a simulator or emulator on another trusted machine (Pen 2), under its own Remote access for Devices (live_access_off, live_access_view_only; physical phones: remote_physical_phone_refused). Secrets, waitAuth, gestures, openUrl, clipboard, holdMs, coordSpace and emergencyStop({ all: true }) stay on this machine.
-// Defaults: simulators, emulators and USB phones start ready for agent control; Wi-Fi phones are read-only until the person enables them. Call phone.claimControl() (0 args) before input.
+pub const SCREEN_TARGET_API_PHONE: &str = r#"// screen.run topic=phone (contract screen-target/36): iPhone, iOS Simulator and Android via screen.phone().
+// Bind: const phone = await screen.phone(), screen.phone(deviceId) or screen.phone({ deviceId?, device_id?, target?, host? }).
+// host: a virtual phone on another trusted machine, under its Remote access for Devices (live_access_off, live_access_view_only, remote_physical_phone_refused). Secrets, waitAuth, gestures, openUrl, clipboard, holdMs, coordSpace and emergencyStop({ all: true }) stay here.
+// Wi-Fi phones are read-only until the person enables them. Call phone.claimControl() (0 args) before input.
 // ARG-ORDER TRAP: phone.type(target, text) is TARGET FIRST, TEXT SECOND (opposite of tab.type/app.type). target = "@eN" | { ref, snapshotId? } | obs.ref(n) (never { x, y }).
-// Methods:
 // - phone.describe(): geometry, orientation, lock/control state.
-// - phone.observe({ includeMedia?, screenshot?, maxElements?, skipUnchanged? }): maxElements 1..512; returns { snapshotId, elements, ..., ref(idOrIndex) }. With screenshot: true, skipUnchanged: true a screen that looks the same answers unchanged: true, unchangedFromImageRef and no picture. A cell keeps only its latest screenshot unless you return each or call screen.emitImage(obs).
-// - phone.tap(target, { coordSpace?, holdMs? }): a target or { x, y }. For { x, y }: coordSpace "logical" | "screenshot"; holdMs 1..10000 presses and holds (refused on a ref).
-// - phone.type(target, text): read back with phone.observe({ screenshot: true }) before submit.
-// - phone.swipe({ x, y }, { x, y }, { durationMs?, motion?: "flick" | "place", edge?: "none" | "top" | "bottom" | "left" | "right", coordSpace? }): lasts 60..5000 ms (clamped).
-// - phone.scrollUntilVisible({ targetText?, targetRole?, targetRefId?, direction?, maxSwipes?, stepRatio?, movement?, centerTarget?, spinnerGraceMs?, minVisibleRatio?, expectedForegroundBundle? }): needs targetText (or targetRefId); maxSwipes 1..50. { found: true, matchedRef, snapshotId }, then phone.tap(matchedRef); a miss is { found: false, reason }.
+// - phone.observe({ includeMedia?, screenshot?, annotate?, ifChangedSince?, maxElements?, skipUnchanged? }): { snapshotId, elements, ..., ref(idOrIndex) }; maxElements 1..512. annotate: numbered marks, or annotated: false. ifChangedSince: an earlier snapshotId; unchanged: true without elements: its refs stand. skipUnchanged omits the same screenshot (unchangedFromImageRef). Only the latest screenshot is kept unless returned or passed to screen.emitImage(obs).
+// - phone.tap(target, { coordSpace?, holdMs? }): a target or { x, y }; both options are for { x, y }: coordSpace logical or screenshot, holdMs 1..10000.
+// - phone.type(target, text): read back before submit.
+// - phone.swipe({ x, y }, { x, y }, { durationMs?, motion?, edge?, coordSpace? }): motion flick or place; edge none, top, bottom, left or right; 60..5000 ms.
+// - phone.scrollUntilVisible({ targetText?, targetRole?, targetRefId?, direction?, maxSwipes?, stepRatio?, movement?, centerTarget?, spinnerGraceMs?, minVisibleRatio?, expectedForegroundBundle? }): needs targetText or targetRefId. Then phone.tap(matchedRef); a miss is { found: false, reason }.
 // - phone.pinch({ x, y }, scale, { spanPt?, durationMs?, coordSpace? }): scale > 1 zooms in.
 // - phone.rotate({ x, y }, angleRadians, { radiusPt?, durationMs?, coordSpace? }).
-// - phone.press(button): "home", "lock", "volume_up", "volume_down", "back".
-// - phone.pressKey(key): "enter", "delete", "tab" or an iOS chord.
-// - phone.openApp(bundleId): bundle/package ID.
+// - phone.press(button): home, lock, volume_up, volume_down, back.
+// - phone.pressKey(key): enter, delete, tab or an iOS chord.
+// - phone.listApps({ query?, filter? }): { apps: [{ bundleId, name, ... }], total, truncated }; filter: user, system or all.
+// - phone.openApp(app): ID or display name (Korean or English). ambiguous_app, app_not_found: candidates, nothing sent.
+// - phone.assert({ text?, gone?, label?, role?, value?, enabled?, foregroundBundle? }): one read, all must hold, else assertion_failed. Keeps your refs. On a password screen only foregroundBundle.
 // - phone.openUrl(url, { targetBundleId? }): http(s).
-// - phone.clipboard({ action, text?, scope? }): refused by default (clipboard_scope_denied); use phone.type.
-// - phone.batch(steps, { expectedForegroundBundle? }): 1..16 { method, target?, args? }: tap, type, swipe, press, press_key, open_app, wait_for, wait_gone, wait_stable, observe; stops at the first failure.
-// - phone.fillSecret(handle, mode?: "keypad" | "ax_press" | "text", target?): never echoes. No mode: text with a target or on Android, else keypad. target: the secure field or keypad.
-// - phone.waitFor(text, { timeoutMs? }): observes until shown (1..60000, default 5000).
+// - phone.clipboard({ action, text?, scope? }): refused by default (clipboard_scope_denied).
+// - phone.batch(steps, { expectedForegroundBundle?, finalObserve? }): 1..16 { method, target?, args? }: tap, type, swipe, press, pressKey, openApp, waitFor, waitGone, waitStable, assert, sleep ({ ms } up to 5000), observe; checked before the first runs, stops at the first failure. finalObserve: true or { includeMedia?, screenshot?, annotate?, ifChangedSince?, maxElements? }, gives finalObservation.
+// - phone.fillSecret(handle, mode?, target?): mode keypad, ax_press or text (default: text with a target or on Android, else keypad); target: the secure field or keypad.
+// - phone.waitFor(text, { timeoutMs? }): until shown (1..60000 ms).
 // - phone.waitGone(text, { timeoutMs? }): until gone from an unlocked, uncurtained screen.
 // - phone.waitStable({ stableMs?, timeoutMs? }): until the screen stops changing.
-// - phone.waitAuth(reason, { timeoutMs? }): hands a locked phone to the person (1000..120000, default 60000).
+// - phone.waitAuth(reason, { timeoutMs? }): hands a locked phone to the person (1000..120000).
 // - phone.claimControl(): the lease outlives the cell.
-// - phone.releaseControl(): also works after a halt; other input (not_run) needs a new cell.
+// - phone.releaseControl(): also works after a halt.
 // - phone.releaseHid(): drops the input session.
 // - phone.emergencyStop({ all? }): this phone, or every phone here.
-// Time: an input needs 10 s of cell time left on a physical phone, 2 s on a virtual one (plus holdMs), else deadline_exceeded unsent.
-// Safety & taint_abort: fail-closed on privacy curtain, lock screen, incoming call, AXSecureTextField, FLAG_SECURE. An unknown phone effect aborts the cell with uncatchable abortReason: "taint_abort"; input is refused tainted_session until a fresh phone.observe().
-// Main refusals (all: phone-use skill, references/errors.md): privacy_curtain_active, stale_control_epoch, control_locked, control_paused, emergency_stopped, tainted_session, stale_reference, wait_auth_required, wait_auth_pending, incoming_call_active, no_secure_target_detected, device_not_found, invalid_argument, policy_denied."#;
+// Time: input needs 10 s of cell time left (2 s on a virtual phone), plus holdMs, else deadline_exceeded.
+// Safety & taint_abort: fail-closed on privacy curtain, lock screen, incoming call, AXSecureTextField, FLAG_SECURE. An unknown phone effect aborts the cell with uncatchable taint_abort; input is refused tainted_session until a fresh phone.observe() (still sessionTainted: see taintReason).
+// Main refusals (all: references/errors.md): privacy_curtain_active, stale_control_epoch, control_locked, control_paused, emergency_stopped, stale_reference, wait_auth_required, wait_auth_pending, incoming_call_active, no_secure_target_detected, ddi_not_mounted, ambiguous_app, app_not_found, device_not_found, invalid_argument, policy_denied."#;
 
 /// Detailed error, verdict, guard, and receipt notes for `goat_describe { path: "screen.run", topic: "errors" }`.
 pub const SCREEN_TARGET_API_ERRORS: &str = r#"// screen.run topic=errors (contract screen-target/36): verdicts, RefusedResult, ScreenError, guards, and receipts.
@@ -291,6 +297,7 @@ pub const SCREEN_TARGET_API_ERRORS: &str = r#"// screen.run topic=errors (contra
 // - Tier 1 hard-blocks (accessibility_denied, screen_recording_denied, automation_denied, stopped_by_person/user_in_control/Esc, app_excluded/private/secret, explicit confirmation/plan-mode guard, Windows UAC/UIPI/Session 0, Linux Wayland portal consent, OS lock screen) and malformed calls throw ScreenError { code, message, nothingSent, effectStarted?, nextStep?, safety?, refused?, detail?, rawCode?, recoveryAction?, retryAfterMs? }.
 // - Phone taint_abort: an unverifiable/unknown phone mutation aborts the cell with uncatchable taint_abort (piercing try/catch); re-observe with phone.observe() before retrying.
 // - Browser tab errors: evaluation_failed (JS exception in tab.evaluate, NOT unknown_outcome), redaction_refused (document.cookie / cookieStore or sensitive content, nothingSent: true), stale_generation, field_mismatch, params_not_allowed.
+// - ambiguous_target: more than one app control fits, or rowAnchor / nearLabel proves none; nothing sent. Read with app.observe({ diff: false }) and use the number or id.
 // after nothingSent the cell continues; an unknown key in options/query/condition is refused unsent (invalid_argument).
 // Cooperative yield on user_interacting / foreground_user_active (physical keyboard/pointer activity): await sleep(3000) (or retryAfterMs) until physical input is idle, re-observe, and preserve the person's edits.
 // Strict input guards (Settings > Computer use): a failed write that may have landed stops later input; chat sends without { send: true }, chat point clicks, paste (unless copied by this cell), and table name cells are refused unsent.
@@ -881,74 +888,4 @@ mod tests {
 /// shape (e.g. a sibling `maximum` beside a `$ref`, which draft 2020-12 applies together with the
 /// definition's) must change the compaction first; this test stops it.
 #[cfg(test)]
-mod listed_contract_schema_shape_tests {
-    use super::*;
-
-    fn check(value: &Value, path: &str, problems: &mut Vec<String>) {
-        match value {
-            Value::Object(object) => {
-                if object.contains_key("$ref") {
-                    for key in object.keys() {
-                        if key != "$ref" && key != "description" {
-                            problems.push(format!("{path}: `{key}` beside $ref"));
-                        }
-                    }
-                }
-                if object.get("format").is_some_and(Value::is_string)
-                    && !(object.get("type") == Some(&json!("integer"))
-                        && object.contains_key("minimum")
-                        && object.contains_key("maximum"))
-                {
-                    problems.push(format!("{path}: format without an integer type and bounds"));
-                }
-                for (key, item) in object {
-                    check(item, &format!("{path}/{key}"), problems);
-                }
-            }
-            Value::Array(items) => {
-                for (i, item) in items.iter().enumerate() {
-                    check(item, &format!("{path}/{i}"), problems);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    #[test]
-    fn generated_request_schemas_fit_the_shape_listed_contract_schema_keeps_exact() {
-        for (name, schema) in [
-            (
-                "ScreenRunRequest",
-                goat2_contracts::codegen::schema_value::<goat2_contracts::ScreenRunRequest>(),
-            ),
-            (
-                "CodeRunRequest",
-                goat2_contracts::codegen::schema_value::<goat2_contracts::CodeRunRequest>(),
-            ),
-        ] {
-            let mut problems = Vec::new();
-            check(&schema, name, &mut problems);
-            assert!(problems.is_empty(), "{problems:#?}");
-        }
-        let mut problems = Vec::new();
-        check(
-            &json!({"properties": {"a": {"$ref": "#/$defs/A", "maximum": 10}, "n": {"type": "integer", "format": "uint32"}}}),
-            "probe",
-            &mut problems,
-        );
-        assert_eq!(problems.len(), 2, "{problems:#?}");
-    }
-
-    #[test]
-    fn screen_run_guide_matches_a_host_that_refuses_every_invocation_token() {
-        let guide = entry("screen.run").expect("screen.run")["guide"]
-            .as_str()
-            .expect("guide");
-        assert!(!guide.contains("runtime-supplied"), "{guide}");
-        assert!(guide.contains("Omit invocationToken"), "{guide}");
-        assert!(
-            guide.contains("screen_invocation_token_unvalidated"),
-            "{guide}"
-        );
-    }
-}
+mod listed_contract_schema_shape_tests;

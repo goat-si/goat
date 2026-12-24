@@ -645,3 +645,42 @@ async fn a_cancelled_reload_still_invalidates_every_agent() {
 }
 
 mod factories;
+
+/// A caller that runs an account's program itself gets the one the account uses. An agent that is not installed stays that way.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_command_of_an_account_is_its_own_and_nothing_is_installed() {
+    use crate::providers::{ACP_REGISTRY, ProviderInstance, RegistryAgents};
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let agents = serde_json::json!([listed_agent("devin", "1.0.0")]);
+    let (source, _) = counting_source(dir.path(), agents);
+    let program = dir.path().join("my-devin");
+    std::fs::write(&program, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let account = |config: &[(&str, &str)]| {
+        let config = config
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()));
+        ProviderInstance {
+            driver: ACP_REGISTRY.into(),
+            acp_agent_id: Some("devin".into()),
+            config: config.collect(),
+            ..ProviderInstance::default()
+        }
+    };
+    let path = program.to_string_lossy();
+    let own = account(&[
+        ("source", "local"),
+        ("commandPath", &path),
+        ("commandArgs", "[\"acp\"]"),
+    ]);
+    let command = source.installed_command(&own).await.unwrap();
+    assert_eq!(command.binary.as_deref(), Some(program.as_path()));
+    assert_eq!(command.args, ["acp"]);
+    assert!(command.env.is_empty());
+    let missing = account(&[]);
+    let refused = source.installed_command(&missing).await.unwrap_err();
+    // A download would have answered "offline".
+    assert!(refused.contains("has not been prepared"), "{refused}");
+}

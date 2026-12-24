@@ -559,6 +559,7 @@ pub async fn run_observe(
             && bound.rows.as_ref().is_some_and(|r| !r.is_empty())
         {
             bound.full_rows = bound.rows.clone();
+            bound.rows_carried = false;
         }
         bound.elements_by_token = Some(inspect_tree_elements(
             &whole.elements,

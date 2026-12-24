@@ -64,6 +64,11 @@ internal class LiveGoatCoreClientRuntime(
     private val cardsCursorStore: si.goat.mobile.core.transport.FleetKeyValueStore? = null,
 ) {
     internal data class AttachedSocket(val environmentId: String, val socketId: String, val attachmentEpoch: Long)
+    /** The keys one socket was dialled with. The saved record can change while the socket stays open. */
+    internal data class DialledKeys(val socketId: String, val machineNoisePubB64: String, val phoneNoisePubB64: String)
+    internal val dialledKeysByEnv = java.util.concurrent.ConcurrentHashMap<String, DialledKeys>()
+    internal fun keysOfOpenSocket(environmentId: String): DialledKeys? =
+        attachedSockets[environmentId]?.let { open -> dialledKeysByEnv[environmentId]?.takeIf { it.socketId == open.socketId } }
     internal data class ResolvedRouteTarget(val transportEnvironmentId: String, val remoteMachine: Pair<String, String>? = null)
 
     val newTaskCatalogFlow = MutableStateFlow(NewTaskCatalog.NotAttached)

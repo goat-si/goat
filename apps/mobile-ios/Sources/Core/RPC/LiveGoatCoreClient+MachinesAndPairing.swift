@@ -65,6 +65,11 @@ extension LiveGoatCoreClient {
     }
 
     public func removeMachine(id: String) async throws -> WorkspaceSnapshot {
+        // The check goes first. A record without one is safe, a check without its record is not.
+        guard machinePins.remove(environmentID: id, nodeID: lock.withLock { pairedMachines[id]?.nodeID }) else {
+            throw GoatCoreError.rpcFailure(message: SecretVaultL10n.pick("이 컴퓨터를 지우지 못했어요. 폰 잠금을 풀고 다시 시도해 주세요.",
+                                                                        "This computer could not be removed. Unlock the phone and try again."))
+        }
         let oldSockets: [String] = lock.withLock {
             pairedMachines.removeValue(forKey: id)
             machineOrder.removeAll { $0 == id }
@@ -135,7 +140,7 @@ extension LiveGoatCoreClient {
     }
 
     public func pairMachine(input: PairingMethodInput) async throws -> MachineSummary {
-        try await pairMachineInternal(input: input, externalIsCurrent: nil, onVerificationCode: nil)
+        try await pairMachineInternal(input: input, context: .link, externalIsCurrent: nil, onVerificationCode: nil)
     }
 
     public func pairPenLink(
@@ -143,7 +148,16 @@ extension LiveGoatCoreClient {
         isCurrent: (@Sendable () -> Bool)? = nil,
         onVerificationCode: @escaping @Sendable (String) -> Void
     ) async throws -> MachineSummary {
-        try await pairMachineInternal(input: .pairingURI(link), externalIsCurrent: isCurrent, onVerificationCode: onVerificationCode)
+        try await pairPenLink(link, context: .link, isCurrent: isCurrent, onVerificationCode: onVerificationCode)
+    }
+
+    public func pairPenLink(
+        _ link: String,
+        context: PenPairingContext,
+        isCurrent: (@Sendable () -> Bool)?,
+        onVerificationCode: @escaping @Sendable (String) -> Void
+    ) async throws -> MachineSummary {
+        try await pairMachineInternal(input: .pairingURI(link), context: context, externalIsCurrent: isCurrent, onVerificationCode: onVerificationCode)
     }
 
     private func enqueueCancelAndClosePairingHandle(_ handleID: String) {
@@ -253,6 +267,7 @@ extension LiveGoatCoreClient {
 
     private func pairMachineInternal(
         input: PairingMethodInput,
+        context: PenPairingContext,
         externalIsCurrent: (@Sendable () -> Bool)?,
         onVerificationCode: (@Sendable (String) -> Void)?
     ) async throws -> MachineSummary {
@@ -284,6 +299,8 @@ extension LiveGoatCoreClient {
                                 qr: qr,
                                 bridge: bridgeRef,
                                 store: storeRef,
+                                approvalKey: self.approvalKey,
+                                nameFor: { self.pairedName(of: $0, source: context.source) },
                                 onSasCode: { code in
                                     guard self.isPairingAttemptCurrent(attemptGen, externalIsCurrent: externalIsCurrent) else { return }
                                     onVerificationCode?(code)
@@ -298,6 +315,11 @@ extension LiveGoatCoreClient {
                                 },
                                 onHandleClosed: { handleID in
                                     self.clearOpenedPairingHandle(handleID, generation: attemptGen)
+                                },
+                                onReview: { record in
+                                    try self.askBeforeReplacingCheckedMachine(record, context: context) {
+                                        self.isPairingAttemptCurrent(attemptGen, externalIsCurrent: externalIsCurrent)
+                                    }
                                 },
                                 onCommitRecord: { record in
                                     // Commit atomically under `lock` while the pairing Noise stream is still open:
@@ -363,6 +385,7 @@ extension LiveGoatCoreClient {
             } onCancel: {
                 self.cancelPairingAttemptIfCurrent(attemptGen)
             }
+            notePairing(record, source: context.source)
             let evictedEnvIDs = evictions.evictedEnvIDs
             let evictedSockets = evictions.evictedSockets
             await waitForPendingPairingCancels()

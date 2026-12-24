@@ -695,6 +695,9 @@ pub(crate) async fn execute_peer_settings_frame(
     | ClientFrame::CodexHooks {
         client_request_id, ..
     }
+    | ClientFrame::SecretProviders {
+        client_request_id, ..
+    }
     | ClientFrame::RevokeSecret {
         client_request_id, ..
     } = &mut *frame
@@ -976,7 +979,8 @@ pub(crate) async fn execute_peer_settings_frame(
             own @ (ClientFrame::ListSecrets { .. }
             | ClientFrame::CreateSecret { .. }
             | ClientFrame::RotateSecret { .. }
-            | ClientFrame::RevokeSecret { .. }) => run_filtered(host, &filter, own).await,
+            | ClientFrame::RevokeSecret { .. }
+            | ClientFrame::SecretProviders { .. }) => run_filtered(host, &filter, own).await,
             // Settings > Bots & Channels (MESH_CAP_UI_REMOTE_BOTS): this machine's bots and its Slack
             // channel as the person's own commands. Slack tokens typed at home are stored here only
             // (write-only: the settings reply carries no token); every string of a reply is filtered.

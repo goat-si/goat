@@ -829,6 +829,21 @@ async fn open_initialized_thread(
         }
         Err((stage, e)) => return Err(format_open_error(stage, e)),
     };
+    if spec
+        .external_mcp_servers
+        .iter()
+        .any(|server| goat2_contracts::google_workspace_connector(&server.name).is_some())
+    {
+        // Codex can write memories from its threads, and nothing could take a Google Workspace
+        // connector's data out of those again. A Codex without this method, or with memories off,
+        // changes nothing here, so an error is not one of the session.
+        let _ = conn
+            .request_value(
+                methods::THREAD_MEMORY_MODE_SET,
+                &json!({"threadId": opened.thread.id, "mode": "disabled"}),
+            )
+            .await;
+    }
     let active = opened
         .thread
         .status

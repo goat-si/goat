@@ -2551,3 +2551,219 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
         "untouched account `personal` must remain signed in after revoking `work`"
     );
 }
+
+/// A disconnect finds a thread through the entry the gateway writes, so the entry must exist before
+/// data can come back, and must not exist when nothing was sent.
+#[tokio::test]
+async fn a_google_request_is_recorded_before_it_is_sent_and_never_sent_unrecorded() {
+    use goat2_contracts::ConnectorPlacement;
+    use goat2_host_ports::connectors::ConnectorService;
+    use goat2_host_ports::connectors::registry::ToolSurfaceDescriptor;
+
+    struct AtLine41;
+    impl McpOAuthScope for AtLine41 {
+        fn allows(&self, _thread_id: &str, _server: &str) -> bool {
+            true
+        }
+        fn access_point(
+            &self,
+            _thread_id: &str,
+        ) -> goat2_host_ports::connectors::google_ledger::AccessPoint {
+            goat2_host_ports::connectors::google_ledger::AccessPoint {
+                last_seq: Some(41),
+                session_generation: Some(5),
+                run_id: Some(goat2_contracts::RunId::new("r1")),
+            }
+        }
+    }
+
+    let e = env().await;
+    let upstream = format!("{}/mcp", base(&e.fake));
+    e.settings
+        .update(|s| {
+            s.mcp_servers.insert(
+                "gmail".into(),
+                McpServerConfig::Http {
+                    enabled: true,
+                    url: upstream.clone(),
+                    headers: Default::default(),
+                },
+            );
+        })
+        .unwrap();
+    let started = e
+        .broker
+        .begin_login(login("gmail"), REDIRECT)
+        .await
+        .unwrap();
+    let cb = browser(&started.authorization_url).await;
+    e.broker.complete_login(cb).await.unwrap();
+
+    let svc = ConnectorService::open(e.dir.path()).unwrap();
+    svc.install_from_catalog_human("gmail", ConnectorPlacement::RemoteUrl)
+        .unwrap();
+    let tool = |name: &str, read_only: bool| ToolSurfaceDescriptor {
+        name: name.into(),
+        read_only_hint: Some(read_only),
+        destructive_hint: Some(false),
+        schema_digest: format!("sha256:{name}"),
+    };
+    svc.record_observed_tools_for_account(
+        "gmail",
+        None,
+        &[tool("list_messages", true), tool("send_message", false)],
+        &["127.0.0.1".into()],
+    )
+    .unwrap();
+    let hash = svc.registry.get("gmail").unwrap().surface_hash;
+    svc.registry.record_human_reconsent("gmail", &hash).unwrap();
+    svc.mark_cached_tools_consented("gmail", &hash);
+    e.broker.set_scope(Arc::new(AtLine41));
+    e.broker.set_connectors_service(svc.clone());
+
+    let addr = serve(gateway_router(e.broker.clone())).await;
+    let call = async |thread: &str, body: Value| {
+        let token = e
+            .broker
+            .mint_gateway_token(thread, "gmail", &upstream, &Default::default());
+        reqwest::Client::new()
+            .post(format!("http://{addr}/mcp/gateway/gmail"))
+            .bearer_auth(token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .status()
+    };
+    let request = |method: &str, name: &str| {
+        json!({"jsonrpc": "2.0", "id": 1, "method": method,
+               "params": {"name": name, "arguments": {}}})
+    };
+    let sent = || e.fake.upstream_auth_seen.lock().unwrap().len();
+
+    assert!(call("t1", request("tools/list", "")).await.is_success());
+    assert_eq!(
+        call("t1", request("tools/call", "send_message")).await,
+        reqwest::StatusCode::FORBIDDEN
+    );
+    assert!(svc.google_access.threads("gmail").is_empty());
+
+    assert!(
+        call("t1", request("tools/call", "list_messages"))
+            .await
+            .is_success()
+    );
+    let threads = svc.google_access.threads("gmail");
+    assert_eq!(threads.len(), 1);
+    assert_eq!(threads[0].thread_id.as_str(), "t1");
+    assert_eq!(threads[0].after_seq, Some(41));
+    assert_eq!(threads[0].session_generation, Some(5));
+
+    std::fs::remove_dir_all(e.dir.path().join("connector-access")).unwrap();
+    let before = sent();
+    assert_eq!(
+        call("t2", request("tools/call", "list_messages")).await,
+        reqwest::StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(sent(), before, "an unrecorded request must not be sent");
+}
+
+use goat2_contracts::ConnectorPlacement;
+use goat2_host_ports::connectors::ConnectorService;
+
+/// Sign in to a synthetic `gmail` server and return its connector service.
+async fn gmail_signed_in(e: &Env) -> Arc<ConnectorService> {
+    let upstream = format!("{}/mcp", base(&e.fake));
+    e.settings
+        .update(|s| {
+            s.mcp_servers.insert(
+                "gmail".into(),
+                McpServerConfig::Http {
+                    enabled: true,
+                    url: upstream,
+                    headers: Default::default(),
+                },
+            );
+        })
+        .unwrap();
+    let svc = ConnectorService::open(e.dir.path()).unwrap();
+    svc.install_from_catalog_human("gmail", ConnectorPlacement::RemoteUrl)
+        .unwrap();
+    e.broker.set_connectors_service(svc.clone());
+    let started = e
+        .broker
+        .begin_login(login("gmail"), REDIRECT)
+        .await
+        .unwrap();
+    let cb = browser(&started.authorization_url).await;
+    e.broker.complete_login(cb).await.unwrap();
+    svc
+}
+
+#[tokio::test]
+async fn a_refused_renewal_asks_and_an_expired_token_does_not_and_neither_deletes() {
+    let e = env().await;
+    *e.fake.expires_in.lock().unwrap() = 1;
+    let svc = gmail_signed_in(&e).await;
+    let thread = goat2_contracts::ThreadId::from("t1");
+    svc.google_access
+        .record("gmail", &thread, Default::default(), "2026-12-23T10:00:00Z")
+        .unwrap();
+    // The access token ran out and is renewed: nothing to ask.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    assert!(!e.broker.needs_reauth_or_disconnect("gmail"));
+    e.broker.access_token("gmail").await.unwrap();
+    assert!(!e.broker.needs_reauth_or_disconnect("gmail"));
+
+    e.fake.refresh_refused.store(true, Ordering::SeqCst);
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    e.broker.access_token("gmail").await.unwrap_err();
+    assert!(e.broker.needs_reauth_or_disconnect("gmail"));
+    assert!(
+        !e.broker.needs_reauth_or_disconnect("fake"),
+        "not a Google connector"
+    );
+    assert_eq!(svc.google_access.threads("gmail").len(), 1);
+    assert!(svc.google_purges.all().is_empty());
+}
+
+#[tokio::test]
+async fn an_unfinished_disconnect_refuses_a_new_sign_in_and_every_request() {
+    use goat2_host_ports::connectors::google_purge::{PurgeJournal, PurgePhase};
+    use goat2_host_ports::mcp_oauth::McpOAuthApi;
+
+    let e = env().await;
+    let svc = gmail_signed_in(&e).await;
+    let journal = PurgeJournal {
+        connector_id: "gmail".into(),
+        servers: vec!["gmail".into()],
+        confirmed_at: "2026-12-23T10:00:00Z".into(),
+        phase: PurgePhase::Confirmed,
+        threads: Default::default(),
+        deleted: Default::default(),
+        uncertain: Default::default(),
+    };
+    svc.google_purges.put(journal).unwrap();
+    let api: &dyn McpOAuthApi = e.broker.as_ref();
+    assert!(api.begin_login(login("gmail"), REDIRECT).await.is_err());
+    assert!(e.broker.record_google_access("gmail", "t1").is_err());
+    assert!(
+        svc.install_from_catalog_human("gmail", ConnectorPlacement::RemoteUrl)
+            .is_err()
+    );
+    api.begin_login(login("fake"), REDIRECT).await.unwrap();
+
+    svc.google_purges.finish("gmail").unwrap();
+    api.begin_login(login("gmail"), REDIRECT).await.unwrap();
+}
+
+/// A Google server under another name would write rows nobody recognises, so the gateway refuses it.
+#[test]
+fn a_renamed_google_server_is_known_by_its_address() {
+    let renamed = McpOAuthBroker::renamed_google_server;
+    let gmail = "https://gmailmcp.googleapis.com/mcp/v1";
+    assert_eq!(renamed("work-gmail", gmail), Some("gmail"));
+    assert_eq!(renamed("google-drive", gmail), Some("gmail"));
+    assert_eq!(renamed("gmail", gmail), None);
+    assert_eq!(renamed("work-gmail", "https://mail.example.org/mcp"), None);
+}

@@ -32,6 +32,9 @@ const MOCK_SNAPSHOT: ConnectorsSnapshot = {
   machineId: "local",
   isLocal: true,
   botConnectorScopesSupported: true,
+  needsReauthOrDisconnectPurge: [],
+  googleDisconnectPurgeSupported: false,
+  googleDataPendingPurge: [],
   connectors: [
     {
       id: "gmail",

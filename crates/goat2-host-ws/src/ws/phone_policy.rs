@@ -770,6 +770,14 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             }
         }
 
+        // The check with six digits is about the phone's own connection. A browser that is signed in to the account has
+        // owner trust as well, so PhoneSession::frame_allowed refuses it for both frames.
+        ClientFrame::MachineCheck { .. } => {
+            PhoneFramePolicy::OwnerScopes(&["orchestration:operate"])
+        }
+        // Names of 1Password accounts, never a value.
+        ClientFrame::SecretProviders { .. } => PhoneFramePolicy::OwnerScopes(&["settings:write"]),
+
         // LocalUiOnly: explicit product & security boundaries preserved from existing policy.
         // - Desktop screen relay
         ClientFrame::DesktopScreenAttach { .. }

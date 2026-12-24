@@ -628,6 +628,8 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
                 return rendered;
             }
         }
+        // Prints its own output (cli::domains::cloud_cmd).
+        Some(CliCommand::Cloud(_)) => {}
         Some(CliCommand::Channel(cmd)) => {
             if let Some(rendered) = render_channel_human(value, cmd) {
                 return rendered;

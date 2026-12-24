@@ -56,6 +56,7 @@ fn durable_register(p: &PushService, device: &str) -> Result<i64, RegistryError>
         token: format!("tok-{device}"),
         owner: [0; 32],
         ts_ms: p.now_ms(),
+        erasures: 0,
     })
 }
 
@@ -471,6 +472,7 @@ async fn p3d_store_files_match_gos_formats() {
         token: "tok".into(),
         owner: [1; 32],
         ts_ms: now,
+        erasures: 0,
     };
     assert_eq!(q.register(old("dev-9")), Err(RegistryError::Stale));
     q.register(old("dev-8"))
@@ -579,6 +581,7 @@ async fn p3d_lower_limits_at_start_keep_every_tombstone() {
             token: format!("tok-{d}"),
             owner: [0; 32],
             ts_ms: registered_ms,
+            erasures: 0,
         });
         assert_eq!(
             replay,

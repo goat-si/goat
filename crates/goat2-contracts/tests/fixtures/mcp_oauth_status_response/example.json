@@ -1,25 +1,29 @@
 {
   "connections": [
     {
-      "server": "linear",
-      "state": "connected",
-      "issuer": "https://auth.linear.app",
-      "scopes": ["read", "write"],
       "client": "dynamic",
       "expiresAtMs": 1765303600000,
+      "issuer": "https://auth.linear.app",
+      "scopes": [
+        "read",
+        "write"
+      ],
+      "server": "linear",
+      "state": "connected",
       "updatedAtMs": 1765300000000
     },
     {
-      "server": "notion",
-      "state": "needs_sign_in",
-      "scopes": [],
       "client": "static",
-      "error": "refresh"
+      "error": "refresh",
+      "scopes": [],
+      "server": "notion",
+      "state": "needs_sign_in"
     },
     {
+      "scopes": [],
       "server": "sentry",
-      "state": "signed_out",
-      "scopes": []
+      "state": "signed_out"
     }
-  ]
+  ],
+  "googleDataPendingPurge": []
 }

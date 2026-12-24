@@ -77,8 +77,49 @@ class SecretVaultText internal constructor(private val ko: Boolean) {
     )
     val confirmAgain = t("확인했어요", "I reviewed it")
     val retryCheck = t("다시 확인", "Check again")
-    val compareNumber = t("6자리 번호 비교", "Compare the 6-digit number")
     val trustHub = t("허브를 믿고 열기", "Trust hub and unlock")
+
+    // Sealed answers through a hub
+    val checkMachine = t("이 컴퓨터 확인하기", "Check this computer")
+    val scanMachine = t("컴퓨터 화면의 코드 스캔", "Scan the computer's code")
+    val sent = t("보냈어요", "Sent")
+    val sealedDelivered = t("봉인해서 보냈고, 컴퓨터가 받았어요.", "Sent sealed, and the computer received it.")
+    val sealedUnclear = t(
+        "보냈지만 도착했는지 확인하지 못했어요. 같은 값을 두 번 보내지 않아요. 요청이 남아 있으면 거절하고 에이전트가 다시 요청하게 하세요.",
+        "It was sent, and its arrival could not be confirmed. GOAT does not send it twice. If the request stays open, decline it and have the agent ask again.",
+    )
+    fun offerRefused(machine: String?) = t(
+        "확인해 둔 ${machine(machine)}의 키와 맞지 않아 입력칸을 잠갔어요. 화면의 코드를 스캔해 다시 확인하세요.",
+        "It does not match the key of ${machine(machine)} that you checked, so entry is locked. Scan the code on its screen to check again.",
+    )
+    val sealedNeedsTyping = t(
+        "저장된 항목과 1Password는 허브를 거치는 연결에서 쓸 수 없어요. 값을 직접 입력해 주세요.",
+        "Saved items and 1Password do not work through a hub. Type the value instead.",
+    )
+    val sealCancelled = t("확인을 취소해서 보내지 않았어요. 입력한 값은 그대로 있어요.", "You cancelled, so nothing was sent. Your entry is still here.")
+    val sealExpired = t("시간이 지나 보내지 않았어요. 다시 보내 주세요.", "That took too long, so nothing was sent. Send it again.")
+    val sealNotSent = t("봉인해서 보내지 못했어요. 입력한 값은 그대로 있어요.", "Could not send it sealed. Your entry is still here.")
+    fun sealKeyReplaced(hub: String?) = t(
+        "이 폰의 지문이나 얼굴 정보가 바뀌어 서명 키를 더 쓸 수 없어요. ${hub(hub)}에 이 폰을 다시 페어링해 주세요. 보낸 것은 없어요.",
+        "The fingerprints or face on this phone changed, so its signing key no longer works. Pair this phone with ${hub(hub)} again. Nothing was sent.",
+    )
+    val setupStart = t("비공개 전송 설정", "Set up private sending")
+    val setupWorking = t("설정하는 중…", "Setting up…")
+    fun setupWaits(hub: String?) = t(
+        "${hub(hub)} 화면에서 이 폰의 키를 승인해 주세요. 승인하면 여기에 바로 반영돼요.",
+        "Approve this phone's key on ${hub(hub)}. This card updates once you did.",
+    )
+    fun setupPairAgain(hub: String?) = t(
+        "허브가 볼 수 없게 보내려면 ${hub(hub)}에 이 폰을 다시 페어링해 주세요.",
+        "To send answers that the hub cannot read, pair this phone with ${hub(hub)} again.",
+    )
+    val setupNoBiometrics = t(
+        "비공개 전송에는 지문이나 얼굴 잠금이 필요해요. 폰 설정에서 등록해 주세요.",
+        "Private sending needs a fingerprint or face unlock. Add one in this phone's settings.",
+    )
+    val setupFailed = t("설정하지 못했어요. 다시 시도해 주세요.", "Setup did not finish. Try again.")
+    val sealingKeyReason = t("비공개 전송에 쓸 이 폰의 키를 확인해요", "Confirm this phone's key for private sending")
+    val pairingKeyReason = t("이 폰의 키를 컴퓨터에 등록해요", "Register this phone's key with the computer")
 
     // Vault choices and sources
     val savedChoicesTitle = t("저장된 항목으로 답하기", "Answer with a saved item")
@@ -298,17 +339,44 @@ class SecretVaultText internal constructor(private val ko: Boolean) {
     fun chipDescription(name: String, masked: String) = t("비밀 값 $name, $masked", "Secret $name, $masked")
 
     // 6-digit comparison
-    val sasTitle = t("안전 번호 비교", "Compare the safety number")
+    val sasTitle = t("이 컴퓨터 확인", "Check this computer")
     fun sasBody(machine: String) = t(
         "$machine 화면에 같은 번호가 보이면 확인해 주세요. 다르면 다른 기기가 끼어든 것일 수 있어요.",
         "Confirm only if $machine shows the same number. A different number can mean another device is in between.",
     )
     val sasMatch = t("번호가 같아요", "The numbers match")
     val sasDiffer = t("번호가 달라요", "The numbers differ")
-    val sasUnavailable = t("비교할 번호를 받지 못했어요. 다시 연결해 주세요.", "No number to compare. Connect again.")
+    fun sasStarting(machine: String) = t("${machine}에 연결하는 중…", "Connecting to $machine…")
+    val sasTimeLimit = t("번호는 2분 동안만 쓸 수 있어요.", "The number works for 2 minutes.")
+    val sasRetry = t("다시 시도", "Try again")
+    val sasDone = t("완료", "Done")
+    fun sasConfirmed(machine: String) = t(
+        "${machine}의 신원을 이 폰에 저장했어요. 이제 허브를 거쳐도 이 컴퓨터만 답을 열 수 있게 봉인할 수 있어요.",
+        "$machine is now confirmed on this phone. Answers that pass a hub can be sealed so that only this computer opens them.",
+    )
+    fun sasProblem(problem: MachineCheckProblem, machine: String) = when (problem) {
+        MachineCheckProblem.WINDOW_CLOSED ->
+            t("${machine}에서 GOAT 창을 연 뒤 다시 시도해 주세요. 번호는 그 창에 보여요.", "Open the GOAT window on $machine and try again. The number shows there.")
+        MachineCheckProblem.BUSY ->
+            t("${machine}에서 다른 폰을 확인하는 중이에요. 잠시 뒤 다시 시도해 주세요.", "$machine is checking another phone. Try again in a moment.")
+        MachineCheckProblem.TOO_MANY ->
+            t("확인을 너무 여러 번 시도했어요. 10분 뒤 다시 시도하거나 화면의 코드를 스캔하세요.", "Too many checks were started. Try again in ten minutes, or scan the computer's code.")
+        MachineCheckProblem.NOT_AVAILABLE ->
+            t("${machine}에서는 번호로 확인할 수 없어요. 화면의 코드를 스캔해 확인하세요.", "$machine cannot be checked with a number. Scan the code on its screen instead.")
+        MachineCheckProblem.EXPIRED ->
+            t("시간이 지나 번호를 지웠어요. 다시 시도하면 새 번호가 나와요.", "Time ran out, so the number is gone. Try again for a new one.")
+        MachineCheckProblem.OTHER_MACHINE, MachineCheckProblem.DIFFERENT -> sasKeyChanged(machine)
+        MachineCheckProblem.OFFLINE -> t(
+            "${machine}에 직접 연결되어 있지 않아요. 연결된 뒤 다시 시도하거나 화면의 코드를 스캔하세요.",
+            "This phone has no direct connection to $machine. Try again once connected, or scan its code.",
+        )
+        MachineCheckProblem.SAVE_FAILED -> sasSaveFailed
+        MachineCheckProblem.FAILED -> t("확인하지 못했어요. 다시 시도해 주세요.", "The check did not work. Try again.")
+    }
+
     fun sasKeyChanged(machine: String) = t(
-        "${machine}의 신원이 전에 확인한 것과 달라요. 입력칸을 계속 잠가 둘게요. 기기를 다시 페어링해 주세요.",
-        "$machine does not have the identity you confirmed before. Input stays locked. Pair the machine again.",
+        "${machine}의 신원이 이 폰에 저장된 것과 달라요. 확인하지 않은 상태로 둘게요. 그 컴퓨터 화면의 코드를 스캔해 주세요.",
+        "$machine does not match what this phone saved, so it stays unconfirmed. Scan the code on that computer's screen.",
     )
     val sasSaveFailed = t("확인 결과를 저장하지 못했어요. 다시 시도해 주세요.", "Could not save the confirmation. Try again.")
 

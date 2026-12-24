@@ -757,6 +757,14 @@ impl PenLinks {
             .any(|(_, device, _)| device == device_id)
     }
 
+    /// The name of a member of this machine's Pen view that has a bound device.
+    pub fn name_of_node(&self, node_id: &str) -> Option<String> {
+        let mut members = self.bound_members().into_iter();
+        members
+            .find(|(node, _, _)| node == node_id)
+            .map(|(_, _, name)| name)
+    }
+
     /// The name and the live path of a device bound to a member of this machine's Pen view.
     pub fn name_and_path(
         &self,

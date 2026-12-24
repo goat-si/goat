@@ -205,6 +205,13 @@ public struct PersistedPairedMachineRecord: Codable, Sendable, Equatable {
         self.phoneKeyRef = phoneKeyRef
     }
 
+    func named(_ name: String) -> PersistedPairedMachineRecord {
+        PersistedPairedMachineRecord(
+            environmentID: environmentID, nodeID: nodeID, displayName: name, remoteNoisePubB64: remoteNoisePubB64, relays: relays,
+            direct: direct, hostAddress: hostAddress, routeKindRaw: routeKindRaw, phoneKeyRef: phoneKeyRef
+        )
+    }
+
     public func toMachineSummary(
         status: MachineConnectionStatus,
         activeThreadCount: Int,

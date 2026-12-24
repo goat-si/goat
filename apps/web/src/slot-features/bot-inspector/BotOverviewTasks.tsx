@@ -127,12 +127,15 @@ export function BotOverviewTasks({
   onTaskMenu,
   handoffs, client, botThreadId,
   recoveryEnabled = false,
+  allDone = false,
 }: {
   readonly handoffs?: ReadonlyMap<string, string>;
   readonly client?: HostClient;
   readonly botThreadId?: string | null;
   /** True when this host keeps a deleted thread for 7 days, so a local task can also be removed for good. */
   readonly recoveryEnabled?: boolean | undefined;
+  /** Lists every finished task (the person filtered to Done) instead of the first two and a "show more". */
+  readonly allDone?: boolean | undefined;
   readonly tasks: ReadonlyArray<ThreadCard>;
   /** The bot's work ledger rows (goat2_p7_host_events S5), only when the host keeps the ledger (host_status.botWorkLedger):
    * they name states a card cannot (queued, no progress, waiting for a usage reset) and the deliverables done. */
@@ -187,8 +190,8 @@ export function BotOverviewTasks({
     return visibleInterval(() => setElapsedTickMs((prev) => prev + 1000), 1000, { onShow: () => undefined });
   }, [hasRunning, baseNowMs]);
 
-  const hiddenDoneCount = Math.max(0, doneRows.length - BOT_TASKS_DONE_LIMIT);
-  const visibleDone = showAllDone ? doneRows : doneRows.slice(0, BOT_TASKS_DONE_LIMIT);
+  const hiddenDoneCount = allDone ? 0 : Math.max(0, doneRows.length - BOT_TASKS_DONE_LIMIT);
+  const visibleDone = allDone || showAllDone ? doneRows : doneRows.slice(0, BOT_TASKS_DONE_LIMIT);
   const visibleRows: Array<{ card: ThreadCard; bucket: BotTaskBucket }> = [
     ...activeRows,
     ...visibleDone.map((card) => ({ card, bucket: "done" as const })),

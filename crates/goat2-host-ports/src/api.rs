@@ -120,6 +120,16 @@ pub enum SealedSender {
 }
 
 impl SealedSender {
+    /// Where the person looks at the request, for the report of how an answer travels.
+    pub fn viewer(&self) -> goat2_host_mesh::secret_route::Viewer {
+        use goat2_host_mesh::secret_route::Viewer;
+        match self {
+            Self::LocalWindow => Viewer::LocalWindow,
+            Self::Browser => Viewer::Unknown,
+            Self::WebSession | Self::Phone { .. } => Viewer::OtherDevice,
+        }
+    }
+
     /// Whether this is certainly a device of the person whose Vault this is: the window of this computer or a paired
     /// phone. Only those see which saved items fit a request, and only those may pick one.
     pub fn may_pick_saved_item(&self) -> bool {
@@ -299,6 +309,10 @@ pub trait WsHost: Send + Sync + 'static {
             Reason::NotAvailable,
             "sealed answers are not available on this machine",
         ))
+    }
+    /// Whether this host makes offers for sealed answers (HostFrame::HostStatus.secretIntake).
+    fn takes_sealed_answers(&self) -> bool {
+        false
     }
     /// Phone commands carry a trusted transport identity, never a client-supplied flag.
     /// Hosts that do not implement phone workspace authorization fail closed for rebinds.
@@ -1087,6 +1101,18 @@ pub trait WsHost: Send + Sync + 'static {
     }
     /// The MCP OAuth broker behind `/api/mcp/oauth/*` (W4-5); None leaves those routes unmounted.
     fn mcp_oauth_api(&self) -> Option<std::sync::Arc<dyn crate::mcp_oauth::McpOAuthApi>> {
+        None
+    }
+    /// Whether this host stops Google Workspace data from reaching an AI provider the person did not
+    /// allow. True only from a host that enforces it on every send. Reporting the policy, or its
+    /// fingerprint, is not enough.
+    fn google_ai_transfer_enforced(&self) -> bool {
+        false
+    }
+    /// The confirmed disconnect of Google Workspace connectors.
+    fn google_disconnect_api(
+        &self,
+    ) -> Option<std::sync::Arc<dyn crate::google_disconnect::GoogleDisconnectApi>> {
         None
     }
     /// Loopback channel OAuth callback handler (`/api/channels/oauth/callback`).

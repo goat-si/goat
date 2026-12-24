@@ -95,7 +95,7 @@ describe("status hue silence (PHIL-02, PHIL-03)", () => {
   it("names an artifact card's change in muted text without a colored dot", () => {
     for (const change of ["created", "updated", "saved"] as const) {
       const view = render(
-        createElement(ArtifactChip, { artifactId: "a-" + change, version: 1, title: "Plan", kind: "markdown", change, machine: null, threadId: null }),
+        createElement(ArtifactChip, { artifactId: "a-" + change, version: 1, title: "Plan", kind: "markdown", change, machine: null, panelThreadId: null }),
       );
       const status = view.querySelector<HTMLElement>("[data-artifact-chip-status]")!;
       expect(status.textContent).toBe({ created: "Created", updated: "Updated", saved: "Saved" }[change]);

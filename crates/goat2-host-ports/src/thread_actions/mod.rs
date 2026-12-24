@@ -7,9 +7,9 @@ pub mod promote;
 pub mod receipts_ops;
 pub mod timers_state;
 pub use receipts_ops::{
-    finalize_delete_receipt, peek_restore_bot_id, peek_restore_bundle, persist_delete_snapshot,
-    prune_and_read_delete_receipts_locked, purge_delete_receipt_locked, read_recovery_bundle,
-    rollback_delete_receipt,
+    drop_recovery_copies, finalize_delete_receipt, peek_restore_bot_id, peek_restore_bundle,
+    persist_delete_snapshot, prune_and_read_delete_receipts_locked, purge_delete_receipt_locked,
+    read_recovery_bundle, rollback_delete_receipt,
 };
 
 use std::collections::{HashMap, HashSet};

@@ -617,6 +617,7 @@ async fn start_inner(
         }),
     ));
     host.set_secret_intake(intake.clone());
+    goat2_host_mesh::machine_check::serve(&phones, crate::pen_service::pen_node(&data_dir).dir);
     intake.watch_phones(&phones);
     // Fresh real hosts form an automatic solo. A failed identity lookup must never
     // make the display fallback "local" a voter.

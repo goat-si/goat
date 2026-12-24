@@ -241,6 +241,14 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<VaultSkipReason>(&cfg)?;
         export::<VaultChoiceSummary>(&cfg)?;
         export::<SecretIntakeReply>(&cfg)?;
+        export::<MachineCheckRequest>(&cfg)?;
+        export::<MachineCheckReply>(&cfg)?;
+        export::<OnePasswordAccount>(&cfg)?;
+        export::<SecretProviderTestResult>(&cfg)?;
+        export::<SecretProviderUseKind>(&cfg)?;
+        export::<SecretProviderUse>(&cfg)?;
+        export::<SecretProvidersRequest>(&cfg)?;
+        export::<SecretProvidersReply>(&cfg)?;
         export::<SecretRequestAnswerInput>(&cfg)?;
         export::<SecretRequestFailureReason>(&cfg)?;
         export::<SecretScope>(&cfg)?;
@@ -565,6 +573,13 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<BotConnectorBindings>(&cfg)?;
         export::<StandingGrantRecord>(&cfg)?;
         export::<StarterCatalogEntry>(&cfg)?;
+        export::<DisconnectNotice>(&cfg)?;
+        export::<GoogleDisconnectPreview>(&cfg)?;
+        export::<GoogleDisconnectPreviewRequest>(&cfg)?;
+        export::<GoogleDisconnectPurgeRequest>(&cfg)?;
+        export::<GoogleDisconnectResult>(&cfg)?;
+        export::<KeptEngineSession>(&cfg)?;
+        export::<KeptEngineSessionReason>(&cfg)?;
         export::<ConnectorFailureHint>(&cfg)?;
         export::<ConnectorApprovalPreview>(&cfg)?;
         export::<ConnectorsSnapshot>(&cfg)?;

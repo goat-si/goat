@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b27_pair_keys_changed">이 컴퓨터의 키가 바뀌었어요. 컴퓨터 화면의 코드를 스캔해 다시 확인해 주세요.</string>
+    <string name="b27_pair_new_keys_title">%1$s의 키를 바꿀까요?</string>
+    <string name="b27_pair_new_keys_body">이 폰에서 전에 확인한 컴퓨터인데 지금은 다른 키로 응답해요. 그 컴퓨터에 GOAT를 다시 설치했다면 정상이에요. 그렇지 않다면 다른 컴퓨터가 같은 이름을 쓰는 것일 수 있어요.</string>
+    <string name="b27_pair_new_keys_keep">저장된 키 유지</string>
+    <string name="b27_pair_new_keys_replace">바꾸기</string>
+</resources>

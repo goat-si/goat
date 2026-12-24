@@ -545,6 +545,12 @@ fn list_unified_discovers_all_roots_preserves_distinct_harnesses_and_matches_rea
                 true
             ),
             ("genui", Some(SkillSource::Builtin), Some("genui"), true),
+            (
+                "cloud-agents",
+                Some(SkillSource::Builtin),
+                Some("cloud-agents"),
+                true,
+            ),
         ]
     );
 

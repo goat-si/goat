@@ -747,6 +747,7 @@ extension LiveGoatCoreClient {
         }
         recordPendingDialTimestamp(environmentID: machine.environmentID, socketID: req.socketID)
         if let replacedPending { _ = cancelSupersededPendingDial(socketID: replacedPending, generation: previousGen, reason: "superseded-pending") }
+        socketKeys.note(socketID: req.socketID, noisePubB64: req.remoteNoisePubB64)
         do {
             try bridge.openManagedSocket(environmentID: machine.environmentID, request: req)
             armForegroundReconnectWatchdogIfNeeded()
