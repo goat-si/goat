@@ -387,9 +387,8 @@ storageMeasure?: boolean,
 storageCompact?: boolean,
 /**
  * This host sends a person's answer to a secret request of a thread on another machine
- * (`answer_secret_request` with `machine`) to that machine, over the direct peer link and
- * never into a cache or log. Clients send `machine` on it only when this is true. Omitted
- * when false.
+ * (`answer_secret_request` with `machine`) to that machine, over the direct peer link and never into
+ * a cache or log. Clients send `machine` on it only when this is true. Omitted when false.
  */
 remoteSecretAnswers?: boolean,
 /**
@@ -411,9 +410,8 @@ push?: boolean,
  */
 launchPages?: boolean,
 /**
- * This host rolls up and pages quiet launched threads per launcher across local
- * and linked remote machines (capability
- * [crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]:
+ * This host rolls up and pages quiet launched threads per launcher across local and linked remote
+ * machines (capability [crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]:
  * `projectPage.initial.crossMachineLaunchChildren`). Omitted when false.
  */
 crossMachineLaunchPages?: boolean,

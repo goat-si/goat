@@ -419,9 +419,8 @@ macro_rules! host_frame_status {
                 #[ts(as = "Option<bool>", optional)]
                 storage_compact: bool,
                 /// This host sends a person's answer to a secret request of a thread on another machine
-                /// (`answer_secret_request` with `machine`) to that machine, over the direct peer link and
-                /// never into a cache or log. Clients send `machine` on it only when this is true. Omitted
-                /// when false.
+                /// (`answer_secret_request` with `machine`) to that machine, over the direct peer link and never into
+                /// a cache or log. Clients send `machine` on it only when this is true. Omitted when false.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_secret_answers: bool,
@@ -443,9 +442,8 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 launch_pages: bool,
-                /// This host rolls up and pages quiet launched threads per launcher across local
-                /// and linked remote machines (capability
-                /// [crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]:
+                /// This host rolls up and pages quiet launched threads per launcher across local and linked remote
+                /// machines (capability [crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]:
                 /// `projectPage.initial.crossMachineLaunchChildren`). Omitted when false.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
