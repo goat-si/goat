@@ -150,7 +150,7 @@ impl Goat2PhoneAdapter {
             && !self.privacy_curtain.is_active(device_id)
             && !self.is_tainted(device_id).await.unwrap_or(true)
             && self
-                .cached_snapshot_id(device_id)
+                .shown_snapshot_id(device_id)
                 .is_some_and(|held| held.as_str() == base)
     }
 

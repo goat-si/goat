@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.lang.ref.WeakReference
+import si.goat.mobile.core.copyWhileShared
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
@@ -78,7 +79,7 @@ internal class LiveWave11FThreadServices(
 
     override fun close() {
         closed = true
-        for (scope in activeDiscoveryScopes.toList()) {
+        for (scope in activeDiscoveryScopes.copyWhileShared()) {
             scope.cancel()
         }
         activeDiscoveryScopes.clear()

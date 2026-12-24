@@ -98,6 +98,8 @@ pub fn binding_environment(
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     strip_appimage_runtime(&mut env);
+    // Folders and variables the host added to itself since the sign-in was confirmed say nothing about it.
+    goat2_engine_api::cli_dirs::without_added(&mut env);
     env
 }
 

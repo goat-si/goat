@@ -243,6 +243,34 @@ pub fn idle_pages(space: &FreeSpace) -> u32 {
     excess_pages(space).min(u64::from(RECLAIM_BATCH_SIZE)) as u32
 }
 
+/// What `PRAGMA quick_check` finds wrong with the database at `path`, None when nothing. For a database at rest: no
+/// process has it open and it has no write-ahead log left. It is opened as a file that cannot change, so SQLite
+/// takes no lock and leaves no `-shm` or `-wal` behind.
+pub fn quick_check_at_rest(path: &std::path::Path) -> rusqlite::Result<Option<String>> {
+    use rusqlite::OpenFlags;
+    let text = path.to_string_lossy().replace('\\', "/");
+    let mut uri = String::from(if text.starts_with('/') {
+        "file://"
+    } else {
+        "file:///"
+    });
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'.' | b'-' | b'_' | b':' => {
+                uri.push(char::from(byte));
+            }
+            other => uri.push_str(&format!("%{other:02X}")),
+        }
+    }
+    uri.push_str("?immutable=1");
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+        | OpenFlags::SQLITE_OPEN_URI
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(uri, flags)?;
+    let said: String = conn.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
+    Ok((said != "ok").then_some(said))
+}
+
 pub fn read_free_space(conn: &Connection) -> rusqlite::Result<FreeSpace> {
     let page_size: i64 = conn.pragma_query_value(None, "page_size", |row| row.get(0))?;
     let page_count: i64 = conn.pragma_query_value(None, "page_count", |row| row.get(0))?;
@@ -476,6 +504,38 @@ mod tests {
             std::fs::read(path.with_extension(ext))
                 .is_ok_and(|raw| raw.windows(CANARY.len()).any(|w| w == CANARY.as_bytes()))
         })
+    }
+
+    #[test]
+    fn a_database_at_rest_is_checked_without_leaving_a_file_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("100% [mine] #1");
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join("a b.sqlite");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "PRAGMA journal_mode = WAL; CREATE TABLE t (v TEXT); CREATE INDEX i ON t (v);",
+            )
+            .unwrap();
+            for n in 0..2_000 {
+                conn.execute("INSERT INTO t VALUES (?1)", [format!("value {n}")])
+                    .unwrap();
+            }
+        }
+        let files = || std::fs::read_dir(&folder).unwrap().count();
+        assert_eq!(files(), 1);
+        assert_eq!(quick_check_at_rest(&path).unwrap(), None);
+        assert_eq!(files(), 1, "no -shm or -wal");
+
+        let mut bytes = std::fs::read(&path).unwrap();
+        let middle = bytes.len() / 2;
+        bytes[middle..middle + 4096].fill(0xff);
+        std::fs::write(&path, bytes).unwrap();
+        let said = quick_check_at_rest(&path);
+        assert!(!matches!(said, Ok(None)), "{said:?}");
+        assert!(quick_check_at_rest(&folder.join("none.sqlite")).is_err());
+        assert_eq!(files(), 1);
     }
 
     /// A WAL database whose deleted row is still in its pages.

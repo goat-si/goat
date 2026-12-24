@@ -40,6 +40,7 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 mod auth;
 mod control;
 mod policy;
+mod surface_cause;
 mod surface_leak;
 mod toggles;
 mod vault;
@@ -47,6 +48,10 @@ mod vault;
 pub use auth::*;
 pub use control::*;
 pub use policy::*;
+pub(crate) use surface_cause::{
+    FOREGROUND_MISMATCH_KEY, cause_of, malformed_field, security_finding_cause,
+};
+pub use surface_cause::{SurfaceCause, surface_cause, surface_field};
 pub(crate) use surface_leak::detect_sensitive_surface_leak_excluding_unattested;
 pub use surface_leak::{
     SensitiveSurfaceLeak, detail_has_attested_surface_metadata, detect_sensitive_surface_leak,

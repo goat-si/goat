@@ -9,6 +9,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.copyWhileShared
 import si.goat.mobile.core.ffi.DirectCoreUtilityUniFfi
 import si.goat.mobile.core.models.GoatCoreLog
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
@@ -55,7 +56,7 @@ internal class LiveHostLinkCheck(
     private suspend fun checkAll(reason: String): CoreActionResult {
         val ids = targets()
         val first = ids.firstOrNull() ?: return CoreActionResult.Unavailable("No paired host is connected.")
-        val connected = rt.attachedSockets.keys.toSet()
+        val connected = rt.attachedSockets.keys.copyWhileShared().toSet()
         val checks = ids.associateWith { id ->
             rt.scope.async { withTimeoutOrNull(CHECK_BUDGET_MS) { check(id, reason) } ?: false }
         }

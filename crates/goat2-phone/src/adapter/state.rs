@@ -230,6 +230,35 @@ impl Goat2PhoneAdapter {
             .and_then(|o| o.snapshot_id.clone())
     }
 
+    /// [Self::cached_snapshot_id] unless only GOAT saw that observation. A ref that names no
+    /// snapshot means the last screen the agent was shown, so it must not resolve against a newer one.
+    pub fn shown_snapshot_id(&self, device_id: &str) -> Option<SnapshotId> {
+        self.last_observed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(device_id)
+            .filter(|o| !o.unshown)
+            .and_then(|o| o.snapshot_id.clone())
+    }
+
+    /// [Self::observe] for the host's own next step. The agent never sees this observation.
+    pub async fn observe_unshown(&self, target: impl Into<CommandTarget>) -> CommandReceipt {
+        let target = target.into();
+        let device_id = target.device_id.clone();
+        let receipt = self.observe(target).await;
+        if let Some(seen) = self
+            .last_observed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(&device_id)
+            && receipt.snapshot_id.is_some()
+            && seen.snapshot_id == receipt.snapshot_id
+        {
+            seen.unshown = true;
+        }
+        receipt
+    }
+
     /// Finds a safe text-area focus point inside `ref_id` that prefers avoiding interactive child
     /// controls (such as inline attachment chips inside a composer, #6590) while always enforcing
     /// real security/state guards (taint, privacy curtain, snapshot match, locked/secure screen,
@@ -659,18 +688,18 @@ impl Goat2PhoneAdapter {
                     .is_none()
                     && crate::wait::is_retryable_transition_curtain(&receipt.detail);
                 if !retryable_unattested {
+                    // The wait takes the next frame itself, so it also sees this one.
+                    let mut detail = surface_reread::curtained_leak_detail(&leak, &receipt.detail);
+                    if self.is_rereadable_frame(&target.device_id, &receipt).await {
+                        detail[crate::wait::REREADABLE_KEY] = json!(true);
+                    }
                     return CommandReceipt {
                         verdict: CommandVerdict::Refused,
                         effect: ActionEffect::NotSent,
                         snapshot_id: None,
                         error_code: Some(leak.code.to_owned()),
                         nothing_sent: true,
-                        detail: json!({
-                            "method": "phone.observe",
-                            "reason": leak.reason,
-                            "privacyCurtainActive": true,
-                            "elements": [],
-                        }),
+                        detail,
                     };
                 }
             }
@@ -759,7 +788,7 @@ impl Goat2PhoneAdapter {
 
         let mut attempt = 0usize;
         let mut transport_retries = 0usize;
-        let mut cold_retries = 0usize;
+        let mut rereads = surface_reread::SurfaceRereads::new();
         loop {
             if attempt > 0 {
                 let pre_retry = self.privacy_curtain.snapshot(device_id);
@@ -788,13 +817,11 @@ impl Goat2PhoneAdapter {
                 && transport_retries < 1;
             if retry_transport {
                 transport_retries += 1;
-            } else if !self.should_retry_sidecar_observe(device_id, &current).await {
-                if cold_retries >= cold_start::COLD_START_MAX_RETRIES
-                    || !self.is_cold_unattested_frame(device_id, &current).await
-                {
-                    return (current, capture_started_gen);
-                }
-                cold_retries += 1;
+            } else if !self.should_retry_sidecar_observe(device_id, &current).await
+                && !self.takes_reread(device_id, &current, &mut rereads).await
+            {
+                rereads.mark_mismatch(&mut current);
+                return (current, capture_started_gen);
             }
             attempt += 1;
             tokio::time::sleep(retry_delay).await;
@@ -860,12 +887,7 @@ impl Goat2PhoneAdapter {
                     snapshot_id: None,
                     error_code: Some(leak.code.to_owned()),
                     nothing_sent: true,
-                    detail: json!({
-                        "method": "phone.observe",
-                        "reason": leak.reason,
-                        "privacyCurtainActive": leak.code != crate::ios_diagnostics::DDI_NOT_MOUNTED_CODE,
-                        "elements": [],
-                    }),
+                    detail: surface_reread::curtained_leak_detail(&leak, &receipt.detail),
                 };
             }
             if use_sidecar && detail_attested(&receipt.detail) {

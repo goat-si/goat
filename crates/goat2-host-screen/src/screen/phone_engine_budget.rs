@@ -84,6 +84,14 @@ impl Goat2PhoneEngine {
     }
 }
 
+/// Tells a read when the cell ends, so it reads again only while there is time for the answer.
+pub(super) fn with_read_budget<'a, F: std::future::Future + Send + 'a>(
+    ctx: &PhoneCallCtx,
+    fut: F,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = F::Output> + Send + 'a>> {
+    scoped(ctx, Duration::ZERO, fut)
+}
+
 fn require_time_left(ctx: &PhoneCallCtx, needed: Duration) -> Result<(), PhoneError> {
     let left = ctx
         .deadline

@@ -260,12 +260,7 @@ impl Goat2PhoneAdapter {
                     }),
                 };
             }
-            let cached_snapshot = self
-                .last_observed
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(&device_id)
-                .and_then(|o| o.snapshot_id.clone());
+            let cached_snapshot = self.shown_snapshot_id(&device_id);
             if let Some(provider) = secret_override {
                 return self
                     .execute_sidecar_secret_fill(&target, command, provider, cached_snapshot)
@@ -325,11 +320,7 @@ impl Goat2PhoneAdapter {
                     PhoneCommand::OpenApp { bundle_id } => Some(bundle_id.as_str()),
                     _ => None,
                 };
-                let allow_unlocked_home_escape = !in_batch
-                    && matches!(
-                        &command,
-                        PhoneCommand::Button { button } if button.trim().eq_ignore_ascii_case("home")
-                    );
+                let leaves_app = is_home(&command);
                 let require_fresh_boxes = matches!(
                     command,
                     PhoneCommand::Swipe { .. }
@@ -341,8 +332,12 @@ impl Goat2PhoneAdapter {
                         &target,
                         method,
                         open_bundle,
-                        require_fresh_boxes,
-                        allow_unlocked_home_escape,
+                        foreground::ForegroundCheck {
+                            require_fresh_secure_boxes: require_fresh_boxes,
+                            allow_unlocked_home_escape: leaves_app && !in_batch,
+                            leaves_app,
+                            live_only: false,
+                        },
                     )
                     .await
                 {
@@ -508,6 +503,38 @@ impl Goat2PhoneAdapter {
                     .sidecar
                     .act_with_foreground_bound(&target, &command, act_fg, expected_peer)
                     .await;
+                // The app in front changed between the check and the press, and nothing was sent.
+                // Home leaves the new one just as well once it is screened.
+                let result = if is_home(&command)
+                    && refused_as_foreground_changed(&result)
+                    && crate::input_budget::has_input_budget()
+                {
+                    let check = foreground::ForegroundCheck {
+                        allow_unlocked_home_escape: !in_batch,
+                        leaves_app: true,
+                        live_only: true,
+                        ..foreground::ForegroundCheck::default()
+                    };
+                    let live = match self
+                        .verify_sidecar_mutation_foreground_inner(&target, method, None, check)
+                        .await
+                    {
+                        Ok(live) => live,
+                        Err(refusal) => return refusal,
+                    };
+                    if self.privacy_curtain.is_active(&device_id) {
+                        return actions_surface::sidecar_refused(method, "privacy_curtain_active");
+                    }
+                    if !crate::input_budget::has_input_budget() {
+                        return crate::input_budget::deadline_exceeded_receipt(method);
+                    }
+                    let app = live.bundle.as_deref();
+                    self.sidecar
+                        .act_with_foreground_bound(&target, &command, app, live.expected_peer)
+                        .await
+                } else {
+                    result
+                };
                 let result = match &command {
                     PhoneCommand::OpenApp { bundle_id } => {
                         self.settle_open_app(
@@ -571,12 +598,7 @@ impl Goat2PhoneAdapter {
                     snapshot_id: None,
                     error_code: Some(leak.code.to_owned()),
                     nothing_sent: true,
-                    detail: json!({
-                        "method": "phone.observe",
-                        "reason": leak.reason,
-                        "privacyCurtainActive": true,
-                        "elements": [],
-                    }),
+                    detail: surface_reread::curtained_leak_detail(&leak, &receipt.detail),
                 };
             }
             let mut guard = parse_cached_observation(&receipt);
@@ -585,6 +607,31 @@ impl Goat2PhoneAdapter {
             self.record_observed_snapshot(&device_id, guard, observe_started_gen);
         }
         receipt
+    }
+}
+
+fn is_home(command: &PhoneCommand) -> bool {
+    matches!(command, PhoneCommand::Button { button } if button.trim().eq_ignore_ascii_case("home"))
+}
+
+/// The sidecar refused because another app came to the front, and says that nothing was sent.
+fn refused_as_foreground_changed(result: &Result<CommandReceipt, PhoneError>) -> bool {
+    const CODE: &str = "foreground_changed";
+    match result {
+        Ok(receipt) => {
+            receipt.verdict == CommandVerdict::Refused
+                && receipt.effect == ActionEffect::NotSent
+                && receipt.nothing_sent
+                && match receipt.error_code.as_deref() {
+                    Some("policy_denied") => {
+                        crate::refusal::extract_embedded_policy_subcode(&receipt.detail)
+                            == Some(CODE)
+                    }
+                    code => code == Some(CODE),
+                }
+        }
+        Err(PhoneError::PolicyDenied { code, .. }) => code == CODE,
+        Err(_) => false,
     }
 }
 

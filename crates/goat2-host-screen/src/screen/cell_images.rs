@@ -231,6 +231,14 @@ mod tests {
     }
 
     #[test]
+    fn every_observation_in_a_returned_array_keeps_its_picture() {
+        let returned = json!([{"imageRef": "a", "elements": []}, [{"imageRef": "b"}], "c"]);
+        let done = ScreenRunStatus::Completed;
+        let got = attached_images(&done, Some(&returned), None, held(), false);
+        assert_eq!(refs(&got), ["a", "b", "c"]);
+    }
+
+    #[test]
     fn emitted_refs_attach_beside_the_returned_ones() {
         let returned = json!({"shot": {"imageRef": "a"}});
         let emitted = json!(["b", "not-captured"]);
