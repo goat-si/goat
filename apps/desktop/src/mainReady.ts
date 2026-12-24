@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import { app, dialog, Menu, nativeImage, shell, Tray, type BrowserWindow } from "electron";
 import type { DesktopChannelIdentity } from "./app/desktopChannel.ts";
 import { registerDefaultProtocolClients } from "./app/deepLinks.ts";
@@ -7,7 +6,6 @@ import type { HostSupervisor } from "./hostSupervisor.ts";
 import {
   applyWindowsAppUserModelId,
   safeInstallDesktopTray,
-  syncWindowsStartMenuShortcutAumid,
 } from "./notifications/desktopPlatformIdentity.ts";
 import { MENU_ACTION_CHANNEL } from "./preview/mainChannels.ts";
 import { resetAppearanceFromMenu } from "./window/appearanceSafeMode.ts";
@@ -19,6 +17,7 @@ export function configurePreReadyDesktopIdentity(runtimeAppName: string, identit
     platform: process.platform,
     identity,
     setAppUserModelId: (id) => app.setAppUserModelId(id),
+    setToastActivatorCLSID: (id) => app.setToastActivatorCLSID(id),
   });
 }
 
@@ -273,17 +272,11 @@ export function installDesktopTraySafe(
     readonly log: (line: string) => void;
   },
 ): ReturnType<Subsystems["installDesktopTray"]> | undefined {
-  syncWindowsStartMenuShortcutAumid({
-    platform: process.platform,
-    isPackaged: app.isPackaged,
-    identity: input.identity,
-    execPath: process.execPath,
-    appDataDir: process.env.APPDATA,
-    existsSync,
-    readShortcutLink: (shortcutPath) => shell.readShortcutLink(shortcutPath),
-    writeShortcutLink: (shortcutPath, operation, options) => shell.writeShortcutLink(shortcutPath, operation, options),
-    log: input.log,
-  });
+  if (process.platform === "win32") {
+    void import("./notifications/windowsStartMenu.ts")
+      .then((m) => m.maintainWindowsStartMenu({ app, shell }, input.identity, input.log))
+      .catch((error: unknown) => input.log("start menu upkeep failed: " + String(error)));
+  }
   return (
     safeInstallDesktopTray(
       process.platform,

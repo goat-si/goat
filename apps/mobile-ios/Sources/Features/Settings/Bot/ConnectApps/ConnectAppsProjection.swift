@@ -23,7 +23,7 @@ enum ConnectAppsTopic: String, CaseIterable, Sendable {
 enum ConnectAppsAction: Equatable, Sendable {
     case connect, install, setUpClient, signInAgain, retry
     case reviewApproval, reviewAccess, confirmAI, turnOn
-    case openChannels, openSourceControl
+    case openChannels
     case addOnComputer, details
 }
 
@@ -98,7 +98,6 @@ struct ConnectAppsInput: Equatable, Sendable {
     var activity: [String: ConnectAppsActivity] = [:]
     var appsToConfirm: Set<String> = []
     var opensChannels = true
-    var opensSourceControl = true
 }
 
 struct ConnectAppsSection: Identifiable, Equatable, Sendable {
@@ -273,13 +272,12 @@ struct ConnectAppsProjection: Equatable, Sendable {
         let connected = input.builtIns.first { $0.platform == platform }?.connected ?? false
         let state: ConnectAppsState = connected ? .connected : .notConnected
         let reason = connected ? nil : unavailable(entry)
-        let opens = reason == nil && (platform == "github" ? input.opensSourceControl : input.opensChannels)
-        let open: ConnectAppsAction = platform == "github" ? .openSourceControl : .openChannels
+        let opens = reason == nil && input.opensChannels
         return ConnectApp(
             id: "channel:" + platform, name: name, brandID: platform, summary: entry?.summary ?? "", connector: nil,
             topic: topic(entry?.topic, brandID: platform), isFeatured: isFeatured(entry, in: input.catalog),
             isMacOnly: false, isChannel: true, signInMode: .unavailable, hostState: state, state: state,
-            action: opens ? open : .details, note: reason ?? (opens ? nil : .finishOnComputer)
+            action: opens ? .openChannels : .details, note: reason ?? (opens ? nil : .finishOnComputer)
         )
     }
 
@@ -299,8 +297,8 @@ struct ConnectAppsProjection: Equatable, Sendable {
         "linear": .developer, "github": .developer, "sentry": .developer, "supabase": .developer, "cloudflare": .developer,
         "figma": .design, "apple-apps": .device,
     ]
-    private static let localRecommended = ["google-calendar", "gmail", "notion", "slack", "google-drive", "github"]
-    private static let localFeatured: Set<String> = ["google-drive", "github", "linear", "figma", "slack", "telegram"]
+    private static let localRecommended = ["google-calendar", "gmail", "notion", "slack", "google-drive"]
+    private static let localFeatured: Set<String> = ["google-drive", "linear", "figma", "slack", "telegram"]
 
     /// A topic this version does not know stays under All.
     private static func topic(_ sent: String?, brandID: String) -> ConnectAppsTopic? {

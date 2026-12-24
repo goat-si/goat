@@ -675,7 +675,6 @@ export function ConnectorsHubSection({
           </div>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {channels.map((ch) => {
-              const isGithub = ch.platform === "github";
               const openTarget = () => {
                 if (onOpenChannel) {
                   onOpenChannel(ch.platform);
@@ -721,19 +720,11 @@ export function ConnectorsHubSection({
                       variant="outline"
                       className="h-7 max-w-[176px] shrink-0 overflow-hidden px-2.5 text-xs whitespace-nowrap"
                       data-connector-channel-open={ch.platform}
-                      aria-label={
-                        isGithub
-                          ? t("settings.connectors.openSourceControlSettings", {
-                              name: ch.displayName,
-                            })
-                          : t("settings.connectors.openChannelSettings", { name: ch.displayName })
-                      }
+                      aria-label={t("settings.connectors.openChannelSettings", { name: ch.displayName })}
                       onClick={openTarget}
                     >
                       <span className="truncate">
-                        {isGithub
-                          ? t("settings.connectors.openSourceControl")
-                          : t("settings.connectors.openChannels")}
+                        {t("settings.connectors.openChannels")}
                       </span>
                     </Button>
                   </div>

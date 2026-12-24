@@ -238,7 +238,6 @@
     <string name="b23_conn_oauth_state">State de OAuth</string>
     <string name="b23_conn_auth_code">Código de autorización</string>
     <string name="b23_conn_complete_sign_in">Completar inicio de sesión</string>
-    <string name="b23_conn_cta_source_control">Abrir control de código</string>
     <string name="b23_conn_cta_channels">Abrir canales</string>
     <string name="b23_conn_built_in">Incluido</string>
     <string name="b23_conn_not_connected">Sin conectar</string>

@@ -163,7 +163,6 @@ struct ConnectAppsSheet: View {
             guard let connector = app.connector else { return }
             Task { await model.toggle(connector) }
         case .openChannels: leave(for: .settingsChannels)
-        case .openSourceControl: leave(for: .settingsEnvironmentSourceControl)
         case .addOnComputer: page = .addOnComputer(app.id)
         case .reviewApproval, .reviewAccess, .details: page = .detail(app.id)
         }

@@ -108,7 +108,7 @@ final class ConnectAppsGoogleGateTests: XCTestCase {
             ConnectAppsProjection.make(ConnectAppsInput(connectors: connectors, builtIns: F.builtIns(), catalog: catalog)).apps.filter { !googleIDs.contains($0.brandID) }
         }
         let open = others(catalog(named, purges: true))
-        XCTAssertEqual(open.count, 11)
+        XCTAssertEqual(open.count, 10)
         for (what, catalog) in closed { XCTAssertEqual(others(catalog), open, what) }
     }
 

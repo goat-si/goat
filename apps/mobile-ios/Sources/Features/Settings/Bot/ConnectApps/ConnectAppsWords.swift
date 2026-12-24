@@ -66,7 +66,7 @@ enum ConnectAppsWords {
         }
         switch app.action {
         case .connect: return .actionSignIn
-        case .install, .openChannels, .openSourceControl: return .actionConnect
+        case .install, .openChannels: return .actionConnect
         case .setUpClient: return .actionSetUp
         case .signInAgain: return .actionSignInAgain
         case .retry: return .actionRetry
