@@ -34,7 +34,7 @@ function SessionRow({ row, active, onOpen }: { readonly row: CloudSessionRow; re
   return (
     <li className="list-none">
       <button type="button" data-cloud-session={session.id} data-lifecycle={session.lifecycle} aria-current={active ? "true" : undefined} onClick={onOpen}
-        className={"flex w-full min-w-0 cursor-pointer items-start gap-2 rounded-md px-2 py-1.5 text-left text-sidebar-foreground outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring" + (active ? " bg-sidebar-row-selected" : "")}>
+        className={"flex w-full min-w-0 cursor-pointer items-start gap-2 rounded-(--radius-row) px-2 py-1.5 text-left text-sidebar-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring" + (active ? " bg-sidebar-row-selected" : " hover:bg-sidebar-row-hover")}>
         <span className="mt-0.5 inline-flex size-3.5 shrink-0 items-center justify-center"><ProviderGlyph driver={driver} size={14} /></span>
         <span className="flex min-w-0 flex-1 flex-col">
           <span dir="auto" className="truncate text-[13px] leading-[18px]">{session.title || t("cloudAgents.session.untitled", { provider: label })}</span>
@@ -69,10 +69,10 @@ export function CloudSessionsSection({ client }: { readonly client: HostClient }
       {open ? (
         <div className="flex min-h-0 flex-col">
           {providers.length > 1 ? (
-            <div role="group" aria-label={t("cloudAgents.sidebar.filter")} className="flex flex-wrap gap-1 px-2 pb-1">
+            <div role="group" aria-label={t("cloudAgents.sidebar.filter")} className="goat2-segmented mb-1 flex-wrap self-start">
               {[null, ...providers].map((id) => (
                 <button key={id ?? "all"} type="button" aria-pressed={filter === id} data-cloud-filter={id ?? "all"} onClick={() => { setProvider(id); setCount(PAGE); }}
-                  className="cursor-pointer rounded-sm px-1.5 text-sidebar-muted-foreground text-xs leading-5 outline-none hover:bg-sidebar-row-hover aria-pressed:bg-sidebar-row-selected aria-pressed:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring">
+                  className="goat2-segment">
                   {id === null ? t("cloudAgents.sidebar.all") : cloudProviderMeta(id).label}
                 </button>
               ))}
@@ -85,7 +85,7 @@ export function CloudSessionsSection({ client }: { readonly client: HostClient }
             ))}
             {shown.length > count ? (
               <li className="list-none">
-                <button type="button" onClick={() => setCount(count + PAGE)} className="flex h-7 w-full cursor-pointer items-center rounded-md px-2 text-left text-sidebar-muted-foreground text-xs outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+                <button type="button" onClick={() => setCount(count + PAGE)} className="flex h-7 w-full cursor-pointer items-center rounded-lg px-2 text-left text-sidebar-muted-foreground text-xs outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
                   {t("cloudAgents.sidebar.more", { count: Math.min(PAGE, shown.length - count) })}
                 </button>
               </li>
