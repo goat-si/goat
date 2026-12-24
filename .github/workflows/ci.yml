@@ -255,6 +255,39 @@ jobs:
       - name: Run Rust tests (${{ matrix.shard }})
         run: scripts/ci-rust-tests.sh "${{ matrix.shard }}"
 
+  # The Vault fence on Linux needs unprivileged user namespaces, which the lidge box refuses
+  # (kernel.apparmor_restrict_unprivileged_userns=1). There its tests only check the refusal. This job runs on a hosted
+  # runner, allows namespaces for this one machine, and fails when a fenced program could not be started.
+  linux-vault-fence:
+    name: Linux Vault fence
+    # Full suite only (see the CI policy at the top).
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.lane == 'full' || inputs.lane == 'rust') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      GOAT2_REQUIRE_USERNS: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
+        with:
+          toolchain: "1.95"
+
+      - name: Allow unprivileged user namespaces
+        run: |
+          uname -r
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
+      - name: Run the fence tests
+        run: |
+          cargo test --locked --no-fail-fast -p goat2-sandbox --lib vault_fence
+          cargo test --locked --no-fail-fast -p goat2-sandbox --test vault_fence --test vault_fence_stdio
+
   rust:
     name: Rust
     needs: [rust-lint, rust-tests]

@@ -40,6 +40,8 @@ fn plan() -> FencePlan {
         denied: vec![data.join("secrets"), data.join("settings.json")],
         host_program: "/Users/a/apps/goat/goat2-host".into(),
         denied_loopback_ports: vec![4100, 4101],
+        startup: vec!["/Users/a/.zshrc".into(), "/Users/a/.ssh/config".into()],
+        startup_parents: vec!["/Users/a/.ssh".into()],
     }
 }
 
@@ -78,7 +80,7 @@ fn the_last_matching_rule_hides_everything_but_the_visible_folders() {
     let profile = compile_vault_fence_profile(&plan()).unwrap();
     assert!(profile.starts_with("(version 1)\n(allow default)\n"));
     for (operation, path, expected) in [
-        ("file-read-data", "/Users/a/.zshrc", "allow"),
+        ("file-read-data", "/Users/a/.zprofile", "allow"),
         ("file-read-data", "/Users/a/.goat2", "deny"),
         ("file-read-metadata", "/Users/a/.goat2", "allow"),
         ("file-read-data", "/Users/a/.goat2/settings.json", "deny"),
@@ -223,4 +225,42 @@ fn a_linked_data_folder_is_denied_under_both_names_and_odd_paths_cannot_add_rule
     assert!(profile.contains(r#"(subpath "/x\"))(allow default)")"#));
     quoted.denied = vec!["/x\n(allow default)".into()];
     assert!(compile_vault_fence_profile(&quoted).is_err());
+}
+
+/// The agent inherits GOAT's permission to control this Mac, so the profile has to close each way to use it.
+#[test]
+fn other_programs_get_no_input_from_the_agent() {
+    let profile = compile_vault_fence_profile(&plan()).unwrap();
+    for rule in [
+        "(deny hid-control)",
+        "(deny mach-lookup (local-name \"com.apple.axserver\"))",
+        "(deny mach-lookup (global-name-prefix \"com.apple.iphone.axserver\"))",
+        "(deny mach-lookup (global-name \"com.apple.windowserver.active\"))",
+    ] {
+        assert!(profile.lines().any(|line| line == rule), "{rule}");
+    }
+}
+
+#[test]
+fn startup_files_cannot_be_changed_created_or_moved_into_place() {
+    let profile = compile_vault_fence_profile(&plan()).unwrap();
+    for (operation, path, expected) in [
+        ("file-read-data", "/Users/a/.zshrc", "allow"),
+        ("file-write-data", "/Users/a/.zshrc", "deny"),
+        ("file-write-create", "/Users/a/.zshrc", "deny"),
+        ("file-write-unlink", "/Users/a/.zshrc", "deny"),
+        ("file-link", "/Users/a/.zshrc", "deny"),
+        ("file-write-create", "/Users/a/.ssh/config", "deny"),
+        ("file-write-create", "/Users/a/.ssh", "deny"),
+        ("file-write-create", "/Users/a/.ssh/known_hosts", "allow"),
+        ("file-write-create", "/Users/a/project", "allow"),
+        // The folder on the way there.
+        ("file-write-unlink", "/Users/a", "deny"),
+    ] {
+        assert_eq!(
+            decision(&profile, operation, path),
+            expected,
+            "{operation} {path}"
+        );
+    }
 }

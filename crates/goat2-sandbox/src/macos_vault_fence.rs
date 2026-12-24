@@ -26,6 +26,19 @@ const DENIED_SERVICES: &[&str] = &[
 /// so each needs its own rule.
 const DENIED_STARTS: &[&str] = &["job-creation", "lsopen", "appleevent-send"];
 
+/// Ways to press keys and buttons in other programs. The agent runs in GOAT's name, so a permission a person gave GOAT
+/// for this counts for the agent too. A program that receives input checks only that permission, never the sender's
+/// profile, so the sender must not get as far as sending.
+///
+/// The Accessibility API finds a program by a name of its own for each process, which makes it a local name. Posted
+/// events go through the window server. Without it an agent cannot show windows or take screenshots either.
+const DENIED_INPUT: &[&str] = &[
+    "hid-control",
+    "mach-lookup (local-name \"com.apple.axserver\")",
+    "mach-lookup (global-name-prefix \"com.apple.iphone.axserver\")",
+    "mach-lookup (global-name \"com.apple.windowserver.active\")",
+];
+
 /// Looking into other processes and getting control of them. A program and what it started stay visible to
 /// each other.
 const OWN_PROCESSES_ONLY: &[&str] = &[
@@ -97,6 +110,15 @@ pub fn compile_vault_fence_profile(plan: &FencePlan) -> Result<String, SandboxEr
             rule("deny", operation, "subpath", path)?;
         }
     }
+    for path in &plan.startup {
+        for operation in ["file-write*", "file-link"] {
+            rule("deny", operation, "subpath", path)?;
+        }
+        pinned.extend(folders_above(path));
+    }
+    for path in &plan.startup_parents {
+        rule("deny", "file-write-create", "literal", path)?;
+    }
     // A data folder given as a link: whoever replaces the link or a folder above it decides what the next
     // session hides.
     for (given, _) in &plan.aliases {
@@ -111,7 +133,7 @@ pub fn compile_vault_fence_profile(plan: &FencePlan) -> Result<String, SandboxEr
     for service in DENIED_SERVICES {
         out.push_str(&format!("(deny mach-lookup (global-name \"{service}\"))\n"));
     }
-    for operation in DENIED_STARTS {
+    for operation in DENIED_STARTS.iter().chain(DENIED_INPUT) {
         out.push_str(&format!("(deny {operation})\n"));
     }
     for operation in OWN_PROCESSES_ONLY {

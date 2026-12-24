@@ -76,6 +76,13 @@ pub fn build_vault_fence_seccomp(arch: SeccompArch) -> SeccompFilterPlan {
 #[cfg(target_os = "linux")]
 #[path = "vault_fence_enter.rs"]
 mod enter;
+// Only Linux has these mounts. The rest of the module is about bytes and paths, so every Unix builds and tests it.
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[path = "vault_fence_mounts.rs"]
+mod mounts;
+#[cfg(target_os = "linux")]
+pub(crate) use enter::scopes_abstract_sockets;
 #[cfg(target_os = "linux")]
 pub use enter::{enter_vault_fence, hide_launcher_from_other_processes};
 

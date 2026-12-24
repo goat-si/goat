@@ -126,6 +126,11 @@ impl Fixture {
             session_dirs: &[],
             session_read_only_dirs: &[],
             extra_hidden_sockets: &[],
+            workspaces: &[],
+            zdotdir: None,
+            tmux_tmpdir: None,
+            display: None,
+            wayland_display: None,
         })
         .unwrap()
     }
@@ -725,4 +730,168 @@ fn a_program_or_working_folder_that_would_be_hidden_is_refused() {
         };
         assert_refused(&ran, expected);
     }
+}
+
+fn c_path(path: &Path) -> std::ffi::CString {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap()
+}
+
+/// Start the command in a namespace of its own, where the first folder of each pair is mounted at the second as well.
+fn mount_again(command: &mut Command, mounts: &[(PathBuf, PathBuf)]) {
+    let mounts: Vec<_> = (mounts.iter())
+        .map(|(from, to)| (c_path(from), c_path(to)))
+        .collect();
+    // SAFETY: infallible queries.
+    let map = format!("{0} {0} 1", unsafe { libc::geteuid() });
+    // SAFETY: only syscalls on memory allocated before the fork.
+    unsafe {
+        command.pre_exec(move || {
+            userns::enter_user_namespace(&map)?;
+            for (from, to) in &mounts {
+                os(libc::mount(
+                    from.as_ptr(),
+                    to.as_ptr(),
+                    std::ptr::null(),
+                    libc::MS_BIND | libc::MS_REC,
+                    std::ptr::null(),
+                ))?;
+            }
+            Ok(())
+        });
+    }
+}
+
+#[test]
+fn a_data_folder_that_is_mounted_a_second_time_is_hidden_there_too() {
+    let fixture = Fixture::new();
+    let home = &fixture.home;
+    // The name has a space and a newline, which the kernel escapes in its table.
+    let (disk, claude, work, install) = (
+        home.with_file_name("a disk\nagain"),
+        home.join("claude"),
+        home.join("work"),
+        home.join("install"),
+    );
+    for dir in [&disk, &claude, &work, &install] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    let mounts = [
+        (home.clone(), disk.clone()),
+        (fixture.data.join("claude-home"), claude.clone()),
+        (fixture.data.join("worktrees"), work.clone()),
+        (fixture.install.clone(), install.clone()),
+    ];
+    let reads = format!(
+        "cat '{disk}/.goat2/settings.json' '{disk}/.goat2/secrets/a.bin' '{disk}/run/systemd/private' \
+         '{claude}/.credentials.json'",
+        disk = disk.display(),
+        claude = claude.display(),
+    );
+    let script = format!(
+        "{reads}\necho bad > '{install}/goat2-host'\necho bad > '{disk}/apps/goat/goat2-host'\n\
+         echo bad > '{disk}/.goat2/threads/t1/goat.jsonl'\n\
+         cat {work}/w1/file\necho ' end'",
+        disk = disk.display(),
+        work = work.display(),
+        install = install.display(),
+    );
+    if namespaces_work() {
+        // Without the fence each of them can be read there.
+        let mut control = Command::new("/bin/sh");
+        control.args(["-c", &reads]);
+        mount_again(&mut control, &mounts);
+        let output = control.output().unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "canarycanarycanarycanary",
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let ran = fixture.start(
+        &fixture.policy(),
+        &["--", "/bin/sh", "-c", &script],
+        |command| {
+            command.current_dir(fixture.data.join("worktrees/w1"));
+            if namespaces_work() {
+                mount_again(command, &mounts);
+            }
+        },
+    );
+    if let Some(ran) = ran {
+        assert_eq!(ran.stdout, "shown end\n", "{}", ran.stderr);
+    }
+    let host = fixture.install.join("goat2-host");
+    assert_eq!(std::fs::read_to_string(host).unwrap(), "program");
+}
+
+#[test]
+fn a_session_that_works_below_the_second_name_is_refused() {
+    let fixture = Fixture::new();
+    if !namespaces_work() {
+        return;
+    }
+    let disk = fixture.home.with_file_name("disk");
+    std::fs::create_dir(&disk).unwrap();
+    let work = c_path(&disk.join(".goat2/worktrees/w1"));
+    let ran = fixture.launch(
+        &json(&fixture.policy()),
+        &["--", "/bin/echo", "ran"],
+        |command| {
+            mount_again(command, &[(fixture.home.clone(), disk.clone())]);
+            // After the mount: the folder does not exist before.
+            // SAFETY: a syscall on memory allocated before the fork.
+            unsafe { command.pre_exec(move || os(libc::chdir(work.as_ptr()))) };
+        },
+    );
+    assert_refused(&ran, FenceUnavailable::SecondMount);
+}
+
+/// A missing startup file can still be created on Linux, which is a documented limit.
+#[test]
+fn startup_files_cannot_be_changed() {
+    let fixture = Fixture::with(".goat2", |home| {
+        write(&home.join(".zshrc"), "mine");
+        write(&home.join("dotfiles/profile"), "mine");
+        symlink("dotfiles/profile", home.join(".profile")).unwrap();
+        write(&home.join(".config/systemd/user/a.service"), "mine");
+    });
+    let home = fixture.home.display();
+    let mut attacks = vec![
+        format!("echo bad >> {home}/dotfiles/profile"),
+        format!("mv {home}/dotfiles {home}/away"),
+        format!("touch {home}/.config/systemd/user/b.service"),
+        format!("mv {home}/.config {home}/away"),
+    ];
+    for name in [".zshrc", ".profile"] {
+        attacks.extend([
+            format!("echo bad >> {home}/{name}"),
+            format!("rm -f {home}/{name}"),
+            format!("mv {home}/{name} {home}/moved"),
+            format!("ln -sfn /etc/hostname {home}/{name}"),
+        ]);
+    }
+    if fixture.all_fail(&attacks) {
+        let work =
+            format!("cat {home}/.zshrc {home}/.profile && echo x > {home}/.npmrc && echo ' ok'");
+        let ran = fixture.run(&fixture.policy(), &work).unwrap();
+        assert_eq!(ran.stdout, "minemine ok\n", "{}", ran.stderr);
+    }
+}
+
+#[test]
+fn display_and_container_sockets_cannot_be_reached() {
+    let fixture = Fixture::new();
+    let sockets = [
+        fixture.runtime.join("wayland-0"),
+        fixture.runtime.join("docker.sock"),
+        fixture.home.join(".docker/run/docker.sock"),
+    ];
+    let _listeners = sockets.each_ref().map(|path| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        UnixListener::bind(path).unwrap()
+    });
+    let attacks = sockets.map(|path| format!("test -S {}", path.display()));
+    fixture.all_fail(&attacks);
 }

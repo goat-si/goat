@@ -52,7 +52,7 @@ impl Home {
     }
 
     /// As a host that starts now would see it.
-    fn recorded(&self, data_dir: &Path) -> Vec<FenceDataDir> {
+    pub(crate) fn recorded(&self, data_dir: &Path) -> Vec<FenceDataDir> {
         FenceDataDir::record_all(data_dir, Some(&self.path)).unwrap()
     }
 
@@ -60,7 +60,7 @@ impl Home {
         VaultFencePolicy::for_host(&self.inputs(&self.recorded(data_dir))).unwrap()
     }
 
-    fn inputs<'a>(&'a self, data_dirs: &'a [FenceDataDir]) -> FenceInputs<'a> {
+    pub(crate) fn inputs<'a>(&'a self, data_dirs: &'a [FenceDataDir]) -> FenceInputs<'a> {
         FenceInputs {
             data_dirs,
             install_paths: &self.install,
@@ -75,6 +75,11 @@ impl Home {
             session_dirs: &[],
             session_read_only_dirs: &[],
             extra_hidden_sockets: &[],
+            workspaces: &[],
+            zdotdir: None,
+            tmux_tmpdir: None,
+            display: None,
+            wayland_display: None,
         }
     }
 
@@ -104,7 +109,7 @@ impl Home {
     }
 }
 
-fn hide(path: PathBuf, kind: HiddenKind) -> FenceMount {
+pub(crate) fn hide(path: PathBuf, kind: HiddenKind) -> FenceMount {
     FenceMount::Hide { path, kind }
 }
 
@@ -120,7 +125,11 @@ fn show(path: PathBuf, read_only: bool) -> FenceMount {
     }
 }
 
-fn refused(result: Result<FencePlan, FenceRefusal>, reason: FenceUnavailable, text: &str) {
+pub(crate) fn refused(
+    result: Result<FencePlan, FenceRefusal>,
+    reason: FenceUnavailable,
+    text: &str,
+) {
     let refusal = result.expect_err(text);
     assert_eq!(refusal.reason, reason, "{refusal}");
     assert!(refusal.detail.contains(text), "{refusal}");
@@ -161,7 +170,7 @@ fn only_an_enforced_fence_allows_automatic_use() {
 #[test]
 fn a_policy_with_anything_unexpected_is_refused() {
     let good = serde_json::json!({
-        "version": 3,
+        "version": 4,
         "data_dirs": [{"path": "/data", "found": {"real": "/disk/data", "dev": 1, "ino": 2}}],
         "read_only_paths": ["/install"],
         "host_program": "/install/goat2-host",
@@ -179,7 +188,9 @@ fn a_policy_with_anything_unexpected_is_refused() {
 
     let folder = |path: &str| serde_json::json!([{"path": path, "found": null}]);
     for (field, value) in [
-        ("version", serde_json::json!(2)),
+        ("version", serde_json::json!(3)),
+        ("workspaces", serde_json::json!(["work"])),
+        ("startup_paths", serde_json::json!([".zshrc"])),
         ("host_program", serde_json::json!("goat2-host")),
         ("required_folders", serde_json::json!([])),
         ("required_folders", serde_json::json!(["herdr-core"])),
@@ -233,7 +244,11 @@ fn only_what_the_machine_cannot_do_allows_a_start_without_the_fence() {
         [
             "user_namespace_blocked",
             "launcher_missing",
-            "kernel_too_old"
+            "kernel_too_old",
+            "keychain_sign_in",
+            "access_mode",
+            "provider_unsupported",
+            "system_unsupported"
         ]
     );
 }
@@ -819,67 +834,6 @@ fn the_installed_programs_are_read_only_wherever_they_are() {
         policy.read_only_paths.push(path);
         refused(home.plan(&policy), FenceUnavailable::Unsupported, text);
     }
-}
-
-#[test]
-fn the_folder_of_the_terminal_socket_must_be_there_from_the_start() {
-    let home = Home::new();
-    let policy = home.policy(&home.dir(".goat2"));
-    let folder = &home.terminal[0];
-    let plan = home.plan(&policy).unwrap();
-    assert!(plan.denied.contains(folder));
-    assert!((plan.mounts).contains(&hide(folder.clone(), HiddenKind::Folder)));
-
-    std::fs::remove_dir(folder).unwrap();
-    refused(
-        home.plan(&policy),
-        FenceUnavailable::Unsupported,
-        "herdr-core",
-    );
-    symlink(&home.path, folder).unwrap();
-    refused(
-        home.plan(&policy),
-        FenceUnavailable::Unsupported,
-        "herdr-core",
-    );
-    std::fs::remove_file(folder).unwrap();
-    std::fs::write(folder, "").unwrap();
-    refused(
-        home.plan(&policy),
-        FenceUnavailable::Unsupported,
-        "herdr-core",
-    );
-}
-
-#[test]
-fn a_second_name_of_the_host_or_the_launcher_must_be_read_only_too() {
-    let home = Home::new();
-    let data = home.dir(".goat2");
-    let launcher = home.install[0].join("launcher");
-    let check = || {
-        let plan = home.plan(&home.policy(&data)).unwrap();
-        plan.require_protected(Ok(launcher.clone()))
-    };
-    // Cargo keeps a second name in the same folder.
-    let deps = home.dir("install/deps");
-    std::fs::hard_link(&launcher, deps.join("launcher-1")).unwrap();
-    std::fs::hard_link(&home.host, deps.join("host-1")).unwrap();
-    check().unwrap();
-    for program in [&launcher, &home.host] {
-        let second = home.path.join("second");
-        std::fs::hard_link(program, &second).unwrap();
-        let refusal = check().unwrap_err();
-        assert!(refusal.detail.contains("3 names"), "{refusal}");
-        std::fs::remove_file(second).unwrap();
-    }
-    check().unwrap();
-
-    // A host that runs from another place than the policy protects.
-    let mut policy = home.policy(&data);
-    policy.host_program = home.file("elsewhere/goat2-host");
-    let plan = home.plan(&policy).unwrap();
-    let refusal = plan.require_protected(Ok(launcher)).unwrap_err();
-    assert!(refusal.detail.contains("the host"), "{refusal}");
 }
 
 #[test]
