@@ -172,6 +172,7 @@ impl EngineSession for AcpSession {
             Ok((blocks, _)) => blocks,
             Err(reason) => return SteerResult::Declined { reason },
         };
+        let replay_id = shared.flavor.prompt_replay_id(&inputs);
         let transcript_baseline = if shared.transcript_settlement.is_some() {
             let flavor = Arc::clone(&shared.flavor);
             let session_id = shared.session_id();
@@ -253,7 +254,14 @@ impl EngineSession for AcpSession {
         // P0-01.8: a steer carries no GOAT memory (no preamble, and the host appends recall
         // only to a turn start's input), so it is written ungated.
         match shared
-            .send_prompt(turn_id.to_owned(), prompt_seq, blocks, None, None)
+            .send_prompt(
+                turn_id.to_owned(),
+                prompt_seq,
+                blocks,
+                None,
+                None,
+                replay_id,
+            )
             .await
         {
             Ok(()) => {

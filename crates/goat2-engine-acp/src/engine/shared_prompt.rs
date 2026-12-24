@@ -310,6 +310,7 @@ impl Shared {
     /// With a gate (P0-01.8: the prompt carries the session's preamble or recalled memory) the
     /// prompt is written only under a permit of it, and this waits for the writer's verdict: a
     /// refused prompt is never written ([PromptNotSent::Refused]) and its answer is never awaited.
+    /// `replay_id` is the message's [AcpFlavor::prompt_replay_id].
     pub(super) async fn send_prompt(
         self: &Arc<Self>,
         turn_id: String,
@@ -317,6 +318,7 @@ impl Shared {
         blocks: Vec<ContentBlock>,
         gate: Option<Arc<dyn SendGate>>,
         run_id: Option<goat2_contracts::RunId>,
+        replay_id: Option<String>,
     ) -> Result<(), PromptNotSent> {
         let failed = |e: &dyn std::fmt::Display| PromptNotSent::Failed(e.to_string());
         let conn = self.conn().map_err(|e| failed(&e))?.clone();
@@ -481,6 +483,10 @@ impl Shared {
                     let refused_sign_in = sign_in_message.is_some();
                     let formatted = sign_in_message
                         .or_else(|| {
+                            let id = replay_id.as_deref()?;
+                            shared.flavor.replayed_prompt_message(&prompt_error, id)
+                        })
+                        .or_else(|| {
                             shared
                                 .flavor
                                 .format_prompt_error_override(&prompt_error, &shared.extra_secrets)
@@ -526,6 +532,9 @@ impl Shared {
                             let session_id = shared.session_id();
                             if !session_id.is_empty() {
                                 shared.flavor.retire_session(&session_id);
+                            }
+                            if let Some(id) = &replay_id {
+                                shared.flavor.prompt_retired(&prompt_error, id);
                             }
                         }
                         if restart {

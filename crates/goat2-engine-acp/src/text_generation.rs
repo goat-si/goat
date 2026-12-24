@@ -7,14 +7,14 @@
 //! - Permission requests are immediately cancelled, elicitations declined, and client filesystem /
 //!   terminal / extension tool requests refused with `-32601` (`text_generation` mode in
 //!   `Shared::on_request`).
-//! - Calls `session/delete` (when advertised) and `shutdown` on completion.
+//! - Calls `session/delete` (when advertised) and `shutdown` on completion, then removes what an agent
+//!   without `session/delete` left on disk for the session ([crate::disposable]).
 //! - Dropping the future immediately kills the agent's process group (`AcpSession::kill_now`) and
-//!   deletes the temporary working directory.
+//!   deletes the temporary working directory; the session's files go in the background.
 //! - Errors are fixed text only: never quote the prompt, raw model output, stderr, credentials,
 //!   `cwd`, or home paths.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use goat2_contracts::{
@@ -27,6 +27,7 @@ use goat2_engine_api::{
 };
 use serde_json::Value;
 
+use crate::disposable::DisposableOwner;
 use crate::engine::{AcpEngineFactory, AcpSession};
 
 /// Cap streamed output to match v1 `AntigravityTextGeneration.ts` `MAX_OUTPUT_CHARS` (128 KiB).
@@ -37,17 +38,8 @@ const DELETE_SESSION_TIMEOUT: Duration = Duration::from_secs(5);
 struct Scratch(PathBuf);
 
 impl Scratch {
-    fn create() -> std::io::Result<Self> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        use std::hash::{BuildHasher, Hasher};
-        let mut random = std::collections::hash_map::RandomState::new().build_hasher();
-        random.write_u64(NEXT.fetch_add(1, Ordering::Relaxed));
-        let name = format!(
-            "goat2-acp-text-{}-{:016x}",
-            std::process::id(),
-            random.finish()
-        );
-        let dir = std::env::temp_dir().join(name);
+    fn create(owner: &DisposableOwner) -> std::io::Result<Self> {
+        let dir = std::env::temp_dir().join(format!("goat2-acp-text-{}", owner.token()));
         #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
@@ -70,13 +62,15 @@ impl Drop for Scratch {
 /// process group if graceful shutdown has not completed yet.
 struct KillOnDrop {
     session: AcpSession,
+    owner: DisposableOwner,
     armed: bool,
 }
 
 impl KillOnDrop {
-    fn new(session: AcpSession) -> Self {
+    fn new(session: AcpSession, owner: DisposableOwner) -> Self {
         Self {
             session,
+            owner,
             armed: true,
         }
     }
@@ -85,7 +79,7 @@ impl KillOnDrop {
 impl Drop for KillOnDrop {
     fn drop(&mut self) {
         if self.armed {
-            self.session.kill_now();
+            self.session.abandon_disposable(&self.owner);
         }
     }
 }
@@ -225,7 +219,8 @@ async fn run(
     request: TextGenerationRequest,
     label: &'static str,
 ) -> Result<Value, EngineError> {
-    let scratch = Scratch::create().map_err(|_| {
+    let owner = DisposableOwner::new();
+    let scratch = Scratch::create(&owner).map_err(|_| {
         EngineError::StartFailed(format!(
             "Failed to create temporary directory for {label} text generation."
         ))
@@ -291,7 +286,8 @@ async fn run(
         .await
         .map_err(|err| classify_start_error(err, label))?;
 
-    let guard = KillOnDrop::new(started.session);
+    let guard = KillOnDrop::new(started.session, owner);
+    guard.session.mark_disposable(&guard.owner).await;
     let mut events = started.events;
 
     let prompt_with_schema = format_prompt_with_schema(&request.prompt, &request.output_schema);
@@ -453,7 +449,7 @@ async fn teardown(mut guard: KillOnDrop) {
     // Keep `KillOnDrop` armed across `delete_session` and `shutdown` so cancellation or
     // timeout during teardown still kills the live ACP process group on drop.
     let _ = guard.session.delete_session(DELETE_SESSION_TIMEOUT).await;
-    guard.session.shutdown().await;
+    guard.session.end_disposable(&guard.owner).await;
     guard.armed = false;
 }
 

@@ -642,6 +642,29 @@ pub trait AcpFlavor: Send + Sync + 'static {
     /// The session was made for one answer (a title, a model check) and is over. An agent that keeps
     /// its sessions on disk and cannot delete one records here that it is GOAT's to remove. Blocking.
     fn session_was_one_off(&self, _session_id: &str) {}
+    /// `session/new` just made `session_id` for one answer; it is `owner`'s. Blocking.
+    fn disposable_session_opened(
+        &self,
+        _session_id: &str,
+        _owner: &crate::disposable::DisposableOwner,
+    ) {
+    }
+    /// That session's agent has ended: remove what it left on disk, when it is `owner`'s. Blocking.
+    fn disposable_session_ended(
+        &self,
+        _session_id: &str,
+        _owner: &crate::disposable::DisposableOwner,
+    ) {
+    }
+    /// Before a fork of `session_id` on this flavor's account: make a session of another account
+    /// readable for it. What comes back is dropped when the fork has ended. An error says why the agent
+    /// cannot fork it, without paths. Blocking.
+    fn import_fork_source(
+        &self,
+        _session_id: &str,
+    ) -> Result<Option<Box<dyn std::any::Any + Send>>, &'static str> {
+        Ok(None)
+    }
     /// Remove one session from the agent's own store ([goat2_engine_api::EngineFactory::remove_session]).
     /// Blocking.
     fn remove_session(
@@ -1105,6 +1128,16 @@ pub trait AcpFlavor: Send + Sync + 'static {
     /// Record `session_id` as retired so subsequent handshakes open a fresh session instead of
     /// resuming the poisoned history.
     fn retire_session(&self, _session_id: &str) {}
+    /// An id that is the same each time a message is sent. None: the agent has no use for one.
+    fn prompt_replay_id(&self, _inputs: &[goat2_engine_api::EngineInput]) -> Option<String> {
+        None
+    }
+    /// The message for a prompt that failed the same way before, in a session retired for it.
+    fn replayed_prompt_message(&self, _error: &PromptError, _replay_id: &str) -> Option<String> {
+        None
+    }
+    /// The session was retired after `error` answered the prompt `replay_id`.
+    fn prompt_retired(&self, _error: &PromptError, _replay_id: &str) {}
     /// True if `session_id` was retired and must not be resumed via `session/resume` or
     /// `session/load`.
     fn is_session_retired(&self, _session_id: &str) -> bool {
