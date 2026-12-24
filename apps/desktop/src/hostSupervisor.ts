@@ -575,6 +575,7 @@ export class HostSupervisor {
     const result = await stopHostForUpdate({
       options: this.#opts, ownerId: this.#ownerId, target: `goat2-v${targetVersion}`, force,
       attachedPid: this.#attachedPid,
+      looking: () => this.#looking,
       // A host still starting runs nothing, and the quit ends it.
       owned: child?.pid && this.#state.phase === "ready" ? { pid: child.pid, token: this.#state.token } : null,
       stillOurs: () => this.#child === child && !this.#stopping && !this.#restartInProgress && !this.#detaching,

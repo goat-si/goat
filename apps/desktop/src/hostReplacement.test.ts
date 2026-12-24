@@ -46,12 +46,13 @@ async function staleHost(hostEnv: Record<string, string> = {}, busy = "2", optio
   const pid = old.pid!;
   cleanups.push(() => { if (alive(pid)) process.kill(pid, "SIGKILL"); });
   await until(() => readHostRecord(dataDir)?.pid === pid);
-  const supervisor = new HostSupervisor({
+  const app = () => new HostSupervisor({
     command: process.execPath, args: [FAKE_HOST], dataDir, expectedVersion: NEW, autoReplaceOwnerId: "install-a",
     env: cleanHostTestEnv({ GOAT2_DATA_DIR: dataDir, GOAT2_HOST_PORT: "0", GOAT2_APP_OWNER_ID: "install-a", FAKE_HOST_VERSION: NEW, FAKE_HOST_PIDS: pids }),
     healthUrl: (announce) => `http://127.0.0.1:${announce.port}/health`,
     healthIntervalMs: 20, stopGraceMs: 300, attachWatchMs: 50, blockedRetryMs: 50, idleRetryMs: 50, ...options,
   });
+  const supervisor = app();
   cleanups.push(() => supervisor.stop());
   supervisor.start();
   await until(() => supervisor.state.mode === "attached" && supervisor.state.phase === "ready");
@@ -63,7 +64,7 @@ async function staleHost(hostEnv: Record<string, string> = {}, busy = "2", optio
     assert.equal(response.status, 200);
   };
   return {
-    supervisor, pid, busyFile, release,
+    supervisor, app, pid, busyFile, release,
     stopped: () => existsSync(stopLog),
     spawned: () => (existsSync(pids) ? readFileSync(pids, "utf8").split("\n").filter((line) => line.startsWith("host ")).length : 0),
   };
@@ -148,6 +149,25 @@ test("a full update stops an idle attached host", async () => {
   assert.equal(h.supervisor.state.phase, "stopped");
 });
 
+test("a host that is still being looked up is asked, never taken for no host", async () => {
+  const h = await staleHost();
+  const other = h.app();
+  cleanups.push(() => other.stop());
+  other.start();
+  assert.equal(other.state.mode, null, "nothing is attached yet");
+  assert.deepEqual(await other.stopForUpdate("1.3.0", false), { kind: "busy", busyThreads: 2 });
+  assert.equal(alive(h.pid), true);
+});
+
+test("an idle host newer than the update does not hold the app back", async () => {
+  const h = await staleHost({ FAKE_HOST_VERSION: "goat2-v1.8.0" });
+  assert.deepEqual(await h.supervisor.stopForUpdate("1.3.0", false), { kind: "busy", busyThreads: 2 });
+  writeFileSync(h.busyFile, "0");
+  assert.equal((await h.supervisor.stopForUpdate("1.3.0", false)).kind, "none");
+  assert.equal(alive(h.pid), true);
+  assert.equal(h.stopped(), false);
+});
+
 test("a stop whose reply is lost counts once the host is ending", async () => {
   const h = await staleHost({ FAKE_HOST_STOP_REPLY_LOST: "1" });
   assert.equal((await h.supervisor.stopForUpdate("1.3.0", true)).kind, "stopped");
@@ -199,6 +219,19 @@ test("a forced update stops an owned host whose release reply was lost", async (
   assert.equal((await supervisor.stopForUpdate("1.3.0", true)).kind, "stopped");
   await supervisor.stop();
   assert.equal(alive(record.pid), false);
+});
+
+test("a forced update leaves a host alone that became a background service", async () => {
+  const { supervisor, dataDir } = await ownedHost();
+  supervisor.start();
+  await until(() => supervisor.state.phase === "ready");
+  const file = join(dataDir, "host.json");
+  const { pid } = readHostRecord(dataDir)!;
+  // Quitting leaves a background service running as well, so the test ends it.
+  cleanups.push(() => { if (alive(pid)) process.kill(pid, "SIGKILL"); });
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), owner: "service" }));
+  assert.equal((await supervisor.stopForUpdate("1.3.0", true)).kind, "refused");
+  assert.equal(alive(pid), true);
 });
 
 test("an owned host stopped for an update that failed comes back without counting as a crash", async () => {

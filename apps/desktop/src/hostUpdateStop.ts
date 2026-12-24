@@ -12,6 +12,8 @@ export interface UpdateStopRequest {
   readonly target: string;
   readonly force: boolean;
   readonly attachedPid: () => number | null;
+  /** A lookup for a running host is under way: not attached now does not mean that none runs. */
+  readonly looking: () => boolean;
   /** The ready host this app started, or null. */
   readonly owned: { readonly pid: number; readonly token: string | null } | null;
   readonly stillOurs: () => boolean;
@@ -22,6 +24,8 @@ export interface UpdateStopRequest {
 
 export async function stopHostForUpdate(request: UpdateStopRequest): Promise<HostStopResult> {
   const { options: { dataDir }, owned, target, force, stillOurs } = request;
+  for (let look = 0; look < 100 && request.looking(); look += 1) await sleep(100);
+  if (request.looking()) return { kind: "refused", reason: "the host changed meanwhile." };
   if (request.attachedPid() !== null) return stopAttached(request);
   if (owned === null || dataDir === undefined) return { kind: "none" };
   const result = await stopOwned({ dataDir, ...owned, target, force, stillOurs });
@@ -44,7 +48,7 @@ async function stopAttached(request: UpdateStopRequest): Promise<HostStopResult>
   if (stop.kind === "refused") {
     options.log?.(`the attached host was not stopped for the update: ${stop.reason}`);
     if (!stop.foreign) return { kind: "refused", reason: stop.reason };
-    // Never this app's to stop. Idle, it does not hold the app's update back; on Windows the update helper ends the
+    // Not this app's to stop, or newer than the update. Idle, it does not hold the app's update back; on Windows the update helper ends the
     // host of this install folder itself, so a person who agreed to stop the work gets the full update there too.
     const work = await attachedWork();
     if (work?.busyThreads === 0 || (force && process.platform === "win32")) return { kind: "none" };
@@ -68,7 +72,8 @@ async function stopOwned(owned: {
 }): Promise<HostStopResult> {
   const refused = (reason: string): HostStopResult => ({ kind: "refused", reason });
   const record = readHostRecord(owned.dataDir);
-  if (!record || record.pid !== owned.pid || !record.token || record.token !== owned.token) return refused("the host changed meanwhile.");
+  // The explicit stop is accepted in every state: a host that was detached meanwhile is caught by its owner here.
+  if (!record || record.owner !== "app" || record.pid !== owned.pid || !record.token || record.token !== owned.token) return refused("the host changed meanwhile.");
   // Same-channel updates prove forward order; cross-channel and preview switches already passed DesktopUpdates'
   // transition checks and only stop this app's own child process.
   const replacement = updateReplacement(record.version, owned.target);

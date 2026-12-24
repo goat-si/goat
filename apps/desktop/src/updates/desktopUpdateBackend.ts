@@ -542,6 +542,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     return host.compatible(handle.stagedPath, version, pid).catch(() => null);
   }
 
+  let waitedRefusals = 0;
   async function installVerified(
     downloadedFile: string,
     info: { readonly version: string },
@@ -562,9 +563,12 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
         options.log?.(`updates: the install of ${info.version} waits: ${result.busyThreads} run(s) started meanwhile`);
         return { busy: result.busyThreads };
       }
-      if (result.kind !== "refused") return undefined;
+      if (result.kind !== "refused") { waitedRefusals = 0; return undefined; }
       options.log?.(`updates: the host was not stopped for ${info.version}: ${result.reason}`);
-      if (automatic || request.waited) return "deferred";
+      if (automatic) return "deferred";
+      // A chosen wait looks again, but a host that keeps refusing is an answer the person has to see.
+      if (request.waited && ++waitedRefusals < 5) return "deferred";
+      waitedRefusals = 0;
       throw new UpdateDiagnostic("updateHostStopFailed", { reason: localizeHostReason(result.reason) });
     };
     const deferred = async (): Promise<"deferred"> => {

@@ -12,7 +12,7 @@ export type AttachedStop =
   /** The host accepted: it is ending itself and its engines. */
   | { readonly kind: "stopping"; readonly record: ProvenHostRecord }
   | { readonly kind: "busy"; readonly record: ProvenHostRecord; readonly busyThreads: number }
-  /** foreign: a host this app may never stop (a service, another install). transient: a later look may still prove it. */
+  /** foreign: a host this app may never stop (a service, another install) or never replaces (a newer one). transient: a later look may still prove it. */
   | { readonly kind: "refused"; readonly reason: string; readonly foreign: boolean; readonly transient: boolean };
 
 export interface AttachedStopRequest {
@@ -62,7 +62,7 @@ export async function requestAttachedStop(request: AttachedStopRequest): Promise
   if (proof.kind === "refused") return refused(proof.reason, proof.transient !== true, proof.transient === true);
   const { record } = proof;
   const replacement = request.replacementFor(record.version);
-  if (replacement === null) return refused("the bundled host is older, on a different release channel, or has no comparable version.");
+  if (replacement === null) return refused("the bundled host is older, on a different release channel, or has no comparable version.", true);
   if (proof.kind === "busy" && !force) return proof;
   // A queued restart that was cancelled while this attempt ran sends nothing.
   if (request.stillWanted?.() === false) return refused("cancelled.");

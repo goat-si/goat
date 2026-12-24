@@ -205,6 +205,34 @@ test("a chosen wait survives a host that refuses while no thread is counted", as
   }
 });
 
+test("a chosen wait looks again when a check was running at its second look", async (t) => {
+  const { feed, work, updates, requests } = await ready(t, 1, { installPolicy: "install-on-quit", awayRecheckMs: 5 });
+  let refusals = 0;
+  feed.install = () => (++refusals < 2 ? "deferred" : undefined);
+  await updates.install();
+  await updates.install({ mode: "when-work-finishes" });
+  const read = feed.check;
+  const held = Promise.withResolvers<void>();
+  work.set(0);
+  for (let turn = 0; turn < 200 && (requests.length === 0 || updates.getState().pendingRestartReason === null); turn += 1) await flush();
+  feed.check = async () => { await held.promise; await read(); };
+  const check = updates.check("poll");
+  // discipline-allow: test-fixed-sleep the 5 ms second look has to come and go while the check still runs.
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(requests.length, 1);
+  held.resolve();
+  await check;
+  const deadline = Date.now() + 5_000;
+  while (requests.length < 2 && Date.now() < deadline) await flush();
+  assert.equal(requests.length, 2);
+});
+
+test("a wait chosen in the native dialog stays a wait when the work ends at once", async (t) => {
+  const h = await ready(t, 1, { hasLiveWindow: () => false, askInstall: async () => { h.work.value = 0; return "when-work-finishes"; } });
+  await h.updates.install();
+  assert.deepEqual(h.requests, [{ waited: true }]);
+});
+
 test("a scheduled check never closes the open question", async (t) => {
   const { feed, updates } = await ready(t, 1);
   await updates.install();

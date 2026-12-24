@@ -259,6 +259,23 @@ describe("full update of app and host", () => {
     } finally { h.backend.dispose(); }
   });
 
+  it("a chosen wait the host keeps refusing ends with the reason", async () => {
+    let asked = 0;
+    const h = await macHarness(undefined, "darwin", {
+      autoDownload: true, hasLiveWindow: () => true, awayRecheckMs: 5,
+      hostHandoff: handoff({ stop: async () => { asked += 1; return { kind: "refused", reason: "the host did not accept the stop." }; } }),
+    });
+    try {
+      h.backend.configure();
+      await h.backend.updates.check();
+      await h.backend.updates.install({ mode: "when-work-finishes" });
+      await until(() => h.backend.updates.getState().errorContext === "install", "the refusal to be shown");
+      assert.match(h.backend.updates.getState().message ?? "", /did not accept the stop/);
+      assert.equal(asked, 5);
+      assert.equal(h.quitCalls(), 0);
+    } finally { h.backend.dispose(); }
+  });
+
   it("an installer that does not open brings the stopped host back", async () => {
     const events: string[] = [];
     const h = await macHarness(undefined, "linux", {

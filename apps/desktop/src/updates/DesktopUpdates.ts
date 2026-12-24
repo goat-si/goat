@@ -761,7 +761,7 @@ export class DesktopUpdates {
           deferCountAtRefresh = this.options.runningWork.count();
           this.deferInstall(deferOrigin);
           return this.result(true);
-        }
+        } else interactive = false;
       }
 
       if (this.restartCancelled) return this.result(true, false);
@@ -965,7 +965,8 @@ export class DesktopUpdates {
   /** The person chose to wait. The host can refuse while no thread is counted, and then nothing announces idle: look again. */
   private waitForWork(): void {
     this.deferInstall("explicit");
-    this.timers.push(setTimeout(() => void this.installWhenIdle(), this.awayRecheckDelay()));
+    const look = () => void (this.deferredVersion && this.action ? lookLater() : this.installWhenIdle());
+    const lookLater = () => this.timers.push(setTimeout(look, this.awayRecheckDelay())); lookLater();
   }
 
   private deferInstall(origin: "policy" | "explicit"): void {

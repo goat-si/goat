@@ -80,6 +80,11 @@ Round 1, independent Opus 5.6 (high) on f2372c4c7e: 0 P0, 2 P1, 8 P2, all fixed.
   install is armed again after Cancel; a last-moment busy host asks through the native dialog too; taking a host stop
   back holds the restart lock; one refusal reason was not translated.
 
+Round 2, a fresh Opus 5.6 (high) on 2ade2caa2b: PASS, 0 P0, 0 P1, 6 P2. Both P1 confirmed fixed. The P2 are fixed too:
+a chosen wait looks again when a check held its second look; a wait chosen in the native dialog stays a wait when the work
+ends at once; a host that refuses a chosen wait five times shows its reason; an idle host newer than the update does not hold
+the app back; a forced stop checks the owner of an owned host as well; a host still being looked up is waited for.
+
 ## Tests written first
 - `DesktopUpdates.hostCore.test.ts`: idle never asks for or passes `preserveHost`; busy always confirms with a compatible
   host, an incompatible host and a failing probe; `force` passes `force`; `ui-only` passes `preserveHost`, loses its proof
@@ -93,7 +98,20 @@ Round 1, independent Opus 5.6 (high) on f2372c4c7e: 0 P0, 2 P1, 8 P2, all fixed.
 - Playwright `update-restart-ux.spec.ts` in Light and Dark.
 
 ## Verification Proofs
-Pending.
+On the final code, macOS arm64, 2026-12-24:
+- Desktop: 2422 tests, 2412 pass, 7 skipped, 3 fail. Two of the three also fail on the baseline copy: the updater redirect test
+  expects the Linux manifest name, and a real-Chrome click test. The third reads dist/node_modules, which only a desktop
+  build writes and this worktree did not have.
+- Web unit suite: 10969 pass, 3 skipped. Run on 2ade2caa2b. No web file changed after it.
+- Playwright update-restart-ux.spec.ts: 6 of 6 in Light and Dark, also on 2ade2caa2b.
+- Typecheck of apps/desktop and apps/web, check:i18n (9 languages, 0 problems), check:ratchets, check:frontend, check:parity
+  and check-discipline.ts pass. Boot chunk 199,721 of 200,000 bytes.
+- The regression tests of both review rounds failed before their fixes.
+
+NOT RUN: a packaged app updating a real goat2-host, Windows, Linux, load runs, Rust (no Rust change).
 
 ## Open Gaps
-Pending.
+- Windows cannot prove who started an attached host. An agreed stop is left to the update helper, which ends the host of
+  its own install folder.
+- The boot chunk has 279 bytes left, so the next static import in main.ts needs a lazy module.
+- The six fixes of review round 2 have tests but no third review round.
