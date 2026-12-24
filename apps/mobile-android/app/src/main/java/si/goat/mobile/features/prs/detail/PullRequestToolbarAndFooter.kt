@@ -176,8 +176,8 @@ internal fun PullRequestActionToolbar(
     val showAgentControls = canDrawThread && (state.canAsk || !state.connected) && state.agentReachable
     val canOpenThread = canDrawThread && (state.linkedThreads.isNotEmpty() || (showAgentControls && state.canStartNewThread))
     val shortLabel = state.terminology.shortLabel
-    val threadLabel = if (state.linkedThreads.isNotEmpty()) "Continue thread" else "Work on $shortLabel"
-    val primaryLabel = tr(if (pendingReview) "Submit review \u00B7 $pendingReviewCommentCount" else threadLabel)
+    val threadLabel = if (state.linkedThreads.isNotEmpty()) tr("Continue thread") else tr("Work on $shortLabel")
+    val primaryLabel = tr(if (pendingReview) tr("Submit review \u00B7 $pendingReviewCommentCount") else threadLabel)
     val chooseThread = PullRequestAgentLogic.needsThreadChooser(state.linkedThreads)
     val agentDisabled = state.connected && state.linkedThreadsLoading && state.linkedThreads.isEmpty()
     val agentActions = PullRequestAgentLogic.actions(pr, state.canWatch).filter { it.task != PullRequestAgentTask.ASK }

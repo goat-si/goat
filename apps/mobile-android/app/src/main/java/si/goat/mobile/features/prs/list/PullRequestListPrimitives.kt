@@ -49,6 +49,7 @@ import si.goat.mobile.features.prs.data.PullRequestActor
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.designsystem.theme.GoatType
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /**
  * Parses a validated 6-hex label color string (e.g. `"#3DDC84"` or `"3DDC84"`) into a Compose [Color].
@@ -217,7 +218,8 @@ fun PullRequestFilterChip(
     leadingIcon: ImageVector? = null,
     trailingChevron: Boolean = true,
 ) {
-    GoatPillChip(selected, onClick, modifier, accessibilityLabel) { colors ->
+    val tr = appCopy()
+    GoatPillChip(selected, onClick, modifier, tr(accessibilityLabel)) { colors ->
         leadingIcon?.let { GoatPillIcon(it, colors.content) }
         GoatPillLabel(label, colors.content)
         if (trailingChevron) GoatPillIcon(Icons.Rounded.KeyboardArrowDown, colors.muted)
@@ -234,6 +236,8 @@ data class PullRequestMenuNode(
     val isSearch: Boolean = false,
     val dotColorHex: String? = null,
     val subactions: List<PullRequestMenuNode> = emptyList(),
+    /** The title is a name a person chose, so it is never translated. */
+    val isName: Boolean = false,
 )
 
 /**
@@ -249,23 +253,29 @@ fun PullRequestNestedMenu(
     onSelect: (String) -> Unit,
     title: String? = null,
 ) {
+    val tr = appCopy()
     GoatMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
-        items = remember(nodes, onSelect) { pullRequestMenuItems(nodes, onSelect) },
-        title = title?.takeIf { it.isNotEmpty() },
+        items = remember(nodes, onSelect, tr) { pullRequestMenuItems(nodes, tr, onSelect) },
+        title = title?.takeIf { it.isNotEmpty() }?.let { tr(it) },
     )
 }
 
 /** The shared menu rows for [nodes]: nodes with subactions open a submenu. */
-internal fun pullRequestMenuItems(nodes: List<PullRequestMenuNode>, onSelect: (String) -> Unit): List<GoatMenuItem> =
+internal fun pullRequestMenuItems(
+    nodes: List<PullRequestMenuNode>,
+    copy: (String) -> String = { it },
+    onSelect: (String) -> Unit,
+): List<GoatMenuItem> =
     nodes.map { node ->
+        val title = if (node.isName) node.title else copy(node.title)
         if (node.subactions.isNotEmpty()) {
-            GoatMenuGroup(id = node.id, items = pullRequestMenuItems(node.subactions, onSelect), title = node.title)
+            GoatMenuGroup(id = node.id, items = pullRequestMenuItems(node.subactions, copy, onSelect), title = title)
         } else {
             GoatMenuAction(
                 id = node.id,
-                title = node.title,
+                title = title,
                 onClick = { onSelect(node.id) },
                 icon = if (node.isSearch) Icons.Rounded.Search else null,
                 enabled = node.enabled,

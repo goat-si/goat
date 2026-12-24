@@ -82,7 +82,7 @@ class AndroidBiometricApprovalSigner internal constructor(
                     ),
                 )
             val cipher = bridge.initEncryptCipher(aesKey)
-            val subtitle = reason.trim().ifEmpty { "Protect your GOAT 2 approval key with biometrics" }
+            val subtitle = reason.trim().ifEmpty { "Protect your GOAT2 approval key with biometrics" }
             val authedCipher = bridge.authenticate(PROVISION_TITLE, subtitle, cipher).getOrElse { err ->
                 return Result.failure(err)
             }
@@ -175,7 +175,7 @@ class AndroidBiometricApprovalSigner internal constructor(
                     )
                 }
             }
-            val subtitle = reason.trim().ifEmpty { "Confirm GOAT 2 approval" }
+            val subtitle = reason.trim().ifEmpty { "Confirm GOAT2 approval" }
             val authedCipher = bridge.authenticate(SIGN_TITLE, subtitle, cipher).getOrElse { err ->
                 return Result.failure(err)
             }
@@ -214,7 +214,7 @@ class AndroidBiometricApprovalSigner internal constructor(
         const val MIN_BIOMETRIC_SDK = 28
         const val GCM_IV_BYTES = 12
         const val GCM_TAG_BITS = 128
-        const val PROVISION_TITLE = "GOAT 2 Approval Key"
-        const val SIGN_TITLE = "Confirm GOAT 2 Approval"
+        const val PROVISION_TITLE = "GOAT2 Approval Key"
+        const val SIGN_TITLE = "Confirm GOAT2 Approval"
     }
 }

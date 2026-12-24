@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import si.goat.mobile.core.transport.fleetMachines
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 private const val CHATGPT_USAGE_URL = "https://chatgpt.com/#settings/Usage"
 
@@ -44,6 +45,7 @@ fun UsageTokensPane(
     onOpenExternalUrl: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val series = state.mergedSeries
     val showsLiveSnapshots = state.scope == UsageScope.Connected && series?.showsLiveThreadSnapshots == true
@@ -72,7 +74,7 @@ fun UsageTokensPane(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Live thread snapshots", style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+                    Text(tr("Live thread snapshots"), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
                     UsageSegmentedControl(
                         options = UsageMetric.entries,
                         selected = state.metric,
@@ -129,15 +131,15 @@ fun UsageTokensPane(
         } else {
             when (state.tokensContentPhase) {
                 UsageContentPhase.LOADING -> item(key = "loading") {
-                    val msg = if (series?.showsLiveThreadSnapshots == true) "Reading threads…" else "Scanning provider transcripts…"
+                    val msg = if (series?.showsLiveThreadSnapshots == true) tr("Reading threads…") else tr("Scanning provider transcripts…")
                     UsageCenteredMessage(message = msg)
                 }
                 UsageContentPhase.EMPTY_MESSAGE -> item(key = "empty") {
-                    UsageCenteredMessage(message = state.tokensEmptyOrErrorMessage ?: "No usage recorded for this period.")
+                    UsageCenteredMessage(message = state.tokensEmptyOrErrorMessage ?: tr("No usage recorded for this period."))
                 }
                 UsageContentPhase.ERROR_MESSAGE -> item(key = "error") {
                     UsageCenteredMessage(
-                        message = state.tokensEmptyOrErrorMessage ?: "Could not load usage telemetry.",
+                        message = state.tokensEmptyOrErrorMessage ?: tr("Could not load usage telemetry."),
                         actionLabel = stringResource(R.string.action_try_again),
                         onAction = onRetry,
                     )
@@ -155,14 +157,13 @@ fun UsageTokensPane(
                             Column(Modifier.padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 if (series.duplicateTranscriptSources.isNotEmpty()) {
                                     Text(
-                                        text = "Counted once across environments sharing a transcript directory: " +
-                                            series.duplicateTranscriptSources.joinToString(", "),
+                                        text = tr("Counted once across environments sharing a transcript directory: ${series.duplicateTranscriptSources.joinToString(", ")}"),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.foregroundMuted,
                                     )
                                 }
                                 for (msg in series.sourceMessages) {
-                                    Text(msg, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                                    Text(tr.message(msg), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                                 }
                             }
                         }
@@ -222,17 +223,18 @@ fun UsageTokensPane(
 
 @Composable
 private fun ChatGptSharedUsageCard(accounts: List<String>, onManageUsage: () -> Unit) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     UsageInsetCard {
         Column(modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("ChatGPT shared usage", style = MaterialTheme.typography.titleMedium, color = colors.foreground, modifier = Modifier.weight(1f))
+                Text(tr("ChatGPT shared usage"), style = MaterialTheme.typography.titleMedium, color = colors.foreground, modifier = Modifier.weight(1f))
                 TextButton(onClick = onManageUsage, modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget)) {
-                    Text("Manage usage", style = MaterialTheme.typography.labelLarge, color = colors.link)
+                    Text(tr("Manage usage"), style = MaterialTheme.typography.labelLarge, color = colors.link)
                 }
             }
             Text(
-                text = "${accounts.joinToString(", ")}. Open ChatGPT with the account you connected.",
+                text = tr("${accounts.joinToString(", ")}. Open ChatGPT with the account you connected."),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.foregroundMuted,
                 modifier = Modifier.padding(end = 8.dp),
@@ -278,6 +280,7 @@ private fun ProvidersBreakdownSection(
 
 @Composable
 private fun ProviderRow(series: MergedUsageSeries, slice: UsageProviderSlice, metric: UsageMetric) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val ink = usageProviderInk(slice.provider, colors)
     val share = if (metric == UsageMetric.COST) {
@@ -305,9 +308,9 @@ private fun ProviderRow(series: MergedUsageSeries, slice: UsageProviderSlice, me
         }
         Text(
             text = if (metric == UsageMetric.COST) {
-                "${UsageFormatting.formatPercent(share)} of cost · ${UsageFormatting.formatTokens(slice.totalTokens)} tokens"
+                tr("${UsageFormatting.formatPercent(share)} of cost · ${UsageFormatting.formatTokens(slice.totalTokens)} tokens")
             } else {
-                "${UsageFormatting.formatPercent(share)} of tokens · ${UsageFormatting.formatUsd(slice.costUsd)}"
+                tr("${UsageFormatting.formatPercent(share)} of tokens · ${UsageFormatting.formatUsd(slice.costUsd)}")
             },
             style = MaterialTheme.typography.bodySmall.tabular(),
             color = colors.foregroundMuted,
@@ -317,6 +320,7 @@ private fun ProviderRow(series: MergedUsageSeries, slice: UsageProviderSlice, me
 
 @Composable
 private fun CursorEnableRow(env: UsageEnvironmentSummary, showEnvLabel: Boolean, isEnabling: Boolean, onEnable: () -> Unit) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
@@ -327,41 +331,43 @@ private fun CursorEnableRow(env: UsageEnvironmentSummary, showEnvLabel: Boolean,
             UsageColorDot(usageProviderInk(UsageProviderKind.CURSOR, colors), size = 10.dp)
             Text(if (showEnvLabel) "Cursor · ${env.label}" else "Cursor", style = MaterialTheme.typography.bodyLarge, color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        UsageTonalButton(label = if (isEnabling) "Enabling…" else "Enable", onClick = onEnable, primary = true, enabled = !isEnabling)
+        UsageTonalButton(label = if (isEnabling) tr("Enabling…") else tr("Enable"), onClick = onEnable, primary = true, enabled = !isEnabling)
     }
 }
 
 @Composable
 private fun TotalsGridSection(series: MergedUsageSeries) {
+    val tr = appCopy()
     val processedDetail = when {
         series.periodOnlyModel != null -> null
-        series.showsLiveThreadSnapshots -> "Across ${UsageFormatting.formatCount(series.sessions)} ${if (series.sessions == 1) "thread" else "threads"}"
-        series.usesHourlyColumns -> "${UsageFormatting.formatTokens(series.tokensPerActiveUnit)} per active hour"
-        else -> "${UsageFormatting.formatTokens(series.tokensPerActiveUnit)} per active day"
+        series.showsLiveThreadSnapshots -> tr("Across ${UsageFormatting.formatCount(series.sessions)} ${if (series.sessions == 1) "thread" else "threads"}")
+        series.usesHourlyColumns -> tr("${UsageFormatting.formatTokens(series.tokensPerActiveUnit)} per active hour")
+        else -> tr("${UsageFormatting.formatTokens(series.tokensPerActiveUnit)} per active day")
     }
-    val savingsDetail = UsageFormatting.formatRatio(series.cacheSavingsUsd, series.costUsd)?.let { "$it the raw cost" } ?: "vs full input rates"
+    val savingsDetail = UsageFormatting.formatRatio(series.cacheSavingsUsd, series.costUsd)?.let { tr("$it the raw cost") } ?: tr("vs full input rates")
 
-    UsageTitledCard("Totals") {
+    UsageTitledCard(tr("Totals")) {
         Row(Modifier.fillMaxWidth()) {
-            TotalsMetricCell("Processed tokens", UsageFormatting.formatTokens(series.totalTokens), processedDetail, Modifier.weight(1f))
+            TotalsMetricCell(tr("Processed tokens"), UsageFormatting.formatTokens(series.totalTokens), processedDetail, Modifier.weight(1f))
             TotalsMetricCell(stringResource(R.string.usage_cache_savings), UsageFormatting.formatUsd(series.cacheSavingsUsd), savingsDetail, Modifier.weight(1f))
         }
         Row(Modifier.fillMaxWidth()) {
-            TotalsMetricCell(stringResource(R.string.usage_cached_input), UsageFormatting.formatTokens(series.cachedInputTokens), "${UsageFormatting.formatPercent(series.cachedInputShare)} of observed input", Modifier.weight(1f))
-            TotalsMetricCell("Uncached input", UsageFormatting.formatTokens(series.uncachedInputTokens), "${UsageFormatting.formatTokens(series.cacheWriteTokens)} cache writes", Modifier.weight(1f))
+            TotalsMetricCell(stringResource(R.string.usage_cached_input), UsageFormatting.formatTokens(series.cachedInputTokens), tr("${UsageFormatting.formatPercent(series.cachedInputShare)} of observed input"), Modifier.weight(1f))
+            TotalsMetricCell(tr("Uncached input"), UsageFormatting.formatTokens(series.uncachedInputTokens), tr("${UsageFormatting.formatTokens(series.cacheWriteTokens)} cache writes"), Modifier.weight(1f))
         }
         Row(Modifier.fillMaxWidth()) {
-            TotalsMetricCell("Output", UsageFormatting.formatTokens(series.outputTokens), "incl. ${UsageFormatting.formatTokens(series.reasoningTokens)} reasoning", Modifier.weight(1f))
-            TotalsMetricCell("Unpriced", UsageFormatting.formatPercent(series.unpricedShare), "of records, excluded from cost", Modifier.weight(1f))
+            TotalsMetricCell(tr("Output"), UsageFormatting.formatTokens(series.outputTokens), tr("incl. ${UsageFormatting.formatTokens(series.reasoningTokens)} reasoning"), Modifier.weight(1f))
+            TotalsMetricCell(tr("Unpriced"), UsageFormatting.formatPercent(series.unpricedShare), tr("of records, excluded from cost"), Modifier.weight(1f))
         }
     }
 }
 
 @Composable
 private fun TotalsMetricCell(label: String, value: String, detail: String?, modifier: Modifier = Modifier) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     Column(modifier = modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(label, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+        Text(tr.phrase(label), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
         Text(value, style = MaterialTheme.typography.titleLarge.tabular(), color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (detail != null) Text(detail, style = MaterialTheme.typography.bodySmall.tabular(), color = colors.foregroundTertiary)
     }
@@ -371,30 +377,31 @@ private data class CostMixSegment(val label: String, val value: Double, val colo
 
 @Composable
 private fun CostBreakdownSection(series: MergedUsageSeries) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val byType = listOf(
-        CostMixSegment("Input", series.categoryCost.inputUsd, colors.foregroundMuted),
-        CostMixSegment("Cache read", series.categoryCost.cacheReadUsd, colors.border),
-        CostMixSegment("Cache write", series.categoryCost.cacheWriteUsd, colors.foregroundTertiary),
-        CostMixSegment("Output", series.categoryCost.outputUsd, colors.foreground),
-        CostMixSegment("Other", series.categoryCost.unsplitUsd(series.costUsd).takeIf { it >= 0.005 } ?: 0.0, colors.focus),
+        CostMixSegment(tr("Input"), series.categoryCost.inputUsd, colors.foregroundMuted),
+        CostMixSegment(tr("Cache read"), series.categoryCost.cacheReadUsd, colors.border),
+        CostMixSegment(tr("Cache write"), series.categoryCost.cacheWriteUsd, colors.foregroundTertiary),
+        CostMixSegment(tr("Output"), series.categoryCost.outputUsd, colors.foreground),
+        CostMixSegment(tr("Other"), series.categoryCost.unsplitUsd(series.costUsd).takeIf { it >= 0.005 } ?: 0.0, colors.focus),
     ).filter { it.value > 0.0 }
     val bySpeed = if (series.speedCost.premiumUsd > 0.0) {
         listOf(
-            CostMixSegment("Standard", series.speedCost.resolvedStandardUsd(series.costUsd), colors.border),
-            CostMixSegment("Fast", series.speedCost.fastUsd, colors.attention),
-            CostMixSegment("Ultrafast", series.speedCost.ultrafastUsd, colors.danger),
+            CostMixSegment(tr("Standard"), series.speedCost.resolvedStandardUsd(series.costUsd), colors.border),
+            CostMixSegment(tr("Fast"), series.speedCost.fastUsd, colors.attention),
+            CostMixSegment(tr("Ultrafast"), series.speedCost.ultrafastUsd, colors.danger),
         ).filter { it.value > 0.0 }
     } else {
         emptyList()
     }
     if (byType.isEmpty() && bySpeed.isEmpty()) return
 
-    UsageTitledCard("Cost") {
-        if (byType.isNotEmpty()) CostShareBar("By type", byType, null)
+    UsageTitledCard(tr("Cost")) {
+        if (byType.isNotEmpty()) CostShareBar(tr("By type"), byType, null)
         if (bySpeed.isNotEmpty()) {
             if (byType.isNotEmpty()) HorizontalDivider(color = colors.divider)
-            CostShareBar("By speed", bySpeed, "${UsageFormatting.formatUsd(series.speedCost.premiumUsd)} premium")
+            CostShareBar(tr("By speed"), bySpeed, tr("${UsageFormatting.formatUsd(series.speedCost.premiumUsd)} premium"))
         }
     }
 }
@@ -402,10 +409,11 @@ private fun CostBreakdownSection(series: MergedUsageSeries) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CostShareBar(label: String, segments: List<CostMixSegment>, aside: String?) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text(label, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+            Text(tr.phrase(label), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
             if (aside != null) Text(aside, style = MaterialTheme.typography.bodyMedium.tabular(), color = colors.foregroundMuted)
         }
         Row(modifier = Modifier.fillMaxWidth().height(8.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -417,7 +425,7 @@ private fun CostShareBar(label: String, segments: List<CostMixSegment>, aside: S
             for (seg in segments) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(modifier = Modifier.size(8.dp).clip(RoundedCornerShape(2.dp)).background(seg.color))
-                    Text(seg.label, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                    Text(tr.phrase(seg.label), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                     Text(UsageFormatting.formatUsd(seg.value), style = MaterialTheme.typography.bodySmall.tabular(), color = colors.foreground)
                 }
             }
@@ -427,8 +435,9 @@ private fun CostShareBar(label: String, segments: List<CostMixSegment>, aside: S
 
 @Composable
 private fun ModelsBreakdownSection(series: MergedUsageSeries, metric: UsageMetric) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
-    UsageTitledCard("By model") {
+    UsageTitledCard(tr("By model")) {
         series.models.forEachIndexed { index, model ->
             if (index > 0) HorizontalDivider(color = colors.divider)
             ModelBreakdownRow(series, model, metric)
@@ -438,24 +447,25 @@ private fun ModelsBreakdownSection(series: MergedUsageSeries, metric: UsageMetri
 
 @Composable
 private fun ModelBreakdownRow(series: MergedUsageSeries, model: UsageModelSummary, metric: UsageMetric) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val tokenShare = if (series.totalTokens > 0L) (model.totalTokens.toDouble() / series.totalTokens.toDouble()).coerceIn(0.0, 1.0) else 0.0
     val costShare = if (series.costUsd > 0.0 && model.costUsd != null) (model.costUsd / series.costUsd).coerceIn(0.0, 1.0) else 0.0
     val subtitle = when (metric) {
         UsageMetric.TOKENS -> if (model.costUsd == null) {
-            "${UsageFormatting.formatPercent(tokenShare)} of tokens · no known rates"
+            tr("${UsageFormatting.formatPercent(tokenShare)} of tokens · no known rates")
         } else {
-            "${UsageFormatting.formatPercent(tokenShare)} of tokens · ${UsageFormatting.formatUsd(model.costUsd)}"
+            tr("${UsageFormatting.formatPercent(tokenShare)} of tokens · ${UsageFormatting.formatUsd(model.costUsd)}")
         }
         UsageMetric.COST -> if (model.costUsd == null) {
-            "no known rates · ${UsageFormatting.formatTokens(model.totalTokens)} tokens"
+            tr("no known rates · ${UsageFormatting.formatTokens(model.totalTokens)} tokens")
         } else {
-            "${UsageFormatting.formatPercent(costShare)} of cost · ${UsageFormatting.formatTokens(model.totalTokens)} tokens"
+            tr("${UsageFormatting.formatPercent(costShare)} of cost · ${UsageFormatting.formatTokens(model.totalTokens)} tokens")
         }
     }
     val primary = when (metric) {
         UsageMetric.TOKENS -> UsageFormatting.formatTokens(model.totalTokens)
-        UsageMetric.COST -> if (model.costUsd == null) "Unpriced" else UsageFormatting.formatUsd(model.costUsd)
+        UsageMetric.COST -> if (model.costUsd == null) tr("Unpriced") else UsageFormatting.formatUsd(model.costUsd)
     }
 
     Row(modifier = Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -475,16 +485,17 @@ private fun MachinesBreakdownSection(
     metric: UsageMetric,
     onSelectMachine: (nodeId: String, name: String) -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        UsageTitledCard("By machine") {
+        UsageTitledCard(tr("By machine")) {
             machines.forEachIndexed { index, machine ->
                 if (index > 0) HorizontalDivider(color = colors.divider)
                 val displayName = machine.name.ifBlank { machine.nodeId }
                 val isReporting = machine.status == UsageMachineLedgerStatus.REPORTING
                 val subtitle = when (machine.status) {
-                    UsageMachineLedgerStatus.UNSUPPORTED -> "Runs an older build that doesn't share its usage"
-                    UsageMachineLedgerStatus.UNREACHABLE -> "Didn't answer: it may be offline or asleep"
+                    UsageMachineLedgerStatus.UNSUPPORTED -> tr("Runs an older build that doesn't share its usage")
+                    UsageMachineLedgerStatus.UNREACHABLE -> tr("Didn't answer: it may be offline or asleep")
                     UsageMachineLedgerStatus.REPORTING -> if (metric == UsageMetric.TOKENS) {
                         UsageFormatting.formatUsd(machine.costUsd ?: 0.0)
                     } else {
@@ -495,7 +506,7 @@ private fun MachinesBreakdownSection(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = GoatTokens.MinTouchTarget)
-                        .semantics { contentDescription = "Show usage of: $displayName" }
+                        .semantics { contentDescription = tr("Show usage of: $displayName") }
                         .clickable(role = Role.Button) { onSelectMachine(machine.nodeId, displayName) }
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),

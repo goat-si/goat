@@ -60,6 +60,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import si.goat.mobile.features.bots.LocalMarkdownClient
 import androidx.compose.runtime.CompositionLocalProvider
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /** RN features/workspace/InboxTabScreen.tsx:329-392, 812-1330. */
 @Composable
@@ -280,7 +281,7 @@ private fun InboxContent(
                             }
                         }
                         if (!open) actionState.errors[item.id]?.let { error ->
-                            GoatInboxError(error, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp))
+                            GoatInboxError(appCopy().phrase(error), Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp))
                         }
                         if (open) GoatInboxExpanded {
                             InboxRoutingLines(item)

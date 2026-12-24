@@ -48,6 +48,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 internal fun ThreadRowActionIcon.toImageVector(): ImageVector = when (this) {
     ThreadRowActionIcon.CHECK -> Icons.Outlined.Check
@@ -77,7 +78,7 @@ internal fun ThreadRowActionIcon.toImageVector(): ImageVector = when (this) {
 }
 
 @Composable
-private fun ThreadRowMenuEntry.label(): String = titleRes?.let { stringResource(it, title) } ?: title
+private fun ThreadRowMenuEntry.label(): String = titleRes?.let { stringResource(it, title) } ?: if (titleIsName) title else appCopy()(title)
 
 /**
  * Material 3 long-press context menu with drill-in submenus matching RN `ThreadRowMenu`
@@ -91,6 +92,7 @@ internal fun ThreadRowContextMenu(
     onAction: (ThreadRowAction) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tr = appCopy()
     if (entries.isEmpty()) return
     val colors = GoatTheme.colors
     var activeSubmenu by remember { mutableStateOf<ThreadRowMenuEntry?>(null) }
@@ -124,7 +126,7 @@ internal fun ThreadRowContextMenu(
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                        contentDescription = "Back",
+                        contentDescription = tr("Back"),
                         tint = colors.foregroundMuted,
                         modifier = Modifier.size(18.dp),
                     )
@@ -172,6 +174,7 @@ internal fun ThreadSnoozeDropdownMenu(
     onAction: (ThreadRowAction) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tr = appCopy()
     if (entries.isEmpty()) return
     val colors = GoatTheme.colors
     DropdownMenu(
@@ -184,7 +187,7 @@ internal fun ThreadSnoozeDropdownMenu(
         DropdownMenuItem(
             text = {
                 Text(
-                    text = "Snooze until",
+                    text = tr("Snooze until"),
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.foregroundMuted,
                 )
@@ -210,6 +213,7 @@ private fun ThreadRowMenuEntryItem(
     entry: ThreadRowMenuEntry,
     onClick: () -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val titleColor = when {
         entry.disabled -> colors.foregroundTertiary
@@ -233,7 +237,7 @@ private fun ThreadRowMenuEntryItem(
                 )
                 if (!entry.subtitle.isNullOrBlank()) {
                     Text(
-                        text = entry.subtitle,
+                        text = tr.phrase(entry.subtitle),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                         maxLines = 1,
@@ -267,7 +271,7 @@ private fun ThreadRowMenuEntryItem(
                 {
                     Icon(
                         imageVector = Icons.Outlined.Check,
-                        contentDescription = "Selected",
+                        contentDescription = tr("Selected"),
                         tint = colors.foreground,
                         modifier = Modifier.size(18.dp),
                     )

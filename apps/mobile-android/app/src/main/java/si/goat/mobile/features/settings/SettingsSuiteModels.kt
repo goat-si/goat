@@ -239,7 +239,7 @@ object SettingsHub {
                 add(
                     SettingsHubRow(
                         id = "goat-connect",
-                        label = "GOAT Connect · Unavailable",
+                        label = "Remote connection unavailable",
                         route = null,
                         value = "Connect with Tailscale for now.",
                         externalUrl = "https://tailscale.com/kb/1017/install",

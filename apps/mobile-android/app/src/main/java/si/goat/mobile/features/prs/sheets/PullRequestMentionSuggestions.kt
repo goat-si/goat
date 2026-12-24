@@ -36,6 +36,7 @@ import si.goat.mobile.features.prs.data.PullRequestDiffSide
 import si.goat.mobile.features.prs.data.PullRequestReviewPosition
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /**
  * Mention suggestions card rendered directly above a pull request text input.
@@ -47,6 +48,7 @@ internal fun PullRequestMentionSuggestions(
     onSelect: (PullRequestActor) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tr = appCopy()
     if (!state.active) return
     val colors = GoatTheme.colors
     Surface(
@@ -62,7 +64,7 @@ internal fun PullRequestMentionSuggestions(
                         .fillMaxWidth()
                         .heightIn(max = 180.dp)
                         .verticalScroll(rememberScrollState())
-                        .semantics { contentDescription = "Mention a user" },
+                        .semantics { contentDescription = tr("Mention a user") },
                 ) {
                     state.candidates.forEachIndexed { index, actor ->
                         Row(
@@ -70,7 +72,7 @@ internal fun PullRequestMentionSuggestions(
                                 .fillMaxWidth()
                                 .heightIn(min = 44.dp)
                                 .semantics(mergeDescendants = true) {
-                                    contentDescription = "Insert @${actor.login}"
+                                    contentDescription = tr("Insert @${actor.login}")
                                 }
                                 .clickable(role = Role.Button) { onSelect(actor) }
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
@@ -107,10 +109,10 @@ internal fun PullRequestMentionSuggestions(
                 }
             } else {
                 val message = when {
-                    state.isLoading -> "Searching users..."
-                    state.failed -> "Couldn't search users on the host"
-                    state.incomplete -> "Results may be incomplete"
-                    else -> "No matching users"
+                    state.isLoading -> tr("Searching users...")
+                    state.failed -> tr("Couldn't search users on the host")
+                    state.incomplete -> tr("Results may be incomplete")
+                    else -> tr("No matching users")
                 }
                 Text(
                     text = message,
@@ -121,7 +123,7 @@ internal fun PullRequestMentionSuggestions(
             }
             if (state.candidates.isNotEmpty() && (state.failed || state.incomplete)) {
                 Text(
-                    text = if (state.failed) "Couldn't search users on the host" else "Results may be incomplete",
+                    text = if (state.failed) tr("Couldn't search users on the host") else tr("Results may be incomplete"),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.foregroundTertiary,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),

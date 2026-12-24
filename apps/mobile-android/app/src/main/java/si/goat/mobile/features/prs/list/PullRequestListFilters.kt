@@ -28,6 +28,7 @@ import si.goat.mobile.features.prs.data.PullRequestFilterOptionKind
 import si.goat.mobile.features.prs.data.PullRequestInvolvement
 import si.goat.mobile.features.prs.data.PullRequestListState
 import si.goat.mobile.features.prs.data.PullRequestReviewFilter
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /**
  * Published filter menu consumed by the Android header filter button
@@ -128,6 +129,7 @@ private fun buildMoreFilterNodes(
         PullRequestMenuNode(
             id = "projects",
             title = selectedProjectTitle ?: "Project",
+            isName = selectedProjectTitle != null,
             subactions = buildChoiceNodes("project", projectChoices, selectedProjectKey),
         ),
         PullRequestMenuNode(
@@ -220,6 +222,7 @@ fun PullRequestListFiltersBar(
     onRequestClearUnreadableViews: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tr = appCopy()
     val value = uiState.menuControls
     val selectedLabels = remember(value.filters.labels) {
         PullRequestListLogic.distinctIgnoringCase(value.filters.labels?.flatten().orEmpty())
@@ -244,7 +247,7 @@ fun PullRequestListFiltersBar(
     val customized = activeCount > 0 || value.sort != PullRequestListSort.UPDATED
     val moreFilterNodes = buildMoreFilterNodes(value, uiState.projects) + PullRequestMenuNode(
         id = encodeAction("reset", ""),
-        title = "Reset filters",
+        title = tr("Reset filters"),
         enabled = customized,
     )
 
@@ -272,9 +275,9 @@ fun PullRequestListFiltersBar(
         )
 
         FilterMenuChip(
-            label = if (activeCount > 0) activeCount.toString() else "Filters",
+            label = if (activeCount > 0) activeCount.toString() else tr("Filters"),
             selected = activeCount > 0,
-            accessibilityLabel = if (activeCount > 0) "Filters, $activeCount active" else "More filters",
+            accessibilityLabel = if (activeCount > 0) tr("Filters, $activeCount active") else tr("More filters"),
             nodes = moreFilterNodes,
             leadingIcon = Icons.Rounded.FilterList,
             trailingChevron = false,
@@ -288,7 +291,7 @@ fun PullRequestListFiltersBar(
             FilterMenuChip(
                 label = envLabel,
                 selected = false,
-                accessibilityLabel = "Choose pull request environment",
+                accessibilityLabel = tr("Choose pull request environment"),
                 nodes = buildEnvironmentNodes(uiState.environments, uiState.selectedEnvironmentId),
                 onSelect = onSelectAction,
             )
@@ -299,38 +302,38 @@ fun PullRequestListFiltersBar(
                 PullRequestListState.OPEN -> stringResource(R.string.pr_status_open)
                 PullRequestListState.MERGED -> stringResource(R.string.pr_status_merged)
                 PullRequestListState.CLOSED -> stringResource(R.string.pr_status_closed)
-                else -> STATE_LABELS[value.state.wire] ?: stringResource(R.string.pr_status_open)
+                else -> tr(STATE_LABELS.getValue(value.state.wire))
             },
             selected = value.state != PullRequestListState.OPEN,
-            accessibilityLabel = "Filter by state",
+            accessibilityLabel = tr("Filter by state"),
             nodes = buildChoiceNodes("state", STATE_LABELS, value.state.wire),
             onSelect = onSelectAction,
         )
 
         FilterMenuChip(
-            label = INVOLVEMENT_LABELS[value.involvement.wire] ?: "All PRs",
+            label = tr(INVOLVEMENT_LABELS.getValue(value.involvement.wire)),
             selected = value.involvement != PullRequestInvolvement.ALL,
-            accessibilityLabel = "Filter by involvement",
+            accessibilityLabel = tr("Filter by involvement"),
             nodes = buildChoiceNodes("involvement", INVOLVEMENT_LABELS, value.involvement.wire),
             onSelect = onSelectAction,
         )
 
         FilterMenuChip(
-            label = if (selectedLabels.isNotEmpty()) "Labels ${selectedLabels.size}" else "Labels",
+            label = if (selectedLabels.isNotEmpty()) tr("Labels ${selectedLabels.size}") else tr("Labels"),
             selected = selectedLabels.isNotEmpty(),
-            accessibilityLabel = "Filter by label",
+            accessibilityLabel = tr("Filter by label"),
             nodes = buildLabelNodes(selectedLabels, uiState.knownLabels, uiState.labelColors, canOpenFilterSearch),
             onSelect = onSelectAction,
         )
 
         FilterMenuChip(
             label = when (author) {
-                "me" -> "By you"
-                null -> "Author"
+                "me" -> tr("By you")
+                null -> tr("Author")
                 else -> author
             },
             selected = author != null,
-            accessibilityLabel = "Filter by author",
+            accessibilityLabel = tr("Filter by author"),
             nodes = buildAuthorNodes(author, uiState.knownAuthors, canOpenFilterSearch),
             onSelect = onSelectAction,
         )
@@ -378,6 +381,7 @@ private fun buildChoiceNodes(
         id = encodeAction(field, value),
         title = title,
         checked = value == selected,
+        isName = value.isNotEmpty() && (field == "environment" || field == "project" || field == "author" && value != "me"),
     )
 }
 
@@ -410,6 +414,7 @@ private fun buildLabelNodes(
                     title = label,
                     checked = PullRequestListLogic.includesIgnoringCase(selectedLabels, label),
                     dotColorHex = labelColors[label.lowercase()],
+                    isName = true,
                 ),
             )
         }
