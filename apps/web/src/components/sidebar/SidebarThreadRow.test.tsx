@@ -149,7 +149,7 @@ describe("Phase 05 SidebarThreadRow keycap and INV-08 4-state separation", () =>
     window.localStorage.clear();
   });
 
-  it("assigns distinct data-row-status values across needs-you, running, unread, and done without bg-info dots", () => {
+  it("assigns distinct data-row-status values across needs-you, running, unread, and done, with one dot per meaning", () => {
     const cards: Record<string, Goat2SidebarCard> = {
       "t-needs": makeCard("t-needs", "Approve migration", {
         status: "needs_you",
@@ -218,22 +218,27 @@ describe("Phase 05 SidebarThreadRow keycap and INV-08 4-state separation", () =>
     expect(needsDot?.className).toContain("bg-(--signal-needs)");
     expect(needsDot?.closest(".group-any-hover\\/sidebar-row\\:hidden")).toBeNull();
 
-    // 2. Running: neutral stepped ring and single-rim 8px active keycap (no double light:ring-1 or light:shadow-xs).
+    // 2. Running: neutral stepped ring, a 400 title without any row opacity, and a single-rim active row (no double
+    // light:ring-1 or light:shadow-xs).
     expect(runRow.getAttribute("data-row-status")).toBe("running");
     expect(runRow.getAttribute("aria-current")).toBe("page");
     expect(runRow.querySelector("[data-sidebar-spinner]")).not.toBeNull();
-    expect(runRow.className).toContain("rounded-lg");
+    expect(runRow.className).toContain("rounded-(--radius-row)");
+    expect(runRow.querySelector("span[dir]")?.className).toContain("font-normal");
+    expect(runRow.className).not.toMatch(/\bopacity-/);
     expect(runRow.className).not.toContain("light:ring-1");
     expect(runRow.className).not.toContain("light:shadow-xs");
 
-    // 3. Unread: font-weight 600 title, zero bg-info dot, zero done check icon.
+    // 3. Unread: the status slot carries the --signal-unread dot (sidebar.css; every title is 600), zero done check icon.
     expect(unreadRow.getAttribute("data-row-status")).toBe("unread");
     expect(unreadRow.querySelector("span[dir]")?.className).toContain("font-semibold");
+    expect(unreadRow.querySelector("[data-sidebar-status-slot]")).not.toBeNull();
     expect(unreadRow.querySelector(".bg-info")).toBeNull();
     expect(unreadRow.querySelector('[data-row-status-icon="done"]')).toBeNull();
 
     // 4. Done: idle/stopped completed row stays clean without a checkmark icon or bg-info dot.
     expect(doneRow.getAttribute("data-row-status")).toBe("done");
+    expect(doneRow.querySelector("span[dir]")?.className).toContain("font-semibold");
     expect(doneRow.querySelector('[data-row-status-icon="done"]')).toBeNull();
     expect(doneRow.querySelector(".bg-info")).toBeNull();
 
@@ -295,7 +300,10 @@ describe("Phase 05 SidebarThreadRow keycap and INV-08 4-state separation", () =>
     );
     expect(sidebarCss).toContain('[data-testid="sidebar-settled-header"] button > span[aria-hidden].h-px');
     expect(sidebarCss).toContain("visibility: hidden;");
-    expect(sidebarCss).toContain("background-color: var(--surface-row-active);");
-    expect(sidebarCss).toContain("border-radius: 8px;");
+    // One selected row in every list: a fill, no white keycap (DESIGN.md §2.3).
+    expect(sidebarCss).toMatch(/\[aria-current="page"\] \{\s*background-color: var\(--surface-row-selected\);\s*\}/);
+    expect(sidebarCss).not.toContain("--surface-row-active");
+    expect(sidebarCss).toContain("border-radius: var(--radius-row);");
+    expect(sidebarCss).toContain("background-color: var(--signal-unread);");
   });
 });

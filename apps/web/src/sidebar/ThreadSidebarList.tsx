@@ -9,8 +9,10 @@ export { VISIBLE_CARDS_INTERVAL_MS } from "./useSidebarListProps.ts";
 import { goat2PerfHook } from "../host/perfHook.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { cardSnoozed } from "../host/cardSnooze.ts";
-import { useOptionalHostClient } from "../host/HostProvider.tsx";
-import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useOptionalHostClient, useOptionalHostSelector } from "../host/HostProvider.tsx";
+import { cardsSettled } from "../host/store.ts";
+import { EmptyList } from "../components/ui/empty.tsx";
+import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useRenderPhase } from "../lib/renderPhase.ts";
 import { useLatestRef } from "../lib/useLatest.ts";
 import { usePublishFoldedOutOfSight } from "./useFoldedOutOfSight.ts";
@@ -191,6 +193,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const isSearching = search.query.trim().length > 0;
   const [shownMessageOrder, setShownMessageOrder] = useState<ShownOrder | null>(null);
   const hostClient = useOptionalHostClient();
+  // An empty list says so only once the host has sent every card, never while they are still arriving.
+  const cardsArrived = useOptionalHostSelector(hostClient, (s) => cardsSettled(s.state), false, Object.is);
   const threadParent = useThreadParent(hostClient, cards, cardByKey, localNodeId, props.onError, props.onOpenThread);
   const pager = hostClient?.projectPages;
   const pages = useSidebarPages(pager);
@@ -724,7 +728,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       setReleaseVersion((v) => v + 1);
     });
   };
-  // Unread is a bold title (structure/71 O-4); virtualized rows use data-goat2-unread in sidebar.css (O(1)),
+  // Unread is the --signal-unread dot (DESIGN.md §4.3); virtualized rows use data-goat2-unread in sidebar.css (O(1)),
   // grouped views emit bounded rules only for their windowed rows, and Activity non-virtualized mode checks only drawn rows.
   const unreadRules = (() => {
     if (archivedOnly || isGroupedNonActivity || virtualized) return "";
@@ -742,7 +746,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     for (const root of renderedRoots) visit(root);
     if (unreadKeys.length === 0) return "";
     return unreadKeys
-      .map((key) => ':where([data-goat2-thread-list]) [data-sidebar-row="' + CSS.escape(key) + '"] span[dir] { font-weight: 600; }')
+      .map((key) => ':where([data-goat2-thread-list]) [data-sidebar-row="' + CSS.escape(key) + '"] { --sidebar-unread-dot: block; }')
       .join("\n");
   })();
   const searchHighlightedIndex = activeResultIndex(search);
@@ -905,7 +909,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         <ul ref={attachList} role="presentation" data-goat2-thread-list="" data-sidebar-view="activity" className="relative flex min-w-0 flex-1 flex-col gap-px px-1">
           {/* Pinned sits at the very top, BEFORE Priority (PRD §8.4). */}
           {pinnedRows.length > 0 ? (
-            <li key="pinned-header" data-sidebar-unparent-target="" data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2"><span className="text-xs font-medium text-sidebar-foreground">{tl("sidebar.list.pinned")}</span></li>
+            <li key="pinned-header" data-sidebar-unparent-target="" data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2"><span className="text-xs font-medium text-sidebar-muted-foreground">{tl("sidebar.list.pinned")}</span></li>
           ) : null}
           {pinnedWindow.shown.map((thread) => renderRow(thread, "pinned"))}
           {pinnedWindow.hidden > 0 ? <ShowMoreRow id="pinned:more" count={pinnedWindow.next} onClick={() => setPinnedCount((n) => n + SECTION_PAGE_COUNT)} /> : null}
@@ -969,6 +973,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
             : tl(effectiveGroupMode === "project" ? "sidebar.organize.group.project" : effectiveGroupMode === "status" ? "sidebar.organize.group.status" : "sidebar.organize.group.none")}
         />
       ) : null}
+      {cardsArrived && !isSearching && !archivedOnly && !isGroupedNonActivity && rootCount + shelf.count + snoozedRows.length === 0
+        ? <EmptyList style={{ flexShrink: 0, "--empty-list-inset": "14px" } as CSSProperties}>{tl("sidebar.status.empty")}</EmptyList> : null}
       {usesOwnScroller ? (
         listContent
       ) : (

@@ -41,7 +41,7 @@
   flex-direction: column;
   min-height: 0;
   min-width: 0;
-  background-color: var(--surface-well);
+  background-color: var(--surface-page);
   overflow: hidden;
 }
 
@@ -324,7 +324,6 @@
   min-height: 0;
   min-width: 0;
   height: 100%;
-  background-color: var(--surface-well, #FFFFFF);
   color: var(--goat2-ink, #111215);
 }
 
@@ -389,9 +388,8 @@
   flex-direction: column;
   gap: 16px;
   padding: 20px;
-  border-radius: 14px;
-  border: 1px solid var(--border-subtle, rgb(0 0 0 / 6.8%));
-  background-color: var(--surface-well, #FFFFFF);
+  border-radius: var(--radius-card);
+  background-color: var(--surface-card);
 }
 
 /* Options sit inside .goat2-inbox-card, so they never draw a second border (DESIGN.md NO 6, FE-PILL-NEST-01):

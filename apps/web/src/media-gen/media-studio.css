@@ -456,42 +456,11 @@ html.dark {
   text-align: center;
 }
 
-.ms-empty-mark {
-  align-items: center;
-  background: var(--surface-code-well);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-card);
-  color: var(--fg-muted);
-  display: flex;
-  height: 52px;
-  justify-content: center;
-  margin-bottom: 4px;
-  width: 52px;
-}
-
-.ms-empty-title {
-  color: var(--fg-primary);
-  font-size: 15px;
-  font-weight: 600;
-  margin: 0;
-  text-wrap: balance;
-}
-
-.ms-empty-sub {
-  color: var(--fg-muted);
-  font-size: 13px;
-  line-height: 19px;
-  margin: 0 0 4px;
-  max-width: 380px;
-  text-wrap: pretty;
-}
-
 .ms-starters {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
   justify-content: center;
-  margin-top: 4px;
   max-width: 560px;
 }
 

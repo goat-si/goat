@@ -3,6 +3,7 @@ import type { Goat2FleetView } from "./fleetAdapter";
 import { shouldShowRelayCap } from "./fleetControlMeta.ts";
 import { formatRelayBytes, type FleetHostControlMode } from "./fleetHelpers";
 import { fleetText as textStyle, FLEET_FONT as FONT } from "./fleetType.ts";
+import { CARD_SURFACE } from "../cardSurface.ts";
 const INK = "var(--goat2-ink, #0D0D0D)";
 const MUTED = "var(--goat2-muted, #5D5D5D)";
 const FAINT = "var(--goat2-faint, #8F8F8F)";
@@ -33,11 +34,12 @@ export function FleetSummaryStrip(props: {
       data-fleet-summary-strip=""
       style={{
         alignItems: "center",
-        backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-        borderRadius: compact ? 0 : 10,
-        boxShadow: compact
-          ? "var(--goat2-analysis-rule, #E6EBEF) 0px -1px 0px inset"
-          : "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+        ...(compact
+          ? {
+              backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+              boxShadow: "var(--goat2-analysis-rule, #E6EBEF) 0px -1px 0px inset",
+            }
+          : CARD_SURFACE),
         boxSizing: "border-box",
         display: "flex",
         flexShrink: 0,

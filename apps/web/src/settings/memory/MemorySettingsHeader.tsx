@@ -13,6 +13,7 @@ import {
   FolderOpenIcon,
   SlidersIcon,
 } from "./memoryIcons.tsx";
+import { CARD_SURFACE } from "../../cardSurface.ts";
 
 export type MemorySettingsTab = "overview" | "history" | "configure";
 
@@ -197,9 +198,7 @@ export function MemorySettingsHeader({
           aria-label={webT("settings.memory.unavailableAria")}
           data-memory-unavailable=""
           style={{
-            backgroundColor: "var(--goat2-surface, #FFFFFF)",
-            border: "1px solid var(--goat2-border, #ECECEC)",
-            borderRadius: 12,
+            ...CARD_SURFACE,
             padding: "20px 18px",
             display: "flex",
             flexDirection: "column",

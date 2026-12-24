@@ -8,26 +8,32 @@
   padding: 0;
 }
 
+/* The accounts are rows of their section's one card, divided by hairlines. The default account says so in words. */
 [data-account-cards] {
   display: flex;
   flex-direction: column;
-  gap: 8px;
 }
 
 [data-account-card] {
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-card);
   color: var(--fg-primary);
   display: flex;
   flex-direction: column;
   font-size: 13px;
   gap: 8px;
   line-height: 18px;
-  padding: 12px;
+  padding-block: 12px;
 }
 
-[data-account-card][data-current] {
-  background-color: var(--surface-code-well);
+[data-account-card]:first-child {
+  padding-top: 0;
+}
+
+[data-account-card]:last-child {
+  padding-bottom: 0;
+}
+
+[data-account-card] + [data-account-card] {
+  border-top: 1px solid var(--border-subtle);
 }
 
 [data-account-card][data-paused] :is([data-account-name], [data-account-state]) {

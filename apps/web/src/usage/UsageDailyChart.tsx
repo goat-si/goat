@@ -283,7 +283,7 @@ export function UsageDailyChart({
     return (
       <div
         data-usage-chart-empty="unpriced"
-        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-5 text-[length:max(12px,0.75rem)] text-muted-foreground"
+        className="flex flex-wrap items-center justify-between gap-3 rounded-(--radius-card) bg-(--surface-card) px-4 py-5 text-[length:max(12px,0.75rem)] text-muted-foreground"
       >
         <span>{t("usage.tokens.noPrices")}</span>
         {onOpenModelPrices ? (
@@ -311,7 +311,7 @@ export function UsageDailyChart({
   return (
     <div
       data-usage-chart-kind={kind}
-      className="flex flex-col gap-3 rounded-xl border border-border bg-card px-4 pt-3.5 pb-3"
+      className="flex flex-col gap-3 rounded-(--radius-card) bg-(--surface-card) px-4 pt-3.5 pb-3"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1">

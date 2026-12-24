@@ -282,7 +282,6 @@ export function SecretsSettingsMain({ store }: SecretsSettingsMainProps = {}) {
           aria-label={copy.safetyTitle}
           style={{
             ...CARD_STYLE,
-            backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle, #FAFAFA))",
             gap: 10,
             padding: "14px 18px",
           }}
@@ -352,10 +351,7 @@ export function SecretsSettingsMain({ store }: SecretsSettingsMainProps = {}) {
             role="alert"
             style={{
               ...CARD_STYLE,
-              border:
-                loadState.kind === "error"
-                  ? "1px solid var(--goat2-danger-border, #F2C9C9)"
-                  : "1px solid var(--goat2-border, #ECECEC)",
+              ...(loadState.kind === "error" ? { border: "1px solid var(--goat2-danger-border, #F2C9C9)" } : {}),
             }}
           >
             <div style={text(14, INK, 600)}>

@@ -25,7 +25,6 @@ export function SettingsPageShell({
         // Top-aligned so a page taller than the window keeps its 48 px bottom padding under the last card (#4245: a
         // stretched column clipped its overflow at the window's edge, the bot delete confirmation sat on it).
         alignItems: "flex-start",
-        backgroundColor: "var(--surface-well, var(--goat2-canvas))",
         display: "flex",
         flex: "1 1 0%",
         justifyContent: "center",
@@ -39,7 +38,7 @@ export function SettingsPageShell({
           boxSizing: "border-box",
           display: "flex",
           flexDirection: "column",
-          gap: 18,
+          gap: 24,
           maxWidth,
           minHeight: "100%",
           padding: "28px 28px 48px",

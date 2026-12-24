@@ -10,6 +10,7 @@ import { BORDER, SUBTLE, SURFACE } from "./ui.tsx";
 import { useRemoteBots } from "./RemoteBotsScope.tsx";
 import { useWebT } from "../../i18n/index.ts";
 import { displayBotPurpose } from "../../bot-home/copy.ts";
+import { CARD_SURFACE } from "../../cardSurface.ts";
 
 function BotRow({ bot, selected, unsaved, machineId, onSelect }: { bot: BotProfile; selected: boolean; unsaved: boolean; machineId: string | null; onSelect: (botId: string) => void }) {
   const tr = useWebT();
@@ -42,7 +43,7 @@ export function BotPicker({ ordered, selectedId, unsavedIds, onSelect }: { order
   const row = (b: BotProfile) => <BotRow key={b.botId} bot={b} selected={b.botId === selectedId} unsaved={unsavedIds.has(b.botId)} machineId={remoteMachineId} onSelect={onSelect} />;
   return (
     <nav aria-label={tr("settings.bot.title")} data-bot-picker=""
-      style={{ alignSelf: "flex-start", backgroundColor: SURFACE, border: "1px solid " + BORDER, borderRadius: 12, boxSizing: "border-box", display: "flex", flex: "0 0 240px", flexDirection: "column", gap: 2, padding: 6 }}>
+      style={{ alignSelf: "flex-start", ...CARD_SURFACE, boxSizing: "border-box", display: "flex", flex: "0 0 240px", flexDirection: "column", gap: 2, padding: 6 }}>
       {ordered.main ? row(ordered.main) : null}
       {ordered.active.map(row)}
       {ordered.archived.length > 0 ? (

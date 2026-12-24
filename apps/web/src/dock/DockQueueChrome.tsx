@@ -11,6 +11,7 @@ import type {
 } from "../lib/threadRequests.ts";
 import { ChevronLeftIcon, ChevronRightIcon, ExternalLinkIcon, LockIcon } from "../components/solar/index.tsx";
 import type { WebTranslationKey } from "../i18n/index.ts";
+import { cn } from "../lib/utils.ts";
 import { allowComputerUsePane, canRequestHelperPermission } from "../host/computerUsePermissionRequest.ts";
 import type {
   ComputerUsePermissionDockItem,
@@ -282,8 +283,25 @@ export function DockDeferredCap({ count, activeTypeLabel, onReview, t }: DockDef
   );
 }
 
+// Every request in the open list keeps 10px above and below. Secret, handoff and sign-in bodies bring their own 10px, a
+// question brings 6px above and 4px below, and the code cell under an approval brings its own space below.
+const QUESTION_PADDING = "pt-1 pb-1.5";
+const EXPANDED_ITEM_PADDING: Readonly<Record<DockQueueKind, string>> = {
+  permission: "py-2.5",
+  resume: "py-2.5",
+  approval: "py-2.5 has-[>[data-code-cell-approval-drawer]]:pb-0",
+  secret: "",
+  handoff: "",
+  signin: "",
+  decision: QUESTION_PADDING,
+  resend: QUESTION_PADDING,
+  question: QUESTION_PADDING,
+  request: QUESTION_PADDING,
+};
+
 export interface DockExpandedStackItem {
   readonly requestId: string;
+  readonly kind: DockQueueKind;
   readonly index: number;
   readonly typeLabel: string;
   readonly summary: string;
@@ -310,7 +328,7 @@ export function DockExpandedStack({
           key={item.requestId}
           data-dock-expanded-item={item.requestId}
           data-dock-expanded-active={item.active ? "true" : undefined}
-          className="min-w-0"
+          className={cn("min-w-0", item.content && EXPANDED_ITEM_PADDING[item.kind])}
         >
           {item.content ? (
             item.content
@@ -319,7 +337,7 @@ export function DockExpandedStack({
               type="button"
               data-dock-expanded-select={item.requestId}
               onClick={() => onSelect(item.index)}
-              className="flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 px-3 py-2.5 text-left text-xs transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <span className="flex min-w-0 items-center gap-2 truncate">
                 <span className="shrink-0 font-medium tabular-nums text-muted-foreground">

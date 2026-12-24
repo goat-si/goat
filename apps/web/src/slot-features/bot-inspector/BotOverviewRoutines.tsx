@@ -102,7 +102,7 @@ function runText(routine: RoutineEntry, now: Date, copy: BotHomeCopy): string {
   }
 }
 
-/** A 32x18 pill toggle inside a 24px-tall hit area (WCAG 2.2 target size); accent blue when on, neutral track when off. */
+/** A 32x18 pill toggle inside a 24px-tall hit area (WCAG 2.2 target size); ink when on, neutral track when off. */
 function ScheduleSwitch({ on, busy, disabled, label, onToggle }: { readonly on: boolean; readonly busy: boolean; readonly disabled: boolean; readonly label: string; readonly onToggle: () => void }) {
   const inactive = disabled || busy;
   return (
@@ -121,7 +121,7 @@ function ScheduleSwitch({ on, busy, disabled, label, onToggle }: { readonly on: 
         aria-hidden="true"
         style={{
           alignItems: "center",
-          backgroundColor: on ? "var(--goat2-accent-blue, #0169CC)" : "var(--goat2-toggle-off, #D4D6DC)",
+          backgroundColor: on ? INK : "var(--goat2-toggle-off, #D4D6DC)",
           borderRadius: 99,
           boxSizing: "border-box",
           display: "flex",

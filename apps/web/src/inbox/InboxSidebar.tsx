@@ -22,6 +22,7 @@ import {
 import { inboxSourceAtom } from "./source";
 import "./inbox.css";
 import "../motion/microMotion.css";
+import { EmptyList } from "../components/ui/empty";
 
 export interface InboxSidebarProps {
   readonly selectedKey: string | null;
@@ -344,7 +345,7 @@ export function InboxSidebar({
             </button>
           </div>
         ) : !snapshot.isLoading ? (
-          <p className="m-0 px-2 py-4 text-xs font-medium text-foreground">{t("inbox.emptyTitle")}</p>
+          <EmptyList>{t("inbox.emptyDescription")}</EmptyList>
         ) : null}
       </div>
     </aside>

@@ -57,6 +57,7 @@ import {
   parseMachinesSubpage,
   type MachinesSubpage,
 } from "./machines/MachinesSubpages.tsx";
+import { CARD_SURFACE } from "../cardSurface.ts";
 
 type WebTranslate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
 
@@ -399,9 +400,7 @@ function Detail({
           role="alert"
           data-peer-connect-error={machine.status.machine.nodeId}
           style={{
-            backgroundColor: "var(--goat2-surface, #FFFFFF)",
-            borderRadius: 10,
-            boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+            ...CARD_SURFACE,
             paddingBlock: 8,
             paddingInline: 12,
             ...mText(12, 16, "var(--goat2-danger-text, #B42318)"),
@@ -457,8 +456,7 @@ function Detail({
         <section
           aria-label={webT("settings.machines.pairing")}
           style={{
-            borderRadius: 12,
-            boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+            ...CARD_SURFACE,
             display: "flex",
             flexDirection: "column",
             overflow: "clip",
@@ -633,7 +631,6 @@ function MachineList(props: {
       aria-label={webT("settings.machines.navAria")}
       data-settings-ld-list=""
       style={{
-        backgroundColor: "var(--goat2-canvas, #FFFFFF)",
         borderRight: "1px solid var(--goat2-border, #ECECEC)",
         boxSizing: "border-box",
         display: "flex",
@@ -649,7 +646,7 @@ function MachineList(props: {
       <label
         style={{
           alignItems: "center",
-          backgroundColor: "var(--goat2-input-bg, #EDEDED)",
+          backgroundColor: "var(--surface-row-hover)",
           borderRadius: 8,
           boxSizing: "border-box",
           display: "flex",
@@ -852,7 +849,7 @@ export function MachinesSettingsMain({
   return (
     <div
       data-settings-page="machines"
-      style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", display: "flex", flex: "1 1 0%", minHeight: 0, minWidth: 0 }}
+      style={{ display: "flex", flex: "1 1 0%", minHeight: 0, minWidth: 0 }}
     >
       {/* With nothing to list, the detail holds the status (reading, not connected, unavailable): it opens first, and Back
           still shows the list with its Add a machine control. */}

@@ -405,7 +405,7 @@ export function V1UsageScreen({
   return (
     <div
       data-goat2-usage=""
-      className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-background text-foreground"
+      className="flex h-full min-h-0 flex-1 flex-col overflow-hidden text-foreground"
     >
       <UsageHeader
         loading={entries === null && !isFleetAllMachines}
@@ -434,7 +434,7 @@ export function V1UsageScreen({
           {selectedMachine && usageScope ? (
             <div
               data-usage-machine-scope={selectedMachine.nodeId}
-              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-2.5"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-(--radius-card) bg-(--surface-card) px-4 py-2.5"
             >
               <div className="flex min-w-0 items-center gap-2.5 text-xs">
                 <span
@@ -501,7 +501,7 @@ export function V1UsageScreen({
                   <div
                     role="status"
                     data-usage-machine-offline={selectedMachine.nodeId}
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-5 text-sm text-muted-foreground"
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-(--radius-card) bg-(--surface-card) px-4 py-5 text-sm text-muted-foreground"
                   >
                     <span>{t("usage.fleet.machineOfflineDetail", { machine: selectedMachine.name })}</span>
                     <div className="flex items-center gap-2">
@@ -552,7 +552,7 @@ export function V1UsageScreen({
               data-usage-remote-tokens-notice={selectedRemote.nodeId}
               data-usage-remote-ledger-status={remoteEntry?.status ?? scoped?.status ?? "unsupported"}
               data-goat-view-enter=""
-              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-5 text-sm text-muted-foreground"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-(--radius-card) bg-(--surface-card) px-4 py-5 text-sm text-muted-foreground"
             >
               <span>
                 {scoped === null || scoped.status === "unsupported" || scoped.status === "local"
@@ -581,7 +581,7 @@ export function V1UsageScreen({
               <div
                 role="alert"
                 data-usage-ledger-status="unavailable"
-                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-4 text-sm text-muted-foreground"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-(--radius-card) bg-(--surface-card) px-4 py-4 text-sm text-muted-foreground"
               >
                 <span>{t("usage.tokens.unavailable")}</span>
                 <Button size="xs" variant="outline" disabled={refreshing} onClick={() => void handleRefresh()}>

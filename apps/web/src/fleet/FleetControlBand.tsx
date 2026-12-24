@@ -5,6 +5,7 @@ import { useWebT } from "../i18n/index.ts";
 import { useCloudAccountStore, type CloudAccountStoreSnapshot } from "../auth/cloudAccountClient.ts";
 import { StatusPill } from "../settings/projects/styles.tsx";
 import { useFleetRuntimeStatus, type FleetRuntimeStoreSnapshot } from "./fleetRuntimeClient.ts";
+import { CARD_SURFACE } from "../cardSurface.ts";
 
 export interface FleetControlBandProps {
   readonly onOpenAccount: () => void;
@@ -17,8 +18,6 @@ const FONT = '"SF Pro", system-ui, sans-serif';
 const MONO = 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
 const INK = "var(--goat2-ink, #0D0D0D)";
 const MUTED = "var(--goat2-muted, #5D5D5D)";
-const BORDER = "var(--goat2-border, #ECECEC)";
-const SURFACE_SUBTLE = "var(--goat2-surface-subtle, #FAFAFA)";
 const READY_DOT = "var(--goat2-status-ready, #1F9D55)";
 const WARN_DOT = "var(--goat2-status-warn, #C27A0E)";
 
@@ -29,9 +28,7 @@ const STRIP_STYLE: CSSProperties = {
   flexWrap: "wrap",
   gap: 12,
   padding: "10px 14px",
-  borderTop: `1px solid ${BORDER}`,
-  borderBottom: `1px solid ${BORDER}`,
-  backgroundColor: SURFACE_SUBTLE,
+  ...CARD_SURFACE,
   boxSizing: "border-box",
   width: "100%",
 };

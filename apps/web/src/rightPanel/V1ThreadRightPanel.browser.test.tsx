@@ -2,6 +2,7 @@
 // in Chromium: Chrome-style widths (v1 usePanelTabLayout.ts:5-7, 45-55), scroll arrows only on overflow, middle-click close,
 // drag-free keyboard rule (arrows move focus, Enter opens; v1 RightPanelTab.tsx panelTabKeyAction), and a top row that holds
 // only the tabs, "+", collapse and full view.
+import "../app.css";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
@@ -301,10 +302,8 @@ it("puts the unread dot on a hidden Side tab when its answer lands, never on the
   render("new answer", "answer on screen");
   await expect.poll(dots).toEqual([true, false]);
   const dot = tabs(row)[0]!.querySelector<HTMLElement>("[data-unread-dot]")!;
-  // app.css is not loaded here: two colours tell "unread" from "needs you".
-  dot.style.setProperty("--signal-unread", "rgb(4, 5, 6)");
-  dot.style.setProperty("--signal-needs", "rgb(1, 2, 3)");
-  expect(getComputedStyle(dot).backgroundColor).toBe("rgb(4, 5, 6)");
+  // --signal-unread of app.css in light.
+  expect(getComputedStyle(dot).backgroundColor).toBe("rgb(17, 94, 166)");
   expect(tabs(row)[0]!.getAttribute("aria-description")).toBe("New answer");
   // Showing Side 1 clears it, and it stays clear after going back to Side 2.
   await userEvent.click(tabs(row)[0]!);

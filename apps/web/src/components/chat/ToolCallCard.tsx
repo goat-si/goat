@@ -18,7 +18,7 @@ export function ToolCallCard(props: {
   return (
     <div
       data-tool-call-card
-      className="overflow-hidden rounded-(--radius-card) border-[length:var(--hairline-width,1px)] border-(--border-subtle) bg-(--surface-code-well) tabular-nums"
+      className="overflow-hidden rounded-[10px] border-[length:var(--hairline-width,1px)] border-(--border-subtle) bg-(--surface-code-well) tabular-nums"
     >
       <div className="flex h-7 items-center ps-2.5 pe-1 font-sans text-xs text-muted-foreground">
         <span className="min-w-0 truncate">{props.title}</span>
