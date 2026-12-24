@@ -12,6 +12,8 @@ import { Button } from "~/components/ui/button";
 import { PreviewAddressBar, type PreviewAddressBarProps } from "./PreviewAddressBar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { cn } from "~/lib/utils";
+import "../../i18n/groups/surfaceView.ts";
+import { useWebT } from "../../i18n/index.ts";
 
 interface Props extends Omit<PreviewAddressBarProps, "disabled" | "inputRef"> {
   density?: "default" | "compact";
@@ -82,6 +84,7 @@ export function PreviewChromeRow({
   trailingActions,
   leadingActions,
 }: Props) {
+  const t = useWebT();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const stoppable = loading && onStopLoading !== undefined;
   useEffect(() => {
@@ -99,7 +102,7 @@ export function PreviewChromeRow({
         )}
         data-surface-subheader
       >
-        <div className="flex items-center gap-0.5" role="group" aria-label="Navigation">
+        <div className="flex items-center gap-0.5" role="group" aria-label={t("shortcuts.help.group.navigation")}>
           <Tooltip>
             <TooltipTrigger
               render={
@@ -108,14 +111,14 @@ export function PreviewChromeRow({
                   size="icon-xs"
                   onClick={canGoBack ? onBack : NOOP}
                   disabled={!canGoBack}
-                  aria-label="Back"
+                  aria-label={t("browser.remote.back")}
                   type="button"
                 />
               }
             >
               <ArrowLeft />
             </TooltipTrigger>
-            <TooltipPopup>Back</TooltipPopup>
+            <TooltipPopup>{t("browser.remote.back")}</TooltipPopup>
           </Tooltip>
           <Tooltip>
             <TooltipTrigger
@@ -125,14 +128,14 @@ export function PreviewChromeRow({
                   size="icon-xs"
                   onClick={canGoForward ? onForward : NOOP}
                   disabled={!canGoForward}
-                  aria-label="Forward"
+                  aria-label={t("browser.remote.forward")}
                   type="button"
                 />
               }
             >
               <ArrowRight />
             </TooltipTrigger>
-            <TooltipPopup>Forward</TooltipPopup>
+            <TooltipPopup>{t("browser.remote.forward")}</TooltipPopup>
           </Tooltip>
           <Tooltip>
             <TooltipTrigger
@@ -148,14 +151,14 @@ export function PreviewChromeRow({
                         : (event) => (event.shiftKey && onHardReload ? onHardReload() : onRefresh())
                   }
                   disabled={refreshDisabled}
-                  aria-label={stoppable ? "Stop" : "Refresh"}
+                  aria-label={stoppable ? t("previewSessions.stop") : t("botHome.waits.refresh")}
                   type="button"
                 />
               }
             >
               <RefreshIcon refreshing={loading} />
             </TooltipTrigger>
-            <TooltipPopup>{stoppable ? "Stop" : loading ? "Loading…" : "Refresh"}</TooltipPopup>
+            <TooltipPopup>{stoppable ? t("previewSessions.stop") : loading ? t("app.loading") : t("botHome.waits.refresh")}</TooltipPopup>
           </Tooltip>
         </div>
 
@@ -186,7 +189,7 @@ export function PreviewChromeRow({
                   size="icon-xs"
                   onClick={onPickElement}
                   disabled={pickDisabled}
-                  aria-label={pickActive ? "Cancel annotation" : "Annotate preview"}
+                  aria-label={pickActive ? t("surfaceView.cancelAnnotation") : t("surfaceView.annotatePreview")}
                   aria-pressed={pickActive ? "true" : "false"}
                   type="button"
                 />
@@ -198,8 +201,8 @@ export function PreviewChromeRow({
               {pickDisabled && pickDisabledReason
                 ? pickDisabledReason
                 : pickActive
-                  ? "Cancel annotation (Esc)"
-                  : "Annotate elements, regions, and drawings"}
+                  ? t("surfaceView.cancelAnnotationEsc")
+                  : t("surfaceView.annotateHint")}
             </TooltipPopup>
           </Tooltip>
         ) : null}
@@ -211,7 +214,7 @@ export function PreviewChromeRow({
                   variant={recording ? "secondary" : "ghost"}
                   size="icon-xs"
                   onClick={(event) => onCapture(event.shiftKey)}
-                  aria-label={recording ? "Stop recording" : "Capture screenshot"}
+                  aria-label={recording ? t("surfaceView.stopRecording") : t("surfaceView.captureScreenshot")}
                   type="button"
                   className="relative"
                   disabled={captureDisabled}
@@ -224,7 +227,7 @@ export function PreviewChromeRow({
               ) : null}
             </TooltipTrigger>
             <TooltipPopup>
-              {recording ? "Stop recording" : "Screenshot · Shift-click to record"}
+              {recording ? t("surfaceView.stopRecording") : t("surfaceView.screenshotHint")}
             </TooltipPopup>
           </Tooltip>
         ) : null}
@@ -237,7 +240,7 @@ export function PreviewChromeRow({
                   size="icon-xs"
                   onClick={onPictureInPicture}
                   aria-label={
-                    pictureInPicture ? "Close floating preview" : "Float preview over chat"
+                    pictureInPicture ? t("surfaceView.closeFloatingPreview") : t("surfaceView.floatPreview")
                   }
                   aria-pressed={pictureInPicture ? "true" : "false"}
                   type="button"
@@ -248,7 +251,7 @@ export function PreviewChromeRow({
               <PictureInPicture2 className={cn(pictureInPicture && "text-primary")} />
             </TooltipTrigger>
             <TooltipPopup>
-              {pictureInPicture ? "Close floating preview" : "Float preview over chat"}
+              {pictureInPicture ? t("surfaceView.closeFloatingPreview") : t("surfaceView.floatPreview")}
             </TooltipPopup>
           </Tooltip>
         ) : null}

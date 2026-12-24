@@ -185,7 +185,7 @@ export function PreviewAnnotationChips({
             <button
               type="button"
               aria-label={t("browser.removeAnnotation", { label })}
-              className="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+              className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground"
               onClick={() =>
                 useComposerDraftStore
                   .getState()

@@ -269,6 +269,8 @@ pub(super) fn search(
             remaining,
             total_count,
             omitted_count,
+            subagents: false,
+            unread_count: 0,
         });
     }
     send_terminal_cards(
@@ -403,6 +405,8 @@ pub(super) fn list(ctx: TerminalCtx<'_>, params: ListParams) -> Result<(), &'sta
         total_count,
         remaining,
         omitted_count,
+        subagents: false,
+        unread_count: 0,
     }];
     send_terminal_cards(
         host,

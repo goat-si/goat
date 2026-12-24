@@ -102,7 +102,7 @@ function ComputersSkeleton({ label }: { readonly label: string }) {
       {[0, 1].map((i) => (
         <div key={i} aria-hidden="true" className="bh-group-row" data-divider={i > 0 ? "true" : undefined} style={{ minHeight: 40 }}>
           <span style={{ backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: 999, height: 8, width: 8 }} />
-          <span style={{ backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: 4, height: 12, width: i === 0 ? "46%" : "38%" }} />
+          <span style={{ backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: "max(0px, calc(var(--radius-mark) - 2px))", height: 12, width: i === 0 ? "46%" : "38%" }} />
         </div>
       ))}
     </div>
@@ -219,7 +219,8 @@ export function BotOverviewComputers({ snapshot, unavailable, connection, onMana
           <h3 id={titleId} className="bh-section-label">
             {copy.computersTitle}
           </h3>
-          {live && rows.length > 0 ? (
+          {/* One computer says its state on its own row; the count is for two or more. */}
+          {live && rows.length > 1 ? (
             <span data-computers-count="" className="bh-section-count">
               {fillCopy(copy.computersOnlineCount, { online, total: rows.length })}
             </span>

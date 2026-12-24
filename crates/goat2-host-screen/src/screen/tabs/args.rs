@@ -150,7 +150,7 @@ pub(super) fn refusal_step(reason: &str) -> &'static str {
             "The tab's redaction history was reset; check tab.status() or open a fresh non-sensitive view, or ask the person if sensitive content blocks observation."
         }
         "evaluation_failed" => {
-            "The JavaScript expression failed and changed nothing: it did not parse, it threw, or (in waitForFunction) it was not read-only. Fix the expression and retry."
+            "The JavaScript expression failed and changed nothing: it did not parse, it threw, or (in waitForFunction) it was not read-only. Fix the expression and retry. In waitForFunction some browser versions count document.getElementById as a side effect; use document.querySelector('[id=\"...\"]') instead."
         }
         "computer_use_emergency_stopped" => {
             "Resume computer use explicitly before using browser automation."

@@ -24,6 +24,8 @@ export interface Goat2InboxThread {
 
 export interface Goat2InboxSource {
   readonly connected: boolean;
+  /** The host has not said yet what waits on the person, so an empty list is not an answer. */
+  readonly loading?: boolean;
   /** The waiting threads the bridge watches (oldest first, up to its limit); each has an entry in threads once loaded. */
   readonly waiting: ReadonlyArray<string>;
   /** Waiting threads beyond the watch limits or unavailable on older peers, keyed by threadKey. */

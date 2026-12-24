@@ -463,7 +463,7 @@ function RemoteDeviceState(props: {
                       <button
                         type="button"
                         onClick={() => setSelectedKey(key)}
-                        className={`block w-full truncate rounded px-2 py-1 text-left text-foreground hover:bg-[var(--surface-row-hover)] ${selected ? "bg-[var(--surface-row-selected)] font-medium" : ""}`}
+                        className={`block w-full truncate rounded-sm px-2 py-1 text-left text-foreground hover:bg-[var(--surface-row-hover)] ${selected ? "bg-[var(--surface-row-selected)] font-medium" : ""}`}
                       >
                         {device.name} <span className="text-muted-foreground">· {deviceKind(t, device)}</span>
                       </button>

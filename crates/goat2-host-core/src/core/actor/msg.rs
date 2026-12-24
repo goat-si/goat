@@ -348,7 +348,9 @@ pub enum Msg {
     Forget,
     ChildResult {
         outcome: ChildOutcome,
-        delivered_in_wait: bool,
+        /// Found by a restart or a recovery, not sent by the child: dropped when the parent's log
+        /// has the child's result by the time this is taken.
+        only_if_running: bool,
     },
     Permit(RunPermit),
     DiskPermit {

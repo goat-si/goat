@@ -52,7 +52,7 @@ const BAND_STYLE: CSSProperties = {
 
 const CALLOUT_FLAT: CSSProperties = {
   backgroundColor: "var(--surface-code-well)",
-  borderRadius: 8,
+  borderRadius: "calc(var(--radius-control) - 2px)",
   padding: "10px 12px",
   display: "flex",
   alignItems: "center",
@@ -66,7 +66,7 @@ const CALLOUT_FLAT: CSSProperties = {
 const ALERT_FLAT: CSSProperties = {
   backgroundColor: SURFACE_SUBTLE,
   border: `1px solid ${DANGER_BORDER}`,
-  borderRadius: 8,
+  borderRadius: "calc(var(--radius-control) - 2px)",
   padding: "8px 12px",
   fontFamily: FONT,
   fontSize: 12,
@@ -97,7 +97,7 @@ const SECONDARY_BTN: CSSProperties = {
   gap: 6,
   minHeight: 32,
   padding: "5px 12px",
-  borderRadius: 8,
+  borderRadius: "calc(var(--radius-control) - 2px)",
   border: `1px solid var(--goat2-input-border, #DFDFDF)`,
   backgroundColor: SURFACE,
   color: INK,
@@ -120,7 +120,7 @@ const INPUT_STYLE: CSSProperties = {
   minWidth: 180,
   minHeight: 34,
   padding: "6px 10px",
-  borderRadius: 8,
+  borderRadius: "calc(var(--radius-control) - 2px)",
   border: `1px solid var(--goat2-input-border, #DFDFDF)`,
   backgroundColor: SURFACE,
   color: INK,

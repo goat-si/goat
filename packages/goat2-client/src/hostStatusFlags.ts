@@ -11,6 +11,7 @@ export interface HostStatusFlags {
   readonly push: boolean;
   readonly launchPages: boolean;
   readonly crossMachineLaunchPages: boolean;
+  readonly descendantPages: boolean;
   readonly fleetThreadPages: boolean;
   /** host_status.workspaceFilesThreadScope: workspace file frames may name a thread. */
   readonly workspaceFilesThreadScope: boolean;
@@ -117,6 +118,7 @@ export function readHostStatusFlags(status: object | null | undefined, event: Ho
     push: known("push") === true,
     launchPages: known("launchPages") === true,
     crossMachineLaunchPages: known("crossMachineLaunchPages") === true,
+    descendantPages: known("descendantPages") === true,
     fleetThreadPages: known("fleetThreadPages") === true,
     workspaceFilesThreadScope: s?.workspaceFilesThreadScope === true,
     remoteCaps: caps,

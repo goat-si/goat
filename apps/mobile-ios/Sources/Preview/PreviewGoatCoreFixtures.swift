@@ -103,7 +103,7 @@ public enum PreviewGoatCoreFixtures {
                 activityState: .working,
                 needsYou: false,
                 unreadCount: 2,
-                activeThreadID: "thr-ios-scaffold",
+                activeThreadID: "thr-goat-chat",
                 isOwnedAgent: true,
                 workingStartedAt: Date().addingTimeInterval(-12 * 60)
             ),

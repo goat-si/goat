@@ -430,7 +430,7 @@ export function MemoryDreamingBar({
               gap: 6,
               height: 28,
               paddingInline: 12,
-              borderRadius: 8,
+              borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
               cursor: isRunning || disabled || !detail.hasV2Fields ? "default" : "pointer",
               opacity: isRunning || disabled || !detail.hasV2Fields ? 0.5 : 1,
               backgroundColor: "var(--goat2-surface, #FFFFFF)",
@@ -459,7 +459,7 @@ export function MemoryDreamingBar({
                 justifyContent: "center",
                 height: 28,
                 paddingInline: 10,
-                borderRadius: 8,
+                borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                 cursor: disabled ? "default" : "pointer",
                 opacity: disabled ? 0.5 : 1,
                 backgroundColor: "var(--goat2-surface, #FFFFFF)",
@@ -485,7 +485,7 @@ export function MemoryDreamingBar({
             alignItems: "center",
             gap: 8,
             padding: "7px 10px",
-            borderRadius: 8,
+            borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
             backgroundColor: "var(--surface-code-well)",
             ...text(12, INK, 500),
           }}
@@ -501,7 +501,7 @@ export function MemoryDreamingBar({
           data-memory-dream-bar-error=""
           style={{
             padding: "7px 10px",
-            borderRadius: 8,
+            borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
             backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
             border: "1px solid var(--goat2-danger, #D83A3A)",
             ...text(12, "var(--goat2-danger, #D83A3A)", 500),

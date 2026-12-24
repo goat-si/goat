@@ -67,7 +67,10 @@ class CoreGoldenVectorsTest {
             val hidden = if (input.has("hiddenKeys")) input.strings("hiddenKeys") else emptyList()
             val bots = rows.mapIndexed { index, row ->
                 val key = row.getString("key")
-                BotRosterEntry(key, "Bot %02d".format(index), isMain = row.optBoolean("isMain"), hidden = key in hidden)
+                BotRosterEntry(
+                    key, "Bot %02d".format(index), isMain = row.optBoolean("isMain"), hidden = key in hidden,
+                    lastActivityAtMs = if (row.isNull("lastActivityAtMs")) null else row.getLong("lastActivityAtMs"),
+                )
             }
             val sections = BotRosterCore.sections(bots, if (input.isNull("pinnedKeys")) null else input.strings("pinnedKeys"), input.optBoolean("showAll"))
             val expect = case.getJSONObject("expect")
@@ -78,7 +81,7 @@ class CoreGoldenVectorsTest {
                 Triple(sections.hiddenCount, sections.canPinMore, sections.collapsible),
             )
         }
-        assertTrue("$asked cases", asked >= 7)
+        assertTrue("$asked cases", asked >= 12)
     }
 
     @Test

@@ -7,6 +7,8 @@ import { getRenderedAppearance, subscribeRenderedAppearance } from "../hooks/use
 import { resolveDiffThemeName } from "../lib/diffRendering";
 import { registerIdleReclaimer } from "../lib/idleMemoryReclaim";
 import { PREFERRED_HIGHLIGHTER } from "../lib/syntaxHighlighting";
+import "../i18n/groups/fileView.ts";
+import { useWebT } from "../i18n/index.ts";
 
 export class DiffWorkerError extends Schema.TaggedError<DiffWorkerError>()("DiffWorkerError", {
   operation: Schema.Literals(["create-worker", "get-render-options", "set-render-options"]),
@@ -125,6 +127,7 @@ registerIdleReclaimer(({ now }) => {
 
 // Plain-text views do not queue a highlight task that could retry a blank first render.
 function DiffWorkerReady({ children }: { children?: ReactNode }) {
+  const t = useWebT();
   const workerPool = useWorkerPool();
   const [readyPool, setReadyPool] = useState<WorkerPoolManager>();
   const ready = workerPool
@@ -151,7 +154,7 @@ function DiffWorkerReady({ children }: { children?: ReactNode }) {
       role="status"
       className="flex min-h-0 flex-1 items-center justify-center p-4 text-xs text-muted-foreground"
     >
-      Loading code...
+      {t("fileView.diff.loadingCode")}
     </div>
   );
 }

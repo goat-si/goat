@@ -1,4 +1,4 @@
-import { useWebT } from "../i18n/index.ts";
+import { useWebT, webT } from "../i18n/index.ts";
 import { effectiveThreadCwd, effectiveWritableThreadCwd } from "../host/threadCwd.ts";
 import { DeferredPreviewSessionStack } from "../preview-sessions/deferredPreviewSessionStack.ts";
 import { AgentScreenCardsToggle } from "../preview-sessions/AgentScreenCardsToggle.tsx";
@@ -49,7 +49,6 @@ import { useResolvedKeybindings } from "../keybindingsStore";
 import { GOAT2_SCRATCH_PROJECT_ID, listedProjects, useNewThreadDraft } from "../newThreadDraft";
 import type { GitStatusSnapshot } from "../forge/V1GitActionsControl";
 import { V1ThreadPrChip } from "../forge/V1ThreadPrChip";
-import { GOAT2_SCRIPTS_UNAVAILABLE } from "../NewThreadCanvas";
 import { openThreadPullRequest, rightPanelThreadRef } from "../rightPanel/rightPanelControls.ts";
 import { ThreadProjectScriptsControl } from "../terminal/ThreadProjectScriptsControl";
 import { ComputerUseAppsSection } from "./ComputerUseAppsSection";
@@ -59,7 +58,7 @@ import { threadOffersWorktreeHandoff, useWorktreeHandoffFeedback, WorktreeHandof
 import { useNavigate } from "../npm-shims/tanstack-react-router";
 
 const noop = () => {};
-const refused = async (): Promise<ProjectScriptActionResult> => AsyncResult.failure(Cause.fail(new Error(GOAT2_SCRIPTS_UNAVAILABLE)));
+const refused = async (): Promise<ProjectScriptActionResult> => AsyncResult.failure(Cause.fail(new Error(webT("rightPanel.actionsUnavailable"))));
 
 const DeferredThreadAutomationsPanel = deferredSurface<ThreadAutomationsPanelProps>(
   () => import("../components/chat/ThreadAutomationsPanel").then((m) => m.ThreadAutomationsPanel),

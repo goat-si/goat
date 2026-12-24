@@ -16,7 +16,7 @@ import { useFleetFeed } from "../fleet/useFleetFeed.ts";
 import { cardNeedsYouCount } from "../requests/needsYouCount.ts";
 import type { ThreadView } from "../host/store.ts";
 import { selectInboxCards } from "./inboxCards.ts";
-import { useWebT } from "../i18n/index.ts";
+import { useWebT, webT } from "../i18n/index.ts";
 import { answerCommandKey, clearUncertainAnswers, forgetClosedAnswers, settleAnswer } from "./uncertainAnswers.ts";
 
 /** Oldest local and remote waiting threads watched per group, in the fallback only. */
@@ -76,6 +76,9 @@ export function InboxBridge(): null {
   const hostInbox = !demo && inboxFeed?.loaded ? inboxFeed : null;
   // The host refused the stream or gave up on it (InboxFeed.unavailable), or there is no host stream (demo).
   const fallback = demo || (inboxFeed !== null && !inboxFeed.loaded);
+  // Nothing is known to wait on the person before the stream, or the cards that stand in for it, have answered once.
+  const cardsCaughtUp = useHostSelector((s) => s.state.cardsCaughtUp, Object.is);
+  const loading = connected && (fallback ? !cardsCaughtUp : inboxFeed === null);
   const waitingKey = (() => {
     if (!fallback) return "";
     const sorted = Object.values(cards).filter(waitsOnPerson).sort(oldestFirst);
@@ -151,6 +154,7 @@ export function InboxBridge(): null {
     }
     setGoat2InboxSource({
       connected,
+      loading,
       waiting: waiting.filter((id) => !outdated.includes(id)),
       unwatched: [...unwatched, ...outdated],
       outdated,
@@ -159,7 +163,7 @@ export function InboxBridge(): null {
       inbox: hostInbox,
       localNodeId,
     });
-  }, [connected, cards, views, waiting, unwatched, hostInbox, localNodeId]);
+  }, [connected, loading, cards, views, waiting, unwatched, hostInbox, localNodeId]);
   useLayoutEffect(() => () => { setGoat2InboxSource(null); clearUncertainAnswers(); }, []);
   useLayoutEffect(() => installGoat2InboxPort({
     resolve: async (body) => {
@@ -191,7 +195,7 @@ export function InboxBridge(): null {
       const machine = client.getSnapshot().state.cards[body.threadId]?.machine;
       const message = r.error?.reason === "remote_outdated" && machine
         ? t("inbox.updateRemote", { machine: machine.name || machine.nodeId })
-        : r.error?.message ?? "The host did not take this answer.";
+        : r.error?.message ?? webT("dock.error.hostRefused");
       return { ok: false, message };
     },
   }), [client, t, epoch, connected, hostInbox]);

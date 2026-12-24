@@ -18,6 +18,8 @@ mod context_screen_tests;
 mod external_mailbox_tests;
 #[cfg(test)]
 mod host_tokens_tests;
+#[cfg(test)]
+mod launch_status_tests;
 #[cfg(all(test, unix))]
 mod mcp_telemetry_tests;
 #[cfg(all(test, unix))]

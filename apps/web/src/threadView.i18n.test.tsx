@@ -6,6 +6,7 @@ import { act, createElement, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadWebLocale, setWebLocaleForTest } from "./i18n/index.ts";
+import { V1I18n } from "./i18n.tsx";
 import { AgentRunningChip } from "./agents/AgentRunningChip.tsx";
 import { AgentsSurface } from "./agents/AgentsSurface.tsx";
 import type { AgentProjection } from "./agents/model.ts";
@@ -15,6 +16,9 @@ import { TurnForkMenu } from "./timeline/TurnForkMenu.tsx";
 import { RailMorePopover } from "./sidebar/RailMorePopover.tsx";
 import { launchDotLegend } from "./sidebar/Goat2SidebarLaunchGroup.tsx";
 import { WorkingTimelineRow } from "./components/chat/TimelineWorkGroupRows.tsx";
+import { formatWorkLogDuration } from "./components/chat/TimelineWorkEntryRow.logic.ts";
+import { TurnFoldLabel } from "./components/chat/TurnFoldLabel.tsx";
+import { SubagentElapsed } from "./components/chat/V2LifecycleRow.tsx";
 import { TimelineRowActivityCtx, TimelineRowCtx } from "./components/chat/timelineRowContext.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -163,9 +167,19 @@ describe("thread view in Korean", () => {
   it("the running turn's Working line is Korean, with its timer in Korean word order", () => {
     const view = mount(workingRow({}, new Date(Date.now() - 12_000).toISOString()));
     const timer = view.querySelector("span.tabular-nums")?.textContent ?? "";
-    expect(timer).not.toBe("");
+    expect(timer).toMatch(/^\d+초$/);
     expect(view.textContent).toContain(text("ko", "timeline.workingFor", { duration: timer }));
     expect(view.textContent).not.toContain("Working for");
+  });
+
+  it("finished turns, subagents and work rows name their time in Korean units", () => {
+    expect(mount(createElement(V1I18n, null, createElement(TurnFoldLabel, { status: "worked", duration: "4m 12s" }))).textContent).toContain("4분 12초");
+    act(() => root?.unmount());
+    expect(mount(createElement(SubagentElapsed, {
+      agent: { status: "completed", startedAt: "2026-12-25T00:00:00.000Z", completedAt: "2026-12-25T00:02:05.000Z" },
+    })).textContent).toBe("2분 5초");
+    expect(formatWorkLogDuration(12_000, "ko")).toBe("12초");
+    expect(formatWorkLogDuration(12_000, "en")).toBe("12s");
   });
 
   it("the Working line's setup, compacting and untimed states are Korean", () => {

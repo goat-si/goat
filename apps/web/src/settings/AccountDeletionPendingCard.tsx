@@ -16,16 +16,16 @@ import {
 } from "./projects/styles.tsx";
 
 const DANGER_BUTTON: CSSProperties = {
-  backgroundColor: "var(--goat2-danger-strong, var(--signal-danger, var(--goat2-danger)))",
+  backgroundColor: "var(--danger-fill)",
   border: "1px solid transparent",
-  borderRadius: 6,
+  borderRadius: "var(--radius-mark)",
   cursor: "pointer",
   padding: "6px 12px",
   flexShrink: 0,
   display: "inline-flex",
   alignItems: "center",
   gap: 6,
-  ...text(12, "white", 600),
+  ...text(12, "var(--fg-on-danger)", 600),
 };
 const ROW_WRAP: CSSProperties = { display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" };
 const STEP_ROW: CSSProperties = {
@@ -120,7 +120,7 @@ export function AccountDeletionPendingCard({
           style={{
             backgroundColor: "var(--goat2-surface-subtle)",
             border: "1px solid var(--goat2-danger-border)",
-            borderRadius: 8,
+            borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
             padding: "8px 12px",
             ...text(12, "var(--signal-danger, var(--goat2-danger))"),
           }}

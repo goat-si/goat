@@ -66,7 +66,7 @@ describe("a row's state", () => {
   it("says what the first account needs when none is ready, whatever a paused one says", () => {
     const list = demo();
     const limit = { status: "cooldown", closedReason: "quota_exhausted", cooldownUntil: "2026-12-23T03:00:00.000Z" } as NonNullable<ServerProviderEntry["accountHealth"]>;
-    expect(status(changed(list, { codex: signedOut(list, "codex"), "codex-2": { accountHealth: limit } }))).toEqual({ dot: "blue", word: "Needs sign-in", count: 2 });
+    expect(status(changed(list, { codex: signedOut(list, "codex"), "codex-2": { accountHealth: limit } }))).toEqual({ dot: "needs", word: "Needs sign-in", count: 2 });
     expect(status(changed(list, { codex: { enabled: false }, "codex-2": { accountHealth: limit } }))).toEqual({ dot: "amber", word: "At its limit", count: 2 });
   });
 

@@ -118,7 +118,7 @@ function StandbyCard({
           ? webT("settings.machines.standby.statusNoMachine")
           : status.kind === "chosen_offline"
             ? webT("settings.machines.standby.statusChosenOffline")
-            : webT("settings.machines.status.reconnecting");
+            : webT("common.machinesStatusReconnecting");
   const title = webT("settings.machines.standby.title");
 
   return (
@@ -215,7 +215,7 @@ function StandbyCard({
                       <span style={{ ...mText(13, 18, INK, 500), flex: "1 1 0%", minWidth: 0, overflowWrap: "anywhere" }}>{ref.name}</span>
                       <span style={mText(12, 16, online.includes(ref.nodeId) ? MUTED : FAINT)}>
                         {[
-                          webT(online.includes(ref.nodeId) ? "settings.machines.status.online" : "settings.machines.status.offline"),
+                          webT(online.includes(ref.nodeId) ? "common.machinesStatusOnline" : "common.machinesStatusOffline"),
                           webT(
                             overview.voterNodeIds.includes(ref.nodeId)
                               ? "settings.machines.home.voterBadge"

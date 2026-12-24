@@ -756,6 +756,10 @@ struct Actor {
     untold_end: Option<account_move::UntoldEnd>,
     /// Set while a switch leaves the thread's usage-limit request to the retry that follows it.
     keep_usage_limit: bool,
+    /// When a fenced thread tries its log again, how that wait grows, and when it last came back.
+    fence_retry_at: Option<Instant>,
+    fence_backoff: goat2_host_kit::backoff::BackoffPolicy,
+    fence_lifted_at: Option<Instant>,
     /// Set by [Msg::Delete]: every later message is refused (the thread is gone).
     deleted: bool,
     /// Set by [Msg::Forget]: the host no longer routes to this actor.
@@ -873,6 +877,7 @@ mod begin_run;
 pub(crate) mod board_wake;
 mod clear_session;
 mod engine_events;
+mod fence;
 mod finish;
 mod google_purge;
 mod handle;
@@ -929,6 +934,9 @@ mod stream_retry_recovery_tests;
 
 #[cfg(test)]
 mod bot_write_idle_tests;
+
+#[cfg(test)]
+mod fence_tests;
 
 #[cfg(test)]
 mod channel_priority_tests {

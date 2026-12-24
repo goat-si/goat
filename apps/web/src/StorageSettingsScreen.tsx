@@ -16,7 +16,7 @@ import { SettingsGroup } from "./components/settings/SettingsGroup";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./components/settings/settingsLayout";
 import { SettingsSkeleton } from "./settings/SettingsPageShell.tsx";
 import { storageRelativeTime } from "./components/settings/DiskUsageSettings.logic";
-import { Badge } from "./components/ui/badge";
+import { StatusPill } from "./settings/projects/styles.tsx";
 import {
   AlertDialog,
   AlertDialogClose,
@@ -154,7 +154,7 @@ function FreeSpace({ disk, remote }: { readonly disk: Pick<HostDiskPressure, "le
           percent: Math.round((disk.availableBytes / disk.totalBytes) * 100),
         }
       : null;
-  const level = disk?.level === "critical" ? "error" : disk?.level === "elevated" ? "warning" : null;
+  const level = disk?.level === "critical" ? "danger" : disk?.level === "elevated" ? "warn" : null;
   return (
     <SettingsRow
       title={gt("Free space")}
@@ -170,9 +170,7 @@ function FreeSpace({ disk, remote }: { readonly disk: Pick<HostDiskPressure, "le
               })
             : gt("Free space not reported")}
           {level !== null && (
-            <Badge variant={level} size="sm">
-              {level === "error" ? gt("Almost full") : gt("Running low")}
-            </Badge>
+            <StatusPill dot tone={level} label={level === "danger" ? gt("Almost full") : gt("Running low")} />
           )}
         </span>
       }

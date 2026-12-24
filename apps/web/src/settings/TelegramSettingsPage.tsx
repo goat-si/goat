@@ -205,7 +205,7 @@ export function TelegramSettingsPage({
         <header style={colGap(4)}>
           <h1 style={{ ...text(20, INK, 600), alignItems: "center", display: "flex", gap: 10, margin: 0 }}>
             <TelegramLogo size={22} />
-            <span>{t("settings.channels.platform.telegram")}</span>
+            <span>{t("common.channelsPlatformTelegram")}</span>
           </h1>
           <p style={{ ...text(13, MUTED), margin: 0 }}>{t("settings.channels.telegram.subtitle")}</p>
         </header>

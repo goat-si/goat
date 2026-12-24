@@ -4,6 +4,7 @@
 // apps/server/src/speech/SpeechModelStore.ts, SpeechManagement.ts @ 916b5ccc1b2).
 import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
 import { asRecord as record } from "~/lib/records.ts";
+import { webT } from "../i18n/index.ts";
 
 export interface SpeechCatalogModel {
   readonly id: string;
@@ -78,7 +79,7 @@ export function parseSpeechCatalog(raw: unknown): SpeechCatalog | null {
 
 function request(path: string, init: RequestInit = {}): Promise<Response> {
   const base = hostHttpBase();
-  if (!base) return Promise.reject(new SpeechModelsError("No GOAT host connected."));
+  if (!base) return Promise.reject(new SpeechModelsError(webT("chat.voiceHostUnavailable")));
   const token = hostAuthToken();
   return fetch(base + path, {
     ...init,

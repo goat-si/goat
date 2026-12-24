@@ -8,6 +8,8 @@ pub mod event_spool;
 /// Lazy start and idle reclaim for user-configured stdio MCP servers (PERF-P0-09); Unix only.
 #[cfg(unix)]
 pub mod lazy_stdio;
+/// Tells GOAT when an agent holds GOAT's tools.
+pub mod ready;
 
 use serde_json::{Value, json};
 use std::{
@@ -565,16 +567,34 @@ pub async fn run_stdio_bridge<R, W>(
     endpoint: impl Into<String>,
     authorization: impl Into<String>,
     reader: R,
-    mut writer: W,
+    writer: W,
 ) -> io::Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
+    run_stdio_bridge_reporting(endpoint, authorization, reader, writer, None).await
+}
+
+/// [run_stdio_bridge] that also reports, through `ready`, whether the agent holds GOAT's tools.
+pub async fn run_stdio_bridge_reporting<R, W>(
+    endpoint: impl Into<String>,
+    authorization: impl Into<String>,
+    reader: R,
+    mut writer: W,
+    ready: Option<ready::ToolsReady>,
+) -> io::Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let ready = ready.map(Arc::new);
+    let reports = ready.clone();
     let relay = HttpRelay::new(endpoint, authorization);
     let (output, mut rx) = mpsc::channel::<Value>(OUTPUT_QUEUE_CAPACITY);
     let writer_task = tokio::spawn(async move {
         while let Some(value) = rx.recv().await {
+            let tool_list = reports.is_some() && ready::is_tool_list(&value);
             let mut line = value.to_string();
             line.push('\n');
             if let Err(e) = writer.write_all(line.as_bytes()).await {
@@ -589,6 +609,9 @@ where
                 }
                 return Err(e);
             }
+            if tool_list && let Some(ready) = &reports {
+                ready.delivered();
+            }
         }
         Ok(())
     });
@@ -600,6 +623,9 @@ where
     let mut barrier = initial.subscribe();
     while let Ok(chunk) = reader.fill_buf().await {
         if chunk.is_empty() {
+            if let Some(ready) = &ready {
+                ready.closed();
+            }
             if !buffer.is_empty() || oversized {
                 dispatch(
                     &mut tasks,
@@ -636,6 +662,10 @@ where
             buffer.clear();
             oversized = false;
         }
+    }
+    // Also when reading stdin failed.
+    if let Some(ready) = &ready {
+        ready.closed();
     }
     tasks.drain().await;
     drop(output);

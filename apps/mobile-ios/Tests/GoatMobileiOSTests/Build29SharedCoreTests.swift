@@ -126,6 +126,80 @@ final class Build29SharedCoreTests: XCTestCase {
         XCTAssertEqual(model.perfLayoutComputeCount, 3)
     }
 
+    /// The roster the owner reported. The bot that replied last was the lowest one.
+    private func reported(_ times: [String: String]) -> [BotRosterItem] {
+        let bots = [("goat", "GOAT"), ("a", "New bot"), ("b", "New bot 2"), ("c", "셔플"), ("d", "아이린")].map { id, name in
+            #"{"botId":"\#(id)","name":"\#(name)","role":"\#(id == "goat" ? "main" : "member")","sessionThreadId":"s-\#(id)"}"#
+        }
+        let threads = times.map { raw, at in
+            (raw, ThreadSummary(
+                id: "mac::" + raw, title: raw, projectName: "", machineName: "", previewText: "", runState: ThreadListStatus.ready.runState, unreadCount: 0,
+                isPinned: false, machineID: "mac", status: .ready, updatedAt: ISO8601DateFormatter().date(from: at)
+            ))
+        }
+        return LiveGoatCoreClientProjections.projectBots(
+            json: #"{"bots":[\#(bots.joined(separator: ","))]}"#, environmentID: "mac", threadsByRawID: Dictionary(uniqueKeysWithValues: threads)
+        )
+    }
+
+    private static let reportedTimes = [
+        "s-goat": "2026-12-01T09:00:00Z", "s-a": "2026-12-16T09:00:00Z", "s-b": "2026-12-14T09:00:00Z", "s-c": "2026-12-23T09:00:00Z", "s-d": "2026-12-24T13:34:00Z",
+    ]
+
+    @MainActor
+    func testBotsAreListedNewestFirstAndAReplyMovesItsBotToTheTop() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "build29-\(UUID().uuidString)"))
+        let pins = UserDefaultsBotPinStore(defaults: defaults)
+        pins.setPinnedIDs([], for: "mac")
+        let model = BotsViewModel(pinStore: pins, hiddenStore: UserDefaultsBotHiddenStore(defaults: defaults), computerID: "mac")
+        func listed(_ times: [String: String]) -> [String] { model.sections(for: reported(times)).unpinned.map(\.id) }
+        XCTAssertEqual(listed(Self.reportedTimes), ["d", "c", "a", "b"])
+        XCTAssertEqual(listed(Self.reportedTimes.merging(["s-b": "2026-12-24T13:40:00Z"]) { $1 }), ["b", "d", "c", "a"])
+        XCTAssertEqual(listed(["s-d": "2026-12-24T13:34:00Z", "s-b": "2026-12-24T13:34:00Z"]), ["b", "d", "a", "c"], "equal times by name, no time last")
+        model.pin(botID: "b", in: reported(Self.reportedTimes))
+        XCTAssertEqual(model.sections(for: reported(Self.reportedTimes)).pinned.map(\.id), ["goat", "b"])
+        XCTAssertEqual(listed(Self.reportedTimes), ["d", "c", "a"])
+    }
+
+    func testASavedRosterKeepsItsOrder() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "build29-\(UUID().uuidString)"))
+        BotRosterDiskCache(defaults: defaults).save(bots: reported(Self.reportedTimes), scopeKey: "mac")
+        let saved = BotRosterDiskCache(defaults: defaults).loadOfflineBots(scopeKey: "mac", machines: [
+            MachineSummary(id: "mac", name: "Mac", transportLabel: "", status: .offline, activeThreadCount: 0),
+        ])
+        XCTAssertEqual(BotRosterLayout(saved, pinnedIDs: []).sections.unpinned.map(\.id), ["d", "c", "a", "b"])
+        let workspace = WorkspaceSnapshot(accountInitials: "G", activeMachine: nil, machines: [], bots: reported(Self.reportedTimes), threads: [], inboxItems: [], librarySections: [])
+        let launch = try JSONDecoder().decode(NativeHotShellSnapshot.self, from: JSONEncoder().encode(NativeHotShellSnapshot.build(from: workspace)))
+        XCTAssertEqual(BotRosterLayout(launch.bots.map { $0.toBotRosterItem() }, pinnedIDs: []).sections.unpinned.map(\.id), ["d", "c", "a", "b"])
+        let older = try JSONDecoder().decode(NativeHotShellBotSummary.self, from: Data(
+            #"{"id":"a","environmentID":"mac","name":"A","roleSummary":"","unreadCount":0,"needsYou":false,"isOwnedAgent":true}"#.utf8
+        ))
+        XCTAssertNil(older.lastActivityAtMs)
+        let savedByOlder = #"{"mac":{"savedAt":\#(Date().timeIntervalSince1970),"bots":[{"id":"a","name":"A","roleSummary":"","machineID":"mac","isOwnedAgent":true}]}}"#
+        defaults.set(Data(savedByOlder.utf8), forKey: BotRosterDiskCache.storageKey)
+        let machine = MachineSummary(id: "mac", name: "Mac", transportLabel: "", status: .offline, activeThreadCount: 0)
+        XCTAssertEqual(BotRosterDiskCache(defaults: defaults).loadOfflineBots(scopeKey: "mac", machines: [machine]).map(\.id), ["a"], "saved by an older version")
+    }
+
+    /// A new model moves the updatedAt of a chat that was never used. An empty tab is no message.
+    func testABotNobodyWroteToIsDatedByWhenItWasMade() throws {
+        func date(_ text: String) -> Date? { ISO8601DateFormatter().date(from: text) }
+        func unused(_ id: String, _ created: String) -> ThreadSummary {
+            var chat = ThreadSummary(
+                id: "mac::" + id, title: id, projectName: "", machineName: "", previewText: "", runState: ThreadListStatus.ready.runState, unreadCount: 0,
+                isPinned: false, machineID: "mac", status: .ready, updatedAt: date("2026-12-24T15:00:00Z")
+            )
+            chat.createdAt = date(created)
+            return chat
+        }
+        let (session, tab) = (unused("s", "2026-12-20T09:00:00Z"), unused("t", "2026-12-24T14:00:00Z"))
+        XCTAssertEqual(try project(["s": session, "t": tab]).lastActivityAt, date("2026-12-20T09:00:00Z"))
+        var written = tab
+        written.lastActivityAt = date("2026-12-24T14:30:00Z")
+        XCTAssertEqual(try project(["s": session.copying(isPinned: true), "t": written]).lastActivityAt, date("2026-12-24T14:30:00Z"))
+        XCTAssertEqual(session.copying(isPinned: true).createdAt, session.createdAt)
+    }
+
     func testABotWithoutAComputerIsListed() {
         let layout = BotRosterLayout([bot("goat", machine: "", isMain: true), bot("ada", machine: "")])
         XCTAssertEqual(layout.entries.map(\.machineID), ["", ""])

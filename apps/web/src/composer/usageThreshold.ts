@@ -1,4 +1,5 @@
-import { getWebLocale, webT } from "../i18n/index";
+import { webT, type WebLocale } from "../i18n/index";
+import { uiDateTimeFormat } from "../uiDateTime.ts";
 // Silent-until-threshold composer usage derivation (U-17).
 // Pure module shared between StatusBanners and composer chrome: stays silent below 80% used
 // and surfaces calm warning/exhausted state at or above threshold with zero React/DOM dependencies.
@@ -16,8 +17,17 @@ export interface ComposerUsageThresholdState {
   readonly resetsAt: string | null;
 }
 
+/** The date and time a usage limit resets, written as Date.toLocaleString does. */
+export function formatUsageResetTime(epochMs: number, locale?: WebLocale): string {
+  return uiDateTimeFormat(
+    { year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric" },
+    locale,
+  ).format(epochMs);
+}
+
 export function deriveComposerUsageThreshold(
   usage: UsageSelection | null | undefined,
+  locale?: WebLocale,
 ): ComposerUsageThresholdState | null {
   if (!usage || usage.state !== "value" || usage.stale) return null;
 
@@ -34,16 +44,16 @@ export function deriveComposerUsageThreshold(
 
   const parsedReset = usage.resetsAt ? Date.parse(usage.resetsAt) : Number.NaN;
   const resetsAt = usage.resetsAt && Number.isFinite(parsedReset) ? usage.resetsAt : null;
-  const reset = resetsAt !== null ? new Date(parsedReset).toLocaleString(getWebLocale()) : null;
-  const subject = usage.label ?? webT("composer.quotaProvider");
+  const reset = resetsAt !== null ? formatUsageResetTime(parsedReset, locale) : null;
+  const subject = usage.label ?? webT("composer.quotaProvider", undefined, locale);
 
   if (isExhausted || clampedRemaining <= 0) {
     return {
       level: "exhausted",
       usedPercent: 100,
       remainingPercent: 0,
-      label: webT("composer.quotaReached"),
-      detail: reset === null ? webT("composer.quotaExhausted", { subject }) : webT("composer.quotaExhaustedReset", { subject, reset }),
+      label: webT("composer.quotaReached", undefined, locale),
+      detail: reset === null ? webT("composer.quotaExhausted", { subject }, locale) : webT("composer.quotaExhaustedReset", { subject, reset }, locale),
       resetsAt,
     };
   }
@@ -54,8 +64,8 @@ export function deriveComposerUsageThreshold(
     level: "warning",
     usedPercent: roundedUsed,
     remainingPercent: roundedRemaining,
-    label: webT("composer.quotaPercent", { used: roundedUsed }),
-    detail: reset === null ? webT("composer.quotaWarning", { subject, used: roundedUsed, remaining: roundedRemaining }) : webT("composer.quotaWarningReset", { subject, used: roundedUsed, remaining: roundedRemaining, reset }),
+    label: webT("composer.quotaPercent", { used: roundedUsed }, locale),
+    detail: reset === null ? webT("composer.quotaWarning", { subject, used: roundedUsed, remaining: roundedRemaining }, locale) : webT("composer.quotaWarningReset", { subject, used: roundedUsed, remaining: roundedRemaining, reset }, locale),
     resetsAt,
   };
 }

@@ -102,6 +102,7 @@ import { useKeybindingDisplayLabel } from "./useKeybindingDisplayLabel";
 import { useTranslatedSearchableSetting } from "./useTranslatedSearchableSetting";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { localizeFixedMessage } from "../../settings/fixedMessages.ts";
 
 type BooleanOperator = "and" | "or";
 
@@ -888,7 +889,7 @@ function KeybindingRowWhen({
   const labelForCommand = useKeybindingDisplayLabel();
   return (
     <span className="flex h-6 items-center gap-1.5">
-      <span className="text-xs leading-none text-muted-foreground/70">
+      <span className="text-xs leading-none text-secondary-label">
         {gt("When", { $context: "Condition under which a keyboard shortcut is active" })}
       </span>
       <WhenClauseControl
@@ -1202,7 +1203,7 @@ function NewKeybindingSettingsRow(props: NewKeybindingProps) {
       title={gt("New keybinding")}
       description={
         <span className="flex h-6 items-center gap-1.5">
-          <span className="text-xs leading-none text-muted-foreground/70">
+          <span className="text-xs leading-none text-secondary-label">
             {gt("When", { $context: "Condition under which a keyboard shortcut is active" })}
           </span>
           <NewKeybindingWhen draft={draft} variables={variables} />
@@ -1324,7 +1325,7 @@ export function KeybindingsSettingsPanel() {
       toastManager.add({
         title: gt("Unable to open keybindings file"),
         description:
-          error instanceof Error ? error.message : gt("The keybindings file was not opened."),
+          error instanceof Error ? localizeFixedMessage(error.message) : gt("The keybindings file was not opened."),
         type: "error",
       });
     })();
@@ -1361,7 +1362,7 @@ export function KeybindingsSettingsPanel() {
         const error = squashAtomCommandFailure(failed);
         toastManager.add({
           title: gt("Unable to save keybinding"),
-          description: error instanceof Error ? error.message : gt("The keybinding was not saved."),
+          description: error instanceof Error ? localizeFixedMessage(error.message) : gt("The keybinding was not saved."),
           type: "error",
         });
       }
@@ -1393,7 +1394,7 @@ export function KeybindingsSettingsPanel() {
         toastManager.add({
           title: gt("Unable to remove keybinding"),
           description:
-            error instanceof Error ? error.message : gt("The keybinding was not removed."),
+            error instanceof Error ? localizeFixedMessage(error.message) : gt("The keybinding was not removed."),
           type: "error",
         });
       }

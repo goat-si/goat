@@ -1,5 +1,6 @@
 // Keep or Undo for a theme saved from the studio, with the protection an agent's change has (../AppearanceGuard.tsx): a
 // closed shadow root under <html> that theme CSS cannot reach. No answer in 15 seconds means Undo.
+import { useId } from "react";
 import { createRoot } from "react-dom/client";
 import { useWebT } from "../../i18n/index.ts";
 import { resolveHostOs } from "../../lib/platform.ts";
@@ -7,19 +8,32 @@ import { APPEARANCE_GUARD_TAG, buildGuardCss } from "../AppearanceGuard.tsx";
 
 export const TRIAL_SECONDS = 15;
 
+// The studio's panel (studio.css) takes 412px at the end edge. The bar has the middle of what is left, so it never covers the
+// panel's title and tabs. A narrower window has no room beside the panel.
+const BESIDE_THE_STUDIO = `
+@media (min-width: 860px) {
+  :host { inset-inline-end: 412px; }
+  .bar { width: min(560px, calc(100% - 32px)); }
+}
+`;
+
 interface Trial {
   readonly name: string;
   readonly onKeep: () => void;
   readonly onUndo: () => void;
+  /** The question had the focus when it went away, so the caller takes it back. */
+  readonly onFocusLost?: () => void;
 }
 
-function TrialBar({ name, seconds, onKeep, onUndo }: Trial & { readonly seconds: number }) {
+function TrialBar({ name, seconds, onKeep, onUndo }: Omit<Trial, "onFocusLost"> & { readonly seconds: number }) {
   const webT = useWebT();
+  const id = useId();
   return (
-    <div className="bar" role="alertdialog" aria-live="polite" data-guard="trial">
+    <div className="bar" role="alertdialog" aria-live="polite" aria-labelledby={`${id}-title`} aria-describedby={`${id}-detail`} data-guard="trial">
       <div className="text">
-        <span className="title">{webT("themeStudio.trial.title")}</span>
-        <span className="detail">{webT("themeStudio.trial.detail", { name, seconds })}</span>
+        <span id={`${id}-title`} className="title">{webT("themeStudio.trial.title")}</span>
+        {/* A screen reader hears the time left at 15, 10 and 5 seconds, not every second. */}
+        <span id={`${id}-detail`} className="detail" aria-live={seconds % 5 === 0 ? "polite" : "off"}>{webT("themeStudio.trial.detail", { name, seconds })}</span>
       </div>
       <div className="actions">
         <button type="button" data-guard-action="undo" onClick={onUndo}>
@@ -39,7 +53,7 @@ export function startTrial(trial: Trial, onMount?: (shadow: ShadowRoot) => void)
   element.setAttribute("data-theme-trial", "");
   const shadow = element.attachShadow({ mode: "closed" });
   const style = document.createElement("style");
-  style.textContent = buildGuardCss(resolveHostOs());
+  style.textContent = buildGuardCss(resolveHostOs()) + BESIDE_THE_STUDIO;
   const container = document.createElement("div");
   shadow.append(style, container);
   document.documentElement.append(element);
@@ -51,9 +65,11 @@ export function startTrial(trial: Trial, onMount?: (shadow: ShadowRoot) => void)
     if (done) return;
     done = true;
     clearInterval(timer);
+    const focused = document.activeElement === element;
     element.remove();
     queueMicrotask(() => root.unmount());
     answer?.();
+    if (focused) trial.onFocusLost?.();
   };
   const onKeep = () => end(trial.onKeep);
   const onUndo = () => end(trial.onUndo);

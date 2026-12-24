@@ -478,7 +478,7 @@ extension LiveGoatCoreClient: ThreadHistorySearchClient {
                     unreadCount: live?.unreadCount ?? 0, isPinned: live?.isPinned ?? false, isArchived: hit.isArchived,
                     isOwnedAgent: live?.isOwnedAgent ?? hit.isOwnedAgent, machineID: hitMachineID, status: listStatus,
                     projectID: hit.projectId ?? live?.projectID ?? "", projectTitle: live?.projectTitle, updatedAt: updatedAt,
-                    botSession: hit.kind == "bot" ? true : live?.botSession
+                    botSession: hit.kind == "bot" ? true : live?.botSession, botID: live?.botID
                 )
                 let cand = Candidate(summary: summary, isDirect: isDirect, updatedMs: effectiveMs, orderIndex: orderCounter); orderCounter += 1
                 if let ex = bestByKey[scopedID] { if (cand.isDirect != ex.isDirect) ? cand.isDirect : (cand.updatedMs > ex.updatedMs) { bestByKey[scopedID] = cand } }

@@ -41,7 +41,7 @@ function Guide({ wizard, view, onSignOut }: ReplaceComputerWizardModalProps) {
   return (
     <RecoveryDialog
       name="replace-computer"
-      title={webT("settings.account.recovery.replaceAction")}
+      title={webT("common.accountRecoveryReplaceAction")}
       onClose={wizard.close}
       footer={
         <button type="button" className="goat2-modal-btn" data-replace-wizard-done="" onClick={wizard.close}>
@@ -77,7 +77,7 @@ function Guide({ wizard, view, onSignOut }: ReplaceComputerWizardModalProps) {
           <p style={DIALOG_NOTE}>{guide.canSignOut && target !== null ? webT("settings.account.recovery.guideSignOutReady", { machine: nameOf(target) }) : webT("settings.account.recovery.guideSignOutWait")}</p>
           {guide.canSignOut && onSignOut !== undefined ? (
             <button type="button" className="goat2-modal-btn" data-variant="danger" data-guide-sign-out="" onClick={onSignOut} style={{ alignSelf: "flex-start" }}>
-              {webT("settings.account.signOutAction")}
+              {webT("common.accountSignOutAction")}
             </button>
           ) : null}
         </Step>
@@ -188,7 +188,7 @@ function ConnectHelp({ wizard }: { readonly wizard: ReplaceWizard }) {
       ) : null}
       {usable !== null ? (
         <div style={{ display: "flex", gap: 16, alignItems: "flex-start", flexWrap: "wrap" }}>
-          <div data-replace-wizard-qr="" style={{ padding: 8, borderRadius: 8, backgroundColor: "white", lineHeight: 0, border: "1px solid var(--goat2-border)" }}>
+          <div data-replace-wizard-qr="" style={{ padding: 8, borderRadius: "max(1px, calc(var(--radius-control) - 2px))", backgroundColor: "white", lineHeight: 0, border: "1px solid var(--goat2-border)" }}>
             <QRCodeSvg value={usable.token} size={132} level="M" marginSize={1} title={webT("settings.account.recovery.wizQr")} />
           </div>
           <div style={{ ...STACK, flex: "1 1 200px", minWidth: 0 }}>

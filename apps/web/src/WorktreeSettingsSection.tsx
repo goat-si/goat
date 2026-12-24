@@ -1,3 +1,4 @@
+import "./i18n/groups/settings.ts";
 import { useLatestRef } from "./lib/useLatest";
 // Machine-scoped rows from StorageSettings.tsx:561-750 @ 916b5ccc1b2 (keep-when row :707-750, labels :182-186).
 // Project-scope controls are omitted: GOAT 2 has no per-project cleanup UI yet.

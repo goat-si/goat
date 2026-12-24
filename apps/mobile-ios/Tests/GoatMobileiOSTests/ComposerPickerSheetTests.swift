@@ -107,13 +107,13 @@ final class ComposerPickerSheetTests: XCTestCase {
         // A provider tab searches only that provider.
         state.searchQuery = "neon"
         XCTAssertEqual(state.visibleModels.map(\.id), [])
-        XCTAssertEqual(state.emptyStateText, "No matching models")
+        XCTAssertEqual(state.emptyStateText(locale: Locale(identifier: "en")), "No matching models")
 
         // Favorites lists starred models; while searching it searches every model.
         state.selectTab(.favorites)
         XCTAssertEqual(state.searchQuery, "", "Switching tabs clears the search")
         XCTAssertEqual(state.visibleModels.map(\.id), [])
-        XCTAssertEqual(state.emptyStateText, "No favorite models")
+        XCTAssertEqual(state.emptyStateText(locale: Locale(identifier: "en")), "No favorite models")
         state.toggleFavorite(modelID: "gpt-astra")
         XCTAssertEqual(state.visibleModels.map(\.id), ["gpt-astra"])
         state.searchQuery = "NEON"

@@ -35,6 +35,24 @@ pub(super) struct EnvironmentRosterState {
     pub(super) error: Option<String>,
 }
 
+impl EnvironmentRosterState {
+    /// When the bot last had a message or a run in its session or an open chat tab, else when it was made. An empty tab
+    /// does not count.
+    fn last_activity_at_ms(&self, profile: &BotProfileRecord) -> Option<i64> {
+        profile
+            .open_thread_ids()
+            .filter_map(|thread_id| self.cards.get(thread_id))
+            .filter(|card| !card.is_archived)
+            .filter_map(|card| {
+                card.last_activity_at_ms.or_else(|| {
+                    card.created_at_ms
+                        .filter(|_| card.thread_id == profile.session_thread_id)
+                })
+            })
+            .max()
+    }
+}
+
 /// Pure, deterministic GoatBotFull domain store owned by `BotSessionStoreHandle`.
 #[derive(Debug, Clone, Default)]
 pub struct BotSessionStore {
@@ -493,6 +511,7 @@ impl BotSessionStore {
                 active_thread_id,
                 started_at_ms,
                 latest_answer: session_card.and_then(|c| c.latest_answer.clone()),
+                last_activity_at_ms: state.last_activity_at_ms(profile),
                 default_model: profile.default_model.clone(),
             });
         }
@@ -537,6 +556,7 @@ impl BotSessionStore {
                     .then(|| bot.session_thread_id.clone()),
                 started_at_ms: None,
                 latest_answer: None,
+                last_activity_at_ms: bot.last_activity_at_ms,
                 default_model: None,
             });
         }
@@ -546,7 +566,12 @@ impl BotSessionStore {
         let fresh: Vec<CachedHotShellBot> = self
             .env_states
             .get(env_id)
-            .map(|s| s.live_bots.values().map(profile_to_cached).collect())
+            .map(|s| {
+                s.live_bots
+                    .values()
+                    .map(|profile| profile_to_cached(profile, s.last_activity_at_ms(profile)))
+                    .collect()
+            })
             .unwrap_or_default();
 
         for scope in [env_id, ALL_ENVIRONMENTS_SCOPE] {

@@ -12,9 +12,12 @@ import { PullRequestMarkdown } from "./PullRequestMarkdown";
 import { suggestionOriginal } from "../../forge/suggestionOriginal";
 import { PullRequestReactionBar } from "./PullRequestReactions";
 import { PullRequestMoreReplies } from "./PullRequestMoreReplies";
+import { useWebT } from "../../i18n/index";
+import "../../i18n/groups/prDetail";
 
 const CARD_CLASS = "mx-3 my-2 rounded-xl border border-border/70 bg-background p-3 text-sm shadow-sm";
 export function ReviewThreadCard({ thread, cwd }: { thread: PullRequestReviewThread; cwd: string }) {
+  const t = useWebT();
   const controls = useContext(PullRequestDiscussionContext);
   const [expanded, setExpanded] = useState(!thread.isResolved);
   const [replying, setReplying] = useState(false);
@@ -30,12 +33,12 @@ export function ReviewThreadCard({ thread, cwd }: { thread: PullRequestReviewThr
       <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
         {thread.isResolved ? <CircleCheckIcon className="size-3.5 text-success-foreground" /> : <CircleIcon className="size-3.5" />}
         <button type="button" className="hover:text-foreground" aria-expanded={expanded} onClick={() => setExpanded((current) => !current)}>
-          {thread.isResolved ? "Resolved" : "Open"} · {commentCount} {commentCount === 1 ? "comment" : "comments"}
+          {t(thread.isResolved ? "prDetail.resolved" : "prDetail.threadOpen")} · {t(commentCount === 1 ? "prDetail.commentsOne" : "prDetail.commentsOther", { count: commentCount })}
         </button>
-        {thread.isOutdated ? <span>Outdated</span> : null}
+        {thread.isOutdated ? <span>{t("prDetail.outdated")}</span> : null}
         {controls?.canResolve(thread.canResolve) ? (
-          <Button size="xs" variant="ghost" className="ml-auto" aria-label={thread.isResolved ? "Unresolve thread" : "Resolve thread"} disabled={controls.pending || controls.blocked} onClick={() => void controls.resolve(thread.id, !thread.isResolved)}>
-            {thread.isResolved ? "Unresolve" : "Resolve"}
+          <Button size="xs" variant="ghost" className="ml-auto" aria-label={t(thread.isResolved ? "prDetail.unresolveThread" : "prDetail.resolveThread")} disabled={controls.pending || controls.blocked} onClick={() => void controls.resolve(thread.id, !thread.isResolved)}>
+            {t(thread.isResolved ? "prDetail.unresolve" : "prDetail.resolve")}
           </Button>
         ) : null}
       </div>
@@ -55,16 +58,16 @@ export function ReviewThreadCard({ thread, cwd }: { thread: PullRequestReviewThr
                   </div>
                   {editingId === comment.id && controls ? (
                     <div className="mt-1 space-y-2">
-                      <PullRequestMarkdownTextarea completionScope={null} disabled={controls.pending} aria-label="Edit comment" value={draft} onValueChange={(value) => { setLocalDraft(value); controls.setDraft(key, value); }} />
+                      <PullRequestMarkdownTextarea completionScope={null} disabled={controls.pending} aria-label={t("prDetail.editComment")} value={draft} onValueChange={(value) => { setLocalDraft(value); controls.setDraft(key, value); }} />
                       <div className="flex justify-end gap-2">
-                        <Button size="xs" variant="ghost" disabled={controls.pending} onClick={() => { controls.setDraft(key, null); setEditingId(null); }}>Cancel</Button>
-                        <Button size="xs" variant="outline" aria-label="Save comment" disabled={controls.pending || controls.blocked || !controls.canEdit(comment) || !draft.trim()} onClick={() => { void controls.edit(comment, draft).then((ok) => { if (ok) setEditingId(null); }); }}>Save</Button>
+                        <Button size="xs" variant="ghost" disabled={controls.pending} onClick={() => { controls.setDraft(key, null); setEditingId(null); }}>{t("pullRequest.cancel")}</Button>
+                        <Button size="xs" variant="outline" aria-label={t("prDetail.saveComment")} disabled={controls.pending || controls.blocked || !controls.canEdit(comment) || !draft.trim()} onClick={() => { void controls.edit(comment, draft).then((ok) => { if (ok) setEditingId(null); }); }}>{t("thread.rename.save")}</Button>
                       </div>
                     </div>
                   ) : (
                     <div className="mt-1 flex items-start gap-1">
                       <PullRequestMarkdown className="min-w-0 flex-1 text-sm" text={comment.body} cwd={cwd} environmentId={GOAT2_ENVIRONMENT_ID} suggestions suggestionBefore={suggestionOriginal(source, thread.side === "right" && !thread.isOutdated)} />
-                      {controls?.canEdit(comment) ? <PullRequestEditButton aria-label="Edit comment" onClick={() => { setEditingId(comment.id); setLocalDraft(comment.body); }} /> : null}
+                      {controls?.canEdit(comment) ? <PullRequestEditButton aria-label={t("prDetail.editComment")} onClick={() => { setEditingId(comment.id); setLocalDraft(comment.body); }} /> : null}
                     </div>
                   )}
                 </article>
@@ -74,13 +77,13 @@ export function ReviewThreadCard({ thread, cwd }: { thread: PullRequestReviewThr
           <PullRequestMoreReplies moreReplies={Math.max(0, commentCount - thread.comments.length)} hasMoreReplies={Boolean(thread.nextCommentsCursor) || commentCount > thread.comments.length} url={thread.comments.at(-1)?.url ?? null} />
           {controls?.canReply ? replying ? (
             <div className="mt-2">
-              <PullRequestMarkdownTextarea completionScope={null} disabled={controls.pending} size="sm" placeholder="Reply" aria-label="Reply to review thread" value={reply} onValueChange={(value) => { setLocalReply(value); controls.setDraft(replyKey, value); }} />
+              <PullRequestMarkdownTextarea completionScope={null} disabled={controls.pending} size="sm" placeholder={t("prDetail.reply")} aria-label={t("prDetail.replyToReviewThread")} value={reply} onValueChange={(value) => { setLocalReply(value); controls.setDraft(replyKey, value); }} />
               <div className="mt-2 flex flex-wrap justify-end gap-2">
-                <Button size="xs" variant="ghost" onClick={() => setReplying(false)}>Cancel</Button>
-                <Button size="xs" aria-label="Send reply" disabled={controls.pending || controls.blocked || !controls.canReply || !reply.trim()} onClick={() => { void controls.reply(thread.id, reply).then((ok) => { if (ok) { setLocalReply(""); setReplying(false); } }); }}>Reply</Button>
+                <Button size="xs" variant="ghost" onClick={() => setReplying(false)}>{t("pullRequest.cancel")}</Button>
+                <Button size="xs" aria-label={t("prDetail.sendReply")} disabled={controls.pending || controls.blocked || !controls.canReply || !reply.trim()} onClick={() => { void controls.reply(thread.id, reply).then((ok) => { if (ok) { setLocalReply(""); setReplying(false); } }); }}>{t("prDetail.reply")}</Button>
               </div>
             </div>
-          ) : <Button size="xs" variant="ghost" className="mt-2" aria-label="Reply to thread" disabled={controls.pending} onClick={() => setReplying(true)}>Reply</Button> : null}
+          ) : <Button size="xs" variant="ghost" className="mt-2" aria-label={t("prDetail.replyToThread")} disabled={controls.pending} onClick={() => setReplying(true)}>{t("prDetail.reply")}</Button> : null}
         </>
       ) : null}
     </div>

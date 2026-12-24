@@ -234,7 +234,7 @@ export function useThreadMux({ ui, setUi, selectedKey, writableCwd, cardsSettled
   const renameChat = (threadKey: string, title: string) => {
     const machine = cardOf(threadKey)?.machine;
     if (machine && client.remoteThreadCommands?.() !== true) {
-      shortcutActionToast("error", remoteActionDetail("Rename thread", machine, client.remoteThreadCommands?.()));
+      shortcutActionToast("error", remoteActionDetail(t("thread.rename.title"), machine, client.remoteThreadCommands?.()));
       return;
     }
     void client.command({ type: "rename_thread", threadId: threadKey, title }).then((result) => {

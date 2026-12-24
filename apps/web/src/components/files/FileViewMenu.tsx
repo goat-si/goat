@@ -40,6 +40,7 @@ import {
   fileViewShortcutLabel,
   type FileViewCommand,
 } from "./fileViewCommands";
+import "../../i18n/groups/fileView.ts";
 
 const VIEW_COMMANDS: readonly FileViewCommand[] = [
   ...FILE_ITEM_COMMANDS,
@@ -97,7 +98,7 @@ export function FileViewMenu(props: {
   const { copyToClipboard, isCopied } = useCopyToClipboard({
     target: props.filePath,
     onError: (error) =>
-      toastManager.add({ type: "error", title: "Could not copy file", description: error.message }),
+      toastManager.add({ type: "error", title: t("files.preview.copyFailedTitle"), description: error.message }),
   });
   const view = () => triggerRef.current?.closest<HTMLElement>("[data-file-view]") ?? null;
   const focusView = () => {
@@ -106,11 +107,11 @@ export function FileViewMenu(props: {
   };
   const copyContents = () =>
     props.readResult === null
-      ? toastManager.add({ type: "error", title: "Open a text file to copy its contents" })
+      ? toastManager.add({ type: "error", title: t("fileView.copy.openTextFile") })
       : copyFileContents(props.filePath, { _tag: "Success", value: props.readResult });
   const reveal = () =>
     fileContextMenu.capabilities.revealLabel === undefined
-      ? toastManager.add({ type: "error", title: "Reveal is not available on this environment" })
+      ? toastManager.add({ type: "error", title: t("fileView.copy.revealUnavailable") })
       : fileContextMenu.activate("reveal-in-folder", {
           environmentId: props.environmentId,
           filePath: props.filePath,
@@ -223,16 +224,16 @@ export function FileViewMenu(props: {
             render={
               <MenuTrigger
                 ref={triggerRef}
-                render={<Button variant="ghost-muted" size="icon-sm" aria-label="Copy file path" />}
+                render={<Button variant="ghost-muted" size="icon-sm" aria-label={t("fileView.copy.filePath")} />}
               />
             }
           >
             <CopyIcon className="size-3.5" />
           </TooltipTrigger>
           <TooltipPopup>
-            <div>Copy path</div>
+            <div>{t("mediaGen.card.copyPath")}</div>
             <div className="text-muted-foreground">
-              Relative paths start at {props.workspaceRoot}
+              {t("fileView.copy.relativeFrom", { root: props.workspaceRoot })}
             </div>
           </TooltipPopup>
         </Tooltip>
@@ -240,20 +241,20 @@ export function FileViewMenu(props: {
           {relativePath !== null
             ? item(
                 "files.copyRelativePath",
-                "Copy relative path",
+                t("chat.copyRelativePath"),
                 () => void copyFilePath(relativePath, "Relative path"),
               )
             : null}
           {fullPath !== null
             ? item(
                 "files.copyPath",
-                "Copy full path",
+                t("chat.copyFullPath"),
                 () => void copyFilePath(fullPath, "Full path"),
               )
             : null}
-          {item("files.copyName", "Copy name", () => void copyFileNames([props.filePath]))}
+          {item("files.copyName", t("fileView.copy.nameOne"), () => void copyFileNames([props.filePath]))}
           {props.readResult !== null
-            ? item("files.copyContents", "Copy contents", () => void copyContents())
+            ? item("files.copyContents", t("files.preview.copyContents"), () => void copyContents())
             : null}
         </MenuPopup>
       </Menu>
@@ -271,7 +272,7 @@ export function FileViewMenu(props: {
             <FileShortcutsHelp />
             {copyableContents ? (
               <FileSurfaceAction
-                label={isCopied ? "Copied" : "Copy contents"}
+                label={isCopied ? t("files.preview.copied") : t("files.preview.copyContents")}
                 onPress={() => copyToClipboard(copyableContents, undefined)}
               >
                 {isCopied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}

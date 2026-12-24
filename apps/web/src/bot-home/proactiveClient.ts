@@ -14,7 +14,10 @@ import { buildProactiveActionFrame, computeProactiveSnoozeUntilMs, DEFAULT_PROAC
 import type { HostClient } from "../host/client.ts";
 import { toastManager } from "../components/ui/toast.tsx";
 import { useClient, useHostContext, useHostSelector } from "../host/HostProvider.tsx";
-import { useWebT, webT } from "../i18n/index.ts";
+import type { TimestampFormat } from "@goat2/contracts/settings";
+import { useWebT, webT, type WebLocale } from "../i18n/index.ts";
+import { localizeHostError } from "../i18n/hostErrors.ts";
+import { uiDateTimeFormat } from "../uiDateTime.ts";
 import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
 import "./proactive.css";
 
@@ -37,7 +40,7 @@ export async function runProactiveAction(
   if (!res.ok) {
     return {
       ok: false,
-      ...(res.error?.message ? { errorMessage: res.error.message } : {}),
+      ...(res.error?.message ? { errorMessage: localizeHostError(res.error.message) } : {}),
     };
   }
   return {
@@ -120,22 +123,21 @@ export function proactiveAuditLabelKey(entry: Pick<ProactiveAuditEntry, "outcome
     : proactiveOutcomeLabelKey(entry.outcome);
 }
 
-export function formatProactiveTimestamp(ms: number): string {
+export function formatProactiveTimestamp(ms: number, locale?: WebLocale, timestampFormat?: TimestampFormat): string {
   try {
-    return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    return uiDateTimeFormat({ hour: "2-digit", minute: "2-digit" }, locale, timestampFormat).format(ms);
   } catch {
     return "";
   }
 }
 
-export function formatProactiveDateTime(ms: number): string {
+export function formatProactiveDateTime(ms: number, locale?: WebLocale, timestampFormat?: TimestampFormat): string {
   try {
-    return new Date(ms).toLocaleString([], {
-      month: "short",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
+    return uiDateTimeFormat(
+      { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" },
+      locale,
+      timestampFormat,
+    ).format(ms);
   } catch {
     return "";
   }
@@ -197,11 +199,11 @@ export function updateProactiveSettings(client: SettingsClient, change: Proactiv
       const previous = normalizeProactiveSettings(pending && pending.base === base ? pending.value : base);
       const next = change(previous);
       const res = await client.updateSettings({ proactiveBot: next });
-      if (!res.ok) return { ok: false, errorMessage: res.error?.message };
+      if (!res.ok) return { ok: false, errorMessage: res.error?.message ? localizeHostError(res.error.message) : undefined };
       written.set(client, { base, value: next });
       return { ok: true, previous, next };
     } catch (err: unknown) {
-      return { ok: false, errorMessage: err instanceof Error && err.message ? err.message : undefined };
+      return { ok: false, errorMessage: err instanceof Error && err.message ? localizeHostError(err.message) : undefined };
     }
   };
   const queued = (queues.get(client) ?? Promise.resolve()).then(write);

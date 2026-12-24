@@ -4,6 +4,7 @@
 use goat2_contracts::account_move;
 
 use super::*;
+use goat2_host_kit::inline_marks::strip_inline_marks;
 
 impl Runner {
     #[allow(clippy::too_many_arguments)] // reason: one watcher task owns the firing, its input, run id and both live receivers; a struct would only rename them
@@ -361,7 +362,7 @@ async fn finish_watched_run(
                     if bot {
                         s.to_owned()
                     } else {
-                        clamp_chars(s, 400)
+                        clamp_chars(&strip_inline_marks(s), 400)
                     }
                 })
                 .unwrap_or_else(|| format!("Scheduled task '{}' completed.", firing.task_title))

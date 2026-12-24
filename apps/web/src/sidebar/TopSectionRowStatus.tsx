@@ -18,14 +18,15 @@ export function topSectionRowStatus(thread: EnvironmentThreadShell, card: Goat2S
   return hasUnseenCompletion({ ...thread, lastVisitedAt }) ? "done" : null;
 }
 
+// The ink of the same state in SidebarThreadRow.tsx. Blue is unread alone (DESIGN.md §2.2).
 const tone: Record<TopSectionRowStatusKind, string> = {
   working: "text-muted-foreground",
   waiting: "text-muted-foreground",
   approval: "text-(--fg-primary)",
-  input: "text-info-foreground",
-  request: "text-guest-foreground",
-  failed: "text-error-foreground",
-  done: "text-success-foreground",
+  input: "text-(--fg-primary)",
+  request: "text-(--fg-primary)",
+  failed: "text-muted-foreground",
+  done: "text-muted-foreground",
 };
 const label = {
   working: "sidebar.sections.status.working",

@@ -6,6 +6,8 @@ import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { isMediaSourceAvailable } from "./mediaContent";
 import { OpenMediaLink } from "./OpenMediaLink";
+import "../../i18n/groups/fileView.ts";
+import { useWebT } from "../../i18n/index.ts";
 
 /** Tries the platform's image decoder first; HEIC/HEIF support varies across clients. */
 export function MediaImagePreview(props: {
@@ -16,6 +18,7 @@ export function MediaImagePreview(props: {
   readonly originalUrl?: string | undefined;
   readonly onRetry?: (() => Promise<unknown>) | undefined;
 }) {
+  const t = useWebT();
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const [unsupportedSrc, setUnsupportedSrc] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
@@ -68,13 +71,13 @@ export function MediaImagePreview(props: {
         <p className="inline-flex items-center gap-1.5 text-muted-foreground">
           <TriangleAlertIcon aria-hidden className="size-3.5 shrink-0" />
           {unsupported
-            ? "This image format can't be displayed here. Download it to open in another app."
-            : "Unable to load workspace image."}
+            ? t("fileView.image.unsupported")
+            : t("fileView.image.loadFailed")}
         </p>
         <div className="flex flex-wrap items-center justify-center gap-2">
           <Button size="sm" variant="secondary" disabled={retrying} onClick={() => void retry()}>
             <RotateCwIcon />
-            {retrying ? "Retrying…" : "Retry image"}
+            {retrying ? t("search.retrying") : t("fileView.image.retry")}
           </Button>
           <OpenMediaLink
             originalUrl={props.originalUrl}
@@ -101,7 +104,7 @@ export function MediaImagePreview(props: {
   ) : (
     <div
       role="status"
-      aria-label="Loading image"
+      aria-label={t("fileView.image.loading")}
       className="flex min-h-0 flex-1 items-center justify-center text-muted-foreground"
     >
       <Spinner size="lg" />

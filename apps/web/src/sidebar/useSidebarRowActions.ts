@@ -10,6 +10,8 @@ import { toastManager } from "../components/ui/toast.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import type { Goat2SidebarCard } from "./cardShell.ts";
 import type { ThreadSidebarListProps } from "./ThreadSidebarList.tsx";
+import "../i18n/groups/threadView.ts";
+import { webT } from "../i18n/index.ts";
 
 const threadIdOf = (ref: ScopedThreadRef) => ref.threadId as string;
 
@@ -55,7 +57,7 @@ export function useSidebarRowActions(
     },
     handleStartRename: (ref: ScopedThreadRef, title: string) => {
       const card = cardByKeyRef.current.get(scopedThreadKey(ref));
-      if (card?.machine && remoteCommandsRef.current !== true) { toastManager.add({ type: "error", title: remoteActionDetail("Rename thread", card.machine, remoteCommandsRef.current) }); return; }
+      if (card?.machine && remoteCommandsRef.current !== true) { toastManager.add({ type: "error", title: remoteActionDetail(webT("thread.rename.title"), card.machine, remoteCommandsRef.current) }); return; }
       setRenaming({ key: scopedThreadKey(ref), title });
     },
     // A remote row renames on its machine when this host forwards rename_thread (remoteThreadCommands), by its
@@ -64,7 +66,7 @@ export function useSidebarRowActions(
       setRenaming(null);
       const next = title.trim();
       const card = cardByKeyRef.current.get(scopedThreadKey(ref));
-      if (card?.machine && remoteCommandsRef.current !== true) { toastManager.add({ type: "error", title: remoteActionDetail("Rename thread", card.machine, remoteCommandsRef.current) }); return; }
+      if (card?.machine && remoteCommandsRef.current !== true) { toastManager.add({ type: "error", title: remoteActionDetail(webT("thread.rename.title"), card.machine, remoteCommandsRef.current) }); return; }
       if (next && next !== card?.title) latestRowActions.current.onRename(threadKey(threadIdOf(ref), card?.machine), next);
     },
     handleRowContextMenu: (ref: ScopedThreadRef, position: { x: number; y: number }) => {
@@ -72,19 +74,19 @@ export function useSidebarRowActions(
     },
     // refusedRemote and rowThreadKey: row shortcuts act on the row's machine-scoped key, or say why a remote row cannot.
     handleSettle: (ref: ScopedThreadRef) => {
-      if (!refusedRemote(remoteCommandsRef, cardByKeyRef, ref, "Settle thread")) latestRowActions.current.onSettle(rowThreadKey(cardByKeyRef, ref));
+      if (!refusedRemote(remoteCommandsRef, cardByKeyRef, ref, webT("threadView.settleThread"))) latestRowActions.current.onSettle(rowThreadKey(cardByKeyRef, ref));
     },
     handleUnsettle: (ref: ScopedThreadRef) => {
-      if (!refusedRemote(remoteCommandsRef, cardByKeyRef, ref, "Unsettle thread")) latestRowActions.current.onUnsettle(rowThreadKey(cardByKeyRef, ref));
+      if (!refusedRemote(remoteCommandsRef, cardByKeyRef, ref, webT("threadView.unsettleThread"))) latestRowActions.current.onUnsettle(rowThreadKey(cardByKeyRef, ref));
     },
     handleSnooze: (ref: ScopedThreadRef, preset: Pick<SnoozePreset, "snoozedUntil">) => {
-      if (!refusedRemote(remoteCommandsRef, cardByKeyRef, ref, "Snooze thread")) latestRowActions.current.onSnooze(rowThreadKey(cardByKeyRef, ref), preset.snoozedUntil);
+      if (!refusedRemote(remoteCommandsRef, cardByKeyRef, ref, webT("sidebar.snooze.button"))) latestRowActions.current.onSnooze(rowThreadKey(cardByKeyRef, ref), preset.snoozedUntil);
     },
     handleUnsnooze: (ref: ScopedThreadRef) => {
-      if (!refusedRemote(remoteCommandsRef, cardByKeyRef, ref, "Unsnooze thread")) latestRowActions.current.onUnsnooze(rowThreadKey(cardByKeyRef, ref));
+      if (!refusedRemote(remoteCommandsRef, cardByKeyRef, ref, webT("threadView.unsnoozeThread"))) latestRowActions.current.onUnsnooze(rowThreadKey(cardByKeyRef, ref));
     },
     handleUnpin: (ref: ScopedThreadRef) => {
-      if (!refusedRemote(remoteCommandsRef, cardByKeyRef, ref, "Unpin thread")) latestRowActions.current.onUnpin(rowThreadKey(cardByKeyRef, ref));
+      if (!refusedRemote(remoteCommandsRef, cardByKeyRef, ref, webT("sidebar.row.unpinThread"))) latestRowActions.current.onUnpin(rowThreadKey(cardByKeyRef, ref));
     },
   }));
   return rowActions;

@@ -3,6 +3,7 @@ import type { AccountProfile, AccountSessionState } from "../settings/AccountSet
 import type { AccountSignInFlow } from "../settings/AccountSignInSheet.tsx";
 import type { EarlyAccessSummary, EarlyAccessTier } from "../settings/EarlyAccessRedeemCard.tsx";
 import { asRecord, asNonEmptyString as asString } from "~/lib/records.ts";
+import { webT } from "../i18n/index.ts";
 
 export type CloudAuthProvider = "google" | "github";
 export type CloudProviderAvailability = "enabled" | "disabled";
@@ -599,7 +600,7 @@ export function toAccountSessionState(snap: CloudAccountStoreSnapshot): AccountS
           ? "Pro"
           : snap.data.earlyAccess?.tier === "free"
             ? "Free"
-            : "Waitlist";
+            : webT("common.accountEarlyAccessWaitlistBadge");
     const profile: AccountProfile = {
       accountId: snap.data.account.accountId,
       displayName: snap.data.account.displayName || snap.data.account.email,

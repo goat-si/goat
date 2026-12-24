@@ -24,6 +24,8 @@ pub(super) struct CardsClient {
     /// have sent a cards_reset) or a machine-scoped reset came since the last one, so the client's cursor
     /// may have dropped entries a delta would leave out (goat2_perf_mobile_fleet P2).
     pub(super) whole_next: bool,
+    /// When the changed page counts of a `foldDescendants` subscription go out.
+    pub(super) pages_due: Option<tokio::time::Instant>,
 }
 
 /// Optional UI features. Peer feeds always pass None.
@@ -102,6 +104,55 @@ impl CardsClient {
     pub(super) fn machine_reset(&mut self, tx: &Tx, sub_id: &str) {
         self.flush_held(tx, sub_id);
         self.whole_next = true;
+    }
+
+    /// The next time something kept back by a window goes out: coalesced cards or page counts.
+    pub(super) fn next_flush(&mut self) -> Option<tokio::time::Instant> {
+        let waits = |pages: &project_pages::ProjectFeed| {
+            !pages.has_pending_flush() && pages.hidden.has_page_updates()
+        };
+        if self.pages_due.is_none() && self.pages.as_ref().is_some_and(waits) {
+            self.pages_due = Some(tokio::time::Instant::now() + project_pages::PAGE_UPDATE_EVERY);
+        }
+        self.held.deadline.into_iter().chain(self.pages_due).min()
+    }
+
+    /// Changed page counts, after the cards they no longer count.
+    pub(super) fn flush_pages(&mut self, tx: &Tx, sub_id: &str) {
+        if self
+            .pages_due
+            .is_none_or(|at| at > tokio::time::Instant::now())
+            || tx.behind()
+        {
+            return;
+        }
+        self.pages_due = None;
+        self.flush_held(tx, sub_id);
+        if let Some(pages) = self.pages.as_ref().filter(|p| !p.has_pending_flush()) {
+            pages.hidden.send_page_updates(tx, sub_id);
+        }
+    }
+
+    /// The held cards to send before a changed card of this machine, or None when it stays held.
+    pub(super) fn local_changed(
+        &self,
+        card: &goat2_contracts::ThreadCard,
+    ) -> Option<Vec<project_pages::ChildKey>> {
+        match &self.pages {
+            Some(pages) => pages.hidden.local_changed(card),
+            None => Some(Vec::new()),
+        }
+    }
+
+    /// As [CardsClient::local_changed], for a refresh at the same `cardSeq`.
+    pub(super) fn local_refreshed(
+        &self,
+        card: &goat2_contracts::ThreadCard,
+    ) -> Option<Vec<project_pages::ChildKey>> {
+        match &self.pages {
+            Some(pages) => pages.hidden.local_refreshed(card),
+            None => Some(Vec::new()),
+        }
     }
 
     /// Send what is held before any other frame of the subscription.

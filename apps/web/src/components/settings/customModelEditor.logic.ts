@@ -4,6 +4,8 @@ import {
   type ProviderOptionDescriptor,
 } from "@goat2/contracts";
 import { type CustomModelDefinition, createModelCapabilities } from "@goat2/client/runtime/shared/model";
+import "../../i18n/groups/providerSetup.ts";
+import { webT, type useWebT, type WebTranslationKey } from "../../i18n/index.ts";
 
 export interface EditorChoice {
   readonly key: string;
@@ -144,6 +146,20 @@ export const DESCRIPTOR_PRESETS_BY_KIND: Partial<
   ],
 };
 
+/** Shown names of the presets. The label a preset saves stays English, as the model option it becomes is matched by it. */
+const PRESET_LABEL_KEYS: Readonly<Record<string, WebTranslationKey>> = {
+  Reasoning: "providerSetup.presetReasoning",
+  Speed: "providers.modelChip.speed",
+  "Fast Mode": "modelChip.effort.fastMode",
+  Thinking: "providerSetup.presetThinking",
+  Agent: "providerSetup.presetAgent",
+};
+
+export function descriptorPresetLabel(preset: DescriptorPreset, t: ReturnType<typeof useWebT>): string {
+  const key = PRESET_LABEL_KEYS[preset.label];
+  return key === undefined ? preset.label : t(key);
+}
+
 let nextKey = 0;
 function newEditorKey(): string {
   nextKey += 1;
@@ -229,20 +245,20 @@ export function descriptorsFromCapabilities(
 export function validateDraft(draft: CustomModelDraft): string | null {
   const seenIds = new Set<string>();
   for (const [index, descriptor] of draft.descriptors.entries()) {
-    const position = `Option ${index + 1}`;
+    const number = index + 1;
     const id = descriptor.id.trim();
-    if (!id) return `${position} needs an id.`;
-    if (seenIds.has(id)) return `${position}: id "${id}" is used twice.`;
+    if (!id) return webT("providerSetup.optionNeedsId", { number });
+    if (seenIds.has(id)) return webT("providerSetup.optionIdTwice", { number, id });
     seenIds.add(id);
-    if (!descriptor.label.trim()) return `${position} needs a label.`;
+    if (!descriptor.label.trim()) return webT("providerSetup.optionNeedsLabel", { number });
     if (descriptor.type !== "select") continue;
-    if (descriptor.choices.length === 0) return `${position} needs at least one choice.`;
+    if (descriptor.choices.length === 0) return webT("providerSetup.optionNeedsChoice", { number });
     const seenChoices = new Set<string>();
     for (const choice of descriptor.choices) {
       const choiceId = choice.id.trim();
-      if (!choiceId) return `${position} has a choice without a value.`;
+      if (!choiceId) return webT("providerSetup.choiceNoValue", { number });
       if (seenChoices.has(choiceId)) {
-        return `${position}: choice "${choiceId}" is used twice.`;
+        return webT("providerSetup.choiceTwice", { number, choice: choiceId });
       }
       seenChoices.add(choiceId);
     }

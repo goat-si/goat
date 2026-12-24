@@ -35,48 +35,75 @@ pub(super) fn select(driver: &str, paths: impl Iterator<Item = PathBuf>) -> Opti
     // Preserve presence-only detection for a single unambiguous install.
     let competing = !matches!(driver, "cursor" | "codex") && paths.peek().is_some();
     std::iter::once(first).chain(paths).find(|path| {
-        matches_driver_identity(driver, path) && (!competing || probe_version_line(path).is_some())
+        matches_driver_identity(driver, path)
+            && (!competing || probe_version_line(path, VERSION_PROBE_TIMEOUT).is_some())
     })
+}
+
+/// What a program under a CLI's name turns out to be.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Answer {
+    Version(String),
+    /// It does not start, takes too long, or says no version.
+    Silent,
+    /// Another provider's program: Grok and Cursor both install an `agent`.
+    Other,
+}
+
+/// What the program at `path`, found under a name of `driver`'s CLI, answers within `within`.
+pub(super) fn answer_of(driver: &str, path: &Path, within: Duration) -> Answer {
+    if is_anothers(driver, path) {
+        return Answer::Other;
+    }
+    let Some(banner) = probe_version_line(path, within) else {
+        return Answer::Silent;
+    };
+    if driver == "cursor"
+        && (looks_like_grok_version(&banner) || !goat2_engine_api::cli::is_cursor_version(&banner))
+    {
+        return Answer::Other;
+    }
+    let version = if driver == "codex" {
+        goat2_engine_codex::probe::version_from_cli_output(&banner)
+    } else {
+        goat2_engine_acp::probe::support::parse_generic_cli_version(&banner)
+    };
+    version.map_or(Answer::Silent, Answer::Version)
+}
+
+/// Whether the file `path` leads to is another provider's, by where it is and what it is called.
+fn is_anothers(driver: &str, path: &Path) -> bool {
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let lower = real
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    let file = lower.rsplit('/').next().unwrap_or_default();
+    let cursors = lower.contains("/cursor-agent/versions/");
+    match driver {
+        "cursor" => is_grok_canonical_path(&lower, file),
+        "codex" => is_grok_canonical_path(&lower, file) || cursors,
+        "grok" => cursors,
+        _ => false,
+    }
 }
 
 /// Verify that `path` actually belongs to `driver` before accepting it as an installed binary.
 pub fn matches_driver_identity(driver: &str, path: &Path) -> bool {
-    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let norm = canonical.to_string_lossy().replace('\\', "/");
-    let lower_path = norm.to_ascii_lowercase();
-    let file_name = canonical
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-
+    if is_anothers(driver, path) {
+        return false;
+    }
+    let banner = |test: fn(&str) -> bool| {
+        probe_version_line(path, VERSION_PROBE_TIMEOUT).is_some_and(|banner| test(&banner))
+    };
     match driver {
-        "cursor" => {
-            if is_grok_canonical_path(&lower_path, &file_name) {
-                return false;
-            }
-            // Both aliases can be links or standalone copies of the unified
-            // Grok binary. Neither a basename nor exit status proves identity.
-            probe_version_line(path).is_some_and(|banner| {
-                !looks_like_grok_version(&banner)
-                    && goat2_engine_api::cli::is_cursor_version(&banner)
-            })
-        }
+        // Both aliases can be links or standalone copies of the unified
+        // Grok binary. Neither a basename nor exit status proves identity.
+        "cursor" => banner(|text| {
+            !looks_like_grok_version(text) && goat2_engine_api::cli::is_cursor_version(text)
+        }),
         "codex" => {
-            if is_grok_canonical_path(&lower_path, &file_name)
-                || lower_path.contains("/cursor-agent/versions/")
-            {
-                return false;
-            }
-            probe_version_line(path).is_some_and(|banner| {
-                goat2_engine_codex::probe::version_from_cli_output(&banner).is_some()
-            })
-        }
-        "grok" => {
-            if lower_path.contains("/cursor-agent/versions/") {
-                return false;
-            }
-            true
+            banner(|text| goat2_engine_codex::probe::version_from_cli_output(text).is_some())
         }
         _ => true,
     }
@@ -139,6 +166,15 @@ fn version_command(path: &Path, lead: &[std::ffi::OsString]) -> Command {
     // A PATH binary of unknown origin: it never sees the host's identity or bridge tokens, and runs
     // in its own process group so a timed-out probe takes anything it started down with it.
     goat2_engine_api::process::scrub_inherited_env_for_child_tool(&mut cmd);
+    // A CLI that is a Node.js program needs node, which this process's PATH may lack: a terminal's doctor.
+    let home = goat2_engine_api::home::home_dir();
+    let dirs = goat2_engine_api::cli_dirs::on_this_machine(home.as_deref());
+    let path = std::env::var_os("PATH");
+    if let Some(path) = goat2_engine_api::cli_dirs::appended(path.as_deref(), &dirs) {
+        cmd.env("PATH", path);
+    }
+    // A version manager's shim must answer or fail, never download a tool to answer with.
+    cmd.envs(goat2_engine_acp::probe::support::PROVIDER_PROBE_ENVIRONMENT);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -147,7 +183,7 @@ fn version_command(path: &Path, lead: &[std::ffi::OsString]) -> Command {
     cmd
 }
 
-fn probe_version_line(path: &Path) -> Option<String> {
+fn probe_version_line(path: &Path, within: Duration) -> Option<String> {
     #[cfg(windows)]
     let mut cmd = if path
         .extension()
@@ -169,7 +205,7 @@ fn probe_version_line(path: &Path) -> Option<String> {
     let mut child = spawn_locked(|| cmd.spawn()).ok()?;
     let stdout_rx = child.stdout.take().map(spawn_bounded_reader);
     let stderr_rx = child.stderr.take().map(spawn_bounded_reader);
-    let deadline = Instant::now() + VERSION_PROBE_TIMEOUT;
+    let deadline = Instant::now() + within;
     loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => break,

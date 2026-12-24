@@ -9,6 +9,7 @@ import { PullRequestCandidatePicker } from "../components/pullRequest/PullReques
 import { Button } from "../components/ui/button";
 import type { ForgePort } from "./forgePort.ts";
 import type { Milestone, MilestoneCandidates, PrActionScope } from "./forgePrActionsPort.ts";
+import { localizeForgeError } from "./localizeForgeError.ts";
 
 type State = { list: MilestoneCandidates | null; current: Milestone | null | undefined; loading: boolean; pending: boolean; uncertain: boolean; error: string | null };
 type Entry = { state: State; listeners: Set<() => void>; read: number; detailAtOverride?: object };
@@ -50,7 +51,7 @@ export function PrMilestone({ port, scope, scopeKey, allowed, blocked, current, 
   const [open, setOpen] = useState(false), [query, setQuery] = useState(""), [debounced, setDebounced] = useState("");
   // ratchet-allow react-effect-hooks -- debounce searches before requesting bounded remote pages.
   useEffect(() => { const timer = window.setTimeout(() => setDebounced(query.trim()), 250); return () => window.clearTimeout(timer); }, [query]);
-  const errorText = (error: unknown) => error instanceof Error ? error.message : t("pullRequestPanel.operationFailed");
+  const errorText = (error: unknown) => error instanceof Error ? localizeForgeError(error.message) : t("pullRequestPanel.operationFailed");
   const read = async (search = debounced) => {
     if (!port.getPrMilestoneCandidates) return;
     const token = nextRead(entry);

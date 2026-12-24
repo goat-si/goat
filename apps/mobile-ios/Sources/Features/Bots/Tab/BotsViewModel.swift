@@ -20,6 +20,8 @@ public final class BotRosterDiskCache: @unchecked Sendable {
         /// Missing in rosters saved by an older version.
         let isMain: Bool?
         let face: BotFaceDescriptor?
+        /// Missing in rosters saved by an older version.
+        let lastActivityAt: Date?
     }
 
     private struct CachedScopeEnvelope: Codable, Equatable {
@@ -148,7 +150,8 @@ public final class BotRosterDiskCache: @unchecked Sendable {
                 activeThreadID: bot.activeThreadID,
                 isOwnedAgent: bot.isOwnedAgent,
                 isMain: bot.isMain,
-                face: bot.face ?? known[BotKnownFaces.key(bot.machineID, bot.id)]
+                face: bot.face ?? known[BotKnownFaces.key(bot.machineID, bot.id)],
+                lastActivityAt: bot.lastActivityAt
             )
         }
         let encoded: Data? = lock.withLock {
@@ -217,6 +220,7 @@ public final class BotRosterDiskCache: @unchecked Sendable {
                 face: dto.face
             )
             bot.isMain = dto.isMain
+            bot.lastActivityAt = dto.lastActivityAt
             return bot
         }
     }
@@ -450,7 +454,7 @@ public final class BotsViewModel {
         return projection
     }
 
-    /// Asks the core only when names, membership or choices change. Bots change their status far more often.
+    /// Asks the core only when names, times, membership or choices change. Bots change their status far more often.
     private func layout(for bots: [BotRosterItem]) -> BotRosterLayout {
         let identities = bots.map(BotRosterLayout.Identity.init)
         let choices = LayoutChoices(computerID: computerID, pinRevision: pinRevision, hiddenRevision: hiddenRevision, showAll: showAllUnpinned)

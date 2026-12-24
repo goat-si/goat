@@ -159,7 +159,7 @@ export function createSlackHostPort(client: HostClient): SlackHostPort {
       if (teamId === undefined && expectedToolOptIns === undefined) {
         return snapshotOf(await send({ op: "set_tool_opt_ins", connectionId, toolOptIns }));
       }
-      if (!teamId || !expectedToolOptIns) throw new Error(webT("settings.channels.host.unexpectedReply"));
+      if (!teamId || !expectedToolOptIns) throw new Error(webT("common.channelsHostUnexpectedReply"));
       return snapshotOf(await send({ op: "set_tool_opt_ins", connectionId, teamId, expectedToolOptIns, toolOptIns }));
     },
     async saveSearchToken(connectionId, teamId, token) {

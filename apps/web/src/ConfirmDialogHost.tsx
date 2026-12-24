@@ -84,7 +84,7 @@ export function ConfirmDialogHost() {
         <AlertDialogHeader>
           <AlertDialogTitle>{copy.title}</AlertDialogTitle>
           {copy.description ? (
-            <AlertDialogDescription className="whitespace-pre-line">
+            <AlertDialogDescription className="whitespace-pre-line [&:lang(ko)]:break-keep">
               {copy.description}
             </AlertDialogDescription>
           ) : null}

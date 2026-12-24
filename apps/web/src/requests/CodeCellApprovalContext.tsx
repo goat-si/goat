@@ -193,7 +193,7 @@ export function CodeCellApprovalContext({
             justifyContent: "center",
             width: 20,
             height: 20,
-            borderRadius: 6,
+            borderRadius: "var(--radius-mark)",
             backgroundColor: WARN_SURFACE,
             color: "var(--signal-warning)",
             flexShrink: 0,
@@ -288,7 +288,7 @@ export function CodeCellApprovalContext({
             style={{
               margin: 0,
               padding: 8,
-              borderRadius: 8,
+              borderRadius: "calc(var(--radius-control) - 2px)",
               backgroundColor: "var(--surface-well, var(--goat2-bg))",
               border: "var(--hairline-width, 1px) solid var(--border-subtle, var(--goat2-border))",
               fontFamily: MONO,
@@ -350,7 +350,7 @@ export function CodeCellApprovalContext({
                   gap: 4,
                   paddingInline: 6,
                   paddingBlock: 2,
-                  borderRadius: 6,
+                  borderRadius: "var(--radius-mark)",
                   backgroundColor: "var(--surface-well, var(--goat2-bg))",
                   border: "var(--hairline-width, 1px) solid var(--border-subtle, var(--goat2-border))",
                   fontFamily: MONO,
@@ -384,7 +384,7 @@ export function CodeCellApprovalContext({
                 paddingInline: 7,
                 height: 24,
                 border: "1px solid var(--control-border)",
-                borderRadius: 8,
+                borderRadius: "calc(var(--radius-control) - 2px)",
                 cursor: "pointer",
                 fontSize: 12,
                 fontWeight: 500,
@@ -399,7 +399,7 @@ export function CodeCellApprovalContext({
             <div
               data-code-cell-script-panel=""
               style={{
-                borderRadius: 8,
+                borderRadius: "calc(var(--radius-control) - 2px)",
                 backgroundColor: "var(--surface-code-well, var(--goat2-bg))",
                 border: "var(--hairline-width, 1px) solid var(--border-subtle, var(--goat2-border))",
                 maxHeight: 240,
@@ -450,7 +450,7 @@ export function CodeCellApprovalContext({
                           paddingInline: 8,
                           paddingBlock: 2,
                           marginInline: 4,
-                          borderRadius: 6,
+                          borderRadius: "var(--radius-mark)",
                           backgroundColor: isBlockedLine ? WARN_SURFACE : "transparent",
                           border: isBlockedLine
                             ? `1px solid ${WARN_BORDER}`

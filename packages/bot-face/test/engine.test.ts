@@ -85,7 +85,8 @@ describe("eyes", () => {
           const frame = { ...face.frame(), transform: [1, 0, 0, 1, 0, 0] as const };
           const body = contours(frame, ["body"])[0]!;
           for (const eye of contours(frame, ["eyes"])) {
-            const rim = eye.map((point) => distanceInside(body, point) < RIM + 0.001);
+            const depths = eye.map((point) => distanceInside(body, point));
+            const rim = depths.map((inside) => inside < RIM + 0.001);
             let turns = 0;
             eye.forEach((a, i) => {
               const [p, q] = [eye[i - 2], eye[i - 1]];
@@ -94,8 +95,7 @@ describe("eyes", () => {
               }
               // The line between two points must keep its distance too.
               const b = eye[(i + 1) % eye.length]!;
-              for (const point of [a, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] as const]) {
-                const inside = distanceInside(body, point);
+              for (const inside of [depths[i]!, distanceInside(body, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2])]) {
                 least = Math.min(least, inside);
                 if (inside < RIM + 0.001) atRim++;
               }
@@ -848,6 +848,33 @@ describe("still.ts", () => {
     visit(new URL("../src/engine/still.ts", import.meta.url));
     expect([...seen].map((path) => path.split("/").at(-1)).sort()).toEqual(["math.ts", "sizes.ts", "still.ts"]);
     expect(FACE_RIG.sizes[3]).toEqual(faceSizeRule(56));
+  });
+});
+
+describe("a failed face", () => {
+  it.each(RIGS)("keeps a frown that can be read: %s", (rig) => {
+    const face = make("failed", rig);
+    run(face, 5);
+    const [left, right, mouth] = contours({ ...face.frame(), transform: [1, 0, 0, 1, 0, 0] }, ["eyes"]);
+    const xs = mouth!.map(([x]) => x);
+    const from = Math.min(...xs);
+    const wide = Math.max(...xs) - from;
+    /** Top and bottom of the mouth at a share of its width. */
+    const at = (share: number) => {
+      const x = from + wide * share;
+      const ys = mouth!.flatMap((a, i) => {
+        const b = mouth![(i + 1) % mouth!.length]!;
+        return a[0] <= x !== b[0] <= x ? [a[1] + ((b[1] - a[1]) * (x - a[0])) / (b[0] - a[0])] : [];
+      });
+      return [Math.min(...ys), Math.max(...ys)] as const;
+    };
+    const [start, middle, end] = [at(0.12), at(0.5), at(0.88)];
+    const height = ([top, bottom]: readonly [number, number]) => (top + bottom) / 2;
+    // At rest the mouth is 3.55 wide and its corners hang 0.42 below its middle.
+    expect(wide).toBeGreaterThan(3.3);
+    expect((height(start) + height(end)) / 2 - height(middle), "corners below the middle").toBeGreaterThan(0.18);
+    for (const [top, bottom] of [start, middle, end]) expect(bottom - top, "thickness").toBeGreaterThan(0.6);
+    for (const eye of [left!, right!]) for (const point of mouth!) expect(distanceInside(eye, point), "room to the eyes").toBeLessThan(-0.9);
   });
 });
 

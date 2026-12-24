@@ -148,7 +148,7 @@ export function ComputerUseEscStopHistoryLine({
             marginLeft: "auto",
             height: 22,
             padding: "0 9px",
-            borderRadius: 6,
+            borderRadius: "var(--radius-mark)",
             border: "1px solid var(--goat2-border-strong, #DADADA)",
             backgroundColor: "var(--goat2-surface, #FFFFFF)",
             color: "var(--goat2-ink, #0D0D0D)",

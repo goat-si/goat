@@ -155,7 +155,7 @@ export function ComposerSnapShotFeedbackBanner(props: {
             type="button"
             data-snapshot-open-settings="screen-recording"
             onClick={() => void openSnapShotPermissionSettings("screen-recording")}
-            className="cursor-pointer rounded px-1.5 py-0.5 font-medium underline underline-offset-2 hover:opacity-85 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            className="cursor-pointer rounded-sm px-1.5 py-0.5 font-medium underline underline-offset-2 hover:opacity-85 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >
             {t("settings.snapshots.screenRecording.open")}
           </button>
@@ -165,7 +165,7 @@ export function ComposerSnapShotFeedbackBanner(props: {
             type="button"
             data-snapshot-retry="true"
             onClick={handleRetry}
-            className="cursor-pointer rounded px-1.5 py-0.5 font-medium underline underline-offset-2 hover:opacity-85 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            className="cursor-pointer rounded-sm px-1.5 py-0.5 font-medium underline underline-offset-2 hover:opacity-85 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >
             {t("status.action.retry")}
           </button>
