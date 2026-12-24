@@ -65,6 +65,7 @@
   "desktop.hostReasonNoOwner": "Er wurde ohne App-Besitzernachweis gestartet (von Hand oder durch einen früheren GOAT-2-Build).",
   "desktop.hostReasonNoToken": "Seine host.json enthält kein Token.",
   "desktop.hostReasonNotAttached": "Diese App ist nicht mit einem ersetzbaren Host verbunden.",
+  "desktop.hostReasonOlder": "Der mitgelieferte Host ist älter, gehört zu einem anderen Release-Kanal oder hat keine vergleichbare Version.",
   "desktop.hostReasonOtherOwner": "Eine andere GOAT-2-App hat ihn gestartet.",
   "desktop.hostReasonProcess": "Der in host.json genannte Prozess läuft nicht wie aufgezeichnet.",
   "desktop.hostReasonRecord": "Seine host.json kann nicht gelesen werden; der Urheber ist nicht nachweisbar.",

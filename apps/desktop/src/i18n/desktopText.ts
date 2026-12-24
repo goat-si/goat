@@ -229,6 +229,7 @@ export const DESKTOP_TEXT_EN = {
   hostReasonProcess: "the process its host.json names is not running as recorded.",
   hostReasonLog: "the data dir's owner log names another server start.",
   hostReasonHealth: "the server on its port does not report the start its records name.",
+  hostReasonOlder: "the bundled host is older, on a different release channel, or has no comparable version.",
   hostReasonWorkUnknown: "it did not say whether work is running.",
   hostBlockedNoToken: "host pid {pid} answers but its host.json has no token",
   hostBlockedLegacy: "an older goat2-host (pid {pid}) serves this data dir; quit it to continue",

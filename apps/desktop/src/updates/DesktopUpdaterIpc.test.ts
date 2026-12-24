@@ -435,4 +435,19 @@ describe("DesktopUpdaterIpc", () => {
     controller.dispose();
     assert.equal(ipcMain.handlers.has(IPC_CHANNELS.UPDATE_RESTART_HOST), false);
   });
+
+  it("answers to the open question never wait for a refresh, so a later cancel cannot be overtaken", async () => {
+    const ipcMain = new FakeIpcMain();
+    const event: UpdaterIpcEvent = { sender: {}, senderFrame: {} };
+    const modes: unknown[] = [];
+    const state = { status: "restarting_confirm_active" };
+    const controller = installDesktopUpdaterIpc({
+      ipcMain, isTrustedInvoke: () => true, getBroadcastTargets: () => [],
+      beforeInstall: () => new Promise(() => {}),
+      updates: { subscribe: () => () => {}, dispose: () => {}, install: async (request?: { mode?: string }) => { modes.push(request?.mode); return { accepted: true, completed: false, state }; } } as unknown as DesktopUpdates,
+    });
+    for (const mode of ["force", "ui-only", "when-work-finishes", "cancel"]) await ipcMain.invoke(IPC_CHANNELS.UPDATE_INSTALL, event, { mode });
+    assert.deepEqual(modes, ["force", "ui-only", "when-work-finishes", "cancel"]);
+    controller.dispose();
+  });
 });

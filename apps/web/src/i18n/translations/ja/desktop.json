@@ -65,6 +65,7 @@
   "desktop.hostReasonNoOwner": "アプリ所有者の記録なしで起動されました（手動または以前の GOAT 2 ビルド）。",
   "desktop.hostReasonNoToken": "host.json にトークンがありません。",
   "desktop.hostReasonNotAttached": "このアプリは置き換え可能なホストに接続されていません。",
+  "desktop.hostReasonOlder": "同梱のホストが古いか、リリースチャンネルが異なるか、バージョンを比較できません。",
   "desktop.hostReasonOtherOwner": "別の GOAT 2 アプリが起動しました。",
   "desktop.hostReasonProcess": "host.json に記載されたプロセスが記録どおりに実行されていません。",
   "desktop.hostReasonRecord": "host.json を読み取れず、起動元を証明できません。",

@@ -1,4 +1,5 @@
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
+import { desktopText } from "../i18n/desktopText.ts";
 import { IPC_CHANNELS } from "../ipcChannels.ts";
 import type { DesktopUpdateInstallPolicy, DesktopUpdates, UpdateActionResult } from "./DesktopUpdates.ts";
 import { isDesktopUpdateChannel, isDesktopUpdateInstallPolicy } from "./FileUpdateStorage.ts";
@@ -207,7 +208,8 @@ export function installDesktopUpdaterIpc<TEvent extends UpdaterIpcEvent = Update
     async (event, rawRequest?: unknown): Promise<UpdateActionResult> => {
       assertTrusted(event);
       const request = parseInstallRequest(rawRequest);
-      if (options.beforeInstall !== undefined && request?.mode !== "cancel") {
+      // Only a new request reads the work first. An answer to the open question must not be overtaken by a later one.
+      if (options.beforeInstall !== undefined && (request?.mode ?? "interactive") === "interactive") {
         try {
           await options.beforeInstall();
         } catch (error) {
@@ -241,7 +243,7 @@ export function installDesktopUpdaterIpc<TEvent extends UpdaterIpcEvent = Update
     IPC_CHANNELS.UPDATE_RESTART_HOST,
     async (event, raw?: unknown): Promise<RestartHostResult> => {
       assertTrusted(event);
-      if (options.restartHost === undefined) throw new Error("This build cannot restart its host.");
+      if (options.restartHost === undefined) return { kind: "refused", reason: desktopText("hostReasonNotAttached") };
       // Only the person's confirmed answer ends running work; anything else asks the host first.
       return options.restartHost(typeof raw === "object" && raw !== null && (raw as { force?: unknown }).force === true);
     },

@@ -2,7 +2,7 @@ import { validateVerifiedArtifactForInstall } from "./updateIntegrity.ts";
 export { validateVerifiedArtifactForInstall };
 import type { QuitAndInstallOutcome, QuitAndInstallRequest, UpdateHostIdentity } from "./UpdaterPort.ts";
 import { createHostCoreStatus } from "./hostCoreStatus.ts";
-import { localizeHostReason } from "../app/hostWindowTitle.ts";
+import { localizeHostReason } from "../app/hostReason.ts";
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
 import { isPersonAway, type PresencePort } from "./updatePresence.ts";
 import { desktopText, type DesktopTextId } from "../i18n/desktopText.ts";
@@ -564,7 +564,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
       }
       if (result.kind !== "refused") return undefined;
       options.log?.(`updates: the host was not stopped for ${info.version}: ${result.reason}`);
-      if (automatic) return "deferred";
+      if (automatic || request.waited) return "deferred";
       throw new UpdateDiagnostic("updateHostStopFailed", { reason: localizeHostReason(result.reason) });
     };
     const deferred = async (): Promise<"deferred"> => {
@@ -842,6 +842,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     ...(options.idleInstallDelayMs !== undefined
       ? { idleInstallDelayMs: options.idleInstallDelayMs }
       : {}),
+    ...(options.awayRecheckMs !== undefined ? { awayRecheckMs: options.awayRecheckMs } : {}),
     ...(options.presence !== undefined ? { presence: options.presence } : {}),
   });
 

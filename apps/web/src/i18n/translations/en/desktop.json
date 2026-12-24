@@ -65,6 +65,7 @@
   "desktop.hostReasonNoOwner": "it was started without an app owner record (by hand, or by an earlier GOAT 2 build).",
   "desktop.hostReasonNoToken": "its host.json gives no token.",
   "desktop.hostReasonNotAttached": "this app is not attached to a host it could replace.",
+  "desktop.hostReasonOlder": "the bundled host is older, on a different release channel, or has no comparable version.",
   "desktop.hostReasonOtherOwner": "another GOAT 2 app started it.",
   "desktop.hostReasonProcess": "the process its host.json names is not running as recorded.",
   "desktop.hostReasonRecord": "its host.json cannot be read, so nothing proves who started it.",

@@ -65,6 +65,7 @@
   "desktop.hostReasonNoOwner": "Il a été démarré sans registre de propriétaire d’application (manuellement ou par une ancienne version de GOAT 2).",
   "desktop.hostReasonNoToken": "Son host.json ne contient aucun jeton.",
   "desktop.hostReasonNotAttached": "Cette application n’est pas connectée à un hôte qu’elle peut remplacer.",
+  "desktop.hostReasonOlder": "L’hôte fourni est plus ancien, appartient à un autre canal de publication ou n’a pas de version comparable.",
   "desktop.hostReasonOtherOwner": "Une autre application GOAT 2 l’a démarré.",
   "desktop.hostReasonProcess": "Le processus nommé dans host.json ne fonctionne pas comme indiqué.",
   "desktop.hostReasonRecord": "Son host.json est illisible ; rien ne prouve qui l’a démarré.",

@@ -65,6 +65,7 @@
   "desktop.hostReasonNoOwner": "Он запущен без записи о владельце приложения (вручную или старой сборкой GOAT 2).",
   "desktop.hostReasonNoToken": "В host.json нет токена.",
   "desktop.hostReasonNotAttached": "Это приложение не подключено к хосту, который оно может заменить.",
+  "desktop.hostReasonOlder": "Встроенный хост старее, относится к другому каналу выпуска, или его версию нельзя сравнить.",
   "desktop.hostReasonOtherOwner": "Его запустило другое приложение GOAT 2.",
   "desktop.hostReasonProcess": "Процесс, указанный в host.json, не работает согласно записи.",
   "desktop.hostReasonRecord": "Не удалось прочитать host.json, поэтому невозможно подтвердить, кто его запустил.",

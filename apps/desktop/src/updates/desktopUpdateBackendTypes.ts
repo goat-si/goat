@@ -99,6 +99,8 @@ export interface CreateDesktopUpdaterBackendOptions<
   readonly autoDownload?: boolean;
   readonly checkTimeoutMs?: number;
   readonly idleInstallDelayMs?: number;
+  /** How soon an install that has to wait looks again. */
+  readonly awayRecheckMs?: number;
   /**
    * How long the person has been away (main.ts: powerMonitor.getSystemIdleTime). An automatic install quits only once
    * they have been away AUTO_RESTART_AWAY_SECONDS, checked again right before the swap helper takes over.

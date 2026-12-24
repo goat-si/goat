@@ -590,8 +590,8 @@ export class HostSupervisor {
   }
 
   /** The update did not go on after its host stop was accepted: the app stays open, so it needs a host again. */
-  async resumeAfterUpdateStop(): Promise<void> {
-    if (!this.#stoppedForUpdate || this.#stopPromise !== null) return;
+  resumeAfterUpdateStop(): Promise<void> {
+    if (!this.#stoppedForUpdate || this.#stopPromise !== null) return Promise.resolve();
     this.#stoppedForUpdate = false;
     const child = this.#child;
     // Its exit was asked for: not a crash.
@@ -599,8 +599,13 @@ export class HostSupervisor {
     this.#child = null;
     this.#stopping = false;
     this.#letGo();
-    if (child?.pid !== undefined) await this.#endGroup(child.pid, exitSeen(child));
-    if (!this.#stopping) this.#attachOrSpawn();
+    // Held like a restart, so Start and Restart host leave the next spawn to it.
+    return (this.#restartInProgress = (async () => {
+      if (child?.pid) await this.#endGroup(child.pid, exitSeen(child));
+      if (!this.#stopping) this.#attachOrSpawn();
+    })().finally(() => {
+      this.#restartInProgress = null;
+    }));
   }
 
   /**

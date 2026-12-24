@@ -1,3 +1,4 @@
+import type { HostStopResult } from "../hostSupervisorContract.ts";
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { mkdir, mkdtemp, readdir, realpath, rm, stat, utimes, writeFile } from "node:fs/promises";
@@ -55,7 +56,7 @@ interface Harness {
 async function macHarness(
   fakeOptions: (paths: { readonly dir: string; readonly updatesDir: string; readonly cacheDir: string }) => FakeInPlaceOptions = () => ({}),
   platform: NodeJS.Platform = "darwin",
-  options: Partial<Pick<CreateDesktopUpdaterBackendOptions, "hostHandoff" | "hostCore" | "rendererRestart" | "hostProcessId" | "runningWork" | "autoDownload" | "hasLiveWindow" | "openVerifiedArtifact" | "ipcMain">> = {},
+  options: Partial<Pick<CreateDesktopUpdaterBackendOptions, "hostHandoff" | "hostCore" | "rendererRestart" | "hostProcessId" | "runningWork" | "autoDownload" | "hasLiveWindow" | "openVerifiedArtifact" | "ipcMain" | "awayRecheckMs">> = {},
   fileName = "goat2-1.2.0-arm64.dmg",
 ): Promise<Harness> {
   const dir = await makeTempDir();
@@ -233,6 +234,28 @@ describe("full update of app and host", () => {
       assert.match(state.message ?? "", /another GOAT 2 app started it/);
       assert.equal(await exists(h.inPlace.spawns[0]!.args[15]!), true, "the armed helper is told to give up");
       assert.ok(resumed > 0);
+    } finally { h.backend.dispose(); }
+  });
+
+  it("a chosen wait survives a host that refuses once, and installs when it agrees", async () => {
+    let running = 1;
+    const listeners = new Set<() => void>();
+    const results: HostStopResult[] = [{ kind: "refused", reason: "the host did not accept the stop." }, { kind: "stopped" }];
+    const h = await macHarness(undefined, "darwin", {
+      autoDownload: true, hasLiveWindow: () => true, awayRecheckMs: 10,
+      runningWork: { count: () => running, refresh: async () => running, subscribe: (l) => { listeners.add(l); return () => listeners.delete(l); } },
+      hostHandoff: handoff({ stop: async () => results.shift() ?? assert.fail("asked too often") }),
+    });
+    try {
+      h.backend.configure();
+      await h.backend.updates.check();
+      await h.backend.updates.install();
+      await h.backend.updates.install({ mode: "when-work-finishes" });
+      running = 0;
+      for (const listener of [...listeners]) listener();
+      await until(() => h.quitCalls() === 1, "the second look to install");
+      assert.equal(h.backend.updates.getState().errorContext, null);
+      assert.equal(results.length, 0);
     } finally { h.backend.dispose(); }
   });
 

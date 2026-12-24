@@ -65,6 +65,7 @@
   "desktop.hostReasonNoOwner": "Foi iniciado sem registro de proprietário do aplicativo (manualmente ou por uma versão anterior do GOAT 2).",
   "desktop.hostReasonNoToken": "Seu host.json não fornece um token.",
   "desktop.hostReasonNotAttached": "Este aplicativo não está conectado a um host que possa substituir.",
+  "desktop.hostReasonOlder": "O host incluído é mais antigo, é de outro canal de lançamento ou não tem uma versão comparável.",
   "desktop.hostReasonOtherOwner": "Outro aplicativo GOAT 2 o iniciou.",
   "desktop.hostReasonProcess": "O processo indicado no host.json não está em execução conforme registrado.",
   "desktop.hostReasonRecord": "Não é possível ler seu host.json, portanto não há prova de quem o iniciou.",

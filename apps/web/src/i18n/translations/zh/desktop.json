@@ -65,6 +65,7 @@
   "desktop.hostReasonNoOwner": "启动时没有应用所有者记录（手动启动或由旧版 GOAT 2 启动）。",
   "desktop.hostReasonNoToken": "其 host.json 未提供令牌。",
   "desktop.hostReasonNotAttached": "此应用未连接到可替换的主机。",
+  "desktop.hostReasonOlder": "随附的主机版本较旧、发布渠道不同，或版本无法比较。",
   "desktop.hostReasonOtherOwner": "它由另一个 GOAT 2 应用启动。",
   "desktop.hostReasonProcess": "host.json 所指定的进程未按记录运行。",
   "desktop.hostReasonRecord": "无法读取其 host.json，因此无法确认是谁启动了它。",

@@ -65,6 +65,7 @@
   "desktop.hostReasonNoOwner": "앱 소유자 기록 없이 시작됐어요 (직접 실행했거나 이전 GOAT 2 빌드에서 시작했어요).",
   "desktop.hostReasonNoToken": "host.json에 토큰이 없어요.",
   "desktop.hostReasonNotAttached": "이 앱은 교체할 수 있는 호스트에 연결되어 있지 않아요.",
+  "desktop.hostReasonOlder": "포함된 호스트가 더 오래되었거나, 릴리스 채널이 다르거나, 버전을 비교할 수 없어요.",
   "desktop.hostReasonOtherOwner": "다른 GOAT 2 앱이 시작했어요.",
   "desktop.hostReasonProcess": "host.json에 기록된 프로세스가 기록된 대로 실행 중이 아니에요.",
   "desktop.hostReasonRecord": "host.json을 읽을 수 없어 누가 시작했는지 확인할 수 없어요.",

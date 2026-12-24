@@ -48,6 +48,7 @@
 //   FAKE_HOST_STOP_IDLE_BUSY  stop-if-idle answers 409 busy with this count (work started after the
 //                             app's proof saw none)
 //   POST /lifecycle/stop      as goat2-host: accepted in every state; FAKE_HOST_STOP_LOG appends a line per request
+//   FAKE_HOST_HEALTH_FAIL_AFTER_READY=1  the second /health request gets no answer (a loaded machine)
 //   FAKE_HOST_STOP_REPLY_LOST=1  /lifecycle/stop is accepted but its connection drops
 //   FAKE_HOST_IDENTITY        identity written to an app-owned host.json instead of the real one
 //   FAKE_HOST_STOP_IDLE_LOG   append a line for every stop-if-idle request
@@ -138,6 +139,8 @@ if (modes.has("grandchild")) {
 const startedAt = Date.now();
 let stopping = false;
 let releasedForUpdate = false;
+let announced = false;
+let healthyAnswers = 0;
 if (process.env.FAKE_HOST_EOF_STOPS === "1" && hostJson) {
   process.stdin.on("end", () => {
     let owner = "app";
@@ -264,6 +267,7 @@ const server = createServer((req, res) => {
   }
   if (req.url !== "/health") return void res.writeHead(404).end();
   if (modes.has("health-redirect")) return void res.writeHead(302, { location: "/ok" }).end();
+  if (process.env.FAKE_HOST_HEALTH_FAIL_AFTER_READY === "1" && announced && (healthyAnswers += 1) === 2) return void req.socket.destroy();
   const age = Date.now() - startedAt;
   const gated = process.env.FAKE_HOST_HEALTH_GATE !== undefined && !existsSync(process.env.FAKE_HOST_HEALTH_GATE);
   const status = gated || age < healthDelay || age >= healthUntil ? 503 : healthStatus;
@@ -327,6 +331,7 @@ server.listen(port, "127.0.0.1", () => {
     }
     writeFileSync(hostJson, JSON.stringify(record), { mode: 0o600 });
   }
+  announced = true;
   const announce = () => console.log(JSON.stringify({ wsUrl: `ws://127.0.0.1:${port}/ws`, mcpUrl: null, port, generation }));
   if (!modes.has("no-announce")) setTimeout(announce, Number(process.env.FAKE_HOST_ANNOUNCE_DELAY_MS ?? 0));
   const exitCode = modes.has("crash-on-request") ? 1 : modes.has("exit-clean-on-request") ? 0 : null;

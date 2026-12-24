@@ -178,7 +178,7 @@ async function ownedHost(hostEnv: Record<string, string> = {}, busy = "2") {
   writeFileSync(busyFile, busy);
   const supervisor = new HostSupervisor({
     command: process.execPath, args: [FAKE_HOST], dataDir, expectedVersion: OLD, autoReplaceOwnerId: "install-a",
-    env: cleanHostTestEnv({ GOAT2_DATA_DIR: dataDir, GOAT2_HOST_PORT: "0", GOAT2_APP_OWNER_ID: "install-a", FAKE_HOST_VERSION: OLD, FAKE_HOST_BUSY_FILE: busyFile, ...hostEnv }),
+    env: cleanHostTestEnv({ GOAT2_DATA_DIR: dataDir, GOAT2_HOST_PORT: "0", GOAT2_APP_OWNER_ID: "install-a", FAKE_HOST_VERSION: OLD, FAKE_HOST_BUSY_FILE: busyFile, FAKE_HOST_PIDS: join(dataDir, "pids"), ...hostEnv }),
     healthUrl: (announce) => `http://127.0.0.1:${announce.port}/health`,
     healthIntervalMs: 20, stopGraceMs: 300, attachWatchMs: 50, blockedRetryMs: 50, restartDelayMs: () => 50,
   });
@@ -210,6 +210,26 @@ test("an owned host stopped for an update that failed comes back without countin
   await supervisor.resumeAfterUpdateStop();
   await until(() => supervisor.state.phase === "ready" && supervisor.state.pid !== pid);
   assert.equal(supervisor.state.restarts, 0);
+});
+
+test("a slow health answer does not refuse an owned host's idle stop", async () => {
+  const { supervisor } = await ownedHost({ FAKE_HOST_HEALTH_FAIL_AFTER_READY: "1" }, "0");
+  supervisor.start();
+  await until(() => supervisor.state.phase === "ready");
+  assert.equal((await supervisor.stopForUpdate("1.3.0", false)).kind, "stopped");
+});
+
+test("Start host during the way back starts one host", async () => {
+  const { supervisor, dataDir } = await ownedHost({}, "0");
+  const pids = join(dataDir, "pids");
+  supervisor.start();
+  await until(() => supervisor.state.phase === "ready");
+  assert.equal((await supervisor.stopForUpdate("1.3.0", false)).kind, "stopped");
+  const resumed = supervisor.resumeAfterUpdateStop();
+  supervisor.start();
+  await resumed;
+  await until(() => supervisor.state.phase === "ready");
+  assert.equal(readFileSync(pids, "utf8").split("\n").filter((line) => line.startsWith("host ")).length, 2);
 });
 
 test("no running host never holds an update back", async () => {

@@ -634,6 +634,7 @@ export class DesktopUpdates {
         this.clearRestartStallTimer();
         await this.options.cancelHandOff?.().catch(() => undefined);
         this.set({ ...this.state, status: this.readyStatusName(), restart: null });
+        this.scheduleRestartWhenIdle();
         return this.result(true, true);
       }
       return this.result(false);
@@ -643,8 +644,10 @@ export class DesktopUpdates {
       if (this.state.status === "restarting_confirm_active" || isReadyUpdateStatus(this.state.status)) {
         this.clearRestartStallTimer();
         this.set({ ...this.state, status: this.readyStatusName(), restart: null });
-        if (this.options.runningWork.count() > 0) {
-          this.deferInstall("explicit");
+        // An answer still being checked is taken back.
+        if (this.action === "install") this.restartCancelled = true;
+        if (this.action !== null || this.options.runningWork.count() > 0) {
+          this.waitForWork();
           return this.result(true, false);
         }
         return this.performInstall({ interactive: false, deferOrigin: "explicit" });
@@ -653,7 +656,8 @@ export class DesktopUpdates {
     }
 
     const force = mode === "force", uiOnly = mode === "ui-only";
-    if (uiOnly && this.state.status !== "restarting_confirm_active") return this.result(false);
+    // Both answer the open question; without one there is nothing to answer.
+    if ((force || uiOnly) && this.state.status !== "restarting_confirm_active") return this.result(false);
     return this.performInstall({ interactive: true, deferOrigin: "explicit", force, bypassReadiness: force || uiOnly, uiOnly });
   }
 
@@ -725,6 +729,7 @@ export class DesktopUpdates {
     this.restartCancelled = false;
     this.action = "install";
     let deferCountAtRefresh = 0;
+    let answered: "now" | "ui-only" | null = null;
     const preStaged = this.state.preStaged || this.state.stagedVersion === version;
 
     try {
@@ -750,6 +755,7 @@ export class DesktopUpdates {
         } else if (choice === "ui-only" && host) {
           retained = host;
         } else if (choice !== "when-work-finishes") {
+          if (choice === "later") this.scheduleRestartWhenIdle();
           return this.result(true, false);
         } else if (((await this.refreshRunningWorkCount()) ?? 1) > 0) {
           deferCountAtRefresh = this.options.runningWork.count();
@@ -764,17 +770,10 @@ export class DesktopUpdates {
       this.set({
         ...this.state,
         status: "restarting_stopping_work",
-        pendingRestartReason: null,
-        message: null,
-        errorContext: null,
-        errorDetail: null,
+        pendingRestartReason: null, message: null, errorContext: null, errorDetail: null,
         restart: buildRestartSnapshot({
-          attemptId,
-          startedAtMs: this.nowMs(),
-          stallMs,
-          activeWorkCount: initialWorkRaw,
+          attemptId, startedAtMs: this.nowMs(), stallMs, activeWorkCount: initialWorkRaw, preStaged,
           stoppingStep: retained ? "flushing_threads" : "pausing_runs",
-          preStaged,
         }),
       });
       this.clearRestartStallTimer();
@@ -798,6 +797,7 @@ export class DesktopUpdates {
         const before = this.state;
         try { await this.checkFeed(); }
         catch (error) {
+          if (this.restartCancelled) return this.result(true, false);
           if (error instanceof UpdateCheckTimeout) {
             this.clearRestartStallTimer();
             this.set({
@@ -813,6 +813,7 @@ export class DesktopUpdates {
           }
           this.set({ ...before, installPolicy: this.state.installPolicy });
         }
+        if (this.restartCancelled) return this.result(true, false);
         const feedTarget = this.state.availableVersion;
         if (feedTarget && compareSemverVersions(feedTarget, version) > 0) {
           target = feedTarget;
@@ -856,6 +857,7 @@ export class DesktopUpdates {
         let choice: InstallChoice | "confirm" = "when-work-finishes";
         if (interactive) {
           const host = await this.retainableHost(target);
+          if (this.restartCancelled) return false;
           choice = await this.askAboutRunningWork(workRaw, host !== null, preStaged, attemptId);
           if (choice === "confirm") return false;
           if (choice === "ui-only") retained = host;
@@ -916,22 +918,19 @@ export class DesktopUpdates {
       });
 
       const outcome = await this.options.updater.quitAndInstall(
-        retained ? { preserveHost: retained } : automatic ? { automatic: true } : stopWork ? { force: true } : undefined,
+        retained ? { preserveHost: retained } : automatic ? { automatic: true } : stopWork ? { force: true } : interactive ? undefined : { waited: true },
       );
       if (this.restartCancelled && outcome === undefined) return this.result(true);
       if (outcome !== undefined) {
         this.clearRestartStallTimer();
         await this.options.storage.removeInstallRecord();
         this.set({ ...this.state, status: this.readyStatusName(), restart: null });
-        if (interactive && outcome !== "deferred" && this.options.hasLiveWindow?.() === true) {
-          await this.askAboutRunningWork(outcome.busy, (await this.retainableHost(target)) !== null, false);
-        } else if (deferOrigin === "explicit") {
-          // The host can refuse while no thread is counted, and then nothing announces idle: look again later.
-          this.deferInstall("explicit");
-          this.timers.push(setTimeout(() => void this.installWhenIdle(), this.awayRecheckDelay()));
-        } else {
-          this.scheduleRestartWhenIdle(this.awayRecheckDelay());
-        }
+        const choice = interactive && outcome !== "deferred"
+          ? await this.askAboutRunningWork(outcome.busy, (await this.retainableHost(target)) !== null, false)
+          : "when-work-finishes";
+        if (choice === "now" || choice === "ui-only") answered = choice;
+        else if (choice === "when-work-finishes" && deferOrigin === "explicit") this.waitForWork();
+        else if (choice !== "confirm") this.scheduleRestartWhenIdle(this.awayRecheckDelay());
         return this.result(true);
       }
       this.clearRestartStallTimer();
@@ -956,10 +955,17 @@ export class DesktopUpdates {
       return this.result(true);
     } finally {
       this.action = null;
+      if (answered) void this.performInstall({ interactive: true, deferOrigin, force: answered === "now", bypassReadiness: true, uiOnly: answered === "ui-only" });
       if (this.deferredVersion && deferCountAtRefresh > 0 && this.options.runningWork.count() === 0) {
         void this.installWhenIdle();
       }
     }
+  }
+
+  /** The person chose to wait. The host can refuse while no thread is counted, and then nothing announces idle: look again. */
+  private waitForWork(): void {
+    this.deferInstall("explicit");
+    this.timers.push(setTimeout(() => void this.installWhenIdle(), this.awayRecheckDelay()));
   }
 
   private deferInstall(origin: "policy" | "explicit"): void {

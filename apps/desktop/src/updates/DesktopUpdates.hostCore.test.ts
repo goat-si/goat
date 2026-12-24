@@ -132,7 +132,7 @@ test("waiting for the work defers and then updates app and host", async (t) => {
   assert.deepEqual(requests, []);
   work.set(0);
   await flush();
-  assert.deepEqual(requests, [undefined]);
+  assert.deepEqual(requests, [{ waited: true }], "a full update that waits again if the host refuses");
   assert.equal(asked(), 0);
 });
 
@@ -229,6 +229,87 @@ test("cancelling while the app-only proof runs restarts nothing", async (t) => {
   await answer;
   assert.equal(updates.getState().status, "downloaded");
   assert.deepEqual(requests, []);
+});
+
+test("stop work counts only as an answer to the open question", async (t) => {
+  const { updates, requests } = await ready(t, 1);
+  assert.equal((await updates.install({ mode: "force" })).accepted, false);
+  await updates.install();
+  await updates.install({ mode: "cancel" });
+  assert.equal((await updates.install({ mode: "force" })).accepted, false, "a cancelled question is closed");
+  assert.deepEqual(requests, []);
+});
+
+test("choosing to wait takes back an answer that has not stopped anything yet", async (t) => {
+  let prove!: (host: UpdateHostIdentity) => void;
+  let hold = false;
+  const { updates, work, requests } = await ready(t, 1, {
+    liveHostForUpdate: () => (hold ? new Promise((resolve) => { prove = resolve; }) : Promise.resolve(HOST)),
+  });
+  await updates.install();
+  hold = true;
+  const appOnly = updates.install({ mode: "ui-only" });
+  await flush();
+  assert.equal((await updates.install({ mode: "when-work-finishes" })).accepted, true);
+  prove(HOST);
+  await appOnly;
+  assert.deepEqual(requests, []);
+  assert.equal(updates.getState().pendingRestartReason, "running-work");
+  work.set(0);
+  await flush();
+  assert.deepEqual(requests, [{ waited: true }]);
+});
+
+test("cancelling while late work is checked does not reopen the question", async (t) => {
+  let prove!: (host: UpdateHostIdentity) => void;
+  const { updates, work, requests } = await ready(t, 0, { liveHostForUpdate: () => new Promise((resolve) => { prove = resolve; }) });
+  let reads = 0;
+  work.refresh = async () => { reads += 1; if (reads > 1) work.value = 1; return work.value; };
+  const install = updates.install();
+  await flush();
+  assert.equal(updates.getState().status, "restarting_stopping_work");
+  await updates.install({ mode: "cancel" });
+  prove(HOST);
+  await install;
+  assert.equal(updates.getState().status, "downloaded");
+  assert.deepEqual(requests, []);
+});
+
+test("cancelling while the feed is read keeps the restart cancelled", async (t) => {
+  for (const fails of [false, true]) {
+    const { feed, updates, requests } = await ready(t, 0);
+    let answer!: () => void;
+    feed.check = () => new Promise((resolve, reject) => { answer = () => (fails ? reject(new Error("offline")) : resolve(undefined)); });
+    const install = updates.install();
+    await flush();
+    await updates.install({ mode: "cancel" });
+    answer();
+    await install;
+    assert.equal(updates.getState().status, "downloaded");
+    assert.equal(updates.getState().restart, null);
+    assert.deepEqual(requests, []);
+  }
+});
+
+test("a cancelled question leaves the automatic install armed", async (t) => {
+  const { updates, work, requests } = await ready(t, 1, { installPolicy: "restart-when-idle", idleInstallDelayMs: 1 });
+  await updates.install();
+  await updates.install({ mode: "cancel" });
+  assert.equal(updates.getState().pendingRestartReason, "running-work");
+  work.set(0);
+  await flush();
+  assert.deepEqual(requests, [{ automatic: true }]);
+});
+
+test("work at the last moment asks in the native dialog when there is no window, and does what it answers", async (t) => {
+  for (const [answer, expected] of [["now", [undefined, { force: true }]], ["later", [undefined]]] as const) {
+    const { feed, updates, requests, asked } = await ready(t, 0, { hasLiveWindow: () => false, askInstall: async () => answer });
+    feed.install = () => (requests.length === 1 ? { busy: 2 } : undefined);
+    await updates.install();
+    await flush();
+    assert.equal(asked(), 1);
+    assert.deepEqual(requests, expected);
+  }
 });
 
 test("a quit names the version it would install only under install-on-quit", async (t) => {

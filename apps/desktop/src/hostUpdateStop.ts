@@ -74,7 +74,8 @@ async function stopOwned(owned: {
   const replacement = updateReplacement(record.version, owned.target);
   if (replacement === null) return refused("the bundled host is older, on a different release channel, or has no comparable version.");
   if (!owned.force) {
-    const health = await healthOf(record);
+    let health = await healthOf(record);
+    for (let look = 0; look < 3 && health === null; look += 1) health = await healthOf(record);
     if (health?.version !== record.version) return refused("the server on its port does not report the start its records name.");
   }
   if (!owned.stillOurs()) return refused("the host changed meanwhile.");
