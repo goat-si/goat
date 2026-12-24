@@ -9,6 +9,7 @@ use std::borrow::Cow;
 use goat2_secret_redaction::{is_secret_name, redact_text, replacement};
 
 use super::Redacted;
+use super::plain::GAP;
 
 /// Stands for something hidden whose end is certain, so nothing after it is taken for the rest of it. A Unicode
 /// noncharacter: no text holds one, and [super::plain] drops it if some does.
@@ -21,6 +22,8 @@ const MAX_STEPS: usize = 64;
 /// Rows that are joined to find a secret. A rule knows one by its first characters. What needs more is followed to its end:
 /// a token that starts with `eyJ` (its last dot counts) and a quoted value ([open_quote]).
 const MAX_FIND_ROWS: usize = 8;
+/// Where the search for the end of such a token stops, and everything unbroken after its start is hidden.
+const MAX_TOKEN_BYTES: usize = 16 * 1024;
 /// Unbroken base64 rows from here on are a key or a file, not something to read.
 const MIN_WALL_ROWS: usize = 4;
 const MIN_WALL_CHARS: usize = 200;
@@ -248,6 +251,11 @@ fn hide_key_blocks(plain: &str) -> String {
                         .unwrap_or(block.len()),
                     None => block.len(),
                 };
+                // Something else that is cut short ends where the next block starts.
+                let stop = match block[BEGIN.len()..].find(BEGIN) {
+                    Some(next) if !private => stop.min(BEGIN.len() + next),
+                    _ => stop,
+                };
                 if private {
                     out.push(HIDDEN);
                 } else {
@@ -263,20 +271,49 @@ fn hide_key_blocks(plain: &str) -> String {
     }
 }
 
+/// The text of a row without its frame, and without the number a file view puts before it.
+fn numbered_text(row: &str) -> &str {
+    let core = row.trim_matches(is_frame);
+    let after = core.trim_start_matches(|c: char| c.is_ascii_digit());
+    let text = after.trim_start_matches(|c: char| is_frame(c) || matches!(c, ':' | '→'));
+    if after.len() < core.len() && text.len() < after.len() {
+        text
+    } else {
+        core
+    }
+}
+
+/// Decides for each move of the cursor to the right whether it is a space, or lies inside a secret and is nothing.
+pub(super) fn resolve_gaps(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut parts = text.split(GAP);
+    out.push_str(parts.next().unwrap_or_default());
+    for part in parts {
+        let last = out.rsplit(char::is_whitespace).next().unwrap_or_default();
+        let next = part.split(char::is_whitespace).next().unwrap_or_default();
+        let hidden = |text: &str| visible(text) - visible(&shared_rules(text));
+        let crosses = !last.is_empty()
+            && !next.is_empty()
+            && hidden(&[last, next].concat()) > hidden(last) + hidden(next);
+        if !crosses {
+            out.push(' ');
+        }
+        out.push_str(part);
+    }
+    out
+}
+
 /// The middle of a key that is longer than the screen has neither of its markers.
 fn hide_base64_walls(text: &str) -> String {
     let is_wall_row = |row: &str| {
-        let core = row.trim_matches(is_frame);
+        let core = numbered_text(row);
         !core.is_empty()
             && core
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
     };
     let is_wall = |rows: &[&str]| {
-        let chars = || {
-            rows.iter()
-                .flat_map(|row| row.trim_matches(is_frame).bytes())
-        };
+        let chars = || rows.iter().flat_map(|row| numbered_text(row).bytes());
         rows.len() >= MIN_WALL_ROWS
             && chars().count() >= MIN_WALL_CHARS.max(rows.len() * 20)
             && chars().any(|b| b.is_ascii_uppercase())
@@ -406,13 +443,65 @@ fn goes_on(rows: &[Row<'_>], first: usize, last: usize, gap: &str) -> bool {
         && (last == first || ((from.is_one_word() || last == first + 1) && from.may_go_on(edge)))
 }
 
-fn grow(rows: &[Row<'_>], first: usize, gap: &str) -> Option<(usize, String)> {
-    // Joined, because the break can be inside these three characters.
-    let long_token = join(rows[first..].iter().take(2).map(|row| &*row.core), gap).contains("eyJ");
-    let mut find_end = first;
-    while (long_token || find_end < first + MAX_FIND_ROWS) && goes_on(rows, first, find_end, gap) {
-        find_end += 1;
+/// The last row to join in order to find a secret that starts in row `first`. `None`: a token starts there that is too long to
+/// be looked through.
+fn find_end(rows: &[Row<'_>], first: usize, gap: &str) -> Option<usize> {
+    let mut near = first;
+    while near < first + MAX_FIND_ROWS && goes_on(rows, first, near, gap) {
+        near += 1;
     }
+    // Joined, because the break can be inside these three characters.
+    if !join(rows[first..].iter().take(2).map(|row| &*row.core), gap).contains("eyJ") {
+        return Some(near);
+    }
+    // The rule needs the two dots of such a token, and some characters after the second one. The token is the last word of
+    // the row it starts in and the first word of every row below.
+    let mut run = String::new();
+    let mut last = first;
+    loop {
+        let core = &rows[last].core;
+        let more = goes_on(rows, first, last, gap);
+        let tail = core.rsplit_once(char::is_whitespace).map(|(_, tail)| tail);
+        let head = core.split(char::is_whitespace).next();
+        if last == first + 1 && !gap.is_empty() {
+            run.clear();
+        }
+        run.push_str(
+            head.filter(|_| last > first || tail.is_none())
+                .unwrap_or_default(),
+        );
+        let is_complete = |run: &str| {
+            run.find("eyJ")
+                .is_some_and(|start| run[start..].matches('.').nth(1).is_some())
+        };
+        let mut found = is_complete(&run);
+        if let Some(tail) = tail.filter(|_| !found) {
+            run.clear();
+            run.push_str(tail);
+            found = is_complete(&run);
+        }
+        if found {
+            return Some(near.max(last + usize::from(more)));
+        }
+        if !more {
+            return Some(near);
+        }
+        if run.len() > MAX_TOKEN_BYTES {
+            return None;
+        }
+        last += 1;
+    }
+}
+
+fn grow(rows: &[Row<'_>], first: usize, gap: &str) -> Option<(usize, String)> {
+    let Some(find_end) = find_end(rows, first, gap) else {
+        let start = join(rows[first..=first + 1].iter().map(|row| &*row.core), gap);
+        let head = shared_rules(&start[..start.find("eyJ")?]);
+        let last = (first + 1..)
+            .find(|last| !goes_on(rows, first, *last, gap))
+            .unwrap_or(first + 1);
+        return Some((last, format!("{head}{}", replacement())));
+    };
     // Windows of 2, 3, 5, 9 ... rows, then all of them: a rule may need a part that comes late.
     let mut size = 1;
     let (mut last, mut found) = loop {

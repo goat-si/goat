@@ -41,6 +41,8 @@ Contracts, drivers, dispatch and the apps come in the next slice (PR-H1b). Nothi
   decides whether one is found. The shared rules see rows joined again, whatever their width.
 - **Where a wrapped secret ends is not always certain.** The redaction then hides more: a key that ends its row can take the
   first word of the next row with it.
+- **A token that starts with `eyJ` is looked through for 16 KiB.** If it goes on after that, all of it is hidden, so the limit
+  cannot show anything.
 - **A mirror's window title is not in `TerminalInfo`**, because a CLI can put its task there.
 - **Residual risk:** output the CLI printed that has not reached the host cannot be seen by the writer's check. hc has no write
   that depends on a position. The rest of a secret that is in no known value and whose first characters have scrolled off the
@@ -63,10 +65,20 @@ Contracts, drivers, dispatch and the apps come in the next slice (PR-H1b). Nothi
   were secrets that leaked by layout (rows narrower than their neighbours, more than 32 rows, a key without its first row, a
   second encoded secret in a link), one was invisible characters in an approvable command, one was the raw window title. All 13
   are fixed with a test each. The two terminal findings were reproduced as failing tests first.
-- Layout fuzz (a throwaway test, not in the tree): 180,000 screens with 13 kinds of secret in random words, broken by width or by
-  words at 12 to 111 columns, with and without frames and wider rows around them. A leak is 10 characters in a row of a secret
-  that is hidden when unbroken. The version after the first fixes leaked in up to 2.6% of the screens of one kind; the last one
-  in 3 of all 180,000, each where a hidden word directly before a credential took its name.
+- Independent review, round 2 (same model, on `a794bfb7a7`): 0 P0, 3 P1, 3 P2, all in `redact`. P1: `growing` panicked when a
+  character of more than one byte stood before a held-back value, the end of a known value was shown below a fixed row, and a
+  certificate cut short covered the private key after it. P2: one reading of cursor moves for the whole text, numbered key rows,
+  and quadratic time on long unbroken rows. All six are fixed. Five have a test that failed first; the time was measured.
+- Layout fuzz (a throwaway program, not in the tree), after those fixes. A leak is 10 characters in a row of a secret that is
+  hidden when unbroken, on the full screen or while it grows.
+  - 1,000,000 screens with 10 kinds of secret in random words, broken by width or by words at 12 to 111 columns, with and
+    without frames: 0 leaks. 1,000,000 ordinary texts: 0 changed.
+  - 60,000 screens and 240,000 growing texts with a known value or a key below fixed rows, after wide characters, in two
+    columns: 0 leaks, 0 panics.
+  - On the way it found two leaks no review had: a dot before a long token was counted as one of its dots, and a row of a growing
+    secret that looks like a word released the rows above it. Both have a test that failed first.
+- Time of `screen` in a release build for 800 unbroken rows of 92 characters that start with `eyJ`: 8 to 130 ms by content, and it
+  grows with the length. The slowest case took 1.9 s before.
 - The results of the gates on the head are in the PR.
 - NOT RUN: `real_hc_older_core_*` (needs an older hc), a load proof, Windows.
 

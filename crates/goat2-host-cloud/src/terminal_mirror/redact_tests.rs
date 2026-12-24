@@ -444,3 +444,150 @@ fn an_option_with_a_hidden_part_is_not_offered() {
     assert_eq!(offered(&view), [false, true, true]);
     assert_eq!(view.options[0].label, format!("Yes, always allow {HIDDEN}"));
 }
+
+#[test]
+fn a_growing_block_takes_any_text_before_a_secret() {
+    let key = key();
+    let redactor = MirrorRedactor::new([key.as_str()]);
+    let begin = ["-----BEGIN ", "PRIVATE KEY-----"].concat();
+    for before in [
+        "密钥：",
+        "토큰은",
+        "“",
+        "• ",
+        "•",
+        "\u{a0}",
+        "│",
+        "é",
+        "a ",
+        "",
+    ] {
+        for text in [
+            format!("한글\n{before}{}\n{}\n끝 부분", &key[..40], &key[40..]),
+            format!("한글\n{before}{begin}\nTUlJRXZ\n끝"),
+        ] {
+            for end in (0..=text.len()).filter(|end| text.is_char_boundary(*end)) {
+                let shown = redactor.growing(&text[..end]);
+                assert_hidden(&shown.text, &key, 8);
+                assert!(!shown.text.contains("TUlJRXZ"));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_part_of_a_known_value_is_hidden_wherever_it_stands() {
+    // The first rows have scrolled away under a row that stays.
+    let value = "Qm9va21hcmtzIGFyZSBub3Qgc2VjcmV0cw-violet-harbor-lantern-0042-meadow-Copper-Kettle-9981-stone-Bridge-winter";
+    let redactor = MirrorRedactor::new([value]);
+    for above in [
+        " Agent CLI ~/work/app main",
+        "──────────",
+        "… 12 more rows up",
+    ] {
+        for from in [10, 40, 60, value.len() - 9] {
+            let shown = redactor.screen(&format!("{above}\n{}\nmore text", &value[from..]));
+            assert_eq!(shown.text, format!("{above}\n{HIDDEN}\nmore text"));
+        }
+    }
+    // Two columns: no row is followed by its own rest.
+    let rows = [
+        format!("│ {} │ first note  │", &value[..57]),
+        format!("│ {} │ second note │", &value[57..]),
+    ];
+    let shown = redactor.screen(&rows.join("\n"));
+    assert_hidden(&shown.text, value, 6);
+    assert!(shown.text.contains("first note") && shown.text.contains("second note"));
+}
+
+#[test]
+fn a_block_without_its_end_does_not_cover_the_next_one() {
+    let certificate = ["-----BEGIN ", "CERTIFICATE-----"].concat();
+    let begin = ["-----BEGIN ", "EC PRIVATE KEY-----"].concat();
+    let end = ["-----END ", "EC PRIVATE KEY-----"].concat();
+    let shown = screen(&format!(
+        "1 {certificate}\n2 TUlJQ2Vy\n… +18 lines\n\n21 {begin}\n22 TUhjQ0FR\n23 RUVJTTB2\n24 {end}\n25"
+    ));
+    assert_eq!(
+        shown.text,
+        format!("1 {certificate}\n2 TUlJQ2Vy\n… +18 lines\n\n21 {HIDDEN}\n25")
+    );
+}
+
+#[test]
+fn words_drawn_with_cursor_moves_keep_their_edges() {
+    let key = key();
+    let raw = format!(
+        "DB_PASSWORD=plumorchard {}\n\nand {key} is the other one",
+        "some words of prose ".repeat(12)
+    )
+    .replace(' ', "\x1b[1C");
+    let shown = screen(&raw);
+    assert!(!shown.text.contains("plumorchard"));
+    assert!(
+        shown
+            .text
+            .ends_with(&format!("\n\nand {HIDDEN} is the other one")),
+        "{}",
+        shown.text
+    );
+}
+
+#[test]
+fn the_middle_of_a_numbered_private_key_is_hidden() {
+    let row = "TUlJRXZnSUJBREFOQmdrcWhraUc5dzBCQVFFRkFBU0NCS2d3Z2dTa0FnRUFBb0lC";
+    for gap in [" ", " │ ", ": ", "→"] {
+        let rows: Vec<String> = (11..40).map(|n| format!("  {n}{gap}{row}")).collect();
+        let shown = screen(&rows.join("\n"));
+        assert_eq!(shown.text, HIDDEN, "{gap:?}");
+    }
+}
+
+#[test]
+fn a_token_too_long_to_look_through_is_hidden_whole() {
+    // No dots, so no rule finds it, and dashes, so it is no base64 either.
+    let row = format!("eyJ{}", "-aB3dE".repeat(14));
+    let rows = vec![row.as_str(); 400].join("\n");
+    let shown = screen(&format!("the token eyJ-aB3\n{rows}\n\nand more"));
+    assert!(!shown.text.contains("aB3dE"));
+    assert!(shown.text.starts_with("the token") && shown.text.ends_with("\n\nand more"));
+    // A short one stays what it is.
+    let short = "the word eyJust\nand more";
+    assert_eq!(screen(short).text, short);
+}
+
+#[test]
+fn a_dot_before_a_long_token_is_not_one_of_its_dots() {
+    let token = [
+        "eyJ",
+        &"hbGc1O".repeat(6),
+        ".eyJ",
+        &"zdWI1O".repeat(80),
+        ".",
+        &"c2lnN2".repeat(8),
+    ]
+    .concat();
+    for before in [
+        "see src/main.rs and a.b ",
+        "open https://app.login.example/cb?next=1&state=",
+    ] {
+        let text = format!("{before}{token} for more");
+        let rows: Vec<String> = text
+            .as_bytes()
+            .chunks(60)
+            .map(|row| String::from_utf8_lossy(row).into_owned())
+            .collect();
+        let shown = screen(&rows.join("\n"));
+        assert_hidden(&shown.text, &token, 10);
+        assert!(shown.text.starts_with(before.split(' ').next().unwrap()));
+    }
+}
+
+#[test]
+fn a_plain_looking_row_of_a_secret_does_not_release_the_rows_above() {
+    let start = ["github", "_pat_fY907Hy"].concat();
+    let shown = MirrorRedactor::default().growing(&format!("check it\n{start}\ngmoohudmmwsa\n"));
+    assert_eq!(shown.text, "check it\n");
+    let words = "one\ntwo\nthree\n";
+    assert_eq!(MirrorRedactor::default().growing(words).text, words);
+}

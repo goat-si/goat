@@ -1,12 +1,14 @@
 //! Terminal output without its escape sequences.
 
+/// Stands for a move of the cursor to the right: a space, or nothing where it steps over a character that is already there.
+/// A Unicode noncharacter, so no text holds one.
+pub(super) const GAP: char = '\u{FDD3}';
+
 /// The text, and the addresses of its OSC 8 links.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(super) struct Plain {
     pub(super) text: String,
     pub(super) links: Vec<String>,
-    /// The cursor was moved to the right somewhere: `gap` stands there.
-    pub(super) skipped: bool,
 }
 
 /// Characters that show nothing: Unicode's `Default_Ignorable_Code_Point`, the empty braille cell, the line and paragraph
@@ -54,9 +56,9 @@ enum State {
 }
 
 /// Drops escape sequences, control characters and invisible characters. A cursor move to another place becomes a line
-/// break, a move to the right `gap`. An escape inside a sequence starts a new one, as in a terminal. A sequence that is cut
+/// break, a move to the right [GAP]. An escape inside a sequence starts a new one, as in a terminal. A sequence that is cut
 /// off at the end is dropped with everything after its start.
-pub(super) fn parse(raw: &str, gap: &str) -> Plain {
+pub(super) fn parse(raw: &str) -> Plain {
     let mut out = Plain::default();
     let mut state = State::Text;
     let mut body = String::new();
@@ -120,8 +122,7 @@ pub(super) fn parse(raw: &str, gap: &str) -> Plain {
             },
             State::Csi => match c {
                 'C' => {
-                    out.skipped = true;
-                    out.text.push_str(gap);
+                    out.text.push(GAP);
                     State::Text
                 }
                 'A' | 'B' | 'E' | 'F' | 'G' | 'H' | 'd' | 'f' | '`' => {

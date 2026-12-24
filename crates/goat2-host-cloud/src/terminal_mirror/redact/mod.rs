@@ -95,14 +95,18 @@ impl MirrorRedactor {
 
     /// The addresses of the OSC 8 links in terminal output, redacted.
     pub fn links(&self, raw: &str) -> Vec<Redacted> {
-        let links = plain::parse(raw, "").links;
+        let links = plain::parse(raw).links;
         links.iter().map(|link| self.link(link)).collect()
     }
 
     /// Redacts the address of a link. A secret that shows only once the address is decoded takes the query and the
     /// fragment with it, or the whole address when it is in the rest.
     pub fn link(&self, raw: &str) -> Redacted {
-        let address: String = plain::parse(raw, "").text.split_whitespace().collect();
+        let plain = plain::parse(raw).text;
+        let address: String = plain
+            .chars()
+            .filter(|c| !c.is_whitespace() && *c != plain::GAP)
+            .collect();
         let shown = self.rows(&address, |_| None);
         if !self.hides_more_decoded(&shown.text) {
             return shown;
@@ -136,28 +140,14 @@ impl MirrorRedactor {
     }
 
     fn rows(&self, raw: &str, settled: impl Fn(&str) -> Option<usize>) -> Redacted {
-        let redact = |gap: &str| {
-            let plain = plain::parse(raw, gap);
-            let end = settled(&plain.text).unwrap_or(plain.text.len());
-            let text = &plain.text[..end];
-            let known = self.known.hide(text);
-            let shown = rows::redact(&known);
-            let redacted = Redacted {
-                touched: shown.touched || known != text,
-                text: shown.text,
-            };
-            (redacted, plain.skipped)
-        };
-        // A move to the right is a space, or nothing where it steps over a character that is already there.
-        let (spaced, skipped) = redact(" ");
-        if !skipped {
-            return spaced;
-        }
-        let (joined, _) = redact("");
-        if rows::visible(&joined.text) < rows::visible(&spaced.text) {
-            joined
-        } else {
-            spaced
+        let plain = rows::resolve_gaps(&plain::parse(raw).text);
+        let end = settled(&plain).unwrap_or(plain.len());
+        let text = &plain[..end];
+        let known = self.known.hide(text);
+        let shown = rows::redact(&known);
+        Redacted {
+            touched: shown.touched || known != text,
+            text: shown.text,
         }
     }
 
@@ -189,20 +179,30 @@ impl MirrorRedactor {
         if let Some((start, _)) = quoted {
             end = end.min(start);
         }
-        while end > 0 {
-            let start = row_start(end - 1);
-            let row = &plain[start..end];
+        let mut above = end;
+        let mut skipped_plain_word = false;
+        while above > 0 {
+            // It is after a line break, or inside a row where something before it was held back.
+            let row_end = plain[..above].strip_suffix('\n').map_or(above, str::len);
+            let start = row_start(row_end);
+            let row = &plain[start..row_end];
             let core = row.trim_matches(rows::is_frame);
             let Some(word) = core.split_whitespace().next_back() else {
                 break;
             };
-            if !may_be_secret(word) {
+            above = start;
+            if may_be_secret(word) {
+                end = start;
+                if core != word {
+                    return start + row.rfind(word).unwrap_or(0);
+                }
+                skipped_plain_word = false;
+            } else if core == word && !skipped_plain_word {
+                // One row of a secret can look like a word. What is above it decides.
+                skipped_plain_word = true;
+            } else {
                 break;
             }
-            if core != word {
-                return start + row.rfind(word).unwrap_or(0);
-            }
-            end = start;
         }
         end
     }
