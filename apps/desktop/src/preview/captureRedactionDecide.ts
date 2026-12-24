@@ -182,7 +182,7 @@ const secretStarts = (text: string): ReadonlyArray<string> => {
       add(index + endOf(word, SECRET_CHARACTER));
       add(index + endOf(word, LETTER_OR_DIGIT));
       // Digits of a card number end where anything else follows.
-      if (/[0-9]{12}/.test(word) || /^[0-9]{4,6}$/.test(before)) for (const { index: at } of word.matchAll(/[0-9](?![0-9])/g)) add(index + at + 1);
+      if (/[0-9]{12}|[0-9]{4}-[0-9]{4,6}-/.test(word) || /^[0-9]{4,6}$/.test(before)) for (const { index: at } of word.matchAll(/[0-9](?![0-9])/g)) add(index + at + 1);
       for (const { index: at } of word.matchAll(/["'`,;()[\]{}<>/_]/g)) add(index + at);
     }
     before = word;

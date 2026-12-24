@@ -36,8 +36,8 @@ as `https://trygoat.ai/ko/`. A page that shows a secret is still masked or refus
   node that came from another frame, a page with a form whose inputs hide DOM methods, and any exception.
 - **The whole inline run is read**, also after something was removed, blanked or hidden, once with its hidden parts and
   once as it is seen. New attribute values are judged as text, as a stylesheet can show them.
-- **Noted blocks and shown fields are read again** before every paint and at every check. A stylesheet, an attribute nothing
-  watches or a checkbox can join two harmless blocks, and a label can start to describe a field.
+- **Noted blocks and shown fields are read again** once in every frame, before its paint, and at every check. A stylesheet,
+  an attribute nothing watches or a checkbox can join two harmless blocks, and a label can start to describe a field.
 - **The rule, and what it gives up.** The base refuses every text change, whatever it shows, and it shows the same text
   once the page stands still. A page may tick only if some of those changes are let through. So the measure is not "what
   the base refuses" but "what the base would mask on a page that stands still". A page that hides nothing and shows a
@@ -79,11 +79,12 @@ as `https://trygoat.ai/ko/`. A page that shows a secret is still masked or refus
 | `linear.app` | 0 | 60 |
 | `tailwindcss.com` | 28 | 60 |
 
-20 captures per page on `0336dce166`: `vercel.com`, `developer.mozilla.org` and `github.com/login` (its field masked every
-time) 20 and 20, `stripe.com` 0 and 0.
+20 captures per page: `vercel.com`, `developer.mozilla.org` and `github.com/login` (its field masked every time) 20 and 20,
+`stripe.com` 0 and 0.
 
-Fixture pages that change every 40 ms, 60 captures, none accepted on the base: a counter 54, a waitlist form with a counter
-46, added rows 49, a slider with its label 26, a typed placeholder 28. Pages that only move: 60 each.
+Fixture pages that change every 40 ms, 60 captures, none accepted on the base: a counter 49, a waitlist form with a counter
+46, added rows 46, a slider with its label 41, a typed placeholder 35. These vary from run to run (26 to 57 in three runs).
+Pages that only move: 60 each.
 
 - Ten hostile fixture pages, 40 captures each on every version: no unmasked pixel of the secret in any accepted capture. A control page
   shows that the detector finds one.
@@ -110,6 +111,9 @@ NOT RUN: the packaged app, macOS, Windows, a Retina display.
 - Review round 5, by the same reviewer, on `3bff39691d`: 0 P0, 2 P1, 4 P2. Halves of a key joined by a style change outside
   their block, and a label that starts to describe a field. The reviewer listed the pages the base refuses only because
   something changed separately, found none that should block, and agreed with the measure above.
+- Confirmation of the round 5 fixes, on `4265e94a1e`: 0 P0, 1 P1, 3 P2. The same join inside a component that was added
+  during the capture. Fixed with the line the reviewer named and tried, and their three cases as tests. The reviewer asked
+  for no further round, so the commit after it was not reviewed again.
 - Each P1 was a page that shows a secret the base masks or refuses. Each has a test that failed before its fix.
 
 ## Known limits
@@ -117,12 +121,15 @@ NOT RUN: the packaged app, macOS, Windows, a Retina display.
 - **Wider than before:** the open P2 of `2026-12-23-desktop-preview-oopif-crash-coordinates.md` (a page moves a masked
   field through a stylesheet in a second round of its own `ResizeObserver` callbacks and back before the next frame) was
   hidden by a refusal when the page also changed text. Such a page is now judged like one without the text change.
-- The first 11 digits of a card number, and up to ten letters after `Bearer`, `Basic` or `sk-`, are not taken for the start
+- The first 11 digits of a card number, and up to ten letters after `Bearer`, `Basic`, `sk-`, `npm_`, `hf_` or `gsk_`, are not taken for the start
   of a secret, as counters and prose look the same.
 - The value of an `<input type="hidden">` that a page copies into text is judged by the rules only, so a short code passes.
   The base refuses the change and accepts the same text at rest. Most forms carry such a field.
 - A page that clears a password before the helper is there, in the same task, or in a closed dialog without an event before
   the page is frozen, and later shows it as plain text, is judged by the rules only.
+- Two halves that a page joins in a late `ResizeObserver` callback and parts again before the next frame are not seen.
+- A capture of a page that changes thousands of elements at once is slower, as their text is read again in every frame. In
+  review, a counter directly in a `body` with 5,000 paragraphs took 3.3 s instead of 1.1 s. It is read half as often since.
 - Some ordinary words are refused when they change, as they look like the start of a secret: a UUID, an IBAN, a number of
   12 digits. The base refuses every change.
 - A page that changes text during the set-up of the capture, a few milliseconds on a small page and about 165 ms on one

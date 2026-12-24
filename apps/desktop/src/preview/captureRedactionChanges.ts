@@ -171,6 +171,7 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
         if (el.tagName === "LABEL") noteLabel(el);
         if (el.shadowRoot) { page.watchRoot(el.shadowRoot); trees.push(el.shadowRoot); }
       }
+      noted.add(tree);
       noteRuns(tree, null);
     }
     return true;
@@ -250,7 +251,7 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
     },
     noteRoot: (root) => {
       judged = true;
-      try { noteRuns(root, null); } catch { return false; }
+      try { noted.add(root); noteRuns(root, null); } catch { return false; }
       return judged;
     },
     masksAnything: () =>

@@ -145,13 +145,13 @@ export function captureRedactionPage(
     if (!paintWatched) animDriftedSinceFreeze = true;
     paintWatched = false;
     paintWatch?.disconnect();
-    paintWatch = new ResizeObserver(() => { paintWatched = true; lookAtFrozen(); });
+    paintWatch = new ResizeObserver(() => { paintWatched = true; lookAtFrozen(true); });
     paintWatch.observe(document.documentElement);
   };
-  const lookAtFrozen = (): void => {
+  const lookAtFrozen = (beforePaint: boolean): void => {
     if (captureFrozen === null) return;
     revalidateShownFields();
-    if (!notes?.hides()) notes?.readAgain();
+    if (beforePaint && !notes?.hides()) notes?.readAgain();
     if (!nudging && !sampleMotion(collectMaskGeometry(), false)) animDriftedSinceFreeze = true;
   };
   const resumeAnimations = (): void => {
@@ -934,7 +934,7 @@ export function captureRedactionPage(
           if (typeof requestAnimationFrame === "function" && captureWatchFrame === 0) {
             const watchTick = () => {
               if (captureFrozen === null) { captureWatchFrame = 0; return; }
-              lookAtFrozen();
+              lookAtFrozen(typeof ResizeObserver !== "function");
               watchPaint();
               captureWatchFrame = requestAnimationFrame(watchTick);
             };
