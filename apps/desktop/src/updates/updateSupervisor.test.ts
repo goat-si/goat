@@ -41,7 +41,7 @@ test("handoff selects the supervisor only on macOS and falls back on missing or 
         await writeFile(join(staged, "content"), "update");
         if (scenario !== "missing") await writeFile(supervisor, "helper", { mode: 0o755 });
         const oldStat = await lstat(target), stagedStat = await lstat(staged);
-        const handle: PreparedUpdateHandle = { version: "1", downloadedFile: "", method: "mac-zip", targetPath: target, targetDevIno: oldStat, stagedPath: staged, stagedDevIno: stagedStat, stagingDir: staging, backupPath: join(dir, "backup"), keepBackup: false, relaunchKind: "open", relaunchPath: target, oldRelaunchPath: target, expectedSealSha256: "", expectedTreeManifestSha256: await computeTreeManifestSha256(staged), preStaged: true, preparedAtMs: Date.now(), releaseStagingClaim: () => {} };
+        const handle: PreparedUpdateHandle = { version: "1", downloadedFile: "", method: "mac-zip", targetPath: target, targetDevIno: oldStat, stagedPath: staged, stagedDevIno: stagedStat, stagingDir: staging, backupPath: join(dir, "backup"), keepBackup: false, relaunchKind: "open", relaunchPath: target, oldRelaunchPath: target, expectedSealSha256: "", expectedTreeManifestSha256: await computeTreeManifestSha256(staged), preStaged: true, preparedAtMs: oldStat.mtimeMs, releaseStagingClaim: () => {} };
         const request: InPlaceUpdateRequest = { platform: scenario === "linux" ? "linux" : "darwin", downloadedFile: "", updatesDir: updates, processId: process.pid, isPackaged: false, execPath, env: { PATH: "/bin:/usr/bin", GOAT2_HOST_TOKEN: "secret" } };
         const calls: Array<{ file: string; args: readonly string[]; env: NodeJS.ProcessEnv }> = [];
         const deps: InPlaceUpdateDeps = { execFile: async () => ({ stdout: "", stderr: "" }), spawnDetached: async (file, args, env) => { calls.push({ file, args, env }); if (scenario === "spawn failure" && file === supervisor) throw new Error("spawn failure"); return 42; } };
@@ -70,7 +70,9 @@ test("real supervisor and swap script follow and safely refuse bundle moves", { 
     assert.equal(spawnSync(binary, ["--invalid-arg"], { env: cleanHostTestEnv() }).status, 64);
     assert.equal(spawnSync(binary, ["--handoff-v1", "-c"], { env: cleanHostTestEnv() }).status, 64);
     for (const scenario of ["unchanged", "moved", "renamed", "trash", "unwritable", "cancelled", "replaced", "replaced after delete", "replaced after move", "replaced without marker", "collision", "host", "timeout"] as const) {
-      await t.test(scenario, async () => {
+      await t.test(scenario, async (t) => {
+        // Bounded: the file proves that its writer got there.
+        const waitFor = (path: string) => t.waitFor(() => lstat(path), { interval: 20, timeout: 10_000 });
         const root = await realpath(await mkdtemp(join(tmpdir(), "goat-supervisor-run-")));
         let app: ReturnType<typeof spawn> | undefined;
         let host: ReturnType<typeof spawn> | undefined;
@@ -89,28 +91,15 @@ test("real supervisor and swap script follow and safely refuse bundle moves", { 
           const started = join(root, "app-started");
           app = spawn("/bin/sh", ["-c", 'printf ready > "$1"; exec /bin/sleep 60', "fixture", started], { env: cleanHostTestEnv(), stdio: "ignore" });
           await new Promise<void>((resolve, reject) => { app!.once("spawn", resolve); app!.once("error", reject); });
-          const startedDeadline = Date.now() + 10_000;
-          while (!(await lstat(started).then(() => true, () => false))) {
-            assert.ok(Date.now() < startedDeadline, "fixture child must prove it started");
-            await new Promise((r) => setTimeout(r, 20));
-          }
+          await waitFor(started);
           if (scenario === "host") {
             const hostStarted = join(root, "host-started");
             host = spawn("/bin/sh", ["-c", 'printf ready > "$1"; exec /bin/sleep 60', "fixture", hostStarted], { env: cleanHostTestEnv(), stdio: "ignore" });
-            const hostDeadline = Date.now() + 10_000;
-            while (!(await lstat(hostStarted).then(() => true, () => false))) {
-              assert.ok(Date.now() < hostDeadline, "fixture host must prove it started");
-              await new Promise((r) => setTimeout(r, 20));
-            }
+            await waitFor(hostStarted);
           }
           const positional = [String(app.pid), target, staged, staged, join(oldParent, ".Old.app.goat2-update-old-abcd"), staging, log, "exec", join(target, "recorder"), scenario === "timeout" ? "1" : "10", "delete", "foreground", scenario === "replaced without marker" ? "" : join(staging, "cancel"), host ? String(host.pid) : "", lock, "generation", manifest, "", "", "", `${stagedStat.dev}:${stagedStat.ino}`, `${oldStat.dev}:${oldStat.ino}`, join(target, "recorder"), "", ""];
           const helper = spawn(binary, ["--handoff-v1", "-c", SWAP_HELPER_SCRIPT, "goat2-update-helper", ...positional], { env: cleanHostTestEnv(), stdio: "ignore" });
           const result = new Promise<number | null>((resolve, reject) => { helper.once("error", reject); helper.once("exit", resolve); });
-          async function waitFor(path: string) {
-            const end = Date.now() + 10_000;
-            while (Date.now() < end) { if (await lstat(path).then(() => true, () => false)) return; await new Promise((r) => setTimeout(r, 20)); }
-            assert.fail(`timed out waiting for ${path}`);
-          }
           await waitFor(join(staging, "helper.ready"));
           if (scenario === "replaced after delete") await rm(target, { recursive: true });
           else if (!["unchanged", "cancelled", "host", "timeout"].includes(scenario)) await rename(target, newTarget);
@@ -122,6 +111,7 @@ test("real supervisor and swap script follow and safely refuse bundle moves", { 
           const replacement = replaced ? await lstat(target) : null;
           if (scenario !== "timeout") app.kill("SIGTERM");
           if (host) {
+            // discipline-allow: test-fixed-sleep gives a helper that wrongly stops waiting the time to show it; a slow machine only passes
             await new Promise((r) => setTimeout(r, 300));
             assert.equal(helper.exitCode, null, "helper still waits for host after app exits");
             host.kill("SIGTERM");
