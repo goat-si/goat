@@ -18,6 +18,8 @@ import { focusTerminal } from "../lib/terminalFocus";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { MAX_TERMINALS_PER_GROUP } from "../types";
+import "../i18n/groups/surfaceView.ts";
+import { useWebT } from "../i18n/index.ts";
 
 const NO_IDS: readonly string[] = [];
 
@@ -90,9 +92,6 @@ export function movePanelTerminalToDrawer(threadRef: ScopedThreadRef, surfaceId:
   focusTerminal(threadRef, terminalId);
 }
 
-export const MOVE_TO_PANEL_LABEL = "Move terminal to right panel";
-export const MOVE_TO_DRAWER_LABEL = "Move terminal to drawer";
-
 /** v1 ThreadTerminalDrawer.tsx:1077-1120 TerminalActionButton (hover tooltip with the label). A disabled button (P3-T TUI
  * hand-off) stays focusable and hoverable so its tooltip and accessible description can say why. */
 export function ActionButton({ label, className, onClick, children, disabledReason = null, data }: {
@@ -118,7 +117,7 @@ export function ActionButton({ label, className, onClick, children, disabledReas
 export function useDrawerActionGroup(root: HTMLElement | null): HTMLElement | null {
   const [group, setGroup] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => {
-    const split = root?.querySelector<HTMLElement>('button[aria-label^="Split Terminal Horizontally"]');
+    const split = root?.querySelector<HTMLElement>("button[data-drawer-action-anchor]");
     const next = split?.parentElement ?? null;
     if (next !== group) setGroup(next);
   });
@@ -144,9 +143,10 @@ export function drawerActionButton(sidebar: boolean, props: Omit<Parameters<type
  * (:1745-1790); otherwise the floating group's dividers and padded buttons (:1667-1715).
  */
 export function TerminalMoveAction({ root, sidebar, to, onMove }: { root: HTMLElement | null; sidebar: boolean; to: "panel" | "drawer"; onMove: () => void }) {
+  const t = useWebT();
   const group = useDrawerActionGroup(root);
   if (!group) return null;
-  const label = to === "panel" ? MOVE_TO_PANEL_LABEL : MOVE_TO_DRAWER_LABEL;
+  const label = t(to === "panel" ? "surfaceView.moveToPanel" : "surfaceView.moveToDrawer");
   const icon = to === "panel" ? <PanelRightIcon className="size-3.25" /> : <PanelBottomIcon className="size-3.25" />;
   return createPortal(drawerActionButton(sidebar, { label, onClick: onMove, children: icon }), group);
 }

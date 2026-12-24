@@ -15,6 +15,8 @@ import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelSt
 import { readGoat2PreviewBridge } from "../components/preview/previewBridge";
 import { openGoat2BrowserTab } from "../previewStateStore";
 import { isPreviewAvailableFor } from "./previewRuntime";
+import "../i18n/groups/surfaceView.ts";
+import { webT } from "../i18n/index.ts";
 
 export const isBrowserPreviewFile = (path: string): boolean =>
   /\.(?:html?|pdf)$/i.test(path.split(/[?#]/, 1)[0] ?? "");
@@ -64,7 +66,7 @@ const isValidLocalPreviewUrl = (rawUrl: string): boolean => {
 };
 
 const unavailable = (
-  message = "In-app browser is available in the GOAT desktop app.",
+  message = webT("surfaceView.browserDesktopOnly"),
 ): Promise<AtomCommandResult<void, BrowserPreviewUnavailableError>> =>
   Promise.resolve(
     AsyncResult.failure<void, BrowserPreviewUnavailableError>(
@@ -94,11 +96,11 @@ export async function openFileInPreview(
   const { threadRef, filePath, workspaceRoot, background } = input;
   const trimmedPath = typeof filePath === "string" ? filePath.trim() : "";
   if (!threadRef || trimmedPath.length === 0 || !isPreviewAvailableFor(threadRef.environmentId)) {
-    return unavailable("Local file preview is available in the GOAT desktop app.");
+    return unavailable(webT("surfaceView.localPreviewDesktopOnly"));
   }
   const bridge = readGoat2PreviewBridge();
   if (!bridge?.createLocalFilePreviewUrl) {
-    return unavailable("Local file preview is available in the GOAT desktop app.");
+    return unavailable(webT("surfaceView.localPreviewDesktopOnly"));
   }
   try {
     const trimmedWorkspace =
@@ -108,7 +110,7 @@ export async function openFileInPreview(
       ...(trimmedWorkspace !== undefined ? { workspaceRoot: trimmedWorkspace } : {}),
     });
     if (typeof result?.url !== "string" || !isValidLocalPreviewUrl(result.url)) {
-      return unavailable("Desktop returned an invalid local preview URL.");
+      return unavailable(webT("surfaceView.invalidLocalPreview"));
     }
     openBrowserTabInPanel(threadRef, result.url, background);
     return AsyncResult.success(undefined);
@@ -116,7 +118,7 @@ export async function openFileInPreview(
     return unavailable(
       error instanceof Error && error.message.length > 0
         ? error.message
-        : "Unable to open local file in browser.",
+        : webT("surfaceView.openLocalFailed"),
     );
   }
 }

@@ -11,6 +11,7 @@
 //   the tab is private every frame is a solid neutral frame reading "Private"; no page pixel or cursor is drawn.
 import type { DesktopPreviewRecordingInput } from "@goat2/contracts";
 import { type CanvasCursorFrame, paintAgentCursor, paintClickRing, rippleProgress } from "@goat2/agent-cursor/canvas";
+import { webT } from "../i18n/index.ts";
 
 /** The agent cursor as the compositor draws it: video pixels, CSS-to-video scale; `acting` starts the ripple. */
 export type RecordingAgentCursor = Omit<CanvasCursorFrame, "rippleAgeMs"> & { readonly acting?: boolean };
@@ -135,7 +136,7 @@ function drawPrivateFrame(context: CanvasRenderingContext2D, width: number, heig
   context.font = `500 ${Math.max(16, Math.round(Math.min(width, height) / 18))}px system-ui, sans-serif`;
   context.textAlign = "center";
   context.textBaseline = "middle";
-  context.fillText("Private", width / 2, height / 2);
+  context.fillText(webT("previewSessions.private"), width / 2, height / 2);
   context.restore();
 }
 

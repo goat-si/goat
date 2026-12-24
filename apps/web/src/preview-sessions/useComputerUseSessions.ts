@@ -13,6 +13,7 @@ import {
   type SessionState,
 } from "./activeProjectionController.ts";
 import type { PreviewCard } from "./PreviewSessionStack.tsx";
+import { UNNAMED_BROWSER_TARGET } from "./shownCardTarget.ts";
 import {
   type AgentBrowserSession,
   isAgentBrowserTabClosed,
@@ -36,7 +37,7 @@ const REGISTRABLE_TLDS = new Set([
 
 /** Extracts a concise display hostname for a live browser tab URL (stripping leading `www.`). */
 export function displayBrowserTarget(rawUrl: string | null): string {
-  if (!rawUrl) return "Browser";
+  if (!rawUrl) return UNNAMED_BROWSER_TARGET;
   try {
     const host = new URL(rawUrl).hostname.replace(/\.$/, "").toLowerCase();
     if (!host) return rawUrl;
