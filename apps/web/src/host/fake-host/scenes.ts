@@ -14,6 +14,7 @@ import { type FakeWorld } from "./types.ts";
 import { item } from "./helpers.ts";
 import { FakeHostState } from "./state.ts";
 import type { FakeMachineLedger } from "./usageScope.ts";
+import type { FakeOnePassword } from "./onePasswordScene.ts";
 import type { CommandValue, OrchestrationRequest, ThreadGroup } from "@goat2/contracts-rs";
 import { applyGroupChange, orderedGroups } from "./threadGroups.ts";
 import { seedDemoCodexHooksEntries } from "./codexHooks.ts";
@@ -423,6 +424,20 @@ export abstract class FakeHostScenes extends FakeHostState {
     this.phonePairings.delete(pairingId);
     for (const subId of this.phoneSubs) this.emit({ type: "phone_pairing_ended", subId, pairingId, outcome });
   }
+  /** A paired phone checks this computer: its window shows six digits. */
+  showMachineCheck(check: { readonly runId: string; readonly phoneName: string; readonly code: string; readonly expiresAt: number }) {
+    this.machineCheck = check;
+    for (const subId of this.phoneSubs) this.emit({ type: "machine_check_code", subId, ...check });
+  }
+  endMachineCheck() {
+    const check = this.machineCheck;
+    this.machineCheck = null;
+    if (check !== null) for (const subId of this.phoneSubs) this.emit({ type: "machine_check_ended", subId, runId: check.runId });
+  }
+  serveOnePassword(accounts: FakeOnePassword) {
+    this.onePassword = accounts;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
   /** The live invite stopped pairing (phone_invite_ended). */
   protected endPhoneInvite(inviteId: string, reason: "replaced" | "expired" | "cancelled" | "used" | "ended") {
     for (const subId of this.phoneSubs) this.emit({ type: "phone_invite_ended", subId, inviteId, reason });
@@ -531,6 +546,7 @@ export abstract class FakeHostScenes extends FakeHostState {
       ...(this.desktopAppsListing !== null ? { desktopApps: true } : {}),
       ...(this.appearanceSyncSupported ? { appearanceSync: true, appearanceReview: true } : {}),
       ...(this.managedSecrets !== null ? { secrets: true } : {}),
+      ...(this.onePassword !== null ? { secretProviders: true } : {}),
       ...(this.devImportStatus !== null ? { devImport: this.devImportStatus } : {}),
       ...(this.lanScene !== null ? { lanConnections: this.lanStatus(this.lanScene) } : {}),
       ...(this.fleetProviders !== null ? { remoteSettings: true, remoteProviderFlows: true, remoteProviderSetup: true } : {}),

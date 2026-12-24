@@ -614,6 +614,7 @@ enum MobileWireRoutingBridge {
     private static let fallbackPhoneAllowedRemoteMethods: Set<String> = [
         "read_page", "history_backfill", "find_in_thread", "get_turn_item", "list_queued", "send_input", "start_thread",
         "stop_thread", "stop_held_turn", "stop_agents", "resolve_request", "answer_secret_request", "handoff_take_over",
+        "open_secret_intake", "answer_secret_envelope", "secret_providers",
         "handoff_worktree", "resume_queue", "hold_queue", "edit_queued", "cancel_queued", "reorder_queued", "promote_to_steer",
         "change_thread", "rename_thread", "regenerate_thread_title", "archive_thread", "delete_thread", "settle_thread",
         "unsettle_thread", "snooze_thread", "unsnooze_thread", "set_auto_settle", "pin_thread", "unpin_thread",

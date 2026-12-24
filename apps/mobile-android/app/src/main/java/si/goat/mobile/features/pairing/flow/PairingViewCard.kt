@@ -23,6 +23,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
+import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.features.pairing.pairing.NotificationStatus
 import si.goat.mobile.features.pairing.pairing.PenIdentityState
 import si.goat.mobile.features.pairing.pairing.PenPairingView
@@ -34,6 +35,7 @@ private val PAIRING_REASON_TEXT: Map<String, Int> = mapOf(
     "Pairing was declined on the machine." to R.string.b23_pair_refusal_declined,
     "This pairing code expired. Show a new QR on your machine." to R.string.b23_pair_refusal_expired,
     "This machine already has the maximum number of paired phones." to R.string.b23_pair_refusal_full,
+    LiveGoatCoreClientPairing.KEYS_CHANGED_REASON to R.string.b27_pair_keys_changed,
     "Finishing machine setup…" to R.string.b23_pair_identity_identifying,
     "Ready to connect" to R.string.b23_pair_identity_completed,
     "Paired. Will finish naming on next connection." to R.string.b23_pair_identity_pending,
