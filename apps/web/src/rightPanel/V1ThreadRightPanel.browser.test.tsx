@@ -273,7 +273,7 @@ it("shows side chat tabs as Side N with the parent in the tooltip, opens one as 
   await userEvent.click(newSideChat()!);
   await expect.poll(() => added).toBe(1);
 });
-it("puts the blue unread dot on a hidden Side tab when its answer lands, never on the shown one, and clears it when shown (PRD part3/side-chat.md section 3)", async () => {
+it("puts the unread dot on a hidden Side tab when its answer lands, never on the shown one, and clears it when shown (PRD part3/side-chat.md section 3)", async () => {
   await page.viewport(1280, 800);
   const store = useRightPanelStore.getState();
   store.openSideChat(ref, { threadId: "side-a", title: "Side 1" });
@@ -301,7 +301,10 @@ it("puts the blue unread dot on a hidden Side tab when its answer lands, never o
   render("new answer", "answer on screen");
   await expect.poll(dots).toEqual([true, false]);
   const dot = tabs(row)[0]!.querySelector<HTMLElement>("[data-unread-dot]")!;
-  expect(getComputedStyle(dot).backgroundColor).toBe("rgb(1, 105, 204)");
+  // app.css is not loaded here: two colours tell "unread" from "needs you".
+  dot.style.setProperty("--signal-unread", "rgb(4, 5, 6)");
+  dot.style.setProperty("--signal-needs", "rgb(1, 2, 3)");
+  expect(getComputedStyle(dot).backgroundColor).toBe("rgb(4, 5, 6)");
   expect(tabs(row)[0]!.getAttribute("aria-description")).toBe("New answer");
   // Showing Side 1 clears it, and it stays clear after going back to Side 2.
   await userEvent.click(tabs(row)[0]!);

@@ -10,6 +10,14 @@ import { V1Boundary } from '../V1Boundary'
 import { V1AgentInlineRow } from './V1AgentInlineRow'
 import { ProviderSubagentBar } from '../components/chat/ProviderSubagentBar'
 
+/** app.css is not loaded here: give the two signals their own colours and name the one an element is painted with. */
+function signalOf(node: HTMLElement) {
+  node.style.setProperty('--signal-needs', 'rgb(1, 2, 3)')
+  node.style.setProperty('--signal-unread', 'rgb(4, 5, 6)')
+  const painted = getComputedStyle(node).backgroundColor
+  return painted === 'rgb(1, 2, 3)' ? 'needs-you' : painted === 'rgb(4, 5, 6)' ? 'unread' : painted
+}
+
 function projection(total: number): AgentProjection {
   const entries: AgentEntry[] = Array.from({ length: total }, (_, i) => ({
     key: `agent-${i}`, origin: 'app_owned', parentThreadId: 'p', childThreadId: `child-${i}`, runId: `run-${i}`,
@@ -178,7 +186,7 @@ it('virtualizes uncapped attention rows and hides unavailable actions', async ()
     expect(host.querySelectorAll('[data-agent-row]').length).toBeGreaterThan(0)
     expect(host.querySelectorAll('[data-agent-row]').length).toBeLessThan(30)
     const dot = host.querySelector<HTMLElement>('[data-agent-row] span[data-needs-you-dot]')!
-    expect(getComputedStyle(dot).backgroundColor).toBe('rgb(1, 105, 204)')
+    expect(signalOf(dot)).toBe('needs-you')
     const scroll = [...host.querySelectorAll<HTMLElement>('div')].find(node => node.scrollHeight > node.clientHeight && getComputedStyle(node).overflowY === 'auto')!
     expect(scroll).toBeDefined()
     scroll.scrollTop = scroll.scrollHeight
@@ -220,7 +228,7 @@ it('activates the named disclosure and chip from the keyboard', async () => {
     expect(reveal).toHaveBeenCalledTimes(2)
     for (const container of [disclosure, chip]) {
       const dot = container.querySelector<HTMLElement>('span[data-needs-you-dot]')!
-      expect(getComputedStyle(dot).backgroundColor).toBe('rgb(1, 105, 204)')
+      expect(signalOf(dot)).toBe('needs-you')
     }
   } finally {
     root.unmount()
