@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +12,8 @@ import { gzipSync } from "node:zlib";
 const repoRoot = join(import.meta.dirname, "..", "..");
 const installScriptPath = join(repoRoot, "pen", "install", "install.sh");
 const serverInstallScriptPath = join(repoRoot, "scripts", "install-goat2-server.sh");
+// What the system ships, without Homebrew: LibreSSL and a Python without cryptography on macOS.
+const systemPath = "/usr/bin:/bin:/usr/sbin:/sbin";
 const releasePublicKeyPath = join(repoRoot, "apps", "desktop", "resources", "release-public-key.pem");
 
 function currentPenTarget(): { readonly os: string; readonly arch: string } {
@@ -60,7 +62,9 @@ describe("pen/install/install.sh pinned Ed25519 signature verification", () => {
   it("verifies valid signatures and fails closed on tampered, forged, malformed, missing, and no-verifier cases", async () => {
     const dir = await mkdtemp(join(tmpdir(), "goat2-pen-install-trust-"));
     const routes = new Map<string, { status: number; body: Buffer }>();
+    const requests: string[] = [];
     const server: Server = createServer((req, res) => {
+      requests.push(req.url ?? "");
       const route = routes.get(req.url ?? "");
       if (route === undefined) {
         res.writeHead(404).end("not found");
@@ -103,10 +107,11 @@ describe("pen/install/install.sh pinned Ed25519 signature verification", () => {
       const forgedSig = Buffer.from(`${sign(null, validSums, attacker.privateKey).toString("base64")}\n`, "utf8");
 
       const baseRoute = `/dl/${version}`;
-      const runCase = async (name: string, extraPathDir?: string) => {
+      const runCase = async (name: string, extraPathDir?: string, basePath = process.env.PATH ?? "/usr/bin:/bin") => {
         const home = join(dir, `home-${name}`);
         await mkdir(home, { recursive: true });
-        const pathValue = extraPathDir ? `${extraPathDir}:${process.env.PATH ?? "/usr/bin:/bin"}` : (process.env.PATH ?? "/usr/bin:/bin");
+        const pathValue = extraPathDir ? `${extraPathDir}:${basePath}` : basePath;
+        requests.length = 0;
         const res = await runSh(testInstallerPath, {
           HOME: home,
           TMPDIR: home,
@@ -153,7 +158,7 @@ describe("pen/install/install.sh pinned Ed25519 signature verification", () => {
       assert.match(missingRun.stderr, /SHA256SUMS\.sig download failed/u);
       assert.equal(existsSync(missingRun.installedBin), false);
 
-      // 6. Missing verifier tool (LibreSSL openssl + python3 without cryptography) fails closed with clear diagnostic.
+      // 6. No verifier at all (LibreSSL openssl, python3 without cryptography, no perl) fails closed with a clear diagnostic.
       routes.set(`${baseRoute}/SHA256SUMS.sig`, { status: 200, body: validSig });
       const fakeBinDir = join(dir, "fake-no-verifier");
       await mkdir(fakeBinDir, { recursive: true });
@@ -161,12 +166,78 @@ describe("pen/install/install.sh pinned Ed25519 signature verification", () => {
       await writeFile(join(fakeBinDir, "python3"), "#!/bin/sh\nexit 2\n", { mode: 0o755 });
       await chmod(join(fakeBinDir, "openssl"), 0o755);
       await chmod(join(fakeBinDir, "python3"), 0o755);
-      const noVerifierRun = await runCase("no-verifier", fakeBinDir);
+      // A PATH of its own: a stand-in in front of the system's would leave its perl in reach.
+      const toolsDir = join(dir, "tools");
+      await mkdir(toolsDir, { recursive: true });
+      for (const tool of ["awk", "cat", "chmod", "cmp", "curl", "cut", "grep", "gunzip", "gzip", "mkdir", "mktemp", "mv", "rm", "sh", "sha256sum", "sha512sum", "tr", "uname", "wc"]) {
+        const found = spawnSync("sh", ["-c", "command -v " + tool], { encoding: "utf8", env: { PATH: systemPath } }).stdout.trim();
+        if (found.startsWith("/")) await symlink(found, join(toolsDir, tool));
+      }
+      // macOS before 15 has only shasum, itself a Perl script, so SHA-256 comes from a stand-in the refusal never reaches.
+      if (!existsSync(join(toolsDir, "sha256sum"))) await writeFile(join(toolsDir, "sha256sum"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      const noVerifierRun = await runCase("no-verifier", fakeBinDir, toolsDir);
       assert.notEqual(noVerifierRun.status, 0);
-      assert.match(noVerifierRun.stderr, /OpenSSL 3\+ or Python 3 with the cryptography package/u);
+      assert.match(noVerifierRun.stderr, /requires OpenSSL 3\+, Python 3 with the cryptography package, or 64-bit Perl 5/u);
       assert.equal(existsSync(noVerifierRun.installedBin), false);
 
-      // 7. Python fallback path (LibreSSL openssl + real python3 with cryptography) if available on host.
+      // 7. Built-in Perl verifier: LibreSSL and a python3 without cryptography, one that crashes, and one that says
+      // nothing. The system PATH alone comes first; there macOS needs the built-in verifier and Linux may have OpenSSL 3.
+      const signedOther = Buffer.from(`${sign(null, Buffer.from("other\n"), trusted.privateKey).toString("base64")}\n`, "utf8");
+      const s = BigInt("0x" + Buffer.from(sign(null, validSums, trusted.privateKey).subarray(32)).reverse().toString("hex"));
+      const order = 2n ** 252n + 27742317777372353535851937790883648493n;
+      const nonCanonical = Buffer.concat([
+        sign(null, validSums, trusted.privateKey).subarray(0, 32),
+        Buffer.from((s + order).toString(16).padStart(64, "0"), "hex").reverse(),
+      ]);
+      const offCurve = Buffer.concat([Buffer.from("02".padEnd(64, "0"), "hex"), sign(null, validSums, trusted.privateKey).subarray(32)]);
+      const line = (bytes: Buffer) => Buffer.from(`${bytes.toString("base64")}\n`, "utf8");
+      const verdict = /SHA256SUMS signature verification failed/u;
+      const refusals: Array<[string, Buffer, Buffer, RegExp]> = [
+        ["added byte", Buffer.concat([validSums, Buffer.from("\n")]), validSig, verdict],
+        ["truncated", validSums.subarray(0, -1), validSig, verdict],
+        ["empty", Buffer.alloc(0), validSig, verdict],
+        ["other key", validSums, forgedSig, verdict],
+        ["other bytes", validSums, signedOther, verdict],
+        ["S + L", validSums, line(nonCanonical), verdict],
+        ["R off the curve", validSums, line(offCurve), verdict],
+        ["short", validSums, line(Buffer.alloc(63, 1)), /invalid SHA256SUMS\.sig/u],
+      ];
+      const machines: Array<[string, string | undefined]> = [["system", undefined]];
+      for (const [name, python] of [["no-module", "exit 2"], ["crash", "[ \"$2\" = - ] && kill -SEGV $$; exit 0"], ["silent", "exit 0"]] as const) {
+        const machineDir = join(dir, "machine-" + name);
+        await mkdir(machineDir, { recursive: true });
+        await writeFile(join(machineDir, "openssl"), "#!/bin/sh\necho 'LibreSSL 3.3.6'\n", { mode: 0o755 });
+        await writeFile(join(machineDir, "python3"), "#!/bin/sh\n" + python + "\n", { mode: 0o755 });
+        machines.push([name, machineDir]);
+      }
+      for (const [machine, machineDir] of machines) {
+        routes.set(`${baseRoute}/SHA256SUMS`, { status: 200, body: validSums });
+        routes.set(`${baseRoute}/SHA256SUMS.sig`, { status: 200, body: validSig });
+        const good = await runCase(`${machine}-valid`, machineDir, systemPath);
+        assert.equal(good.status, 0, machine + ": " + good.stderr);
+        assert.equal(existsSync(good.installedBin), true);
+        assert.deepEqual(requests, ["SHA256SUMS", "SHA256SUMS.sig", archiveName].map((file) => `${baseRoute}/${file}`));
+        for (const [name, sums, signature, message] of refusals) {
+          routes.set(`${baseRoute}/SHA256SUMS`, { status: 200, body: sums });
+          routes.set(`${baseRoute}/SHA256SUMS.sig`, { status: 200, body: signature });
+          const refused = await runCase(`${machine}-${name.replaceAll(/[^a-z]/giu, "-")}`, machineDir, systemPath);
+          assert.notEqual(refused.status, 0, machine + " accepted: " + name);
+          assert.match(refused.stderr, message, machine + ": " + name);
+          assert.equal(existsSync(refused.installedBin), false);
+          assert.equal(requests.some((url) => url.endsWith(".gz")), false, machine + " downloaded the archive: " + name);
+        }
+      }
+      // Signed checksums that do not match the archive.
+      const wrongSums = Buffer.from(`${"0".repeat(64)}  ${archiveName}\n`, "utf8");
+      routes.set(`${baseRoute}/SHA256SUMS`, { status: 200, body: wrongSums });
+      routes.set(`${baseRoute}/SHA256SUMS.sig`, { status: 200, body: line(sign(null, wrongSums, trusted.privateKey)) });
+      const mismatch = await runCase("mismatch", machines[1]![1], systemPath);
+      assert.match(mismatch.stderr, /checksum mismatch/u);
+      assert.equal(existsSync(mismatch.installedBin), false);
+      routes.set(`${baseRoute}/SHA256SUMS`, { status: 200, body: validSums });
+      routes.set(`${baseRoute}/SHA256SUMS.sig`, { status: 200, body: validSig });
+
+      // 8. Python fallback path (LibreSSL openssl + real python3 with cryptography) if available on host.
       const pyProbe = spawnSync("python3", ["-I", "-c", "import cryptography"], { encoding: "utf8" });
       if (pyProbe.status === 0) {
         const fakeLibreDir = join(dir, "fake-libressl");
