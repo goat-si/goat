@@ -20,19 +20,19 @@
 }
 
 :is([data-settings-page="memory"], [data-memory-modal], [data-memory-drawer])
-  :is(.memory-tab, .memory-tree-btn, .memory-chip-btn, .memory-icon-btn) {
+  :is(.memory-tree-btn, .memory-chip-btn, .memory-icon-btn) {
   background-color: transparent;
   transition: background-color 90ms ease-out, border-color 90ms ease-out, color 90ms ease-out, transform 90ms ease-out;
 }
 
 :is([data-settings-page="memory"], [data-memory-modal], [data-memory-drawer])
-  :is(.memory-tab, .memory-tree-btn, .memory-chip-btn, .memory-icon-btn):hover:not(:disabled) {
+  :is(.memory-tree-btn, .memory-chip-btn, .memory-icon-btn):hover:not(:disabled) {
   transition-duration: 0ms;
   background-color: var(--goat2-surface-muted, #F3F3F3) !important;
 }
 
 :is([data-settings-page="memory"], [data-memory-modal], [data-memory-drawer])
-  :is(.memory-tab, .memory-tree-btn, .memory-chip-btn, .memory-icon-btn):active:not(:disabled) {
+  :is(.memory-tree-btn, .memory-chip-btn, .memory-icon-btn):active:not(:disabled) {
   transform: translateY(1px);
 }
 
@@ -272,13 +272,13 @@ html[data-motion-rest="true"] .memory-dream-spinner {
 
 @media (prefers-reduced-motion: reduce) {
   :is([data-settings-page="memory"], [data-memory-modal], [data-memory-drawer])
-    :is(.memory-tab, .memory-tree-btn, .memory-chip-btn, .memory-icon-btn, .memory-danger-btn),
+    :is(.memory-tree-btn, .memory-chip-btn, .memory-icon-btn, .memory-danger-btn),
   :is([data-memory-current-line], [data-memory-history-line]) {
     transition: none;
   }
 
   :is([data-settings-page="memory"], [data-memory-modal], [data-memory-drawer])
-    :is(.memory-tab, .memory-tree-btn, .memory-chip-btn, .memory-icon-btn, .memory-danger-btn):active:not(:disabled) {
+    :is(.memory-tree-btn, .memory-chip-btn, .memory-icon-btn, .memory-danger-btn):active:not(:disabled) {
     transform: none;
   }
 

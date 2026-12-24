@@ -73,41 +73,6 @@
 
 @container (max-width: 180px) { .goat-terminals-new-kbd { display: none; } }
 
-.goat-terminals-filters {
-  display: flex;
-  flex-shrink: 0;
-  gap: 2px;
-  min-width: 0;
-}
-
-.goat-terminals-filter {
-  display: inline-flex;
-  flex: 1 1 auto;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  min-width: 0;
-  height: 24px;
-  padding: 0 4px;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--fg-muted);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background-color 90ms ease-out, color 90ms ease-out;
-}
-
-.goat-terminals-filter:hover { background-color: var(--surface-row-hover); color: var(--fg-primary); transition-duration: 0ms; }
-
-.goat-terminals-filter[aria-pressed="true"] {
-  border-color: var(--border-bevel-inner);
-  background-color: var(--surface-row-selected);
-  color: var(--fg-primary);
-}
-
-.goat-terminals-filter:focus-visible,
 .goat-terminals-row-main:focus-visible,
 .goat-terminals-tab-button:focus-visible,
 .goat-terminals-launcher-item:focus-visible,

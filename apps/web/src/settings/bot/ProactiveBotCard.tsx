@@ -405,7 +405,8 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
           role="radiogroup"
           aria-label={tr("settings.bot.proactive.levelTitle")}
           data-proactive-level-group=""
-          style={{ display: "flex", flexWrap: "wrap", gap: 6 }}
+          className="goat2-segmented"
+          style={{ alignSelf: "flex-start", flexWrap: "wrap" }}
         >
           {LEVELS.map((level) => {
             const active = settings.proactivityLevel === level;
@@ -418,23 +419,7 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
                 data-proactive-level={level}
                 disabled={disabled}
                 onClick={() => void commitSettings((latest) => ({ ...latest, proactivityLevel: level }))}
-                style={{
-                  appearance: "none",
-                  backgroundColor: active ? "var(--fg-primary)" : "var(--surface-well)",
-                  border: active
-                    ? "1px solid var(--fg-primary)"
-                    : "1px solid var(--border-bevel-inner)",
-                  borderRadius: 8,
-                  color: active ? "var(--fg-on-primary)" : "var(--fg-primary)",
-                  cursor: disabled ? "default" : "pointer",
-                  fontFamily: "var(--font-sans)",
-                  fontSize: 12,
-                  fontWeight: 500,
-                  lineHeight: "16px",
-                  minHeight: 28,
-                  opacity: disabled ? 0.5 : 1,
-                  padding: "4px 10px",
-                }}
+                className="goat2-segment"
               >
                 {levelLabel(level)}
               </button>

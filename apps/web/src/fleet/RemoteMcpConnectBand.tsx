@@ -51,8 +51,6 @@ const BORDER = "var(--goat2-border, #ECECEC)";
 const INPUT_BORDER = "var(--goat2-input-border, #DFDFDF)";
 const SURFACE = "var(--goat2-surface, #FFFFFF)";
 const SURFACE_SUBTLE = "var(--goat2-surface-subtle, #FAFAFA)";
-const SEG_TRACK = "var(--goat2-seg-track, #F3F3F3)";
-const SEG_ACTIVE = "var(--goat2-seg-active, #FFFFFF)";
 const DANGER = "var(--goat2-danger, #D83A3A)";
 const DANGER_BORDER = "var(--goat2-danger-border, #F2C9C9)";
 
@@ -173,17 +171,6 @@ const MONO_FIELD: CSSProperties = {
   fontVariantNumeric: "tabular-nums",
   overflowWrap: "anywhere",
   userSelect: "all",
-};
-
-const SEG_GROUP: CSSProperties = {
-  display: "inline-flex",
-  flexWrap: "wrap",
-  gap: 2,
-  padding: 3,
-  borderRadius: 9,
-  backgroundColor: SEG_TRACK,
-  border: `1px solid ${BORDER}`,
-  maxWidth: "100%",
 };
 
 const SCOPES: ReadonlyArray<{ readonly value: RemoteMcpScope; readonly labelKey: WebTranslationKey }> = [
@@ -505,7 +492,7 @@ export function RemoteMcpConnectBand({
             <div style={{ fontFamily: FONT, fontSize: 12, fontWeight: 500, color: INK }}>
               {tr("fleet.remoteMcp.scopeHeading")}
             </div>
-            <div role="radiogroup" aria-label={tr("fleet.remoteMcp.scopeHeading")} style={SEG_GROUP}>
+            <div role="radiogroup" aria-label={tr("fleet.remoteMcp.scopeHeading")} className="goat2-segmented" style={{ alignSelf: "flex-start", flexWrap: "wrap" }}>
               {SCOPES.map((item) => {
                 const active = scope === item.value;
                 return (
@@ -517,18 +504,7 @@ export function RemoteMcpConnectBand({
                     data-remote-mcp-scope={item.value}
                     disabled={effectiveRemoteSession}
                     onClick={() => handleSelectScope(item.value)}
-                    style={{
-                      border: active ? `1px solid ${BORDER}` : "1px solid transparent",
-                      borderRadius: 6,
-                      padding: "6px 10px",
-                      minHeight: 30,
-                      backgroundColor: active ? SEG_ACTIVE : "transparent",
-                      color: active ? INK : MUTED,
-                      fontFamily: FONT,
-                      fontSize: 12,
-                      fontWeight: active ? 600 : 500,
-                      cursor: effectiveRemoteSession ? "not-allowed" : "pointer",
-                    }}
+                    className="goat2-segment"
                   >
                     {tr(item.labelKey)}
                   </button>

@@ -304,7 +304,7 @@ export function MemoryHistoryTab({
           <p style={{ ...text(12, MUTED), margin: 0, maxWidth: "65ch" }}>{webT("settings.memory.history.subtitle")}</p>
         </div>
 
-        <div role="group" aria-label={webT("settings.memory.history.filterAria")} style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+        <div role="group" aria-label={webT("settings.memory.history.filterAria")} className="goat2-segmented" style={{ flexWrap: "wrap" }}>
           {FILTER_OPTIONS.map((option) => {
             const active = filter === option.id;
             return (
@@ -314,13 +314,7 @@ export function MemoryHistoryTab({
                 aria-pressed={active}
                 data-memory-history-filter={option.id}
                 onClick={() => onFilterChange(option.id)}
-                style={{
-                  all: "unset", boxSizing: "border-box", cursor: "pointer", height: 28, paddingInline: 11, borderRadius: 8,
-                  display: "inline-flex", alignItems: "center",
-                  backgroundColor: active ? "var(--goat2-surface-muted, #F3F3F3)" : "var(--goat2-surface, #FFFFFF)",
-                  border: active ? "1px solid var(--goat2-border-strong, #DFDFDF)" : "1px solid var(--goat2-border, #ECECEC)",
-                  ...text(12, active ? INK : MUTED, active ? 600 : 500), whiteSpace: "nowrap",
-                }}
+                className="goat2-segment"
               >
                 {webT(option.labelKey)}
               </button>

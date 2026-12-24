@@ -103,8 +103,6 @@
   --goat2-popover-selected: #E0E4EB;
   --goat2-selected-strong: #E0E4EB;
   --goat2-selected-shadow: inset 0 1px 0 var(--bevel-highlight), 0 1px 2px var(--bevel-contact-shadow);
-  --goat2-seg-track: #EFF1F5;
-  --goat2-seg-active: #FDFDFE;
   --goat2-backdrop: #F1F2F4;
   --goat2-backdrop-scrim: rgb(21 23 27 / 38%);
   --goat2-ink: #15171B;
@@ -276,8 +274,6 @@ html.dark {
   --goat2-popover-selected: #3C3E44;
   --goat2-selected-strong: #23262D;
   --goat2-selected-shadow: inset 0 1px 0 var(--bevel-highlight), 0 1px 2px var(--bevel-contact-shadow);
-  --goat2-seg-track: #24262C;
-  --goat2-seg-active: #2B2E35;
   --goat2-backdrop: rgb(0 0 0 / 68%);
   --goat2-backdrop-scrim: rgb(0 0 0 / 68%);
   --goat2-ink: #F1F2F5;
@@ -466,8 +462,6 @@ html.dark[data-dark-brightness] {
   --goat2-bot-bubble-bot: var(--surface-bevel-outer);
   --goat2-bot-bubble-bot-border: var(--border-bevel-inner);
   --goat2-input-bg: var(--surface-bevel-outer);
-  --goat2-seg-track: var(--surface-bevel-outer);
-  --goat2-seg-active: var(--surface-bevel-inner);
   --goat2-analysis-header: color-mix(in srgb, var(--surface-shell) 94%, transparent);
   --goat2-muted: var(--fg-muted);
   --goat2-muted-soft: var(--fg-muted);
@@ -574,6 +568,81 @@ code, pre, kbd:not([data-slot="kbd"]), samp {
 [data-v1] {
   --font-sans: var(--goat2-font-sans, var(--goat2-os-font-sans));
   --font-mono: var(--goat2-font-mono, var(--goat2-os-font-mono));
+}
+
+/* The one segmented control (DESIGN.md section 2.3): a track without a border and a lighter thumb without a shadow. The
+   markup keeps its own roles and keys; the thumb follows aria-selected, aria-checked, aria-pressed or data-pressed.
+   The Toggle "segmented" variant (components/ui/toggle.tsx) draws with the same two classes. Default 28px tall for
+   toolbars, data-size="lg" 34px for the tabs of a page or dialog, data-fill for equal parts over the full width
+   (data-fill="auto" shares the width by label length). */
+.goat2-segmented {
+  --segment-pad: 3px;
+  --segment-min-height: 22px;
+  align-items: stretch;
+  background-color: var(--segment-track);
+  border: 0;
+  border-radius: var(--radius-control);
+  box-shadow: none;
+  box-sizing: border-box;
+  display: inline-flex;
+  gap: 2px;
+  max-width: 100%;
+  padding: var(--segment-pad);
+}
+.goat2-segmented[data-size="lg"] { --segment-min-height: 28px; }
+.goat2-segmented[data-fill] { display: flex; }
+.goat2-segment {
+  align-items: center;
+  appearance: none;
+  background-color: transparent;
+  border: 0;
+  border-radius: calc(var(--radius-control) - var(--segment-pad, 3px));
+  box-shadow: none;
+  box-sizing: border-box;
+  color: var(--fg-muted);
+  cursor: pointer;
+  display: inline-flex;
+  font-family: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  gap: 5px;
+  justify-content: center;
+  line-height: 16px;
+  margin: 0;
+  min-height: var(--segment-min-height, 22px);
+  min-width: 0;
+  padding: 3px 10px;
+  text-align: center;
+  transition: background-color 90ms ease-out, color 90ms ease-out;
+  white-space: nowrap;
+}
+.goat2-segmented[data-size="lg"] > .goat2-segment { padding-inline: 12px; }
+.goat2-segmented[data-fill] > .goat2-segment { flex: 1 1 0%; padding-inline: 4px; }
+.goat2-segmented[data-fill="auto"] > .goat2-segment { flex: 1 1 auto; }
+.goat2-segment:hover:not(:disabled, [aria-disabled="true"]) {
+  background-color: color-mix(in srgb, var(--segment-thumb) 45%, transparent);
+  color: var(--fg-primary);
+  transition-duration: 0ms;
+}
+.goat2-segment:is([aria-selected="true"], [aria-checked="true"], [aria-pressed="true"], [data-pressed], [data-popup-open]),
+.goat2-segment:is([aria-selected="true"], [aria-checked="true"], [aria-pressed="true"], [data-pressed], [data-popup-open]):hover:not(:disabled, [aria-disabled="true"]) {
+  background-color: var(--segment-thumb);
+  color: var(--fg-primary);
+}
+.goat2-segment:is([aria-selected="true"], [aria-checked="true"], [aria-pressed="true"], [data-pressed]) { font-weight: 600; }
+.goat2-segment:is(:disabled, [aria-disabled="true"]) { cursor: default; opacity: 0.55; }
+.goat2-segment:focus-visible { outline: 2px solid var(--goat2-focus-ring); outline-offset: 0; }
+html[data-high-contrast="true"] .goat2-segmented { box-shadow: inset 0 0 0 1px var(--goat2-border-strong); }
+@media (forced-colors: active) {
+  .goat2-segment:is([aria-selected="true"], [aria-checked="true"], [aria-pressed="true"], [data-pressed]) {
+    background-color: Highlight;
+    color: HighlightText;
+    forced-color-adjust: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .goat2-segment { transition: none; }
 }
 
 /* OS-native window chrome & material guards (Windows Fluent/Mica solid neutral & Linux GTK/Wayland opaque safety).

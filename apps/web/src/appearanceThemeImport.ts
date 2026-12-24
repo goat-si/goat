@@ -112,8 +112,6 @@ export const APPLIED_CSS_PROPERTIES: ReadonlyArray<string> = [
   "--goat2-row-selected",
   "--goat2-popover-selected",
   "--goat2-selected-strong",
-  "--goat2-seg-track",
-  "--goat2-seg-active",
   "--goat2-ink",
   "--goat2-ink-soft",
   "--goat2-ink-body",

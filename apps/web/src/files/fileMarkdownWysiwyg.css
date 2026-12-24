@@ -352,65 +352,15 @@
   background-color: var(--surface-well, var(--background));
 }
 
-.goat2-md-mode-seg {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 8px;
-  background-color: var(--surface-bevel-outer);
-  flex-shrink: 0;
-}
-
-.goat2-md-mode-btn {
-  appearance: none;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--fg-muted);
-  border-radius: 6px;
-  height: 22px;
-  padding-inline: calc(var(--spacing) * 1.5);
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-family: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background-color 90ms ease-out, color 90ms ease-out, border-color 90ms ease-out;
-}
-
-.goat2-md-mode-btn:hover:not(:disabled) {
-  transition-duration: 0ms;
-  color: var(--fg-primary);
-}
-
-.goat2-md-mode-btn[aria-pressed="true"] {
-  background-color: var(--surface-bevel-inner);
-  border-color: var(--border-bevel-inner);
-  color: var(--fg-primary);
-}
-
-.goat2-md-mode-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.goat2-md-mode-btn:focus-visible {
-  outline: 2px solid var(--goat2-focus-ring);
-  outline-offset: 1px;
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .goat2-md-toolbar-btn,
-  .goat2-md-mode-btn {
+  .goat2-md-toolbar-btn {
     transition: none;
   }
 }
 
+.goat2-segment.goat2-md-mode-btn { padding-inline: calc(var(--spacing) * 1.5); }
+
 @container file-header (max-width: 25rem) {
   [data-files-root-name] { display: none; }
-  .goat2-md-mode-btn { padding-inline: var(--spacing); }
+  .goat2-segment.goat2-md-mode-btn { padding-inline: var(--spacing); }
 }

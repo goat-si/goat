@@ -335,14 +335,8 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
                     <div
                       role="radiogroup"
                       aria-label={conn.displayName}
-                      style={{
-                        display: "inline-flex",
-                        flexShrink: 0,
-                        gap: 2,
-                        padding: 2,
-                        borderRadius: 8,
-                        backgroundColor: "var(--surface-bevel-outer, var(--goat2-seg-track, #EFF1F5))",
-                      }}
+                      className="goat2-segmented"
+                      style={{ flexShrink: 0 }}
                     >
                       {ACCESS_LEVELS.map((opt, optIdx) => {
                         const active = level === opt;
@@ -357,26 +351,7 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
                             data-bot-connector-access={`${conn.id}:${opt}`}
                             onKeyDown={(ev) => onRadioKeyDown(ev, optIdx)}
                             onClick={() => updateConnectorGrant(conn.id, { access: opt })}
-                            style={{
-                              height: 24,
-                              maxWidth: 112,
-                              padding: "0 9px",
-                              borderRadius: 6,
-                              fontSize: 12,
-                              fontWeight: active ? 600 : 500,
-                              border: "none",
-                              backgroundColor: active
-                                ? "var(--fg-primary, var(--goat2-ink, #15171B))"
-                                : "transparent",
-                              color: active
-                                ? "var(--fg-on-primary, var(--goat2-primary-ink, #FFFFFF))"
-                                : "var(--fg-muted, var(--goat2-muted, #363E49))",
-                              cursor: !editable || cmd.busy ? "default" : "pointer",
-                              whiteSpace: "nowrap",
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
-                              flexShrink: 0,
-                            }}
+                            className="goat2-segment"
                           >
                             {accessLabel(opt)}
                           </button>
@@ -504,29 +479,13 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
               <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                 {skillModes(kind) ? (
                   <div role="radiogroup" aria-label={tr("settings.bot.tools.skillsMode")} data-tools-skill-mode=""
-                    style={{ display: "flex", gap: 6, paddingBottom: 4 }}>
+                    className="goat2-segmented" style={{ alignSelf: "flex-start" }}>
                     {([false, true] as const).map((except) => {
                       const selected = shown.skills.except === except;
                       return (
                         <button key={String(except)} type="button" role="radio" aria-checked={selected}
                           disabled={!editable || cmd.busy} onClick={() => edit("skills", { except })}
-                          style={{
-                            height: 24,
-                            padding: "0 10px",
-                            borderRadius: 999,
-                            fontSize: 12,
-                            fontWeight: selected ? 600 : 500,
-                            border: selected
-                              ? "1px solid transparent"
-                              : "1px solid var(--border-subtle, var(--goat2-border, #DADADA))",
-                            backgroundColor: selected
-                              ? "var(--surface-row-selected, var(--goat2-surface-muted, #E0E4EB))"
-                              : "var(--surface-well, var(--goat2-surface, #FFFFFF))",
-                            color: selected
-                              ? "var(--fg-primary, var(--goat2-ink, #15171B))"
-                              : "var(--fg-muted, var(--goat2-muted, #363E49))",
-                            cursor: !editable || cmd.busy ? "default" : "pointer",
-                          }}>
+                          className="goat2-segment">
                           {except ? tr("settings.bot.tools.skillsAllBut") : tr("settings.bot.tools.skillsOnly")}
                         </button>
                       );

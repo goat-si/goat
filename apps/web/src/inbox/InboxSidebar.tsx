@@ -282,7 +282,7 @@ export function InboxSidebar({
           role="group"
           aria-label={t("inbox.filter.aria")}
           data-inbox-filters=""
-          className="goat2-inbox-filters"
+          className="goat2-inbox-filters goat2-segmented"
         >
           {/* Keep the last filter from wrapping onto a row by itself. */}
           {filterPairs.map((pair) => (
@@ -294,7 +294,7 @@ export function InboxSidebar({
                   data-inbox-filter={option.id}
                   aria-pressed={filter === option.id}
                   onClick={() => onFilterChange(option.id)}
-                  className="goat2-inbox-filter-btn"
+                  className="goat2-inbox-filter-btn goat2-segment"
                 >
                   {option.label}
                 </button>

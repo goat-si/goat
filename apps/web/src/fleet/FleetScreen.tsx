@@ -147,22 +147,7 @@ function Tabs(props: {
         disabled={!enabled}
         aria-controls={enabled ? `fleet-${id}-panel` : undefined}
         onClick={() => props.onTab(id)}
-        style={{
-          all: "unset",
-          cursor: enabled ? "pointer" : "default",
-          borderRadius: 6,
-          boxSizing: "border-box",
-          paddingBlock: 4,
-          paddingInline: 10,
-          ...(active
-            ? {
-                backgroundColor: "var(--goat2-seg-active, #FFFFFF)",
-                boxShadow: "var(--goat2-shadow-pill, #0000000F 0px 1px 2px)",
-              }
-            : {}),
-          ...text(12, 17, active ? INK : MUTED, active ? 600 : 500),
-          opacity: enabled ? 1 : 0.5,
-        }}
+        className="goat2-segment"
       >
         {label}
       </button>
@@ -172,14 +157,8 @@ function Tabs(props: {
     <div
       role="tablist"
       aria-label={tr("fleet.tabs.ariaLabel")}
-      style={{
-        backgroundColor: "var(--goat2-seg-track, #F3F3F3)",
-        borderRadius: 8,
-        boxSizing: "border-box",
-        display: "flex",
-        flexWrap: "wrap",
-        padding: 2,
-      }}
+      className="goat2-segmented"
+      style={{ flexWrap: "wrap" }}
     >
       {tab("table", tr("fleet.tabs.table"), true)}
       {props.showDevices ? tab("devices", tr("fleet.tabs.devices"), true) : null}

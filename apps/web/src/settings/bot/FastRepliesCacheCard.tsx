@@ -247,7 +247,7 @@ function CacheWindowPicker({ value, disabled, label, onChange }: {
   };
   return (
     <div role="radiogroup" aria-label={label} data-effort-segmented="" data-cache-window-picker="" onKeyDown={onKeyDown}
-      className="flex w-full items-center gap-0.5 rounded-lg bg-(--surface-bevel-outer) p-0.5">
+      className="goat2-segmented w-full" data-fill="">
       {CACHE_WINDOWS.map((option, index) => {
         const active = option.minutes === selected;
         return (
@@ -259,9 +259,7 @@ function CacheWindowPicker({ value, disabled, label, onChange }: {
             disabled={disabled}
             tabIndex={index === (activeIndex < 0 ? 0 : activeIndex) ? 0 : -1}
             onClick={() => onChange(option.minutes)}
-            className={active
-              ? "min-w-0 flex-1 cursor-pointer rounded-md bg-(--surface-row-active) px-2 py-1 text-center text-xs font-semibold text-(--fg-primary) shadow-xs outline-none ring-1 ring-(--border-bevel-inner) ring-inset focus-visible:ring-2 focus-visible:ring-ring"
-              : "min-w-0 flex-1 cursor-pointer rounded-md px-2 py-1 text-center text-xs font-medium text-(--fg-muted) outline-none transition-[background-color,color] duration-90 hover:bg-(--surface-row-hover) hover:text-(--fg-primary) hover:duration-0 focus-visible:ring-2 focus-visible:ring-ring"}
+            className="goat2-segment"
           >
             {t(option.key)}
           </button>

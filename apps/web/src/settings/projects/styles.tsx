@@ -95,27 +95,6 @@ export const PRIMARY_BUTTON: CSSProperties = {
   ...text(12, "var(--goat2-primary-ink, #FFFFFF)", 500),
 };
 
-export const SEGMENT_TRACK: CSSProperties = {
-  display: "inline-flex",
-  alignItems: "center",
-  gap: 2,
-  padding: 2,
-  borderRadius: 8,
-  backgroundColor: "var(--goat2-seg-track, #F3F3F3)",
-  border: "1px solid var(--goat2-border, #ECECEC)",
-};
-
-export function segmentButtonStyle(active: boolean): CSSProperties {
-  return {
-    backgroundColor: active ? "var(--goat2-seg-active, #FFFFFF)" : "transparent",
-    border: active ? "1px solid var(--goat2-border, #ECECEC)" : "1px solid transparent",
-    borderRadius: 6,
-    cursor: "pointer",
-    padding: "4px 10px",
-    ...text(12, active ? INK : MUTED, active ? 500 : undefined),
-  };
-}
-
 export function disabledStyle(disabled?: boolean): CSSProperties {
   return disabled ? { opacity: 0.55, cursor: "default" } : {};
 }

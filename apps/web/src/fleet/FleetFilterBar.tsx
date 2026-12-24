@@ -2,7 +2,6 @@ import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import type { FleetStatusFilter } from "./fleetHelpers";
 import { fleetText as textStyle } from "./fleetType.ts";
 const INK = "var(--goat2-ink, #0D0D0D)";
-const MUTED = "var(--goat2-muted, #5D5D5D)";
 const FAINT = "var(--goat2-faint, #8F8F8F)";
 
 const FILTER_OPTIONS: ReadonlyArray<{ readonly id: FleetStatusFilter; readonly labelKey: WebTranslationKey }> = [
@@ -81,13 +80,7 @@ export function FleetFilterBar(props: {
           role="group"
           aria-label={webT("fleet.filter.statusGroupAria")}
           data-fleet-status-filters=""
-          style={{
-            backgroundColor: "var(--goat2-seg-track, #F3F3F3)",
-            borderRadius: 8,
-            boxSizing: "border-box",
-            display: "inline-flex",
-            padding: 2,
-          }}
+          className="goat2-segmented"
         >
           {FILTER_OPTIONS.map((option) => {
             const active = statusFilter === option.id;
@@ -98,22 +91,7 @@ export function FleetFilterBar(props: {
                 aria-pressed={active}
                 data-fleet-status-filter={option.id}
                 onClick={() => onStatusFilterChange(option.id)}
-                style={{
-                  all: "unset",
-                  borderRadius: 6,
-                  boxSizing: "border-box",
-                  cursor: "pointer",
-                  paddingBlock: 4,
-                  paddingInline: 9,
-                  whiteSpace: "nowrap",
-                  ...(active
-                    ? {
-                        backgroundColor: "var(--goat2-seg-active, #FFFFFF)",
-                        boxShadow: "var(--goat2-shadow-pill, #0000001F 0px 1px 2px)",
-                      }
-                    : {}),
-                  ...textStyle(12, 16, active ? INK : MUTED, 500),
-                }}
+                className="goat2-segment"
               >
                 {webT(option.labelKey)}
               </button>

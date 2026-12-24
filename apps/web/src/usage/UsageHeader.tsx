@@ -14,7 +14,6 @@ import {
 import { RefreshIcon } from "../components/ui/refresh-icon";
 import { toggleVariants } from "../components/ui/toggle";
 import { Toggle, ToggleGroup } from "../components/ui/toggle-group";
-import { cn } from "../lib/utils";
 import { PROVIDER_PRESENTATION } from "../components/usage/usageProviders";
 
 export type UsageTab = "remaining" | "tokens";
@@ -137,16 +136,13 @@ export function UsageHeader({
               <Toggle value="tokens">{t("usage.header.tokensCost")}</Toggle>
             </ToggleGroup>
 
-            <div className="flex w-fit rounded-lg bg-input/40 p-0.5" data-usage-provider-filter-tray="">
+            <div className="goat2-segmented" data-usage-provider-filter-tray="">
               <Menu>
                 <MenuTrigger
                   disabled={!canFilterProviders}
                   data-usage-provider-filter=""
                   aria-label={t("usage.header.filterProviders")}
-                  className={cn(
-                    toggleVariants({ variant: "segmented", size: "segmented" }),
-                    "gap-1.5 data-popup-open:bg-background data-popup-open:text-foreground dark:data-popup-open:bg-input/72",
-                  )}
+                  className={toggleVariants({ variant: "segmented", size: "segmented" })}
                 >
                   <span>{filterLabel}</span>
                   <ChevronDownIcon className="size-3.5 opacity-70" aria-hidden />

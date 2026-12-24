@@ -182,16 +182,8 @@ function TabsNodeView(props: {
     <div data-genui-node="tabs" data-genui-id={props.node.id} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
       <div
         role="tablist"
-        style={{
-          display: "inline-flex",
-          flexWrap: "wrap",
-          gap: 4,
-          padding: 3,
-          borderRadius: 8,
-          backgroundColor: "var(--surface-bevel-outer)",
-          border: "1px solid var(--border-bevel-outer)",
-          alignSelf: "flex-start",
-        }}
+        className="goat2-segmented"
+        style={{ alignSelf: "flex-start", flexWrap: "wrap" }}
       >
         {props.node.tabs.map((tab) => {
           const selected = tab.id === activeTabId;
@@ -203,16 +195,7 @@ function TabsNodeView(props: {
               aria-selected={selected}
               data-genui-tab={tab.id}
               onClick={() => selectTab(tab.id)}
-              style={{
-                backgroundColor: selected ? "var(--surface-bevel-inner)" : "transparent",
-                border: selected ? "1px solid var(--border-bevel-inner)" : "1px solid transparent",
-                borderRadius: 6,
-                color: selected ? "var(--fg-primary)" : "var(--fg-muted)",
-                cursor: "pointer",
-                fontSize: 12,
-                fontWeight: selected ? 600 : 500,
-                padding: "3px 10px",
-              }}
+              className="goat2-segment"
             >
               {tab.label}
             </button>

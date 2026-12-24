@@ -276,7 +276,7 @@ export function MemoryConfigureTab({
           <div
             role="radiogroup"
             aria-label={webT("settings.memory.config.dailyRetentionLabel")}
-            style={{ display: "inline-flex", alignItems: "center", gap: 2, padding: 3, borderRadius: 9, backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", border: "1px solid var(--goat2-border, #ECECEC)" }}
+            className="goat2-segmented"
           >
             {RETENTION_OPTIONS.map((option) => {
               const selected = detail.episodicRetention === option.value;
@@ -301,15 +301,7 @@ export function MemoryConfigureTab({
                       event.currentTarget.parentElement?.querySelector<HTMLButtonElement>(`[data-memory-retention-option="${next.value}"]`)?.focus();
                     }
                   }}
-                  style={{
-                    all: "unset", boxSizing: "border-box", cursor: v2ControlsDisabled ? "default" : "pointer",
-                    opacity: v2ControlsDisabled ? 0.6 : 1, height: 24, paddingInline: 10, borderRadius: 7,
-                    display: "inline-flex", alignItems: "center",
-                    backgroundColor: selected ? "var(--goat2-surface, #FFFFFF)" : "transparent",
-                    boxShadow: selected ? "var(--goat2-border-strong, #DFDFDF) 0px 0px 0px 1px inset" : undefined,
-                    ...text(12, selected ? INK : MUTED, selected ? 600 : 500),
-                    fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap",
-                  }}
+                  className="goat2-segment"
                 >
                   {webT(option.labelKey)}
                 </button>

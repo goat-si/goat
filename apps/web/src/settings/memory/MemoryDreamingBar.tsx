@@ -381,16 +381,8 @@ export function MemoryDreamingBar({
             role="radiogroup"
             aria-label={webT("settings.memory.dreamBar.routingModeAria")}
             data-memory-dream-routing=""
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 2,
-              padding: 2,
-              borderRadius: 9,
-              backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-              border: "1px solid var(--goat2-border, #ECECEC)",
-              flexShrink: 0,
-            }}
+            className="goat2-segmented"
+            style={{ flexShrink: 0 }}
           >
             <button
               type="button"
@@ -401,24 +393,7 @@ export function MemoryDreamingBar({
               onClick={() => {
                 if (mode !== "auto") onUpdateDreamModel({ mode: "auto" });
               }}
-              style={{
-                all: "unset",
-                boxSizing: "border-box",
-                cursor: disabled || !detail.hasV2Fields ? "default" : "pointer",
-                opacity: disabled || !detail.hasV2Fields ? 0.55 : 1,
-                height: 24,
-                paddingInline: 9,
-                borderRadius: 7,
-                display: "inline-flex",
-                alignItems: "center",
-                backgroundColor: mode === "auto" ? "var(--goat2-surface, #FFFFFF)" : "transparent",
-                boxShadow:
-                  mode === "auto"
-                    ? "var(--goat2-border-strong, #DFDFDF) 0px 0px 0px 1px inset"
-                    : undefined,
-                ...text(12, mode === "auto" ? INK : MUTED, mode === "auto" ? 600 : 500),
-                whiteSpace: "nowrap",
-              }}
+              className="goat2-segment"
             >
               {webT("settings.memory.dreamBar.autoOption")}
             </button>
@@ -431,23 +406,7 @@ export function MemoryDreamingBar({
               onClick={() => {
                 if (!isDeterministicOnly) onUpdateDreamModel({ mode: "deterministic_only" });
               }}
-              style={{
-                all: "unset",
-                boxSizing: "border-box",
-                cursor: disabled || !detail.hasV2Fields ? "default" : "pointer",
-                opacity: disabled || !detail.hasV2Fields ? 0.55 : 1,
-                height: 24,
-                paddingInline: 9,
-                borderRadius: 7,
-                display: "inline-flex",
-                alignItems: "center",
-                backgroundColor: isDeterministicOnly ? "var(--goat2-surface, #FFFFFF)" : "transparent",
-                boxShadow: isDeterministicOnly
-                  ? "var(--goat2-border-strong, #DFDFDF) 0px 0px 0px 1px inset"
-                  : undefined,
-                ...text(12, isDeterministicOnly ? INK : MUTED, isDeterministicOnly ? 600 : 500),
-                whiteSpace: "nowrap",
-              }}
+              className="goat2-segment"
             >
               {webT("settings.memory.dreamBar.deterministicOption")}
             </button>

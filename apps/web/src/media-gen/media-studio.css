@@ -539,11 +539,6 @@ html.dark {
 .ms-generate:focus-visible,
 .ms-row:focus-visible,
 .ms-ratio:focus-visible,
-.ms-seg-btn:focus-visible {
-  outline: 2px solid var(--goat2-focus-ring);
-  outline-offset: 1px;
-}
-
 /* ---------- Prompt bar ---------- */
 
 .ms-dock {
@@ -911,50 +906,6 @@ html.dark .ms-capsule {
   font-variant-numeric: tabular-nums;
 }
 
-.ms-seg {
-  background: var(--surface-bevel-outer);
-  border: 1px solid var(--border-bevel-outer);
-  border-radius: 8px;
-  display: flex;
-  gap: 2px;
-  padding: 2px;
-}
-
-.ms-seg-btn {
-  align-items: center;
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  color: var(--fg-muted);
-  cursor: pointer;
-  display: inline-flex;
-  flex: 1 1 0%;
-  font-size: 12px;
-  font-weight: 500;
-  gap: 5px;
-  height: 26px;
-  justify-content: center;
-  transition: background-color 90ms ease-out, border-color 90ms ease-out, color 90ms ease-out, transform 90ms ease-out;
-  white-space: nowrap;
-}
-
-.ms-seg-btn:hover {
-  color: var(--fg-primary);
-  transition-duration: 0ms;
-}
-
-.ms-seg-btn:active {
-  transform: scale(0.975);
-  transition-duration: 30ms;
-}
-
-.ms-seg-btn[aria-checked="true"] {
-  background: var(--surface-bevel-inner);
-  border-color: var(--border-bevel-inner);
-  box-shadow: inset 0 1px 0 var(--bevel-highlight), 0 1px 2px var(--bevel-contact-shadow);
-  color: var(--fg-primary);
-}
-
 .ms-ratios {
   display: grid;
   gap: 4px;
@@ -1181,21 +1132,12 @@ html.wco .ms-lb-side {
   z-index: 2;
 }
 
-.ms-lb-compare .ms-seg {
-  background: var(--media-chip-bg);
-  border-color: var(--media-lightbox-border);
-}
-
-.ms-lb-compare .ms-seg-btn {
-  color: var(--media-lightbox-muted);
-  padding: 0 12px;
-}
-
-.ms-lb-compare .ms-seg-btn[aria-checked="true"] {
-  background: var(--media-lightbox-hover);
-  border-color: var(--media-lightbox-border);
-  box-shadow: none;
-  color: var(--media-lightbox-fg);
+/* The shared segmented control in the lightbox's own colours: it floats on the picture in both themes. */
+.ms-lb-compare .goat2-segmented {
+  --segment-track: var(--media-chip-bg);
+  --segment-thumb: var(--media-lightbox-hover);
+  --fg-muted: var(--media-lightbox-muted);
+  --fg-primary: var(--media-lightbox-fg);
 }
 
 /* ---------- Inspector (lightbox side, right panel) ---------- */
@@ -1443,10 +1385,6 @@ html.wco .ms-lb-side {
   font-weight: 500;
   padding: 0 12px;
   width: auto;
-}
-
-.ms-mask-brush-btn {
-  padding: 0 10px;
 }
 
 .ms-mask-dot {
@@ -1735,7 +1673,6 @@ html.wco .ms-lb-side {
   .ms-ref-add,
   .ms-menu,
   .ms-row,
-  .ms-seg-btn,
   .ms-ratio,
   .ms-lightbox,
   .ms-lb-stage,
@@ -1777,7 +1714,6 @@ html[data-reduced-motion="true"] .ms-ref-remove,
 html[data-reduced-motion="true"] .ms-ref-add,
 html[data-reduced-motion="true"] .ms-menu,
 html[data-reduced-motion="true"] .ms-row,
-html[data-reduced-motion="true"] .ms-seg-btn,
 html[data-reduced-motion="true"] .ms-ratio,
 html[data-reduced-motion="true"] .ms-lightbox,
 html[data-reduced-motion="true"] .ms-lb-stage,

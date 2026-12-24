@@ -194,12 +194,12 @@ export function SlackManifestPanel({ idPrefix, toolOptIns }: { readonly idPrefix
   return (
     <div data-slack-manifest="" style={colGap(10)}>
       <div style={colGap(6)}>
-        <div role="radiogroup" aria-label={t("settings.slack.manifest.presetAria")} style={rowCenter}>
+        <div role="radiogroup" aria-label={t("settings.slack.manifest.presetAria")} className="goat2-segmented" style={{ alignSelf: "flex-start", flexWrap: "wrap" }}>
           {SLACK_MANIFEST_PRESETS.map((option) => (
             <button
               key={option} type="button" role="radio" aria-checked={preset === option}
               data-slack-manifest-preset={option} onClick={() => setPreset(option)}
-              style={choicePillStyle(preset === option)}
+              className="goat2-segment"
             >
               {t(PRESET_COPY[option].label)}
             </button>

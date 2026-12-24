@@ -801,10 +801,10 @@ export function ChannelConnectionCard({
         <div data-channel-routing-panel={connection.connectionId} style={{ borderTop: `1px solid ${LINE}`, paddingTop: 12, ...colGap(14) }}>
           <div style={colGap(8)}>
             <div style={text(13, INK, 500)}>{t(scopeLabelKey)}</div>
-            <div role="radiogroup" aria-label={t(scopeLabelKey)} style={rowCenter}>
+            <div role="radiogroup" aria-label={t(scopeLabelKey)} className="goat2-segmented" style={{ alignSelf: "flex-start", flexWrap: "wrap" }}>
               {(["all", "listed"] as const).map((option) => (
                 <button key={option} type="button" role="radio" aria-checked={scope === option} disabled={busy}
-                  data-scope-option={option} onClick={() => setScope(option)} style={choicePillStyle(scope === option, busy)}>
+                  data-scope-option={option} onClick={() => setScope(option)} className="goat2-segment">
                   {t(option === "all" ? scopeAllKey : scopeListedKey)}
                 </button>
               ))}

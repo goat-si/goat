@@ -336,15 +336,8 @@ function DirectModeRow({ client, lan, mode }: { readonly client: LanClient; read
             aria-label={title}
             data-machine-control="direct-mode"
             data-direct-mode={shown}
-            style={{
-              backgroundColor: "var(--goat2-surface-muted)",
-              borderRadius: 8,
-              boxShadow: "var(--goat2-border) 0px 0px 0px 1px inset",
-              boxSizing: "border-box",
-              display: "flex",
-              gap: 2,
-              padding: 2,
-            }}
+            className="goat2-segmented"
+            data-fill=""
           >
             {DIRECT_MODES.map((option) => {
               const selected = option === shown;
@@ -364,23 +357,7 @@ function DirectModeRow({ client, lan, mode }: { readonly client: LanClient; read
                   data-direct-mode-option={option}
                   onClick={() => void choose(option)}
                   onKeyDown={(event) => onKeyDown(event, option)}
-                  style={{
-                    all: "unset",
-                    ...mText(12, 16, selected ? INK : MUTED, selected ? 600 : 500),
-                    backgroundColor: selected ? "var(--goat2-surface)" : undefined,
-                    borderRadius: 6,
-                    boxShadow: selected ? "var(--goat2-border) 0px 0px 0px 1px inset" : undefined,
-                    cursor: optionLocked ? "default" : "pointer",
-                    flex: "1 1 0%",
-                    minWidth: 0,
-                    opacity: optionLocked && !selected ? 0.6 : 1,
-                    overflow: "hidden",
-                    paddingBlock: 6,
-                    paddingInline: 8,
-                    textAlign: "center",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
-                  }}
+                  className="goat2-segment"
                 >
                   {webT(DIRECT_MODE_LABEL[option])}
                 </button>

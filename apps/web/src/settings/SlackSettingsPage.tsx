@@ -629,18 +629,14 @@ export function SlackSettingsPage({
                 <div style={colGap(8)}>
                   <div style={text(13, INK, 500)}>{t("settings.slack.scope.title")}</div>
                   <div style={text(12, MUTED)}>{t("settings.slack.scope.description")}</div>
-                  <div role="radiogroup" aria-label={t("settings.slack.scope.aria")} style={rowCenter}>
+                  <div role="radiogroup" aria-label={t("settings.slack.scope.aria")} className="goat2-segmented" style={{ alignSelf: "flex-start", flexWrap: "wrap" }}>
                     {SCOPE_OPTIONS.map((option) => {
                       const selected = draft.channelScope === option.value;
                       return (
                         <button
                           key={option.value} type="button" role="radio" aria-checked={selected} disabled={busy}
                           data-channel-scope={option.value} onClick={() => updateDraft({ channelScope: option.value })}
-                          style={{
-                            boxSizing: "border-box", padding: "7px 12px", borderRadius: 8,
-                            border: `1px solid ${selected ? INK : BORDER_STRONG}`, backgroundColor: selected ? SURFACE_MUTED : SURFACE,
-                            cursor: busy ? "default" : "pointer", ...text(13, INK, selected ? 600 : 500),
-                          }}
+                          className="goat2-segment"
                         >
                           {t(option.labelKey)}
                         </button>

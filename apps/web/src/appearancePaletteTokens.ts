@@ -94,8 +94,6 @@ export function paletteDeclarations(
     ["--goat2-row-selected", rowSelected],
     ["--goat2-popover-selected", rowSelected],
     ["--goat2-selected-strong", rowSelected],
-    ["--goat2-seg-track", muted],
-    ["--goat2-seg-active", surfaceRaised],
     ["--goat2-ink", text],
     ["--goat2-ink-soft", text],
     ["--goat2-ink-body", text],

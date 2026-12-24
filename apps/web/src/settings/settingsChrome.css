@@ -135,32 +135,6 @@ html[data-reduced-motion="true"] [data-settings-toggle-thumb] {
 }
 
 /* Settings page controls: tabs, drill-down rows, back buttons, disclosures, scope menu */
-[data-settings-tabs] [data-settings-tab] {
-  appearance: none;
-  background-color: transparent;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  box-shadow: none;
-  color: var(--fg-secondary, var(--goat2-muted, #595D66));
-  font-weight: 500;
-  transition: background-color 90ms ease-out, color 90ms ease-out, border-color 90ms ease-out;
-}
-
-[data-settings-tabs] [data-settings-tab][aria-selected="true"] {
-  background-color: var(--surface-bevel-inner, var(--goat2-seg-active, #FFFFFF));
-  border-color: var(--border-bevel-inner, var(--goat2-border, #ECECEC));
-  box-shadow:
-    inset 0 1px 0 var(--bevel-highlight, rgba(255, 255, 255, 0.6)),
-    0 1px 2px var(--bevel-contact-shadow, rgba(0, 0, 0, 0.04));
-  color: var(--fg-primary, var(--goat2-ink, #0D0D0D));
-  font-weight: 600;
-}
-
-[data-settings-tabs] [data-settings-tab]:hover:not([aria-selected="true"]) {
-  transition-duration: 0ms;
-  background-color: var(--surface-row-hover, rgba(0, 0, 0, 0.038));
-  color: var(--fg-primary, var(--goat2-ink, #0D0D0D));
-}
 
 [data-settings-tabs] [data-settings-tab]:focus-visible,
 [data-settings-subpage-back]:focus-visible,

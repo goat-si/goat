@@ -133,9 +133,9 @@ export function TerminalsSidebar({ items, selectedKey, newShortcut, localName, o
             <TerminalLauncher variant="popover" running={[]} localName={localName} onOpenTerminal={() => {}} onOpenLocation={(location) => { setPicker(false); onOpenLocation(location); }} />
           </PopoverPopup>
         </Popover>
-        <div className="goat-terminals-filters" role="group" aria-label={t("terminals.filter.aria")}>
+        <div className="goat2-segmented" data-fill="auto" role="group" aria-label={t("terminals.filter.aria")}>
           {TERMINAL_FILTERS.map((value) => (
-            <button key={value} type="button" className="goat-terminals-filter" data-terminals-filter={value} aria-pressed={filter === value} onClick={() => setFilter(value)}>
+            <button key={value} type="button" className="goat2-segment" data-terminals-filter={value} aria-pressed={filter === value} onClick={() => setFilter(value)}>
               <span className="goat-terminals-filter-label">{t(`terminals.filter.${value}`)}</span>
               {value === "needs_you" && counts.needs_you > 0 ? <span className="goat-terminals-filter-count" data-terminals-needs-count="">{counts.needs_you}</span> : null}
             </button>

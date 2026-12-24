@@ -23,7 +23,7 @@ export function FileMarkdownModeSwitcher({
 
   return (
     <div
-      className="goat2-md-mode-seg"
+      className="goat2-segmented shrink-0"
       role="group"
       aria-label={t("files.markdown.modeGroupAria")}
       data-markdown-mode-switcher=""
@@ -36,7 +36,7 @@ export function FileMarkdownModeSwitcher({
         <HintTooltip key={value} label={label}>
           <button
             type="button"
-            className="goat2-md-mode-btn"
+            className="goat2-md-mode-btn goat2-segment whitespace-nowrap"
             data-markdown-mode-btn={value}
             aria-label={label}
             aria-pressed={activeMode === value}
