@@ -70,7 +70,9 @@ struct NewTaskDraftComposer: View {
             config: config,
             descriptors: model?.optionDescriptors ?? [],
             supportsEffort: model?.supportsReasoningEffort ?? true,
-            providerLabel: model?.providerLabel ?? config.providerInstanceID
+            providerLabel: model?.providerLabel ?? config.providerInstanceID,
+            model: model,
+            models: viewModel.availableModels
         )
     }
 

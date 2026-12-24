@@ -86,7 +86,7 @@ extension NewTaskDraftViewModel {
     func resolveConfiguration() -> ComposerConfiguration? {
         if let explicit = record?.configuration?.configuration { return explicit }
         let envModels = environmentModels
-        let ready = (envModels?.models ?? []).filter { !$0.isUnavailable }
+        let ready = (envModels?.models ?? []).filter(\.canStartWork)
         if let saved = project.flatMap(flow.projectDefault(for:)) {
             if envModels == nil {
                 return ComposerConfiguration(
@@ -113,9 +113,9 @@ extension NewTaskDraftViewModel {
         guard let envModels else { return next }
         let offered = envModels.models.filter { $0.id == last.modelID }
         if let account = last.providerInstanceID, let same = offered.first(where: { $0.providerInstanceID == account }) {
-            return same.isUnavailable ? nil : next
+            return same.canStartWork ? next : nil
         }
-        guard let other = offered.first(where: { !$0.isUnavailable }) else { return nil }
+        guard let other = offered.first(where: \.canStartWork) else { return nil }
         next.providerInstanceID = other.providerInstanceID
         return next
     }
@@ -135,7 +135,11 @@ extension NewTaskDraftViewModel {
         let offered = envModels.models.filter {
             $0.id == config.modelID && (config.providerInstanceID == nil || $0.providerInstanceID == nil || $0.providerInstanceID == config.providerInstanceID)
         }
-        if offered.contains(where: { !$0.isUnavailable }) { return nil }
+        if offered.contains(where: \.canStartWork) { return nil }
+        if let paused = offered.first(where: { !$0.isUnavailable }) {
+            let name = paused.providerLabel
+            return .providerNotReady(ProviderAccountL10n.text("\(name) is paused on the computer", "컴퓨터에서 \(name) 계정이 일시 중지되었습니다"))
+        }
         if let option = offered.first { return .providerNotReady(option.subtitle ?? option.providerLabel) }
         if config.modelID.localizedCaseInsensitiveContains("antigravity") || config.modelLabel.localizedCaseInsensitiveContains("antigravity") {
             return .antigravityUnavailable

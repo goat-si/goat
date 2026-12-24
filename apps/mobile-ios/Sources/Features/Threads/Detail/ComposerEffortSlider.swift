@@ -1,21 +1,5 @@
 import SwiftUI
 
-/// Monochrome provider vector glyph backed by `GoatProviderGlyph` (`PHIL-03`, `ICON-PROVIDER-01`).
-struct ComposerProviderMark: View {
-    @Environment(\.goatPalette) private var palette
-    let providerLabel: String?
-    var size: CGFloat = 16
-
-    var resolvedProvider: GoatProviderKind {
-        GoatProviderKind.resolve(providerLabel)
-    }
-
-    var body: some View {
-        GoatProviderGlyph(kind: resolvedProvider, size: size, renderingMode: .monochrome, decorative: true)
-            .foregroundStyle(palette.icon.color)
-    }
-}
-
 /// Speed glyph: outline bolt for Standard, one filled bolt for Fast, two for Ultrafast. Monochrome, no glow.
 struct ComposerSpeedGlyph: View {
     @Environment(\.goatPalette) private var palette
