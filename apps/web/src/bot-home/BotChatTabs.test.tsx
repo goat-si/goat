@@ -43,7 +43,9 @@ describe("bot chat tab bar", () => {
     const refresh = reader.refresh.bind(reader);
     const held = vi.spyOn(reader, "refresh").mockImplementation(() => undefined as never);
     await click(add, "New chat on Hub");
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 120)); });
+    // The Hub answered, and the frame that would move the focus is over.
+    await waitFor(() => !add.disabled, "the answered New chat");
+    await act(async () => { await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))); });
     // Still the old chat: words typed now would go to it.
     expect(tabs(container)).toHaveLength(0);
     expect((document.activeElement as HTMLElement | null)?.dataset.testid).not.toBe("composer-editor");

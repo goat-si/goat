@@ -42,7 +42,8 @@ composer (PHIL-01). Defaults are silent (PHIL-02). Groups are visible from spaci
 3. **One chat has no tab strip.** New chat and Reopen stand in the margin beside the messages, or in a row of their own in a
    pane up to 800px wide. The strip is back with a second chat, a title of its own, a thread open beside the chat (it is
    that side's header), and while the name is edited. F2 and the tab shortcuts work as before, and the inspector's settings
-   have a Rename chat row for a mouse or a finger.
+   have a Rename chat row for a mouse or a finger. In a narrow window that row closes the inspector first. New chat moves the
+   keyboard to the composer only when the new chat is on screen, because a Hub's list can arrive later.
 4. **A question has one header row.** "Not now" ends the row with the title, the fold button and Dismiss. Approvals, sign-in,
    secrets, handoffs and the list of several requests keep their row.
 5. **The inspector is silent about nothing.** Counts of zero are not drawn. When a pressed count leaves, the keyboard goes on
@@ -55,7 +56,7 @@ composer (PHIL-01). Defaults are silent (PHIL-02). Groups are visible from spaci
 
 Rejected: hiding the tab strip with CSS only (a focusable tab nobody can see), moving New chat into the top bar (its order is
 frozen, DESIGN.md §1.1), a rim on the person's bubble (#7249 removes it on purpose), and moving "Not now" in the DOM. That
-needs the shared request panel, which #7249 is changing. The keyboard order is the same as before this change.
+needs the shared request panel, which #7249 is changing (Open Gaps).
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
@@ -67,13 +68,19 @@ Observed on a shared build Mac with a load of 35 to 90 on 16 cores, on 2026-12-2
 
 - Plan audit by an independent reviewer: two P1 (the strip is the header in split view, answers closer than paragraphs). Both
   fixed. Its P2 and P3 are fixed or answered under Decisions and Open Gaps.
-- Type check, `check:i18n`, `lint:oxlint`, `check:frontend` and `check-discipline` pass.
-- Unit tests of `bot-home`, `bot-inspector` and `ui-state`: 701 of 701. Browser tests of `bot-home` and `bot-inspector`: 73 of 73.
-  `BotCalmChat.browser.test.tsx` is new.
-- Playwright, 198 tests in the specs that touch these surfaces, compared with the same specs on `goat2`: 46 fail on both. Four
-  described the old look and are updated. `bot-chat-activity-redesign` fails 8 of 10 runs on both. `bot-home-narrow` now closes
-  the sheet from a control without a tooltip, because the first Escape closes an open tooltip on both versions.
-- Entry bundle against `goat2`: raw 4,609,189 B (37 B less), gzip 1,379,835 B (87 B more). All budgets pass.
+- Code and visual review by an independent reviewer: one P1 (Rename chat did nothing visible in a narrow window) and two P2
+  (New chat on a Hub bot could focus the old chat's composer, the New chat button covered the start of an error). All fixed,
+  each with a test that failed before the fix.
+- With `goat2` at `96f74b5648` merged: type check, `check:ratchets`, `check:i18n`, `lint:oxlint`, `check:frontend`, `check:parity`
+  and `check-discipline` pass. Unit tests of `bot-home`, `bot-inspector`, `ui-state`, `app` and `feature-slots`: 999 pass, 2
+  skipped. Browser tests of `bot-home` and `bot-inspector`: 75 of 75. `BotCalmChat.browser.test.tsx` is new.
+- Playwright on the first complete version: 198 tests in the specs that touch these surfaces, 53 failed. The spec files with a
+  failure (131 tests) ran on `goat2` too, where 46 failed. Seven failed only here. Four described the old look and are updated.
+  `boards-thread-new` 333 and 362 passed when run again. `bot-chat-activity-redesign` fails 8 of 10 runs on both versions.
+- Playwright on the final version, 29 of 29: `bot-home-narrow`, `bot-remote-tabs`, `pane-chrome`, `bot-activity-needs-you`,
+  `bot-panel-links`, `bot-file-links`. `chat-rich-block-alignment` passed before the last merge of `goat2`. `bot-home-narrow`
+  closes the sheet from a control without a tooltip, because the first Escape closes an open tooltip on both versions.
+- Entry bundle against `goat2` at `96f74b5648`: raw 4,614,513 B (5 B more), gzip 1,381,599 B (198 B more). All budgets pass.
 - Trial merge with #7249 at `c8012053b9`: two small conflicts (`BotOverviewComputers.tsx`, `botChatPolish.css`). Keep the deletions
   and use its count style with "two or more". 537 of 537 unit and 81 of 81 browser tests pass on the result.
 - NOT RUN: the packaged desktop app, a physical touch device, Windows, a high contrast theme, the five other palettes and a
@@ -83,6 +90,8 @@ Observed on a shared build Mac with a load of 35 to 90 on 16 cores, on 2026-12-2
 - On `goat2` too, a long bot chat of many very short messages opens at its start instead of its end in the browser test
   harness. The cause is not found. It is in the shared timeline (`components/chat/MessagesTimeline.tsx`), so it needs its own
   change. The scroll tests of the bot chat pass here unchanged.
+- "Not now" is drawn last in a question's header and still gets the keyboard first, before the fold button and Dismiss. Move it
+  in the DOM of the shared request panel after #7249 lands.
 - A bot that was renamed after its chat was made keeps the old chat title, so its strip stays. The client cannot tell an old
   title from a chosen one. The host would have to rename the chat with the bot.
 - The new sidebar of #7183 needs the same pass after it lands.
