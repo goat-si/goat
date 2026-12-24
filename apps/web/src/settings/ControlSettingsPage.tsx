@@ -102,7 +102,7 @@ export function ControlSettingsHub({
           </div>
           <div
             data-control-hub-status-pills=""
-            style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 6 }}
+            style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 12 }}
           >
             <StatusPill
               dot

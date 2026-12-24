@@ -290,11 +290,7 @@ export function MemoryDreamingBar({
                 display: "inline-flex",
                 alignItems: "center",
                 gap: 5,
-                padding: "2px 8px",
-                borderRadius: 999,
-                backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-                border: "1px solid var(--goat2-border, #E5E5E5)",
-                ...text(12, INK, 500),
+                ...text(12, MUTED),
                 whiteSpace: "nowrap",
               }}
             >

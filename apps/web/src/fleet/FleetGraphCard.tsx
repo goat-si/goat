@@ -328,12 +328,8 @@ export function FleetGraphCard(props: FleetGraphCardProps) {
           <span
             data-fleet-graph-count=""
             style={{
-              ...text(12, 16, MUTED, 500),
-              backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-              borderRadius: 999,
+              ...text(12, 16, MUTED),
               fontVariantNumeric: "tabular-nums",
-              paddingBlock: 2,
-              paddingInline: 8,
               whiteSpace: "nowrap",
             }}
           >

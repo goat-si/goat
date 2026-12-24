@@ -27,13 +27,9 @@ export interface BotApiCardProps {
   readonly host?: BotApiHostPort | undefined;
 }
 
-const badgeStyle = {
-  ...text(12, MUTED, 500),
-  backgroundColor: SUBTLE,
-  borderRadius: 6,
-  display: "inline-flex",
+const factStyle = {
+  ...text(12, MUTED),
   flexShrink: 0,
-  padding: "2px 6px",
 } as const;
 
 function shellQuote(value: string): string {
@@ -277,8 +273,8 @@ export function BotApiCard({ botId, editable, host: override }: BotApiCardProps)
           <span style={{ ...text(13, INK, 500), marginRight: "auto" }}>
             {tr("settings.bot.api.offSummary")}
           </span>
-          <span style={badgeStyle}>{tr("settings.bot.api.ownerOff")}</span>
-          {!canWrite ? <span data-bot-api-readonly="" style={badgeStyle}>{tr("settings.bot.api.readOnly")}</span> : null}
+          <span style={factStyle}>{tr("settings.bot.api.ownerOff")}</span>
+          {!canWrite ? <span data-bot-api-readonly="" style={factStyle}>{tr("settings.bot.api.readOnly")}</span> : null}
           <Button primary disabled={!canWrite || busy !== null} onClick={() => void runWrite({ op: "enable", botId })}>
             {busy === "enable" ? tr("settings.bot.api.enabling") : tr("settings.bot.api.enable")}
           </Button>
@@ -307,8 +303,8 @@ export function BotApiCard({ botId, editable, host: override }: BotApiCardProps)
                   {tr(status.actsAsOwner ? "settings.bot.api.ownerOnDescription" : "settings.bot.api.ownerOffDescription")}
                 </span>
               </div>
-              <span style={badgeStyle}>{tr(status.actsAsOwner ? "settings.bot.api.ownerOn" : "settings.bot.api.ownerOff")}</span>
-              {!canWrite ? <span data-bot-api-readonly="" style={badgeStyle}>{tr("settings.bot.api.readOnly")}</span> : null}
+              <span style={factStyle}>{tr(status.actsAsOwner ? "settings.bot.api.ownerOn" : "settings.bot.api.ownerOff")}</span>
+              {!canWrite ? <span data-bot-api-readonly="" style={factStyle}>{tr("settings.bot.api.readOnly")}</span> : null}
               <Toggle
                 on={status.actsAsOwner}
                 label={tr("settings.bot.api.ownerTitle")}
@@ -381,8 +377,8 @@ export function BotApiCard({ botId, editable, host: override }: BotApiCardProps)
                         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
                           <time dateTime={attempt.at} style={{ ...text(12, MUTED), marginRight: "auto" }}>{formatTime(attempt.at)}</time>
                           <span style={text(12, INK, 600)}>{attempt.status} · {codeLabel(attempt.code)}</span>
-                          {attempt.asOwner ? <span data-bot-api-attempt-owner="" style={badgeStyle}>{tr("settings.bot.api.asOwner")}</span> : null}
-                          {attempt.count > 1 ? <span style={badgeStyle}>{tr("settings.bot.api.merged", { count: attempt.count })}</span> : null}
+                          {attempt.asOwner ? <span data-bot-api-attempt-owner="" style={factStyle}>{tr("settings.bot.api.asOwner")}</span> : null}
+                          {attempt.count > 1 ? <span style={factStyle}>{tr("settings.bot.api.merged", { count: attempt.count })}</span> : null}
                         </div>
                         {attempt.preview ? <div data-bot-api-attempt-preview="" style={{ ...text(12, MUTED), overflowWrap: "anywhere" }}>{attempt.preview}</div> : null}
                         {attempt.reason ? <div style={{ ...text(12, FAINT), overflowWrap: "anywhere" }}>{attempt.reason}</div> : null}

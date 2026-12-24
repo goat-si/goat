@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactNode } from "react";
+import { Children, Fragment, type CSSProperties, type HTMLAttributes, type ReactNode } from "react";
 import { CARD_SURFACE } from "../../cardSurface.ts";
 import { FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
 
@@ -111,26 +111,29 @@ function toneDotColor(tone: PillTone): string {
   }
 }
 
+/**
+ * A state as quiet text, with a dot when the state has a colour to show (DESIGN.md §2.3: no pill for a state). A failure
+ * also colours its words. data-* and aria attributes go to the outer element.
+ */
 export function StatusPill({
   label,
   tone = "muted",
   dot = false,
+  ...rest
 }: {
-  readonly label: string;
+  readonly label: ReactNode;
   readonly tone?: PillTone;
   readonly dot?: boolean;
-}) {
+} & Omit<HTMLAttributes<HTMLSpanElement>, "children" | "style">) {
   return (
     <span
+      {...rest}
       style={{
         display: "inline-flex",
         alignItems: "center",
         gap: 6,
-        backgroundColor: "var(--surface-code-well, var(--goat2-surface-muted, #F3F3F3))",
-        border: "1px solid var(--border-subtle, var(--goat2-border, #ECECEC))",
-        borderRadius: 999,
-        padding: "2px 9px",
-        ...text(12, tone === "danger" ? "var(--goat2-danger-text, var(--goat2-danger, #B42318))" : MUTED, 500),
+        ...text(12, tone === "danger" ? "var(--goat2-danger-text, var(--goat2-danger, #B42318))" : MUTED),
+        fontVariantNumeric: "tabular-nums",
         whiteSpace: "nowrap",
       }}
     >
@@ -148,6 +151,20 @@ export function StatusPill({
       )}
       {label}
     </span>
+  );
+}
+
+/** Facts beside each other on one line, a middle dot between them. */
+export function FactRow({ children }: { readonly children: ReactNode }) {
+  return (
+    <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+      {Children.toArray(children).map((child, index) => (
+        <Fragment key={index}>
+          {index > 0 ? <span aria-hidden="true" style={text(12, FAINT)}>·</span> : null}
+          {child}
+        </Fragment>
+      ))}
+    </div>
   );
 }
 

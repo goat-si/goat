@@ -223,16 +223,16 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
     const state = stateText(r, copy);
     const meta = r.state === "needs-you" ? (
       <HintTooltip label={state ?? undefined}>
-        <span className="bh-chip bh-row-meta" data-tone="ink" data-chrome-chip="bot-needs-you">
+        <span className="bh-row-meta" data-chrome-chip="bot-needs-you">
           <span role="img" aria-label={copy.needsYouDot} className="bh-dot" data-bot-needs-you-dot="" />
-          <span className="bh-chip-label">{state}</span>
+          <span className="bh-row-state">{state}</span>
         </span>
       </HintTooltip>
     ) : r.state === "working" ? (
       <HintTooltip label={state ?? undefined}>
-        <span className="bh-chip bh-row-meta" data-tone="ink" data-chrome-chip="bot-working" data-bot-status="">
+        <span className="bh-row-meta" data-chrome-chip="bot-working" data-bot-status="">
           <WorkingPulseIcon size={12} />
-          <span className="bh-chip-label">{state}</span>
+          <span className="bh-row-state">{state}</span>
         </span>
       </HintTooltip>
     ) : (

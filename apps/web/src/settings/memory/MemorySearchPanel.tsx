@@ -365,13 +365,7 @@ export function MemorySearchPanel({
                           {badgeText ? (
                             <span
                               data-memory-match-kind={matchKind}
-                              style={{
-                                backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-                                border: "1px solid var(--goat2-border, #ECECEC)",
-                                borderRadius: 999,
-                                padding: "0 6px",
-                                ...text(12, MUTED, 600),
-                              }}
+                              style={text(12, MUTED)}
                             >
                               {badgeText}
                             </span>

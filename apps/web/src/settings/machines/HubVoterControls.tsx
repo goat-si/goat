@@ -288,19 +288,9 @@ export function HubVoterSection({
                   <div style={{ alignItems: "center", display: "flex", gap: 8, flexWrap: "wrap" }}>
                     <span style={mText(13, 18, INK, 500)}>{entry.name}</span>
                     {entry.isHome ? (
-                      <HubBadge compact />
+                      <HubBadge />
                     ) : (
-                      <span
-                        style={{
-                          backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-                          borderRadius: 6,
-                          paddingBlock: 1,
-                          paddingInline: 7,
-                          ...mText(12, 16, MUTED, 500),
-                        }}
-                      >
-                        {webT("settings.machines.home.voterBadge")}
-                      </span>
+                      <span style={mText(12, 16, MUTED)}>{webT("settings.machines.home.voterBadge")}</span>
                     )}
                     <MachineAvailabilityBadge availability={entry.machine?.sample?.availability} />
                   </div>
@@ -505,17 +495,7 @@ export function HubVoterSection({
                   <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 2, minWidth: 0 }}>
                     <div style={{ alignItems: "center", display: "flex", gap: 8, flexWrap: "wrap" }}>
                       <span style={mText(13, 18, INK, 500)}>{entry.name}</span>
-                      <span
-                        style={{
-                          backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-                          borderRadius: 6,
-                          paddingBlock: 1,
-                          paddingInline: 7,
-                          ...mText(12, 16, MUTED, 500),
-                        }}
-                      >
-                        {webT("settings.machines.home.standbyBadge")}
-                      </span>
+                      <span style={mText(12, 16, MUTED)}>{webT("settings.machines.home.standbyBadge")}</span>
                       <MachineAvailabilityBadge availability={entry.machine?.sample?.availability} />
                     </div>
                     <div style={mText(12, 16, MUTED)}>

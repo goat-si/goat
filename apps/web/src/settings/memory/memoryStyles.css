@@ -316,11 +316,22 @@ html[data-motion-rest="true"] .memory-dream-spinner {
 .memory-external-name { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .memory-external-state {
   font-size: 12px;
-  color: var(--fg-secondary);
-  background: var(--surface-row-selected);
-  border-radius: 999px;
-  padding: 1px 8px;
+  color: var(--fg-muted);
+  align-items: center;
+  display: inline-flex;
+  gap: 6px;
 }
+.memory-external-state::before {
+  background: var(--fg-faint);
+  border-radius: 999px;
+  content: "";
+  height: 6px;
+  width: 6px;
+}
+.memory-external-state[data-state="ready"]::before { background: var(--goat2-status-ready); }
+.memory-external-state[data-state="missing"]::before { background: var(--goat2-status-warn); }
+.memory-external-state[data-state="error"] { color: var(--goat2-danger-text); }
+.memory-external-state[data-state="error"]::before { background: var(--goat2-danger); }
 .memory-external-path { font-family: var(--font-mono, ui-monospace, monospace); font-size: 12px; color: var(--fg-secondary); }
 .memory-external-meta { font-size: 12px; color: var(--fg-secondary); font-variant-numeric: tabular-nums; }
 .memory-external-actions { display: flex; gap: 8px; }
