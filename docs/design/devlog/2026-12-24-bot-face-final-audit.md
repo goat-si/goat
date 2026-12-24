@@ -84,6 +84,7 @@ Filled pictures of 720 frames differ from the first version by 605 of 23.7 milli
 |---|---|---|---|---|
 | Most points in a frame | 760 | 952 | 9,400 | 2,297 |
 | TypeScript engine, microseconds a frame | 5 | 20 | 23 | 29 |
+| Rust engine, frame_time on a Mac, middle and p95, microseconds | 4.5, 5.6 | | 23, 27 | 19, 26 |
 | Drawing in headless Chromium, 192 px, ms a frame | 0.18 | 0.17 | 0.74 | 0.26 |
 | Worker chunk, bytes gzip | | 24,395 | 24,378 | 24,633 |
 
