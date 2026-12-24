@@ -8,6 +8,10 @@
   --surface-sidebar: #F6F6F8;
   --surface-well: #FBFCFD;
   --surface-code-well: #F5F6F8;
+  --surface-page: #F1F2F4;
+  --surface-card: #FDFDFE;
+  --segment-track: #E0E4EB;
+  --segment-thumb: #FDFDFE;
   --surface-bevel-outer: #EFF1F5;
   --surface-bevel-inner: #FDFDFE;
   --surface-user-bubble: #EFF1F5;
@@ -16,6 +20,14 @@
   --surface-row-selected: #E0E4EB;
   --surface-popover: #FFFFFF;
   --well-radius: 14px;
+  /* Corner scale (DESIGN.md section 2.3). */
+  --radius-mark: 6px;
+  --radius-control: 10px;
+  --radius-row: 12px;
+  --radius-menu: 14px;
+  --radius-card: 16px;
+  --radius-bubble: 18px;
+  --radius-composer: 20px;
   --hairline-width: 1px;
   /* Window chrome scale: one bar height, button and icon size per tier (DESIGN.md section 8.2). */
   --chrome-topbar-h: 40px;
@@ -56,7 +68,9 @@
   --fg-secondary: #363E49;
   --fg-muted: #363E49;
   --fg-faint: #555E6B;
-  --signal-needs: #115EA6;
+  --signal-needs: #9A4708;
+  --signal-unread: #115EA6;
+  --fg-link: #115EA6;
   --signal-danger: #B51D2B;
   --signal-success: #0F6D43;
   --signal-warning: #9A4708;
@@ -200,6 +214,10 @@ html.dark {
   --surface-sidebar: #101013;
   --surface-well: #16171A;
   --surface-code-well: #101114;
+  --surface-page: #0B0B0D;
+  --surface-card: #24262C;
+  --segment-track: #1C1E23;
+  --segment-thumb: #363940;
   --surface-bevel-outer: #24262C;
   --surface-bevel-inner: #2B2E35;
   --surface-user-bubble: #24262C;
@@ -223,7 +241,9 @@ html.dark {
   --fg-secondary: #BCC2CF;
   --fg-muted: #BCC2CF;
   --fg-faint: #9BA3B3;
-  --signal-needs: #83C1FF;
+  --signal-needs: #FCD34D;
+  --signal-unread: #83C1FF;
+  --fg-link: #83C1FF;
   --signal-danger: #FF7B86;
   --signal-success: #6EE7B7;
   --signal-warning: #FCD34D;
