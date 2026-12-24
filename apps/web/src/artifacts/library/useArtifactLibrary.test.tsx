@@ -10,7 +10,7 @@ import { demoWorld } from "../../host/demoWorld.ts";
 import { FakeHost } from "../../host/fakeHost.ts";
 import type { FakeArtifacts } from "../../host/fakeArtifacts.ts";
 import { memoryStorage } from "../../host/outbox.ts";
-import { useArtifactsFeed } from "../api.ts";
+import { setArtifactArchived, useArtifactsFeed } from "../api.ts";
 import type { LibraryChoice } from "./libraryModel.ts";
 import { useArtifactLibrary, type ArtifactLibrary } from "./useArtifactLibrary.ts";
 
@@ -45,7 +45,7 @@ async function probe(seedAll: (store: FakeArtifacts) => void) {
   };
   cleanup = () => { act(() => root.unmount()); client.close(); };
   return {
-    seen, flush, store,
+    seen, flush, store, client,
     last: () => seen.at(-1)!,
     show: async (machines: readonly (MachineRef | null)[], choice: LibraryChoice = EVERYTHING) => { act(() => root.render(<Probe machines={machines} choice={choice} />)); await flush(); },
   };
@@ -68,6 +68,19 @@ it("offers a project in the archive when everything in it is archived", async ()
   h.store.command({ type: "artifact_set_archived", artifactId: artifact!.artifactId, archived: true }, "");
   await h.show([null], { ...EVERYTHING, view: "archived" });
   expect(h.last().counts?.projects.map((one) => [one.title, one.count, one.ids])).toEqual([["Web", 1, { local: "here" }]]);
+});
+
+it("keeps one project over two machines when everything in it is archived on one of them", async () => {
+  const h = await probe((store) => { seed(store, null, 2, "here"); seed(store, STUDIO, 1, "there"); });
+  const read = (machine?: MachineRef) => (h.store.command({ type: "artifact_query", ...(machine ? { machine } : {}) }, "") as unknown as { value: { artifactQuery: { items: { artifactId: string }[] } } }).value.artifactQuery.items;
+  h.store.command({ type: "artifact_set_archived", artifactId: read()[0]!.artifactId, archived: true }, "");
+  // The demo host answers for another machine after a delay of its own, so this one is archived through the client.
+  await h.show([null, STUDIO]);
+  await act(async () => { await setArtifactArchived(h.client, { machine: STUDIO, artifactId: h.last().rows.find((row) => row.machine !== null)!.artifact.artifactId }, true); });
+  // Without the machine its counts are let go, so they are read anew after the archive.
+  await h.show([null]);
+  await h.show([null, STUDIO], { ...EVERYTHING, view: "archived" });
+  expect(h.last().counts?.projects.map((one) => [one.title, one.count, one.ids])).toEqual([["Web", 2, { local: "here", "studio-node": "there" }]]);
 });
 
 it("keeps the pages it has read when a machine joins", async () => {

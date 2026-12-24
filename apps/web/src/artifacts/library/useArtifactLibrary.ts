@@ -10,6 +10,7 @@ import { libraryProjects, otherProjects, machineCountFilter, machineFilter, mach
 const PAGE = 40;
 const REMOTE_PAGE = 20;
 const NO_FILTER: ArtifactLibraryFilter = {};
+const ARCHIVED: ArtifactLibraryFilter = { view: "archived" };
 
 export interface LibraryTrouble {
   readonly machine: MachineRef | null;
@@ -52,8 +53,14 @@ export function useArtifactLibrary(
   const lists = useArtifactScopes(client, limited).scopes;
   // Which projects there are does not depend on the filters.
   const all = useArtifactFacets(client, served.map((machine) => ({ machine, filter: NO_FILTER })));
+  const archiving = served.filter((_, i) => all[i]?.facets?.byView.some((one) => one.value === "archived" && one.count > 0));
+  const archived = useArtifactFacets(client, archiving.map((machine) => ({ machine, filter: ARCHIVED })));
   const unfiltered = [
-    ...served.flatMap((machine, i) => { const facets = all[i]?.facets; return facets ? [{ machine, facets }] : []; }),
+    ...served.flatMap((machine, i) => {
+      const facets = all[i]?.facets;
+      const put = archived[archiving.indexOf(machine)];
+      return facets && put?.status !== "loading" ? [{ machine, facets: { ...facets, byProject: [...facets.byProject, ...put?.facets?.byProject ?? []] } }] : [];
+    }),
     ...limited.flatMap((machine) => { const list = lists[artifactsScopeKey(machine)]; return list ? [{ machine, facets: browseArtifacts(list.artifacts, NO_FILTER, "updated").facets }] : []; }),
   ];
   const projects = [...libraryProjects(unfiltered, projectTitle).values()];

@@ -7,7 +7,7 @@ import { useWebLocale, useWebT } from "../../i18n/index.ts";
 import { ArtifactKindIcon, ArtifactStarIcon } from "../ArtifactIcons.tsx";
 import { LibraryArchiveIcon, LibraryClockIcon, LibraryGridIcon } from "./LibraryIcons.tsx";
 import { kindName, purposeName } from "./libraryNames.ts";
-import { machineKey, type LibraryCounts } from "./libraryModel.ts";
+import { machineKey, sameProject, type LibraryCounts } from "./libraryModel.ts";
 import { setLibraryState, type LibraryState } from "./libraryState.ts";
 
 const SHORT = 6;
@@ -78,9 +78,9 @@ export function LibrarySidebar({ state, counts, machines }: LibrarySidebarProps)
   }));
   const counted = counts?.projects ?? [];
   const chosen = state.project;
-  const projects = (chosen === null || counted.some((one) => one.key === chosen.key) ? counted : [...counted, { ...chosen, count: 0 }]).map((project): Choice => ({
-    key: "project:" + project.key, label: project.title, count: project.count, pressed: chosen?.key === project.key,
-    choose: () => setLibraryState({ project: chosen?.key === project.key ? null : { key: project.key, title: project.title, ids: project.ids } }),
+  const projects = (chosen === null || counted.some((one) => sameProject(one, chosen)) ? counted : [...counted, { ...chosen, count: 0 }]).map((project): Choice => ({
+    key: "project:" + project.key, label: project.title, count: project.count, pressed: chosen !== null && sameProject(project, chosen),
+    choose: () => setLibraryState({ project: chosen !== null && sameProject(project, chosen) ? null : { key: project.key, title: project.title, ids: project.ids } }),
   }));
   const places = machines.length < 2 ? [] : machines.map((machine): Choice => {
     const key = machineKey(machine);

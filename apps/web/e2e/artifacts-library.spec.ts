@@ -145,6 +145,29 @@ test("what arrives while the person is further down waits at the top", async ({ 
   await expect(fresh).toHaveCount(0);
 });
 
+test("paging with the keyboard leaves what waits at the top and shows the item it goes to", async ({ page }) => {
+  await open(page);
+  await page.locator('[data-library-layout="list"]').click();
+  const items = page.locator(ITEMS);
+  await items.evaluate((el) => { el.scrollTop = 900; });
+  await page.waitForTimeout(150);
+  await page.locator(ROW).nth(12).focus();
+  const visible = await page.locator(ROW).nth(6).getAttribute("data-artifact-row");
+  await page.evaluate((artifactId) => {
+    const store = (window as unknown as { __goat2Fake: { artifactsStore: { command(frame: unknown, origin: string): unknown } } }).__goat2Fake.artifactsStore;
+    store.command({ type: "artifact_update", clientRequestId: "again", artifactId, expectedVersion: 1, text: "Newer" }, "");
+  }, visible);
+  const fresh = page.locator("[data-library-new]");
+  await expect(fresh).toContainText("1");
+  await page.keyboard.press("PageDown");
+  await expect(fresh).toContainText("1");
+  expect(await items.evaluate((el) => {
+    const list = el.getBoundingClientRect();
+    const row = document.activeElement!.closest("[data-library-item]")!.getBoundingClientRect();
+    return row.top >= list.top - 1 && row.bottom <= list.bottom + 1;
+  })).toBe(true);
+});
+
 test("a machine that never answers leaves the others usable and is named", async ({ page }) => {
   await open(page, "artifacts-fleet");
   await expect(page.locator("[data-library-trouble]")).toContainText("Grove", { timeout: 10_000 });

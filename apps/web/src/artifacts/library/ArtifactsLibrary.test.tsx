@@ -132,6 +132,20 @@ describe("the Artifacts page", () => {
     expect(document.activeElement?.closest("[data-artifact-row]")?.textContent).toContain("Report 002");
   });
 
+  it("still marks the chosen project once everything in it is archived", async () => {
+    const h = await open((store) => {
+      seedMany(store, 4);
+      const { items } = (store.command({ type: "artifact_query", projectId: "p0" }, "") as unknown as { value: { artifactQuery: { items: { artifactId: string }[] } } }).value.artifactQuery;
+      for (const { artifactId } of items) store.command({ type: "artifact_set_archived", artifactId, archived: true }, "");
+    });
+    // As it was chosen while it still had other artifacts.
+    act(() => setLibraryState({ view: "archived", project: { key: "Web", title: "Web", ids: { local: "p0" } } }));
+    await h.flush();
+    expect(h.rows()).toHaveLength(2);
+    const web = [...h.container.querySelectorAll('[data-library-choice^="project:"]')].filter((el) => el.textContent?.startsWith("Web"));
+    expect(web.map((el) => [el.querySelector(".library-choice-count")?.textContent, el.getAttribute("aria-pressed")])).toEqual([["2", "true"]]);
+  });
+
   it("deletes a selected artifact in the version it has by then", async () => {
     const h = await open((store) => seedMany(store, 2));
     act(() => h.find("[data-library-current] button")!.focus());

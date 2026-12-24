@@ -109,14 +109,14 @@ type CountedPart = { readonly machine: MachineRef | null; readonly facets: Artif
 
 /**
  * The projects of the machines, by key, each with its id on every machine that has it. The parts are counts without a
- * filter: under a filter one of two projects with the same title may be missing, and the other would take its key.
+ * filter, archived artifacts included: under a filter one of two projects with the same title may be missing, and the other would take its key.
  */
 export function libraryProjects(parts: readonly CountedPart[], projectTitle: ProjectTitle): ReadonlyMap<string, LibraryProject> {
   const projects = new Map<string, { key: string; title: string; ids: Record<string, string> }>();
   for (const { machine, facets } of parts) {
     const taken = new Set<string>();
     // By id, so a key stays the same project whichever has more artifacts.
-    for (const value of facets.byProject.map((one) => one.value).sort()) {
+    for (const value of [...new Set(facets.byProject.map((one) => one.value))].sort()) {
       // A project the page cannot name is no choice a person could make.
       const title = projectTitle(machine, value);
       if (title === null) continue;
@@ -131,7 +131,7 @@ export function libraryProjects(parts: readonly CountedPart[], projectTitle: Pro
   return projects;
 }
 
-/** The projects that counts under a filter have and the unfiltered ones do not: all their artifacts are archived. */
+/** The projects that counts under a filter have and the unfiltered ones do not: those outside a machine's largest. */
 export function otherProjects(parts: readonly CountedPart[], known: readonly LibraryProject[], projectTitle: ProjectTitle): readonly LibraryProject[] {
   return parts.flatMap(({ machine, facets }) => {
     const key = machineKey(machine);
@@ -142,9 +142,14 @@ export function otherProjects(parts: readonly CountedPart[], known: readonly Lib
   });
 }
 
+/** Whether both name one project of some machine. Keys can differ: they depend on the other projects known then. */
+export function sameProject(a: LibraryProject, b: LibraryProject): boolean {
+  return Object.entries(a.ids).some(([key, id]) => b.ids[key] === id);
+}
+
 /** The chosen project with its id on every machine: one chosen before a machine had counted names only some. */
 export function wholeProject(chosen: LibraryProject, projects: Iterable<LibraryProject>): LibraryProject {
-  for (const { ids } of projects) if (Object.keys(chosen.ids).some((key) => ids[key] === chosen.ids[key])) return { ...chosen, ids: { ...ids, ...chosen.ids } };
+  for (const project of projects) if (sameProject(chosen, project)) return { ...chosen, ids: { ...project.ids, ...chosen.ids } };
   return chosen;
 }
 
