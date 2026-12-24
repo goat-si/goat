@@ -272,12 +272,16 @@ Merged with `goat2` at `6e566d5b856a2eff1b0b6cdc97b5883adae3a36e`. New here:
 - Merged again with `goat2` at `6cf5b5f705` and `7d4c0c8129`. For the line budget these moved out of `goat2-host-core` unchanged:
   `stop_on_signals` to `goat2-host-service`, `cua_event_lines` to `goat2-host-screen`, `portable_fork_input` and
   `unoffered_model` to `goat2-host-ports`.
-- Memory keeps the person's own words from a chat with Google data, and still none of the answers.
+- Memory takes nothing from a chat with Google data, not even what the person said. A reply quotes the
+  answer, and an answer after a restart repeats the agent's question, so both would carry Google content.
 - Looking through an old thread no longer changes its `updatedAt`. It moved old chats to the top of
   every list, and a list from another machine skipped a thread between two pages.
 
 ## Audit log
 
+- Continuation, final diff (2026-12-25, another new reviewer, read only, at `843e3d0f3a`): FAIL, no P0 and
+  two P1, both from a change made after the last pass that let memory keep the person's words from a chat
+  with Google data. That change is taken back, and a test replies with a quoted answer.
 - Continuation, second closure check (2026-12-24, same reviewer, at `18c86a3640`): PASS, no P0 or P1.
   Fixed after it, from its P2 notes: the fragment and query names of an address count again, and quoted
   logins are dropped. Left as they are: a documentation server at an address such as `/google-api/docs`

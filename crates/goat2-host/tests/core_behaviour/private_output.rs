@@ -84,6 +84,20 @@ async fn finish(t: &T, dir: &std::path::Path, id: &ThreadId, answer: &str, said:
     .await;
 }
 
+/// Ends the running turn of a chat that holds Google Workspace data and checks that memory took nothing
+/// from it, not even what the person said: a quote or an accepted plan is the agent's text in the person's
+/// message. An ordinary chat ends after it, so the wait covers a digest that would have been written.
+async fn finish_marked(t: &T, dir: &std::path::Path, id: &ThreadId, answer: &str, said: &str) {
+    assert!(t.host.may_hold_workspace_data(id));
+    assert!(t.fake.finish_turn(id, answer));
+    eventually("idle", || !running(t, id)).await;
+    let words = format!("Always use control {}.", t.fake.calls().len());
+    let control = start_user_thread(t, &words.replace(' ', "-"), Some(&words)).await;
+    eventually("control running", || running(t, &control)).await;
+    finish(t, dir, &control, "Done.", words.trim_end_matches('.')).await;
+    assert!(!memory(dir).contains(said), "{said}");
+}
+
 async fn follow_up(t: &T, id: &ThreadId, key: &str, text: &str) {
     eventually("idle", || !running(t, id)).await;
     send(t, id, key, text, InputMode::Followup).await;
@@ -249,11 +263,16 @@ async fn an_answer_that_repeats_calendar_content_is_never_extracted() {
     eventually("running", || running(&t, &private)).await;
     use_tool(&t, &private, CALENDAR).await;
     let answer = "We decided to move the Falcon review: EVENT_CANARY.";
-    finish(&t, keep.path(), &private, answer, "short summaries").await;
+    finish_marked(&t, keep.path(), &private, answer, "short summaries").await;
 
     // A later run calls no tool, but its context still holds the events.
     follow_up(&t, &private, "again", "Always use bullet points.").await;
-    finish(&t, keep.path(), &private, answer, "bullet points").await;
+    finish_marked(&t, keep.path(), &private, answer, "bullet points").await;
+
+    // Reply puts the answer into the person's message.
+    let quote = "> The Falcon review policy is always QUOTE_CANARY.\n\nthanks";
+    follow_up(&t, &private, "quote", quote).await;
+    finish_marked(&t, keep.path(), &private, "Sure.", "QUOTE_CANARY").await;
     assert!(!memory(keep.path()).contains("EVENT_CANARY"));
 }
 
@@ -280,7 +299,7 @@ fn the_mark_holds_after_a_restart() {
             agree(&t).await;
             follow_up(&t, &id, "again", "Always use bullet points.").await;
             let answer = "We decided to move the Falcon review: EVENT_CANARY.";
-            finish(&t, &path, &id, answer, "bullet points").await;
+            finish_marked(&t, &path, &id, answer, "bullet points").await;
             assert!(!memory(&path).contains("EVENT_CANARY"));
         });
 }
@@ -395,7 +414,7 @@ async fn child_and_side_chat_first_turn_thread_send_carries_mark_to_recipient() 
         "Always use short bullet points.",
     )
     .await;
-    finish(
+    finish_marked(
         &t,
         keep.path(),
         &recipient_child,
@@ -477,7 +496,7 @@ async fn child_and_side_chat_first_turn_thread_send_carries_mark_to_recipient() 
         "Always use concise tables.",
     )
     .await;
-    finish(
+    finish_marked(
         &t,
         keep.path(),
         &recipient_side,
@@ -846,7 +865,7 @@ fn unreadable_mark_file_propagates_send_and_read_edges_after_recovery() {
 
             // Verify memory extraction after recovery: target & reader stay blocked; clean extracts.
             follow_up(&t, &target, "target-after", "Always use short bullets.").await;
-            finish(
+            finish_marked(
                 &t,
                 &path,
                 &target,
