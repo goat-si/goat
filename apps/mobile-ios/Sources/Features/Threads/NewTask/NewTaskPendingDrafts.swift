@@ -80,10 +80,10 @@ public struct NewTaskPendingDraft: Identifiable, Equatable, Sendable {
     /// in the outbox (RN commits its outbox synchronously before returning, so it has no equivalent state).
     public var statusLabel: String {
         switch state {
-        case .draft: return "Draft"
-        case .queuedForReconnect: return "Sends on reconnect"
-        case .uploadFailed: return "Upload failed"
-        case .unresolvedSubmission: return "Not sent"
+        case .draft: return GoatL10n.sourceText("Draft")
+        case .queuedForReconnect: return GoatL10n.sourceText("Sends on reconnect")
+        case .uploadFailed: return GoatL10n.sourceText("Upload failed")
+        case .unresolvedSubmission: return GoatL10n.sourceText("Not sent")
         }
     }
 
@@ -114,20 +114,20 @@ public struct NewTaskPendingDraft: Identifiable, Equatable, Sendable {
     }
 
     public var destructiveActionLabel: String? {
-        if canDiscard { return "Discard" }
-        if canDelete { return "Delete" }
+        if canDiscard { return GoatL10n.sourceText("Discard") }
+        if canDelete { return GoatL10n.sourceText("Delete") }
         return nil
     }
 
     public var destructiveAlertTitle: String? {
-        if canDiscard { return "Discard draft?" }
-        if canDelete { return "Delete pending task?" }
+        if canDiscard { return GoatL10n.sourceText("Discard draft?") }
+        if canDelete { return GoatL10n.sourceText("Delete pending task?") }
         return nil
     }
 
     public var destructiveAlertMessage: String? {
-        if canDiscard { return "“\(title)” will be removed." }
-        if canDelete { return "“\(title)” has not been sent yet and will be removed from the outbox." }
+        if canDiscard { return GoatL10n.sourceText("“\(title)” will be removed.") }
+        if canDelete { return GoatL10n.sourceText("“\(title)” has not been sent yet and will be removed from the outbox.") }
         return nil
     }
 

@@ -66,6 +66,8 @@ internal class ConnectAppsController(
     private var local = ConnectAppsLocal()
     /** Apps that were connected when their new sign-in started: only its end says that it is over. */
     private var wasConnected = emptySet<String>()
+    /** The signed-out account the sign-in at hand is for. Another one of the same app can stay signed out. */
+    private var signingIn: String? = null
     /** Apps the person agreed to for the sign-in at hand, each for one [AiRecipient.fingerprint]. Connecting again asks again. */
     private var agreed = emptyMap<String, String>()
     private var loadJob: Job? = null
@@ -136,7 +138,12 @@ internal class ConnectAppsController(
             is ConnectAppsLoad.Ready -> {
                 input = answer.input
                 // The computer finished a sign-in whose return never reached the app.
-                val done = local.connecting.filter { it !in wasConnected && hostView().app(it)?.state in setOf(ConnectAppState.CONNECTED, ConnectAppState.NEEDS_RECONSENT) }.toSet()
+                val host = hostView()
+                val done = local.connecting.filter { id ->
+                    val app = host.app(id)
+                    id !in wasConnected && app?.state in setOf(ConnectAppState.CONNECTED, ConnectAppState.NEEDS_RECONSENT) &&
+                        app?.accounts.orEmpty().none { it.id == signingIn && it.needsSignIn }
+                }.toSet()
                 agreed = agreed - done
                 local = local.copy(connecting = local.connecting - done, failed = local.failed - done, cancelled = local.cancelled - done)
                 show { it.copy(phase = ConnectAppsPhase.READY, failure = null) }
@@ -333,7 +340,7 @@ internal class ConnectAppsController(
             if (current.value.machineId != machine) return@run result
             val added = current.value.view.app(app.id)
             val id = added?.connectorId
-            if (added != null && id != null && added.action in setOf(ConnectAppAction.SIGN_IN, ConnectAppAction.SET_UP, ConnectAppAction.SIGN_IN_AGAIN)) {
+            if (added != null && id != null && !added.needsReauth && added.action in setOf(ConnectAppAction.SIGN_IN, ConnectAppAction.SET_UP, ConnectAppAction.SIGN_IN_AGAIN)) {
                 when (added.signInMode) {
                     ConnectSignInMode.GUIDED_CLIENT -> if (added.hasOwnClient) return@run beginSignIn(machine, added, id, agreementRecorded = connectorId != null) else openSetup(added)
                     ConnectSignInMode.ONE_TAP -> return@run beginSignIn(machine, added, id, agreementRecorded = connectorId != null)
@@ -385,7 +392,8 @@ internal class ConnectAppsController(
             turnAway(app)
             return ConnectAppsResult.NeedsConsent
         }
-        wasConnected = if (app.state == ConnectAppState.CONNECTED) wasConnected + app.id else wasConnected - app.id
+        signingIn = app.accounts.firstOrNull { it.needsSignIn }?.id
+        wasConnected = if (app.state == ConnectAppState.CONNECTED && !app.needsReauth) wasConnected + app.id else wasConnected - app.id
         // One browser, one sign-in: a new one takes the place of another that was left open.
         agreed = agreed - (local.connecting - app.id)
         local = ConnectAppsLocal(connecting = setOf(app.id), failed = local.failed - app.id, cancelled = local.cancelled - app.id)

@@ -32,25 +32,25 @@ public enum PullRequestIndicatorResolver {
         case .passing:
             return PullRequestIndicatorIcon(
                 symbolName: "checkmark.circle.fill",
-                accessibilityLabel: "Checks passing",
+                accessibilityLabel: GoatL10n.sourceText("Checks passing"),
                 tone: .online
             )
         case .failing:
             return PullRequestIndicatorIcon(
                 symbolName: "xmark.circle.fill",
-                accessibilityLabel: "Checks failing",
+                accessibilityLabel: GoatL10n.sourceText("Checks failing"),
                 tone: .danger
             )
         case .pending:
             return PullRequestIndicatorIcon(
                 symbolName: "clock.fill",
-                accessibilityLabel: "Checks pending",
+                accessibilityLabel: GoatL10n.sourceText("Checks pending"),
                 tone: .warning
             )
         case .cancelled:
             return PullRequestIndicatorIcon(
                 symbolName: "minus.circle.fill",
-                accessibilityLabel: "Checks cancelled",
+                accessibilityLabel: GoatL10n.sourceText("Checks cancelled"),
                 tone: .muted
             )
         }
@@ -64,26 +64,26 @@ public enum PullRequestIndicatorResolver {
         case .approved:
             return PullRequestIndicatorIcon(
                 symbolName: "checkmark.bubble.fill",
-                accessibilityLabel: "Approved",
+                accessibilityLabel: GoatL10n.sourceText("Approved"),
                 tone: .online
             )
         case .changesRequested:
             return PullRequestIndicatorIcon(
                 symbolName: "exclamationmark.bubble.fill",
-                accessibilityLabel: "Changes requested",
+                accessibilityLabel: GoatL10n.sourceText("Changes requested"),
                 tone: .danger
             )
         case .reviewRequired:
             return PullRequestIndicatorIcon(
                 symbolName: "eye",
-                accessibilityLabel: viewerReviewRequested ? "Your review requested" : "Review required",
+                accessibilityLabel: viewerReviewRequested ? GoatL10n.sourceText("Your review requested") : GoatL10n.sourceText("Review required"),
                 tone: .warning
             )
         case .none:
             guard viewerReviewRequested else { return nil }
             return PullRequestIndicatorIcon(
                 symbolName: "eye",
-                accessibilityLabel: "Your review requested",
+                accessibilityLabel: GoatL10n.sourceText("Your review requested"),
                 tone: .warning
             )
         }
@@ -143,14 +143,14 @@ public struct PullRequestListRowView: View {
 
     private var rowAccessibilityLabel: String {
         var parts: [String] = [
-            "\(entry.changeRequestSingular.capitalized) \(entry.number)",
+            "\(ForgeText.term(entry.changeRequestSingular).localizedCapitalized) \(entry.number)",
             entry.title,
-            entry.isDraft ? "Draft" : entry.state.rawValue,
+            (entry.isDraft ? .draft : entry.state).localizedWord,
         ]
         if entry.state == .open && !entry.isDraft && entry.mergeability == .conflicting {
-            parts.append("has conflicts")
+            parts.append(GoatL10n.sourceText("has conflicts"))
         }
-        parts.append("by \(entry.author?.login ?? "unknown author")")
+        parts.append(entry.author.map { GoatL10n.sourceText("by \($0.login)") } ?? GoatL10n.sourceText("by unknown author"))
         if let review = reviewIndicator {
             parts.append(review.accessibilityLabel)
         }
@@ -158,7 +158,7 @@ public struct PullRequestListRowView: View {
             parts.append(checks.accessibilityLabel)
         }
         if let stack = entry.stack {
-            parts.append("stack \(stack.position) of \(stack.total)")
+            parts.append(GoatL10n.sourceText("stack \(stack.position) of \(stack.total)"))
         }
         if !entry.labels.isEmpty {
             parts.append(entry.labels.map(\.name).joined(separator: ", "))
@@ -207,7 +207,7 @@ public struct PullRequestListRowView: View {
             contextMenuItems
         }
         .accessibilityLabel(rowAccessibilityLabel)
-        .accessibilityHint("Double tap to open. Touch and hold for quick actions.")
+        .accessibilityHint(GoatL10n.sourceText("Double tap to open. Touch and hold for quick actions."))
     }
 
     private var metadataHeaderLine: some View {
@@ -319,7 +319,7 @@ public struct PullRequestListRowView: View {
                 Button {
                     onRequestReview()
                 } label: {
-                    Label("Request review", systemImage: "person.badge.plus")
+                    Label(GoatL10n.sourceText("Request review"), systemImage: "person.badge.plus")
                 }
 
                 let isDraftState = entry.isDraft || entry.state == .draft
@@ -327,7 +327,7 @@ public struct PullRequestListRowView: View {
                     onRequestMutation(isDraftState ? .ready : .draft)
                 } label: {
                     Label(
-                        isDraftState ? "Mark ready for review" : "Convert to draft",
+                        isDraftState ? GoatL10n.sourceText("Mark ready for review") : GoatL10n.sourceText("Convert to draft"),
                         systemImage: "pencil"
                     )
                 }
@@ -350,14 +350,14 @@ public struct PullRequestListRowView: View {
 
         if let shareURL = URL(string: entry.url) {
             ShareLink(item: shareURL) {
-                Label("Share…", systemImage: "square.and.arrow.up")
+                Label(GoatL10n.sourceText("Share…"), systemImage: "square.and.arrow.up")
             }
         }
 
         Button {
             PullRequestClipboardHelper.copy(entry.url)
         } label: {
-            Label("Copy link", systemImage: "link")
+            Label(GoatL10n.sourceText("Copy link"), systemImage: "link")
         }
 
         if let externalURL = URL(string: entry.url) {
@@ -382,8 +382,9 @@ public struct PullRequestListErrorsBannerView: View {
     }
 
     private var title: String {
-        let noun = messages.count == 1 ? "error" : "errors"
-        return "\(messages.count) \(noun) loading pull requests"
+        messages.count == 1
+            ? GoatL10n.sourceText("1 error loading pull requests")
+            : GoatL10n.sourceText("\(messages.count) errors loading pull requests")
     }
 
     public var body: some View {
@@ -409,7 +410,8 @@ public struct PullRequestListErrorsBannerView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(GoatPlainChromeButtonStyle())
-            .accessibilityLabel("\(title). \(isExpanded ? "Hide" : "Show") details")
+            .accessibilityLabel(title)
+            .accessibilityValue(isExpanded ? GoatL10n.sourceText("Expanded") : GoatL10n.sourceText("Collapsed"))
 
             if isExpanded {
                 Text(messages.joined(separator: "\n"))

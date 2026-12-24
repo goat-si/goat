@@ -2,6 +2,7 @@
 <resources>
     <string name="b26_inbox_loading">Загрузка запроса с %1$s…</string>
     <string name="b26_inbox_failed">Не удалось загрузить запрос с %1$s.</string>
+    <string name="b28_inbox_closed">Этот запрос уже закрыт.</string>
     <string name="b26_inbox_owner_only">Ответьте в GOAT на %1$s.</string>
     <string name="b26_inbox_open_thread">Здесь нельзя ответить на этот запрос. Откройте его ветку, чтобы продолжить.</string>
     <string name="b26_work_count">Задач: %1$d</string>

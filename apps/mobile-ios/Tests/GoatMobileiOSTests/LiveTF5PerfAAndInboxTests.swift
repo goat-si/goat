@@ -949,7 +949,7 @@ final class LiveTF5PerfAAndInboxTests: XCTestCase {
         let approval = try XCTUnwrap(snapshot.inboxItems.first(where: { $0.id == "open-approval-always" }))
         XCTAssertTrue(approval.canOperate)
         XCTAssertEqual(approval.approval?.externalSendWarning, "Sends outside your workspace")
-        XCTAssertEqual(approval.approval?.options.map(\.decision), [.accept, .acceptAlways, .decline])
+        XCTAssertEqual(approval.approval?.options.map(\.decision), [.accept, .decline], "the host refuses acceptAlways for an approval")
 
         let truncated = try XCTUnwrap(snapshot.inboxItems.first(where: { $0.id == "truncated-decision" }))
         XCTAssertFalse(truncated.canOperate, "Wire-truncated (`truncated: true`) inbox items must disable inline operation")

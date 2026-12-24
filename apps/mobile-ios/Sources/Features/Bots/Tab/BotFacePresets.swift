@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 
-/// Generated from packages/bot-face/src/shapes.ts (SHAPES, COLORS, faceFromId).
+/// Generated from packages/bot-face/src/shapes.ts (SHAPES).
 /// Idle eyes follow MobileBotFacePreset.tsx memberStateEyes default pills.
 public struct BotFacePreset: Identifiable, Sendable, Equatable {
     public let id: String
@@ -11,11 +11,6 @@ public struct BotFacePreset: Identifiable, Sendable, Equatable {
     public let leftEyeY: Double
     public let rightEyeX: Double
     public let rightEyeY: Double
-}
-
-public struct BotFaceColor: Identifiable, Sendable, Equatable {
-    public let id: String
-    public let hex: String
 }
 
 public enum BotFacePresets {
@@ -38,51 +33,9 @@ public enum BotFacePresets {
         BotFacePreset(id: "ghost", accessibilityLabel: "Ghost", body: "M20.00 11.20 C27.40 11.20 33.10 16.95 33.10 24.55 L33.10 34.60 C33.10 36.90 30.75 38.30 28.85 37.05 C27.55 36.20 26.25 36.20 24.95 37.15 C23.55 38.15 21.85 38.15 20.45 37.15 C20.15 36.95 19.85 36.95 19.55 37.15 C18.15 38.15 16.45 38.15 15.05 37.15 C13.75 36.20 12.45 36.20 11.15 37.05 C9.25 38.30 6.90 36.90 6.90 34.60 L6.90 24.55 C6.90 16.95 12.60 11.20 20.00 11.20 Z", leftEyeX: 13.8, leftEyeY: 20.5, rightEyeX: 23, rightEyeY: 20.5),
     ]
 
-    public static let colors: [BotFaceColor] = [
-        BotFaceColor(id: "zinc", hex: "#18181B"),
-        BotFaceColor(id: "slate", hex: "#5F6672"),
-        BotFaceColor(id: "stone", hex: "#8C8279"),
-        BotFaceColor(id: "clay", hex: "#B4644A"),
-        BotFaceColor(id: "ember", hex: "#E9782F"),
-        BotFaceColor(id: "wheat", hex: "#D6A23F"),
-        BotFaceColor(id: "moss", hex: "#5C9A57"),
-        BotFaceColor(id: "glacier", hex: "#3E9DA0"),
-        BotFaceColor(id: "goat", hex: "#1B4ED8"),
-        BotFaceColor(id: "dusk", hex: "#7259D6"),
-        BotFaceColor(id: "heather", hex: "#BE5A97"),
-    ]
-
-    /// FNV-1a over UTF-16, matching faceFromId in packages/bot-face/src/shapes.ts.
-    public static func face(from id: String) -> (shapeIndex: Int, colorHex: String) {
-        var hash: UInt32 = 2_166_136_261
-        for unit in id.utf16 {
-            hash = (hash ^ UInt32(unit)) &* 16_777_619
-        }
-        let shapeCount = UInt32(shapes.count)
-        let colorCount = UInt32(max(colors.count, 1))
-        let shapeIndex = Int(hash % shapeCount)
-        let colorIndex = Int((hash / shapeCount) % colorCount)
-        return (shapeIndex, colors[colorIndex].hex)
-    }
-
+    /// The parts of a stored bot color. One that cannot be read is zinc.
     public static func rgb(hex: String) -> (red: Double, green: Double, blue: Double) {
-        var digits = hex
-        if digits.hasPrefix("#") {
-            digits.removeFirst()
-        }
-        if digits.count == 3 {
-            digits = digits.reduce(into: "") { result, character in
-                result.append(character)
-                result.append(character)
-            }
-        }
-        guard digits.count == 6, let value = UInt32(digits, radix: 16) else {
-            return (0.094, 0.094, 0.106)
-        }
-        return (
-            Double((value >> 16) & 0xFF) / 255,
-            Double((value >> 8) & 0xFF) / 255,
-            Double(value & 0xFF) / 255
-        )
+        let value = UInt32(BotPalette.resolve(hex).hex.dropFirst(), radix: 16) ?? 0
+        return (Double((value >> 16) & 0xFF) / 255, Double((value >> 8) & 0xFF) / 255, Double(value & 0xFF) / 255)
     }
 }

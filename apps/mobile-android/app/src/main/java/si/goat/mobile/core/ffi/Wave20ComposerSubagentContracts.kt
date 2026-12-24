@@ -122,6 +122,11 @@ data class RustTurnThreadItemInput(
     val outputOmitted: Boolean,
     val targetThreadId: String? = null,
     val title: String? = null,
+    val targetModel: String? = null,
+    val targetProviderInstanceId: String? = null,
+    val targetMachineName: String? = null,
+    val targetMachineNodeId: String? = null,
+    val launchedVia: String? = null,
 )
 
 data class RustTurnThreadTarget(
@@ -141,6 +146,8 @@ data class RustTurnThreadTarget(
     val targetIsBot: Boolean = false,
     /** The latest message the run sent there, on one line. */
     val messagePreview: String? = null,
+    val modelLabel: String? = null,
+    val providerLabel: String? = null,
 )
 
 data class RustKnownMachineEntry(

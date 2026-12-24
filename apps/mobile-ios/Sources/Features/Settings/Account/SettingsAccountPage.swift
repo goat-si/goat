@@ -86,19 +86,19 @@ public struct SettingsAccountPage: View {
                     .listRowBackground(palette.card.color)
                 } header: {
                     sectionHeader(
-                        GoatL10n.isKoreanLocale(effectiveLocale) ? "계정 삭제 복구" : "Deletion recovery"
+                        GoatL10n.sourceText("Deletion recovery", ko: "계정 삭제 복구", locale: effectiveLocale)
                     )
                 }
             }
             if let deleted = model.deletedNotice {
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Account deleted")
+                        Text(GoatL10n.sourceText("Account deleted"))
                             .font(.body.weight(.semibold))
                             .foregroundStyle(palette.foreground.color)
                         Text(deleted.meshStillBound
-                             ? "Your cloud account was deleted, but this mesh is still locally bound. Use Finish unbinding mesh below."
-                             : "Your GOAT Cloud account and relay entitlement have been deleted.")
+                             ? GoatL10n.sourceText("Your cloud account was deleted, but this mesh is still locally bound. Use Finish unbinding mesh below.")
+                             : GoatL10n.sourceText("Your GOAT Cloud account and relay entitlement have been deleted."))
                             .font(.subheadline)
                             .foregroundStyle(palette.foregroundMuted.color)
                             .fixedSize(horizontal: false, vertical: true)
@@ -371,8 +371,8 @@ public struct SettingsAccountPage: View {
                                     .foregroundStyle(palette.danger.color)
                                     .frame(width: 24)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("Delete account").font(.body.weight(.semibold)).foregroundStyle(palette.danger.color)
-                                    Text("Permanently delete your GOAT Cloud account, relay access, and bindings.")
+                                    Text(GoatL10n.sourceText("Delete account")).font(.body.weight(.semibold)).foregroundStyle(palette.danger.color)
+                                    Text(GoatL10n.sourceText("Permanently delete your GOAT Cloud account, relay access, and bindings."))
                                         .font(.caption)
                                         .foregroundStyle(palette.foregroundMuted.color)
                                         .fixedSize(horizontal: false, vertical: true)
@@ -386,11 +386,11 @@ public struct SettingsAccountPage: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(model.refreshDisabled)
-                        .accessibilityLabel("Delete account")
+                        .accessibilityLabel(GoatL10n.sourceText("Delete account"))
                         .listRowBackground(palette.card.color)
                     }
                 } header: {
-                    sectionHeader("Danger zone")
+                    sectionHeader(GoatL10n.sourceText("Danger zone"))
                 }
             }
         }

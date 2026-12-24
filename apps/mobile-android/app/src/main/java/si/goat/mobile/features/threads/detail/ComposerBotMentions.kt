@@ -1,9 +1,9 @@
 package si.goat.mobile.features.threads.detail
 
 import java.util.Locale
+import si.goat.mobile.core.ffi.DirectCrossThreadUniFfi
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.WorkspaceSnapshot
-import si.goat.mobile.features.bots.chat.KoreanAddressParticles
 import si.goat.mobile.features.threads.agents.MentionKind
 import si.goat.mobile.features.threads.agents.MentionQuery
 
@@ -26,10 +26,11 @@ internal fun mentionableBots(workspace: WorkspaceSnapshot, environmentId: String
 internal fun botMentionSection(query: MentionQuery, bots: List<ComposerBotMention>): ComposerPopoverSection? {
     if (bots.isEmpty() || (query.kind != null && query.kind != MentionKind.BOT)) return null
     val words = query.text.trim().lowercase(Locale.ROOT)
-    fun matching(typed: String) = bots.filter {
-        typed.isEmpty() || it.bot.name.lowercase(Locale.ROOT).contains(typed) || it.purpose.lowercase(Locale.ROOT).contains(typed)
-    }
-    val rows = matching(words).ifEmpty { KoreanAddressParticles.strip(words)?.let(::matching).orEmpty() }.take(MAX_BOT_ROWS).map { mention ->
+    val rows = bots.filter { mention ->
+        words.isEmpty() || mention.bot.name.lowercase(Locale.ROOT).contains(words) || mention.purpose.lowercase(Locale.ROOT).contains(words) ||
+            DirectCrossThreadUniFfi.botMentionAliases(words, mention.bot.name, mention.bot.botId).any { it.lowercase(Locale.ROOT).contains(words) }
+    }.take(MAX_BOT_ROWS).map { mention ->
+        val record = DirectCrossThreadUniFfi.botChatContextRecord(mention.bot.botId, mention.bot.name, mention.threadId)
         ComposerPopoverRow(
             id = "bot:${mention.bot.botId}",
             title = mention.bot.name,
@@ -38,11 +39,11 @@ internal fun botMentionSection(query: MentionQuery, bots: List<ComposerBotMentio
             icon = ComposerPopoverIcon.THREAD,
             bot = mention.bot,
             contextRecord = ComposerContextWireRecord.Thread(
-                mentionId = ComposerContextWireCodec.safeMentionId("thr", mention.threadId),
-                threadId = mention.threadId,
-                title = mention.bot.name,
-                botId = mention.bot.botId,
-                botName = mention.bot.name,
+                mentionId = ComposerContextWireCodec.safeMentionId("thr", record.primaryId),
+                threadId = record.primaryId,
+                title = record.label,
+                botId = record.botId,
+                botName = record.botName,
             ),
         )
     }

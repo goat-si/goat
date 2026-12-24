@@ -90,10 +90,13 @@ final class BotCrossThreadUXTests: XCTestCase {
         XCTAssertEqual(relabeled.sent, merged[0].sent, "a copy keeps what was sent")
     }
 
-    func testPreviewsAreOneCleanLine() {
-        XCTAssertEqual(CrossThreadText.messagePreview("  Ship it\r\n\tnow\u{2028}please  "), "Ship it now please")
-        XCTAssertNil(CrossThreadText.messagePreview(" \n\t"))
-        let long = CrossThreadText.messagePreview(String(repeating: "가", count: 400))
+    func testPreviewsAreOneCleanLine() throws {
+        func messagePreview(_ text: String) throws -> String? {
+            try card(send(["threadId": "thr_a", "messagePreview": text])).sent?.messagePreview
+        }
+        XCTAssertEqual(try messagePreview("  Ship it\r\n\tnow\u{2028}please  "), "Ship it now please")
+        XCTAssertNil(try messagePreview(" \n\t"))
+        let long = try messagePreview(String(repeating: "가", count: 400))
         XCTAssertEqual(long?.unicodeScalars.count, 160)
         XCTAssertEqual(long?.last, "…")
         XCTAssertEqual(CrossThreadText.preview("""
@@ -438,8 +441,7 @@ final class BotCrossThreadUXTests: XCTestCase {
         XCTAssertEqual(read("@GOAT한테".decomposedStringWithCanonicalMapping), .bot(target: goat, text: ""))
         XCTAssertEqual(read("@친구에게 안녕"), .bot(target: .init(botID: "env::friendto", name: "친구에게"), text: "안녕"), "a bot's own name wins")
         XCTAssertEqual(read("@친구한테 안녕"), .bot(target: .init(botID: "env::friend", name: "친구"), text: "안녕"))
-        // "From GOAT" addresses nobody, and neither does a name no bot has.
-        XCTAssertEqual(read("@GOAT에게서 받은 파일"), .unknown(handle: "@GOAT에게서"))
+        XCTAssertEqual(read("@GOAT에게서 받은 파일"), .none, "from GOAT, not to it")
         XCTAssertEqual(read("@유령에게 안녕"), .unknown(handle: "@유령에게"))
         XCTAssertEqual(read("@Ops에게 안녕"), .none, "this chat's own bot")
     }

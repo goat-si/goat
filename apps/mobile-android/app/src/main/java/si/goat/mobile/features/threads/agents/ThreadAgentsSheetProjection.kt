@@ -106,7 +106,7 @@ fun projectThreadAgentsSheetSections(
     //    iterate chronological oldest-first so newer updates win while retaining earliest `startedAtMs`).
     val chronologicalItems = snapshot?.items.orEmpty().asReversed()
     for (item in chronologicalItems) {
-        for (target in item.threadCardTargets) {
+        for (target in item.crossThreadCall?.targets.orEmpty()) {
             if (target.childKind != ThreadChildKind.SUBAGENT) continue
             val parsedTarget = HostScopedThreadId.parse(target.threadId, "")
             val rawTargetId = parsedTarget.threadId.takeIf { it.isNotEmpty() } ?: continue

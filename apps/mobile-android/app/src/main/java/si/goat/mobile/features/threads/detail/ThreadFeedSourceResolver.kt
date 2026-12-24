@@ -164,7 +164,7 @@ object ThreadFeedSourceResolver {
                     isUsageLimit = call.isUsageLimit,
                     inlineAppItemId = item.id.takeIf { item.hasInlineApp },
                     inlineAppRevision = item.revision,
-                    threadCardTargets = item.threadCardTargets,
+                    crossThreadCall = item.crossThreadCall,
                     wasInterrupted = item.wasInterrupted,
                     isStreaming = kind == ThreadFeedItemKind.REASONING && lifecycle == ThreadFeedLifecycle.IN_PROGRESS,
                 )))

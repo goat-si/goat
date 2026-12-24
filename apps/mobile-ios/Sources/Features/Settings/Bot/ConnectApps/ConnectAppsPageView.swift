@@ -46,7 +46,7 @@ struct ConnectAppsPageView: View {
             facts(app)
             if app.action == .reviewAccess, let tools = app.connector.map({ model.toolsToAllow($0.id) }), !tools.isEmpty { ConnectAppsToolList(tools: tools) }
             if let approval = approval(app) { SettingsConnectorApprovalRow(model: model, approval: approval) }
-            if app.state == .needsSignIn { ConnectAppsBodyText(text: t(.signedOutHint)) }
+            if app.asksToSignIn, app.state != .connecting { ConnectAppsBodyText(text: t(.signedOutHint)) }
             if app.isInstalled, !app.isChannel {
                 ConnectAppsBodyText(text: ConnectAppsText.removeOnComputer.format(language, computer))
             }
@@ -147,7 +147,7 @@ struct ConnectAppsPageView: View {
                 // An app that is closed now can still hold an older sign-in, and that one must be able to end.
                 let isSignedInButClosed = connector.isSignedIn && (app.isUnavailable || app.note == .aiChanged)
                 if app.hostState == .connected || app.action == .confirmAI || isSignedInButClosed, app.signInMode != .unavailable {
-                    if model.canSignIn(connector.id) { quiet(.actionSignInAgain) { leaveAnd { Task { await model.signIn(to: connector.id) } } } }
+                    if app.action != .signInAgain, model.canSignIn(connector.id) { quiet(.actionSignInAgain) { leaveAnd { Task { await model.signIn(to: connector.id) } } } }
                     quiet(.signOut) { asksToSignOut = true }
                 }
                 if connector.enabled, app.state != .pendingApproval, connector.onboardingState != "failed" {
