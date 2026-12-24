@@ -107,6 +107,7 @@ async fn a_stop_ends_the_wait_for_the_launcher() {
         while !waits.exists() {
             // discipline-allow: test-wall-clock upper limit of a poll for the launcher's own sign that it runs
             assert!(Instant::now() < until, "the launcher never started");
+            // discipline-allow: test-fixed-sleep pause between two polls, bounded by the deadline above
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         stop.send(true).unwrap();

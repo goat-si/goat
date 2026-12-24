@@ -60,6 +60,7 @@ async fn until(what: &str, is_so: impl Fn() -> bool) {
     while !is_so() {
         // discipline-allow: test-wall-clock upper limit of a poll for a sign from the child
         assert!(Instant::now() < limit, "{what}");
+        // discipline-allow: test-fixed-sleep pause between two polls, bounded by the deadline above
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }

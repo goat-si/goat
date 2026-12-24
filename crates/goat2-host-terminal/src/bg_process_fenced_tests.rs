@@ -74,6 +74,7 @@ async fn a_stop_of_the_thread_reaches_a_process_that_waits_for_the_launcher() {
                     std::time::Instant::now() < until,
                     "the launcher never started"
                 );
+                // discipline-allow: test-fixed-sleep pause between two polls, bounded by the deadline above
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
             if everything {
