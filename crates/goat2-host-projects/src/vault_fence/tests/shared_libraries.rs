@@ -10,6 +10,7 @@ use goat2_engine_api::vault_fence::{FencedCommand, HostFence, UnfencedStart};
 use super::super::binary::Format;
 use super::super::keeper::Keeper;
 use super::super::libraries::{Binaries, System};
+use super::super::loader_cache::Cache;
 use super::super::programs::Kind;
 use super::super::{ProgramRefusal, SessionInput, VaultFence};
 use super::binaries::Binary;
@@ -268,8 +269,11 @@ fn a_program_gives_way_to_a_work_folder_in_its_homebrew() {
     };
     let plan = policy_of(&fence, &input).plan().unwrap();
     assert!(!plan.protects(&work.join("main.rs")));
+    // Without the folders of this machine, where the administrator can have put one that counts.
+    let path = std::env::join_paths([host.home.join("bin")]).unwrap();
     for fence in [&fence, &host.fence()] {
-        let refused = ask(fence, Path::new("node")).unwrap_err();
+        let answer = fence.unfenced_start(Path::new("node"), &[], Some(&path));
+        let refused = answer.unwrap_err();
         assert!(!fence.programs.keep().contains(&host.home.join("lib")));
         assert!(
             matches!(
@@ -436,6 +440,8 @@ fn folders_and_loaders_of_linux() {
         own: vec!["/usr/lib".into()],
         folders: vec!["/usr/lib".into()],
         has_cached: |_| false,
+        cache: Cache::default(),
+        preload: None,
     };
     let host = Host::new();
     let fence = host.fence();
@@ -470,6 +476,14 @@ fn folders_and_loaders_of_linux() {
     for folder in [&first, &host.home.join("app/lib")] {
         assert!(parts.keep.contains(folder), "{:?}", parts.keep);
     }
+    // A link in one of them leads to a file that agents could make.
+    link(&first.join("liba.so"), &host.home.join("later/liba.so"));
+    let refused = judge(&binary, &[], &system).unwrap_err();
+    assert!(
+        reason(&refused).contains("looks for a library"),
+        "{refused}"
+    );
+    std::fs::remove_file(first.join("liba.so")).unwrap();
     // One that agents need, and one that they could make.
     let refused = judge(&binary, &["first"], &system).unwrap_err();
     assert!(
@@ -626,7 +640,12 @@ fn a_module_of_the_python_of_aws_must_load_nothing_that_agents_can_change() {
     native(&inside, &[]);
     native(&base.join("bin/python3.13"), &[&inside]);
     // aws starts no other program that lies there.
-    native(&base.join("bin/other"), &[&openssl]);
+    Binary {
+        needed: &[openssl.to_str().unwrap()],
+        interpreter: Some("/lib/ld-linux.so.2"),
+        ..Binary::default()
+    }
+    .write(&base.join("bin/other"));
     let environment = host.home.join("tools/awscli");
     let line = format!(
         "home = {}
@@ -654,23 +673,28 @@ include-system-site-packages = false
     for name in [".aws/config", ".aws/credentials", ".aws/cli/alias"] {
         file(&host.home.join(name), "");
     }
-    let module = |library: &Path| {
+    let module = |library: &Path, interpreter: Option<&str>| {
         Binary {
             needed: &[library.to_str().unwrap()],
             is_library: true,
+            interpreter,
             ..Binary::default()
         }
         .write(&modules.join("lib-dynload/_ssl.so"));
     };
-    module(&inside);
+    module(&inside, None);
     let fence = on(&host, &["bin"]);
     ask(&fence, Path::new("aws")).unwrap();
-    module(&openssl);
-    let refused = ask(&fence, Path::new("aws")).unwrap_err();
-    assert!(
-        reason(&refused).contains("a module in its installation"),
-        "{refused}"
-    );
+    // On Linux a library can have a loader too, and Python loads it all the same.
+    for interpreter in [None, Some("/lib/ld-linux.so.2")] {
+        module(&openssl, interpreter);
+        let refused =
+            ask(&fence, Path::new("aws")).expect_err(&format!("with the loader {interpreter:?}"));
+        assert!(
+            reason(&refused).contains("a module in its installation"),
+            "{refused}"
+        );
+    }
 }
 
 /// A small program and its library, made by the compiler of this machine.

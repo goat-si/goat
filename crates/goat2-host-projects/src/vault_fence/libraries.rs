@@ -5,9 +5,10 @@
 //! it lists. Libraries of the system are in a cache and not on the disk. Older versions of macOS look in /usr/local/lib and
 //! /Library/Frameworks for what is missing.
 //!
-//! Linux: a name with a slash is a path. Another one is looked for in the folders that the file lists, then in those of
-//! the system. A folder can have subfolders for newer processors, which come first, so what can be put anywhere in a folder
-//! counts, and not only at one name.
+//! Linux: a name with a slash is a path. Another one is looked for in the folders that the file lists, then in the cache of
+//! glibc ([super::loader_cache]), then in the folders of the system. A folder can have subfolders for newer processors,
+//! which come first, so what can be put anywhere in a folder counts, and not only at one name. A library for another
+//! processor is passed over. What /etc/ld.so.preload names is loaded into every program.
 //!
 //! Nothing here decides what is allowed. That does whoever asks, for each [Place].
 //!
@@ -21,6 +22,7 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use super::binary::{self, Format, Image};
+use super::loader_cache::{Cache, Cached};
 use super::reach::Disk;
 
 /// Most libraries of one program, each counted once per list of folders it is looked for in.
@@ -62,6 +64,10 @@ pub(super) struct System {
     pub(super) folders: Vec<PathBuf>,
     /// Whether the system has this library although it is not on the disk.
     pub(super) has_cached: fn(&Path) -> bool,
+    /// The cache of glibc. It can name libraries outside the folders above.
+    pub(super) cache: Cache,
+    /// The file with the libraries that glibc loads into every program.
+    pub(super) preload: Option<PathBuf>,
 }
 
 impl System {
@@ -75,6 +81,8 @@ impl System {
                     own: all(&["/usr/lib", "/System/Library", "/System/iOSSupport"]),
                     folders: Vec::new(),
                     has_cached,
+                    cache: Cache::default(),
+                    preload: None,
                 }
             } else {
                 System {
@@ -89,6 +97,8 @@ impl System {
                     ]),
                     folders: folders_of_linux(Path::new("/etc")),
                     has_cached,
+                    cache: Cache::at("/etc/ld.so.cache"),
+                    preload: Some("/etc/ld.so.preload".into()),
                 }
             }
         });
@@ -97,6 +107,25 @@ impl System {
 
     fn is_own(&self, path: &Path) -> bool {
         self.own.iter().any(|folder| path.starts_with(folder)) && !climbs(path)
+    }
+
+    /// The names in the file for every program. They are separated by white space or colons, and `#` starts a comment.
+    fn preloaded(&self) -> Result<Vec<PathBuf>, &'static str> {
+        let Some(file) = &self.preload else {
+            return Ok(Vec::new());
+        };
+        let text = match std::fs::read_to_string(file) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(_) => return Err(UNREADABLE),
+        };
+        let names = (text.lines())
+            .flat_map(|line| line.split('#').next())
+            .flat_map(|line| line.split(|one: char| one == ':' || one.is_ascii_whitespace()));
+        Ok(names
+            .filter(|name| !name.is_empty())
+            .map(PathBuf::from)
+            .collect())
     }
 }
 
@@ -178,7 +207,7 @@ fn matching(pattern: &Path) -> Vec<PathBuf> {
 
 /// A file and everything that changes with what is in it. Nobody but the administrator can set the time of change back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct FileState {
+pub(super) struct FileState {
     device: u64,
     file: u64,
     size: u64,
@@ -186,7 +215,7 @@ struct FileState {
 }
 
 impl FileState {
-    fn of(meta: &std::fs::Metadata) -> Option<Self> {
+    pub(super) fn of(meta: &std::fs::Metadata) -> Option<Self> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
@@ -204,7 +233,7 @@ impl FileState {
         }
     }
 
-    fn is_settled(&self) -> bool {
+    pub(super) fn is_settled(&self) -> bool {
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
         let changed = u64::try_from(self.changed.0).map(Duration::from_secs);
         matches!((now, changed), (Ok(now), Ok(changed)) if now > changed + SETTLED)
@@ -274,8 +303,14 @@ pub(super) fn follow(
     };
     let program = real(program)?;
     let start = real(start)?;
+    let cached = system.cache.read().map_err(|error| {
+        tracing::debug!(%error, "the cache of the loader cannot be read");
+        UNREADABLE
+    })?;
     let mut walk = Walk {
         system,
+        follows_system: (cached.folders.iter()).any(|folder| !system.is_own(folder)),
+        cached,
         binaries,
         disk,
         folder: program.parent().unwrap_or(&program).to_path_buf(),
@@ -300,6 +335,14 @@ pub(super) fn follow(
             inherited = walk.lists(image, &program, &inherited)?.1;
         }
     }
+    if start == program {
+        for image in walk.images(&program)?.iter().filter(is_ours) {
+            let (folders, passed_on) = walk.lists(image, &program, &inherited)?;
+            for name in system.preloaded()? {
+                walk.elf(&name, &program, image, &folders, &passed_on)?;
+            }
+        }
+    }
     let mut seen = HashSet::new();
     walk.found.push((start, inherited));
     while let Some((path, inherited)) = walk.found.pop() {
@@ -314,7 +357,7 @@ pub(super) fn follow(
             for name in &image.needed {
                 match image.format {
                     Format::MachO => walk.macho(name, &path, &folders, &passed_on)?,
-                    Format::Elf => walk.elf(name, &path, &folders, &passed_on)?,
+                    Format::Elf => walk.elf(name, &path, image, &folders, &passed_on)?,
                 }
             }
         }
@@ -324,6 +367,9 @@ pub(super) fn follow(
 
 struct Walk<'a> {
     system: &'a System,
+    cached: Arc<Cached>,
+    /// The cache names a library outside the folders of the system, and then one of the system can load it.
+    follows_system: bool,
     binaries: &'a Binaries,
     disk: &'a Disk,
     /// The real folder of the program.
@@ -476,61 +522,104 @@ impl Walk<'_> {
         &mut self,
         name: &Path,
         path: &Path,
+        image: &Image,
         folders: &[PathBuf],
         passed_on: &Folders,
     ) -> Result<(), &'static str> {
+        let processor = image.processor;
         if name.as_os_str().as_encoded_bytes().contains(&b'/') {
             let library = self.expand(Format::Elf, name, path)?;
-            if !self.disk.has(&library) {
-                return (self.judge)(Place::Missing(&library));
-            }
-            return self.load_elf(library, passed_on);
+            return self.load_elf(&library, processor, passed_on).map(drop);
         }
         for folder in folders {
-            (self.judge)(Place::Folder(folder))?;
-            let found = in_folder(folder, name);
-            if !found.is_empty() {
-                return (found.into_iter()).try_for_each(|found| self.load_elf(found, passed_on));
+            if self.search(
+                &|path| Place::Folder(path),
+                folder,
+                name,
+                processor,
+                passed_on,
+            )? {
+                return Ok(());
             }
+        }
+        // What the cache names comes next, and the administrator can have written the cache long ago. So the folders of the
+        // system count too.
+        for library in self.cached.clone().named(name) {
+            self.load_elf(library, processor, passed_on)?;
         }
         let of_system = self.loader_folder.iter().chain(&self.system.folders);
         for folder in of_system.cloned().collect::<Vec<_>>() {
-            (self.judge)(Place::SystemFolder(&folder))?;
-            let found = in_folder(&folder, name);
-            if !found.is_empty() {
-                return (found.into_iter()).try_for_each(|found| self.load_elf(found, passed_on));
+            if self.search(
+                &|path| Place::SystemFolder(path),
+                &folder,
+                name,
+                processor,
+                passed_on,
+            )? {
+                return Ok(());
             }
         }
         Ok(())
     }
 
-    fn load_elf(&mut self, library: PathBuf, passed_on: &Folders) -> Result<(), &'static str> {
-        if !self.asked.insert((library.clone(), passed_on.clone())) {
-            return Ok(());
+    /// Look for `name` in a folder and its subfolders for newer processors. Whether the loader looks no further then.
+    fn search(
+        &mut self,
+        place: &dyn for<'p> Fn(&'p Path) -> Place<'p>,
+        folder: &Path,
+        name: &Path,
+        processor: (u8, u16),
+        passed_on: &Folders,
+    ) -> Result<bool, &'static str> {
+        (self.judge)(place(folder))?;
+        let newer = folder.join("glibc-hwcaps");
+        let entries = std::fs::read_dir(&newer).into_iter().flatten().flatten();
+        let subfolders: Vec<PathBuf> = entries.map(|entry| entry.path()).collect();
+        // A link stays with the folder, but not what it leads to.
+        for link in subfolders.iter().chain([&newer]) {
+            if link.is_symlink() {
+                (self.judge)(place(link))?;
+            }
         }
-        (self.judge)(Place::Library(&library))?;
-        let real = self
-            .disk
-            .look_up(&library)
-            .map_err(|_| UNREADABLE)?
-            .real
-            .clone();
-        // What a library of the system needs is the system's too, unless this program lists folders for it.
-        if !(passed_on.is_empty() && self.system.is_own(&real)) {
-            self.found.push((library, passed_on.clone()));
+        // Also a link that leads nowhere yet.
+        let is_there = |library: &PathBuf| library.symlink_metadata().is_ok();
+        let libraries = subfolders.iter().map(|subfolder| subfolder.join(name));
+        for library in libraries.filter(is_there) {
+            // This processor may not be new enough for it.
+            self.load_elf(&library, processor, passed_on)?;
         }
-        Ok(())
+        let library = folder.join(name);
+        Ok(is_there(&library) && self.load_elf(&library, processor, passed_on)?)
     }
-}
 
-/// The files called `name` in a folder that a loader for ELF may take.
-fn in_folder(folder: &Path, name: &Path) -> Vec<PathBuf> {
-    let newer = std::fs::read_dir(folder.join("glibc-hwcaps"));
-    (newer.into_iter().flatten().flatten())
-        .map(|entry| entry.path().join(name))
-        .chain([folder.join(name)])
-        .filter(|path| path.exists())
-        .collect()
+    /// The loader takes this file, unless it is for another processor. Whether it does.
+    fn load_elf(
+        &mut self,
+        library: &Path,
+        processor: (u8, u16),
+        passed_on: &Folders,
+    ) -> Result<bool, &'static str> {
+        if !self.disk.has(library) {
+            return (self.judge)(Place::Missing(library)).map(|()| false);
+        }
+        let is_new = (self.asked).insert((library.to_path_buf(), passed_on.clone()));
+        if is_new {
+            // Also one that is passed over, because whoever can change it can make it fit.
+            (self.judge)(Place::Library(library))?;
+        }
+        let is_other = |image: &Image| image.format == Format::Elf && image.processor != processor;
+        if self.images(library)?.iter().any(is_other) {
+            return Ok(false);
+        }
+        // What a library of the system needs is the system's too, unless this program lists folders for it or the cache
+        // names something else.
+        let real = &self.disk.look_up(library).map_err(|_| UNREADABLE)?.real;
+        let is_system = passed_on.is_empty() && !self.follows_system && self.system.is_own(real);
+        if is_new && !is_system {
+            self.found.push((library.to_path_buf(), passed_on.clone()));
+        }
+        Ok(true)
+    }
 }
 
 /// Where older versions of macOS look for a library that is not at its place.

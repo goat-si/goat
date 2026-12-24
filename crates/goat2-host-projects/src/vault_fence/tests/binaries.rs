@@ -14,8 +14,12 @@ pub struct Binary<'a> {
     pub rpaths: &'a [&'a str],
     /// DT_RUNPATH.
     pub runpaths: &'a [&'a str],
-    /// For macOS. Elsewhere a library is a file without a loader.
+    /// On Linux a library can have a loader too.
     pub is_library: bool,
+    /// For Linux: another kind of processor than this machine's.
+    pub is_for_another_processor: bool,
+    /// DT_AUDIT.
+    pub audits: &'a [&'a str],
     /// The loader of a program for Linux.
     pub interpreter: Option<&'a str>,
 }
@@ -74,6 +78,13 @@ impl Binary<'_> {
         if !self.runpaths.is_empty() {
             add(29, &self.runpaths.join(":"));
         }
+        if !self.audits.is_empty() {
+            add(0x6fff_fefc, &self.audits.join(":"));
+        }
+        if self.interpreter.is_some() && !self.is_library {
+            // As the linker marks a program that can lie at any address.
+            entries.push((0x6fff_fffb, 0x0800_0000));
+        }
         let segments = 2 + usize::from(self.interpreter.is_some());
         let start = HEADER + segments * SEGMENT;
         // Another address than in the file, as in real ones.
@@ -95,6 +106,11 @@ impl Binary<'_> {
             183
         } else {
             62
+        };
+        let machine = if self.is_for_another_processor {
+            8
+        } else {
+            machine
         };
         for half in [3u16, machine] {
             out.extend(half.to_le_bytes());

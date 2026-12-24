@@ -11,7 +11,7 @@
 //!   starts without the fence. `homes` does the same for the homes of accounts, and `list` is the file for both.
 //! - `tools` does it for `aws` and `op`, whose settings and installation have to stay unchanged as well.
 //! - `keeper` collects what one program needs unchanged, with the packages of Homebrew. `libraries` finds the libraries that a
-//!   program loads, and `binary` reads their names.
+//!   program loads, `binary` reads their names, and `loader_cache` reads the cache in which Linux finds them.
 //! - `eligibility` answers for one session, and later says whether its fence holds.
 //! - `running` lists what runs behind the fence, for as long as this process lives.
 //!
@@ -25,6 +25,7 @@ mod homes;
 mod keeper;
 mod libraries;
 mod list;
+mod loader_cache;
 mod machine;
 mod policy;
 mod programs;

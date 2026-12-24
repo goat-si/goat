@@ -4,6 +4,7 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use super::super::binary::{self, Format};
+use super::super::loader_cache;
 use super::super::tests::binaries::{Binary, LOAD, LOAD_WEAK, RPATH, macho, universal};
 use super::super::tests::link;
 use super::*;
@@ -74,6 +75,58 @@ fn the_dynamic_section_is_read() {
     assert!(names_nothing[0].needed.is_empty() && names_nothing[0].interpreter.is_none());
 }
 
+/// As the linker writes it for a build that sets no folder.
+#[test]
+fn an_empty_list_of_folders_is_no_folder() {
+    let binary = Binary {
+        rpaths: &["/one"],
+        runpaths: &[""],
+        ..Binary::default()
+    };
+    let images = binary::read(&mut Cursor::new(binary.elf())).unwrap();
+    assert_eq!(images[0].runpaths, Some(Vec::new()));
+}
+
+/// What the loader itself is asked to load first is a list.
+#[test]
+fn each_audit_library_counts() {
+    let binary = Binary {
+        audits: &["/x/liba.so", "", "libb.so"],
+        ..Binary::default()
+    };
+    assert_eq!(needed(binary.elf()), ["/x/liba.so", "libb.so"]);
+}
+
+/// Some libraries of Linux have a loader and can be started, such as libcap.
+#[test]
+fn a_library_can_be_a_program_too() {
+    for (is_library, interpreter, expected) in [
+        (true, Some("/lib/ld.so"), (true, true)),
+        (false, Some("/lib/ld.so"), (true, false)),
+        (true, None, (false, true)),
+    ] {
+        let binary = Binary {
+            is_library,
+            interpreter,
+            ..Binary::default()
+        };
+        let image = &binary::read(&mut Cursor::new(binary.elf())).unwrap()[0];
+        assert_eq!((image.is_program, image.is_library), expected, "{binary:?}");
+    }
+    // One that lies at a fixed address.
+    for (interpreter, expected) in [(Some("/lib/ld.so"), false), (None, true)] {
+        let mut bytes = Binary {
+            interpreter,
+            is_library: true,
+            ..Binary::default()
+        }
+        .elf();
+        bytes[16] = 2;
+        let images = binary::read(&mut Cursor::new(bytes)).unwrap();
+        assert_eq!(images[0].is_library, expected, "{interpreter:?}");
+    }
+}
+
 /// Whatever is in it, a file gives an answer or an error, and in good time.
 #[test]
 fn a_broken_file_is_an_error_and_never_a_panic() {
@@ -135,6 +188,8 @@ impl Scratch {
             own: vec![root.join("system")],
             folders: vec![root.join("system"), root.join("more")],
             has_cached: |path| path.ends_with("cached"),
+            cache: Cache::default(),
+            preload: None,
         };
         Self {
             _dir: dir,
@@ -397,6 +452,152 @@ fn a_library_of_the_system_needs_no_look_when_the_program_lists_no_folder() {
     assert_eq!(all.places("tool").unwrap(), ["~system", "+system/libs.so"]);
 }
 
+/// Of a machine that can run programs for two processors, for example.
+#[test]
+fn a_library_for_another_processor_is_passed_over() {
+    let all = Scratch::new(Format::Elf);
+    let tool = Binary {
+        needed: &["liba.so", "libs.so"],
+        rpaths: &["$ORIGIN/first", "$ORIGIN/lib"],
+        ..Binary::default()
+    };
+    all.write("tool", &tool);
+    let other = Binary {
+        is_for_another_processor: true,
+        ..Binary::default()
+    };
+    all.write("first/liba.so", &other);
+    all.write("lib/liba.so", &Binary::default());
+    all.write("system/libs.so", &other);
+    all.write("more/libs.so", &Binary::default());
+    let found = all.places("tool").unwrap();
+    for expected in [
+        // It can be made to fit.
+        "+first/liba.so",
+        "+lib/liba.so",
+        "+system/libs.so",
+        "+more/libs.so",
+    ] {
+        assert!(
+            found.contains(&expected.to_owned()),
+            "{expected}: {found:?}"
+        );
+    }
+}
+
+/// The administrator listed a folder, and `ldconfig` puts what is in it before the libraries of the system.
+#[test]
+fn what_the_cache_names_counts_also_for_libraries_of_the_system() {
+    let mut all = Scratch::new(Format::Elf);
+    let tool = Binary {
+        needed: &["libs.so"],
+        ..Binary::default()
+    };
+    all.write("tool", &tool);
+    let of_system = Binary {
+        needed: &["libz.so"],
+        ..Binary::default()
+    };
+    all.write("system/libs.so", &of_system);
+    all.write("system/libz.so", &Binary::default());
+    all.write("listed/libz.so", &Binary::default());
+    let named = [
+        ("libs.so", all.at("system/libs.so")),
+        ("libz.so", all.at("listed/libz.so")),
+        ("libz.so", all.at("system/libz.so")),
+        ("libs.so", all.at("listed/libs.so")),
+    ];
+    let named: Vec<_> = (named.iter())
+        .map(|(name, path)| (*name, &**path))
+        .collect();
+    let cache = all.root.join("cache");
+    std::fs::write(&cache, loader_cache::tests::bytes_of(&named)).unwrap();
+    all.system.cache = Cache::at(&cache);
+    let found = all.places("tool").unwrap();
+    // The second one was removed, and glibc takes it again when it is back.
+    for expected in ["+listed/libz.so", "-listed/libs.so"] {
+        assert!(
+            found.contains(&expected.to_owned()),
+            "{expected}: {found:?}"
+        );
+    }
+    std::fs::write(&cache, "of another form").unwrap();
+    assert_eq!(all.places("tool"), Err(UNREADABLE));
+}
+
+/// What a folder holds stays, but a link in it can lead to a place where something can be made.
+#[test]
+fn links_in_a_folder_that_lead_out_of_it_count() {
+    let all = Scratch::new(Format::Elf);
+    let tool = Binary {
+        needed: &["liba.so"],
+        rpaths: &["$ORIGIN/first", "$ORIGIN/second", "$ORIGIN/lib"],
+        ..Binary::default()
+    };
+    all.write("tool", &tool);
+    all.write("lib/liba.so", &Binary::default());
+    std::fs::create_dir_all(all.root.join("open")).unwrap();
+    link(
+        &all.root.join("first/liba.so"),
+        &all.root.join("open/not-yet"),
+    );
+    link(
+        &all.root.join("second/glibc-hwcaps/x86-64-v3"),
+        &all.root.join("open"),
+    );
+    assert_eq!(
+        all.places("tool").unwrap(),
+        [
+            "/first",
+            "-first/liba.so",
+            "/second",
+            "/second/glibc-hwcaps/x86-64-v3",
+            "/lib",
+            "+lib/liba.so"
+        ]
+    );
+}
+
+/// This machine's processor may not be new enough for what is in a subfolder.
+#[test]
+fn a_library_for_newer_processors_does_not_end_the_search() {
+    let all = Scratch::new(Format::Elf);
+    let tool = Binary {
+        needed: &["liba.so"],
+        rpaths: &["$ORIGIN/first", "$ORIGIN/lib"],
+        ..Binary::default()
+    };
+    all.write("tool", &tool);
+    all.write("first/glibc-hwcaps/x86-64-v9/liba.so", &Binary::default());
+    all.write("lib/liba.so", &Binary::default());
+    let found = all.places("tool").unwrap();
+    assert!(found.contains(&"+lib/liba.so".to_owned()), "{found:?}");
+}
+
+#[test]
+fn what_is_loaded_into_every_program_counts() {
+    let mut all = Scratch::new(Format::Elf);
+    all.write("tool", &Binary::default());
+    for name in ["own/liba.so", "own/libb.so", "system/libc.so"] {
+        all.write(name, &Binary::default());
+    }
+    let preload = all.root.join("preload");
+    all.system.preload = Some(preload.clone());
+    assert!(all.places("tool").unwrap().is_empty());
+    let text = format!(
+        "# /not
+{}:libc.so	{} # /not
+",
+        all.at("own/liba.so"),
+        all.at("own/libb.so")
+    );
+    std::fs::write(&preload, text).unwrap();
+    assert_eq!(
+        all.places("tool").unwrap(),
+        ["+own/liba.so", "~system", "+system/libc.so", "+own/libb.so"]
+    );
+}
+
 #[test]
 fn musl_passes_every_list_on() {
     for (loader, passes_on) in [
@@ -550,7 +751,18 @@ fn what_a_file_names_is_remembered_only_while_the_file_is_the_same() {
             ..Binary::default()
         },
     );
-    // The same size, and the time of its content set back.
+    // The same size, and the time of its content set back. Linux counts the time of change in steps of some milliseconds.
+    // Nothing is remembered before [SETTLED] has passed, so a later change never falls in the same step.
+    let changed = || FileState::of(&path.metadata().unwrap()).unwrap().changed;
+    for _ in 0..1000 {
+        if changed() != state.changed {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+    }
+    assert_ne!(changed(), state.changed);
     let file = std::fs::File::options().write(true).open(&path).unwrap();
     file.set_modified(modified).unwrap();
     assert_eq!(path.metadata().unwrap().len(), state.size);

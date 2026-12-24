@@ -137,8 +137,12 @@ Unfinished code for the engine start, the agent listener and the crash dump prot
   with the real launcher passed.
 - macOS with the protection of shared libraries, on `13f5d61d48` and the test fix that follows it: Clippy for the four fence
   crates, 299 library tests of `goat2-host-projects`, the tests of `goat2-host-kit` and `goat2-engine-api`, the library,
-  launcher and `vault_fence_stdio` tests of `goat2-sandbox`, and four tests with the real launcher passed. NOT RUN on Linux
-  yet.
+  launcher and `vault_fence_stdio` tests of `goat2-sandbox`, and four tests with the real launcher passed.
+- Linux 6.12 x86_64, glibc 2.39, the same code: the four fence crates and the four tests with the real launcher passed after
+  seven differences from the loader of glibc were fixed, among them `/etc/ld.so.cache` and `/etc/ld.so.preload`, which GOAT
+  did not read. For 474 programs and libraries of that machine GOAT now knows every library that the real loader takes, and
+  refuses 17 of them. In six layouts a fenced program could not make a protected program load another library. NOT RUN:
+  aarch64, musl, glibc before 2.37, a real Homebrew or `aws` on Linux.
 
 Failing tests that are not from this work:
 
@@ -188,6 +192,9 @@ Open:
   agents. Elsewhere the libraries that a program names are found and protected, or the program is refused. Limits: libraries
   a program opens by a name in its code outside Homebrew, and an optional module that is missing and that an agent puts in a
   `node_modules` folder further up. While the setting is on, `brew install` fails for fenced agents.
+- [x] **Two limits of the library protection on Linux.** When `/etc/ld.so.conf` lists a folder of the user, an agent can add a
+  library there that counts after the administrator's next `ldconfig`. And a provider that bun installs together with
+  `sharp` is refused, because a folder that `sharp` lists does not exist and an agent could make it.
 - [ ] Programs that a fenced agent leaves running in the background are not known to GOAT. They cannot change what was
   recorded before, and they can change what is installed or recorded later.
 - [x] **The settings of the accounts choose what is protected.** With the setting on, GOAT reads the provider accounts before it

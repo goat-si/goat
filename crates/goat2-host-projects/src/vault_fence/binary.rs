@@ -33,8 +33,12 @@ pub(super) struct Image {
     pub(super) runpaths: Option<Vec<PathBuf>>,
     /// The loader of an ELF program.
     pub(super) interpreter: Option<PathBuf>,
-    /// It is a program, and no library.
+    /// The system can start it.
     pub(super) is_program: bool,
+    /// Another program can load it. On Linux one file can be both: a library with a loader of its own, such as libcap.
+    pub(super) is_library: bool,
+    /// Class and processor of an ELF file. Its loader passes over a library for another one and looks further.
+    pub(super) processor: (u8, u16),
     /// Folders in which dyld looks for every library of a program first, from its LC_DYLD_ENVIRONMENT.
     pub(super) first: Vec<PathBuf>,
 }
@@ -48,6 +52,8 @@ impl Image {
             runpaths: None,
             interpreter: None,
             is_program: false,
+            is_library: true,
+            processor: (0, 0),
             first: Vec::new(),
         }
     }
@@ -123,7 +129,7 @@ fn text(bytes: &[u8]) -> io::Result<PathBuf> {
     Ok(path_of(&bytes[..end]))
 }
 
-fn path_of(bytes: &[u8]) -> PathBuf {
+pub(super) fn path_of(bytes: &[u8]) -> PathBuf {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
@@ -172,6 +178,7 @@ fn macho(file: &mut (impl Read + Seek), start: u64) -> io::Result<Option<Image>>
     let commands = bytes_at(file, after, size.into())?;
     let mut image = Image::new(Format::MachO);
     image.is_program = header.word(12)? == 2;
+    image.is_library = !image.is_program;
     let mut at = 0usize;
     for _ in 0..count {
         let table = Table(&commands);
@@ -228,6 +235,7 @@ fn elf(file: &mut (impl Read + Seek)) -> io::Result<Option<Image>> {
         (header.word(28)?.into(), header.half(42)?, header.half(44)?)
     };
     let mut image = Image::new(Format::Elf);
+    image.processor = (kind[0], header.half(18)?);
     if count == 0 {
         return Ok(Some(image));
     }
@@ -257,6 +265,9 @@ fn elf(file: &mut (impl Read + Seek)) -> io::Result<Option<Image>> {
             _ => {}
         }
     }
+    // Only a file with a loader counts as a program and no library: one of type ET_EXEC, or one with the flag below.
+    let has_loader = image.interpreter.is_some();
+    image.is_library = !has_loader || header.half(16)? != 2;
     let Some([offset, _, size]) = dynamic else {
         return Ok(Some(image));
     };
@@ -275,6 +286,8 @@ fn elf(file: &mut (impl Read + Seek)) -> io::Result<Option<Image>> {
             0 => break,
             5 => strings = Some(value),
             10 => strings_size = value,
+            // DT_FLAGS_1 with DF_1_PIE. glibc does not load such a file as a library.
+            0x6fff_fffb if has_loader && value & 0x0800_0000 != 0 => image.is_library = false,
             // DT_NEEDED, DT_RPATH, DT_RUNPATH, DT_DEPAUDIT, DT_AUDIT, DT_AUXILIARY and DT_FILTER.
             1 | 15 | 29 | 0x6fff_fefb | 0x6fff_fefc | 0x7fff_fffd | 0x7fff_ffff => {
                 names.push((tag, value));
@@ -304,10 +317,19 @@ fn elf(file: &mut (impl Read + Seek)) -> io::Result<Option<Image>> {
                 .as_encoded_bytes()
                 .split(|byte| *byte == b':')
         };
-        let folders = || all().map(path_of).collect::<Vec<_>>();
+        // An empty list is no list, and an empty name in one is the working folder.
+        let folders = || match name.as_os_str().is_empty() {
+            true => Vec::new(),
+            false => all().map(path_of).collect::<Vec<_>>(),
+        };
         match tag {
             15 => image.rpaths = folders(),
             29 => image.runpaths = Some(folders()),
+            // The lists of audit libraries.
+            0x6fff_fefb | 0x6fff_fefc => {
+                let names = all().filter(|name| !name.is_empty());
+                image.needed.extend(names.map(path_of));
+            }
             _ => image.needed.push(name),
         }
     }

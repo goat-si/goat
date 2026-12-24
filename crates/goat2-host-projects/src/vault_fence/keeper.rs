@@ -245,29 +245,29 @@ pub(super) fn check_module(
     if images.is_empty() {
         return Ok(());
     }
-    let runs = match (images.iter().any(|image| image.is_program), &parts.runs) {
-        (true, _) if !parts.starts_programs => return Ok(()),
-        (false, Some(runs)) => runs,
-        _ => module,
-    };
-    follow(
-        System::of_this_machine(),
-        binaries,
-        &fixed.disk(),
-        runs,
-        module,
-        &mut |place| {
-            let is_open = match place {
-                Place::Library(path) | Place::Loader(path) => fixed.lets_change(path),
-                Place::Missing(path) | Place::Folder(path) | Place::SystemFolder(path) => {
-                    fixed.lets_appear(path)
-                }
-            };
-            if is_open {
-                tracing::debug!(?module, ?place, "a library stands in the way");
-                return Err(OPEN);
+    let mut judge = |place: Place<'_>| {
+        let is_open = match place {
+            Place::Library(path) | Place::Loader(path) => fixed.lets_change(path),
+            Place::Missing(path) | Place::Folder(path) | Place::SystemFolder(path) => {
+                fixed.lets_appear(path)
             }
-            Ok(())
-        },
-    )
+        };
+        if is_open {
+            tracing::debug!(?module, ?place, "a library stands in the way");
+            return Err(OPEN);
+        }
+        Ok(())
+    };
+    let mut check = |runs: &Path| {
+        let system = System::of_this_machine();
+        follow(system, binaries, &fixed.disk(), runs, module, &mut judge)
+    };
+    // A file for Linux can be both, and then it finds its libraries in two ways.
+    if parts.starts_programs && images.iter().any(|image| image.is_program) {
+        check(module)?;
+    }
+    if images.iter().any(|image| image.is_library) {
+        check(parts.runs.as_deref().unwrap_or(module))?;
+    }
+    Ok(())
 }
