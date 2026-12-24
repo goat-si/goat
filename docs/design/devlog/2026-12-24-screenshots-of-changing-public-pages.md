@@ -37,14 +37,19 @@ as `https://trygoat.ai/ko/`. A page that shows a secret is still masked or refus
 - **The whole inline run is read**, also after something was removed, blanked or hidden, once with its hidden parts and
   once as it is seen, and again after a style or class write that may join noted blocks. New attribute values are judged
   as text, as a stylesheet can show them.
-- **Nothing is judged once the tab hid something.** A frame that masks text or a field that may hold a value, or did so at
-  any time since the helper was installed, takes the path of the base: changes are masked before the freeze and refuse
-  after it. A change that cannot be judged and a field or frame that comes or goes count as well. Main refuses noted
-  changes of one frame when another hides something, was not read, is not shown or navigated. No rule recognises a
-  password or a card code that a page copies into plain text, and comparing values always misses a variant (review
-  round 2). An empty field in a closed dialog and `<input type="hidden">` do not count.
-- **Before the decision, a change is masked and noted.** The mask is dropped only when the page turns out to hide nothing,
-  and the note is judged then.
+- **The rule, and what it gives up.** The base refuses every text change, whatever it shows, and it shows the same text
+  once the page stands still. A page may tick only if some of those changes are let through. So the measure is not "what
+  the base refuses" but "what the base would mask on a page that stands still": a change that would be masked at rest, or
+  that is part of such a secret, is refused. A page that hides nothing and writes a password into plain text that no rule
+  recognises is accepted, as it is a moment later on the base.
+- **Nothing is judged once the tab hid something.** Changes are then masked before the freeze and refuse after it, as on
+  the base. This lasts for the capture. It starts with masked text, a masked field that may hold a value, a field that
+  held a value when the helper first saw it and is gone, emptied or hidden when main decides, a change that cannot be
+  judged, and a field or frame that comes or goes. Main refuses noted changes of one frame when another hides something,
+  was not read, is not shown or navigated. Comparing changes with masked values was tried and dropped, as it always misses
+  a variant (review round 2). An empty field in a closed dialog and `<input type="hidden">` do not count.
+- **Before main has decided, nothing is judged.** Text that changes between the install and the decision is masked and
+  counts as hiding something. This costs captures of pages that change many times a second.
 - **Partly typed secrets.** A page that types a secret shows most of it before a rule matches. At the end of a text, and in
   and after each word that could be part of a secret, main asks the shared ruleset whether the text would go on into one.
   It tries a few endings, completes card numbers of 15 to 19 digits, and looks for the start of filled secrets. There is no
@@ -61,19 +66,24 @@ as `https://trygoat.ai/ko/`. A page that shows a secret is still masked or refus
   does not use it. It does get the new `plain` list of `decideFrame`: a hidden empty field that is harmless in sight too
   stays shown when it comes into view, where it was masked until the next decision before.
 
-## Verification (Electron 45.7, Linux, 20 captures per page, accepted on the base and now)
+## Verification (Electron 45.7, Linux, production `prepareCaptureRedaction`)
+
+60 captures per page on the final code, accepted on the base and now:
 
 | Page | Base | Now |
 |---|---|---|
-| `trygoat.ai/ko/` top, middle, lower | 18, 19, 20 | 20, 20, 20 |
-| `trygoat.ai` | 18 | 20 |
-| `linear.app` | 0 | 20 |
-| `tailwindcss.com` | 8 | 20 |
-| `vercel.com`, `developer.mozilla.org` | 20, 20 | 20, 20 |
-| `github.com/login`, its field masked every time | 20 | 20 |
-| `stripe.com` | 0 | 0 |
+| `trygoat.ai/ko/` top, further down | 55, 57 | 60, 60 |
+| `trygoat.ai` | 55 | 60 |
+| `linear.app` | 0 | 60 |
+| `tailwindcss.com` | 28 | 60 |
 
-- Ten hostile fixture pages, 40 captures each: no unmasked pixel of the secret in any accepted capture. A control page
+20 captures per page on `0336dce166`: `vercel.com`, `developer.mozilla.org` and `github.com/login` (its field masked every
+time) 20 and 20, `stripe.com` 0 and 0.
+
+Fixture pages that change every 40 ms, 60 captures, none accepted on the base: a counter 54, a waitlist form with a counter
+46, added rows 49, a slider with its label 26, a typed placeholder 28. Pages that only move: 60 each.
+
+- Ten hostile fixture pages, 40 captures each on every version: no unmasked pixel of the secret in any accepted capture. A control page
   shows that the detector finds one.
 - `CaptureRedactionChangingPage.test.ts` runs real headless Chrome. It also passes on the capture module bundled with the
   minifier options of `scripts/bundle-main.ts`.
@@ -92,7 +102,10 @@ NOT RUN: the packaged app, macOS, Windows, a Retina display.
 - Review round 3, by a new reviewer, on `0208627927`: 0 P0, 4 P1, 4 P2. Text copied before the page was read, a masked
   field that came and went, frames that were not read, and typed card numbers after a dash or a filled secret inside a
   sentence. The first three led to the lasting mark above. The review also found a pattern with quadratic cost.
-- Every P1 let a page show a secret that the base masks or refuses. Each is fixed with a test that failed before.
+- Review round 4, by the reviewer of round 3, on `0336dce166`: 0 P0, 3 P1, 3 P2. What a page hid when the helper was
+  installed and took away before main decided, the same before the helper reached a frame or a shadow root, and card
+  numbers before an underscore or after `order1-`. Early masks are never dropped since then.
+- Each P1 was a page that shows a secret the base masks or refuses. Each has a test that failed before its fix.
 
 ## Known limits
 
@@ -105,10 +118,13 @@ NOT RUN: the packaged app, macOS, Windows, a Retina display.
   of a secret, as counters and prose look the same.
 - The value of an `<input type="hidden">` that a page copies into text is judged by the rules only, so a short code passes.
   The base refuses the change and accepts the same text at rest. Most forms carry such a field.
-- A page that changes the placeholder of a text field in the few milliseconds of the set-up is treated as one that hides
-  something (1 of 40 captures of a page that types one every 40 ms).
+- A page that clears a password before the helper is there, or in the same task, and later shows it as plain text is judged
+  by the rules only.
+- A page that changes text during the set-up of the capture, a few milliseconds on a small page and about 165 ms on one
+  with 300 components, is refused if it changes again during the capture.
 - Still refused, as on the base: changing text on a page that masks something, for example an API page with an example key
   and a live counter, or a sign-in page with a ticker. Also a page that masks something, even off screen, and writes
   styles in every frame while an animation runs (the Stripe home page, for its sample card number), changing text on a
   page with more than 256 KiB of it, and a component that attaches a shadow root during the capture.
-- A value a script writes to a text field and takes back between two frames is not seen, as on the base. It is not painted.
+- A value a script writes to a text field and takes back between two frames is not seen, as on the base. The field does not
+  paint it, but a copy of it in text is judged by the rules only.

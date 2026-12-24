@@ -384,13 +384,13 @@ export function captureRedactionPage(
     (record.type === "attributes" && ["style", "class"].includes(record.attributeName ?? "") && !shownElements.has(record.target as Element));
   const onMutations = (records: ReadonlyArray<MutationRecord>): void => {
     const frozen = captureFrozen !== null, decided = phase === "decided";
-    if (isLive || (!notes && !frozen)) { maskChanges(records); return; }
+    // Until main has decided, a change is masked, and what it was about is not known: nothing is judged after it.
+    if (!isLive && !decided && notes && records.some(notes.mattersEarly)) notes.setHides();
+    if (isLive || (!frozen && !(notes && decided))) { maskChanges(records); return; }
     if (decided) revalidateShownFields();
     // What is not judged is masked. While the page is frozen it may be in the pixels already: they are not used.
-    const judged = notes && !(decided && notes.hides()) ? notes.note(records, decided) : records.every(isRestyle);
-    if (!judged) { notes?.setHides(); if (frozen) domMutatedSinceFreeze = true; }
-    // Until main has decided, a change is masked and noted: which of the two counts depends on what the page hides (apply).
-    if (!judged || !decided) maskChanges(records);
+    const judged = notes && decided && !notes.hides() ? notes.note(records) : records.every(isRestyle);
+    if (!judged) { notes?.setHides(); if (frozen) domMutatedSinceFreeze = true; maskChanges(records); }
     if (!frozen || domMutatedSinceFreeze) return;
     try { if (!sampleMotion(collectMaskGeometry(), true)) animDriftedSinceFreeze = true; } catch { domMutatedSinceFreeze = true; }
   };
@@ -420,11 +420,10 @@ export function captureRedactionPage(
     observer.observe(root, observed);
     root.addEventListener("input", onInput, true);
     root.addEventListener("change", onInput, true);
+    if (phase === "installed") notes?.seeFields(root);
     if (!isLive && phase !== "installed" && noted !== true) {
       // Found after the page was read. What it showed earlier is unknown: pixels of a frozen page are not used.
-      const judged = notes !== undefined && !(phase === "decided" && notes.hides()) && notes.noteRoot(root);
-      if (!judged) notes?.setHides();
-      if (!judged || phase !== "decided") eachText(root, (text) => maskText(text));
+      if (!(notes && phase === "decided" && !notes.hides() && notes.noteRoot(root))) { notes?.setHides(); eachText(root, (text) => maskText(text)); }
       if (captureFrozen !== null) domMutatedSinceFreeze = true;
     }
     return true;
@@ -709,7 +708,7 @@ export function captureRedactionPage(
   });
   const notes = changes?.({
     FIELDS, OWNERS, knownRoots, shownElements, shownOwners, hiddenEmptyShown, maskedTextNodes, maskedElements, maskAllText: () => maskAllTextFlag,
-    all, allFields, isField, isContentEditableEl, isSkippedElement, isNodeInsideSkipped, hasTextSecurityMask, blockContainerOf, eachTextWithSep, watchRoot: (root) => { addRoot(root, true); },
+    all, allFields, isField, isContentEditableEl, isSkippedElement, isNodeInsideSkipped, hasTextSecurityMask, blockContainerOf, eachTextWithSep, watchRoot: (root) => { addRoot(root, true); }, valueOf,
     describeField: (element, index) => describeField(element, index, valueOf(element), hiddenEmptyShown.has(element)),
   });
   const masksAnything = (): boolean => notes?.masksAnything() ?? true;
@@ -875,8 +874,6 @@ export function captureRedactionPage(
     },
     apply: (decision: FrameDecision, remask = false): boolean => {
       captureFrozen = null; domMutatedSinceFreeze = false; phase = "decided";
-      const early = [...maskedTextNodes];
-      if (notes) { maskedTextNodes.clear(); maskedElements.clear(); }
       const plain = new Set(decision.plain ?? []);
       if (remask) {
         const showSet = new Set(decision.show);
@@ -903,11 +900,8 @@ export function captureRedactionPage(
         maskAllTextFlag = true;
         for (const root of roots) eachText(root, (text) => maskText(text));
       }
-      if (notes?.hides()) {
-        // What changed before the decision may show what is hidden: it stays masked, as it is not judged.
-        for (const text of early) maskText(text);
-        notes.forget();
-      }
+      notes?.checkSeenFields((el) => shownElements.has(el) && valueOf(el) !== "");
+      notes?.hides();
       if (isLive) { ensureOverlayTopmost(true); syncOverlay(); } else thaw();
       return true;
     },

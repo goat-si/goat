@@ -31,6 +31,8 @@ interface Case {
   readonly beforeRead?: string;
   /** Runs after the frames were listed and before the helper is installed. */
   readonly beforeInstall?: string;
+  /** Runs when the helper is in the page and before it is in its iframe. */
+  readonly beforeChildInstall?: string;
   /** Iframes stay masked, as on the retry after one of them navigated. */
   readonly keepFramesHidden?: boolean;
 }
@@ -71,8 +73,6 @@ const PUBLIC: ReadonlyArray<Case> = [
   { name: "a button that counts down", html: "<input id=e type=submit name=go value='Join (3)'>", change: ["e.value = 'Join (2)'", "e.value = 'Join (1)'"] },
   { name: "a web component that is added", html: "<main id=m></main>", change: ["const c = document.createElement('div'); c.attachShadow({ mode: 'open' }).innerHTML = '<p>New</p>'; m.append(c)"] },
   { name: "a slider that moves while the capture is set up", html: "<input id=r type=range name=limit min=1 max=10 value=1><p id=t>1</p>", beforeDecision: "r.value = 4", change: ["r.value = 5; t.textContent = '5'"] },
-  { name: "the label of a slider that changes while the capture is set up", html: "<label>Agents <output id=o>1</output><input type=range name=limit min=1 max=10 value=1></label>", beforeDecision: "o.textContent = '4'", change: ["o.textContent = '5'"] },
-  { name: "text that ticks after the page was read", html: "<p id=t>1</p>", beforeDecision: "t.textContent = '2'", change: ["t.textContent = '3'"] },
   { name: "a moving page with a harmless iframe", html: SPIN + "<iframe srcdoc='<p>map</p>'></iframe><div id=b>box</div>", change: ["b.style.marginLeft = '200px'", "b.style.marginLeft = '400px'"] },
 ];
 
@@ -142,6 +142,22 @@ const SECRET: ReadonlyArray<Case> = [
   { name: "a card number typed after a dash", html: "<p id=t></p>", change: ["t.textContent = 'Visa-411111111111111'", "t.textContent = ''"] },
   { name: "a grouped card number typed after a dash", html: "<p id=t></p>", change: ["t.textContent = 'Visa-4111 1111 1111 111'", "t.textContent = ''"] },
   { name: "half a filled secret inside a sentence", html: "<p id=t></p>", change: ["t.textContent = 'Password zebralamporbi is being typed'", "t.textContent = ''"], filledSecrets: ["zebralamporbit"] },
+  { name: "an open dialog is emptied and closed after its password was copied, before the page is read", html: "<dialog id=box open><input id=p type=password value=zebra-lamp-orbit></dialog><p id=t>1</p>", beforeRead: "t.textContent = p.value; p.value = ''; box.close()", change: ["void 0"], secretAt: "t" },
+  { name: "an open dialog is emptied and closed before the page is read, and its password shows up later", html: "<dialog id=box open><input id=p type=password value=zebra-lamp-orbit></dialog><p id=t>1</p>", beforeRead: "p.value = ''; box.close()", change: ["t.textContent = 'zebra-lamp-orbit'", "t.textContent = '1'"] },
+  { name: "a form is reset and hidden after its password was copied, before the page is read", html: "<style>.off{display:none}</style><form id=f><input id=p type=password></form><p id=t>1</p><script>p.value = 'zebra-lamp-orbit'</script>", beforeRead: "t.textContent = p.value; f.reset(); f.className = 'off'", change: ["void 0"], secretAt: "t" },
+  { name: "disguised text is copied and removed before the page is read", html: "<p id=h style='-webkit-text-security:disc'>zebra-lamp-orbit</p><p id=t>1</p>", beforeRead: "t.textContent = h.textContent; h.remove()", change: ["void 0"], secretAt: "t" },
+  { name: "a component with a password is copied and removed before the page is read", html: "<div id=h></div><p id=t>1</p><script>h.attachShadow({ mode: 'open' }).innerHTML = '<input type=password value=zebra-lamp-orbit>'</script>", beforeRead: "t.textContent = h.shadowRoot.querySelector('input').value; h.remove()", change: ["void 0"], secretAt: "t" },
+  { name: "a dialog in an iframe is emptied and closed after its password was copied", html: "<p id=t>1</p><iframe id=f srcdoc='<dialog open><input type=password value=zebra-lamp-orbit></dialog><p>map</p>'></iframe>", beforeRead: "{ const w = f.contentDocument, p = w.querySelector('input'); t.textContent = p.value; p.value = ''; w.querySelector('dialog').close(); }", change: ["void 0"], secretAt: "t" },
+  { name: "a dialog in an iframe is emptied and closed, and its password shows up later", html: "<p id=t>1</p><iframe id=f srcdoc='<dialog open><input type=password value=zebra-lamp-orbit></dialog><p>map</p>'></iframe>", beforeRead: "{ const w = f.contentDocument; w.querySelector('input').value = ''; w.querySelector('dialog').close(); }", change: ["t.textContent = 'zebra-lamp-orbit'", "t.textContent = '1'"] },
+  { name: "a closed shadow root is emptied after its password was copied", html: "<div id=h></div><p id=t>1</p><script>window.r = h.attachShadow({ mode: 'closed' }); r.innerHTML = '<input type=password value=zebra-lamp-orbit>'</script>", beforeRead: "t.textContent = r.firstChild.value; r.replaceChildren()", change: ["void 0"], secretAt: "t" },
+  { name: "a closed dialog gets a password that is copied and cleared before the decision", html: "<dialog><input id=p type=password></dialog><p id=t>1</p>", beforeDecision: "p.value = 'zebra-lamp-orbit'; t.textContent = p.value; requestAnimationFrame(() => { p.value = ''; })", change: ["void 0"], secretAt: "t" },
+  { name: "an iframe is emptied after its password was copied, before the helper is in it", html: "<p id=t>1</p><iframe id=f srcdoc='<div><input type=password value=zebra-lamp-orbit></div><p>map</p>'></iframe>", beforeChildInstall: "t.textContent = f.contentDocument.querySelector('input').value; f.contentDocument.querySelector('div').remove()", change: ["void 0"], secretAt: "t" },
+  { name: "a card number typed after a word that ends in a digit", html: "<p id=t></p>", change: ["t.textContent = 'order1-411111111111111'", "t.textContent = ''"] },
+  { name: "a grouped card number typed after a word that ends in a digit", html: "<p id=t></p>", change: ["t.textContent = 'order1-4111 1111 1111 111'", "t.textContent = ''"] },
+  { name: "a card number before an underscore cursor", html: "<p id=t></p>", change: ["t.textContent = '411111111111111_'", "t.textContent = ''"] },
+  { name: "a grouped card number before an underscore cursor", html: "<p id=t></p>", change: ["t.textContent = '4111-1111-1111-111_'", "t.textContent = ''"] },
+  { name: "a card number in a path", html: "<p id=t></p>", change: ["t.textContent = '/pay/411111111111111/next'", "t.textContent = ''"] },
+  { name: "an access key before an underscore cursor", html: "<p id=t></p>", change: ["t.textContent = 'AKIAIOSFODNN7EXAMPL_'", "t.textContent = ''"] },
   { name: "a password typed during the capture is copied into text", html: "<input id=p type=password><p id=t>1</p>", change: ["p.value = 'zebra-lamp-orbit'; t.textContent = p.value", "t.textContent = '1'"] },
   { name: "a password typed into a closed dialog is copied into text", html: "<dialog><input id=p type=password></dialog><p id=t>1</p>", change: ["p.value = 'zebra-lamp-orbit'; t.textContent = p.value", "p.value = ''; t.textContent = '1'"] },
   { name: "a code in an iframe is copied into the page", html: "<iframe id=f srcdoc='<input name=cvc autocomplete=cc-csc value=482>'></iframe><p id=t>1</p>", change: ["t.textContent = 'Code ' + f.contentDocument.querySelector('input').value", "t.textContent = '1'"] },
@@ -203,10 +219,12 @@ describe("screenshots of pages that change while they are taken", { skip: TEST_C
     const hooks = new Map<string, string | undefined>([
       ["DOM.getFrameOwner", item.beforeFrame], ["Page.createIsolatedWorld", item.beforeInstall], ["].collect(", item.beforeRead], ["].apply(", item.beforeDecision],
     ].filter(([, script]) => script !== undefined) as Array<[string, string]>);
+    let worlds = 0;
     const debuggee: RedactionDebuggee = {
       on: (event, listener) => page.on(event, listener as Parameters<HeadlessPage["on"]>[1]),
       off: (event, listener) => page.off(event, listener as Parameters<HeadlessPage["off"]>[1]),
       sendCommand: async (method, params, sessionId) => {
+        if (method === "Page.createIsolatedWorld" && item.beforeChildInstall !== undefined && (worlds += 1) === 2) await change(item.beforeChildInstall);
         const expression = String((params as { expression?: unknown }).expression);
         for (const [at, script] of [...hooks])
           if (script !== undefined && (at === method || (method === "Runtime.evaluate" && expression.includes(at)))) {

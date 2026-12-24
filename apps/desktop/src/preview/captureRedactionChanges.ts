@@ -25,14 +25,15 @@ export interface CaptureChangePage {
   readonly hasTextSecurityMask: (el: Element | null) => boolean;
   readonly blockContainerOf: (node: Node) => Node | null;
   readonly eachTextWithSep: (root: Node, visit: (text: Text, leadingSep: string, block: Node | null) => boolean | void) => void;
+  readonly valueOf: (element: Element) => string;
   readonly describeField: (element: Element, index: number) => CollectedField;
   /** Reads a shadow root from now on. */
   readonly watchRoot: (root: ShadowRoot) => void;
 }
 
 export interface CaptureChanges {
-  /** Notes what the records changed. False when one of them cannot be judged. decided: which fields are shown is known. */
-  readonly note: (records: ReadonlyArray<MutationRecord>, decided: boolean) => boolean;
+  /** Notes what the records changed. False when one of them cannot be judged. */
+  readonly note: (records: ReadonlyArray<MutationRecord>) => boolean;
   /** Notes the text of a shadow root found after the page was read. False when it is too much to judge. */
   readonly noteRoot: (root: Node) => boolean;
   /**
@@ -43,8 +44,12 @@ export interface CaptureChanges {
    */
   readonly hides: () => boolean;
   readonly setHides: () => void;
-  /** Drops the notes: what they are about stays masked. */
-  readonly forget: () => void;
+  /** Remembers the fields under a root that hold a value when the helper first sees them. */
+  readonly seeFields: (root: Document | ShadowRoot) => void;
+  /** Main has decided: a field that held a value and is not shown with one now was hidden or emptied since. */
+  readonly checkSeenFields: (holdsValue: (el: Element) => boolean) => void;
+  /** Whether a change before main's decision may have shown or taken away something hidden. */
+  readonly mattersEarly: (record: MutationRecord) => boolean;
   /** Every text run and shown field that changed since the helper was installed. A thaw keeps them. */
   readonly changed: { readonly texts: CollectedText[]; readonly fields: CollectedField[] };
   /** Elements taken out since the last call that may have shown a shadow root: main looks into them. */
@@ -61,9 +66,11 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
   const MAX_CHANGED_CHARS = 256 * 1024;
   const changed = { texts: [] as CollectedText[], fields: [] as CollectedField[] };
   const seen = new Set<string>(), takenOut = new Set<Element>();
+  /** Fields that held a value when the helper first saw them. */
+  const filled = new Set<Element>();
   /** Blocks whose text changed: a style or class write may join their runs with others. */
   const noted = new Set<Node>();
-  let used = 0, group = 0, judged = true, decided = false, hidden = false;
+  let used = 0, group = 0, judged = true, hidden = false;
   type Run = Array<Omit<CollectedText, "index" | "groupId">>;
 
   const parentAcross = (node: Node): Element | null =>
@@ -83,11 +90,6 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
     for (const item of run) changed.texts.push({ ...item, index: changed.texts.length, groupId: group });
   };
   const noteField = (element: Element): void => {
-    if (!decided) {
-      // Main is deciding about the field as it was. No label makes one of these a field for secrets.
-      if (!valueIsNoted(element)) judged = false;
-      return;
-    }
     if (!shownElements.has(element)) return;
     const field = page.describeField(element, changed.fields.length);
     if (noteOnce(JSON.stringify({ ...field, index: 0 }))) changed.fields.push(field);
@@ -126,7 +128,7 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
   const noteTextAround = (node: Node, blocks: Set<Node>): boolean => {
     if (page.maskAllText()) return false;
     for (let cur = node instanceof Element ? node : node instanceof ShadowRoot ? node.host : parentAcross(node); cur; cur = parentAcross(cur)) {
-      if ((decided && maskedElements.has(cur)) || isField(cur) || isContentEditableEl(cur)) return false;
+      if (maskedElements.has(cur) || isField(cur) || isContentEditableEl(cur)) return false;
       if (cur.tagName === "LABEL") noteLabel(cur);
     }
     noteBlockOf(node, blocks);
@@ -178,7 +180,7 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
         noteRuns(element, null);
         noteBlockOf(beside, blocks);
       }
-    } else if (isContentEditableEl(element) || (decided && isField(element) && !shownElements.has(element))) return false;
+    } else if (isContentEditableEl(element) || (isField(element) && !shownElements.has(element))) return false;
     if (isField(element) || isContentEditableEl(element)) noteField(element);
     return true;
   };
@@ -211,11 +213,14 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
     hides: () => (hidden ||=
       page.maskAllText() || page.maskedTextNodes.size > 0 || maskedElements.size > 0 || page.allFields().some((el) => !shownElements.has(el) && !drawsNothing(el) && !holdsNoText(el))),
     setHides: () => { hidden = true; },
-    forget: () => { changed.texts.length = 0; changed.fields.length = 0; seen.clear(); used = 0; },
-    note: (records, fieldsDecided) => {
+    seeFields: (root) => { for (const el of root.querySelectorAll(page.FIELDS)) if (!drawsNothing(el) && !holdsNoText(el) && page.valueOf(el) !== "") filled.add(el); },
+    checkSeenFields: (holdsValue) => { for (const el of filled) if (!el.isConnected || !holdsValue(el)) hidden = true; },
+    mattersEarly: (record) =>
+      !page.isNodeInsideSkipped(record.target) &&
+      (record.type !== "attributes" || (["style", "class"].includes(record.attributeName ?? "") ? false : isField(record.target) && !holdsNoText(record.target as Element)) || record.attributeName === "contenteditable"),
+    note: (records) => {
       const blocks = new Set<Node>();
       judged = true;
-      decided = fieldsDecided;
       try {
         if (formHidesMethods()) return false;
         for (const record of records)

@@ -157,10 +157,11 @@ const SECRET_WORDS = 12;
 /** The most text looked at for one check of one frame. Past it the change is not judged. */
 const MAX_SECRET_CHARS = 400_000;
 const SECRET_CHARACTER = /[\p{L}\p{N}_=+/~-]/u;
-/** Where a text ends without its trailing punctuation. */
-const endOfWord = (text: string): number => {
+const LETTER_OR_DIGIT = /[\p{L}\p{N}]/u;
+/** Where a text ends without the punctuation or the cursor after it. */
+const endOf = (text: string, character: RegExp): number => {
   let end = text.length;
-  while (end > 0 && !SECRET_CHARACTER.test(text.charAt(end - 1))) end -= 1;
+  while (end > 0 && !character.test(text.charAt(end - 1))) end -= 1;
   return end;
 };
 
@@ -178,13 +179,15 @@ const secretStarts = (text: string): ReadonlyArray<string> => {
       /^(?:bearer|basic|--?.*|.*[:=]["']?)$/i.test(before) || (/^[0-9]/.test(word) && /^[0-9]{4,6}$/.test(before))
     ) {
       add(index + word.length);
-      add(index + endOfWord(word));
-      for (const { index: at } of word.matchAll(/["'`,;()[\]{}<>]/g)) add(index + at);
+      add(index + endOf(word, SECRET_CHARACTER));
+      add(index + endOf(word, LETTER_OR_DIGIT));
+      for (const { index: at } of word.matchAll(/["'`,;()[\]{}<>/_]/g)) add(index + at);
     }
     before = word;
   }
   add(text.length);
-  add(endOfWord(text));
+  add(endOf(text, SECRET_CHARACTER));
+  add(endOf(text, LETTER_OR_DIGIT));
   return found;
 };
 
@@ -200,7 +203,7 @@ const endsInsideSecret = (typed: string): boolean => {
   // An address that ends in a port could go on into a password as well.
   if (!prose && !/:\/\/[^\s@:]*:[0-9]{1,5}$/.test(typed) && reachesInto(typed + PASSWORD_IN_URL_ENDING)) return true;
   // Most of a card number, in groups of four, as 4-6-5 or without groups: complete it with every possible check digit.
-  const card = /(?:^-?|[^0-9-]|[^0-9]-)([0-9]{4}(?:[ -][0-9]{4}){2}(?:[ -][0-9]{0,3})?|[0-9]{4}[ -][0-9]{6}[ -][0-9]{2,4}|[0-9]{12,18})$/.exec(typed)?.[1];
+  const card = /(?<![0-9])([0-9]{4}(?:[ -][0-9]{4}){2}(?:[ -][0-9]{0,3})?|[0-9]{4}[ -][0-9]{6}[ -][0-9]{2,4}|[0-9]{12,18})$/.exec(typed)?.[1];
   if (card !== undefined) {
     const separator = /[ -]/.exec(card)?.[0] ?? "", digits = card.replace(/[ -]/g, ""), before = typed.slice(0, typed.length - card.length);
     for (let length = Math.max(15, digits.length + 1); length <= (separator ? 16 : 19); length += 1)
