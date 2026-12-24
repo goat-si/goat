@@ -18,6 +18,7 @@ import {
   describeSemanticStatus,
   formatRelativeMemoryTime,
 } from "./memoryViewModel.ts";
+import { CARD_SURFACE } from "../../components/ui/cardSurface.ts";
 
 const VECTOR_BUILD_OUTCOMES: Record<string, WebTranslationKey> = {
   building: "settings.memory.config.vectorBuilding", committed: "settings.memory.config.vectorCompleted",
@@ -173,9 +174,7 @@ function ConfigCard({
       aria-label={ariaLabel}
       {...{ [dataAttr]: "" }}
       style={{
-        backgroundColor: "var(--goat2-surface, #FFFFFF)",
-        border: "1px solid var(--goat2-border, #ECECEC)",
-        borderRadius: 12,
+        ...CARD_SURFACE,
         padding: "16px 18px",
         display: "flex",
         flexDirection: "column",
@@ -340,7 +339,7 @@ export function MemoryConfigureTab({
 
         <div style={SECTION_BODY_STYLE}>
           {isOffHome ? (
-            <div role="status" data-memory-dream-off-home="" style={{ backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)", border: "1px solid var(--goat2-border, #ECECEC)", borderRadius: 8, padding: "8px 10px", ...text(12, MUTED, 500) }}>
+            <div role="status" data-memory-dream-off-home="" style={{ backgroundColor: "var(--surface-code-well)", borderRadius: 8, padding: "8px 10px", ...text(12, MUTED, 500) }}>
               {webT("settings.memory.config.dreamOffHome", { device: leaderName })}
             </div>
           ) : null}

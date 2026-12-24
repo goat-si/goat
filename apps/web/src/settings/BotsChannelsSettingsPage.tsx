@@ -31,6 +31,7 @@ import { SettingsDrilldownRow, SettingsPageShell, SettingsSkeleton, SettingsSubp
 import { HostErrorText } from "../i18n/HostErrorText";
 import { CARD_STYLE, CardHeader, StatusPill } from "./projects/styles.tsx";
 import type { SlackBotOption } from "./slackSettingsModel.ts";
+import { CARD_SURFACE } from "../components/ui/cardSurface.ts";
 
 function BotModelSection({ bot, editable, online, remoteMachine = null }: { readonly bot: BotProfile; readonly editable: boolean; readonly online: boolean; readonly remoteMachine?: MachineRef | null }) {
   const tr = useWebT();
@@ -112,7 +113,7 @@ export function BotsChannelsSettingsMain(props: BotsChannelsSettingsMainProps): 
         ) : scopeCtx?.visible ? (
           <SettingsScopeSentence compact />
         ) : (
-          <div role="status" data-bots-scope-unavailable="" style={{ backgroundColor: SUBTLE, border: "1px solid " + BORDER, borderRadius: 12, padding: "10px 16px", ...text(13, INK) }}>
+          <div role="status" data-bots-scope-unavailable="" style={{ ...CARD_SURFACE, padding: "10px 16px", ...text(13, INK) }}>
             {scope.message}
           </div>
         )}
@@ -130,7 +131,7 @@ export function BotsChannelsSettingsMain(props: BotsChannelsSettingsMainProps): 
     return (
       <SettingsPageShell dataPage="bots-channels">
         <SettingsScopeSentence compact />
-        <div role="status" data-bots-remote-unavailable="" style={{ backgroundColor: SUBTLE, border: "1px solid " + BORDER, borderRadius: 12, padding: "10px 16px", ...text(13, INK) }}>
+        <div role="status" data-bots-remote-unavailable="" style={{ ...CARD_SURFACE, padding: "10px 16px", ...text(13, INK) }}>
           {tr("settings.bot.remoteUnavailable", { machine })}
         </div>
       </SettingsPageShell>
@@ -209,7 +210,7 @@ function BotsChannelsInner({
           dataAttr="bots-channels"
         />
         {online ? null : (
-          <div role="status" data-offline-banner="" style={{ backgroundColor: SUBTLE, border: "1px solid " + BORDER, borderRadius: 12, padding: "10px 16px", ...text(13, INK) }}>
+          <div role="status" data-offline-banner="" style={{ ...CARD_SURFACE, padding: "10px 16px", ...text(13, INK) }}>
             {tr("settings.bot.offline")}
           </div>
         )}
@@ -290,7 +291,7 @@ function BotsChannelsInner({
       <SettingsScopeSentence compact />
 
       {online ? null : (
-        <div role="status" data-offline-banner="" style={{ backgroundColor: SUBTLE, border: "1px solid " + BORDER, borderRadius: 12, padding: "10px 16px", ...text(13, INK) }}>
+        <div role="status" data-offline-banner="" style={{ ...CARD_SURFACE, padding: "10px 16px", ...text(13, INK) }}>
           {tr("settings.bot.offline")}
         </div>
       )}

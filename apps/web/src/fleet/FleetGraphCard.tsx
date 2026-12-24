@@ -19,6 +19,7 @@ import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { hasBlockingShortcutOverlay } from "../keybindingsStore";
 import type { Goat2FleetView } from "./fleetAdapter";
 import { fleetText as text } from "./fleetType.ts";
+import { CARD_SURFACE } from "../components/ui/cardSurface.ts";
 const INK = "var(--goat2-ink, #0D0D0D)";
 const MUTED = "var(--goat2-muted, #5D5D5D)";
 const FAINT = "var(--goat2-faint, #8F8F8F)";
@@ -481,9 +482,7 @@ export function FleetGraphCard(props: FleetGraphCardProps) {
         data-fleet-graph-card=""
         className="@container/fleet-graph"
         style={{
-          backgroundColor: "var(--goat2-surface, #FFFFFF)",
-          borderRadius: 14,
-          boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+          ...CARD_SURFACE,
           boxSizing: "border-box",
           display: "flex",
           flexDirection: "column",

@@ -761,7 +761,7 @@ export function SlackSettingsPage({
                       </div>
                       <ErrorLine error={bindingError} />
                       {draft.botBindings.length > 0 ? (
-                        <div role="list" aria-label={t("settings.slack.bindings.listAria")} style={{ border: `1px solid ${BORDER}`, borderRadius: 8, backgroundColor: SURFACE, overflow: "hidden" }}>
+                        <div role="list" aria-label={t("settings.slack.bindings.listAria")} style={{ borderRadius: 8, backgroundColor: "var(--surface-code-well)", overflow: "hidden" }}>
                           {draft.botBindings.map((binding, index) => (
                             <div key={binding.channelId} role="listitem" style={{ ...rowBetween, padding: "8px 12px", borderBottom: index < draft.botBindings.length - 1 ? `1px solid ${LINE}` : undefined }}>
                               <div style={{ ...rowCenter, minWidth: 0 }}>
@@ -819,7 +819,7 @@ export function SlackSettingsPage({
             )}
 
             {showWizard ? null : (
-            <Section title={t("settings.slack.section.save")} last>
+            <Section title={t("settings.slack.section.save")}>
               <div data-slack-save-bar="" style={rowBetween}>
                 <div style={{ ...colGap(4), minWidth: 0 }}>
                   {saveError ? (
@@ -845,7 +845,7 @@ export function SlackSettingsPage({
   );
 
   return (
-    <div data-settings-page="slack" data-channel-settings-surface="" style={{ backgroundColor: "var(--surface-well, var(--goat2-canvas, #FFFFFF))", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, overflow: "auto" }}>
+    <div data-settings-page="slack" data-channel-settings-surface="" style={{ display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, overflow: "auto" }}>
       <style>{SCOPED_STYLES}</style>
       <div style={{ boxSizing: "border-box", width: "100%", maxWidth: 720, padding: "28px 32px 48px", ...colGap(0) }}>
         <header style={{ ...colGap(4), marginBottom: 18 }}>

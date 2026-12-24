@@ -32,6 +32,7 @@ import {
   type RemoteMcpTtlDays,
 } from "./remoteMcpClient.ts";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
+import { CARD_SURFACE } from "../components/ui/cardSurface.ts";
 
 export interface RemoteMcpConnectBandProps {
   /** Optional snapshot override for isolated tests / deterministic preview scenes. */
@@ -55,9 +56,7 @@ const DANGER = "var(--goat2-danger, #D83A3A)";
 const DANGER_BORDER = "var(--goat2-danger-border, #F2C9C9)";
 
 const BAND_STYLE: CSSProperties = {
-  backgroundColor: SURFACE,
-  border: `1px solid ${BORDER}`,
-  borderRadius: 12,
+  ...CARD_SURFACE,
   padding: 18,
   display: "flex",
   flexDirection: "column",
@@ -67,8 +66,7 @@ const BAND_STYLE: CSSProperties = {
 };
 
 const CALLOUT_FLAT: CSSProperties = {
-  backgroundColor: SURFACE_SUBTLE,
-  border: `1px solid ${BORDER}`,
+  backgroundColor: "var(--surface-code-well)",
   borderRadius: 8,
   padding: "10px 12px",
   display: "flex",
@@ -163,8 +161,7 @@ const MONO_FIELD: CSSProperties = {
   minWidth: 0,
   padding: "7px 10px",
   borderRadius: 8,
-  border: `1px solid ${BORDER}`,
-  backgroundColor: SURFACE_SUBTLE,
+  backgroundColor: "var(--surface-code-well)",
   color: INK,
   fontFamily: MONO,
   fontSize: 12,
@@ -639,8 +636,7 @@ export function RemoteMcpConnectBand({
               aria-label={tr("fleet.remoteMcp.tokenRevealTitle")}
               data-remote-mcp-token-reveal=""
               style={{
-                backgroundColor: SURFACE_SUBTLE,
-                border: `1px solid ${BORDER}`,
+                backgroundColor: "var(--surface-code-well)",
                 borderRadius: 10,
                 padding: 12,
                 display: "flex",

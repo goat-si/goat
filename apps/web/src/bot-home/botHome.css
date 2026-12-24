@@ -213,7 +213,7 @@
 
 .bh-row {
   --face-surface: var(--goat2-sidebar, var(--surface-sidebar, #F6F6F8));
-  border-radius: 8px;
+  border-radius: var(--radius-row);
   position: relative;
 }
 .bh-row:hover, .bh-row:focus-within {
@@ -227,7 +227,7 @@
 .bh-row-main {
   container: bh-row / inline-size;
   align-items: center;
-  border-radius: 8px;
+  border-radius: var(--radius-row);
   box-sizing: border-box;
   cursor: pointer;
   display: flex;
@@ -244,8 +244,11 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* A running bot steps back in weight and ink, never in opacity (DESIGN.md §8.1). */
+.bh-row-main[data-bot-state="working"] .bh-row-name { font-weight: 400; }
+.bh-row-main[data-bot-state="working"][data-selected="false"] .bh-row-name { color: var(--fg-muted); }
 .bh-row-line {
-  color: var(--goat2-muted, #5D5D5D);
+  color: var(--fg-faint);
   font-size: 12px;
   line-height: 16px;
   overflow: hidden;
@@ -316,12 +319,12 @@
   border-radius: 16px;
   box-sizing: border-box;
 }
-/* INV-03: Chips nested inside rounded recessed cards use tonal fill only (zero nested pill border). */
+/* INV-03: Chips nested inside cards use tonal fill only (zero nested pill border). */
 .bh-card .bh-chip,
 .bh-group-card .bh-chip,
 .bh-memory-card .bh-chip,
 [data-proactive-briefing-card] .bh-chip {
-  background: var(--surface-bevel-outer, var(--goat2-surface-muted, #EFF1F5));
+  background: var(--surface-row-hover);
   border-color: transparent;
 }
 
@@ -403,10 +406,11 @@
 .bh-note { color: var(--goat2-muted, #5D5D5D); font-size: 12px; line-height: 17px; }
 
 /* Inspector grouped sections & surface cards ----------------------------------------------------------------- */
+/* The 24px header box centres a 16px label, so 4px here leaves 8px between the label and its card. */
 .bh-inspector-section {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 .bh-section-header {
   align-items: center;
@@ -482,9 +486,8 @@
   color: var(--goat2-ink, #0D0D0D);
 }
 .bh-group-card {
-  background: var(--surface-code-well, var(--goat2-canvas, #FFFFFF));
-  border: 1px solid var(--border-subtle, var(--goat2-border, #ECECEC));
-  border-radius: 16px;
+  background: var(--surface-card);
+  border-radius: var(--radius-card);
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -713,9 +716,8 @@ button.bh-group-row:focus-visible,
 
 /* Library ---------------------------------------------------------------------------------------------------- */
 .bh-memory-card {
-  background: var(--surface-code-well, var(--goat2-surface-subtle, #FAFAFA));
-  border: 1px solid var(--border-subtle, var(--goat2-border, #ECECEC));
-  border-radius: 16px;
+  background: var(--surface-card);
+  border-radius: var(--radius-card);
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -1171,8 +1173,8 @@ button.bh-group-row:focus-visible,
   align-items: center;
   appearance: none;
   background: transparent;
-  border: 1px solid var(--goat2-border, #ECECEC);
-  border-radius: 999px;
+  border: none;
+  border-radius: var(--radius-control);
   box-sizing: border-box;
   color: var(--goat2-ink, #0D0D0D);
   cursor: pointer;
@@ -1181,16 +1183,16 @@ button.bh-group-row:focus-visible,
   font-size: 12px;
   gap: 5px;
   line-height: 16px;
-  min-height: 24px;
-  padding: 2px 9px;
+  min-height: 26px;
+  padding: 3px 9px;
   transition: background-color 90ms ease-out;
 }
 .bh-activity-bucket:hover { background: var(--surface-row-hover); transition-duration: 0ms; }
 .bh-activity-bucket:focus-visible { outline: 2px solid var(--goat2-focus-ring, #0169CC); outline-offset: 2px; }
-.bh-activity-bucket[data-attention="true"] { border-color: var(--signal-needs); color: var(--signal-needs); }
-.bh-activity-bucket[aria-pressed="true"] { background: var(--surface-row-selected); border-color: currentColor; }
-/* Nothing to filter to: plain muted text without the pill's edge. */
-.bh-activity-bucket:disabled { background: transparent; border-color: transparent; color: var(--goat2-faint, #555E6B); cursor: default; }
+.bh-activity-bucket[data-attention="true"] { color: var(--signal-needs); }
+.bh-activity-bucket[aria-pressed="true"] { background: var(--surface-row-selected); }
+/* Nothing to filter to: plain muted text without a hover. */
+.bh-activity-bucket:disabled { background: transparent; color: var(--goat2-faint, #555E6B); cursor: default; }
 .bh-activity-bucket [data-bot-activity-count] { font-weight: 600; }
 
 /* Right-sidebar Activity live count badge ------------------------------------------------------------------- */

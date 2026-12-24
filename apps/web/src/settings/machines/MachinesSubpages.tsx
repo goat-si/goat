@@ -25,6 +25,7 @@ import {
 import { HubStandbySection } from "./HubStandbySection.tsx";
 import { HubVoterSection, type SetVotersHandler } from "./HubVoterControls.tsx";
 import { ChevronRight, FAINT, INK, Laptop, MUTED, NEEDS_YOU, mText } from "./MachineControls.tsx";
+import { CARD_SURFACE } from "../../components/ui/cardSurface.ts";
 
 type WebTranslate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
 
@@ -151,8 +152,7 @@ export function FleetTopologySummaryCard({
       aria-label={webT("settings.machines.fleetSummaryAria")}
       data-machines-topology-summary=""
       style={{
-        borderRadius: 12,
-        boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+        ...CARD_SURFACE,
         display: "flex",
         flexDirection: "column",
         overflow: "clip",
@@ -427,9 +427,7 @@ export function MachinesHomeSubpage({
         <section
           data-home-single-device=""
           style={{
-            backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-            borderRadius: 12,
-            boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+            ...CARD_SURFACE,
             display: "flex",
             flexDirection: "column",
             gap: 6,
@@ -451,9 +449,7 @@ export function MachinesHomeSubpage({
         <section
           data-home-not-reported=""
           style={{
-            backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-            borderRadius: 12,
-            boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+            ...CARD_SURFACE,
             display: "flex",
             flexDirection: "column",
             gap: 4,
@@ -467,9 +463,7 @@ export function MachinesHomeSubpage({
         <>
           <section
             style={{
-              backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-              borderRadius: 12,
-              boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+              ...CARD_SURFACE,
               display: "flex",
               flexDirection: "column",
               gap: 6,
@@ -565,9 +559,7 @@ export function MachinesRelaySubpage({
         <section
           data-relay-not-reported=""
           style={{
-            backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-            borderRadius: 12,
-            boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+            ...CARD_SURFACE,
             display: "flex",
             flexDirection: "column",
             gap: 4,
@@ -582,9 +574,7 @@ export function MachinesRelaySubpage({
           <div style={{ display: "grid", gap: 12, gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))" }}>
             <div
               style={{
-                backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-                borderRadius: 12,
-                boxShadow: "var(--goat2-border, #EFEFEF) 0px 0px 0px 1px inset",
+                ...CARD_SURFACE,
                 display: "flex",
                 flexDirection: "column",
                 gap: 4,
@@ -601,9 +591,7 @@ export function MachinesRelaySubpage({
               <div
                 data-relay-cap-detail=""
                 style={{
-                  backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-                  borderRadius: 12,
-                  boxShadow: "var(--goat2-border, #EFEFEF) 0px 0px 0px 1px inset",
+                  ...CARD_SURFACE,
                   display: "flex",
                   flexDirection: "column",
                   gap: 8,
@@ -624,8 +612,7 @@ export function MachinesRelaySubpage({
             <div style={mText(13, 18, INK, 600)}>{webT("settings.machines.relay.perMachineTitle")}</div>
             <div
               style={{
-                borderRadius: 12,
-                boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+                ...CARD_SURFACE,
                 display: "flex",
                 flexDirection: "column",
                 overflow: "clip",

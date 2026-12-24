@@ -2,6 +2,7 @@
 // Neutral ink controls; color only for status dots, danger and the focus ring (dev-design FE-COLOR-RESTRAINT-01).
 import type { CSSProperties } from "react";
 import { INK, MUTED, text } from "../providers/ui.tsx";
+import { CARD_SURFACE } from "../components/ui/cardSurface.ts";
 
 export const MONO = '"SF Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
 export const SURFACE = "var(--goat2-surface, #FFFFFF)";
@@ -17,7 +18,7 @@ export const PRIMARY_INK = "var(--goat2-primary-ink, #FFFFFF)";
 export const rowBetween: CSSProperties = { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" };
 export const rowCenter: CSSProperties = { display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" };
 export const colGap = (gap: number): CSSProperties => ({ display: "flex", flexDirection: "column", gap });
-export const cardStyle: CSSProperties = { backgroundColor: SURFACE_SUBTLE, border: "1px solid " + BORDER, borderRadius: 12, padding: 16, ...colGap(12) };
+export const cardStyle: CSSProperties = { ...CARD_SURFACE, padding: 16, ...colGap(12) };
 export const boxStyle = (borderColor = BORDER): CSSProperties => ({ padding: "10px 12px", borderRadius: 8, border: "1px solid " + borderColor, backgroundColor: SURFACE });
 export const inputStyle = (disabled?: boolean): CSSProperties => ({
   boxSizing: "border-box", width: "100%", height: 34, paddingInline: 10, borderRadius: 8,

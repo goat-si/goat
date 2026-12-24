@@ -397,7 +397,7 @@ export function BotApiCard({ botId, editable, host: override }: BotApiCardProps)
       ) : null}
 
       {issuedKey && curl ? (
-        <div data-bot-api-key-reveal="" style={{ backgroundColor: SUBTLE, border: "var(--hairline-width) solid " + BORDER, borderRadius: 10, display: "flex", flexDirection: "column", gap: 12, padding: 12 }}>
+        <div data-bot-api-key-reveal="" style={{ backgroundColor: "var(--surface-code-well)", borderRadius: 10, display: "flex", flexDirection: "column", gap: 12, padding: 12 }}>
           <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
             <strong style={text(13, INK, 600)}>{tr("settings.bot.api.keyTitle")}</strong>
             <span style={text(12, MUTED)}>{tr("settings.bot.api.keyOnce")}</span>

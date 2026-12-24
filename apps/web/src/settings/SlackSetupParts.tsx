@@ -241,7 +241,7 @@ export function SlackManifestPanel({ idPrefix, toolOptIns }: { readonly idPrefix
         {previewOpen ? (
           <pre
             data-slack-manifest-preview="" tabIndex={0}
-            style={{ margin: 0, maxHeight: 280, overflow: "auto", padding: "10px 12px", borderRadius: 8, border: "1px solid " + BORDER, backgroundColor: SURFACE, fontFamily: MONO, fontSize: 12, lineHeight: "18px", color: INK, whiteSpace: "pre" }}
+            style={{ margin: 0, maxHeight: 280, overflow: "auto", padding: "10px 12px", borderRadius: 8, backgroundColor: "var(--surface-code-well)", fontFamily: MONO, fontSize: 12, lineHeight: "18px", color: INK, whiteSpace: "pre" }}
           >
             {bundle.yaml}
           </pre>

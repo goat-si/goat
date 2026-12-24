@@ -9,6 +9,7 @@ import { SearchIcon } from "./memoryIcons.tsx";
 import { formatRelativeMemoryTime, type MemoryOverviewScopeFilter } from "./memoryViewModel.ts";
 import "./memoryStyles.css";
 import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
+import { CARD_SURFACE } from "../../components/ui/cardSurface.ts";
 
 export interface MemorySearchBotOption {
   readonly botId: string;
@@ -117,9 +118,7 @@ export function MemorySearchPanel({
       aria-label={webT("settings.memory.search.aria")}
       data-memory-search-panel=""
       style={{
-        backgroundColor: "var(--goat2-surface, #FFFFFF)",
-        border: "1px solid var(--goat2-border, #ECECEC)",
-        borderRadius: 12,
+        ...CARD_SURFACE,
         padding: "12px 14px",
         display: "flex",
         flexDirection: "column",

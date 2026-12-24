@@ -55,7 +55,6 @@
 
 /* CSS-driven hover/focus-within highlight for Memory current/history fact rows */
 :is([data-memory-current-line], [data-memory-history-line]) {
-  background-color: var(--goat2-surface-subtle, #FAFAFA);
   transition: background-color 90ms ease-out;
 }
 
@@ -294,9 +293,8 @@ html[data-motion-rest="true"] .memory-dream-spinner {
   flex-direction: column;
   gap: 12px;
   padding: 16px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 12px;
-  background: var(--surface-well);
+  border-radius: var(--radius-card);
+  background: var(--surface-card);
   color: var(--fg-primary);
 }
 .memory-external-sources h3,
@@ -310,9 +308,8 @@ html[data-motion-rest="true"] .memory-dream-spinner {
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px 12px;
   align-items: start;
-  padding: 12px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
   overflow-wrap: anywhere;
 }
 .memory-external-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; }

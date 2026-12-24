@@ -27,6 +27,7 @@ import { FleetControlBand } from "./FleetControlBand.tsx";
 import { FleetDevicesTab } from "./FleetDevicesTab.tsx";
 import { TailscaleProxyRoutingSection } from "./TailscaleProxyRoutingSection.tsx";
 import "../motion/microMotion.css";
+import { CARD_SURFACE } from "../components/ui/cardSurface.ts";
 
 export type FleetWorkspaceTab = "table" | "devices" | "routing" | "analysis";
 
@@ -87,9 +88,7 @@ export function FleetWorkspaceContent({
             data-fleet-open-error={selectedRemoteMachine.nodeId}
             style={{
               alignItems: "center",
-              backgroundColor: "var(--goat2-surface, #FFFFFF)",
-              borderRadius: 12,
-              boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+              ...CARD_SURFACE,
               boxSizing: "border-box",
               display: "flex",
               gap: 10,
@@ -154,9 +153,7 @@ export function FleetWorkspaceContent({
         flexWrap: "wrap",
         gap: 10,
         padding: "10px 14px",
-        borderRadius: 10,
-        border: "1px solid var(--goat2-border, #ECECEC)",
-        backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+        ...CARD_SURFACE,
       }}
     >
       <span style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
@@ -190,7 +187,6 @@ export function FleetWorkspaceContent({
       data-goat-view-enter=""
       {...(dataSettingsPage ? { "data-settings-page": dataSettingsPage } : {})}
       style={{
-        backgroundColor: "var(--goat2-canvas, #FFFFFF)",
         display: "flex",
         flex: "1 1 0%",
         flexDirection: "column",
@@ -404,6 +400,7 @@ export function FleetMode(props: {
   ) : null;
   return (
     <P.Frame
+      floor="page"
       top={props.top}
       rail={props.rail}
       sidebar={null}

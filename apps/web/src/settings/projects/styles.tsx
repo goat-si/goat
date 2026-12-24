@@ -1,10 +1,10 @@
 import type { CSSProperties, ReactNode } from "react";
+import { CARD_SURFACE } from "../../components/ui/cardSurface.ts";
 import { FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
 
 export type PillTone = "ready" | "info" | "warn" | "danger" | "muted";
 
 export const PAGE_SHELL: CSSProperties = {
-  backgroundColor: "var(--surface-well, var(--goat2-canvas, #FFFFFF))",
   display: "flex",
   flex: "1 1 0%",
   justifyContent: "center",
@@ -19,13 +19,11 @@ export const PAGE_COLUMN: CSSProperties = {
   padding: "28px min(28px, 5vw) 48px",
   display: "flex",
   flexDirection: "column",
-  gap: 18,
+  gap: 24,
 };
 
 export const CARD_STYLE: CSSProperties = {
-  backgroundColor: "var(--surface-well, var(--goat2-surface, #FFFFFF))",
-  border: "1px solid var(--border-subtle, var(--goat2-border, #ECECEC))",
-  borderRadius: 12,
+  ...CARD_SURFACE,
   padding: "18px 20px",
   display: "flex",
   flexDirection: "column",
@@ -38,8 +36,7 @@ export const DANGER_CARD_STYLE: CSSProperties = {
 };
 
 export const SUBTLE_BOX_STYLE: CSSProperties = {
-  backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle, #FAFAFA))",
-  border: "1px solid var(--border-subtle, var(--goat2-border, #ECECEC))",
+  backgroundColor: "var(--surface-code-well)",
   borderRadius: 8,
   padding: "10px 12px",
   display: "flex",

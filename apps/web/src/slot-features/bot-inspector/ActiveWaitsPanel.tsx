@@ -23,11 +23,6 @@ export const ACTIVE_WAITS_REFRESH_MS = 30_000;
 
 type WebTranslate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
 
-const CARD_STYLE = {
-  backgroundColor: "var(--surface-code-well)",
-  borderColor: "var(--border-subtle)",
-} as const;
-
 const PRIMARY_TEXT = {
   color: "var(--fg-primary)",
   fontSize: 12,
@@ -226,7 +221,7 @@ function RefreshGlyph() {
 
 function WaitsSkeleton({ label }: { readonly label: string }) {
   return (
-    <div className="bh-group-card" data-waits-loading="" role="status" aria-label={label} aria-busy="true" style={CARD_STYLE}>
+    <div className="bh-group-card" data-waits-loading="" role="status" aria-label={label} aria-busy="true">
       {[0, 1].map((row) => (
         <div key={row} aria-hidden="true" className="bh-group-item" data-divider={row > 0 ? "true" : undefined} style={{ gap: 6 }}>
           <span style={{ backgroundColor: "var(--border-subtle)", borderRadius: 4, display: "block", height: 12, width: row === 0 ? "64%" : "48%" }} />
@@ -239,7 +234,7 @@ function WaitsSkeleton({ label }: { readonly label: string }) {
 
 function StatusCard({ marker, role, children }: { readonly marker: string; readonly role: "status" | "alert"; readonly children: ReactNode }) {
   return (
-    <div className="bh-group-card" style={CARD_STYLE}>
+    <div className="bh-group-card">
       <div data-waits-status={marker} role={role} className="bh-group-empty" style={MUTED_TEXT}>
         {children}
       </div>
@@ -550,7 +545,7 @@ export function ActiveWaitsPanel({
   let body: ReactNode;
   if (ready && (open || hasRows)) {
     body = hasRows ? (
-      <div className="bh-group-card" style={CARD_STYLE}>
+      <div className="bh-group-card">
         {!open && connection === "offline" ? (
           <div data-waits-offline="" role="status" className="bh-group-status-bar" style={MUTED_TEXT}>
             {tr("botHome.waits.offline")}

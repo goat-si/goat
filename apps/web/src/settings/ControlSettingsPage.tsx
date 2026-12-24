@@ -62,7 +62,6 @@ export function ControlSettingsHub({
       data-settings-control-hub=""
       data-control-tab={activeTab}
       style={{
-        backgroundColor: "var(--surface-well)",
         display: "flex",
         flex: "1 1 0%",
         flexDirection: "column",

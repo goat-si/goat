@@ -247,7 +247,7 @@ function SelectedItemDetail({
           <div
             role="status"
             data-inbox-offline=""
-            className="flex max-w-md flex-col items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-code-well)] px-5 py-4 text-center"
+            className="flex max-w-md flex-col items-center gap-2 rounded-(--radius-card) bg-(--surface-card) px-5 py-4 text-center"
           >
             <p className="m-0 text-[max(12px,0.875rem)] font-medium text-foreground">{t("context.offline")}</p>
             <p className="m-0 text-[max(12px,0.75rem)] leading-relaxed text-muted-foreground">
@@ -304,7 +304,7 @@ function SelectedItemDetail({
           {item.routing.escalation ? (
             <div
               data-inbox-escalation=""
-              className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-code-well)] px-3.5 py-2.5 text-[max(12px,0.75rem)] text-foreground/85"
+              className="rounded-(--radius-card) bg-(--surface-card) px-3.5 py-2.5 text-[max(12px,0.75rem)] text-foreground/85"
             >
               {t("inbox.escalatedBy", {
                 by: item.routing.escalation.by,
@@ -316,7 +316,7 @@ function SelectedItemDetail({
           {item.routing.routedTo === "parent" ? (
             <div
               data-inbox-parent-handling=""
-              className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-code-well)] px-3.5 py-2.5 text-[max(12px,0.75rem)] text-muted-foreground"
+              className="rounded-(--radius-card) bg-(--surface-card) px-3.5 py-2.5 text-[max(12px,0.75rem)] text-muted-foreground"
             >
               {t("inbox.parentHandling", {
                 parent: parentTitle || t("inbox.parentFallback"),
@@ -338,7 +338,7 @@ function SelectedItemDetail({
             <div
               role="status"
               data-inbox-owner-only=""
-              className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-code-well)] px-3.5 py-2.5 text-[max(12px,0.75rem)] text-foreground/85"
+              className="rounded-(--radius-card) bg-(--surface-card) px-3.5 py-2.5 text-[max(12px,0.75rem)] text-foreground/85"
             >
               {t("inbox.answerOnMachine", { machine: ownerOnlyMachine })}
             </div>
@@ -553,7 +553,7 @@ export function InboxDetail({
             <div
               role="status"
               data-inbox-offline=""
-              className="flex max-w-md flex-col items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-code-well)] px-5 py-4 text-center"
+              className="flex max-w-md flex-col items-center gap-2 rounded-(--radius-card) bg-(--surface-card) px-5 py-4 text-center"
             >
               <p className="m-0 text-[max(12px,0.875rem)] font-medium text-foreground">{t("context.offline")}</p>
               <p className="m-0 text-[max(12px,0.75rem)] leading-relaxed text-muted-foreground">

@@ -9,6 +9,7 @@ import { localizeHostError } from "../../i18n/hostErrors";
 import { useWebT } from "../../i18n/index.ts";
 import { homeSettingsStore } from "./homeSettingsStore.ts";
 import { FAINT, INK, MUTED, MachineSwitch, Row, mText } from "./MachineControls.tsx";
+import { CARD_SURFACE } from "../../components/ui/cardSurface.ts";
 
 type StandbySettings = Pick<HostSettings, "hubStandbyReplication" | "hubStandbyMachines">;
 
@@ -130,7 +131,7 @@ function StandbyCard({
       <h2 id={titleId} style={{ margin: 0, ...mText(13, 18, INK, 600) }}>
         {webT("settings.machines.standby.section")}
       </h2>
-      <div style={{ borderRadius: 12, boxShadow: "var(--goat2-border) 0px 0px 0px 1px inset", overflow: "clip" }}>
+      <div style={{ ...CARD_SURFACE, overflow: "clip" }}>
         <Row
           title={title}
           line={blocked ?? webT(on ? "settings.machines.standby.lineOn" : "settings.machines.standby.lineOff", { home: homeName })}

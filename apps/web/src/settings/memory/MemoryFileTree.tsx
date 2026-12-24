@@ -314,8 +314,7 @@ export function MemoryFileTree({
             style={{
               padding: "14px 10px",
               borderRadius: 10,
-              border: "1px solid var(--goat2-border, #ECECEC)",
-              backgroundColor: "var(--goat2-surface, #FFFFFF)",
+              backgroundColor: "var(--surface-code-well)",
               display: "flex",
               flexDirection: "column",
               gap: 8,
@@ -691,8 +690,7 @@ export function MemoryFileTree({
                 gap: 6,
                 padding: "8px",
                 borderRadius: 8,
-                border: "1px solid var(--goat2-border, #ECECEC)",
-                backgroundColor: "var(--goat2-surface, #FFFFFF)",
+                backgroundColor: "var(--surface-code-well)",
               }}
             >
               <select

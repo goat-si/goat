@@ -121,7 +121,7 @@ function ScheduleSwitch({ on, busy, disabled, label, onToggle }: { readonly on: 
         aria-hidden="true"
         style={{
           alignItems: "center",
-          backgroundColor: on ? "var(--goat2-accent-blue, #0169CC)" : "var(--goat2-toggle-off, #D4D6DC)",
+          backgroundColor: on ? INK : "var(--goat2-toggle-off, #D4D6DC)",
           borderRadius: 99,
           boxSizing: "border-box",
           display: "flex",

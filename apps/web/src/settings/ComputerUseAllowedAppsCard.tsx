@@ -11,6 +11,7 @@ import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import { threadKey } from "../host/threadIdentity.ts";
 import { useWebT, webT } from "../i18n/index.ts";
 import { FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
+import { CARD_SURFACE } from "../components/ui/cardSurface.ts";
 
 const SCAN_BATCH_CONCURRENCY = 8;
 
@@ -22,9 +23,7 @@ interface ThreadAppsEntry {
 }
 
 const cardStyle = {
-  backgroundColor: "var(--goat2-surface, #FFFFFF)",
-  border: "1px solid var(--goat2-border, #ECECEC)",
-  borderRadius: 12,
+  ...CARD_SURFACE,
   padding: "16px 18px",
   display: "flex",
   flexDirection: "column",
@@ -326,8 +325,7 @@ export function ComputerUseAllowedAppsCard({
                             alignItems: "center",
                             justifyContent: "space-between",
                             gap: 12,
-                            backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-                            border: "1px solid var(--goat2-border, #ECECEC)",
+                            backgroundColor: "var(--surface-code-well)",
                             borderRadius: 8,
                             padding: "7px 10px",
                           }}

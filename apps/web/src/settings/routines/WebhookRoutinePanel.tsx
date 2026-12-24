@@ -566,8 +566,7 @@ export function WebhookRoutinePanel({
                 gap: 8,
                 padding: "8px 10px",
                 borderRadius: 8,
-                backgroundColor: "var(--surface-well)",
-                border: "var(--hairline-width, 1px) solid var(--border-subtle)",
+                backgroundColor: "var(--surface-code-well)",
               }}
             >
               <span style={{ ...text(12, INK), maxWidth: "65ch" }}>
@@ -720,8 +719,7 @@ export function WebhookRoutinePanel({
                 gap: 8,
                 padding: "8px 10px",
                 borderRadius: 8,
-                backgroundColor: "var(--surface-well)",
-                border: "var(--hairline-width, 1px) solid var(--border-subtle)",
+                backgroundColor: "var(--surface-code-well)",
               }}
             >
               <span style={{ ...text(12, INK), maxWidth: "65ch" }}>
@@ -793,8 +791,7 @@ export function WebhookRoutinePanel({
               gap: 6,
               padding: "10px 12px",
               borderRadius: 8,
-              backgroundColor: "var(--surface-well)",
-              border: "var(--hairline-width, 1px) solid var(--border-subtle)",
+              backgroundColor: "var(--surface-code-well)",
             }}
           >
             <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>

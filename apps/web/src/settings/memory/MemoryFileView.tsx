@@ -196,8 +196,7 @@ const MARKDOWN_COMPONENTS: Components = {
         margin: "0 0 10px",
         padding: "10px 12px",
         borderRadius: 8,
-        backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-        border: "1px solid var(--goat2-border, #ECECEC)",
+        backgroundColor: "var(--surface-code-well)",
         overflowX: "auto",
       }}
     >
@@ -327,9 +326,9 @@ function SectionLineList({
                 alignItems: "center",
                 justifyContent: "space-between",
                 gap: 10,
-                padding: "7px 10px",
-                borderRadius: 8,
-                border: "1px solid var(--goat2-border, #ECECEC)",
+                borderRadius: "var(--radius-control)",
+                marginInline: -8,
+                padding: "4px 8px",
               }}
             >
               <span style={{ ...text(12, INK), overflowWrap: "anywhere", minWidth: 0 }}>{line.text}</span>
@@ -832,8 +831,7 @@ export function MemoryFileView({
                       gap: 3,
                       padding: "7px 10px",
                       borderRadius: 8,
-                      border: "1px solid var(--goat2-border, #ECECEC)",
-                      backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+                      backgroundColor: "var(--surface-code-well)",
                     }}
                   >
                     <div

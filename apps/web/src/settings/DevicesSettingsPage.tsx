@@ -15,6 +15,7 @@ import { SETTINGS_SINGLE_COLUMN_MAX_WIDTH, SettingsSkeleton } from "./SettingsPa
 import { useSettingsMachineScope, type ResolvedSettingsMachineScope } from "./settingsScope.tsx";
 import { useSettingsV1Location } from "./useSettingsV1Location.ts";
 import { INK, MUTED, text } from "../providers/ui.tsx";
+import { CARD_SURFACE } from "../components/ui/cardSurface.ts";
 
 export { SETTINGS_DEVICES_PATH };
 
@@ -35,9 +36,7 @@ const PAIRED_HEADING_STYLE: CSSProperties = {
 };
 
 const PAIRED_UNAVAILABLE_STYLE: CSSProperties = {
-  backgroundColor: "var(--goat2-surface, #FFFFFF)",
-  border: "1px solid var(--goat2-border, #ECECEC)",
-  borderRadius: 12,
+  ...CARD_SURFACE,
   color: "var(--goat2-muted, #5D5D5D)",
   fontFamily: 'var(--font-sans, -apple-system, BlinkMacSystemFont, "Pretendard Variable", "Pretendard", "Inter", system-ui, sans-serif)',
   fontSize: 13,
@@ -104,7 +103,7 @@ export function DevicesSettingsMain({ onOpenFleetControlCenter }: { readonly onO
   return (
     <V1Boundary
       data-settings-page="devices"
-      style={{ backgroundColor: "var(--surface-well, var(--background))", display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0, minWidth: 0, height: "100%" }}
+      style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0, minWidth: 0, height: "100%" }}
     >
       <header
         id="phone-use-overview"

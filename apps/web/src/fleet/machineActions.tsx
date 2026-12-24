@@ -15,6 +15,7 @@ import { useClient } from "../host/HostProvider.tsx";
 import type { HostClient } from "../host/client.ts";
 import type { CommandResult } from "../host/wire.ts";
 import { fleetText as t } from "./fleetType.ts";
+import { CARD_SURFACE } from "../components/ui/cardSurface.ts";
 
 export const SECURITY_RED = "var(--goat2-danger-strong, #DC2626)";
 const INK = "var(--goat2-ink, #0D0D0D)";
@@ -138,7 +139,7 @@ export function IdentityAlertCard(props: {
   const error = actions.errors.get(alert.key);
   return (
     <div data-identity-alert={alert.key} role="group" aria-label={`${alert.label}: ${alert.detail}`}
-      style={{ alignItems: "start", backgroundColor: "var(--goat2-surface, #FFFFFF)", borderRadius: 12, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset", boxSizing: "border-box", display: "flex", gap: 10, paddingBlock: 12, paddingInline: 14 }}>
+      style={{ alignItems: "start", ...CARD_SURFACE, boxSizing: "border-box", display: "flex", gap: 10, paddingBlock: 12, paddingInline: 14 }}>
       <div aria-hidden style={{ backgroundColor: SECURITY_RED, borderRadius: 999, flexShrink: 0, height: 7, marginTop: 6, width: 7 }} />
       <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 2, minWidth: 0 }}>
         <div style={t(13, 18, INK, 500)}>{alert.label}</div>

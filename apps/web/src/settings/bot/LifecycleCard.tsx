@@ -6,6 +6,7 @@ import type { BotProfile } from "@goat2/contracts-rs";
 import { Button, INK, MUTED, text } from "../../providers/ui.tsx";
 import { BORDER, BotCard, fieldStyle, InlineError, SUBTLE, useCardCommand } from "./ui.tsx";
 import { useWebT } from "../../i18n/index.ts";
+import { CARD_SURFACE } from "../../components/ui/cardSurface.ts";
 
 /** A catalog sentence with a node (the bot's name in bold) where its {name} placeholder is. */
 function withNode(template: string, node: ReactNode): ReactNode {
@@ -18,7 +19,7 @@ export function ArchivedBanner({ bot, online }: { bot: BotProfile; online: boole
   const cmd = useCardCommand(bot.botId + ":restore");
   return (
     <div role="status" data-archived-banner="" aria-busy={cmd.busy ? "true" : undefined}
-      style={{ alignItems: "center", backgroundColor: SUBTLE, border: "1px solid " + BORDER, borderRadius: 12, display: "flex", flexWrap: "wrap", gap: 12, padding: "12px 16px" }}>
+      style={{ alignItems: "center", ...CARD_SURFACE, display: "flex", flexWrap: "wrap", gap: 12, padding: "12px 16px" }}>
       <div style={{ display: "flex", flex: "1 1 240px", flexDirection: "column", gap: 2, minWidth: 0 }}>
         <span style={text(13, INK, 600)}>{tr("settings.bot.archived.title", { name: bot.name })}</span>
         <span style={text(12, MUTED)}>{tr("settings.bot.archived.body")}</span>

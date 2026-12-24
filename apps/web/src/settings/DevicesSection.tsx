@@ -21,6 +21,7 @@ import { useLatestRef } from "../lib/useLatest.ts";
 import type { HostClient } from "../host/client.ts";
 import { readLanConnections, waitForLanListener } from "./machines/lanConnectionsStore.ts";
 import { OnboardingDiagnosticsBanner } from "./onboarding/OnboardingDiagnosticsBanner.tsx";
+import { CARD_SURFACE } from "../components/ui/cardSurface.ts";
 
 type WebTranslate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
 
@@ -390,7 +391,7 @@ export function DevicesSection({ unavailable }: { readonly unavailable: ReactNod
           </button>
         </div>
       </div>
-      <div style={{ borderRadius: 12, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset", display: "flex", flexDirection: "column", overflow: "clip" }}>
+      <div style={{ ...CARD_SURFACE, display: "flex", flexDirection: "column", overflow: "clip" }}>
         {offer === "lan" && invite === null ? (
           <div data-phone-lan-offer="" style={{ borderBottom: "1px solid var(--goat2-line, #F0F0F0)", display: "flex", flexDirection: "column", gap: 8, padding: 14 }}>
             <div style={t(13, 18, INK, 500)}>{webT("settings.devices.lanOfferTitle")}</div>

@@ -277,8 +277,7 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
           <div
             style={{
               borderRadius: 10,
-              border: "1px solid var(--border-subtle, var(--goat2-border, #ECECEC))",
-              backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle, #F5F6F8))",
+              backgroundColor: "var(--surface-code-well)",
               overflow: "hidden",
             }}
           >

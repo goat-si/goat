@@ -15,6 +15,7 @@ import {
 import { useWebT, webT, type WebTranslationKey } from "../i18n/index.ts";
 import { INK, MUTED, text } from "../providers/ui.tsx";
 import type { Goat2DesktopBridge } from "../env.d.ts";
+import { CARD_SURFACE } from "../components/ui/cardSurface.ts";
 
 export const SETTINGS_PERMISSIONS_PATH = "/settings/permissions";
 type Pane = Parameters<NonNullable<Goat2DesktopBridge["openSystemSettings"]>>[0];
@@ -365,7 +366,7 @@ export function PermissionsSettingsMain({
       command: "gnome-control-center sound",
     },
   ];
-  return <div data-settings-page="permissions" data-permissions-platform={platform} style={{ background: "var(--surface-well, var(--goat2-canvas, white))", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, ...(embedded ? {} : { overflow: "auto" }) }}>
+  return <div data-settings-page="permissions" data-permissions-platform={platform} style={{ display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, ...(embedded ? {} : { overflow: "auto" }) }}>
     <div style={{ boxSizing: "border-box", width: "100%", maxWidth: 720, padding: embedded ? "20px 28px 48px" : "28px 28px 48px" }}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 16 }}>
         <h1 style={{ ...text(20, INK, 600), margin: 0 }}>{t("settings.permissions.title")}</h1>
@@ -389,7 +390,7 @@ export function PermissionsSettingsMain({
           {t("settings.permissions.macRecoveryHint")}
         </p>
       ) : null}
-      {onOpenComputerUse && <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16, padding: "10px 14px", marginBottom: 14, background: "var(--goat2-surface-subtle, #FAFAFA)", border: "1px solid var(--goat2-border, #ECECEC)", borderRadius: 10 }}>
+      {onOpenComputerUse && <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16, padding: "10px 14px", marginBottom: 14, ...CARD_SURFACE }}>
         <div style={{ minWidth: 0 }}><div style={text(13, INK, 500)}>{t("settings.permissions.computerUseLink.title")}</div><div style={text(12, MUTED)}>{t("settings.permissions.computerUseLink.description")}</div></div>
         <button type="button" data-open-computer-use="" onClick={onOpenComputerUse} style={{ background: "var(--goat2-surface, #FFFFFF)", border: "1px solid var(--goat2-border-strong, #DADADA)", borderRadius: 6, cursor: "pointer", padding: "5px 10px", flexShrink: 0, ...text(12, INK, 500) }}>{t("settings.permissions.computerUseLink.open")}</button>
       </div>}

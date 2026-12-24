@@ -25,6 +25,7 @@ import { formatGoatVersion, type FleetMachineVersions } from "./fleetVersions";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { fleetText as text } from "./fleetType.ts";
+import { CARD_SURFACE } from "../components/ui/cardSurface.ts";
 const INK = "var(--goat2-ink, #0D0D0D)";
 const MUTED = "var(--goat2-muted, #5D5D5D)";
 const FAINT = "var(--goat2-faint, #8F8F8F)";
@@ -529,9 +530,8 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
           aria-live={props.statusNoticeIsError ? undefined : "polite"}
           data-fleet-action-feedback=""
           style={{
-            backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-            borderRadius: 8,
-            boxShadow: `${props.statusNoticeIsError ? "var(--goat2-danger-border, #F2C9C9)" : "var(--goat2-border, #ECECEC)"} 0px 0px 0px 1px inset`,
+            ...CARD_SURFACE,
+            ...(props.statusNoticeIsError ? { boxShadow: "var(--goat2-danger-border, #F2C9C9) 0px 0px 0px 1px inset" } : {}),
             paddingBlock: 6,
             paddingInline: 10,
             ...text(12, 16, props.statusNoticeIsError ? "var(--goat2-danger-text, #b42318)" : MUTED),
@@ -546,13 +546,12 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
         role="table"
         data-fleet-machines-table=""
         style={{
-          backgroundColor: "var(--goat2-surface, #FFFFFF)",
-          borderRadius: 12,
-          boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+          ...CARD_SURFACE,
           boxSizing: "border-box",
           display: "flex",
           flexDirection: "column",
           minHeight: 0,
+          overflow: "clip",
           minWidth: filteredMachines.length > FLEET_VIRTUALIZE_THRESHOLD ? 1020 : 1000,
           width: "100%",
         }}
@@ -562,7 +561,6 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
             role="row"
             className="fleet-machines-grid"
             style={{
-              backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
               borderBottom: "1px solid var(--goat2-line, #F0F0F0)",
               paddingBlock: 8,
             }}

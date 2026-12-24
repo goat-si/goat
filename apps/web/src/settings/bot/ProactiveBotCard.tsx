@@ -825,7 +825,6 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
             data-proactive-audit-log=""
             style={{
               backgroundColor: "var(--surface-code-well)",
-              border: "1px solid var(--border-subtle)",
               borderRadius: 10,
               display: "flex",
               flexDirection: "column",
