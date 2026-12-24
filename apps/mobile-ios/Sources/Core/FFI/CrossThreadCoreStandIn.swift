@@ -57,7 +57,10 @@ enum FfiCrossThreadFeedEntry {
 
 struct FfiAddressableBot { var botId, name: String }
 struct FfiKoreanAddress { var name, particle: String }
-struct FfiComposerContextRecordInput { var botId, botName: String? }
+struct FfiComposerContextRecordInput {
+    var mentionId, primaryId: String
+    var label, botId, botName: String?
+}
 
 enum FfiTypedBotAddress {
     case stayInChat
@@ -273,6 +276,11 @@ func botMentionAliases(query: String, name: String, botId: String) -> [String] {
 }
 
 func botChatContextRecord(botId: String, name: String, chatThreadId: String) -> FfiComposerContextRecordInput {
-    FfiComposerContextRecordInput(botId: rawID(botId), botName: trimmed(name) ?? rawID(botId))
+    let bot = rawID(botId), label = trimmed(name) ?? bot
+    return FfiComposerContextRecordInput(mentionId: "thr_\(chatThreadId)", primaryId: chatThreadId, label: label, botId: bot, botName: label)
+}
+
+func botRecipientContextRecord(botId: String, name: String) -> FfiComposerContextRecordInput {
+    FfiComposerContextRecordInput(mentionId: "bot-target", primaryId: rawID(botId), label: trimmed(name) ?? rawID(botId))
 }
 #endif

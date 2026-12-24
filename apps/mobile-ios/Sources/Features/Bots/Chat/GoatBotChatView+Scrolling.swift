@@ -136,8 +136,31 @@ extension GoatBotChatView {
     func olderHistoryHeader(proxy: ScrollViewProxy) -> some View {
         GoatBotOlderHistoryHeaderView(
             viewModel: viewModel,
-            isFollowingBottom: scrollTracker.anchor.isFollowingBottom,
+            isFollowingBottom: { scrollTracker.anchor.isFollowingBottom },
             onLoadOlder: { Task { await loadOlderHistoryPreservingAnchor(proxy: proxy) } }
+        )
+    }
+
+    /// Rows of the live chat, in the lazy stack or below it.
+    func feedRows(_ items: ArraySlice<GoatBotChatListItem>, isLazy: Bool, width: CGFloat, proxy: ScrollViewProxy) -> some View {
+        GoatBotChatFeedRows(
+            viewModel: viewModel,
+            items: items,
+            places: scrollTracker.places,
+            isLazy: isLazy,
+            width: width,
+            scrollViewportSpace: Self.scrollViewportSpace,
+            onDividerFrameChange: { frame in
+                scrollTracker.lastDividerFrame = frame
+                viewModel.updateUnreadDividerViewport(
+                    frame: frame,
+                    viewportHeight: scrollTracker.viewportHeight,
+                    isAtBottom: scrollTracker.anchor.isFollowingBottom,
+                    contentFits: scrollTracker.contentFits
+                )
+            },
+            onDisclosureToggle: { handleDisclosureToggle(proxy: proxy) },
+            onReplyToggle: { handleDisclosureToggle(proxy: proxy, opensReply: $0) }
         )
     }
 

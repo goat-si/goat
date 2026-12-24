@@ -145,7 +145,8 @@ struct GoatBotOlderHistoryHeaderView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     let viewModel: GoatBotFullViewModel
-    let isFollowingBottom: Bool
+    /// Asked when the header comes on screen. The header is not built again when the chat stops following its end.
+    let isFollowingBottom: () -> Bool
     let onLoadOlder: () -> Void
 
     var body: some View {
@@ -185,7 +186,7 @@ struct GoatBotOlderHistoryHeaderView: View {
         .padding(.bottom, 6)
         .id("goat-bot-older-history-header")
         .onAppear {
-            guard !isFollowingBottom,
+            guard !isFollowingBottom(),
                   viewModel.hasOlderHistory,
                   !viewModel.isLoadingOlderHistory,
                   viewModel.olderHistoryError == nil else {

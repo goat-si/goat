@@ -379,48 +379,43 @@ public struct GoatBotChatView: View {
     private var liveScrollFeed: some View {
         let chatID = viewModel.chatID ?? "main"
         let contentWidth = max(0, feedWidth - 2 * GoatBotFullMetrics.feedGutter)
+        let showsEmptyChat = viewModel.rows.isEmpty && viewModel.loadPhase == .loaded && viewModel.bot != nil
+        let showsOlder = !viewModel.rows.isEmpty
+            && (viewModel.hasOlderHistory || viewModel.isLoadingOlderHistory || viewModel.olderHistoryError != nil)
+        let parts = scrollTracker.split(viewModel.chatListItems, chatID: chatID)
         return ScrollViewReader { proxy in
             ScrollView {
-                // Place `LazyVStack` DIRECTLY inside `ScrollView` (matching `ThreadFeedScrollView.swift:90`)
-                // so iOS never miscomputes lazy viewport bounds on 15-page main-bot histories.
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    if !viewModel.rows.isEmpty,
-                       viewModel.hasOlderHistory || viewModel.isLoadingOlderHistory || viewModel.olderHistoryError != nil {
-                        olderHistoryHeader(proxy: proxy)
-                    }
-                    if viewModel.rows.isEmpty, viewModel.loadPhase == .loaded, let bot = viewModel.bot {
-                        GoatBotEmptyChatView(viewModel: viewModel, bot: bot)
-                    } else {
-                        GoatBotChatFeedRows(
-                            viewModel: viewModel,
-                            width: contentWidth,
-                            isFollowingBottom: isFollowingBottom,
-                            scrollViewportSpace: Self.scrollViewportSpace,
-                            onDividerFrameChange: { frame in
-                                scrollTracker.lastDividerFrame = frame
-                                viewModel.updateUnreadDividerViewport(
-                                    frame: frame,
-                                    viewportHeight: scrollTracker.viewportHeight,
-                                    isAtBottom: scrollTracker.anchor.isFollowingBottom,
-                                    contentFits: scrollTracker.contentFits
-                                )
-                            },
-                            onDisclosureToggle: { handleDisclosureToggle(proxy: proxy) },
-                            onReplyToggle: { handleDisclosureToggle(proxy: proxy, opensReply: $0) }
-                        )
-                        if let trailingMark = viewModel.visibleTrailingActivityMark {
-                            let key: String = {
-                                if case .steps(let line) = trailingMark { return line.key }
-                                return ""
-                            }()
-                            GoatBotStepsMarkView(
-                                mark: trailingMark,
-                                isOpen: !key.isEmpty && viewModel.isActivityLineOpen(key),
-                                onToggle: { viewModel.toggleActivityLine($0) },
-                                onWillToggleDisclosure: { handleDisclosureToggle(proxy: proxy) }
-                            )
-                            .padding(.top, 8)
+                VStack(alignment: .leading, spacing: 0) {
+                    GoatBotSettledRows(
+                        model: ObjectIdentifier(viewModel), items: parts.lazy, width: contentWidth, showsOlder: showsOlder, showsEmptyChat: showsEmptyChat,
+                        moment: GoatBotFeedMoment(parts.lazy, now: viewModel.currentDate, calendar: viewModel.clock.calendar)
+                    ) {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            if showsOlder {
+                                olderHistoryHeader(proxy: proxy)
+                            }
+                            if showsEmptyChat, let bot = viewModel.bot {
+                                GoatBotEmptyChatView(viewModel: viewModel, bot: bot)
+                            } else {
+                                feedRows(parts.lazy, isLazy: true, width: contentWidth, proxy: proxy)
+                            }
                         }
+                    }
+                    .equatable()
+                    // Never in the lazy stack: see `ThreadFeedEagerRows`.
+                    feedRows(parts.eager, isLazy: false, width: contentWidth, proxy: proxy)
+                    if !showsEmptyChat, let trailingMark = viewModel.visibleTrailingActivityMark {
+                        let key: String = {
+                            if case .steps(let line) = trailingMark { return line.key }
+                            return ""
+                        }()
+                        GoatBotStepsMarkView(
+                            mark: trailingMark,
+                            isOpen: !key.isEmpty && viewModel.isActivityLineOpen(key),
+                            onToggle: { viewModel.toggleActivityLine($0) },
+                            onWillToggleDisclosure: { handleDisclosureToggle(proxy: proxy) }
+                        )
+                        .padding(.top, 8)
                     }
                     Color.clear
                         .frame(height: 1)
@@ -428,6 +423,7 @@ public struct GoatBotChatView: View {
                         .id(Self.bottomAnchorID)
                         .accessibilityHidden(true)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, GoatBotFullMetrics.feedGutter)
                 .padding(.top, 8)
                 .padding(.bottom, 12)
@@ -530,12 +526,13 @@ public struct GoatBotChatView: View {
                         contentFits: scrollTracker.contentFits
                     )
                 }
-                if shouldAnchor, !viewModel.feedItems.isEmpty {
-                    scrollTracker.cancelPendingScroll()
+                // One scroll at a time. A reply that grows with each frame would cancel every scroll before it ran.
+                if shouldAnchor, !viewModel.feedItems.isEmpty, scrollTracker.lastScrollWorkItem == nil {
                     scrollTracker.lastScrollWorkItem = Task { @MainActor in
                         await Task.yield()
-                        guard !Task.isCancelled,
-                              scrollTracker.anchor.isFollowingBottom,
+                        guard !Task.isCancelled else { return }
+                        scrollTracker.lastScrollWorkItem = nil
+                        guard scrollTracker.anchor.isFollowingBottom,
                               !scrollTracker.anchor.userScrolling,
                               !viewModel.feedItems.isEmpty else { return }
                         anchorToBottom(proxy: proxy)

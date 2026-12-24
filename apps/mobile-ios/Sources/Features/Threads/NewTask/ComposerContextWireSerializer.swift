@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 /// Origin machine reference for a remote mentioned thread (`crates/goat2-contracts/src/context.rs` & `machine.rs`).
 public struct ComposerContextWireMachine: Sendable, Equatable, Hashable {
@@ -227,13 +230,11 @@ public enum ComposerContextWireSerializer {
         }
 
         if let botTarget {
-            let rawBotID = HostScopedThreadID.rawThreadID(from: botTarget.botID)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if let validBotID = sanitizeRequiredField(rawBotID) {
-                let cleanName = sanitizeOptionalLabel(botTarget.name)
-                usedMentionIDs.insert("bot-target")
-                mentionIDByTargetKey["bot:\(validBotID)"] = "bot-target"
-                records.append(.bot(mentionID: "bot-target", botID: validBotID, name: cleanName))
+            let record = botRecipientContextRecord(botId: botTarget.botID, name: botTarget.name)
+            if let validBotID = sanitizeRequiredField(record.primaryId) {
+                usedMentionIDs.insert(record.mentionId)
+                mentionIDByTargetKey["bot:\(validBotID)"] = record.mentionId
+                records.append(.bot(mentionID: record.mentionId, botID: validBotID, name: sanitizeOptionalLabel(record.label)))
             }
         }
 
