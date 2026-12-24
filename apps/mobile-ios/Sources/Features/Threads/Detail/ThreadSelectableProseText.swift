@@ -121,6 +121,7 @@ extension ThreadInlineMarkdownRenderer {
                         style, to: result, range: NSRange(location: start, length: result.length - start), span: span,
                         body: body, bold: bold, codeBackground: UIColor(inlineCodeBackground)
                     )
+                    InlineMark(styleBits: style)?.apply(to: result, range: NSRange(location: start, length: result.length - start), palette: palette, drawsShapes: false)
                 }
             }
             switch span {

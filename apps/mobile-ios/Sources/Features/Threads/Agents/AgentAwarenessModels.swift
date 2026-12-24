@@ -206,7 +206,7 @@ private func previewPrefix(_ text: String, _ limit: Int = 512) -> String {
 }
 
 private func goatBotPreviewText(_ markdown: String) -> String {
-    let text = previewPrefix(markdown)
+    let text = previewPrefix(InlineMarkScanner.strip(markdown))
     if text.isEmpty { return "" }
     var options = AttributedString.MarkdownParsingOptions()
     options.interpretedSyntax = .inlineOnlyPreservingWhitespace

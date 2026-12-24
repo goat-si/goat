@@ -338,7 +338,37 @@ fn rules(usage_limit_open: bool) -> BatchRules<'static> {
         bot: false,
         continuations: &[],
         usage_limit_open,
+        archived: false,
+        asked: &[],
     }
+}
+
+/// #7240: an archived thread runs only what a person wrote in it, whatever waits ahead of it.
+#[test]
+fn an_archived_thread_runs_only_what_a_person_wrote() {
+    let archived = BatchRules {
+        archived: true,
+        ..rules(false)
+    };
+    let report = input("c", InputMode::Followup, true);
+    let agent = agent_send("agent");
+    let mine = input("p", InputMode::Followup, false);
+    assert!(next_batch(&[report.clone(), agent.clone()], &archived).is_empty());
+    assert_eq!(
+        ids(&next_batch(&[report, agent, mine.clone()], &archived)),
+        ids(&[mine])
+    );
+    // A retry the timer queued before the archive waits; one the person asked for runs.
+    let retry = input("retry:run_1:in_1", InputMode::Followup, false);
+    assert!(next_batch(std::slice::from_ref(&retry), &archived).is_empty());
+    let asked = BatchRules {
+        asked: std::slice::from_ref(&retry.input_id),
+        ..archived
+    };
+    assert_eq!(
+        ids(&next_batch(std::slice::from_ref(&retry), &asked)),
+        ids(std::slice::from_ref(&retry))
+    );
 }
 
 /// F24: under an open usage-limit hold only a person's own message may start, chosen from the

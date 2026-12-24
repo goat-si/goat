@@ -56,6 +56,23 @@ server_pieces=$linux_server_pieces
 if command -v sha256sum >/dev/null 2>&1; then checksum() { sha256sum < "$1" | cut -d ' ' -f 1; }
 elif command -v shasum >/dev/null 2>&1; then checksum() { shasum -a 256 < "$1" | cut -d ' ' -f 1; }
 else fail 'sha256sum or shasum is required'; fi
+sha512=''
+if command -v sha512sum >/dev/null 2>&1; then sha512=sha512sum
+elif command -v shasum >/dev/null 2>&1; then sha512='shasum -a 512'; fi
+# On macOS /usr/bin/python3 is a stub that opens an install dialog until the developer tools are installed; never start it then.
+python3_runs() {
+ python3_path=$(command -v python3 2>/dev/null) || return 1
+ python3_path=$(printf '%s' "$python3_path" | tr -s /)
+ if [ "$python3_path" = /usr/bin/python3 ] && command -v xcode-select >/dev/null 2>&1; then
+  developer_dir=$(xcode-select -p </dev/null 2>/dev/null) && [ -x "$developer_dir/usr/bin/python3" ] || return 1
+ fi
+ python3 -I -c 'import json' </dev/null >/dev/null 2>&1
+}
+# What reads the release JSON. macOS 13 and 14 have no jq, and their Perl has JSON::PP.
+json_tool=''
+if python3_runs; then json_tool=python3
+elif command -v jq >/dev/null 2>&1; then json_tool=jq
+elif perl -MJSON::PP -e 1 </dev/null >/dev/null 2>&1; then json_tool=perl; fi
 fetch() { if command -v curl >/dev/null 2>&1; then curl -fsSL "$1" -o "$2"; elif command -v wget >/dev/null 2>&1; then wget -q "$1" -O "$2"; else fail 'curl or wget is required'; fi; }
 fetch_sums() {
  fetch "$1" "$work/SHA256SUMS" || fail 'checksum download failed'
@@ -75,27 +92,218 @@ KEY
  # the encoding because openssl base64 can silently skip malformed input.
  LC_ALL=C tr -d ' \t\r\n' < "$1.sig" > "$work/encoded"
  [ "$(wc -c < "$work/encoded")" -eq 88 ] || fail 'invalid SHA256SUMS.sig'
- if openssl version 2>/dev/null | grep -q '^OpenSSL [3-9]\.'; then
+ if openssl version 2>/dev/null | grep -Eq '^OpenSSL ([3-9]|[1-9][0-9])\.'; then
   openssl base64 -d -A -in "$work/encoded" -out "$work/signature" || fail 'invalid SHA256SUMS.sig'
   [ "$(wc -c < "$work/signature")" -eq 64 ] || fail 'invalid SHA256SUMS.sig'
   openssl base64 -A -in "$work/signature" | cmp -s - "$work/encoded" || fail 'invalid SHA256SUMS.sig'
   openssl pkeyutl -verify -rawin -pubin -inkey "$work/key.pem" -sigfile "$work/signature" \
    -in "$work/manifest" >/dev/null || fail 'SHA256SUMS signature verification failed'
- else
-  # macOS may ship LibreSSL. Use only an already installed, isolated verifier.
-  python3 -I - "$work" <<'PYTHON' || fail 'SHA256SUMS verification requires OpenSSL 3 or Python cryptography and a valid signature'
+  return 0
+ fi
+ # LibreSSL (macOS) and OpenSSL 1 cannot check Ed25519. Only exit 0 together with the printed word is a verified
+ # signature, and 3 or 4 is a refusal; a Python that gives any other answer did not check it, so Perl has to.
+ checked=2
+ if python3_runs; then
+  checked=0
+  python3 -I - "$work" > "$work/verdict" 2>/dev/null <<'PYTHON' || checked=$?
 import base64, pathlib, sys
-from cryptography.hazmat.primitives.serialization import load_pem_public_key
+try:
+ from cryptography.exceptions import InvalidSignature
+ from cryptography.hazmat.backends import default_backend
+ from cryptography.hazmat.primitives.serialization import load_pem_public_key
+except BaseException: sys.exit(2)
 root = pathlib.Path(sys.argv[1])
 try:
  encoded = (root / "encoded").read_bytes()
  signature = base64.b64decode(encoded, validate=True)
- if base64.b64encode(signature) != encoded: sys.exit(1)
- key = load_pem_public_key((root / "key.pem").read_bytes())
+ if len(signature) != 64 or base64.b64encode(signature) != encoded: sys.exit(3)
+except Exception: sys.exit(3)
+try:
+ # cryptography before 3.1 requires the backend argument.
+ key = load_pem_public_key((root / "key.pem").read_bytes(), default_backend())
  key.verify(signature, (root / "manifest").read_bytes())
-except Exception: sys.exit(1)
+except InvalidSignature: sys.exit(4)
+except BaseException: sys.exit(2)
+print("verified")
 PYTHON
+  case $checked in
+   0) [ "$(cat "$work/verdict")" = verified ] || checked=2;;
+   3|4) ;;
+   *) checked=2;;
+  esac
  fi
+ if [ "$checked" -eq 2 ] && command -v perl >/dev/null 2>&1; then
+  checked=0
+  PERL5OPT='' PERL5LIB='' PERL_USE_UNSAFE_INC='' PERL_UNICODE=0 PERLIO='' perl - "$work" "$sha512" > "$work/verdict" 2>/dev/null <<'PERL' || checked=$?
+use strict;
+# Ed25519 verification (RFC 8032 section 5.1.7) with core Perl 5 and 64-bit integers. install-goat2-server.sh and the
+# Pen 2 install.sh hold the same text (scripts/release/installer-ed25519.test.ts). Arguments: the folder with key.pem,
+# encoded (the base64 signature) and manifest (the signed bytes), then the SHA-512 command.
+# Prints "verified" and exits 0 only for a valid signature; 2: cannot run here; 3: malformed signature; else refused.
+my ($dir, $sha512) = @ARGV;
+exit 2 unless ~0 == 18446744073709551615 && $sha512;
+chdir $dir or exit 4;
+sub slurp {
+  open my $in, '<', $_[0] or exit 4;
+  binmode $in; local $/;
+  my $data = <$in>;
+  defined $data && close $in or exit 4;
+  return $data;
+}
+# Canonical base64 only: the unused low bits of the last character must be zero.
+sub unbase64 {
+  my ($text) = $_[0] =~ m{\A([A-Za-z0-9+/]+)={0,2}\z} or return;
+  return if length($_[0]) % 4;
+  my $all = join '', 'A' .. 'Z', 'a' .. 'z', 0 .. 9, '+', '/';
+  my $bits = join '', map { sprintf '%06b', index $all, $_ } split //, $text;
+  my $size = 8 * int(length($bits) / 8);
+  return if substr($bits, $size) =~ /1/;
+  return pack 'B*', substr $bits, 0, $size;
+}
+# A field element (mod p = 2^255 - 19) is 15 limbs of 17 bits, lowest first. carry leaves limb 0 at most 131090 and the
+# others at most 131071, so a sum of products stays below 2^43 and every value is an exact, non-negative integer.
+sub carry {
+  my ($r) = @_;
+  for (1, 2) {
+    my $c = 0;
+    for my $limb (@$r) { $limb += $c; $c = $limb >> 17; $limb &= 131071 }
+    $r->[0] += 19 * $c;
+  }
+  return $r;
+}
+sub plus { my ($f, $g) = @_; return carry([map { $f->[$_] + $g->[$_] } 0 .. 14]) }
+# 2p is added first, so no limb goes below zero.
+sub minus { my ($f, $g) = @_; return carry([map { $f->[$_] + ($_ ? 262142 : 262106) - $g->[$_] } 0 .. 14]) }
+sub mul {
+  my ($f, $g) = @_;
+  my @r = (0) x 29;
+  for my $i (0 .. 14) { my $x = $f->[$i]; $r[$i + $_] += $x * $g->[$_] for 0 .. 14 }
+  $r[$_] += 19 * $r[$_ + 15] for 0 .. 13;
+  $#r = 14;
+  return carry(\@r);
+}
+# The 32 bytes of an element, fully reduced, with a sign bit on top; and back (the top bit is ignored).
+sub encode {
+  my ($f, $sign) = @_;
+  my @r = @$f;
+  my $c = 19;
+  $c = ($_ + $c) >> 17 for @r;
+  $c *= 19;
+  for my $limb (@r) { $limb += $c; $c = $limb >> 17; $limb &= 131071 }
+  return pack 'b256', join('', map { scalar reverse sprintf '%017b', $_ } @r) . $sign;
+}
+sub element {
+  my $bits = unpack 'b256', $_[0];
+  return [map { oct '0b' . reverse substr $bits, 17 * $_, 17 } 0 .. 14];
+}
+my $one = [1, (0) x 14];
+my $zero = [(0) x 15];
+sub power {
+  my ($f, $bits) = @_;
+  my $r = $one;
+  for my $bit (split //, $bits) { $r = mul($r, $r); $r = mul($r, $f) if $bit }
+  return $r;
+}
+my $d = element(pack 'H*', 'a3785913ca4deb75abd841414d0a700098e879777940c78c73fe6f2bee6c0352');
+my $d2 = plus($d, $d);
+my $root = element(pack 'H*', 'b0a00e4a271beec478e42fad0618432fa7d7fb3d99004d2b0bdfc14f8024832b');
+# Extended coordinates (X, Y, Z, T). This addition is complete, so it doubles points too.
+sub add {
+  my ($p, $q) = @_;
+  my $a = mul(minus($p->[1], $p->[0]), minus($q->[1], $q->[0]));
+  my $b = mul(plus($p->[1], $p->[0]), plus($q->[1], $q->[0]));
+  my $c = mul(mul($p->[3], $d2), $q->[3]);
+  my $z = mul(plus($p->[2], $p->[2]), $q->[2]);
+  my ($e, $f, $g, $h) = (minus($b, $a), minus($z, $c), plus($z, $c), plus($b, $a));
+  return [mul($e, $f), mul($g, $h), mul($f, $g), mul($e, $h)];
+}
+# The point of a 32-byte encoding, or nothing when it is not the canonical encoding of a point on the curve.
+sub point {
+  my ($bytes) = @_;
+  return unless length $bytes == 32;
+  my $sign = ord(substr $bytes, 31) >> 7;
+  my $y = element($bytes);
+  return unless encode($y, $sign) eq $bytes;
+  my $y2 = mul($y, $y);
+  my ($u, $v) = (minus($y2, $one), plus(mul($d, $y2), $one));
+  my $v3 = mul(mul($v, $v), $v);
+  my $x = mul(mul($u, $v3), power(mul($u, mul(mul($v3, $v3), $v)), '1' x 250 . '01'));
+  my $check = encode(mul($v, mul($x, $x)), 0);
+  if ($check ne encode($u, 0)) {
+    return unless $check eq encode(minus($zero, $u), 0);
+    $x = mul($x, $root);
+  }
+  my $low = encode($x, 0);
+  return if $sign && $low !~ /[^\0]/;
+  $x = minus($zero, $x) if (ord($low) & 1) != $sign;
+  return [$x, $y, $one, mul($x, $y)];
+}
+my $signature = unbase64(slurp('encoded'));
+exit 3 unless defined $signature && length $signature == 64;
+my ($r, $s) = (substr($signature, 0, 32), substr($signature, 32));
+# S must be below the group order, or a second signature could be made from a valid one.
+exit 4 unless reverse($s) . '' lt pack 'H*', '1000000000000000000000000000000014def9dea2f79cd65812631a5cf5d3ed';
+my ($pem) = slurp('key.pem') =~ /\A-----BEGIN PUBLIC KEY-----\n([A-Za-z0-9+\/=]+)\n-----END PUBLIC KEY-----\n\z/ or exit 4;
+my $der = unbase64($pem);
+exit 4 unless defined $der && length $der == 44 && substr($der, 0, 12) eq pack 'H*', '302a300506032b6570032100';
+my $key = substr $der, 12;
+my $public = point($key) or exit 4;
+open my $out, '>', 'challenge' or exit 4;
+binmode $out;
+print {$out} $r, $key, slurp('manifest') or exit 4;
+close $out or exit 4;
+# A failed or empty hash would make k = 0, which anyone can sign for: demand the whole input and a whole digest.
+exit 4 unless -s 'challenge' == 64 + length slurp('manifest');
+$SIG{CHLD} = 'DEFAULT';
+my $line = readpipe "$sha512 < challenge";
+exit 4 unless $? == 0 && $line =~ /\A([0-9a-f]{128})\s/;
+my $hash = pack 'H*', $1;
+# [S]B - [k]A must encode to exactly R, which also refuses an R that is not canonical or not on the curve.
+my $base = point(pack 'H*', '58' . '66' x 31) or exit 4;
+my $minus = [minus($zero, $public->[0]), $public->[1], $one, minus($zero, $public->[3])];
+my @table = (undef, $base, $minus, add($base, $minus));
+my @s = split //, reverse unpack 'b512', $s . "\0" x 32;
+my @k = split //, reverse unpack 'b512', $hash;
+my $sum = [$zero, $one, $one, $zero];
+for my $i (0 .. 511) {
+  $sum = add($sum, $sum);
+  my $pick = $s[$i] + 2 * $k[$i];
+  $sum = add($sum, $table[$pick]) if $pick;
+}
+my $inverse = power($sum->[2], '1' x 250 . '01011');
+my $sign = ord(encode(mul($sum->[0], $inverse), 0)) & 1;
+exit 4 unless encode(mul($sum->[1], $inverse), $sign) eq $r;
+print "verified\n";
+exit 0;
+PERL
+ fi
+ case $checked in
+  0) [ "$(cat "$work/verdict")" = verified ] || fail 'SHA256SUMS signature verification failed';;
+  2) fail 'SHA256SUMS verification requires OpenSSL 3+, Python 3 with the cryptography package, or 64-bit Perl 5';;
+  3) fail 'invalid SHA256SUMS.sig';;
+  *) fail 'SHA256SUMS signature verification failed';;
+ esac
+}
+valid_checksum() {
+ [ "$(printf '%s' "$1" | wc -c | tr -d ' ')" -eq 64 ] || fail 'invalid SHA256'
+ case $1 in *[!0-9a-fA-F]*) fail 'invalid SHA256';; esac
+}
+# Set sha to the one checksum the verified manifest gives for a file name; a caller's --sha256 must agree with it.
+signed_checksum() {
+ signed_sha=$(awk -v name="$1" '{ n=$2; sub(/^\*/, "", n); if (n==name) { count++; hash=$1 } } END { if (count==1) print hash }' "$work/manifest")
+ [ -n "$signed_sha" ] || fail "missing or duplicate checksum for $1"
+ valid_checksum "$signed_sha"
+ [ -z "$sha" ] || [ "$(printf '%s' "$sha" | tr 'A-F' 'a-f')" = "$(printf '%s' "$signed_sha" | tr 'A-F' 'a-f')" ] || fail 'checksum mismatch with SHA256SUMS'
+ sha=$signed_sha
+}
+# Every download goes through here: the archive is requested only after its signed checksum is known.
+# Arguments: asset name, asset URL, SHA256SUMS URL, SHA256SUMS.sig URL.
+download_release() {
+ fetch_sums "$3" "$4"
+ verify_sums "$work/SHA256SUMS"
+ signed_checksum "$1"
+ fetch "$2" "$work/download/$1" || fail 'archive download failed'
+ archive=$work/download/$1
 }
 fetch_release_metadata() {
  headers=$work/release-headers
@@ -166,9 +374,54 @@ validate_download_url() {
 validate_asset_name() {
  case $1 in ''|.|..|*/*|*\\*|*..*|*[!A-Za-z0-9._-]*) fail "unsafe asset name: $1";; esac
 }
+# The same answers and exit codes as the python3 and jq readers below: 2 for bad JSON, 3 for a missing platform.
+perl_json() {
+ PERL5OPT='' PERL5LIB='' PERL_USE_UNSAFE_INC='' PERL_UNICODE=0 PERLIO='' perl -MJSON::PP -e '
+use strict;
+my ($mode, @arg) = @ARGV;
+my $in = do { local $/; <STDIN> };
+my $d = eval { decode_json($in) };
+exit 2 unless ref $d eq "HASH";
+# Non-empty JSON strings on one line; a number would be encoded without quotes.
+sub text { return !grep { !defined $_ || ref $_ || encode_json([$_]) !~ /\A\["/ || !length $_ || /[\n\r\t]/ } @_ }
+my @out;
+if ($mode eq "feed") {
+ exit 2 unless text($d->{tag}, $d->{sha256sumsUrl}) && ref $d->{archives} eq "HASH";
+ my $entry = $d->{archives}{$arg[0]};
+ exit 3 unless ref $entry eq "HASH";
+ @out = ($d->{tag}, $entry->{fileName}, $entry->{url}, $d->{sha256sumsUrl});
+} elsif ($mode eq "assets") {
+ exit 2 unless ref $d->{assets} eq "ARRAY";
+ my (@archive, @sums, @sig);
+ for my $asset (@{$d->{assets}}) {
+  next unless ref $asset eq "HASH";
+  my ($name, $url) = ($asset->{name}, $asset->{browser_download_url});
+  next if grep { !defined $_ || ref $_ } $name, $url;
+  if ($name =~ /\Agoat2-host-(?:.*-)?\Q$arg[0]-$arg[1]\E\.tar\.gz\z/s) { push @archive, [$name, $url] }
+  elsif ($name eq "SHA256SUMS") { push @sums, $url }
+  elsif ($name eq "SHA256SUMS.sig") { push @sig, $url }
+ }
+ exit 3 unless @archive;
+ exit 2 unless @archive == 1 && @sums == 1 && @sig == 1;
+ @out = (@{$archive[0]}, @sums, @sig);
+} elsif ($mode eq "version") {
+ @out = ($d->{version});
+} else {
+ my $running = $d->{running};
+ exit 1 unless JSON::PP::is_bool($running);
+ if ($running && $arg[0] eq "service") {
+  my $server = $d->{server};
+  exit 1 unless ref $server eq "HASH" && text($server->{owner}) && $server->{owner} eq "service";
+ }
+ @out = ($running ? "running" : "stopped");
+}
+exit 2 unless text(@out);
+print "$_\n" for @out;
+' "$@"
+}
 parse_host_feed() {
- if command -v python3 >/dev/null 2>&1; then
-  python3 -c 'import json,sys
+ if [ "$json_tool" = python3 ]; then
+  python3 -I -c 'import json,sys
 key=sys.argv[1]
 try:
  d=json.load(sys.stdin)
@@ -182,7 +435,7 @@ if not isinstance(fname,str) or not fname or not isinstance(url,str) or not url:
 for v in (tag,fname,url,sums):
  if any(c in v for c in ("\n","\r","\t")): sys.exit(2)
 print(tag); print(fname); print(url); print(sums)' "$1"
- elif command -v jq >/dev/null 2>&1; then
+ elif [ "$json_tool" = jq ]; then
   out=$(jq -er --arg key "$1" '
    if (.tag|type)!="string" or (.sha256sumsUrl|type)!="string" or (.archives|type)!="object" then error("bad")
    elif (.archives[$key]|type)!="object" then "MISSING_PLATFORM"
@@ -190,11 +443,12 @@ print(tag); print(fname); print(url); print(sums)' "$1"
    else .tag, .archives[$key].fileName, .archives[$key].url, .sha256sumsUrl end') || return 2
   [ "$out" = MISSING_PLATFORM ] && return 3
   printf '%s\n' "$out"
- else fail 'python3 or jq is required to parse release feed JSON'; fi
+ elif [ "$json_tool" = perl ]; then perl_json feed "$1"
+ else fail 'python3, jq or Perl JSON::PP is required to parse release feed JSON'; fi
 }
 parse_release_assets() {
- if command -v python3 >/dev/null 2>&1; then
-  python3 -c 'import fnmatch,json,sys
+ if [ "$json_tool" = python3 ]; then
+  python3 -I -c 'import fnmatch,json,sys
 os_name,arch_name=sys.argv[1],sys.argv[2]
 exact=f"goat2-host-{os_name}-{arch_name}.tar.gz"
 pat=f"goat2-host-*-{os_name}-{arch_name}.tar.gz"
@@ -214,7 +468,7 @@ if len(matched) != 1 or len(sums) != 1 or len(sigs) != 1: sys.exit(2)
 for v in (matched[0][0],matched[0][1],sums[0],sigs[0]):
  if any(c in v for c in ("\n","\r","\t")): sys.exit(2)
 print(matched[0][0]); print(matched[0][1]); print(sums[0]); print(sigs[0])' "$1" "$2"
- elif command -v jq >/dev/null 2>&1; then
+ elif [ "$json_tool" = jq ]; then
   out=$(jq -er --arg exact "goat2-host-$1-$2.tar.gz" --arg suffix "-$1-$2.tar.gz" '
    if (.assets|type)!="array" then error("bad")
    else
@@ -227,18 +481,20 @@ print(matched[0][0]); print(matched[0][1]); print(sums[0]); print(sigs[0])' "$1"
    end') || return 2
   [ "$out" = MISSING_PLATFORM ] && return 3
   printf '%s\n' "$out"
- else fail 'python3 or jq is required to parse GitHub release JSON'; fi
+ elif [ "$json_tool" = perl ]; then perl_json assets "$1" "$2"
+ else fail 'python3, jq or Perl JSON::PP is required to parse GitHub release JSON'; fi
 }
 # Print the "version" string of the JSON object on stdin (runtime-manifest.json or goat2-host version output).
 json_version() {
- if command -v python3 >/dev/null 2>&1; then
-  python3 -c 'import json,sys
+ if [ "$json_tool" = python3 ]; then
+  python3 -I -c 'import json,sys
 try:
  v=json.load(sys.stdin).get("version"); assert isinstance(v,str) and v
 except Exception: sys.exit(1)
 print(v)'
- elif command -v jq >/dev/null 2>&1; then
+ elif [ "$json_tool" = jq ]; then
   jq -er 'if (.version|type)=="string" and .version!="" then .version else error("no version") end'
+ elif [ "$json_tool" = perl ]; then perl_json version
  else return 1; fi
 }
 if [ -z "$archive$binary" ]; then
@@ -261,9 +517,7 @@ if [ -z "$archive$binary" ]; then
     if [ "$version" = latest ] || [ "$version" = "$feed_version" ]; then
      version=$feed_version
      case $base in http://127.0.0.1:*|http://127.0.0.1/*|http://localhost:*|http://localhost/*|file://*) ;; *) validate_download_url "$asset_url"; validate_download_url "$sums_url";; esac
-     fetch "$asset_url" "$work/download/$asset" || fail 'archive download failed'
-     fetch_sums "$sums_url" "$sums_url.sig"
-     archive=$work/download/$asset
+     download_release "$asset" "$asset_url" "$sums_url" "$sums_url.sig"
     else
      case $version in ''|.|..|*[!A-Za-z0-9._+-]*) fail 'invalid version';; esac
      case $sums_url in
@@ -271,9 +525,7 @@ if [ -z "$archive$binary" ]; then
        dl_base=${sums_url%/"$feed_version"/SHA256SUMS}/$version
        asset=goat2-host-$os-$arch.tar.gz
        case $base in http://127.0.0.1:*|http://127.0.0.1/*|http://localhost:*|http://localhost/*|file://*) ;; *) validate_download_url "$dl_base/$asset"; validate_download_url "$dl_base/SHA256SUMS";; esac
-       fetch "$dl_base/$asset" "$work/download/$asset" || fail 'archive download failed'
-       fetch_sums "$dl_base/SHA256SUMS" "$dl_base/SHA256SUMS.sig"
-       archive=$work/download/$asset
+       download_release "$asset" "$dl_base/$asset" "$dl_base/SHA256SUMS" "$dl_base/SHA256SUMS.sig"
        ;;
       *) fail "release feed ($base) names $feed_version, not $version";;
      esac
@@ -290,9 +542,7 @@ if [ -z "$archive$binary" ]; then
      *) dl_base=$base/$version;;
     esac
     asset=goat2-host-$os-$arch.tar.gz
-    fetch "$dl_base/$asset" "$work/download/$asset" || fail 'archive download failed'
-    fetch_sums "$dl_base/SHA256SUMS" "$dl_base/SHA256SUMS.sig"
-    archive=$work/download/$asset
+    download_release "$asset" "$dl_base/$asset" "$dl_base/SHA256SUMS" "$dl_base/SHA256SUMS.sig"
     ;;
   esac
  elif [ "$version" = latest ]; then
@@ -316,9 +566,7 @@ if [ -z "$archive$binary" ]; then
   validate_asset_name "$asset"
   validate_download_url "$asset_url"
   validate_download_url "$sums_url"
-  fetch "$asset_url" "$work/download/$asset" || fail 'archive download failed'
-  fetch_sums "$sums_url" "$sums_url.sig"
-  archive=$work/download/$asset
+  download_release "$asset" "$asset_url" "$sums_url" "$sums_url.sig"
  else
   case $version in ''|.|..|*[!A-Za-z0-9._+-]*) fail 'invalid version';; esac
   api_base=${GOAT2_GITHUB_API_BASE:-https://api.github.com}
@@ -336,29 +584,22 @@ if [ -z "$archive$binary" ]; then
   validate_asset_name "$asset"
   validate_download_url "$asset_url"
   validate_download_url "$sums_url"
-  fetch "$asset_url" "$work/download/$asset" || fail 'archive download failed'
-  fetch_sums "$sums_url" "$sig_url"
-  archive=$work/download/$asset
+  download_release "$asset" "$asset_url" "$sums_url" "$sig_url"
  fi
 fi
 [ -z "$version" ] || case $version in .|..|*[!A-Za-z0-9._+-]*) fail 'invalid version';; esac
 file=${archive:-$binary}; [ -f "$file" ] || fail "file not found: $file"
 sums=$(dirname "$file")/SHA256SUMS
-if [ "$local_file" = 0 ]; then sums=$work/SHA256SUMS; fi
-# A caller-supplied digest can pin a local file. Downloads always require signed sums.
-if [ "$local_file" = 0 ] || { [ -z "$sha" ] && [ -f "$sums" ]; }; then
+# A caller-supplied digest can pin a local file. download_release already set the signed one for a download.
+if [ "$local_file" = 1 ] && [ -z "$sha" ] && [ -f "$sums" ]; then
  verify_sums "$sums"
- signed_sha=$(awk -v name="$(basename "$file")" '{ n=$2; sub(/^\*/, "", n); if (n==name) { count++; hash=$1 } } END { if (count==1) print hash }' "$work/manifest")
- [ -n "$signed_sha" ] || fail "missing or duplicate checksum for $(basename "$file")"
- [ -z "$sha" ] || [ "$(printf '%s' "$sha" | tr 'A-F' 'a-f')" = "$(printf '%s' "$signed_sha" | tr 'A-F' 'a-f')" ] || fail 'checksum mismatch with SHA256SUMS'
- sha=$signed_sha
+ signed_checksum "$(basename "$file")"
 fi
 if [ -z "$sha" ]; then
  if [ -z "$binary" ] || [ "$unverified" != 1 ]; then fail 'SHA256SUMS or --sha256 is required'; fi
  say 'WARNING: installing an unverified binary.'
 else
- [ "$(printf '%s' "$sha" | wc -c | tr -d ' ')" -eq 64 ] || fail 'invalid SHA256'
- case $sha in *[!0-9a-fA-F]*) fail 'invalid SHA256';; esac
+ valid_checksum "$sha"
  [ "$(checksum "$file")" = "$(printf '%s' "$sha" | tr 'A-F' 'a-f')" ] || fail "checksum mismatch for $(basename "$file")"
 fi
 mkdir "$work/files"
@@ -394,10 +635,10 @@ if [ -z "$version" ]; then
   manifest=$(find "$work/files" -type f -name runtime-manifest.json)
   [ -n "$manifest" ] || fail 'archive has no runtime-manifest.json; pass --version'
   [ "$(printf '%s\n' "$manifest" | wc -l | tr -d ' ')" -eq 1 ] || fail 'archive has more than one runtime-manifest.json; pass --version'
-  version=$(json_version < "$manifest") || fail 'cannot read version from runtime-manifest.json (valid JSON and python3 or jq required); pass --version'
+  version=$(json_version < "$manifest") || fail 'cannot read version from runtime-manifest.json (valid JSON and python3, jq or Perl JSON::PP required); pass --version'
   source_name=runtime-manifest.json
  else
-  version=$(printf '%s\n' "$host_version" | json_version) || fail 'cannot read the version goat2-host reports (valid JSON and python3 or jq required); pass --version'
+  version=$(printf '%s\n' "$host_version" | json_version) || fail 'cannot read the version goat2-host reports (valid JSON and python3, jq or Perl JSON::PP required); pass --version'
   source_name='goat2-host version'
  fi
  case $version in .|..|latest|*[!A-Za-z0-9._+-]*) fail "invalid version in $source_name; pass --version";; esac
@@ -511,15 +752,16 @@ say "Installed $version at $target."
 case :$PATH: in *:"$bin":*) ;; *) say "Add $bin to PATH.";; esac
 # Parse JSON rather than inferring service state from a text match.
 json_state() {
- if command -v python3 >/dev/null 2>&1; then
-  python3 -c 'import json,sys
+ if [ "$json_tool" = python3 ]; then
+  python3 -I -c 'import json,sys
 try:
  d=json.load(sys.stdin); running=d.get("running"); assert type(running) is bool
  if sys.argv[1] == "service" and running: assert d.get("server", {}).get("owner") == "service"
  print("running" if running else "stopped")
 except Exception: sys.exit(1)' "$1"
- elif command -v jq >/dev/null 2>&1; then
+ elif [ "$json_tool" = jq ]; then
   jq -er --arg kind "$1" 'if (.running | type) != "boolean" then error("invalid status") elif .running and $kind == "service" and .server.owner != "service" then error("invalid owner") elif .running then "running" else "stopped" end'
+ elif [ "$json_tool" = perl ]; then perl_json state "$1"
  else return 1; fi
 }
 service_call() {
@@ -654,7 +896,7 @@ elif [ "$service" = 1 ]; then
  code=0; service_install --no-start --data-dir "$data" || code=$?
  if [ "$code" -eq 0 ] && { [ "$os" = linux ] || [ "$os" = darwin ]; }; then
   host_code=0; host_status=$("$host" status --data-dir "$data" 2>"$work/status-error") || host_code=$?
-  host_state=$(printf '%s\n' "$host_status" | json_state host) || fail 'cannot determine host status (valid JSON and python3 or jq required); service was registered but not started'
+  host_state=$(printf '%s\n' "$host_status" | json_state host) || fail 'cannot determine host status (valid JSON and python3, jq or Perl JSON::PP required); service was registered but not started'
   case $host_code:$host_state in 0:running|1:stopped) ;; *) fail 'host status returned an inconsistent result; service was registered but not started';; esac
   if [ "$host_state" = running ]; then
    say 'Service was registered but not started because a host is already running for this data directory.'

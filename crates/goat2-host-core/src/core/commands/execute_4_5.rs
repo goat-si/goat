@@ -304,9 +304,18 @@ pub(super) async fn execute_4(
         Command::SetThreadParent {
             thread_id,
             parent_thread_id,
+            detach,
             ..
         } => {
-            host.commit_display_parent(&thread_id, parent_thread_id.as_ref(), None, None)?;
+            if detach == Some(true) {
+                if parent_thread_id.is_some() {
+                    let why = "detach takes a null parentThreadId";
+                    return Err(command_error(Reason::InvalidRequest, why).into());
+                }
+                host.detach_thread(&thread_id, None).await?;
+            } else {
+                host.commit_display_parent(&thread_id, parent_thread_id.as_ref(), None, None)?;
+            }
             Ok(thread_value(&thread_id))
         }
         Command::PinThread {
@@ -706,15 +715,8 @@ pub(super) async fn execute_5(
             ..
         } => {
             let held = held.unwrap_or(true);
-            if !held
-                && crate::bot::registry::bot_of_thread(host, &thread_id)
-                    .is_some_and(|b| b.archived_at.is_some())
-            {
-                return Err(command_error(
-                    Reason::NotAllowed,
-                    "this bot is archived; restore it before resuming its queue",
-                )
-                .into());
+            if !held && let Some(why) = queue_closed(host, &thread_id) {
+                return Err(command_error(Reason::NotAllowed, why).into());
             }
             ask(host, &thread_id, |reply| Msg::HoldQueue {
                 held,

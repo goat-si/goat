@@ -1,7 +1,9 @@
 //! Thread changes: organize, change, provider switch, archive and queue edits.
 
 use super::*;
+use crate::core::queue_policy::runs_while_archived;
 use goat2_host_kit::archive_teardown::DEFAULT_ARCHIVE_TEARDOWN_STEP_TIMEOUT as STEP_TIMEOUT;
+pub(crate) use goat2_host_ports::core::driver_names::driver_display_name;
 
 /// A thread action through the thread's actor; the reply names the thread.
 // CommandError passes clippy's 128-byte limit once serde_json/preserve_order is unified (see
@@ -286,24 +288,6 @@ pub fn provider_names(host: &Host, own: &str, other: &str) -> (String, String) {
     (label(&own_i, own, &own_d), label(&other_i, other, &other_d))
 }
 
-/// v1 PROVIDER_DISPLAY_NAMES (packages/contracts/src/model.ts:196 @916b5ccc1b2); other kinds
-/// show as their slug.
-pub(crate) fn driver_display_name(driver: &str) -> &str {
-    match driver {
-        "antigravity" => "Antigravity",
-        "codex" => "Codex",
-        "claudeAgent" => "Claude",
-        "cursor" => "Cursor",
-        "grok" => "Grok",
-        "fx" => "fx",
-        "muse" => "Muse Code",
-        "acpRegistry" => "ACP Registry",
-        "pi" => "Pi",
-        "opencode" => "OpenCode",
-        other => other,
-    }
-}
-
 pub(crate) fn spawn_close_thread_terminals(host: &Host, thread_ids: Vec<ThreadId>) {
     for tid in thread_ids {
         host.inner.files.archive_teardown().schedule(tid.as_str());
@@ -407,6 +391,19 @@ pub fn archive_thread(host: &Host, thread_id: &ThreadId, archived: bool) -> Comm
 pub(super) fn cascade_stamp(at: &str) -> bool {
     at.split_once('.')
         .is_some_and(|(_, fraction)| fraction.bytes().take_while(u8::is_ascii_digit).count() == 9)
+}
+
+/// Why the queue of an archived bot or thread cannot be resumed before it is back.
+pub(super) fn queue_closed(host: &Host, thread_id: &ThreadId) -> Option<&'static str> {
+    if crate::bot::registry::bot_of_thread(host, thread_id).is_some_and(|b| b.archived_at.is_some())
+    {
+        return Some("this bot is archived; restore it before resuming its queue");
+    }
+    // What the person queued themselves still runs; the reports and wakes beside it stay.
+    host.inner.store.card(thread_id)?.archived_at?;
+    let queued = host.inner.store.fold(thread_id)?.queued_inputs;
+    (!queued.iter().any(|q| runs_while_archived(q, &[])))
+        .then_some("this thread is archived; unarchive it before resuming its queue")
 }
 
 pub(super) async fn queue(host: &Host, thread_id: &ThreadId, edit: QueueEdit) -> Executed {

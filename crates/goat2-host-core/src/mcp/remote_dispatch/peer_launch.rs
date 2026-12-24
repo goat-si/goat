@@ -378,14 +378,26 @@ pub async fn launch_cwds(host: &Host, card: &goat2_contracts::ThreadCard, out: &
     }
 }
 
-/// [crate::projects::Projects::place] as an MCP refusal (docs/lanes/MCP-T3.md S6).
+pub fn projects_unavailable(reason: &str) -> SurfaceResult {
+    SurfaceResult::err(
+        ErrorCode::Unavailable,
+        "projects_unavailable",
+        format!("Projects service unavailable: {reason}"),
+        false,
+    )
+}
+
+/// [crate::projects::Projects::place] as an MCP refusal (docs/lanes/MCP-T3.md S6). A named project
+/// whose folder cannot be read is refused: a caller would otherwise go on in its own (#7236).
 pub fn place_project(
     host: &Host,
     explicit: Option<ProjectId>,
     cwd: Option<&str>,
 ) -> Result<Option<ProjectId>, Box<SurfaceResult>> {
-    let Ok(projects) = host.inner.forge.projects() else {
-        return Ok(explicit);
+    let projects = match host.inner.forge.projects() {
+        Ok(projects) => projects,
+        Err(_) if explicit.is_none() => return Ok(None),
+        Err(reason) => return Err(Box::new(projects_unavailable(reason))),
     };
     let refusal = |m| {
         Box::new(SurfaceResult::err(

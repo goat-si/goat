@@ -193,6 +193,11 @@ export abstract class FakeHostScenes extends FakeHostState {
     this.appearance = next;
   }
 
+  /** Tests: a host from before the Theme Studio. */
+  setThemeStudioSupported(supported: boolean): void {
+    this.themeStudioSupported = supported;
+  }
+
   /** Tests: an agent or another window changed appearance; the host stores it and pushes it to every window. */
   pushAppearance(next: ClientAppearanceSettings): void {
     this.appearance = next;
@@ -552,7 +557,7 @@ export abstract class FakeHostScenes extends FakeHostState {
       ...(this.storageCompaction !== null ? { storageCompact: true } : {}),
       ...(this.computerUseAppsByThread !== null ? { computerUseApps: true } : {}),
       ...(this.desktopAppsListing !== null ? { desktopApps: true } : {}),
-      ...(this.appearanceSyncSupported ? { appearanceSync: true, appearanceReview: true } : {}),
+      ...(this.appearanceSyncSupported ? { appearanceSync: true, appearanceReview: true, ...(this.themeStudioSupported ? { themeStudio: true } : {}) } : {}),
       ...(this.managedSecrets !== null ? { secrets: true } : {}),
       ...(this.onePassword !== null ? { secretProviders: true } : {}),
       ...(this.devImportStatus !== null ? { devImport: this.devImportStatus } : {}),

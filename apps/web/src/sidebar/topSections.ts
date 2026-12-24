@@ -82,6 +82,7 @@ type Action =
   | { type: "rename"; id: string; title: string }
   | { type: "move"; id: string; delta: -1 | 1 }
   | { type: "collapse" | "delete"; id: string }
+  | { type: "collapseAll"; collapsed: boolean }
   | { type: "add" | "remove"; id: string; member: string }
   | { type: "visibility" | "compact" };
 
@@ -96,6 +97,10 @@ export function changeTopSections(action: Action) {
     current = { ...state, hideInProjects: !state.hideInProjects };
   } else if (action.type === "compact") {
     current = { ...state, compact: !state.compact };
+  } else if (action.type === "collapseAll") {
+    const { collapsed } = action;
+    if (sections.every(item => item.collapsed === collapsed)) return;
+    current = { ...state, sections: sections.map(item => ({ ...item, collapsed })) };
   } else {
     if (action.type === "create") {
       sections.push({ id: newId(), title: action.title.trim(), collapsed: false, members: [] });

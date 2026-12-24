@@ -128,7 +128,7 @@ describe("the sidebar menu of a thread on another machine", () => {
       onError: noop,
       onOpenProjectSettings: noop,
       onNewTopSection: noop,
-      threadParent: { choose: noop, top: noop },
+      threadParent: { choose: noop, top: noop, detach: noop },
     });
     await chosen;
     await Promise.resolve();
@@ -145,6 +145,7 @@ describe("the sidebar menu of a thread on another machine", () => {
       "top-menu",
       "move-under-thread",
       "move-to-top-level",
+      "detach-thread",
     ]);
     expect(command).toHaveBeenCalledWith({
       type: "clear_session",

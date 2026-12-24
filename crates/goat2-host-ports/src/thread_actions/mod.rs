@@ -1,6 +1,7 @@
 //! Pure thread-action rules, promotion validation, soft-delete receipts, and timer state
 //! (moved down from `goat2-host-core/src/thread_actions`, P16-1 C2.2b).
 
+pub mod detach;
 pub mod direct_organize;
 pub mod display_parent;
 pub mod promote;
