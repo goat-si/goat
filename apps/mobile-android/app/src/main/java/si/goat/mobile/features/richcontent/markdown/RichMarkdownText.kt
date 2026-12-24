@@ -36,6 +36,7 @@ import si.goat.mobile.features.richcontent.math.INLINE_MATH_ID_PREFIX
 import si.goat.mobile.features.richcontent.math.NativeMathBlock
 import si.goat.mobile.navigation.GoatDeepLink
 import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.navigation.open
@@ -223,11 +224,13 @@ internal fun openInAppMarkdownLink(
             onThreadUnavailable(target)
             return false
         }
-        return navigator.selectDetail(threadLinkRoute(target.ref.threadId, target.ref.environmentId))
+        return navigator.openLinkedThread(threadLinkRoute(target.ref.threadId, target.ref.environmentId))
     }
     val appLink = messageAppLink(href)
     if (appLink != null) {
-        return navigator.canOpenLink(appLink) && navigator.open(appLink)
+        if (!navigator.canOpenLink(appLink)) return false
+        val thread = (appLink as? GoatDeepLink.Detail)?.route as? GoatRoute.Thread
+        return if (thread != null) navigator.openLinkedThread(thread) else navigator.open(appLink)
     }
     if (ForgeLinks.open(navigator, scope, href)) return true
     if (scope != null && canOpenMarkdownFileLinks(navigator, scope)) return MarkdownFileTargets.open(navigator, scope, href, lookups)
