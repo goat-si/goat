@@ -218,12 +218,17 @@ impl Tx {
     }
     /// Takes `len` bytes off the queue: a frame was written, or dropped for good.
     pub(super) fn release(&self, len: usize) {
+        // The queue first: a frame measured in between must not find its burst read and still queued.
+        self.queued.fetch_sub(len, Ordering::SeqCst);
         self.sent.fetch_add(len as u64, Ordering::SeqCst);
-        self.unreserve(len);
+        self.wake_drained();
     }
     /// Takes `len` bytes off the queue's count that were never queued ([Tx::release] for those that were).
     pub(super) fn unreserve(&self, len: usize) {
         self.queued.fetch_sub(len, Ordering::SeqCst);
+        self.wake_drained();
+    }
+    fn wake_drained(&self) {
         if self.has_burst_room() {
             self.drained.notify_waiters();
         }

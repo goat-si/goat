@@ -526,4 +526,9 @@ fn hex_right_after_a_replaced_secret_is_never_a_digest() {
     let after = redact_text(&format!("AKIA1234567890123456{hex}"));
     assert!(!after.contains("4111111111111111"), "{after}");
     assert!(!redact_text(&format!("[REDACTED]{hex}")).contains("4111111111111111"));
+    // Callers that write another marker get the same answer.
+    for marker in ["***", "\u{fdd1}"] {
+        let after = crate::redact_text_with_replacement(&format!("{marker}{hex}"), marker);
+        assert!(!after.contains("4111111111111111"), "{after}");
+    }
 }

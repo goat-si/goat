@@ -299,6 +299,8 @@ pub async fn run_link_with_retry<S: CardSource>(
     // The last link ended because its replay was refused, and none has been stable since.
     let mut refused = false;
     let mut last_refill: Option<tokio::time::Instant> = None;
+    // Since when the machine has been linked. A link replaced only to refill its cards goes on as the same one.
+    let mut up_since: Option<tokio::time::Instant> = None;
     let mut established = false;
     let mut first = true;
     let mut immediate = false;
@@ -405,6 +407,7 @@ pub async fn run_link_with_retry<S: CardSource>(
                 }
                 failures = failures.saturating_add(1);
                 established = false;
+                up_since = None;
                 feed.set_reachable(false);
                 continue;
             }
@@ -424,12 +427,16 @@ pub async fn run_link_with_retry<S: CardSource>(
         });
         failures = 0;
         established = true;
-        let up = tokio::time::Instant::now();
+        let up = *up_since.get_or_insert_with(tokio::time::Instant::now);
         let next_refill = last_refill.map(|at| at + REFILL_SPACING);
         let ended = pump(&mut feed, &mut conn, &source, &stats, next_refill).await;
-        if up.elapsed() >= LINK_STABLE {
+        let stable = up.elapsed() >= LINK_STABLE;
+        if stable {
             short_drops = 0;
             refused = false;
+        }
+        if !matches!(ended, Some(ReplayReason::Refill | ReplayReason::Opened)) {
+            up_since = None;
         }
         immediate = match ended {
             Some(ReplayReason::Refill | ReplayReason::Opened) => {
@@ -442,7 +449,7 @@ pub async fn run_link_with_retry<S: CardSource>(
                 true
             }
             Some(ReplayReason::Rejected) | None => {
-                if up.elapsed() < LINK_STABLE {
+                if !stable {
                     short_drops = short_drops.saturating_add(1);
                 }
                 false

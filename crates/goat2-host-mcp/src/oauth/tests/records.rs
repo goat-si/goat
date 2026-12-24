@@ -439,9 +439,17 @@ async fn requests_with_an_unwritable_store(status: axum::http::StatusCode) -> Op
     let mode = |mode| std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(mode));
     mode(0o500).unwrap();
     if std::fs::write(secrets.join("probe"), b"x").is_ok() {
+        eprintln!("skipped: this user writes to a read-only folder");
         return None;
     }
     let retries = e.broker.spawn_record_reconcile();
+    // Both tokens were sent once: only what follows them is measured.
+    for _ in 0..1_000 {
+        if hits.load(Ordering::SeqCst) >= 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
     // discipline-allow: test-fixed-sleep the window in which a loop without a wait sends hundreds
     tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
     retries.abort();

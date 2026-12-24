@@ -783,9 +783,10 @@ async fn relay(
 
 #[cfg(test)]
 mod tests {
-    use super::{Resume, launched_machines};
+    use super::{Redials, Resume, STREAM_STABLE, launched_machines};
     use goat2_contracts::ClientFrame;
     use serde_json::json;
+    use std::time::Duration;
 
     fn subscribe(after: serde_json::Value) -> ClientFrame {
         serde_json::from_value(

@@ -1024,6 +1024,8 @@ impl McpOAuthBroker {
                 let id = uuid::Uuid::new_v4().simple().to_string();
                 if let Some(mut pending) = PendingMcpRevocation::from_record(rec, id, now_ms()) {
                     self.attempt_pending_revocation(&mut pending).await;
+                    // No file asks for it again.
+                    self.release_revocation(&pending.id);
                 }
             }
         }
@@ -1100,10 +1102,7 @@ impl McpOAuthBroker {
                     },
                 );
             } else {
-                self.unsaved_revocations
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .remove(&pending.id);
+                self.release_revocation(&pending.id);
             }
             self.revoke_wake.notify_one();
         }
@@ -1125,14 +1124,18 @@ impl McpOAuthBroker {
             .insert(id.to_owned(), unsaved);
     }
 
+    fn release_revocation(&self, id: &str) {
+        self.unsaved_revocations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(id);
+    }
+
     /// Removes the file of a revocation with nothing left to do. When that fails, the removal alone is
     /// tried again later: the entry is never sent again.
     pub(super) fn finish_pending_revocation(&self, id: &str) {
         let Err(err) = self.store.remove_pending_revocation(id) else {
-            self.unsaved_revocations
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(id);
+            self.release_revocation(id);
             return;
         };
         tracing::warn!(

@@ -726,6 +726,48 @@ async fn pinning_an_omitted_card_wakes_an_idle_link_for_a_full_replay() {
     task.abort();
 }
 
+/// Refills replace the link of a busy machine over the cap every few seconds. They do not count as the end of it:
+/// a drop now and then, minutes apart, is always followed by a quick first retry.
+#[tokio::test(start_paused = true)]
+async fn refills_do_not_keep_a_working_link_from_counting_as_stable() {
+    use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+    let hub = RemoteCards::new(NonZeroUsize::new(1).unwrap());
+    let links = Arc::new(AtomicU64::new(0));
+    let (task, dials) = scripted(&hub, move |tx| {
+        let links = links.clone();
+        async move {
+            let n = links.fetch_add(1, SeqCst) + 1;
+            for i in 1..=3u64 {
+                let at = format!("2026-11-30T00:00:0{i}Z");
+                let _ = tx.send(SourceFrame::Changed(Box::new(card(
+                    &format!("t{i}"),
+                    i,
+                    &at,
+                ))));
+            }
+            let _ = tx.send(caught_up(n * 10));
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            // Every sixth link drops; the others end in a refill.
+            if !n.is_multiple_of(6) {
+                let _ = tx.send(SourceFrame::Removed {
+                    thread_id: ThreadId::new("t3"),
+                    card_seq: n * 10 + 1,
+                });
+                tx.closed().await;
+            }
+        }
+    });
+    tokio::time::sleep(Duration::from_secs(1200)).await;
+    task.abort();
+    let gaps = gaps(&dials.lock().unwrap());
+    assert!(gaps.len() > 100, "{} links", gaps.len());
+    let longest = gaps.iter().max().unwrap();
+    assert!(
+        *longest <= Duration::from_millis(12_600),
+        "10 s up, then at most 2.5 s away: {longest:?}"
+    );
+}
+
 /// Answers the first dials with failures, then opens links that drop at once.
 struct FailsThenDrops {
     fails: u32,

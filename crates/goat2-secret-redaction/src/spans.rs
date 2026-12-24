@@ -495,6 +495,7 @@ pub(crate) fn redact_snapshot_with(
                         start: seg.start == 0 && edges.start,
                         end: seg.end == snapshot.len() && edges.end,
                     },
+                    replacement,
                     &mut candidates,
                 );
             }
@@ -632,6 +633,7 @@ pub(crate) fn find_first_rule_match(
                         start: seg.start == 0,
                         end: seg.end == snapshot.len(),
                     },
+                    replacement,
                     &mut spans,
                 );
             }
