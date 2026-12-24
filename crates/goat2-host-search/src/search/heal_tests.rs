@@ -40,7 +40,10 @@ fn damaged_records_are_filled_from_the_messages_with_their_pairs() {
     let mut world = World::new();
     let index = world.open();
     add_messages(&index);
-    assert_eq!(index.heal().unwrap(), FtsHealth::Healthy);
+    assert_eq!(
+        index.heal(super::heal::START_CHECK).unwrap(),
+        FtsHealth::Healthy
+    );
     lock(&index.write)
         .execute_batch(
             "UPDATE message_search_data SET block = zeroblob(length(block)) WHERE id > 1000;
@@ -49,7 +52,10 @@ fn damaged_records_are_filled_from_the_messages_with_their_pairs() {
         .unwrap();
     assert_ne!(text_hits(&index, "penguin"), Some(300));
 
-    assert_eq!(index.heal().unwrap(), FtsHealth::Repaired);
+    assert_eq!(
+        index.heal(super::heal::START_CHECK).unwrap(),
+        FtsHealth::Repaired
+    );
     assert_eq!(text_hits(&index, "penguin"), Some(300));
     let conn = lock(&index.write);
     let pairs = || -> i64 {
@@ -86,6 +92,9 @@ fn a_stopped_index_does_not_start_a_repair() {
     let index = SearchIndex::open(dir.path()).unwrap();
     add_messages(&index);
     index.stop_backfill();
-    assert_eq!(index.heal().unwrap(), FtsHealth::Stopped);
+    assert_eq!(
+        index.heal(super::heal::START_CHECK).unwrap(),
+        FtsHealth::Stopped
+    );
     assert_eq!(text_hits(&index, "penguin"), Some(300));
 }

@@ -1,3 +1,5 @@
+import { randomFillSync } from "node:crypto";
+import { deflateSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GhosttyTerminalCore } from "./core";
 import type { GhosttyRuntime } from "./runtime";
@@ -27,11 +29,11 @@ const cores: GhosttyTerminalCore[] = [];
 const memoryMiB = (core: GhosttyTerminalCore) =>
   (core as unknown as { runtime: GhosttyRuntime }).runtime.memory.buffer.byteLength / 1024 / 1024;
 
-async function create() {
+async function create(cols = 20, rows = 5) {
   const replies: string[] = [];
   const core = await GhosttyTerminalCore.create(
-    20,
-    5,
+    cols,
+    rows,
     8,
     16,
     { foreground: white, background: { r: 0, g: 0, b: 0 }, cursor: white },
@@ -108,7 +110,7 @@ describe("Kitty images", () => {
     expect(core.snapshot().cursorY).toBe(3);
   });
 
-  it("keeps its limits over a reset and reads the next image after a refused one", async () => {
+  it("refuses an image that is too large after a reset too, and reads the next one", async () => {
     const { core, replies } = await create();
     core.resetAndWrite("");
     core.write(image("a=T,f=32,s=3000,v=3000,i=5", new Uint8Array(20_000)));
@@ -117,28 +119,97 @@ describe("Kitty images", () => {
     expect(replies()).toContain("i=6;OK");
   });
 
-  it("stays below its memory maximum under floods of images and text, and still works", async () => {
-    const { core } = await create();
-    const pixels = new Uint8Array(1000 * 1000 * 4);
-    const text = ("x".repeat(19) + "\r\n").repeat(20_000);
-    const flood = () => {
-      for (const screen of ["\x1b[?1049l", "\x1b[?1049h"]) {
-        core.write(screen);
-        for (let index = 0; index < 4; index += 1) core.write(image("a=T,f=32,s=1000,v=1000,q=2,i=" + (index + 10), pixels));
-        core.write("\x1b_Ga=p,i=10,p=1,C=1,q=2\x1b\\".repeat(5_000));
-        core.write(image("a=T,f=32,s=1000,v=1000,q=2,i=99", pixels.subarray(0, 100_000), false));
-        core.write("\x1b_Gm=0;\x1b\\");
+  it("inflates compressed pixels and refuses data that is not exactly the image", async () => {
+    const { core, replies } = await create();
+    const pixels = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]);
+    core.write(command("a=T,f=32,o=z,s=2,v=1,i=7", deflateSync(pixels)));
+    expect(replies()).toContain("OK");
+    expect([...core.images().pixels(7)!.data]).toEqual([...pixels]);
+    core.write(command("a=T,f=32,o=z,s=1,v=1,i=8", deflateSync(pixels)));
+    core.write(command("a=T,f=32,o=z,s=3,v=1,i=8", deflateSync(pixels)));
+    // Expands to 200 MB.
+    core.write(image("a=T,f=32,o=z,s=2,v=1,i=8", deflateSync(new Uint8Array(200_000_000))));
+    expect(replies().match(/invalid data/g)?.length).toBeGreaterThanOrEqual(3);
+    expect(core.images().pixels(8)).toBeNull();
+    core.write(command("a=T,f=32,s=1,v=1,i=9", new Uint8Array(4)));
+    expect(replies()).toContain("i=9;OK");
+  });
+
+  it("makes room for a new image and still shows it when both screens are full", async () => {
+    const { core, replies } = await create();
+    const full = new Uint8Array(1920 * 1080 * 4).fill(3);
+    for (const screen of ["\x1b[?1049l", "\x1b[?1049h", "\x1b[?1049l", "\x1b[?1049h"]) {
+      core.write(screen + image("a=T,f=32,s=1920,v=1080,i=5", full, false));
+      core.write("\x1b_Gm=0;\x1b\\");
+      expect(replies()).toContain("i=5;OK");
+      core.write(image("a=T,f=32,o=z,s=1920,v=1080,i=6", deflateSync(full)));
+      expect(replies()).toContain("i=6;OK");
+      expect(core.images().pixels(6)?.data[0]).toBe(3);
+      // Never finished.
+      core.write(image("a=T,f=32,o=z,s=1920,v=1080,i=7", full.subarray(0, 100_000), false));
+    }
+  });
+
+  it("gives room to a large image at once when thousands of tiny ones hold it", async () => {
+    const { core, replies } = await create();
+    let tiny = "";
+    for (let id = 1; id <= 4096; id += 1) tiny += command("a=T,f=32,s=1,v=1,C=1,q=2,i=" + id, new Uint8Array(4));
+    core.write(tiny + "\x1b[?1049h" + tiny);
+    replies();
+    const started = performance.now();
+    core.write(image("a=T,f=32,s=1920,v=1080,i=5000", new Uint8Array(1920 * 1080 * 4)));
+    expect(replies()).toContain("i=5000;OK");
+    expect(performance.now() - started).toBeLessThan(5_000);
+  }, 30_000);
+
+  const noise = randomFillSync(new Uint8Array(1400 * 1400 * 4));
+  const packed = deflateSync(noise);
+  const smooth = deflateSync(new Uint8Array(1920 * 1080 * 3).fill(7));
+  const sizes = [40, 90, 180, 360, 720, 1000, 1400];
+  const floods: Record<string, () => string> = {
+    "three compressed full HD images": () =>
+      [1, 2, 3].map((id) => image("a=T,f=24,o=z,s=1920,v=1080,q=2,i=" + id, smooth)).join(""),
+    "one image that does not compress": () => image("a=T,f=32,o=z,s=1400,v=1400,q=2,i=1", packed),
+    "a finished and an unfinished image on each screen": () =>
+      ["\x1b[?1049h", "\x1b[?1049l"]
+        .map(
+          (screen) =>
+            screen +
+            image("a=T,f=32,o=z,s=1400,v=1400,q=2,i=1", packed) +
+            image("a=T,f=32,o=z,s=1400,v=1400,q=2,i=2", packed.subarray(0, -9_000), false),
+        )
+        .join(""),
+    "raw images of every size": () =>
+      sizes.map((size) => image("a=T,f=32,s=" + size + ",v=" + size + ",q=2", noise.subarray(0, size * size * 4))).join(""),
+    "text on both screens and no image": () => "\x1b[?1049h" + "x".repeat(20_000) + "\x1b[?1049l",
+    "placements without end": () =>
+      image("a=T,f=32,s=1000,v=1000,q=2,i=10", noise.subarray(0, 4_000_000)) + "\x1b_Ga=p,i=10,p=1,C=1,q=2\x1b\\".repeat(5_000),
+  };
+
+  it.each(Object.keys(floods))("leaves the text its memory: %s", async (name) => {
+    const flood = floods[name]!();
+    // Links and colors make scrollback as large as it gets.
+    const line = Array.from({ length: 12 }, (_, n) => "\x1b[3" + (n % 8) + "m\x1b]8;;https://example.com/" + n + "\x07link " + n + " \x1b]8;;\x07").join("");
+    const text = (line + "\r\n").repeat(12_000);
+    const { core } = await create(120, 30);
+    const used: number[] = [];
+    for (let round = 0; round < 5; round += 1) {
+      core.write(text);
+      const before = memoryMiB(core);
+      // An unfinished image takes the next command as its data.
+      core.write("\x1b_Gm=0;\x1b\\" + flood);
+      // The region of the images, and a little for the lists of images and placements.
+      expect(memoryMiB(core) - before).toBeLessThanOrEqual(21);
+      for (const [cols, rows] of [[200, 60], [80, 24], [240, 70], [120, 30]] as const) {
+        core.resize(cols, rows, 8, 16);
+        core.snapshot();
       }
-      core.write("\x1b[?1049l" + text);
-    };
-    flood();
-    flood();
-    const settled = memoryMiB(core);
-    flood();
-    flood();
-    expect(memoryMiB(core)).toBe(settled);
-    expect(settled).toBeLessThan(60);
+      used.push(memoryMiB(core));
+    }
+    expect(used[4]).toBe(used[3]);
+    // The maximum is 128 MiB.
+    expect(used[4]).toBeLessThan(100);
     core.write("\r\nstill here");
-    expect(core.snapshot().rowData.map((row) => row.text)).toContain("still here");
+    expect(core.snapshot().rowData.map((row) => row.text.trim())).toContain("still here");
   }, 60_000);
 });

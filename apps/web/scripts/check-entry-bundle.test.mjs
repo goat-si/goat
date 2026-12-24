@@ -187,8 +187,9 @@ test("a script with a character outside ASCII is named with its place", () => {
   const script = (code) => ({ type: "chunk", code });
   assert.deepEqual(verifyAsciiBundle({ "assets/a.js": script("const a = \"\\ud55c\";") }), []);
   assert.deepEqual(verifyAsciiBundle({ "assets/a.js": script(korean), "assets/style.css": { type: "asset", source: "\u2026" } }), [
-    "assets/a.js holds U+D55C at 2:12: emitted scripts must be ASCII (build.rolldownOptions.output.charset in vite.config.ts)",
+    "assets/a.js holds U+D55C at 2:12: emitted scripts must be ASCII (output.charset of build and worker in vite.config.ts)",
   ]);
   const worker = { type: "asset", source: new TextEncoder().encode("\u2026") };
   assert.equal(verifyAsciiBundle({ "assets/worker.js": worker }).length, 1);
+  assert.deepEqual(verifyAsciiBundle({ "assets/pdf.worker.min-B5Yc7dP4.mjs": worker }), []);
 });

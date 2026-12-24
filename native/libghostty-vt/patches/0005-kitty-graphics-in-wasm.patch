@@ -1,3 +1,18 @@
+diff --git a/src/build/GhosttyLibVt.zig b/src/build/GhosttyLibVt.zig
+index c12f10f..23ffc59 100644
+--- a/src/build/GhosttyLibVt.zig
++++ b/src/build/GhosttyLibVt.zig
+@@ -56,7 +56,9 @@ pub fn initWasm(
+ 
+     // One instance holds one terminal. Memory growth fails above this, which
+     // the terminal handles as out of memory, instead of taking the whole tab.
+-    exe.max_memory = 64 * 1024 * 1024;
++    // A full scrollback with many links takes up to 80 MiB while it is resized,
++    // and all image data 20 MiB (src/terminal/kitty/graphics_pool.zig).
++    exe.max_memory = 128 * 1024 * 1024;
+ 
+     // There is no entrypoint for this wasm module.
+     exe.entry = .disabled;
 diff --git a/src/terminal/Screen.zig b/src/terminal/Screen.zig
 index b217960..e8998a2 100644
 --- a/src/terminal/Screen.zig
@@ -43,10 +58,18 @@ index 136e0f1..315b8b0 100644
          // These are synthesized based on other options.
          opts.addOption(bool, "tmux_control_mode", self.oniguruma);
 diff --git a/src/terminal/kitty/graphics_exec.zig b/src/terminal/kitty/graphics_exec.zig
-index 6c72ec4..4d96048 100644
+index 6c72ec4..1a92b06 100644
 --- a/src/terminal/kitty/graphics_exec.zig
 +++ b/src/terminal/kitty/graphics_exec.zig
-@@ -249,6 +249,7 @@ fn display(
+@@ -2,6 +2,7 @@ const std = @import("std");
+ const assert = @import("../../quirks.zig").inlineAssert;
+ const Allocator = std.mem.Allocator;
+ 
++const Screen = @import("../Screen.zig");
+ const Terminal = @import("../Terminal.zig");
+ const command = @import("graphics_command.zig");
+ const image = @import("graphics_image.zig");
+@@ -249,6 +250,7 @@ fn display(
          .rows = d.rows,
          .z = d.z,
      };
@@ -54,7 +77,7 @@ index 6c72ec4..4d96048 100644
      storage.addPlacement(
          alloc,
          img.id,
-@@ -313,7 +314,12 @@ fn loadAndAddImage(
+@@ -313,7 +315,12 @@ fn loadAndAddImage(
      var loading: LoadingImage = if (storage.loading) |loading| loading: {
          // Note: we do NOT want to call "cmd.toOwnedData" here because
          // we're _copying_ the data. We want the command data to be freed.
@@ -68,15 +91,74 @@ index 6c72ec4..4d96048 100644
  
          // If we have more then we're done
          if (t.more_chunks) return .{ .image = loading.image, .more = true };
-@@ -362,6 +368,7 @@ fn loadAndAddImage(
+@@ -327,7 +334,25 @@ fn loadAndAddImage(
+         }
+ 
+         break :loading loading.*;
+-    } else try .init(alloc, cmd, storage.image_limits);
++    } else first: {
++        if (comptime Image.shares_region) {
++            // One unfinished image per terminal: the other screen's goes.
++            var it = terminal.screens.all.iterator();
++            while (it.next()) |entry| {
++                const other = &entry.value.*.kitty_images;
++                if (other.loading) |old| old.destroy(alloc);
++                other.loading = null;
++            }
++            const wanted: Image = .{
++                .width = t.width,
++                .height = t.height,
++                .format = t.format,
++                .compression = t.compression,
++            };
++            try makeRegionRoom(alloc, terminal, try wanted.transferSize());
++        }
++        break :first try .init(alloc, cmd, storage.image_limits);
++    };
+ 
+     // We only want to deinit on error. If we're chunking, then we don't
+     // want to deinit at all. If we're not chunking, then we'll deinit
+@@ -360,8 +385,13 @@ fn loadAndAddImage(
+     // loading.debugDump() catch unreachable;
+ 
      // Validate and store our image
++    if (comptime Image.shares_region) {
++        if (loading.image.compression != .none)
++            try makeRegionRoom(alloc, terminal, try loading.image.pixelSize());
++    }
      var img = try loading.complete(alloc);
      errdefer img.deinit(alloc);
 +    try storage.makeRoom(alloc, terminal.screens.active, img.data.len);
      try storage.addImage(alloc, img);
  
      // Get our display settings
-@@ -393,6 +400,59 @@ fn encodeError(r: *Response, err: EncodeableError) void {
+@@ -374,6 +404,25 @@ fn loadAndAddImage(
+     return .{ .image = img, .display = display_ };
+ }
+ 
++/// Evict images until the region for image data has room for len more bytes: the
++/// active screen's first, whose own limit would soon ask for the same, then the
++/// other screen's.
++fn makeRegionRoom(alloc: Allocator, terminal: *Terminal, len: usize) Allocator.Error!void {
++    try evictUntilRoom(alloc, terminal.screens.active, len);
++    var it = terminal.screens.all.iterator();
++    while (it.next()) |entry| try evictUntilRoom(alloc, entry.value.*, len);
++    if (!Image.hasRoom(len)) return error.OutOfMemory;
++}
++
++fn evictUntilRoom(alloc: Allocator, screen: *Screen, len: usize) Allocator.Error!void {
++    const storage = &screen.kitty_images;
++    // Larger steps each time: a step looks at all images and placements.
++    var step = len / 64 + 1;
++    while (!Image.hasRoom(len) and storage.total_bytes > 0) : (step *|= 2) {
++        _ = try storage.evictImage(alloc, screen, @min(step, storage.total_bytes));
++    }
++}
++
+ const EncodeableError = Image.Error || Allocator.Error;
+ 
+ /// Encode an error code into a message for a response.
+@@ -393,6 +442,59 @@ fn encodeError(r: *Response, err: EncodeableError) void {
      }
  }
  
@@ -137,34 +219,52 @@ index 6c72ec4..4d96048 100644
      const testing = std.testing;
      const alloc = testing.allocator;
 diff --git a/src/terminal/kitty/graphics_image.zig b/src/terminal/kitty/graphics_image.zig
-index b6f44fa..e9f6895 100644
+index b6f44fa..2f31242 100644
 --- a/src/terminal/kitty/graphics_image.zig
 +++ b/src/terminal/kitty/graphics_image.zig
-@@ -22,7 +22,13 @@ const log = std.log.scoped(.kitty_gfx);
+@@ -7,6 +7,7 @@ const posix = std.posix;
+ 
+ const fastmem = @import("../../fastmem.zig");
+ const command = @import("graphics_command.zig");
++const pixel_pool = @import("graphics_pool.zig");
+ const PageList = @import("../PageList.zig");
+ const sys = @import("../sys.zig");
+ 
+@@ -22,7 +23,23 @@ const log = std.log.scoped(.kitty_gfx);
  const max_dimension = 10000;
  
  /// Maximum size in bytes, taken from Kitty.
 -const max_size = 400 * 1024 * 1024; // 400MB
 +///
-+/// A freestanding WASM instance has 64 MiB for the whole terminal. There one
-+/// image is at most what fits an 8 MiB allocation, which holds 1920x1080 RGBA.
-+const max_size = if (freestanding) 8 * 1024 * 1024 - 64 else 400 * 1024 * 1024; // 400MB
++/// A freestanding WASM instance has 20 MiB for all image data. 8 MiB hold
++/// 1920x1080 RGBA.
++const max_size = if (freestanding) 8 * 1024 * 1024 else 400 * 1024 * 1024; // 400MB
 +
-+/// No file system and no shared memory: only the direct medium works.
-+const freestanding = builtin.os.tag == .freestanding;
++/// No file system and no shared memory: only the direct medium works. Image
++/// data has a region of its own there (graphics_pool.zig).
++const freestanding = builtin.os.tag == .freestanding and builtin.cpu.arch.isWasm();
++
++/// The allocator of image data, which also frees compressed data.
++fn pixels(alloc: Allocator) Allocator {
++    return if (comptime freestanding) pixel_pool.wasm.allocator() else alloc;
++}
++
++fn compressed(alloc: Allocator) Allocator {
++    return if (comptime freestanding) pixel_pool.wasm.highAllocator() else alloc;
++}
  
  /// An image that is still being loaded. The image should be initialized
  /// using init on the first chunk and then addData for each subsequent
-@@ -96,6 +102,8 @@ pub const LoadingImage = struct {
+@@ -96,6 +113,8 @@ pub const LoadingImage = struct {
  
          // Special case for the direct medium, we just add the chunk directly.
          if (t.medium == .direct) {
-+            errdefer result.data.deinit(alloc);
++            errdefer result.data.deinit(pixels(alloc));
 +            try result.reserve(alloc);
              try result.addData(alloc, cmd.data);
              return result;
          }
-@@ -120,6 +128,9 @@ pub const LoadingImage = struct {
+@@ -120,6 +139,9 @@ pub const LoadingImage = struct {
              }
          }
  
@@ -174,7 +274,16 @@ index b6f44fa..e9f6895 100644
          // Otherwise, the payload data is guaranteed to be a path.
  
          if (comptime builtin.os.tag != .windows) {
-@@ -354,6 +365,20 @@ pub const LoadingImage = struct {
+@@ -346,7 +368,7 @@ pub const LoadingImage = struct {
+ 
+     pub fn deinit(self: *LoadingImage, alloc: Allocator) void {
+         self.image.deinit(alloc);
+-        self.data.deinit(alloc);
++        self.data.deinit(pixels(alloc));
+     }
+ 
+     pub fn destroy(self: *LoadingImage, alloc: Allocator) void {
+@@ -354,6 +376,20 @@ pub const LoadingImage = struct {
          alloc.destroy(self);
      }
  
@@ -184,21 +293,156 @@ index b6f44fa..e9f6895 100644
 +    /// refused image name no size and are refused here too.
 +    fn reserve(self: *LoadingImage, alloc: Allocator) !void {
 +        const img = &self.image;
-+        if (img.compression != .none or img.format == .png) return;
-+        if (img.width == 0 or img.height == 0) return error.DimensionsRequired;
-+        const pixels = @as(u64, img.width) * img.height;
-+        const size = pixels *| command.Transmission.formatBpp(img.format);
-+        if (size > max_size) return error.DimensionsTooLarge;
-+        try self.data.ensureTotalCapacityPrecise(alloc, @intCast(size));
++        if (comptime !freestanding) {
++            if (img.compression != .none or img.format == .png) return;
++        }
++        const size = try img.transferSize();
++        const from = if (img.compression == .none) pixels(alloc) else compressed(alloc);
++        try self.data.ensureTotalCapacityPrecise(from, size);
 +    }
 +
      /// Adds a chunk of data to the image. Use this if the image
      /// is coming in chunks (the "m" parameter in the protocol).
      pub fn addData(self: *LoadingImage, alloc: Allocator, data: []const u8) !void {
-@@ -562,6 +587,36 @@ pub const Rect = struct {
+@@ -361,14 +397,15 @@ pub const LoadingImage = struct {
+         if (data.len == 0) return;
+ 
+         // If our data would get too big, return an error
+-        if (self.data.items.len + data.len > max_size) {
+-            log.warn("image data too large max_size={}", .{max_size});
++        const limit = if (comptime freestanding) self.data.capacity else max_size;
++        if (self.data.items.len + data.len > limit) {
++            log.warn("image data too large max_size={}", .{limit});
+             return error.InvalidData;
+         }
+ 
+         // Ensure we have enough room to add the data
+         // to the end of the ArrayList before doing so.
+-        try self.data.ensureUnusedCapacity(alloc, data.len);
++        try self.data.ensureUnusedCapacity(pixels(alloc), data.len);
+ 
+         const start_i = self.data.items.len;
+         self.data.items.len = start_i + data.len;
+@@ -403,7 +440,7 @@ pub const LoadingImage = struct {
+ 
+         // Everything looks good, copy the image data over.
+         var result = self.image;
+-        result.data = try self.data.toOwnedSlice(alloc);
++        result.data = try self.data.toOwnedSlice(pixels(alloc));
+         errdefer result.deinit(alloc);
+         self.image = .{};
+         return result;
+@@ -448,6 +485,22 @@ pub const LoadingImage = struct {
+         var reader: std.Io.Reader = .fixed(self.data.items);
+         var stream: std.compress.flate.Decompress = .init(&reader, .zlib, &buf);
+ 
++        // Pixels have a known size. Anything else is refused without ever
++        // taking more memory than that.
++        if (self.image.format != .png) {
++            const size = try self.image.pixelSize();
++            const data = try pixels(alloc).alloc(u8, size);
++            errdefer pixels(alloc).free(data);
++            var extra: [1]u8 = undefined;
++            const len = stream.reader.readSliceShort(data) catch return error.DecompressionFailed;
++            const more = stream.reader.readSliceShort(&extra) catch return error.DecompressionFailed;
++            if (len != size or more != 0) return error.InvalidData;
++            self.data.deinit(pixels(alloc));
++            self.data = .{ .items = data, .capacity = data.len };
++            self.image.compression = .none;
++            return;
++        }
++
+         // Write it to an array list
+         var list: std.ArrayList(u8) = .empty;
+         errdefer list.deinit(alloc);
+@@ -485,10 +538,10 @@ pub const LoadingImage = struct {
+         }
+ 
+         // Replace our data
+-        self.data.deinit(alloc);
++        self.data.deinit(pixels(alloc));
+         self.data = .{};
+-        try self.data.ensureUnusedCapacity(alloc, result.data.len);
+-        try self.data.appendSlice(alloc, result.data[0..result.data.len]);
++        try self.data.ensureUnusedCapacity(pixels(alloc), result.data.len);
++        try self.data.appendSlice(pixels(alloc), result.data[0..result.data.len]);
+ 
+         // Store updated image dimensions
+         self.image.width = result.width;
+@@ -527,6 +580,9 @@ pub const Image = struct {
+     /// IDs in the public range (which is bad!).
+     implicit_id: bool = false,
+ 
++    /// The data of all images shares one region of a fixed size.
++    pub const shares_region = freestanding;
++
+     pub const Error = error{
+         InvalidData,
+         DecompressionFailed,
+@@ -541,7 +597,29 @@ pub const Image = struct {
+     };
+ 
+     pub fn deinit(self: *Image, alloc: Allocator) void {
+-        if (self.data.len > 0) alloc.free(self.data);
++        if (self.data.len > 0) pixels(alloc).free(self.data);
++    }
++
++    /// The bytes of this image's raw pixels.
++    pub fn pixelSize(self: *const Image) Error!usize {
++        if (self.width == 0 or self.height == 0) return error.DimensionsRequired;
++        const count = @as(u64, self.width) * self.height;
++        const size = count *| command.Transmission.formatBpp(self.format);
++        if (size > max_size) return error.DimensionsTooLarge;
++        return @intCast(size);
++    }
++
++    /// The most bytes a program needs to send this image. Data that does not
++    /// compress grows by a few bytes per block.
++    pub fn transferSize(self: *const Image) Error!usize {
++        if (self.format == .png) return error.UnsupportedFormat;
++        const size = try self.pixelSize();
++        return if (self.compression == .none) size else size + size / 256 + 64;
++    }
++
++    /// Whether the region for image data has room for len more bytes.
++    pub fn hasRoom(len: usize) bool {
++        return if (comptime freestanding) pixel_pool.wasm.fits(len) else true;
+     }
+ 
+     /// Mostly for logging
+@@ -562,6 +640,65 @@ pub const Rect = struct {
  
  // This specifically tests we ALLOW invalid RGB data because Kitty
  // documents that this should work.
++test {
++    _ = pixel_pool;
++}
++
++test "compressed data must hold exactly the pixels it names" {
++    const testing = std.testing;
++    const alloc = testing.allocator;
++    // Two RGB pixels as one stored zlib block.
++    const data = "\x78\x01\x01\x06\x00\xf9\xff\x01\x02\x03\x04\x05\x06\x00\x3e\x00\x16";
++    const load = struct {
++        fn load(a: Allocator, width: u32) !Image {
++            var cmd: command.Command = .{
++                .control = .{ .transmit = .{ .format = .rgb, .compression = .zlib_deflate, .width = width, .height = 1, .image_id = 31 } },
++                .data = try a.dupe(u8, data),
++            };
++            defer cmd.deinit(a);
++            var loading = try LoadingImage.init(a, &cmd, .direct);
++            defer loading.deinit(a);
++            return loading.complete(a);
++        }
++    }.load;
++    var img = try load(alloc, 2);
++    defer img.deinit(alloc);
++    try testing.expectEqualSlices(u8, &.{ 1, 2, 3, 4, 5, 6 }, img.data);
++    try testing.expectError(error.InvalidData, load(alloc, 1));
++    try testing.expectError(error.InvalidData, load(alloc, 3));
++    try testing.expectError(error.DimensionsTooLarge, load(alloc, 1 << 30));
++}
++
 +test "raw image data is reserved once from its first chunk" {
 +    const testing = std.testing;
 +    const alloc = testing.allocator;
@@ -232,8 +476,181 @@ index b6f44fa..e9f6895 100644
  test "image load with invalid RGB data" {
      const testing = std.testing;
      const alloc = testing.allocator;
+diff --git a/src/terminal/kitty/graphics_pool.zig b/src/terminal/kitty/graphics_pool.zig
+new file mode 100644
+index 0000000..558fe13
+--- /dev/null
++++ b/src/terminal/kitty/graphics_pool.zig
+@@ -0,0 +1,167 @@
++//! Memory for the image data of a freestanding WASM instance.
++//!
++//! The WASM allocator keeps freed memory in lists by size class and never gives
++//! it to another class. An instance that has shown images of many sizes would
++//! end up without memory for text. All image data therefore lives in one region
++//! of a fixed size: whatever a program sends, the rest of the instance keeps its
++//! memory. Freed pages join their free neighbours.
++
++const std = @import("std");
++const Allocator = std.mem.Allocator;
++const Alignment = std.mem.Alignment;
++
++const page_size = 4096;
++const Region = [*]align(page_size) u8;
++
++/// The region of this instance, taken from the system with the first image.
++/// Two images of the largest size fit, and a few small ones beside them.
++pub const wasm = &wasm_pool;
++const wasm_size = 20 * 1024 * 1024;
++var wasm_pool: PixelPool(wasm_size, growWasm) = .{};
++
++fn growWasm() ?Region {
++    const start = @wasmMemoryGrow(0, wasm_size / std.wasm.page_size);
++    if (start < 0) return null;
++    return @ptrFromInt(@as(usize, @intCast(start)) * std.wasm.page_size);
++}
++
++fn PixelPool(comptime size: usize, comptime reserve: fn () ?Region) type {
++    return struct {
++        const Self = @This();
++        const page_count = size / page_size;
++
++        region: ?Region = null,
++        used: std.StaticBitSet(page_count) = .initEmpty(),
++
++        /// Allocates at the lowest free place.
++        pub fn allocator(self: *Self) Allocator {
++            return .{ .ptr = self, .vtable = &.{
++                .alloc = allocLow,
++                .resize = resize,
++                .remap = remap,
++                .free = free,
++            } };
++        }
++
++        /// Allocates at the highest free place: for compressed data, which goes
++        /// soon and should not split the room for its pixels. Either allocator
++        /// frees the memory of both.
++        pub fn highAllocator(self: *Self) Allocator {
++            return .{ .ptr = self, .vtable = &.{
++                .alloc = allocHigh,
++                .resize = resize,
++                .remap = remap,
++                .free = free,
++            } };
++        }
++
++        /// Whether an allocation of len bytes would succeed.
++        pub fn fits(self: *const Self, len: usize) bool {
++            return self.find(pages(len), .low) != null;
++        }
++
++        fn pages(len: usize) usize {
++            return std.math.divCeil(usize, len, page_size) catch unreachable;
++        }
++
++        fn find(self: *const Self, count: usize, end: enum { low, high }) ?usize {
++            var found: ?usize = null;
++            var run: usize = 0;
++            for (0..page_count) |i| {
++                run = if (self.used.isSet(i)) 0 else run + 1;
++                if (run < count) continue;
++                found = i + 1 - count;
++                if (end == .low) break;
++            }
++            return found;
++        }
++
++        fn take(self: *Self, len: usize, alignment: Alignment, start_: ?usize) ?[*]u8 {
++            const start = start_ orelse return null;
++            if (alignment.toByteUnits() > page_size) return null;
++            const region = self.region orelse region: {
++                self.region = reserve() orelse return null;
++                break :region self.region.?;
++            };
++            self.used.setRangeValue(.{ .start = start, .end = start + pages(len) }, true);
++            return region + start * page_size;
++        }
++
++        fn allocLow(ctx: *anyopaque, len: usize, alignment: Alignment, _: usize) ?[*]u8 {
++            const self: *Self = @ptrCast(@alignCast(ctx));
++            return self.take(len, alignment, self.find(pages(len), .low));
++        }
++
++        fn allocHigh(ctx: *anyopaque, len: usize, alignment: Alignment, _: usize) ?[*]u8 {
++            const self: *Self = @ptrCast(@alignCast(ctx));
++            return self.take(len, alignment, self.find(pages(len), .high));
++        }
++
++        fn release(self: *Self, memory: []u8, keep: usize) void {
++            const start = (@intFromPtr(memory.ptr) - @intFromPtr(self.region.?)) / page_size;
++            self.used.setRangeValue(.{ .start = start + keep, .end = start + pages(memory.len) }, false);
++        }
++
++        fn resize(ctx: *anyopaque, memory: []u8, _: Alignment, new_len: usize, _: usize) bool {
++            const self: *Self = @ptrCast(@alignCast(ctx));
++            if (pages(new_len) > pages(memory.len)) return false;
++            self.release(memory, pages(new_len));
++            return true;
++        }
++
++        fn remap(ctx: *anyopaque, memory: []u8, alignment: Alignment, new_len: usize, ra: usize) ?[*]u8 {
++            return if (resize(ctx, memory, alignment, new_len, ra)) memory.ptr else null;
++        }
++
++        fn free(ctx: *anyopaque, memory: []u8, _: Alignment, _: usize) void {
++            const self: *Self = @ptrCast(@alignCast(ctx));
++            self.release(memory, 0);
++        }
++    };
++}
++
++const test_size = 8 * page_size;
++var test_region: [test_size]u8 align(page_size) = undefined;
++
++fn testReserve() ?Region {
++    return &test_region;
++}
++
++test "PixelPool reuses freed memory for any other size" {
++    const testing = std.testing;
++    var pool: PixelPool(test_size, testReserve) = .{};
++    const alloc = pool.allocator();
++    const a = try alloc.alloc(u8, 3 * page_size);
++    const b = try alloc.alloc(u8, 1);
++    const c = try alloc.alloc(u8, 4 * page_size);
++    try testing.expect(!pool.fits(1));
++    try testing.expectError(error.OutOfMemory, alloc.alloc(u8, 1));
++    alloc.free(a);
++    alloc.free(b);
++    // The room of both together.
++    try testing.expect(pool.fits(4 * page_size));
++    try testing.expect(!pool.fits(4 * page_size + 1));
++    const d = try alloc.alloc(u8, 4 * page_size);
++    try testing.expectEqual(@intFromPtr(&test_region), @intFromPtr(d.ptr));
++    alloc.free(c);
++    alloc.free(d);
++    try testing.expect(pool.fits(test_size));
++    try testing.expect(!pool.fits(test_size + 1));
++}
++
++test "PixelPool shrinks in place and fills from both ends" {
++    const testing = std.testing;
++    var pool: PixelPool(test_size, testReserve) = .{};
++    const low = pool.allocator();
++    const high = pool.highAllocator();
++    const a = try high.alloc(u8, 2 * page_size);
++    try testing.expectEqual(@intFromPtr(&test_region) + 6 * page_size, @intFromPtr(a.ptr));
++    var b = try low.alloc(u8, 6 * page_size);
++    try testing.expect(!low.resize(b, 6 * page_size + 1));
++    try testing.expect(low.resize(b, page_size + 1));
++    b.len = page_size + 1;
++    try testing.expect(pool.fits(4 * page_size));
++    low.free(b);
++    low.free(a);
++    try testing.expectEqual(@as(usize, 0), pool.used.count());
++}
 diff --git a/src/terminal/kitty/graphics_storage.zig b/src/terminal/kitty/graphics_storage.zig
-index 76a4b94..801f4bc 100644
+index 76a4b94..0576823 100644
 --- a/src/terminal/kitty/graphics_storage.zig
 +++ b/src/terminal/kitty/graphics_storage.zig
 @@ -152,6 +152,11 @@ pub const ImageStorage = struct {
@@ -304,7 +721,7 @@ index 76a4b94..801f4bc 100644
 +    ///
 +    /// The pins of evicted placements are released on s. Without a screen
 +    /// they stay tracked.
-+    fn evictImage(self: *ImageStorage, alloc: Allocator, s: ?*terminal.Screen, req: usize) !bool {
++    pub fn evictImage(self: *ImageStorage, alloc: Allocator, s: ?*terminal.Screen, req: usize) !bool {
          assert(req <= self.total_limit);
  
          // Ironically we allocate to evict. We should probably redesign the

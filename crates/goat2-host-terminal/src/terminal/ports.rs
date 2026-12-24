@@ -119,7 +119,11 @@ mod system {
 
     /// "pid (name) state parent group session ...": the name can hold spaces and brackets.
     pub(super) fn stat(pid: u32, line: &str) -> Option<Process> {
-        let mut fields = line.rsplit_once(')')?.1.split_whitespace().skip(1);
+        let mut fields = line.rsplit_once(')')?.1.split_whitespace();
+        // A program that ended and waits for its parent has no sockets and no children, and Linux lets nobody look.
+        if matches!(fields.next()?, "Z" | "X") {
+            return None;
+        }
         Some(Process {
             pid,
             parent: fields.next()?.parse().ok()?,
@@ -185,6 +189,7 @@ mod system {
             "-F",
             "pn",
         ];
+        // lsof leaves out programs of other users, which a terminal of this user starts only through sudo.
         let ports = parse_lsof(&run("/usr/sbin/lsof", &args).await?);
         let of = |pids: HashSet<u32>| {
             pids.iter()
@@ -291,6 +296,7 @@ mod tests {
         assert_eq!(system::listeners(table), HashMap::from([(555, 3000)]));
         let process = system::stat(42, "42 (a) b (c) S 7 42 40 34816 42 4194304").unwrap();
         assert_eq!((process.parent, process.session), (7, Some(40)));
+        assert!(system::stat(42, "42 (sh) Z 7 42 40 0 -1 4194304").is_none());
     }
 
     /// This test process listens itself: the first process of a terminal can be any process.
@@ -307,6 +313,19 @@ mod tests {
             assert!(found[&own].contains(&v6.local_addr().unwrap().port()));
         }
         assert_eq!(found[&u32::MAX], [] as [u16; 0]);
+        // A child that ended and was not waited for.
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let stat = format!("/proc/{}/stat", child.id());
+        let ended = async {
+            while !std::fs::read_to_string(&stat).unwrap().contains(") Z ") {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), ended)
+            .await
+            .unwrap();
+        assert!(listening(vec![own]).await[&own].contains(&port));
+        child.wait().unwrap();
         drop(listener);
         assert!(!listening(vec![own]).await[&own].contains(&port));
     }

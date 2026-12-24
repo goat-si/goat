@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use goat2_thread_store::sqlite_space::{FtsHealth, heal_fts, is_damage};
+use goat2_thread_store::sqlite_space::{FtsCheck, FtsHealth, heal_fts, is_damage};
 use rusqlite::{Transaction, params};
 
 use super::{
@@ -16,7 +16,7 @@ pub(super) const META_DAMAGED: &str = "text_index_damaged";
 
 /// How long the check may hold the writer. A larger index is not checked to the end; damage in it shows as an error of
 /// the backfill, or in the check of a later start whose pages are in memory.
-const CHECK_LIMIT: Duration = Duration::from_secs(2);
+pub(super) const START_CHECK: FtsCheck = FtsCheck::Within(Duration::from_secs(2));
 
 impl SearchIndex {
     /// Repairs the index when a write of the backfill met damage. Without that the backfill would try the same write
@@ -24,25 +24,28 @@ impl SearchIndex {
     pub(super) fn heal_after(&self, why: &SearchError) {
         if let SearchError::Sql(sql) = why
             && is_damage(sql)
-            && let Err(why) = self.heal()
+            && let Err(why) = self.heal(FtsCheck::KnownDamaged)
         {
             tracing::warn!(%why, "search index: damaged text index not repaired");
         }
     }
 
-    /// Checks both text indexes and fills them again from `messages` when one is damaged. No thread is read. Runs on the
+    /// Checks both text indexes as far as `check` asks and fills them again from `messages` when one is damaged. No thread is read. Runs on the
     /// backfill thread and ends at once with [SearchIndex::stop_backfill].
-    pub(super) fn heal(&self) -> SearchResult<FtsHealth> {
+    pub(super) fn heal(&self, check: FtsCheck) -> SearchResult<FtsHealth> {
         let mut conn = lock(&self.write);
         let health = heal_fts(
             &mut conn,
             &["message_search", "pair_search"],
-            CHECK_LIMIT,
+            check,
             &self.stop,
             refill,
         )?;
         match health {
-            FtsHealth::Healthy | FtsHealth::Stopped => {}
+            FtsHealth::Healthy => {}
+            FtsHealth::Stopped => {
+                tracing::info!("search index: text index check or repair not finished");
+            }
             FtsHealth::Repaired => tracing::warn!("search index: damaged text index repaired"),
             FtsHealth::Beyond => {
                 conn.execute(

@@ -19,14 +19,17 @@ export class ImageLayer {
   /** The visible pictures only: a picture that scrolls back is read again. */
   private pictures = new Map<number, Picture>();
   private drawn = "";
+  private placements: readonly KittyPlacement[] = [];
 
   constructor(mount: HTMLElement, before: HTMLElement) {
     this.mount = mount;
     this.before = before;
   }
 
-  draw(paint: Paint, images: KittyImages): void {
-    const placements = images.placements();
+  /** Without images, the ones of the last frame again: the program may be in the middle of changing them. */
+  draw(paint: Paint, images?: KittyImages): void {
+    const placements = images ? images.placements() : this.placements;
+    this.placements = placements;
     if (placements.length === 0) {
       this.clear();
       return;
@@ -39,7 +42,7 @@ export class ImageLayer {
     const behind = placements.some((placement) => placement.z < 0);
     if (key === this.drawn && !(behind && (paint.forceFull || snapshot.dirtyRows.size > 0))) return;
     const { canvas, layer } = this.surface();
-    this.readPictures(placements, images);
+    if (images) this.readPictures(placements, images);
     if (canvas.width !== width) canvas.width = width;
     if (canvas.height !== height) canvas.height = height;
     canvas.style.width = width / ratio + "px";
@@ -83,6 +86,7 @@ export class ImageLayer {
   }
 
   clear(): void {
+    this.placements = [];
     if (!this.drawn) return;
     this.drawn = "";
     this.pictures = new Map();

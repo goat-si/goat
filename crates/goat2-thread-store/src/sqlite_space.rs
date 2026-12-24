@@ -15,7 +15,7 @@ use std::time::Duration;
 use rusqlite::{Connection, ErrorCode};
 
 mod fts_heal;
-pub use fts_heal::{FtsHealth, heal_fts, is_damage};
+pub use fts_heal::{FtsCheck, FtsHealth, heal_fts, is_damage};
 
 /// Default maximum combined SQLite main + WAL size (`32 GiB`) permitted before a destructive or
 /// full-rewrite schema migration/rebuild runs. Above or equal to this threshold, preflight fails

@@ -868,7 +868,7 @@ export class GhosttyTerminalSurface extends SurfacePointer {
     const composed = this.withPreedit({ ...snapshot, dirtyRows: new Set() });
     const paint: Paint = { ...this.paintOf(composed), forceFull: false };
     this.renderer.draw(paint);
-    this.images.draw(paint, this.core.images());
+    this.images.draw(paint);
     this.cursor.draw(paint, this.blinkEnabled());
     return this.preeditRow !== null;
   }

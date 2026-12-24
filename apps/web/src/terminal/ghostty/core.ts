@@ -15,7 +15,7 @@ const GHOSTTY_SUCCESS = 0;
 const GHOSTTY_OUT_OF_SPACE = -3;
 // The pinned ABI measures max_scrollback in bytes despite its header saying lines.
 // Match Ghostty's default scrollback-limit. It stays below MAX_PAGE_HEAP_BYTES, so a full history leaves room for the
-// screens, styles and links in this terminal's 64 MiB instance (runtime.ts).
+// screens, styles and links in this terminal's 128 MiB instance (runtime.ts).
 const MAX_PAGE_HEAP_BYTES = 16 * 1024 * 1024;
 const MAX_SCROLLBACK_BYTES = Math.min(10_000_000, MAX_PAGE_HEAP_BYTES);
 // wasm32 GhosttyTerminalSelectionFormatOptions layout at the pinned libghostty-vt revision.

@@ -22,7 +22,16 @@ pub enum FtsHealth {
     Beyond,
 }
 
-/// Runs FTS5's integrity check on `tables`, for at most `check_limit` in all. When one is damaged, empties all of them,
+/// How [heal_fts] learns whether the tables are damaged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FtsCheck {
+    /// FTS5's integrity check, for at most this long.
+    Within(Duration),
+    /// A read or write just failed with [is_damage]: no check is needed.
+    KnownDamaged,
+}
+
+/// Runs FTS5's integrity check on `tables`, as long as `check` allows. When one is damaged, empties all of them,
 /// calls `refill` in the same transaction, checks again and commits. Any failure rolls everything back. `stop` ends the
 /// check and the repair within a moment, so a shutdown never waits for either.
 ///
@@ -30,7 +39,7 @@ pub enum FtsHealth {
 pub fn heal_fts(
     conn: &mut Connection,
     tables: &[&str],
-    check_limit: Duration,
+    check: FtsCheck,
     stop: &Arc<AtomicBool>,
     refill: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<()>,
 ) -> rusqlite::Result<FtsHealth> {
@@ -38,14 +47,20 @@ pub fn heal_fts(
     if stop.load(Ordering::SeqCst) {
         return Ok(FtsHealth::Stopped);
     }
-    let until = Instant::now() + check_limit;
-    interrupt_when(conn, stop, Some(until))?;
-    let checked = check(conn, tables);
+    let checked = match check {
+        FtsCheck::KnownDamaged => None,
+        FtsCheck::Within(limit) => {
+            interrupt_when(conn, stop, Some(Instant::now() + limit))?;
+            Some(integrity(conn, tables))
+        }
+    };
     interrupt_when(conn, stop, None)?;
     let healed = match checked {
-        Ok(()) => Ok(FtsHealth::Healthy),
-        Err(why) if is_damage(&why) => repair(conn, tables, refill),
-        Err(why) => Err(why),
+        Some(Ok(())) => Ok(FtsHealth::Healthy),
+        None => repair(conn, tables, refill),
+        // A damaged length makes the check ask for more memory than there is.
+        Some(Err(why)) if is_damage(&why) || out_of_memory(&why) => repair(conn, tables, refill),
+        Some(Err(why)) => Err(why),
     };
     conn.progress_handler(0, None::<fn() -> bool>)?;
     match healed {
@@ -63,6 +78,10 @@ pub fn is_damage(error: &rusqlite::Error) -> bool {
         error.sqlite_error_code(),
         Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
     )
+}
+
+fn out_of_memory(error: &rusqlite::Error) -> bool {
+    error.sqlite_error_code() == Some(ErrorCode::OutOfMemory)
 }
 
 fn interrupt_when(
@@ -88,7 +107,7 @@ fn command(conn: &Connection, table: &str, command: &str) -> rusqlite::Result<()
     Ok(())
 }
 
-fn check(conn: &Connection, tables: &[&str]) -> rusqlite::Result<()> {
+fn integrity(conn: &Connection, tables: &[&str]) -> rusqlite::Result<()> {
     tables
         .iter()
         .try_for_each(|table| command(conn, table, "integrity-check"))
@@ -104,7 +123,7 @@ fn repair(
         command(&tx, table, "delete-all")?;
     }
     refill(&tx)?;
-    check(&tx, tables)?;
+    integrity(&tx, tables)?;
     tx.commit()?;
     Ok(FtsHealth::Repaired)
 }
@@ -113,7 +132,7 @@ fn repair(
 mod tests {
     use super::*;
 
-    const LIMIT: Duration = Duration::from_secs(30);
+    const LIMIT: FtsCheck = FtsCheck::Within(Duration::from_secs(30));
 
     fn index(path: &std::path::Path) -> Connection {
         let conn = Connection::open(path).unwrap();
@@ -213,7 +232,7 @@ mod tests {
              INSERT INTO search(rowid, text) SELECT id, text FROM rows WHERE id >= 1000;",
         )
         .unwrap();
-        let limit = Duration::from_millis(1);
+        let limit = FtsCheck::Within(Duration::from_millis(1));
         let healed = heal_fts(&mut conn, &["search"], limit, &never(), |tx| fill(tx));
         assert_eq!(healed.unwrap(), FtsHealth::Stopped);
 
@@ -265,5 +284,25 @@ mod tests {
             .query_row("SELECT count(*) FROM rows", [], |row| row.get(0))
             .unwrap();
         assert_eq!(rows, 400);
+    }
+
+    #[test]
+    fn reported_damage_is_repaired_without_a_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = index(&dir.path().join("a.sqlite"));
+        let mut filled = false;
+        let healed = heal_fts(
+            &mut conn,
+            &["search"],
+            FtsCheck::KnownDamaged,
+            &never(),
+            |tx| {
+                filled = true;
+                fill(tx)
+            },
+        );
+        assert_eq!(healed.unwrap(), FtsHealth::Repaired);
+        assert!(filled);
+        assert_eq!(hits(&conn).unwrap(), 400);
     }
 }

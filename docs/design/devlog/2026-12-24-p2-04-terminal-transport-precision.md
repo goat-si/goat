@@ -43,15 +43,19 @@ Baseline `origin/goat2` `c97eca55b2` (2026-12-24). Observed there unless marked 
   snapshot, with widths from the library. It repaints from the last snapshot, so a synchronized update never delays it and is
   never cut. The DOM element stays and is shown when the grid cannot take it: cursor hidden or out of view, text that does
   not fit the row, or a size or font change still to be applied.
-- **W5 images** (`patches/0005`, `kittyImages.ts`, `imageLayer.ts`). WASM gets Kitty graphics with the direct medium only. One image, also while
-  it loads, is at most 8 MiB, and so is the storage of a screen. Raw pixels are reserved once from the first chunk. Raw RGBA (`f=32`) and RGB (`f=24`) are drawn. PNG is refused by the
-  library because no decoder is installed. Images with `z >= 0` are above text. With `z < 0` they show only through blank cells. Unicode placeholders are not drawn.
-  The patch also bounds the rows an image can move the cursor, keeps the limits over a reset, releases the pins of replaced and evicted
-  placements, and drops a loading image when its data is refused. `core.write` sends everything through its 8 KiB scratch buffer, so output
-  never needs an allocation from a full instance.
-- **W6 memory proof.** Tests flood scrollback, images and half-sent images: memory reaches a plateau, stays under 64 MiB, and the terminal
-  still works. No pool: closing a terminal already frees its whole instance.
-- **W7** `verifyAsciiBundle` names the file, position and character of the first non-ASCII character of each emitted script.
+- **W5 images** (`patches/0005`, `kittyImages.ts`, `imageLayer.ts`). WASM gets Kitty graphics with the direct medium only. One image is at most
+  8 MiB, and so is the storage of a screen. All image data, also of unfinished and compressed images, shares one region of 20 MiB with its own page
+  allocator, because the WASM allocator never gives freed memory to another size. When it is full, the oldest images go: first the active
+  screen's, then the other's. A terminal has one unfinished image. The size of an image is reserved from its first chunk, and compressed data must
+  inflate to exactly that size. Raw RGBA (`f=32`) and RGB (`f=24`) are drawn. PNG is refused, no decoder is installed. Images with `z >= 0` are above text.
+  With `z < 0` they show only through blank cells. Unicode placeholders are not drawn. The patch also bounds the rows an image can move the cursor, keeps the
+  limits over a reset, releases the pins of replaced and evicted placements, and drops a loading image when its data is refused.
+  `core.write` sends everything through its 8 KiB scratch buffer, so output never needs an allocation from a full instance.
+- **W6 memory proof.** The maximum of an instance goes from 64 to 128 MiB. Measured: with the 64 MiB binary of the baseline, resizing a full scrollback of links
+  after using the other screen already failed without any image (it needs 68 MiB). Tests fill the scrollback with links, flood images of six kinds and
+  resize four times, five rounds each: memory settles between 54 and 86 MiB and stays there. Images add at most 21 MiB.
+- **W7** `verifyAsciiBundle` names the file, position and character of the first non-ASCII character of each emitted script. It found that workers are built without the ASCII setting
+  (12 scripts); `vite.config.ts` now sets it for them too. The PDF worker is copied from its package as it is and is the one exception.
 - **W8** (`markdownRenderer.ts`). Mounted text is counted by its users. Only text nobody shows is in the LRU: 64 entries, 4 MiB
   at 20 bytes per character plus 4,000 per entry. An entry above half the limit is not kept.
 

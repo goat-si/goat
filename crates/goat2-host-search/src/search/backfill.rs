@@ -630,7 +630,7 @@ impl SearchIndex {
         if self.stop.load(Ordering::SeqCst) {
             return;
         }
-        if let Err(why) = self.heal() {
+        if let Err(why) = self.heal(super::heal::START_CHECK) {
             tracing::warn!(%why, "search index: text index not checked; the next start tries again");
         }
         self.migrate_auto_vacuum_if_needed();

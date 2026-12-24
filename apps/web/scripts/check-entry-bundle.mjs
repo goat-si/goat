@@ -311,10 +311,13 @@ export function workerAssetProblems(files) {
  * The first character outside ASCII of each emitted script. One such character makes V8 keep the whole script as two-byte
  * text, twice the memory. The build asks for ASCII output, and a plugin that writes code later can undo it.
  */
+/** Copied from their package as they are (pdfWorker?url), so the build's charset does not reach them. */
+const VERBATIM_SCRIPTS = /(?:^|\/)pdf\.worker\.min-[^/]+\.mjs$/;
+
 export function verifyAsciiBundle(output) {
   const problems = [];
   for (const [fileName, item] of Object.entries(output)) {
-    if (!/\.m?js$/.test(fileName)) continue;
+    if (!/\.m?js$/.test(fileName) || VERBATIM_SCRIPTS.test(fileName)) continue;
     const source = item.type === "chunk" ? item.code : item.source;
     const code = typeof source === "string" ? source : new TextDecoder().decode(source);
     const at = code.search(/[^\x00-\x7f]/);
@@ -322,7 +325,7 @@ export function verifyAsciiBundle(output) {
     const point = (code.codePointAt(at) ?? 0).toString(16).toUpperCase().padStart(4, "0");
     const line = code.slice(0, at).split("\n").length;
     const column = at - code.lastIndexOf("\n", at - 1);
-    problems.push(fileName + " holds U+" + point + " at " + line + ":" + column + ": emitted scripts must be ASCII (build.rolldownOptions.output.charset in vite.config.ts)");
+    problems.push(fileName + " holds U+" + point + " at " + line + ":" + column + ": emitted scripts must be ASCII (output.charset of build and worker in vite.config.ts)");
   }
   return problems;
 }

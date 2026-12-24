@@ -4,7 +4,7 @@ This directory is the browser adapter for the same official `libghostty-vt` C AB
 It is intentionally not an xterm compatibility layer.
 
 - `runtime.ts` compiles the WebAssembly module once and gives every terminal its own instance, whose memory
-  cannot grow above 64 MiB. It also owns the runtime ABI layouts.
+  cannot grow above 128 MiB, 20 of them for the region that holds all image data. It also owns the runtime ABI layouts.
 - `ghostty-write-pty.wasm` is a 112-byte callback trampoline for terminal-generated PTY replies.
 - `core.ts` owns per-terminal Ghostty handles and translates the C ABI into render snapshots.
 - `renderer.ts` batches backgrounds and style runs into a Canvas 2D frame.
