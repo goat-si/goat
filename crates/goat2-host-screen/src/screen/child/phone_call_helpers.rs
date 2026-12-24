@@ -46,8 +46,7 @@ pub(super) fn sanitize_phone_batch_taint_summary(value: &Value) -> Option<Value>
                 .get("method")
                 .and_then(Value::as_str)
                 .filter(|m| {
-                    goat2_contracts::remote_phone::RemotePhoneMethod::from_batch_step_wire(m)
-                        .is_some()
+                    goat2_contracts::remote_phone::RemotePhoneBatchStep::from_wire(m).is_some()
                 })
                 .unwrap_or("unknown");
             let verdict = match step.get("verdict").and_then(Value::as_str) {
@@ -240,5 +239,55 @@ pub(super) fn apply_phone_error_cursor_hide(
     }
     if let (Some(phases), Some(target_ref)) = (cursor_phases, phone_cursor_target) {
         phases.paused(target_ref, reason);
+    }
+}
+
+/// Why a finished batch must hide the agent's cursor, and whether its cached geometry goes too: the
+/// refusal that halted it, or the one its closing observation met.
+pub(super) fn batch_hide_reason(value: &Value) -> Option<(crate::cursor::CursorHideReason, bool)> {
+    let code = |holder: Option<&Value>, key: &str| {
+        holder
+            .and_then(|h| h.get(key))
+            .and_then(Value::as_str)
+            .and_then(screen::phone_cursor::hide_reason_for_error_code)
+    };
+    let closing = code(value.get("finalObserve"), "code");
+    if closing.is_some() || value.get("halted").and_then(Value::as_bool) != Some(true) {
+        return closing;
+    }
+    let last_step = value
+        .get("steps")
+        .and_then(Value::as_array)
+        .and_then(|steps| steps.last());
+    code(value.get("refusal"), "code")
+        .or_else(|| code(Some(value), "haltReason"))
+        .or_else(|| code(last_step, "code"))
+        .or_else(|| code(last_step, "detail"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cursor::CursorHideReason;
+
+    #[test]
+    fn a_private_closing_observation_hides_the_cursor_like_a_halted_step() {
+        for (code, reason) in [
+            ("secure_screen_detected", CursorHideReason::Private),
+            ("privacy_curtain_active", CursorHideReason::Private),
+            ("device_locked", CursorHideReason::ScreenLocked),
+        ] {
+            let closing = json!({ "halted": false, "finalObserve": { "code": code }, "steps": [] });
+            assert_eq!(batch_hide_reason(&closing), Some((reason, true)), "{code}");
+            let halted = json!({ "halted": true, "refusal": { "code": code }, "steps": [] });
+            assert_eq!(batch_hide_reason(&halted), Some((reason, true)), "{code}");
+        }
+        for quiet in [
+            json!({ "halted": false, "steps": [], "finalObservation": {} }),
+            json!({ "halted": false, "finalObserve": { "skipped": "return_budget" } }),
+            json!({ "halted": true, "refusal": { "code": "assertion_failed" }, "steps": [] }),
+        ] {
+            assert_eq!(batch_hide_reason(&quiet), None, "{quiet}");
+        }
     }
 }

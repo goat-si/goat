@@ -5,8 +5,8 @@ use crate::screen;
 #[path = "phone_call_helpers.rs"]
 mod helpers;
 use helpers::{
-    apply_phone_error_cursor_hide, prepare_phone_batch_cursor_hook, prepare_phone_cursor_guard,
-    safe_phone_device_label, sanitize_phone_batch_taint_summary,
+    apply_phone_error_cursor_hide, batch_hide_reason, prepare_phone_batch_cursor_hook,
+    prepare_phone_cursor_guard, safe_phone_device_label, sanitize_phone_batch_taint_summary,
 };
 
 impl CellState<'_> {
@@ -157,8 +157,12 @@ impl CellState<'_> {
                             <= goat2_contracts::remote_phone::REMOTE_PHONE_BATCH_MAX_STEPS
                     {
                         // `cell_loop` already admitted 1 slot for this call; charge the remaining N-1 steps.
-                        let extra =
-                            u32::try_from(steps.len().saturating_sub(1)).unwrap_or(u32::MAX);
+                        // A closing observation is one more call.
+                        let closing = args
+                            .get("finalObserve")
+                            .is_some_and(|v| v != &Value::Bool(false));
+                        let calls = steps.len().saturating_sub(1) + usize::from(closing);
+                        let extra = u32::try_from(calls).unwrap_or(u32::MAX);
                         if !call_budget.admit_n(extra) {
                             let resp = json!({
                                 "error": {
@@ -353,7 +357,9 @@ impl CellState<'_> {
                             {
                                 let mut table = bindings.lock().unwrap_or_else(|p| p.into_inner());
                                 table.learn_phone(accepted.as_ref(), &reply.value);
+                                // An unchanged screen carries no elements: what the cursor knows stands.
                                 if method == PhoneMethod::PhoneObserve
+                                    && !screen::phone_port::is_unchanged(&reply.value)
                                     && let Some(dev_id) = phone_device_id.as_deref()
                                 {
                                     match table.phone_cursor_cache.ingest_observe(
@@ -374,38 +380,12 @@ impl CellState<'_> {
                                     }
                                 }
                                 if method == PhoneMethod::PhoneBatch
-                                    && reply.value.get("halted").and_then(Value::as_bool)
-                                        == Some(true)
+                                    && let Some((reason, purge)) = batch_hide_reason(&reply.value)
                                 {
-                                    let last_step = reply
-                                        .value
-                                        .get("steps")
-                                        .and_then(Value::as_array)
-                                        .and_then(|steps| steps.last());
-                                    let candidate_codes = [
-                                        reply
-                                            .value
-                                            .get("refusal")
-                                            .and_then(|r| r.get("code"))
-                                            .and_then(Value::as_str),
-                                        reply.value.get("haltReason").and_then(Value::as_str),
-                                        last_step
-                                            .and_then(|s| s.get("code"))
-                                            .and_then(Value::as_str),
-                                        last_step
-                                            .and_then(|s| s.get("detail"))
-                                            .and_then(Value::as_str),
-                                    ];
-                                    if let Some((reason, purge)) = candidate_codes
-                                        .into_iter()
-                                        .flatten()
-                                        .find_map(screen::phone_cursor::hide_reason_for_error_code)
-                                    {
-                                        if purge && let Some(dev_id) = phone_device_id.as_deref() {
-                                            table.phone_cursor_cache.purge_device(dev_id);
-                                        }
-                                        cursor_pause = Some(reason);
+                                    if purge && let Some(dev_id) = phone_device_id.as_deref() {
+                                        table.phone_cursor_cache.purge_device(dev_id);
                                     }
+                                    cursor_pause = Some(reason);
                                 }
                                 let cached_label = table
                                     .phone_display_label(accepted.as_ref())

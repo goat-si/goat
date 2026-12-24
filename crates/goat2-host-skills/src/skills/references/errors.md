@@ -91,6 +91,7 @@ If an element-resolution failure happens after the input already started, the br
   - `privacy_curtain_active`: privacy curtain is active. The message names why: GOAT's emergency stop, a protected step such as a secret fill, the phone paused in GOAT (the person resumes it in Devices), or the phone itself reporting a person or a protected step. `await phone.observe()` reports the same curtain as `privacyCurtainActive` (with `privacyCurtainTrigger` when GOAT raised it); continue once it is `false`.
   - `secure_screen_detected`, `protected_surface`, `secure_overlay_detected`, `sensitive_notification_shade`, `sensitive_window_visible`, `recents_sensitive_preview`, `approval_prompt_blocked`: a protected screen, preview, overlay or approval button; ask the person to finish or close it, then observe.
   - `hard_denied_app`: Phone Use never opens, reads or controls this sensitive app; the person handles it.
+  - `ddi_not_mounted`: the iPhone's Developer Disk Image is not mounted, so its screen cannot be read or driven. This is neither a lock nor a privacy curtain; ask the person to let Xcode prepare the phone, then observe.
   - `device_locked`: the phone is locked or its lock state is unknown; ask the person, or hand it over with `phone.waitAuth(reason)`.
   - `tainted_session`: session tainted by an earlier unverifiable action; call `await phone.observe()` to clear taint before acting.
   - `stale_reference`, `stale_observation`, `stale_node`, `target_node_not_found`, `ambiguous_after_ax_reconnect`: the screen, snapshot or element changed; observe and act on the fresh `@eN` refs right away. Inside a halted batch the refusal can say `stale_snapshot`.
@@ -109,6 +110,9 @@ If an element-resolution failure happens after the input already started, the br
   - `scroll_ref_unsupported`: this driver cannot follow a ref while scrolling; pass `targetText`.
   - `scroll_keyboard_occludes_surface`: the keyboard covers the list; dismiss it, then scroll.
   - `scroll_not_found`, `scroll_max_swipes_reached`, `scroll_at_edge`: the target did not show. This host returns them as the `reason` of a normal `{ found: false }` result; as an error they come from an older GOAT host, so treat them as a miss.
+  - `ambiguous_app`, `app_not_found`: the name given to `phone.openApp` fits several installed apps, or none exactly; nothing was launched. Pass the `bundleId` of one of the returned `candidates`, or call `phone.listApps({ query })`.
+  - `app_list_unavailable`: the phone's driver could not list the installed apps; pass the exact bundle or package ID.
+  - `assertion_failed`: a `phone.assert` condition does not hold; `detail` names it. Nothing was sent, so observe and decide.
   - `launch_rejected`: the app could not be launched; check that the bundle or package ID is installed.
 - **Secrets and people**:
   - `wait_auth_required`: a policy guard wants a person to do this step; ask them, then observe.
@@ -117,7 +121,7 @@ If an element-resolution failure happens after the input already started, the br
   - `incoming_call_active`: incoming or active call overlay detected; wait until the call ends.
   - `no_secure_target_detected`: no secure field or keypad detected for `phone.fillSecret(...)`; observe a secure target first.
   - `secure_target_required`, `target_not_secure_field`, `keypad_target_required`: `phone.fillSecret(handle, mode, target)` needs the secure field (text) or the keypad (keypad) as its target; the session is not tainted. Observe and pass `obs.ref(n)` of the right element.
-  - `secure_field_requires_fill_secret`, `secure_element_blocked`: a password field takes only `phone.fillSecret(...)`, and no gesture may cross it.
+  - `secure_field_requires_fill_secret`, `secure_element_blocked`: a password field takes only `phone.fillSecret(...)`, no gesture may cross it, and `phone.assert` says nothing about the text of its screen.
   - `secret_handle_required`, `credential_unavailable`, `secret_scope_mismatch`, `secret_destination_refused`, `secret_fill_unsupported`: the secret is missing, used up, meant for something else, not allowed in this app, or not supported by the driver; ask the person with `goat_handoff_create`.
   - `secret_settlement_failed`: the fill may have landed, but the host could not close the secret (`effectStarted: true`, `taint_abort`); observe.
 - **Driver, device and time**:

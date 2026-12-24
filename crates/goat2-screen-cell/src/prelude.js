@@ -3168,6 +3168,10 @@ const __phoneGesture = (name, options) => {
   __phoneOption(name, options, 'durationMs', __phoneWhole(1, 30000), 'an integer from 1 to 30000');
   __phoneOption(name, options, 'coordSpace', __phoneOneOf('logical', 'screenshot'), '"logical" or "screenshot"');
 };
+// Batch steps under the names of the phone methods; the wire keeps one spelling.
+const __phoneStepNames = Object.freeze({
+  __proto__: null, pressKey: 'press_key', openApp: 'open_app', waitFor: 'wait_for', waitGone: 'wait_gone', waitStable: 'wait_stable',
+});
 // Names other surfaces use, and the phone call that does the job.
 const __phoneHints = [
   ['status', 'phone.describe()', 'reads lock and control state, orientation and geometry'],
@@ -3264,23 +3268,53 @@ const __phone = (bound) => {
     }
     throw new ScreenError('invalid_argument', 'Phone target must be an @eN ref, { ref } / { refId } (el.elementRef), obs.ref(...) handle' + (allowPoint ? ', or { x, y }' : '') + '; nothing was sent.', true);
   };
+  // An observation as the cell sees it: the plain reply plus ref(n).
+  const shownObservation = (value) => {
+    if (value === null || typeof value !== 'object') return value;
+    const snapId = typeof value.snapshotId === 'string' ? value.snapshotId : currentSnapshotId;
+    const elements = Array.isArray(value.elements) ? value.elements : [];
+    const shown = { ...value };
+    if (!__debug && 'targetRef' in shown)
+      Object.defineProperty(shown, 'targetRef', { value: shown.targetRef, enumerable: false });
+    Object.defineProperty(shown, 'ref', {
+      value: (idOrIndex) => {
+        const wantedRef = Number.isInteger(idOrIndex) && idOrIndex >= 1
+          ? '@e' + idOrIndex
+          : (typeof idOrIndex === 'string' ? idOrIndex : undefined);
+        if (!wantedRef || !/^@e\d+$/.test(wantedRef))
+          throw new ScreenError('invalid_argument', 'obs.ref(id) requires a positive integer or @e<digits> ref; nothing was sent.', true);
+        const found = elements.find((item) =>
+          item && ((item.elementRef && item.elementRef.refId === wantedRef) || item.refId === wantedRef || item.ref === wantedRef));
+        if (!found && value.unchanged === true && !Array.isArray(value.elements))
+          throw new ScreenError('stale_reference', 'The screen is unchanged, so this reply lists no elements; use ref() of the observation you compared with.', true);
+        if (!found || !snapId)
+          throw new ScreenError('stale_reference', 'No ' + wantedRef + ' in this phone observation.', true);
+        const handle = Object.freeze({ elementHandle: snapId + ':' + wantedRef });
+        __handles.set(handle, Object.freeze({ targetId: ref.id, snapshotId: snapId, refId: wantedRef }));
+        return handle;
+      },
+    });
+    return shown;
+  };
   const surface = {
     kind: 'phone',
     identity: ref.id,
     ...(deviceId !== undefined ? { deviceId } : {}),
     environment: ref.environmentId,
-    capabilities: __guestValue(['describe', 'observe', 'tap', 'type', 'swipe', 'press', 'pressKey', 'openApp', 'openUrl', 'clipboard', 'fillSecret', 'waitFor', 'waitGone', 'waitStable', 'waitAuth', 'claimControl', 'releaseControl', 'releaseHid', 'emergencyStop', 'batch', 'scrollUntilVisible', 'pinch', 'rotate']),
+    capabilities: __guestValue(['describe', 'observe', 'tap', 'type', 'swipe', 'press', 'pressKey', 'listApps', 'openApp', 'openUrl', 'clipboard', 'fillSecret', 'waitFor', 'waitGone', 'waitStable', 'waitAuth', 'claimControl', 'releaseControl', 'releaseHid', 'emergencyStop', 'assert', 'batch', 'scrollUntilVisible', 'pinch', 'rotate']),
     describe: (...extra) => {
       if (extra.length > 0 && extra[0] !== undefined)
         throw new ScreenError('invalid_argument', 'phone.describe() takes no arguments; nothing was sent.', true);
       return phoneCall('phone_describe', {});
     },
     observe: async (opts = {}) => {
-      const checked = __only('phone observe options', opts, ['includeMedia', 'screenshot', 'maxElements', 'skipUnchanged']);
+      const checked = __only('phone observe options', opts, ['includeMedia', 'screenshot', 'annotate', 'ifChangedSince', 'maxElements', 'skipUnchanged']);
       if (checked.includeMedia !== undefined && typeof checked.includeMedia !== 'boolean')
         throw new ScreenError('invalid_argument', 'includeMedia must be a boolean; nothing was sent.', true);
       if (checked.screenshot !== undefined && typeof checked.screenshot !== 'boolean')
         throw new ScreenError('invalid_argument', 'screenshot must be a boolean; nothing was sent.', true);
+      __phoneOption('phone.observe', checked, 'annotate', (value) => typeof value === 'boolean', 'a boolean');
+      __phoneOption('phone.observe', checked, 'ifChangedSince', (value) => __phoneText(value) && value.length <= 128, 'the snapshotId of an earlier observation');
       if (checked.skipUnchanged !== undefined && typeof checked.skipUnchanged !== 'boolean')
         throw new ScreenError('invalid_argument', 'skipUnchanged must be a boolean; nothing was sent.', true);
       if (checked.skipUnchanged === true && checked.screenshot !== true && checked.includeMedia !== true)
@@ -3288,31 +3322,7 @@ const __phone = (bound) => {
       if (checked.maxElements !== undefined && (!Number.isInteger(checked.maxElements) || checked.maxElements < 1 || checked.maxElements > 512))
         throw new ScreenError('invalid_argument', 'maxElements must be an integer from 1 to 512; nothing was sent.', true);
       const value = await phoneCall('phone_observe', checked);
-      if (value !== null && typeof value === 'object') {
-        const snapId = typeof value.snapshotId === 'string' ? value.snapshotId : currentSnapshotId;
-        const elements = Array.isArray(value.elements) ? value.elements : [];
-        const shown = { ...value };
-        if (!__debug && 'targetRef' in shown)
-          Object.defineProperty(shown, 'targetRef', { value: shown.targetRef, enumerable: false });
-        Object.defineProperty(shown, 'ref', {
-          value: (idOrIndex) => {
-            const wantedRef = Number.isInteger(idOrIndex) && idOrIndex >= 1
-              ? '@e' + idOrIndex
-              : (typeof idOrIndex === 'string' ? idOrIndex : undefined);
-            if (!wantedRef || !/^@e\d+$/.test(wantedRef))
-              throw new ScreenError('invalid_argument', 'obs.ref(id) requires a positive integer or @e<digits> ref; nothing was sent.', true);
-            const found = elements.find((item) =>
-              item && ((item.elementRef && item.elementRef.refId === wantedRef) || item.refId === wantedRef || item.ref === wantedRef));
-            if (!found || !snapId)
-              throw new ScreenError('stale_reference', 'No ' + wantedRef + ' in this phone observation.', true);
-            const handle = Object.freeze({ elementHandle: snapId + ':' + wantedRef });
-            __handles.set(handle, Object.freeze({ targetId: ref.id, snapshotId: snapId, refId: wantedRef }));
-            return handle;
-          },
-        });
-        return shown;
-      }
-      return value;
+      return shownObservation(value);
     },
     tap: (target, opts) => {
       const base = resolvePhoneTarget(target, true);
@@ -3410,10 +3420,23 @@ const __phone = (bound) => {
         throw new ScreenError('invalid_argument', 'phone.press(button) requires a nonempty button name; nothing was sent.', true);
       return phoneCall('phone_press', { button: button.trim() });
     },
-    openApp: (bundleId) => {
-      if (typeof bundleId !== 'string' || bundleId.trim().length === 0 || bundleId.trim().length > 256)
-        throw new ScreenError('invalid_argument', 'phone.openApp(bundleId) requires a nonempty bundleId; nothing was sent.', true);
-      return phoneCall('phone_open_app', { bundleId: bundleId.trim() });
+    listApps: (opts = {}) => {
+      const checked = __only('phone listApps options', opts, ['query', 'filter']);
+      __phoneOption('phone.listApps', checked, 'query', (value) => __phoneText(value) && value.length <= 256, 'a nonempty string of at most 256 characters');
+      __phoneOption('phone.listApps', checked, 'filter', __phoneOneOf('user', 'system', 'all'), '"user", "system" or "all"');
+      return phoneCall('phone_list_apps', checked);
+    },
+    // The host resolves a display name; an ID goes through as it is.
+    openApp: (app) => {
+      if (typeof app !== 'string' || app.trim().length === 0 || app.trim().length > 256)
+        throw new ScreenError('invalid_argument', 'phone.openApp(app) requires a bundle or package ID, or the display name of an installed app; nothing was sent.', true);
+      return phoneCall('phone_open_app', { bundleId: app.trim() });
+    },
+    assert: (conditions) => {
+      const checked = __only('phone assert conditions', conditions, ['text', 'gone', 'label', 'role', 'value', 'enabled', 'foregroundBundle']);
+      if (Object.keys(checked).length === 0)
+        throw new ScreenError('invalid_argument', 'phone.assert(conditions) needs at least one condition; nothing was sent.', true);
+      return phoneCall('phone_assert', checked);
     },
     openUrl: (url, opts = {}) => {
       if (typeof url !== 'string' || url.length === 0 || url.length > 2048)
@@ -3514,14 +3537,16 @@ const __phone = (bound) => {
     batch: (steps, opts = {}) => {
       if (!Array.isArray(steps) || steps.length < 1 || steps.length > 16)
         throw new ScreenError('invalid_argument', 'phone.batch(steps, opts?) requires an array of 1 to 16 steps; nothing was sent.', true);
-      const checkedOpts = __only('phone batch options', opts, ['expectedForegroundBundle']);
+      const checkedOpts = __only('phone batch options', opts, ['expectedForegroundBundle', 'finalObserve']);
       if (checkedOpts.expectedForegroundBundle !== undefined && (typeof checkedOpts.expectedForegroundBundle !== 'string' || checkedOpts.expectedForegroundBundle.trim().length === 0 || checkedOpts.expectedForegroundBundle.trim().length > 256))
         throw new ScreenError('invalid_argument', 'phone.batch expectedForegroundBundle must be a nonempty string; nothing was sent.', true);
-      const allowedMethods = new Set(['tap', 'type', 'swipe', 'press', 'press_key', 'open_app', 'wait_for', 'wait_gone', 'wait_stable', 'observe']);
+      if (checkedOpts.finalObserve !== undefined && typeof checkedOpts.finalObserve !== 'boolean')
+        __only('phone batch finalObserve', checkedOpts.finalObserve, ['includeMedia', 'screenshot', 'annotate', 'ifChangedSince', 'maxElements']);
+      const allowedMethods = new Set(['tap', 'type', 'swipe', 'press', 'press_key', 'open_app', 'wait_for', 'wait_gone', 'wait_stable', 'observe', 'assert', 'sleep']);
       const normalized = steps.map((step) => {
         if (!step || typeof step !== 'object' || Array.isArray(step))
           throw new ScreenError('invalid_argument', 'Every phone.batch step must be an object { method, args? }; nothing was sent.', true);
-        const method = step.method;
+        const method = __phoneStepNames[step.method] ?? step.method;
         if (typeof method !== 'string' || !allowedMethods.has(method))
           throw new ScreenError('invalid_argument', 'phone.batch step method is not allowed; nothing was sent.', true);
         const rawArgs = step.args !== undefined ? step.args : {};
@@ -3532,6 +3557,12 @@ const __phone = (bound) => {
       return phoneCall('phone_batch', {
         steps: normalized,
         ...(checkedOpts.expectedForegroundBundle !== undefined ? { expectedForegroundBundle: checkedOpts.expectedForegroundBundle.trim() } : {}),
+        ...(checkedOpts.finalObserve !== undefined ? { finalObserve: checkedOpts.finalObserve } : {}),
+      }).then((run) => {
+        const last = run !== null && typeof run === 'object' ? run.finalObservation : undefined;
+        if (last === null || typeof last !== 'object') return run;
+        if (typeof last.snapshotId === 'string' && last.snapshotId.length > 0) currentSnapshotId = last.snapshotId;
+        return { ...run, finalObservation: shownObservation(last) };
       });
     },
   };
@@ -3933,6 +3964,7 @@ const __screen = { values: __values, state: __guestState, cursor: __cursor,
     'phone_release_control', 'phone_emergency_stop', 'phone_press_key', 'phone_wait_for',
     'phone_wait_gone', 'phone_wait_stable', 'phone_release_hid', 'phone_wait_auth', 'phone_batch',
     'phone_scroll_until_visible', 'phone_pinch', 'phone_rotate', 'phone_open_url', 'phone_clipboard',
+    'phone_list_apps', 'phone_assert',
   ].map(method => [method, async (...args) => {
     if (__lowTargetInputs.has(method)) {
       if (args.length !== 1 || !args[0] || typeof args[0] !== 'object' || Array.isArray(args[0]))

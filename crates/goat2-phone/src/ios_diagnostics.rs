@@ -12,6 +12,28 @@ pub const DEVELOPER_MODE_DISABLED_CODE: &str = "developer_mode_disabled";
 /// Fixed user-facing remediation text when Developer Mode is disabled on a physical iOS device.
 pub const DEVELOPER_MODE_REMEDIATION: &str = "Enable Developer Mode on the iOS device: Settings -> Privacy & Security -> Developer Mode, restart the device and confirm.";
 
+/// Refusal code when no Developer Disk Image is mounted on a physical iPhone or iPad.
+pub const DDI_NOT_MOUNTED_CODE: &str = "ddi_not_mounted";
+
+/// Fixed reason beside [DDI_NOT_MOUNTED_CODE].
+pub const DDI_NOT_MOUNTED_REASON: &str =
+    "the Developer Disk Image for this iOS version is not mounted on the device";
+
+/// Returns `true` when `code` says no Developer Disk Image is mounted.
+pub fn is_ddi_not_mounted_code(code: &str) -> bool {
+    matches!(
+        code.trim().to_ascii_lowercase().as_str(),
+        "ddi_not_mounted" | "ios.ddi.not_mounted"
+    )
+}
+
+/// Returns `true` when a read explicitly flags the missing Developer Disk Image.
+pub(crate) fn reports_ddi_not_mounted(detail: &Value) -> bool {
+    ["ddiNotMounted", "ddi_not_mounted"]
+        .iter()
+        .any(|key| detail.get(*key) == Some(&Value::Bool(true)))
+}
+
 /// Hard cap on diagnostic text scanned so oversized daemon messages remain bounded.
 const MAX_SCAN_BYTES: usize = 4096;
 
