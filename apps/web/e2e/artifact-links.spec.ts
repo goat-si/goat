@@ -68,6 +68,10 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(frame).not.toHaveAttribute("sandbox", /allow-same-origin/);
     await expect(tab.frameLocator(PANEL + " iframe").getByRole("heading").first()).toBeVisible();
     await shot(tab, "artifact-link-new-tab-" + scheme);
+    // No app around this page: the actions that lead to a thread or the Artifacts page are not offered.
+    await tab.locator("[data-right-panel=artifact] .artifact-actions-menu > summary").click();
+    await expect(tab.locator("[data-artifact-delete]")).toBeVisible();
+    await expect(tab.locator("[data-artifact-source-thread], [data-artifact-revise], [data-artifact-open-studio]")).toHaveCount(0);
   });
 }
 

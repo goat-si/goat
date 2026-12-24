@@ -33,12 +33,14 @@ Baseline: `origin/goat2` at `0c1534da02c` (2026-12-24). Everything below is read
    grants nothing: every open goes through the read paths above.
 2. (lane) No new host read path. Tests pin the owner's cross-thread read and the refusals.
 3. (lane, after the audit) MCP `artifact.*` follows the rule `thread.read` uses. A thread always reaches the artifacts it
-   made and those made by a worker or launch it owns. Any other artifact needs `history`, and a write to one holds the
-   capability fence until it commits. A thread without `history` gets the same refusal for an artifact it may not reach
+   made and those made by a worker or launch it owns. Any other artifact needs `history`. The one
+   right a run can lose, a person driving a remote launch, is held through the commit of a write that rests on it. This is
+   wider than `thread.read`, which refuses such a thread its own worker, and equal to what it may steer or cancel. A
+   thread without `history` gets the same refusal for an artifact it may not reach
    and for an id that does not exist, and its `artifact.list` answers only its own. The change lives in
    `goat2-host-mcp-dispatch`, so `goat2-host-core` does not grow.
-4. (lane, after the audit) `artifact.create`, `artifact.update` and `artifact.promote` answer a ready `link`. It names this
-   machine for the owner's threads and for work another machine of the owner started here, whose report is read there. A
+4. (lane, after both reviews) Every artifact call but `artifact.delete` answers a ready `link`. It names this machine for the
+   owner's threads and for work another machine of the owner started here, its workers included, whose report is read there. A
    channel or restricted bot thread, and a launch nobody vouched for, get the link without the machine's id.
 5. (lane) Mobile keeps the FFI types: the classifier answers `Context { href }` for a valid artifact link, the target the
    apps already use for places in the app.
@@ -65,6 +67,12 @@ Opus 5.6 high, 2026-12-24, on `0c1534da02c`: FAIL, 0 P0, 2 P1 (a remote task's l
 a dead or system-routed link on iOS), 7 P2, 5 P3. Both P1 are fixed and tested. The P2 are covered by decisions 3, 4, 6, 8
 and 9 and the artifact popout. Accepted limits: a restricted bot with a fresh thread per scheduled run cannot reach the
 artifact of its earlier run, and a fork or worker without `history` cannot reach its parent's.
+
+## Independent final review
+Opus 5.6 high, 2026-12-24, on `f7a49ab53e8`: PASS, 0 P0, 0 P1, 4 P2, 7 P3. All P2 are fixed with tests: one refusal for a
+missing and an unreachable id whatever the store says, a thread label holding the Android chip mark, the machine in a
+nested worker's link, and no dead actions on an artifact's own page. Accepted P3 limits: an iPhone opens an artifact only
+from a computer it is paired with directly, and a phone chip can show an artifact's earlier title until it lists it again.
 
 ## Verification Proofs
 See the pull request for the commands and results on its head.

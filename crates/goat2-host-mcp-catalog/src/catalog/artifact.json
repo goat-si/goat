@@ -237,7 +237,7 @@
     "path": "artifact.list",
     "name": "goat_artifact_list",
     "summary": "List artifacts on this machine",
-    "description": "List durable artifacts on this machine, newest first, optionally only one thread's, one project's or one kind. Returns metadata only (no text) and nextCursor for the next page.",
+    "description": "List durable artifacts on this machine, newest first, optionally only one thread's, one project's or one kind. Returns metadata only (no text), the link that mentions each one, and nextCursor for the next page.",
     "guide": "Use to find an artifactId and its latestVersion before artifact.read, artifact.update or artifact.delete. limit is 1 to 100 (default 50); pass nextCursor back as cursor for the next page.",
     "effect": "read",
     "requires": "thread",

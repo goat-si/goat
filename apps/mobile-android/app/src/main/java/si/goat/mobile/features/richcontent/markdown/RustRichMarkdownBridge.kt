@@ -417,7 +417,7 @@ internal object RustRichMarkdownBridge {
                 val chipLabel = when {
                     combined.isEmpty() -> threadId!!
                     link!!.kind == RustMarkdownLinkKind.AUTOLINK && combined.equals(link.href, ignoreCase = true) -> threadId!!
-                    else -> combined
+                    else -> threadChipItem(combined).ifBlank { threadId!! }
                 }
                 builder.pushStringAnnotation(LINK_TAG, link!!.href)
                 builder.pushStringAnnotation(THREAD_CHIP_TAG, chipLabel)

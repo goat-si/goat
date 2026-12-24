@@ -71,9 +71,14 @@ async fn ok(host: &Host, caller: &Caller, path: &str, args: Value) -> Value {
     }
 }
 
-async fn refused(host: &Host, caller: &Caller, path: &str, args: Value) -> (ErrorCode, String) {
+async fn refused(
+    host: &Host,
+    caller: &Caller,
+    path: &str,
+    args: Value,
+) -> (ErrorCode, String, String) {
     match call(host, caller, path, args).await {
-        SurfaceResult::Error { error } => (error.code, error.reason),
+        SurfaceResult::Error { error } => (error.code, error.reason, error.message),
         other => panic!("{path} should be refused: {other:?}"),
     }
 }
@@ -90,8 +95,12 @@ async fn create(host: &Host, caller: &Caller, title: &str) -> (String, Value) {
     (id, made)
 }
 
-fn denied() -> (ErrorCode, String) {
-    (ErrorCode::PermissionDenied, "capability_denied".into())
+fn denied() -> (ErrorCode, String, String) {
+    (
+        ErrorCode::PermissionDenied,
+        "capability_denied".into(),
+        "This thread can only use artifacts that it or a thread it started made.".into(),
+    )
 }
 
 #[tokio::test]
@@ -106,6 +115,10 @@ async fn the_owners_other_threads_read_an_artifact_by_its_id() {
     assert_eq!(read["provenance"]["trust"], "untrusted");
     let listed = ok(&host, &reader, "artifact.list", json!({})).await;
     assert_eq!(listed["artifacts"][0]["artifactId"], id);
+    // Whoever names it next has the link that opens it, on this machine.
+    let link = format!("[Release plan](goat-artifact://v1/{id}?host=local-dev)");
+    assert_eq!(listed["artifacts"][0]["link"], link);
+    assert_eq!(read["link"], link);
 
     let missing = format!("art_{}", "0".repeat(32));
     assert_eq!(
@@ -161,10 +174,23 @@ async fn a_thread_without_history_reaches_only_its_own_artifacts() {
     ] {
         assert_eq!(refused(&host, &guest, path, args).await, denied(), "{path}");
     }
-    // A made-up id answers the same, so a refusal does not say which ids exist.
+    // A made-up id answers the same, words included and also for a write the store refuses for another
+    // reason, so a refusal does not say which ids exist.
     let missing = format!("art_{}", "0".repeat(32));
     for (path, args) in [
         ("artifact.read", json!({"artifactId":missing})),
+        (
+            "artifact.rename",
+            json!({"artifactId":missing,"title":"","clientRequestId":"r2"}),
+        ),
+        (
+            "artifact.rename",
+            json!({"artifactId":theirs,"title":"","clientRequestId":"r3"}),
+        ),
+        (
+            "artifact.update",
+            json!({"artifactId":missing,"expectedVersion":1,"text":"x".repeat(1024 * 1024 + 1),"clientRequestId":"u2"}),
+        ),
         (
             "artifact.delete",
             json!({"artifactId":missing,"expectedVersion":1,"clientRequestId":"m"}),
@@ -261,6 +287,14 @@ async fn a_thread_without_history_reaches_what_its_own_worker_made() {
         json!({"artifactId":made,"expectedVersion":1,"text":"two","clientRequestId":"edit"}),
     )
     .await;
+    let listed = ok(
+        &host,
+        &guest,
+        "artifact.list",
+        json!({"threadId":"thr_worker"}),
+    )
+    .await;
+    assert_eq!(listed["artifacts"][0]["artifactId"], made);
     // Not the other way round, as thread.read answers a worker about its parent.
     assert_eq!(
         refused(

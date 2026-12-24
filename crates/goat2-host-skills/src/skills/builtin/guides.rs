@@ -152,8 +152,8 @@ maxBytes?}` returns one page of text (default 8192 bytes, at most 32768). Contin
 
 Whenever you name an artifact in a chat, a report or a message to another thread, write it as a link:
 `[title](goat-artifact://v1/<artifactId>)`. The person opens it with one click from any thread, bot chat
-or phone. A bare id or a plain title cannot be opened. `artifact.create`, `artifact.update` and
-`artifact.promote` return the link ready to paste as `link`. It names this machine (`?host=<node id>`), so keep it
+or phone. A bare id or a plain title cannot be opened. Every artifact call but
+`artifact.delete` returns it ready to paste as `link` (`artifact.list` on each row). It names this machine (`?host=<node id>`), so keep it
 as it is when the text goes to another machine. `?version=<n>` (or `&version=<n>` after `host`) opens that version
 instead of the latest. Use the exact `artifactId`, and pass on links other threads give you unchanged.
 

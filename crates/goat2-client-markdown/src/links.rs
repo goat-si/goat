@@ -194,7 +194,7 @@ fn is_artifact_link(href: &str) -> bool {
                 }
                 Some(("host", h)) => {
                     !std::mem::replace(&mut host, true)
-                        && h.len() <= 256
+                        && h.len() <= 128
                         && h.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
                         && h.bytes()
                             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))

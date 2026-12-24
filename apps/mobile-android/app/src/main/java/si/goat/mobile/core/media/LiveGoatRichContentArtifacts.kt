@@ -108,6 +108,7 @@ internal class LiveGoatRichContentArtifacts(
                 val container = res.value.unwrapPayload("artifactDeleted")
                 val artifact = container.optJSONObject("artifact")?.let(::parseArtifactRecord)
                     ?: return HostCallResult.Failure(HostCallError(code = HostCallError.BAD_ANSWER))
+                KnownArtifacts.forget(artifactId)
                 HostCallResult.Success(ArtifactDeleted(artifact, container.optBoolean("replayed", false)))
             }
         }

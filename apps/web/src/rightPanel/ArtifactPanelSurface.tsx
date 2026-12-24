@@ -21,6 +21,8 @@ export function ArtifactPanelSurface(props: {
   /** When the tab was last opened: opening it again (a chip clicked again) shows its version again. */
   readonly openedAt?: number | undefined;
   readonly onClose?: (() => void) | undefined;
+  /** On a page of its own, without the app around it. */
+  readonly standalone?: boolean | undefined;
 }) {
   const t = useWebT();
   const client = useOptionalHostClient();
@@ -39,6 +41,7 @@ export function ArtifactPanelSurface(props: {
         placement={props.onClose ? "well" : "panel"}
         confirmDelete={confirmWithDialogFallback}
         actions={props.onClose ? <button type="button" className="artifact-action artifact-icon-action" aria-label={t("artifacts.viewer.close")} data-tooltip={t("artifacts.viewer.close")} onClick={props.onClose}><ArtifactCloseIcon /></button> : null}
+        standalone={props.standalone}
         initialVersion={props.version ?? null}
         machineOffline={offline}
         renderMarkdown={(text) => <V1BotMarkdown text={text} />}

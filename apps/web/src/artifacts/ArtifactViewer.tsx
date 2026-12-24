@@ -74,6 +74,8 @@ export interface ArtifactViewerProps {
   /** The owning machine's name when it is another machine. */
   readonly machineLabel: string | null;
   readonly placement: "panel" | "well";
+  /** On a page of its own: the actions that lead elsewhere in the app have no app around them, so they stay out. */
+  readonly standalone?: boolean | undefined;
   /** Header actions. The person's Publish / Unpublish control plugs in here once public publishing ships
    * (docs/design/artifacts-publish.md section 5); nothing publishes yet. */
   readonly actions?: ReactNode;
@@ -584,9 +586,9 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
           {["svg", "mermaid", "chart_json"].includes(kind) ? <><button className="artifact-action" type="button" data-artifact-export-png="" disabled={kind !== "svg" && tab !== "preview"} aria-describedby={kind !== "svg" && tab !== "preview" ? helpId + "-preview" : undefined} onClick={() => void exportPng()}>{webT("artifacts.actions.exportPng")}</button>{kind !== "svg" && tab !== "preview" ? <span id={helpId + "-preview"}>{webT("artifacts.actions.previewForExport")}</span> : null}</> : null}
           <button className="artifact-action" type="button" data-artifact-save-workspace="" disabled={!current.threadId} aria-describedby={!current.threadId ? helpId + "-thread" : undefined} onClick={() => { setWorkspacePath(artifactFilename(kind, current.title).toLocaleLowerCase().replace(/\s+/g, "-")); setOverwrite(false); }}>{webT("artifacts.actions.saveWorkspace")}</button>
           {!current.threadId ? <span id={helpId + "-thread"}>{webT("artifacts.actions.noThread")}</span> : null}
-          {current.threadId ? <button className="artifact-action" type="button" data-artifact-source-thread="" onClick={() => { if (current.threadId) openArtifactSourceThread(current.threadId, artifact.machine); }}>{webT("artifacts.actions.openSourceThread")}</button> : null}
-          <button className="artifact-action" type="button" data-artifact-revise="" onClick={revise}>{webT("artifacts.actions.revise")}</button>
-          {props.placement === "panel" ? <button className="artifact-action" type="button" onClick={() => openInArtifacts({ artifactId: current.artifactId, machine: artifact.machine, title: current.title, version: shown })}>{webT("artifacts.actions.openStudio")}</button> : null}
+          {current.threadId && !props.standalone ? <button className="artifact-action" type="button" data-artifact-source-thread="" onClick={() => { if (current.threadId) openArtifactSourceThread(current.threadId, artifact.machine); }}>{webT("artifacts.actions.openSourceThread")}</button> : null}
+          {props.standalone ? null : <button className="artifact-action" type="button" data-artifact-revise="" onClick={revise}>{webT("artifacts.actions.revise")}</button>}
+          {props.placement === "panel" && !props.standalone ? <button className="artifact-action" type="button" data-artifact-open-studio="" onClick={() => openInArtifacts({ artifactId: current.artifactId, machine: artifact.machine, title: current.title, version: shown })}>{webT("artifacts.actions.openStudio")}</button> : null}
           <div className="artifact-menu-separator" role="separator" />
           <button className="artifact-action" type="button" data-artifact-delete="" onClick={() => void confirmRemove()}>{webT("artifacts.actions.delete")}</button>
           </div></details>

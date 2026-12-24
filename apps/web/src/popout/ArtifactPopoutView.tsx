@@ -33,7 +33,7 @@ export function ArtifactPopoutView({ popout }: { readonly popout: ArtifactPopout
         <p role="status" style={{ color: "var(--fg-muted)", margin: "auto", padding: 24 }}>{t("popout.refused")}</p>
       ) : (
         <V1Boundary data-artifact-popout={popout.artifactId} style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0 }}>
-          <ArtifactPanelSurface artifactId={popout.artifactId} machine={machine} version={popout.version} />
+          <ArtifactPanelSurface artifactId={popout.artifactId} machine={machine} version={popout.version} standalone />
         </V1Boundary>
       )}
     </PopoutWindowFrame>

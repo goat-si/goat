@@ -14,9 +14,10 @@ use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::bot::BotSessionCapabilities as Caps;
 use goat2_contracts::{
     Actor, ClientFrame, ComposerContextRecord, CreationSource, DeliveredAs, DeliveryOutcome,
-    HostFrame, InputDelivered, InputId, InputMode, InputSource, InputSteering, LaunchLineage,
-    LaunchLineageKind, LaunchLineageVia, LogEvent, MachineRef, MeshHello, ModelSelection,
-    ParentRef, ProjectText, ProviderInteractionMode, RunId, RuntimeMode, ThreadId, ThreadKind,
+    HostFrame, InputDelivered, InputId, InputMode, InputSource, InputSteering, ItemId,
+    LaunchLineage, LaunchLineageKind, LaunchLineageVia, LogEvent, MachineRef, MeshHello,
+    ModelSelection, ParentRef, ProjectText, ProviderInteractionMode, RunId, RuntimeMode, ThreadId,
+    ThreadKind,
 };
 use goat2_host_peer::access::PeerAccess;
 use goat2_host_peer::peer::{MESH_CAPABILITIES, PeerRole};
@@ -974,6 +975,30 @@ async fn a_remote_tasks_artifact_link_names_the_machine_that_keeps_it() {
             format!("[Report](goat-artifact://v1/{artifact}{machine})"),
             "{id}"
         );
+        // A worker of the task hands its link up through the same report.
+        let worker = create_thread(
+            &host,
+            Some(ThreadId::new(format!("{id}_worker"))),
+            NewThread {
+                kind: ThreadKind::Worker,
+                title: id.into(),
+                bot_id: None,
+                parent: Some(ParentRef::new(task.clone(), ItemId::new("item_start"))),
+                launched_by: None,
+                bot_work_kind: None,
+                side_chat_of: None,
+                engine: engine_config(
+                    &model(),
+                    RuntimeMode::FullAccess,
+                    host.options().default_cwd.clone(),
+                ),
+                project_id: None,
+            },
+        )
+        .unwrap()
+        .id;
+        let link = made(&worker).await["link"].as_str().unwrap().to_owned();
+        assert_eq!(link.contains("?host="), vouched, "{id}: {link}");
         let local = create_local_thread(&host, &format!("{id}_local"), RuntimeMode::FullAccess);
         let private = made(&local).await["artifact"]["artifactId"].clone();
         match call(&task, "artifact.read", json!({"artifactId":private})).await {

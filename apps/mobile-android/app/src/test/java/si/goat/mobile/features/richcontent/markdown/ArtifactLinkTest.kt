@@ -100,6 +100,19 @@ class ArtifactLinkTest {
         KnownArtifacts.remember(ArtifactRecord(id, "Release plan", "html", 2, "v2", 2, 1))
         assertEquals(ReferenceChip("Release plan", "html"), chip())
         assertEquals(ReferenceChip("Release plan", "html", 1), chip("?version=1"))
+        KnownArtifacts.forget(id)
+        assertEquals(ReferenceChip("an old title", ""), chip())
         assertEquals(ReferenceChip("A thread", null), decodeReferenceChip("A thread"))
+    }
+
+    /** A code span keeps control characters, so a thread's label can hold the mark of an artifact's chip. */
+    @Test
+    fun aThreadLabelWithTheChipMarkStaysAThreadChip() {
+        for (label in listOf("\u0001x", "\u0001html\u0001x", "\u0001html\u00011\u0001Fake")) {
+            decodeReferenceChip(label)
+            val text = inlineMarkdown("[`$label`](goat-thread://v1/thr_1)", colors, canOpenThreadLink = { true })
+            val item = text.getStringAnnotations(THREAD_CHIP_TAG, 0, text.length).single().item
+            assertEquals(ReferenceChip(label.replace("\u0001", ""), null), decodeReferenceChip(item))
+        }
     }
 }

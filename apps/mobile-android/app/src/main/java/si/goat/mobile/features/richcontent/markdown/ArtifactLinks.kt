@@ -16,7 +16,7 @@ data class ArtifactLink(val artifactId: String, val version: Int?, val host: Str
 
 private val ARTIFACT_LINK = Regex("""goat-artifact://v1/(art_[0-9a-f]{32})(?:\?([^?#]+))?""")
 private val ARTIFACT_VERSION = Regex("[1-9][0-9]{0,8}")
-private val ARTIFACT_HOST = Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,255}")
+private val ARTIFACT_HOST = Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
 /** The artifact [href] names, or null: an unknown, repeated or malformed part makes it no artifact link. */
 fun parseArtifactLinkHref(href: String): ArtifactLink? {
@@ -60,6 +60,10 @@ object KnownArtifacts {
         names[record.artifactId] = record.title to record.kind
     }
 
+    fun forget(artifactId: String) {
+        names.remove(artifactId)
+    }
+
     /** Title to kind, or null for an artifact this phone has not seen. */
     operator fun get(artifactId: String): Pair<String, String>? = names[artifactId]
 }
@@ -70,12 +74,12 @@ private const val ARTIFACT_CHIP_MARK = '\u0001'
 internal data class ReferenceChip(val label: String, val artifactKind: String?, val version: Int? = null)
 
 internal fun decodeReferenceChip(item: String): ReferenceChip =
-    if (item.startsWith(ARTIFACT_CHIP_MARK)) {
-        val (kind, version, label) = item.substring(1).split(ARTIFACT_CHIP_MARK, limit = 3)
-        ReferenceChip(label, kind, version.toIntOrNull())
-    } else {
-        ReferenceChip(item, null)
-    }
+    item.split(ARTIFACT_CHIP_MARK, limit = 4).takeIf { it.size == 4 && it[0].isEmpty() }
+        ?.let { (_, kind, version, label) -> ReferenceChip(label, kind, version.toIntOrNull()) }
+        ?: ReferenceChip(item, null)
+
+/** A thread chip's words. A message can hold any character, and one with the mark would read as an artifact's chip. */
+internal fun threadChipItem(label: String): String = label.replace("$ARTIFACT_CHIP_MARK", "")
 
 /** Appends an artifact's chip: its own title once this phone knows it, the link's [label] until then. */
 internal fun appendArtifactChip(builder: AnnotatedString.Builder, href: String, link: ArtifactLink, label: String) {

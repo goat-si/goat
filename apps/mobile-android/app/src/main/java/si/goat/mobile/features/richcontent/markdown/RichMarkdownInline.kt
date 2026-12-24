@@ -185,6 +185,7 @@ private fun appendInline(
                         .apply { appendInline(this, link.label, colors, rules.copy(allowFileLinks = false, insideLink = true), depth + 1) }
                         .toAnnotatedString()
                         .text
+                        .let(::threadChipItem)
                         .ifBlank { threadId }
                     builder.pushStringAnnotation(LINK_TAG, link.href)
                     builder.pushStringAnnotation(THREAD_CHIP_TAG, label)
