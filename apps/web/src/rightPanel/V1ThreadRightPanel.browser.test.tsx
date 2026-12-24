@@ -177,7 +177,7 @@ it("stays inline and full width as a full pane below 980px, where a side panel b
 it("offers live launcher surfaces (including Device, excluding pull requests until forge is active)", async () => {
   useRightPanelStore.getState().toggleVisibility(ref);
   const row = await mount(1100);
-  const launcher = () => row.querySelector<HTMLElement>('[aria-label="Open a surface"]');
+  const launcher = () => row.querySelector<HTMLElement>('[aria-label="Open beside the chat"]');
   await expect.poll(launcher).not.toBeNull();
   const labels = [...launcher()!.querySelectorAll("span.truncate")].map((label) => label.textContent);
   expect(labels).toEqual(["Browser", "Terminal", "Files", "Diff", "Device"]);
