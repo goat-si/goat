@@ -23,6 +23,7 @@ import {
   disabledStyle,
   type PillTone,
 } from "./projects/styles.tsx";
+import { uiDateTimeFormat } from "../uiDateTime.ts";
 
 /** How often the card re-reads the host status while a sign-in waits for the user on GitHub. */
 export const GITHUB_APP_PENDING_POLL_MS = 2000;
@@ -177,7 +178,7 @@ export function GithubAppSignInCard({ isRemoteScope, targetLabel, remoteTarget =
 
   const timeFormat = (ms: number) => {
     try {
-      return new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }).format(new Date(ms));
+      return uiDateTimeFormat({ hour: "numeric", minute: "2-digit" }, locale).format(new Date(ms));
     } catch {
       return new Date(ms).toISOString();
     }

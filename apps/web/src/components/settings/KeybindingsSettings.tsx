@@ -102,6 +102,7 @@ import { useKeybindingDisplayLabel } from "./useKeybindingDisplayLabel";
 import { useTranslatedSearchableSetting } from "./useTranslatedSearchableSetting";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { localizeFixedMessage } from "../../settings/fixedMessages.ts";
 
 type BooleanOperator = "and" | "or";
 
@@ -1361,7 +1362,7 @@ export function KeybindingsSettingsPanel() {
         const error = squashAtomCommandFailure(failed);
         toastManager.add({
           title: gt("Unable to save keybinding"),
-          description: error instanceof Error ? error.message : gt("The keybinding was not saved."),
+          description: error instanceof Error ? localizeFixedMessage(error.message) : gt("The keybinding was not saved."),
           type: "error",
         });
       }
@@ -1393,7 +1394,7 @@ export function KeybindingsSettingsPanel() {
         toastManager.add({
           title: gt("Unable to remove keybinding"),
           description:
-            error instanceof Error ? error.message : gt("The keybinding was not removed."),
+            error instanceof Error ? localizeFixedMessage(error.message) : gt("The keybinding was not removed."),
           type: "error",
         });
       }

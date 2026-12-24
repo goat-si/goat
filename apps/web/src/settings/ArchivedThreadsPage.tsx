@@ -21,6 +21,8 @@ import {
   V1SoftDeletedThreadsShelf,
   type V1SoftDeletedThreadReceipt,
 } from "../surfaces.ts";
+import { getClientSettings } from "../hooks/useSettings";
+import { formatFullTimestamp } from "../timestampFormat.ts";
 
 const DANGER = "var(--goat2-danger, #D83A3A)";
 const DANGER_BORDER = "var(--goat2-danger-border, #F2C9C9)";
@@ -289,7 +291,7 @@ export function ArchivedThreadsMain(props: { readonly onDeleted?: (threadId: str
                 const isConfirming = confirmDeleteId === rowKey;
                 const isDeleting = deletingIds.has(rowKey);
                 const archivedAt = c.archivedAt
-                  ? new Date(c.archivedAt).toLocaleString(locale)
+                  ? formatFullTimestamp(c.archivedAt, getClientSettings().timestampFormat, locale)
                   : "";
                 return (
                   <div key={rowKey} data-archived-thread={c.id} style={{ alignItems: "center", borderBottom: "1px solid var(--goat2-line, #F0F0F0)", display: "flex", gap: 12, paddingBlock: 8 }}>

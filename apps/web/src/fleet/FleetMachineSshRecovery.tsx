@@ -5,6 +5,8 @@ import { useLatestRef } from "../lib/useLatest.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { v1PortalRoot } from "../popup/base-ui/portalRoot.ts";
 import { attachModalFocusTrap } from "../settings/memory/memoryPageHelpers.ts";
+import { getClientSettings } from "../hooks/useSettings";
+import { formatFullTimestamp } from "../timestampFormat.ts";
 
 const commands = ["ssh <user>@<address>", "goat2-host service status", "goat2-host service restart"] as const;
 
@@ -24,7 +26,7 @@ export function FleetMachineSshRecovery({ name, lastSeen, onClose }: { readonly 
     return () => { detach?.(); document.removeEventListener("keydown", key); };
   }, [close]);
   const lastSeenDate = lastSeen === null ? null : new Date(lastSeen);
-  const lastSeenText = lastSeenDate === null || Number.isNaN(lastSeenDate.getTime()) ? t("fleet.recovery.unknown") : lastSeenDate.toLocaleString(locale);
+  const lastSeenText = lastSeenDate === null || Number.isNaN(lastSeenDate.getTime()) ? t("fleet.recovery.unknown") : formatFullTimestamp(lastSeenDate.toISOString(), getClientSettings().timestampFormat, locale);
   const command = (value: string) => <div className="flex items-center justify-between gap-3"><code className="break-all">{value}</code><button type="button" data-fleet-copy-recovery="" className="rounded border border-[var(--border-subtle)] px-2 py-1 hover:bg-[var(--surface-row-hover)]" onClick={() => { void Promise.resolve().then(() => navigator.clipboard.writeText(value)).then(() => setFeedback("copied"), () => setFeedback("failed")); }}>{t("fleet.recovery.copy")}</button></div>;
   return createPortal(<div style={{ backgroundColor: "var(--goat2-backdrop-scrim)" }} className="fixed inset-0 z-[1000] flex items-center justify-center p-5" onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
     <div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={title} style={{ backgroundColor: "var(--surface-well)", color: "var(--fg-primary)" }} className="flex max-h-[90vh] w-full max-w-lg flex-col gap-4 overflow-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-well)] p-5 text-[var(--fg-primary)] shadow-lg">

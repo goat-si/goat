@@ -16,6 +16,7 @@ import {
   type UnifiedDiffRow,
 } from "./memoryViewModel.ts";
 import { CARD_SURFACE } from "../../cardSurface.ts";
+import { uiDateTimeFormat } from "../../uiDateTime.ts";
 
 export type MemoryHistoryFilter = "all" | "dreaming" | "extraction" | "edit" | "revert";
 
@@ -135,7 +136,7 @@ function runKindLabelKey(kind: MemoryHistoryRunKind): WebTranslationKey {
 function formatRunClockTime(iso: string, locale: WebLocale): string {
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return iso;
-  return new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit" }).format(ms);
+  return uiDateTimeFormat({ hour: "2-digit", minute: "2-digit" }, locale).format(ms);
 }
 
 function diffRowStyle(kind: UnifiedDiffRow["kind"]): CSSProperties {

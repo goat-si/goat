@@ -28,6 +28,7 @@ import {
 import { utf8ByteLength as sharedUtf8ByteLength } from "@goat2/client";
 import { getWebLocale, webT, type WebTranslationKey } from "../../i18n/index.ts";
 import { stripInlineComments } from "./memoryReaderModel.ts";
+import "../../i18n/groups/providerSetup.ts";
 
 const L1_FILE_SET: ReadonlySet<string> = new Set<string>(MEMORY_L1_FILES);
 export const FORBIDDEN_JARGON_PATTERN = /\b(?:journal|journals|vector|vectors|hlc|lww)\b/i;
@@ -342,9 +343,9 @@ export function summarizeHistoryEntry(entry: MemoryHistoryEntry): string {
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
   const preferred =
-    lines.find((line) => !line.startsWith("#")) ?? lines[0] ?? `Revision ${entry.revision}`;
+    lines.find((line) => !line.startsWith("#")) ?? lines[0] ?? webT("providerSetup.revision", { number: entry.revision });
   const cleaned = preferred.replace(/^(?:[-*+]|\d+\.)\s+/, "").trim();
-  return cleaned.length > 0 ? cleaned : `Revision ${entry.revision}`;
+  return cleaned.length > 0 ? cleaned : webT("providerSetup.revision", { number: entry.revision });
 }
 
 export function describeIndexState(

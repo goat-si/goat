@@ -28,6 +28,10 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { SettingsRow } from "./settingsLayout";
 import { ProviderAuthEmail } from "./ProviderAuthEmail";
 import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
+import "../../i18n/groups/providerSetup.ts";
+import "../../i18n/groups/providers.ts";
+import { useWebT, webT } from "../../i18n/index.ts";
+import { webRich } from "../../i18n/webRich.tsx";
 
 const ProviderAuthTerminal = lazy(() => import("./ProviderAuthTerminal"));
 
@@ -44,6 +48,7 @@ export function ProviderAuthenticationSection({
   readonly provider: ServerProvider;
   readonly readOnly: boolean;
 }) {
+  const t = useWebT();
   const imeForm1 = useImeSafeFormProps();
   const imeForm2 = useImeSafeFormProps();
   const gt = useGT();
@@ -85,25 +90,25 @@ export function ProviderAuthenticationSection({
     (provider.auth.type === "gemini-api-key" || provider.auth.type === "agent-platform");
   const accountDescription = active
     ? auth?.phase === "starting"
-      ? (auth.message ?? (usesCredentials ? "Connecting…" : "Starting sign-in…"))
+      ? (auth.message ?? (usesCredentials ? t("rail.account.statusConnecting") : t("providers.auth.starting")))
       : auth?.phase === "verifying"
         ? usesCredentials
-          ? "Checking credentials and loading models…"
-          : "Checking your account…"
+          ? t("providerSetup.checkingCredentials")
+          : t("providerSetup.checkingAccount")
         : interaction?.type === "terminal"
-          ? "Complete sign-in in the terminal below."
+          ? t("providerSetup.completeInTerminal")
           : interaction?.type === "credentials"
-            ? "Enter your credentials below."
-            : "Finish signing in in your browser."
+            ? t("providerSetup.enterCredentials")
+            : t("providers.auth.finishInBrowser")
     : signedIn
-      ? "Signed in."
+      ? t("providerSetup.signedInSentence")
       : isDiscovering
-        ? "Discovering sign-in methods…"
+        ? t("providerSetup.discovering")
         : needsExternalSetup
-          ? "No in-app sign-in advertised. Follow the provider's docs to finish setup."
+          ? t("providerSetup.noInAppFinish")
           : usesCredentials
-            ? `Connect on ${environmentLabel} to load models.`
-            : `Sign in on ${environmentLabel}.`;
+            ? t("providerSetup.connectOn", { environment: environmentLabel })
+            : t("providerSetup.signInOn", { environment: environmentLabel });
   const statusMessage = auth?.phase === "failed" ? auth.message : null;
   const disabled = readOnly || pending || query.error !== null || isDiscovering;
   const draftId = `${auth?.flowId ?? ""}:${interaction?.id ?? ""}`;
@@ -125,11 +130,11 @@ export function ProviderAuthenticationSection({
       else if (!isAtomCommandInterrupted(result)) {
         const failure = squashAtomCommandFailure(result);
         setError(
-          failure instanceof Error ? failure.message : "Provider sign-in failed. Try again.",
+          failure instanceof Error ? failure.message : webT("providerSetup.signInFailed"),
         );
       }
     } catch {
-      setError("Provider sign-in failed. Try again.");
+      setError(webT("providerSetup.signInFailed"));
     }
     pendingRef.current = false;
     setPending(false);
@@ -150,7 +155,7 @@ export function ProviderAuthenticationSection({
     if (!url || readOnly) return;
     const safeUrl = safeHttpUrl(url);
     if (!safeUrl) {
-      setError("This sign-in link is not a web address, so it was not opened.");
+      setError(webT("providerSetup.linkNotWeb"));
       return;
     }
     const requiresConsent = interaction?.type === "browser" && interaction.requiresConsent;
@@ -167,7 +172,7 @@ export function ProviderAuthenticationSection({
       setError(null);
     } catch {
       pending?.close();
-      setError("Could not open the sign-in page. Copy the link and open it in your browser.");
+      setError(webT("providerSetup.openPageFailed"));
     }
   }
 
@@ -206,7 +211,7 @@ export function ProviderAuthenticationSection({
               <SelectTrigger size="sm" aria-label={gt("Sign-in method")} className="w-44">
                 <SelectValue>
                   {auth?.methods?.find((method) => method.id === methodId)?.name ??
-                    "Provider default"}
+                    gt("Provider default")}
                 </SelectValue>
               </SelectTrigger>
               <SelectPopup>
@@ -245,7 +250,7 @@ export function ProviderAuthenticationSection({
                           await copied;
                           if (interaction?.type === "browser" && interaction.requiresConsent)
                             await send({ type: "browser", action: "accept" });
-                        })().catch(() => setError("Could not copy the sign-in link."));
+                        })().catch(() => setError(webT("providerSetup.copyLinkFailed")));
                       }}
                     >
                       <CopyIcon />
@@ -323,7 +328,7 @@ export function ProviderAuthenticationSection({
                 onClick={() => {
                   void ensureLocalApi()
                     .dialogs.confirm(
-                      `Sign out of ${provider.displayName ?? provider.driver} on ${environmentLabel}? This stops running threads that share this sign-in. Thread history is kept.`,
+                      webT("providerSetup.signOutConfirm", { provider: provider.displayName ?? provider.driver, environment: environmentLabel }),
                     )
                     .then((confirmed) => {
                       if (confirmed) void run(() => logout(target));
@@ -346,9 +351,9 @@ export function ProviderAuthenticationSection({
         <>
           {interaction?.type === "deviceCode" ? (
             <p className="py-2 text-sm text-muted-foreground">
-              Enter code{" "}
-              <code className="select-all font-mono text-foreground">{interaction.userCode}</code>{" "}
-              in your browser.
+              {webRich(t("providerSetup.enterCode"), {
+                code: <code className="select-all font-mono text-foreground">{interaction.userCode}</code>,
+              })}
             </p>
           ) : null}
           {interaction?.type === "terminal" ? (
@@ -388,14 +393,14 @@ export function ProviderAuthenticationSection({
                         if (result._tag !== "Success") {
                           terminalQueue.current = [];
                           if (!isAtomCommandInterrupted(result))
-                            setError("The provider sign-in terminal is no longer available.");
+                            setError(webT("providerSetup.terminalGone"));
                           break;
                         }
                       }
                     })()
                       .catch(() => {
                         terminalQueue.current = [];
-                        setError("Could not send input to the provider sign-in terminal.");
+                        setError(webT("providerSetup.terminalSendFailed"));
                       })
                       .finally(() => {
                         terminalSending.current = false;
@@ -457,7 +462,7 @@ export function ProviderAuthenticationSection({
               }}
             >
               <label className="grid gap-1">
-                If the final localhost page does not load, paste its full URL here.
+                {t("providerSetup.callbackHint")}
                 <Input
                   size="sm"
                   id={`provider-callback-${instanceId}`}
