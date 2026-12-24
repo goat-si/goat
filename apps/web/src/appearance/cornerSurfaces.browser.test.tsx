@@ -150,7 +150,7 @@ it("moves the selected rows of the fleet, usage and pull request sidebars", asyn
       <FleetSidebar snapshot={null} live selectedMachineId={null} onSelectMachine={noop} onOpenSettings={noop} />
       <UsageSidebar tab="remaining" onTabChange={noop} providers={[{ kind: "codex", driver: "codex", label: "Codex", accountCount: 2, machineCount: 8, setUp: true }]}
         selectedProvider={null} onSelectProvider={noop} machines={[]} selectedMachineId={null} onSelectMachine={noop} onOpenProviderSettings={noop} />
-      <PullsSidebar searchQuery="" activeStatus="open" selectedProjectId="" projects={[]} projectsUnavailable={null} searchInputRef={{ current: null }} onSearchQueryChange={noop}
+      <PullsSidebar searchQuery="" activeStatus="all-open" selectedProjectId="" projects={[]} projectsUnavailable={null} searchInputRef={{ current: null }} onSearchQueryChange={noop}
         onSearchSubmit={noop} onSelectStatus={noop} onSelectProject={noop} onOpenSourceControl={noop} />
     </>,
   );
