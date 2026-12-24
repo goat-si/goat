@@ -611,6 +611,13 @@ impl AcpEngineFactory {
         };
         let session_id = setup.session_id.clone();
         let _ = shared.session_id.set(session_id.clone());
+        if let Some(owner) = self.disposable.clone().filter(|_| resume_id.is_none()) {
+            let (flavor, session) = (Arc::clone(flavor), session_id.clone());
+            let _ = tokio::task::spawn_blocking(move || {
+                flavor.disposable_session_opened(&session, &owner);
+            })
+            .await;
+        }
         let eligible_for_idle_resume_clarification = resume_id.as_deref()
             == Some(session_id.as_str())
             && flavor.engine_driver() == goat2_contracts::EngineDriver::Antigravity

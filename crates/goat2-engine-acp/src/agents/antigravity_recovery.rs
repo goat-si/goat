@@ -116,6 +116,14 @@ impl RetiredSessions {
             .ids
             .contains(replay_id)
     }
+
+    /// The message fits after all.
+    pub(crate) fn message_answered(&self, replay_id: &str) {
+        let mut set = self.overflowed.lock().unwrap_or_else(|p| p.into_inner());
+        if set.ids.remove(replay_id) {
+            set.order.retain(|id| id != replay_id);
+        }
+    }
 }
 
 /// Structured mid-turn failure classes for Antigravity (`agy`).

@@ -507,8 +507,15 @@ impl AcpFlavor for Antigravity {
     fn is_session_retired(&self, session_id: &str) -> bool {
         self.retired_sessions.is_retired(session_id)
     }
-    fn prompt_replay_id(&self, inputs: &[goat2_engine_api::EngineInput]) -> Option<String> {
-        Some(antigravity_recovery::history::replay_id(inputs))
+    fn prompt_replay_id(
+        &self,
+        thread: &str,
+        inputs: &[goat2_engine_api::EngineInput],
+    ) -> Option<String> {
+        Some(antigravity_recovery::history::replay_id(thread, inputs))
+    }
+    fn prompt_answered(&self, replay_id: &str) {
+        self.retired_sessions.message_answered(replay_id);
     }
     fn replayed_prompt_message(
         &self,

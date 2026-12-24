@@ -282,12 +282,12 @@ async fn run(
     let started = factory
         .clone()
         .for_text_generation()
+        .for_disposable(&owner)
         .start_acp(spec)
         .await
         .map_err(|err| classify_start_error(err, label))?;
 
     let guard = KillOnDrop::new(started.session, owner);
-    guard.session.mark_disposable(&guard.owner).await;
     let mut events = started.events;
 
     let prompt_with_schema = format_prompt_with_schema(&request.prompt, &request.output_schema);

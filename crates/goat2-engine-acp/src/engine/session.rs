@@ -117,21 +117,16 @@ impl AcpSession {
             .map_err(|e| EngineError::Transport(e.to_string()))
     }
 
-    /// Records the session as made for one answer ([AcpFlavor::disposable_session_opened]), right after it
-    /// started. Never for a thread's.
-    pub(crate) async fn mark_disposable(&self, owner: &crate::disposable::DisposableOwner) {
-        self.disposable_step(owner, |flavor, session, owner| {
-            flavor.disposable_session_opened(session, owner);
-        })
-        .await;
-    }
-
-    /// Stops the agent and removes what such a session left on disk
-    /// ([AcpFlavor::disposable_session_ended]).
+    /// Stops the agent of a session made for one answer and removes what it left on disk
+    /// ([AcpFlavor::disposable_session_ended]). Never for a thread's.
     pub(crate) async fn end_disposable(&self, owner: &crate::disposable::DisposableOwner) {
         EngineSession::shutdown(self).await;
-        self.disposable_step(owner, |flavor, session, owner| {
-            flavor.disposable_session_ended(session, owner);
+        let Some(session) = self.shared.session_id.get().cloned() else {
+            return;
+        };
+        let (flavor, owner) = (Arc::clone(&self.shared.flavor), owner.clone());
+        let _ = tokio::task::spawn_blocking(move || {
+            flavor.disposable_session_ended(&session, &owner);
         })
         .await;
     }
@@ -143,18 +138,6 @@ impl AcpSession {
             let (session, owner) = (self.clone_session(), owner.clone());
             runtime.spawn(async move { session.end_disposable(&owner).await });
         }
-    }
-
-    async fn disposable_step(
-        &self,
-        owner: &crate::disposable::DisposableOwner,
-        step: fn(&dyn AcpFlavor, &str, &crate::disposable::DisposableOwner),
-    ) {
-        let Some(session) = self.shared.session_id.get().cloned() else {
-            return;
-        };
-        let (flavor, owner) = (Arc::clone(&self.shared.flavor), owner.clone());
-        let _ = tokio::task::spawn_blocking(move || step(flavor.as_ref(), &session, &owner)).await;
     }
 
     /// The capabilities negotiated with the started agent (v1 `negotiatedCapabilities`).
@@ -224,7 +207,9 @@ impl AcpSession {
             return TurnStartResult::Declined { reason };
         }
         let mut inputs = inputs;
-        let replay_id = shared.flavor.prompt_replay_id(&inputs);
+        let replay_id = shared
+            .flavor
+            .prompt_replay_id(shared.thread_id.as_str(), &inputs);
         if let Some(first) = inputs.first_mut() {
             let context = PromptContext {
                 cwd: shared.cwd.clone(),

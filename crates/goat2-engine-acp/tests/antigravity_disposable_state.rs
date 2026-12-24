@@ -402,6 +402,21 @@ async fn an_overflowing_message_is_told_apart_from_an_overflowing_history() {
     assert!(reason(&outcome).contains("Shorten"), "{outcome:?}");
     let (outcome, _) = failed_turn(&factory, dir.path(), "3", OVERFLOW, message("", "new")).await;
     assert!(reason(&outcome).contains("fresh session"), "{outcome:?}");
+
+    // "long" fits after all; when the thread is full again later, it is the history once more.
+    let log = dir.path().join("log-4.jsonl");
+    let target = target(&log, None, &[]);
+    let mut handle = factory
+        .start(spec(dir.path(), &target, None))
+        .await
+        .expect("start");
+    assert_eq!(
+        run_turn(&mut handle, message("", "long")).await,
+        TurnOutcome::Done
+    );
+    handle.session.shutdown().await;
+    let (outcome, _) = failed_turn(&factory, dir.path(), "5", OVERFLOW, message("", "long")).await;
+    assert!(reason(&outcome).contains("fresh session"), "{outcome:?}");
 }
 
 fn conversation(profile: &Path, bytes: Option<&[u8]>) -> PathBuf {

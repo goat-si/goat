@@ -407,7 +407,8 @@ fn holds(open: &OpenPaths, entry: &Path) -> bool {
         .is_some_and(|path| path.starts_with(entry))
 }
 
-/// What the person's processes have open, run from or work in. None when that cannot be told.
+/// What the person's processes have open, run from or work in. None when that cannot be told. A process
+/// that hides its files even from its owner (an SSH agent) is left out, as in the host's cleanup.
 #[cfg(target_os = "linux")]
 fn open_paths() -> Option<OpenPaths> {
     use std::os::unix::fs::MetadataExt;

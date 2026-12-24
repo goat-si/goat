@@ -185,8 +185,11 @@ fn vacuum_into(source: &Path, copy: &Path, timeout: Duration) -> rusqlite::Resul
     let interrupt = db.get_interrupt_handle();
     let (done, wait) = mpsc::channel::<()>();
     let timer = std::thread::spawn(move || {
-        if wait.recv_timeout(timeout) == Err(mpsc::RecvTimeoutError::Timeout) {
+        // An interrupt between two statements has no effect, so it is repeated.
+        let mut timeout = timeout;
+        while wait.recv_timeout(timeout) == Err(mpsc::RecvTimeoutError::Timeout) {
             interrupt.interrupt();
+            timeout = Duration::from_millis(10);
         }
     });
     let copied = db.execute("VACUUM INTO ?1", [copy]);

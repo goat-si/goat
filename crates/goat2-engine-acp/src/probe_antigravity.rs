@@ -279,6 +279,7 @@ async fn check_catalog(
 ) -> Result<(), String> {
     let deadline = tokio::time::Instant::now() + timeout;
     let owner = crate::disposable::DisposableOwner::new();
+    let factory = factory.for_disposable(&owner);
     let run = run_catalog_check(
         &factory,
         spec,
@@ -467,7 +468,6 @@ async fn run_catalog_check(
                 return match outcome {
                     Ok(acp) => {
                         let acp = started.insert(acp);
-                        acp.session.mark_disposable(owner).await;
                         probe_catalog_model_thinking(
                             factory,
                             &acp.session,

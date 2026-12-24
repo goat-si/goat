@@ -4,7 +4,10 @@
 use goat2_engine_api::EngineInput;
 use sha2::{Digest, Sha256};
 
-use super::{AntigravityMidTurnFailure, AntigravityRecoveryPlan, MAX_SCAN_BYTES, bounded_slice};
+use super::{
+    AntigravityMidTurnFailure, AntigravityRecoveryPlan, MAX_SCAN_BYTES, bounded_slice,
+    is_quota_exhausted, is_transient_transport_drop,
+};
 use crate::flavor::PromptError;
 use crate::stderr::sanitize_error_text;
 
@@ -109,6 +112,11 @@ pub(super) fn classify(
 /// What to tell the person when a fatal log line of the runtime names such a refusal. Other log lines do
 /// not count: the agent can log one and recover by itself.
 pub(crate) fn fatal_line_message(line: &str) -> Option<&'static str> {
+    let lower = bounded_slice(line, MAX_SCAN_BYTES).to_ascii_lowercase();
+    // As for a prompt's error: neither says anything about the history.
+    if is_quota_exhausted(&lower) || is_transient_transport_drop(&lower, true) {
+        return None;
+    }
     refusal(line).map(|refusal| match refusal {
         Refusal::AbandonedToolTurn => ABANDONED_MESSAGE,
         Refusal::ContextOverflow => OVERFLOW_MESSAGE,
@@ -120,10 +128,12 @@ pub(crate) fn replay_message() -> String {
     REPLAY_MESSAGE.to_owned()
 }
 
-/// The same for every send of one message: what the person wrote and attached, without the context
-/// GOAT puts around it.
-pub(crate) fn replay_id(inputs: &[EngineInput]) -> String {
+/// The same for every send of one message in one thread: what the person wrote and attached, without
+/// the context GOAT puts around it.
+pub(crate) fn replay_id(thread: &str, inputs: &[EngineInput]) -> String {
     let mut hash = Sha256::new();
+    hash.update(thread);
+    hash.update([0, 0]);
     for input in inputs {
         let authored = match input.verified_authored_range() {
             Ok(Some(range)) => input.text.get(range),
@@ -235,10 +245,11 @@ mod tests {
             text: format!("{context}{text}"),
             attachments: vec![],
         };
-        let id = replay_id(&[input("", "hello")]);
+        let id = replay_id("t", &[input("", "hello")]);
         assert_eq!(id.len(), 16);
-        assert_eq!(id, replay_id(&[input("A brief. ", "hello")]));
-        assert_ne!(id, replay_id(&[input("", "hello!")]));
+        assert_eq!(id, replay_id("t", &[input("A brief. ", "hello")]));
+        assert_ne!(id, replay_id("t", &[input("", "hello!")]));
+        assert_ne!(id, replay_id("other", &[input("", "hello")]));
         let error = PromptError {
             code: -32603,
             message: "context_length_exceeded".into(),
@@ -250,5 +261,29 @@ mod tests {
                 replay_id: Some(id)
             })
         );
+    }
+    /// A fatal line of the runtime ends its process, but only a refused history ends the session.
+    #[test]
+    fn a_fatal_line_retires_the_session_only_for_a_refused_history() {
+        use crate::flavor::{AcpFlavor, StderrLine};
+        let line = |error: &str| {
+            crate::agents::antigravity::Antigravity::default().stderr_line_with_secrets(
+                &format!(
+                    "E1213 10:00:00.000000 1234 local_connection.py:88] harness stderr: Agent run failed: {error}"
+                ),
+                &[],
+            )
+        };
+        assert!(matches!(
+            line("prompt is too long: 210000 tokens > 200000 maximum"),
+            StderrLine::FailAndRetire(_)
+        ));
+        for kept in [
+            "RESOURCE_EXHAUSTED: the input token count exceeds the maximum number of tokens per minute",
+            "stream closed: context_length_exceeded",
+            "Internal error",
+        ] {
+            assert!(matches!(line(kept), StderrLine::Fail(_)), "{kept}");
+        }
     }
 }

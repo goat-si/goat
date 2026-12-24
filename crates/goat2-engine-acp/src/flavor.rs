@@ -1128,8 +1128,13 @@ pub trait AcpFlavor: Send + Sync + 'static {
     /// Record `session_id` as retired so subsequent handshakes open a fresh session instead of
     /// resuming the poisoned history.
     fn retire_session(&self, _session_id: &str) {}
-    /// An id that is the same each time a message is sent. None: the agent has no use for one.
-    fn prompt_replay_id(&self, _inputs: &[goat2_engine_api::EngineInput]) -> Option<String> {
+    /// An id that is the same each time a message is sent in `thread`. None: the agent has no use for
+    /// one.
+    fn prompt_replay_id(
+        &self,
+        _thread: &str,
+        _inputs: &[goat2_engine_api::EngineInput],
+    ) -> Option<String> {
         None
     }
     /// The message for a prompt that failed the same way before, in a session retired for it.
@@ -1138,6 +1143,8 @@ pub trait AcpFlavor: Send + Sync + 'static {
     }
     /// The session was retired after `error` answered the prompt `replay_id`.
     fn prompt_retired(&self, _error: &PromptError, _replay_id: &str) {}
+    /// The agent answered the prompt `replay_id`.
+    fn prompt_answered(&self, _replay_id: &str) {}
     /// True if `session_id` was retired and must not be resumed via `session/resume` or
     /// `session/load`.
     fn is_session_retired(&self, _session_id: &str) -> bool {

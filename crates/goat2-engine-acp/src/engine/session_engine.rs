@@ -172,7 +172,9 @@ impl EngineSession for AcpSession {
             Ok((blocks, _)) => blocks,
             Err(reason) => return SteerResult::Declined { reason },
         };
-        let replay_id = shared.flavor.prompt_replay_id(&inputs);
+        let replay_id = shared
+            .flavor
+            .prompt_replay_id(shared.thread_id.as_str(), &inputs);
         let transcript_baseline = if shared.transcript_settlement.is_some() {
             let flavor = Arc::clone(&shared.flavor);
             let session_id = shared.session_id();

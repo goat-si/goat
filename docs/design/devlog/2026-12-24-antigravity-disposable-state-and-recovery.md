@@ -44,7 +44,7 @@ The filter in `antigravity_launch.rs` goes away. An inherited `TMPDIR` stays as 
   token is a v4 UUID. Text generation names its private folder `goat2-acp-text-<token>`. The model catalog check keeps
   its fixed folder (a new folder per check would make the agent record a new project each time) and uses the token only
   in the mark.
-- Two new `AcpFlavor` hooks with empty defaults: `disposable_session_opened(session, owner)` right after `session/new`, and
+- Two new `AcpFlavor` hooks with empty defaults: `disposable_session_opened(session, owner)` in the handshake as soon as `session/new` answered, and
   `disposable_session_ended(session, owner)` after the process has ended.
 - Opened writes `goat-one-off/<id>` with `create_new` and the content `<token>\n<opened_at ms>\n`. A dropped call therefore
   leaves a mark. `session_was_one_off` no longer truncates a mark that exists.
@@ -71,6 +71,7 @@ After a one-answer session ends, at most once a day per profile and on a blockin
   anything one of the person's processes has open or works in (`/proc` on Linux, `lsof` on macOS). When that cannot be
   told, nothing is removed. An entry is first renamed to `.goat-idle-*` and read again; it goes back if it was used in between, and only then
   gets the host's name for checked entries.
+- A process that hides its files even from its owner is left out of the open files, as in the host's cleanup.
 - On Linux and macOS the host's cleanup usually gets there first (one day for marked sessions, seven for temp entries). The sweep
   covers hosts whose cleanup does not run, and on Windows the marks only, since open files cannot be listed there.
 
@@ -80,12 +81,14 @@ After a one-answer session ends, at most once a day per profile and on a blockin
   token-per-minute limit or a dropped stream never retires a session. Only the error's message and its named fields (`message`,
   `error`, `error.message`, `details`) are read, because other data can repeat what a person or a tool wrote.
 - `replay_id` is the first 16 hex digits of the SHA-256 of what the person wrote and attached (`verified_authored_range`, else the
-  whole input), without the context GOAT puts around it, which differs between turns. When the same message overflows again after its session was
+  whole input), without the context GOAT puts around it, which differs between turns, together with the thread's id. When the same message overflows again after its session was
   retired, the message itself is too long, and the text says to shorten it instead of asking to send it again.
 - Hooks: `prompt_replay_id(inputs)` makes the id, `replayed_prompt_message(error, replay_id)` picks the text and `prompt_retired(error, replay_id)` records the id only when
-  the failed prompt settled its turn. Ids are kept in the bounded set beside the retired sessions.
+  the failed prompt settled its turn. Ids are kept in the bounded set beside the retired sessions,
+  and `prompt_answered(replay_id)` forgets one whose message was answered after all.
 - Standard error lines do not retire a session for these two classes, because the agent can log them and recover by
-  itself. Only the fatal harness line does, which ends the process anyway.
+  itself. Only the fatal harness line does, which ends the process anyway, and
+  not when it names a limit or a dropped stream.
 - New code goes to `agents/antigravity_recovery/history.rs`, since the file is at 947 lines and the ratchet counts files over 1000.
 
 ### D5 Fork across accounts
@@ -123,15 +126,45 @@ Kept against the audit:
   a bucket with a fraction of zero already behaves this way.
 - The native fork across accounts stays, because the lane was asked for it. The risk is under Open Gaps.
 
-## Tests first
-| Test | Must fail before |
-|---|---|
-| `antigravity_auth` environment test: no temp variables without a harness, set with one | D1 |
-| `text_generation` integration: the conversation files the agent wrote are gone after the answer, another conversation stays | D2 |
-| `antigravity_disposable`: wrong token, older file, link, held lock and bad id keep everything | D2 |
-| `antigravity_disposable`: 14-day sweep, recent and empty marks stay; temp sweep keeps links, Git, open and recent entries and skips a harness install | D3 |
-| `antigravity_recovery::history`: phrases, precedence over and under quota, echoes | D4 |
-| `antigravity_resilience`: both classes open a fresh session; the second overflow of one message says to shorten it | D4 |
-| `antigravity_resilience`: fork from another account's session sees the copy, which is gone afterwards; a broken source is `Unsupported` and nothing is sent | D5 |
-| `usage_antigravity`: counts, strings, zero, no limit, fraction wins | D6 |
+## Code review (2026-12-24)
+Independent, read-only, Opus 5.6 at high effort, on `0b6c97e445`. Round 1: one P1, five P2, no P0.
+- P1, reproduced as a failing test and fixed: a fatal harness line that named a token-per-minute limit retired the session, because that
+  path skipped the quota and transport checks.
+- P2, fixed: replay ids were shared by all threads and never forgotten; a start that failed after `session/new` left no mark; the copy's
+  time limit could interrupt before the statement ran; this entry lacked its results. The one on hidden processes is documented in D3.
 
+## Active Branches/SHAs
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+|---|---|---|---|
+| `goat2_w1-l1-antigravity-state` | W1-L1 | `crates/goat2-engine-acp` | see the pull request (2026-12-24) |
+
+## Verification Proofs
+On Linux x86_64, `CARGO_BUILD_JOBS=2`, `--test-threads=2`.
+
+- Red first, new integration tests on the old code: 6 of 7 failed (files left behind, no recovery message, "conversation not found" for the
+  foreign fork). The seventh guards existing behaviour and passed. The unit tests of the new modules came with the modules and have no
+  red run, nor do the count test and the environment test. The launch path had no temp override before this change either.
+- `cargo test -p goat2-engine-acp --no-fail-fast`: exit 0, 1214 passed, 1 ignored as before.
+- `cargo clippy -p goat2-engine-acp --all-targets -- -D warnings`: exit 0.
+- `cargo check -p goat2-engine-cursor -p goat2-host-engines --tests`: exit 0 on `0b6c97e445`.
+- `cargo fmt --check`, `scripts/check-layers.py --manifests`, `check:ratchets` (no cap raised, `goat2-host-core/src` untouched), `check:parity` and
+  `check-discipline.ts`: exit 0.
+- `scripts/disk-preflight.sh`: exit 1 for missing kache and OpenSSL headers with more than 190 GB free. The owner allowed scoped builds here.
+
+NOT RUN:
+- the real Antigravity CLI, signed in: whether it forks from a copied database, what its files look like today, and the exact wording of its
+  overflow and tool-call errors;
+- two real accounts;
+- any compile or test on macOS or Windows. The `lsof` and Windows lock code was only read;
+- the whole workspace suite and the packaged app.
+
+## Open Gaps
+1. A native fork across accounts can cost history. If the second account refuses the first one's thinking signatures, the forked session is
+   retired at its first prompt, while a portable fork would have carried the text. Next step: try it with two accounts. If it fails, return
+   `Unsupported` for a foreign session in `import_fork_source`.
+2. No recorded `/usage` answer has counts. The field names `remaining` and `limit` come from the lane's brief. Without a limit the window
+   shows 0% used, which only its label explains. Count fields in `ProviderUsageWindow` need a change outside this scope.
+3. Entries the agent keeps elsewhere (its conversation summaries and project records, `presence/<id>.lock`) stay.
+4. The host's cleanup does not know `<id>.meta` and removes the mark after a day, so that file stays when GOAT itself stops during a
+   one-answer session.
+5. Retired sessions and replay ids live in memory. After a host restart the first turn of such a thread fails once more and then recovers.

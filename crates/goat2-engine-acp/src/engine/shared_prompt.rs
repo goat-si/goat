@@ -449,6 +449,9 @@ impl Shared {
                             }
                         }
                         None => {
+                            if let Some(id) = &replay_id {
+                                shared.flavor.prompt_answered(id);
+                            }
                             let is_current = shared
                                 .state
                                 .lock()
