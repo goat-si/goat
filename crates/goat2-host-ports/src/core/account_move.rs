@@ -3,9 +3,10 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use goat2_contracts::account_move::is_continue_input;
 use goat2_contracts::{
-    InputSource, LogEvent, LogLine, ProviderGoal, ProviderGoalStatus, RequestKind, RequestOpened,
-    RunId, RunOutcome,
+    InputId, InputSource, LogEvent, LogLine, ProviderGoal, ProviderGoalStatus, QueuedInput,
+    RequestKind, RequestOpened, RunId, RunOutcome,
 };
 
 use super::usage_limit::{
@@ -36,6 +37,16 @@ pub fn open_objective(goal: Option<&ProviderGoal>) -> Option<&str> {
     })
     .map(|goal| goal.objective.trim())
     .filter(|objective| !objective.is_empty())
+}
+
+/// The order of the queue with the work a move carries on first, or None when it is in that order already.
+pub fn moved_work_first(queue: &[QueuedInput]) -> Option<Vec<InputId>> {
+    let moved = |id: &InputId| is_continue_input(id) || retry_origin_run_of_input(id).is_some();
+    let ids = || queue.iter().map(|queued| queued.input_id.clone());
+    let order: Vec<InputId> = (ids().filter(moved))
+        .chain(ids().filter(|id| !moved(id)))
+        .collect();
+    (!order.iter().eq(queue.iter().map(|queued| &queued.input_id))).then_some(order)
 }
 
 /// An account is not tried again before this much time after its limit, whatever reset it stated.

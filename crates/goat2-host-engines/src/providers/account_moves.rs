@@ -176,8 +176,8 @@ impl Providers {
             return false;
         }
         loop {
-            // Read before the log: a move that ends in between has closed the request by then.
-            let deciding = self.is_failing_over(thread);
+            // Read on both sides of the log: the mark can come or go while it is read.
+            let before = self.is_failing_over(thread);
             let Some((card, fold)) = store.card_and_fold(thread) else {
                 return true;
             };
@@ -188,6 +188,7 @@ impl Providers {
             {
                 return true;
             }
+            let deciding = before || self.is_failing_over(thread);
             let runs = fold.active_run_id.is_some();
             if !(deciding || runs && self.can_fail_over(&card)) {
                 return false;

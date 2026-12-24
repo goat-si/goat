@@ -997,6 +997,10 @@ async fn a_message_queued_at_the_limit_runs_after_the_move_and_the_launcher_hear
         .into_iter()
         .filter(|e| matches!(e, LogEvent::RunStarted(_)));
     assert_eq!(started.count(), 2, "nothing ran in between");
+    assert!(
+        t.last_prompt(&id).contains("work of the launch"),
+        "the work goes on first"
+    );
     assert!(!t.host.providers_service().is_failing_over(&id));
     while let Some(turn) = t.fake.active_turn(&id) {
         assert!(t.fake.finish_turn(&id, "all done"));
@@ -1017,9 +1021,7 @@ async fn a_message_queued_at_the_limit_runs_after_the_move_and_the_launcher_hear
             .iter()
             .all(|wake| !wake.contains("limit"))
     );
-    let sent = t.fake.calls().into_iter().any(|call| {
-        matches!(call, FakeCall::Turn { texts, .. } if texts.iter().any(|x| x.contains("and then this")))
-    });
+    let sent = t.last_prompt(&id).contains("and then this");
     assert!(sent, "the queued message ran too");
 }
 

@@ -4,7 +4,7 @@
 
 use goat2_contracts::account_move::{REASON, continue_input_id};
 use goat2_host_engines::providers::account_moves::waits_at_limit;
-use goat2_host_ports::core::account_move::{continue_text, open_objective};
+use goat2_host_ports::core::account_move::{continue_text, moved_work_first, open_objective};
 
 use super::*;
 
@@ -69,7 +69,15 @@ impl Actor {
                 self.write_switch(selection, None, None).await?;
             }
         }
-        // Its messages are in the queue now, which says by itself that it goes on.
+        // The work that goes on runs before the messages that waited behind it.
+        if let Some(input_ids) = moved_work_first(&self.pending()) {
+            let expected_queue_revision = None;
+            let edit = QueueEdit::Reorder {
+                input_ids,
+                expected_queue_revision,
+            };
+            self.edit_queue(edit).await?;
+        }
         self.failover_ended();
         Ok(())
     }
@@ -87,17 +95,7 @@ impl Actor {
         selection: goat2_contracts::ModelSelection,
         text: String,
     ) -> Result<(), Refusal> {
-        let behind: Vec<InputId> = self.pending().into_iter().map(|q| q.input_id).collect();
         let next = self.continue_with(&run_id, text).await?;
-        if !behind.is_empty() {
-            let edit = QueueEdit::Reorder {
-                input_ids: std::iter::once(next.clone()).chain(behind).collect(),
-                expected_queue_revision: None,
-            };
-            if let Err(why) = self.edit_queue(edit).await {
-                tracing::debug!(thread = %self.id, why = %why.message, "the moved work stays behind the queue");
-            }
-        }
         if let Phase::Running(run) = &mut self.phase {
             run.no_cascade = true;
             run.interrupted_by = Some(Box::new(InterruptedBy {
