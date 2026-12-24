@@ -80,6 +80,7 @@ export function HomeAdmissionCard({
             ? webT("onboarding.j4.accountSubtitle")
             : webT("onboarding.j4.subtitle")}
         </p>
+        {request.source === "account" ? <p data-admission-hint="" style={subtitleStyle}>{webT("authGate.recovery.admitHint")}</p> : null}
       </header>
 
       {hasMeta ? (

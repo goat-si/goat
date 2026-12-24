@@ -84,7 +84,7 @@ final class ConnectAppsSnapshotTests: XCTestCase {
         let plus = Transfer(policy: .personalPlan, providerID: "codex")
         let key = Transfer(policy: .blocked, reason: "gemini_api_key_unverified_billing", providerID: "antigravity", providerInstanceID: "i", fingerprint: "f", canAttestPaidKey: true)
         let address = try! SettingsConnectorSignInAddress(URL(string: "https://auth.example.invalid/a?state=s"))
-        let attempt = SettingsConnectorSignInAttempt(connectorID: "notion", name: "Notion", computerID: "studio", address: address, wasSignedIn: false, isGuided: true)
+        let attempt = SettingsConnectorSignInAttempt(connectorID: "notion", name: "Notion", computerID: "studio", address: address, accountID: nil, wasSignedIn: false, isGuided: true)
         func page(_ model: SettingsBotConnectorsModel, _ page: ConnectAppsPage) -> AnyView {
             AnyView(ConnectAppsPageView(model: model, page: page, canOpenSettings: true, leaveAnd: { _ in }, act: { _ in }, openSettings: { _ in }))
         }

@@ -28,6 +28,7 @@ use tokio::time::Instant;
 
 use super::dial::{AccountDialer, DialCtx};
 use super::meshsync::{check_joined, check_with, sync_initiate};
+use super::verdict::{REFUSAL_NOT_MEMBER, REFUSAL_REVOKED, RefuserSet};
 use crate::account::Account;
 use crate::account::admission::AccountOutcome;
 use crate::account::client::OfferedMember;
@@ -55,7 +56,16 @@ pub enum JoinFail {
     /// `context.Canceled`.
     Canceled,
     /// `*mesh.RefusedError`.
-    Refused { reason: String, not_member: bool },
+    Refused {
+        reason: String,
+        not_member: bool,
+        /// When a member's denial of this machine ends (Unix ms), 0 when the member did not say.
+        denied_until_ms: i64,
+    },
+    /// `*mesh.MismatchError`: an answer that breaks the join protocol or names another mesh.
+    Mismatch(String),
+    /// `*joinRefusal`: this machine's own final verdict on a join. What it found cannot change by asking again.
+    Own { code: &'static str, msg: String },
     /// A session's failure (its close code is Go's `relay.CodeOf`).
     Session(SessionError),
     /// Any other error, with its text.
@@ -70,6 +80,8 @@ impl std::fmt::Display for JoinFail {
             JoinFail::DeadlineExceeded => f.write_str("context deadline exceeded"),
             JoinFail::Canceled => f.write_str("context canceled"),
             JoinFail::Refused { reason, .. } => write!(f, "join refused: {reason}"),
+            JoinFail::Mismatch(why) => write!(f, "account join: {why}"),
+            JoinFail::Own { msg, .. } => f.write_str(msg),
             JoinFail::Session(e) => f.write_str(&e.msg),
             JoinFail::Other(s) => f.write_str(s),
         }
@@ -86,9 +98,18 @@ fn session_fail(e: SessionError) -> JoinFail {
     JoinFail::Session(e)
 }
 
-fn join_fail(e: JoinError) -> JoinFail {
+pub(crate) fn join_fail(e: JoinError) -> JoinFail {
     match e {
-        JoinError::Refused { reason, not_member } => JoinFail::Refused { reason, not_member },
+        JoinError::Refused {
+            reason,
+            not_member,
+            denied_until_ms,
+        } => JoinFail::Refused {
+            reason,
+            not_member,
+            denied_until_ms,
+        },
+        JoinError::Mismatch(why) => JoinFail::Mismatch(why),
         JoinError::Session(s) => session_fail(s),
     }
 }
@@ -96,6 +117,24 @@ fn join_fail(e: JoinError) -> JoinFail {
 /// The text of a `mesh.AccountJoin` or `mesh.RefreshAccountQR` failure.
 pub(crate) fn join_err_text(e: &JoinError) -> String {
     join_fail(e.clone()).to_string()
+}
+
+/// `AccountJoinError`: the text `goat2-pen login` prints for a failed [`JoinCtx::account_join`], which returns a failed
+/// dial as it is.
+pub fn account_join_error(e: &JoinFail) -> String {
+    match e {
+        JoinFail::Session(s) => join_error(&JoinError::Session(s.clone())),
+        JoinFail::Refused {
+            reason,
+            not_member,
+            denied_until_ms,
+        } => join_error(&JoinError::Refused {
+            reason: reason.clone(),
+            not_member: *not_member,
+            denied_until_ms: *denied_until_ms,
+        }),
+        other => other.to_string(),
+    }
 }
 
 /// `ident.DecodeKey`'s error.
@@ -318,16 +357,19 @@ impl Account {
         self.join_ctx(&step).sync_with_members(r, s).await
     }
 
-    /// [`JoinCtx::finish_join`] with this node's context.
-    pub async fn finish_join(
+    /// [`JoinCtx::finish_join`] with this node's context, for a flow that tries again (`refusers`: its refusers).
+    pub(crate) async fn finish_join(
         &self,
         r: &Reach,
         s: &Mutex<RecordSet>,
         listed: &[OfferedMember],
         a: Option<&Assertion>,
-    ) -> (usize, usize, Result<(), String>) {
+        refusers: &RefuserSet,
+    ) -> (usize, usize, Result<(), JoinFail>) {
         let step = SeamStep(self);
-        self.join_ctx(&step).finish_join(r, s, listed, a).await
+        self.join_ctx(&step)
+            .finish_join_with(r, s, listed, a, Some(refusers))
+            .await
     }
 }
 
@@ -342,7 +384,11 @@ impl JoinCtx<'_> {
         a: Option<&Assertion>,
         members: &[OfferedMember],
     ) -> (Result<AccountOutcome, JoinFail>, OfferedMember) {
+        // Phones and this machine's own entry admit nobody: left in, they would keep "every machine refused" from being
+        // seen.
+        let me = self.identity.node_id();
         let mut left = members.to_vec();
+        left.retain(|m| m.is_host() && m.node_id != me);
         let mut skipped: Vec<String> = Vec::new();
         loop {
             let (out, by) = self.account_join_once(r, name, a, &left).await;
@@ -357,7 +403,13 @@ impl JoinCtx<'_> {
                             "every listed machine that answered ({}) is not a member of the mesh; sign in on a current member so the account lists it, then sign in here again",
                             skipped.join(", ")
                         );
-                        return (Err(JoinFail::Other(e)), by);
+                        return (
+                            Err(JoinFail::Own {
+                                code: REFUSAL_NOT_MEMBER,
+                                msg: e,
+                            }),
+                            by,
+                        );
                     }
                 }
                 other => return (other, by),
@@ -391,8 +443,8 @@ impl JoinCtx<'_> {
             let Some(noise) = decode_key(&m.noise_pub) else {
                 continue;
             };
-            if m.node_id == self_node || !valid_node_id(&m.node_id) {
-                continue;
+            if !m.is_host() || m.node_id == self_node || !valid_node_id(&m.node_id) {
+                continue; // a phone admits nobody
             }
             let race = race.clone();
             dials.push(async move {
@@ -434,12 +486,8 @@ impl JoinCtx<'_> {
         let Some((link, by)) = first else {
             for e in errs {
                 if e.code != close_code::OFFLINE {
-                    let text = join_error(&JoinError::Session(e.clone()));
-                    let fail = match session_fail(e) {
-                        JoinFail::Session(s) => JoinFail::Session(SessionError { msg: text, ..s }),
-                        other => other,
-                    };
-                    return (Err(fail), OfferedMember::default());
+                    // As it is: its close code says whether trying again can help (`judge_join`).
+                    return (Err(session_fail(e)), OfferedMember::default());
                 }
             }
             return (Err(JoinFail::NoMemberOnline), OfferedMember::default());
@@ -592,12 +640,17 @@ impl JoinCtx<'_> {
 
     /// `SyncWith`: syncs `s` with every other member it lists; how many of the others took part, and how many there are.
     pub async fn sync_with_members(&self, r: &Reach, s: &Mutex<RecordSet>) -> (usize, usize) {
-        let (taken, _, others) = self.sync_with(r, s).await;
+        let (taken, _, others) = self.sync_with(r, s, None).await;
         (taken, others)
     }
 
     /// `syncWith`: also counts the members that refused this node (4401).
-    async fn sync_with(&self, r: &Reach, s: &Mutex<RecordSet>) -> (usize, usize, usize) {
+    async fn sync_with(
+        &self,
+        r: &Reach,
+        s: &Mutex<RecordSet>,
+        refusers: Option<&RefuserSet>,
+    ) -> (usize, usize, usize) {
         let members = s
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -615,7 +668,17 @@ impl JoinCtx<'_> {
                 continue;
             };
             let direct = direct_urls(&m, false);
-            syncs.push(async move { self.sync_one(r, s, &m.node_id, noise, &direct).await });
+            syncs.push(async move {
+                let done = self.sync_one(r, s, &m.node_id, noise, &direct).await;
+                match (&done, refusers) {
+                    (Ok(()), Some(x)) => x.accepted(&m.node_id),
+                    (Err(e), Some(x)) if e.code == close_code::NOT_ADMITTED => {
+                        x.add(&m.node_id, &m.name)
+                    }
+                    _ => {}
+                }
+                done
+            });
         }
         let results = futures_util::future::join_all(syncs).await;
         let taken = results.iter().filter(|x| x.is_ok()).count();
@@ -639,21 +702,35 @@ impl JoinCtx<'_> {
         s: &Mutex<RecordSet>,
         listed: &[OfferedMember],
         a: Option<&Assertion>,
-    ) -> (usize, usize, Result<(), String>) {
-        let (taken, refused, others) = self.sync_with(r, s).await;
+    ) -> (usize, usize, Result<(), JoinFail>) {
+        self.finish_join_with(r, s, listed, a, None).await
+    }
+
+    /// `finishJoin`: [`JoinCtx::finish_join`] for a flow that tries again. `refusers` carries the machines that refused an
+    /// earlier attempt, and the join does not finish while one of them has not taken part since. Only a synced view
+    /// without this machine is a [`JoinFail::Own`]; a machine that refuses may just not have heard of the admission yet.
+    pub(crate) async fn finish_join_with(
+        &self,
+        r: &Reach,
+        s: &Mutex<RecordSet>,
+        listed: &[OfferedMember],
+        a: Option<&Assertion>,
+        refusers: Option<&RefuserSet>,
+    ) -> (usize, usize, Result<(), JoinFail>) {
+        let (taken, refused, others) = self.sync_with(r, s, refusers).await;
         if refused > 0 {
             let e = format!(
                 "{refused} member(s) refuse this machine (revoked, or they have not heard of its admission yet); nothing was changed here, run goat2-pen login again later"
             );
-            return (taken, others, Err(e));
+            return (taken, others, Err(JoinFail::Other(e)));
         }
-        let names = self.refused_by_listed(r, s, listed, a).await;
+        let names = self.refused_by_listed(r, s, listed, a, refusers).await;
         if !names.is_empty() {
             let e = format!(
                 "{}, listed for this account but not a member in the copy of the mesh this machine was given, refuse(s) this machine. Nothing was changed here. Run goat2-pen login again; if it keeps failing, the machine that admitted this one is not a member of the mesh (its own admission lost to a revoke): on a current member check goat2-pen ls, join that machine again with an invite or goat2-pen login through a current member, then sign in here again. If goat2-pen ls on a member you trust shows a machine you do not know, or the machine that admitted this one was lost or stolen, revoke it with goat2-pen revoke --compromised; the machines registered with the account then make the login service forget it",
                 names.join(", ")
             );
-            return (taken, others, Err(e));
+            return (taken, others, Err(JoinFail::Other(e)));
         }
         let member = s
             .lock()
@@ -663,7 +740,19 @@ impl JoinCtx<'_> {
             .contains_key(&self.identity.sign_pub_b64());
         if !member {
             let e = "after syncing with the other members this machine is not a member (revoked); nothing was changed here";
-            return (taken, others, Err(e.into()));
+            let e = JoinFail::Own {
+                code: REFUSAL_REVOKED,
+                msg: e.into(),
+            };
+            return (taken, others, Err(e));
+        }
+        let names = refusers.map(RefuserSet::names).unwrap_or_default();
+        if !names.is_empty() {
+            let e = format!(
+                "{} refused this machine and has not answered since; nothing was changed here",
+                names.join(", ")
+            );
+            return (taken, others, Err(JoinFail::Other(e)));
         }
         (taken, others, Ok(()))
     }
@@ -676,6 +765,7 @@ impl JoinCtx<'_> {
         s: &Mutex<RecordSet>,
         listed: &[OfferedMember],
         a: Option<&Assertion>,
+        refusers: Option<&RefuserSet>,
     ) -> Vec<String> {
         let raw = match a
             .map(goat2_pen_proto::control::goencode::marshal)
@@ -693,7 +783,7 @@ impl JoinCtx<'_> {
         let self_node = self.identity.node_id();
         let mut checks = Vec::new();
         for m in listed {
-            if m.node_id == self_node || view.members.contains_key(&m.sign_pub) {
+            if m.node_id == self_node || !m.is_host() || view.members.contains_key(&m.sign_pub) {
                 continue;
             }
             let Some(noise) = decode_key(&m.noise_pub) else {
@@ -728,12 +818,22 @@ impl JoinCtx<'_> {
                 };
                 // A refusal stands unless the check completes: a member that times out, is older than the check or
                 // breaks the session leaves it in place.
+                let answered = err
+                    .as_ref()
+                    .is_none_or(|e| e.code == close_code::NOT_ADMITTED);
                 let mut refused = err.is_some_and(|e| e.code == close_code::NOT_ADMITTED);
                 if refused && let Some(raw) = raw {
                     refused = self
                         .check_listed(r, pdl, m, noise, me, s, raw)
                         .await
                         .is_err();
+                }
+                if let Some(x) = refusers {
+                    if refused {
+                        x.add(&m.node_id, &m.name);
+                    } else if answered {
+                        x.accepted(&m.node_id); // it synced, or it refused and then the check passed
+                    }
                 }
                 refused.then(|| m.name.clone())
             });

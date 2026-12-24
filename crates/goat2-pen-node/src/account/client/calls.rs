@@ -8,19 +8,22 @@ use std::time::SystemTime;
 
 use goat2_pen_proto::identity::{PenIdentity, encode_b64url};
 use goat2_pen_proto::login::{
-    Assertion, delete_account_message, entitlement_refresh_message, forget_message,
-    redeem_early_access_message, register_message, vouch_message,
+    Assertion, delete_account_message, entitlement_refresh_message, fleet_reset_message,
+    forget_message, redeem_early_access_message, register_message, vouch_message,
 };
 use serde_json::Value as Json;
 
 use super::device::{assertion_json, http_error, malformed, obj, s};
-use super::errors::{DeviceLimitError, VouchError};
+use super::errors::{
+    DeviceLimitError, FleetResetError, VouchError, parse_displaced, service_error,
+};
 use super::godec::{unmarshal, unmarshal_into};
 use super::types::{GoneAnswer, KeysAnswer};
 use super::{
     Client, ClientError, Ctx, DeleteAccountResponse, EarlyAccessStatus, EntitlementRefreshResult,
-    Key, RegisterResult, Sentinel, VouchResult, can_send_bearer_to_http, normalize_code,
-    parse_conflict_error, proof, redeem_code, unix_ms, valid_account_id, valid_early_access_code,
+    FLEET_RESET_CONFIRM_PHRASE, FleetResetResult, Key, RegisterResult, Sentinel, VouchResult,
+    can_send_bearer_to_http, normalize_code, parse_conflict_error, proof, redeem_code, unix_ms,
+    valid_account_id, valid_early_access_code,
 };
 
 const IDENTITY_REQUIRED: &str = "login: identity is required";
@@ -119,6 +122,11 @@ impl Client {
             ("proof", s(&p)),
         ]);
         let a = self.post(ctx, "/v1/entitlement/refresh", body).await?;
+        if a.status == 403
+            && let Some(e) = parse_displaced(&a.body)
+        {
+            return Err(ClientError::Displaced(e));
+        }
         if a.status != 200 {
             return Err(http_error(&a));
         }
@@ -135,6 +143,61 @@ impl Client {
             ));
         }
         Ok(res)
+    }
+
+    /// `FleetReset`: makes `new_mesh_id` the account's fleet instead of `old_mesh_id` ("" for none) and `id` its first
+    /// machine. The machines of the old fleet lose the account. The two meshes must differ. A [`ClientError::FleetReset`]
+    /// or an HTTP error below 500 means nothing changed; any other error leaves open whether the service did it.
+    // discipline-allow: suppression-reason Go's FleetReset takes these arguments one by one
+    #[allow(clippy::too_many_arguments)]
+    pub async fn fleet_reset(
+        &self,
+        ctx: &Ctx,
+        id: &PenIdentity,
+        a: &Assertion,
+        old_mesh_id: &str,
+        new_mesh_id: &str,
+        name: &str,
+        recovery_code: &str,
+        now: SystemTime,
+    ) -> Result<FleetResetResult, ClientError> {
+        if a.claims.account_id.is_empty() {
+            return Err(ClientError::other(
+                "login: the sign-in names no account id, so its fleet cannot be reset",
+            ));
+        }
+        let ts = unix_ms(now);
+        let p = proof(
+            id,
+            &fleet_reset_message(&a.body, &a.claims.account_id, old_mesh_id, new_mesh_id, ts),
+        )?;
+        let mut body = vec![
+            ("assertion", assertion_json(a)?),
+            ("oldMeshId", s(old_mesh_id)),
+            ("newMeshId", s(new_mesh_id)),
+            ("name", s(name)),
+            ("ts", ts_json(ts)),
+            ("proof", s(&p)),
+            ("confirmPhrase", s(FLEET_RESET_CONFIRM_PHRASE)),
+        ];
+        if !recovery_code.is_empty() {
+            body.push(("recoveryCode", s(recovery_code)));
+        }
+        let ans = self.post(ctx, "/v1/account/fleet/reset", obj(body)).await?;
+        if ans.status == 200 {
+            let (mut res, r) = unmarshal::<FleetResetResult>(&ans.body);
+            if r.is_err() || !res.ok || res.mesh_id != new_mesh_id || res.node_id != id.node_id() {
+                return Err(ClientError::other("login: malformed fleet reset answer"));
+            }
+            res.entitlement = res.entitlement.trim().into();
+            return Ok(res);
+        }
+        let code = service_error(&ans.body);
+        if code == "assertion_used" {
+            // An earlier request with this sign-in arrived: whether it did the reset is what the caller does not know.
+            return Err(Sentinel::AssertionUsed.into());
+        }
+        Err(FleetResetError::of(&code).map_or_else(|| http_error(&ans), ClientError::FleetReset))
     }
 
     /// `DeleteAccount`: a signed DELETE /v1/account. Only 200 and 204 mean deleted; 404 is

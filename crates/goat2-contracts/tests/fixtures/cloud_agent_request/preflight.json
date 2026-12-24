@@ -1,0 +1,15 @@
+{
+  "kind": "preflight",
+  "input": {
+    "providerId": "claudeCloud",
+    "repos": [
+      {
+        "remoteUrl": "git@github.com:acme/app.git",
+        "branch": "main"
+      },
+      {}
+    ],
+    "refresh": true,
+    "includeAlternatives": true
+  }
+}

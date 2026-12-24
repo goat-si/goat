@@ -673,6 +673,10 @@ pub trait AcpFlavor: Send + Sync + 'static {
     fn initialize_meta(&self) -> Option<Map<String, Value>> {
         None
     }
+    /// The ACP version `initialize` offers this agent.
+    fn offered_protocol_version(&self) -> u16 {
+        crate::engine::OFFERED_PROTOCOL_VERSION
+    }
     fn client_capabilities(&self) -> ClientCaps {
         ClientCaps::default()
     }

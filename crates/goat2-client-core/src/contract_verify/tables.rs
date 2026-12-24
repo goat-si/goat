@@ -159,6 +159,7 @@ pub(super) const LOCAL_ONLY_WITH_MACHINE_METHODS: &[&str] = &[
     "computer_use_permissions",
     "list_computer_use_apps",
     "codex_hooks",
+    "cloud_agent",
 ];
 
 pub(super) const ORCHESTRATION_READ_METHODS: &[&str] = &[

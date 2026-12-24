@@ -26,6 +26,8 @@ struct BotFaceStillView: View {
                 .frame(width: size + 2 * margin, height: size + 2 * margin)
                 .allowsHitTesting(false)
             }
+            // Nothing drawn here takes a touch, so a button around the face would have nothing to hit.
+            .contentShape(Rectangle())
             .accessibilityHidden(true)
     }
 }

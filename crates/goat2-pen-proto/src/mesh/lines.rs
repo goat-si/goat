@@ -37,6 +37,10 @@ pub struct Msg {
     pub qr_approver_node_id: String,
     pub qr_verify_code: String,
     pub device_os: String,
+    /// `pending-status`'s answer; `denied_until_ms` also goes with a denied machine's refusal.
+    pub status: String,
+    pub denied_until_ms: i64,
+    pub qr_stale: bool,
 }
 
 const NAMES: &[&str] = &[
@@ -60,6 +64,9 @@ const NAMES: &[&str] = &[
     "qrApproverNodeId",
     "qrVerifyCode",
     "deviceOs",
+    "status",
+    "deniedUntilMs",
+    "qrStale",
 ];
 
 fn put(m: &mut Vec<(String, Value)>, k: &str, v: &str) {
@@ -110,6 +117,13 @@ impl Msg {
         put(&mut m, "qrApproverNodeId", &self.qr_approver_node_id);
         put(&mut m, "qrVerifyCode", &self.qr_verify_code);
         put(&mut m, "deviceOs", &self.device_os);
+        put(&mut m, "status", &self.status);
+        if self.denied_until_ms != 0 {
+            m.push(("deniedUntilMs".into(), Value::int(self.denied_until_ms)));
+        }
+        if self.qr_stale {
+            m.push(("qrStale".into(), Value::Bool(true)));
+        }
         Value::Object(m)
     }
 
@@ -152,6 +166,9 @@ impl Msg {
             qr_approver_node_id: f.string("qrApproverNodeId")?,
             qr_verify_code: f.string("qrVerifyCode")?,
             device_os: f.string("deviceOs")?,
+            status: f.string("status")?,
+            denied_until_ms: f.i64("deniedUntilMs")?,
+            qr_stale: f.bool("qrStale")?,
         })
     }
 }

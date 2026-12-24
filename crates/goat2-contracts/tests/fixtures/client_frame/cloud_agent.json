@@ -1,0 +1,27 @@
+{
+  "type": "cloud_agent",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "request": {
+    "kind": "spawn",
+    "input": {
+      "providerId": "devinCloud",
+      "providerInstanceId": "devin-2",
+      "prompt": "Fix the parser",
+      "repos": [
+        {
+          "remoteUrl": "git@github.com:acme/app.git",
+          "branch": "main"
+        }
+      ],
+      "model": "some-new-model",
+      "vmPreset": "large",
+      "operatingSystem": "linux",
+      "maxCostCents": 500
+    }
+  },
+  "machine": {
+    "nodeId": "dev-b",
+    "name": "Mac Studio"
+  }
+}

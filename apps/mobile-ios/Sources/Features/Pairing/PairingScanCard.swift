@@ -57,8 +57,9 @@ struct PairingScanCard: View {
     @Environment(\.locale) private var locale
     @Bindable var viewModel: PairingViewModel
     let onOpenSettings: () -> Void
-    /// Where the card is on the page, without the paste button below it.
-    var onPlace: (CGRect) -> Void = { _ in }
+    /// Where the card is, without the paste button below it.
+    var onPlace: (PairingGuideFace.Place) -> Void = { _ in }
+    @Environment(\.dynamicTypeSize) private var textSize
     @State private var torchOn = false
 
     private static let reticleSize: CGFloat = 148
@@ -90,6 +91,8 @@ struct PairingScanCard: View {
                 VStack(alignment: .leading, spacing: 12) {
                     if viewModel.isCameraActive {
                         liveCamera
+                            // Where the card is without the camera, so a scan that starts or ends changes nothing above it.
+                            .background(alignment: .top) { tapToScan.fixedSize(horizontal: false, vertical: true).hidden() }
                     } else {
                         tapToScan
                         pasteButton(tone: .secondary)
@@ -161,7 +164,7 @@ struct PairingScanCard: View {
         }
         .modifier(PairingCardBackground())
         .accessibilityElement(children: .contain)
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(AddEnvironmentContent.page)) } action: { onPlace($0) }
+        .modifier(PairingCardPlace(text: textSize, onChange: onPlace))
     }
 
     private var tapToScan: some View {
@@ -194,7 +197,7 @@ struct PairingScanCard: View {
         }
         .buttonStyle(.plain)
         .disabled(viewModel.actionsDisabled)
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(AddEnvironmentContent.page)) } action: { onPlace($0) }
+        .modifier(PairingCardPlace(text: textSize, onChange: onPlace))
         .accessibilityLabel(GoatL10n.string(.adaptiveScanQrCode, locale: effectiveLocale))
         .accessibilityHint(localized("Opens the camera to scan a pairing QR code from GOAT Desktop."))
     }
@@ -236,6 +239,19 @@ struct PairingScanCard: View {
             RoundedRectangle(cornerRadius: 26, style: .continuous)
                 .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
         )
+    }
+}
+
+/// Tells a new place or text size of a card, always as a pair of one layout.
+private struct PairingCardPlace: ViewModifier {
+    let text: DynamicTypeSize
+    let onChange: (PairingGuideFace.Place) -> Void
+
+    func body(content: Content) -> some View {
+        content.onGeometryChange(for: PairingGuideFace.Place.self) { [text] in
+            let frame = $0.frame(in: .named(AddEnvironmentContent.ways))
+            return .init(end: frame.maxY, width: frame.width, text: text)
+        } action: { onChange($0) }
     }
 }
 

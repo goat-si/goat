@@ -122,6 +122,7 @@ mod driver_adapters;
 mod dropdown_select;
 mod errors_redaction;
 mod expected_change;
+mod find_text;
 mod gate;
 mod guards;
 mod hover;
@@ -152,6 +153,10 @@ mod stop;
 mod v0792_capabilities;
 mod wave90b;
 mod window_yield;
+
+#[cfg(test)]
+type WindowTextFake =
+    Arc<dyn Fn(Value) -> Result<Value, crate::cua::helper::ServiceCallError> + Send + Sync>;
 
 use self::activity_stop::{
     ActivityHandle, EngineStopHandle, MonitoredHumanEvent, hide_active_overlay_with_reason,
@@ -692,6 +697,9 @@ pub struct CuaAppEngine {
     secure_input_rises: Arc<std::sync::atomic::AtomicU64>,
     #[cfg(test)]
     secure_input_override: Arc<std::sync::atomic::AtomicBool>,
+    /// Test-only: stands in for a helper that reads window text.
+    #[cfg(test)]
+    window_text_override: std::sync::RwLock<Option<WindowTextFake>>,
     #[cfg(test)]
     secure_input_pid_override: Arc<std::sync::atomic::AtomicU32>,
     #[cfg(test)]

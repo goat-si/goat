@@ -20,7 +20,7 @@ fn retire_refused_capture(inner: &mut Inner, key: &(ThreadId, String)) {
 
 /// The refusal a privacy verdict calls for, with the overlay suppression reason it carries.
 /// Screenshots and accessibility tree reads share it, so both refuse with the same codes.
-fn privacy_refusal(verdict: CapturePrivacyVerdict) -> Option<(&'static str, AppError)> {
+pub(super) fn privacy_refusal(verdict: CapturePrivacyVerdict) -> Option<(&'static str, AppError)> {
     match verdict {
         CapturePrivacyVerdict::Allowed => None,
         CapturePrivacyVerdict::Refused {

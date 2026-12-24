@@ -159,6 +159,7 @@ pub mod binary_identity;
 pub mod bot_api_confined;
 pub mod capability_manifest;
 pub mod catalog_cache;
+pub mod cloud_accounts;
 pub mod codex_hooks;
 mod entries;
 pub mod install_recipes;
@@ -283,6 +284,10 @@ pub struct ProviderInstance {
     /// this field, which [Providers::open] reads once ([untouched_default]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_enabled: Option<bool>,
+    /// A Devin account added while another existed: its data folder is in its private home. Set when the
+    /// instance is added and never changed ([cloud_accounts::needs_own_data_home]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_data_home: bool,
 }
 
 /// Names only: config values can be paths with a person's user name.
@@ -299,6 +304,7 @@ impl std::fmt::Debug for ProviderInstance {
             .field("environment", &self.environment)
             .field("sign_in_environment", &self.sign_in_environment)
             .field("auto_enabled", &self.auto_enabled)
+            .field("own_data_home", &self.own_data_home)
             .finish()
     }
 }
@@ -932,37 +938,6 @@ impl Providers {
                     && catalogs(e)
             })
             .map(|e| e.instance_id.to_string())
-    }
-
-    /// The factory a thread's engine starts with (the factory registry: provider instance ->
-    /// its driver) and the instance it runs as, or why it cannot start (v1 refuses a provider
-    /// that is off or unknown).
-    pub fn factory_for_start(
-        &self,
-        instance_id: &str,
-    ) -> Result<(Arc<dyn EngineFactory>, ProviderTarget, String), String> {
-        let instance = {
-            let state = self.state.lock().expect("providers");
-            state
-                .instances
-                .iter()
-                .find(|i| i.instance_id == instance_id && valid_instance_id(&i.instance_id))
-                .cloned()
-        };
-        let Some(instance) = instance else {
-            return Err(format!("provider {instance_id} is not set up in this host"));
-        };
-        if !instance.enabled {
-            return Err(format!("provider {instance_id} is turned off in settings"));
-        }
-        if let Err(violation) = self.check_instance_allowed(&instance) {
-            return Err(violation.message);
-        }
-        let factory = self
-            .factory_of(&instance)
-            .ok_or_else(|| format!("this host has no {} driver", instance.driver))?;
-        // Folder work outside the providers lock.
-        Ok((factory, self.target_of(&instance)?, instance.driver))
     }
 
     /// Refuse an instance id no listed instance has (before any probe starts).

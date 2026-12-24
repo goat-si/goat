@@ -295,6 +295,67 @@ fn logged<'a>(log: &'a [Value], method: &str) -> Vec<&'a Value> {
         .collect()
 }
 
+/// The versions the agent was offered, in order, and whether its session started.
+async fn offered_versions(agent_id: &str, env: &[(&str, &str)]) -> (Vec<Value>, bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log.jsonl");
+    let mut env = env.to_vec();
+    env.push(("GOAT_ACP_REQUEST_LOG_PATH", log.to_str().unwrap()));
+    let flavor = RegistryAgentFlavor::new(agent_id, command(&env), false);
+    let started = factory(flavor)
+        .start(spec(dir.path(), RuntimeMode::FullAccess))
+        .await;
+    let ok = started.is_ok();
+    if let Ok(handle) = started {
+        handle.session.shutdown().await;
+    }
+    let versions = logged(&read_log(&log), "initialize")
+        .iter()
+        .map(|m| m["params"]["protocolVersion"].clone())
+        .collect();
+    (versions, ok)
+}
+
+/// Devin reads version 2 in another shape, so it is offered 1. No other agent's offer changes.
+#[tokio::test]
+async fn only_devin_is_offered_protocol_version_one() {
+    let refuse = ("GOAT_ACP_REFUSE_V2", "missing field `info`");
+    assert_eq!(
+        offered_versions("devin", &[refuse]).await,
+        (vec![json!(1)], true)
+    );
+    for agent in ["claude-acp", "opencode", "some-agent"] {
+        assert_eq!(
+            offered_versions(agent, &[]).await,
+            (vec![json!(2)], true),
+            "{agent}"
+        );
+    }
+}
+
+/// An agent that cannot read a version 2 `initialize` is asked once more with version 1. Other
+/// refusals keep their error, however often the start itself is tried again.
+#[tokio::test]
+async fn a_refused_version_two_offer_is_retried_once_with_version_one() {
+    for message in [
+        "Invalid params: missing field `info`",
+        "missing field \"protocolVersion\"",
+    ] {
+        assert_eq!(
+            offered_versions("some-agent", &[("GOAT_ACP_REFUSE_V2", message)]).await,
+            (vec![json!(2), json!(1)], true),
+            "{message}"
+        );
+    }
+    let (versions, ok) = offered_versions(
+        "some-agent",
+        &[("GOAT_ACP_REFUSE_V2", "Invalid params: missing field `cwd`")],
+    )
+    .await;
+    assert!(!ok);
+    assert!(versions.iter().all(|v| *v == 2), "{versions:?}");
+}
+
 /// v1 devinAcp.ts + adapter.ts:3817-3879: Devin's child updates reach the subagent instead of
 /// being dropped, the launch tool is the subagent, and a generic tool title takes Devin's name.
 #[tokio::test]

@@ -148,6 +148,8 @@ impl CuaAppEngine {
             #[cfg(test)]
             secure_input_override: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             #[cfg(test)]
+            window_text_override: std::sync::RwLock::new(None),
+            #[cfg(test)]
             secure_input_pid_override: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             #[cfg(test)]
             shutdown_timeout_override: std::sync::RwLock::new(None),

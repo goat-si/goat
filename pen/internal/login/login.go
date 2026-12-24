@@ -83,6 +83,7 @@ const (
 	deleteAccountPrefix      = "pen-login/1 delete-account"
 	linkIdentityPrefix       = "pen-login/1 link-identity"
 	redeemEarlyAccessPrefix  = "pen-login/1 early-access-redeem"
+	fleetResetPrefix         = "pen-login/1 fleet-reset"
 	// AssertionLifetime is exp - iat.
 	AssertionLifetime = 600 * time.Second
 	// Skew is the clock difference a member tolerates on iat and exp.
@@ -161,6 +162,20 @@ func RegisterMessage(assertionBody []byte, meshID string) []byte {
 	sum := sha256.Sum256(assertionBody)
 	m := append([]byte(registerPrefix), sum[:]...)
 	return append(m, meshID...)
+}
+
+// FleetResetMessage is what a POST /v1/account/fleet/reset proof signs: "pen-login/1 fleet-reset" ||
+// SHA-256(assertion body) || accountID || 0x00 || oldMeshID || 0x00 || newMeshID || uint64BE(ts), ts in milliseconds.
+// oldMeshID is "" when the account has no registered mesh.
+func FleetResetMessage(assertionBody []byte, accountID, oldMeshID, newMeshID string, ts uint64) []byte {
+	sum := sha256.Sum256(assertionBody)
+	m := append([]byte(fleetResetPrefix), sum[:]...)
+	m = append(m, accountID...)
+	m = append(m, 0)
+	m = append(m, oldMeshID...)
+	m = append(m, 0)
+	m = append(m, newMeshID...)
+	return binary.BigEndian.AppendUint64(m, ts)
 }
 
 // AppleSignInMessage is what an /v1/apple/signin proof signs.

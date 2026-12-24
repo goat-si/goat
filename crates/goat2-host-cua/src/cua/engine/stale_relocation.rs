@@ -117,6 +117,7 @@ impl FreshTree {
         bound.elements_by_token = Some(self.guards);
         bound.frames = Some(self.frames);
         bound.frames_outdated = false;
+        bound.read_partial = !self.whole;
         // This read replaced the snapshot the revision belongs to.
         bound.ax_revision = None;
         if let Some(snapshot_id) = self.snapshot_id {

@@ -69,6 +69,11 @@ extension LiveGoatCoreClient {
         return GoatBotCardRun(runID: runID, appliedSeq: card.appliedSeq)
     }
 
+    func botCardRunEnd(_ target: ConfirmedBotTarget, chatID: String) -> GoatBotRunEnd? {
+        let key = HostScopedThreadID.format(environmentID: target.botEnvironmentID, threadID: chatID)
+        return GoatBotRunEnd(frames.lock.withLock { frames.cardsByEnv[target.transportEnvironmentID]?[key]?.metadata.face })
+    }
+
     /// The rows to expect after a page: a stand-in row for the reply keeps the id of the message it stands for, so the next
     /// piece continues that row.
     static func reconcileStreamStateAfterSnapshot(

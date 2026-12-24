@@ -2868,6 +2868,29 @@ const __target = (binding, note, owner, extraProps = {}) => {
       }
       return run();
     },
+    // Where a text is in the window's pixels, read on that machine: no picture is taken for the model.
+    findText: async (query, options = {}) => {
+      if (typeof query !== 'string' || query.trim().length === 0 || query.length > 256)
+        throw new ScreenError('invalid_argument', 'findText takes a text of 1 to 256 characters; nothing was sent.', true);
+      const opts = __only('findText options', options, ['accuracy', 'languages', 'caseSensitive', 'timeoutMs']);
+      if (opts.accuracy !== undefined && opts.accuracy !== 'fast' && opts.accuracy !== 'accurate')
+        throw new ScreenError('invalid_argument', 'accuracy is "fast" or "accurate"; nothing was sent.', true);
+      if (opts.languages !== undefined && !(Array.isArray(opts.languages) && opts.languages.length >= 1 && opts.languages.length <= 8 &&
+          opts.languages.every((tag) => typeof tag === 'string' && /^[A-Za-z0-9-]{2,16}$/.test(tag))))
+        throw new ScreenError('invalid_argument', 'languages is a list of 1 to 8 tags such as "ko-KR"; nothing was sent.', true);
+      if (opts.caseSensitive !== undefined && typeof opts.caseSensitive !== 'boolean')
+        throw new ScreenError('invalid_argument', 'caseSensitive is a boolean; nothing was sent.', true);
+      if (opts.timeoutMs !== undefined && !(Number.isInteger(opts.timeoutMs) && opts.timeoutMs >= 200 && opts.timeoutMs <= 3000))
+        throw new ScreenError('invalid_argument', 'timeoutMs is a whole number from 200 to 3000; nothing was sent.', true);
+      const wire = { query, ...opts };
+      preflight(wire);
+      // The host masks password fields from the window's latest read, so there has to be one.
+      await ensureObserved();
+      const reply = await __checked('find_text', { ...wire, targetRef: ref });
+      if (reply.c === 'refused') return done(reply, wire);
+      __remember({ call: 'findText', total: reply.v.total, unique: reply.v.unique });
+      return { ok: true, ...reply.v };
+    },
     launch: () => act('launch', 'launch_app', {}),
     getWindowState: async (arg = {}) => {
       try { return remember(await call('get_window_state', arg)); }
@@ -3900,7 +3923,7 @@ const __screen = { values: __values, state: __guestState, cursor: __cursor,
     'drag', 'scroll', 'type_text', 'press_key', 'set_value', 'bring_to_front', 'launch_app',
     'end_foreground', 'list_tabs', 'select_tab', 'open_tab', 'claim_tab', 'claim_external_tab', 'keep_tab',
     'navigate_tab', 'reload_tab', 'back_tab', 'forward_tab', 'close_tab', 'observe',
-    'tab_status', 'read_page', 'select', 'select_text', 'wait_for', 'invoke_menu', 'select_option', 'fetch_tab',
+    'tab_status', 'read_page', 'select', 'select_text', 'wait_for', 'invoke_menu', 'select_option', 'find_text', 'fetch_tab',
     'tab_logs', 'tab_evaluate', 'tab_dialog', 'tab_upload', 'tab_fill_secret', 'tab_fill_login',
     'tab_fill_card', 'tab_fill_one_time_code', 'tab_emulate', 'tab_network', 'tab_ws_frames',
     'tab_analyze', 'tab_wait_for_function', 'tab_pdf', 'tab_export_har', 'tab_route', 'tab_unroute',

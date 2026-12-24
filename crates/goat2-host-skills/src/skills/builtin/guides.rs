@@ -367,7 +367,8 @@ Observe before using numeric element indices in the same cell, whenever you need
 
 1. A shell command, CLI or API that answers the question.
 2. Text of the target: `tab.read()`, `tab.observe({interactiveOnly: true})`, `app.observe()`. Repeat reads return only what changed.
-3. A picture, when layout, color, a canvas or an image is the question. A screenshot is at most 1280 px on its long edge. Take `{scale: 0.5}` for an overview, `{crop: {x, y, width, height}}` for one part (viewport pixels in a tab, window points in an app), and `{detail: "high"}` (up to 2048 px) only for detail a crop cannot give.
+3. On macOS, a label you can name but `app.observe()` does not list (canvas, Electron, webview): `const hit = await app.findText("Publish")` reads the window's pixels on that Mac and sends you no picture. Click `hit.matches[0].target` only when `hit.unique === true` and `hit.matches[0].line` is the label you mean. `timedOut` proves nothing, and `warming` means the Mac is still loading the model: go on and try later.
+4. A picture, when layout, color, a canvas or an image is the question. A screenshot is at most 1280 px on its long edge. Take `{scale: 0.5}` for an overview, `{crop: {x, y, width, height}}` for one part (viewport pixels in a tab, window points in an app), and `{detail: "high"}` (up to 2048 px) only for detail a crop cannot give.
 
 Decide several looks in advance and take them in one cell. To compare states or widths, return one sheet: `const s = await screen.contactSheet({ phone: a, desktop: b }); return s;` (screenshots of this cell, up to 16). When you look again at something that may not have changed, pass `{dedupe: true}`: a picture you already have comes back as `unchanged (hash=...)` without its bytes.
 

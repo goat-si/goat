@@ -10,7 +10,12 @@
 //! (`control.go:733-735`), `serveJoin` (`accept.go:311-314`), `join` (`ops.go:191-193`) and `adopt`
 //! (`ops.go:239-241`).
 
+use std::any::Any;
+
 use futures_util::future::BoxFuture;
+
+/// What the account lane hands an invite join for its last step ([`AccountHooks::take_account_join`]).
+pub type TakenJoin = Box<dyn Any + Send>;
 
 /// The refusal of a plain invite, a join and an adopt while an account deletion runs (Go's
 /// `errors.New("account deletion is in progress")`, `control.go:734`, `ops.go:192`, `ops.go:240`).
@@ -56,6 +61,30 @@ pub trait AccountHooks: Send + Sync {
     ) -> Result<(), String> {
         let _ = since;
         commit()
+    }
+
+    /// Another mesh replaces this one in a way that is no invite join (`dropFleetResetForSwap`): called where
+    /// [`AccountHooks::take_account_join`] is for one. The default does nothing.
+    fn mesh_swapping(&self) {}
+
+    /// Why this node may not leave its mesh now, when it may not. The default (no account state) lets it.
+    fn leave_refused(&self) -> Option<String> {
+        None
+    }
+
+    /// Ends the account join that waits on this node and takes its sign-in (`takeAccountJoin`): called by an invite join
+    /// inside [`AccountHooks::replace_mesh`]'s fence, once the new mesh is saved and right before it is published, so the
+    /// join's worker never sees the new mesh and calls it a conflict. The default (no account state) has none.
+    fn take_account_join(&self) -> Option<TakenJoin> {
+        None
+    }
+
+    /// The last step of an invite join, after its locks and the outgoing-join mark are gone: finishes the sign-in
+    /// [`AccountHooks::take_account_join`] took when it is for the joined mesh's account. Whether the person still has
+    /// to sign in on this machine. The default (no account state) answers false.
+    fn finish_invite_join(&self, taken: Option<TakenJoin>) -> BoxFuture<'_, bool> {
+        drop(taken);
+        Box::pin(async { false })
     }
 
     /// `leave`'s account steps (`ops.go:118-137`), called after the uplinks stopped and before the left marker is
