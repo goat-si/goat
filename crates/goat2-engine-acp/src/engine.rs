@@ -208,6 +208,8 @@ pub struct AcpEngineFactory {
     mcp_bridge: Option<McpBridgeCommand>,
     /// A provider probe: never sign in when the agent asks (v1 probe.ts `authenticateOnAuthRequired: false`).
     probe: bool,
+    /// The session is made for one answer, and this proves it ([crate::disposable]).
+    disposable: Option<crate::disposable::DisposableOwner>,
     /// Suppress per-session/per-config-option instance notifications (used by `catalog_check`,
     /// which runs eager sign-in without `for_probe()` and notifies once on completion).
     suppress_instance_notifications: bool,
