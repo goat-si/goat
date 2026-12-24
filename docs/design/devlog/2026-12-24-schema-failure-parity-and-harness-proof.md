@@ -173,8 +173,14 @@ A new reviewer read only the edits after `3bde8c2e95`.
 - **P3, kept.** `rc=$?; grep -q panicked log && exit 1; exit $rc` is a doubt, although that exit hides nothing. It is not refused.
 - **P2 and P3, this entry.** The list of tested crates left out `goat2-host-core`, one test program was counted twice, and the discipline check was
   given for the wrong revision. Corrected below.
-- The three changed parser tests failed before the fix. 900,000 generated commands were read by the parser of
+- Three of the four changed parser tests failed before the fix. The pipe test only gained cases that had to stay masks. 900,000 generated commands were read by the parser of
   `3bde8c2e95` and by this one. Nothing became newly refused and nothing became newly `Direct`.
+
+### Code review: final check, round 2 PASS (0 P0, 0 P1, 0 P2), on `34cfa7407b`
+
+- The reviewer's own 960,187 commands gave the same result against `3bde8c2e95`: nothing newly refused, nothing newly `Direct`.
+- **P3, open.** The `find` and `git` rule looks only at the program name, so `git diff --exit-code | xargs echo` is a doubt and no longer a mask.
+- **P3, open and older.** `rg -l x | xargs shellcheck`, `fd x | xargs shellcheck` and `gh api x | jq -e .ok` are still refused. `set -o pipefail` avoids it.
 
 ### Merge of `goat2` (`2dabcb1fe3`)
 
@@ -209,22 +215,26 @@ Checks: `cargo test` for each changed crate, `cargo clippy --all-targets -- -D w
 
 ## Verification
 
-Final code revision `9e97068aaf`, with `goat2` at `2dabcb1fe3` merged in. Built one job at a time on a 16 GB Linux host. A later commit changes two
-retry tests to move the paused clock directly, where they slept on it. The `goat2-engine-api` library tests were run again with that change (194 passed).
-Clippy was not.
+Last code revision `34cfa7407b`, with `goat2` at `2dabcb1fe3` merged in. Only this entry changed after it. Cargo ran one job at a time on a 16 GB Linux host.
 
-| Check | Result |
-|---|---|
-| `cargo test` for the ten changed crates' libraries (contracts, engine-api, engine-opencode, engine-sdk, host-kit, host-ports, host-engines, host-mcp, host-mcp-dispatch, host) and the integration tests `c521_decision_bounds`, `decision_tool_call`, `decision_approval_options`, `generated`, `core_behaviour`, `text_generation`, `pi_extension_titles_beta` | 18 suites, 4,295 passed, 0 failed, 3 ignored |
-| `pnpm check:ratchets` | pass, no limit changed. `host-core-src-lines` 87,235 of 88,000, net -4 lines against `goat2` |
-| `pnpm check:parity`, `node scripts/check-discipline.ts`, contracts typecheck, `cargo fmt --check` | pass |
-| `cargo clippy --all-targets -- -D warnings` for the nine of those crates below `goat2-host`, and `goat2-host-core` | pass |
+| Check | Code it ran on | Result |
+|---|---|---|
+| `cargo test` for the libraries of contracts, engine-api, engine-opencode, engine-sdk, host-kit, host-ports, host-engines, host-mcp, host-mcp-dispatch and host, and the integration tests `c521_decision_bounds`, `decision_tool_call`, `decision_approval_options`, `generated`, `core_behaviour`, `text_generation`, `pi_extension_titles_beta` | `9e97068aaf` | 17 test programs, 4,294 passed, 0 failed, 3 ignored |
+| `cargo test --lib` again for engine-api, host-kit and host-mcp-dispatch | `34cfa7407b` | 1,400 passed, 0 failed, 1 ignored |
+| `cargo test --lib` for host-core | `34cfa7407b` | 731 passed, 0 failed, 2 ignored |
+| `cargo clippy --all-targets -- -D warnings` for host-core and the first nine crates above | `9e97068aaf` | pass |
+| the same clippy again for engine-api, host-kit and host-mcp-dispatch | `34cfa7407b` | pass |
+| `pnpm check:ratchets` | `34cfa7407b` | pass, no limit changed. `host-core-src-lines` 87,235 of 88,000, net -4 lines against `goat2` |
+| `pnpm check:parity`, `node scripts/check-discipline.ts`, `scripts/check-layers.py --manifests`, `cargo fmt --check` | `34cfa7407b` | pass |
+| contracts typecheck | `34cfa7407b` | pass |
+
+Between the two code revisions only the shell parser with its tests and two engine-api tests changed.
 
 Red before the change was recorded for the OpenCode, Pi, redactor, titles and one-shot tests. The ledger, host-kit and host wiring tests were written with their
 code, so they have no red run.
 
 - NOT RUN: `scripts/disk-preflight.sh` stops here because kache is missing. The owner approved scoped builds, and more than 120 GB stayed free.
-- NOT RUN: `cargo test --workspace`, `goat2-host` integration tests other than `core_behaviour`, and clippy for `goat2-host` itself.
+- NOT RUN: `cargo test --workspace`, host-core integration tests, `goat2-host` integration tests other than `core_behaviour`, and clippy for `goat2-host` itself.
 - NOT RUN: live OpenCode, Pi or Claude traffic. The wire shapes come from the published packages.
-- NOT RUN: macOS and Windows. The packaged app and the web, desktop and native clients were not started. No client code changed.
-- NOT RUN: Fast CI. This host cannot push (HTTP 403), so the branch is delivered as a bundle.
+- NOT RUN: macOS and Windows. The packaged app and the web, desktop and native clients were not started. Of the client packages only the generated decision contract changed.
+- NOT RUN: Fast CI. The push of the branch was refused (HTTP 403), so it is delivered as a bundle.
