@@ -23,6 +23,14 @@ export abstract class HostClientConnection extends HostClientForge {
   private launchRefused = false;
   /** This connection's host refused crossMachineLaunchChildren: falls back to same-machine launchChildren. */
   private crossMachineLaunchRefused = false;
+  /** This connection's cards subscription leaves archived threads to pages (archived_pages/1). */
+  protected subscribedArchivedPages = false;
+  /** This connection's host refused archivedPages: it is not asked again until the next connection. */
+  private archivedRefused = false;
+  /** The cards subscription sent with archivedPages, until it is replaced. */
+  private archivedSubId: string | null = null;
+  /** The host refused archivedPages, or its last status did not name it: the next connection starts without it. */
+  private archivedUnsupported = false;
   private pushEnabled = false;
   /** The cards subscription sent with launchChildren, until it is answered or replaced. */
   private launchSubId: string | null = null;
@@ -38,30 +46,43 @@ export abstract class HostClientConnection extends HostClientForge {
     const wantLaunch = this.hostFlags.launchPages && !this.launchRefused;
     const wantCrossMachine = wantLaunch && this.hostFlags.crossMachineLaunchPages && !this.crossMachineLaunchRefused;
     this.projectPages.setCrossMachineLaunchSupport(wantCrossMachine);
-    if (!wantLaunch) return;
-    if (this.subscribedLaunchPages && (!wantCrossMachine || this.subscribedCrossMachineLaunchPages)) return;
-    this.resubscribeCards(true, wantCrossMachine);
+    this.archivedUnsupported = !this.hostFlags.archivedPages;
+    const wantArchived = this.hostFlags.archivedPages && !this.archivedRefused;
+    const hasLaunch = !wantLaunch || (this.subscribedLaunchPages && (!wantCrossMachine || this.subscribedCrossMachineLaunchPages));
+    if (hasLaunch && (!wantArchived || this.subscribedArchivedPages)) return;
+    this.resubscribeCards(wantLaunch, wantCrossMachine, wantArchived);
   }
 
-  /** A host that refuses launchChildren or crossMachineLaunchChildren (bad_frame on that subscription): fall back
-   * cleanly for the rest of the connection. Returns whether the frame was that refusal. */
-  protected refuseLaunchPages(frame: HostFrame): boolean {
-    if (frame.type !== "error" || frame.code !== "bad_frame" || frame.subId === undefined || frame.subId !== this.launchSubId) return false;
+  /** A host that refuses archivedPages, launchChildren or crossMachineLaunchChildren (bad_frame on that subscription):
+   * fall back cleanly for the rest of the connection, the newest field first. Returns whether the frame was that
+   * refusal. */
+  protected refuseCardPages(frame: HostFrame): boolean {
+    if (frame.type !== "error" || frame.code !== "bad_frame" || frame.subId === undefined) return false;
+    if (frame.subId === this.archivedSubId) {
+      this.archivedRefused = true;
+      this.archivedUnsupported = true;
+      this.resubscribeCards(this.subscribedLaunchPages, this.subscribedCrossMachineLaunchPages, false);
+      return true;
+    }
+    if (frame.subId !== this.launchSubId) return false;
     if (this.subscribedCrossMachineLaunchPages) {
       this.crossMachineLaunchRefused = true;
       this.projectPages.setCrossMachineLaunchSupport(false);
-      this.resubscribeCards(true, false);
+      this.resubscribeCards(true, false, false);
     } else {
       this.launchRefused = true;
       this.projectPages.setCrossMachineLaunchSupport(false);
-      this.resubscribeCards(false, false);
+      this.resubscribeCards(false, false, false);
     }
     return true;
   }
 
   /** Replaces the cards subscription with a full one (the paged answer decides which cards this client holds). */
-  private resubscribeCards(launchChildren: boolean, crossMachineLaunchChildren: boolean) {
+  private resubscribeCards(launchChildren: boolean, crossMachineLaunchChildren: boolean, archivedPages: boolean) {
     this.subscribedLaunchPages = launchChildren;
+    this.subscribedArchivedPages = archivedPages;
+    // The new answer replaces the cards that archived pages brought: their lists read again once it is here.
+    this.projectPages.archived.setSupport(false);
     this.subscribedCrossMachineLaunchPages = launchChildren && crossMachineLaunchChildren;
     this.projectPages.setCrossMachineLaunchSupport(this.subscribedCrossMachineLaunchPages);
     const previous = this.snapshot.state.cardsSubId;
@@ -72,6 +93,7 @@ export abstract class HostClientConnection extends HostClientForge {
     this.setState({ ...this.snapshot.state, cardsSubId: subId, cardsCaughtUp: false });
     this.fullSync = startCardsSubscription(subId, true, this.snapshot.state.cardCursor).fullSync;
     this.launchSubId = launchChildren ? subId : null;
+    this.archivedSubId = archivedPages ? subId : null;
     this.send({
       type: "subscribe_cards",
       subId,
@@ -81,6 +103,7 @@ export abstract class HostClientConnection extends HostClientForge {
         kind: "initial",
         ...(launchChildren ? { launchChildren: true } : {}),
         ...(launchChildren && crossMachineLaunchChildren ? { crossMachineLaunchChildren: true } : {}),
+        ...(archivedPages ? { archivedPages: true } : {}),
       },
     });
   }
@@ -198,12 +221,18 @@ export abstract class HostClientConnection extends HostClientForge {
     this.launchRefused = false;
     this.crossMachineLaunchRefused = false;
     this.launchSubId = null;
+    this.archivedRefused = false;
     const { after, fullSync } = startCardsSubscription(cardsSubId, this.snapshot.fromCache || this.projectPages.partial, state.cardCursor);
     this.fullSync = fullSync;
+    // Unlike launch pages, archived threads do not wait for host_status: they can be most of the first answer. Every
+    // host with paged subscriptions refuses an unknown field by subId (refuseCardPages), so an older one costs one
+    // more subscription.
+    this.subscribedArchivedPages = after === null && !this.archivedUnsupported;
+    this.archivedSubId = this.subscribedArchivedPages ? cardsSubId : null;
     // includeRemote (R-D): remote machines' cards too; a machine-scoped cards_reset then resets that machine only
     // (store.ts). A host without remote cards ignores it and serves local cards.
     this.send({ type: "subscribe_cards", subId: cardsSubId, after, includeRemote: true,
-      ...(after === null ? { projectPage: { kind: "initial" as const } } : {}),
+      ...(after === null ? { projectPage: { kind: "initial" as const, ...(this.subscribedArchivedPages ? { archivedPages: true } : {}) } } : {}),
     });
     const resubscribed = reviseThreadViews(threads, (t) => (this.watched.has(t.threadId) && t.subId ? this.subscribeThreadView(t) : t));
     if (resubscribed) this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, ...resubscribed } });

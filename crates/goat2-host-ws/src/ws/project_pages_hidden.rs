@@ -10,6 +10,8 @@ pub(in crate::ws) struct Hidden {
     pub(super) remotes: Arc<Mutex<HashMap<String, Hidden>>>,
     pub(super) cross_machine_launch: bool,
     pub(super) cross_launched: Arc<Mutex<HashMap<LauncherKey, Vec<ChildKey>>>>,
+    /// Archived cards left to pages (archived_pages/1), of every machine.
+    pub(in crate::ws) archived: archived::ArchivedFold,
 }
 
 #[derive(Default)]
@@ -50,6 +52,11 @@ impl Hidden {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    pub(super) fn forget(&self, node: &str) {
+        self.remote_map().remove(node);
+        self.archived.forget(node);
+    }
+
     pub(super) fn cross_launched_map(
         &self,
     ) -> std::sync::MutexGuard<'_, HashMap<LauncherKey, Vec<ChildKey>>> {
@@ -83,6 +90,9 @@ impl Hidden {
     }
 
     pub(in crate::ws) fn remote_refresh(&self, node: &str, card: &ThreadCard) -> bool {
+        if self.archived.keeps_back(Some(node), card) {
+            return false;
+        }
         self.remote_map()
             .get(node)
             .is_none_or(|hidden| hidden.refresh(card))
@@ -176,6 +186,9 @@ impl Hidden {
     }
 
     pub(in crate::ws) fn refresh(&self, card: &ThreadCard) -> bool {
+        if self.archived.keeps_back(None, card) {
+            return false;
+        }
         let mut coverage = self.coverage();
         if !coverage.ids.contains(&card.id) {
             return true;

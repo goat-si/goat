@@ -23,6 +23,7 @@ const statusWith = (value: unknown): Record<string, unknown> => ({
   launchPages: value,
   crossMachineLaunchPages: value,
   fleetThreadPages: value,
+  archivedPages: value,
   executionMachineDefaults: value,
   ...Object.fromEntries(REMOTE_HOST_CAPABILITY_FLAGS.map((flag) => [flag, value])),
   workspaceFilesThreadScope: value, vcsLiveStatus: value, botModelPolicy: value, softDeleteReceipts: value, botChatTabs: value,
@@ -34,7 +35,7 @@ describe("readHostStatusFlags", () => {
   it("reads as the web client's former field defaults with no status", () => {
     expect(readHostStatusFlags(null, "reset")).toEqual(UNKNOWN_HOST_STATUS_FLAGS);
     expect(UNKNOWN_HOST_STATUS_FLAGS).toEqual({
-      push: false, launchPages: false, crossMachineLaunchPages: false, fleetThreadPages: false,
+      push: false, launchPages: false, crossMachineLaunchPages: false, fleetThreadPages: false, archivedPages: false,
       executionMachineDefaults: false,
       workspaceFilesThreadScope: false, remoteCaps: null, remotePanels: false, remotePanelsSupported: null,
       vcsLiveStatusSupported: null, remoteSettings: false, remoteSettingsSupported: null, remoteProviderSetup: false,
@@ -58,7 +59,7 @@ describe("readHostStatusFlags", () => {
     for (const flag of BOOL) expect(flags[flag], flag).toBe(true);
     expect(flags.remotePanels).toBe(true);
     expect(flags.remoteSettings).toBe(true);
-    for (const key of ["launchPages", "crossMachineLaunchPages", "fleetThreadPages", "workspaceFilesThreadScope", "vcsLiveStatusSupported", "botModelPolicySupported", "softDeleteReceipts", "botChatTabs",
+    for (const key of ["launchPages", "crossMachineLaunchPages", "fleetThreadPages", "archivedPages", "workspaceFilesThreadScope", "vcsLiveStatusSupported", "botModelPolicySupported", "softDeleteReceipts", "botChatTabs",
       "storageCleanupBackgroundSupported", "checkpointRevertMarkersSupported", "checkpointRestorePlanSupported", "decisionFreeTextSupported", "threadPrTrackingSupported",
       "threadFindSupported", "slackChannelSupported", "fleetUsageSupported", "conversationBranchingSupported", "multiAccountSettingsSupported"] as const) expect(flags[key], key).toBe(true);
   });

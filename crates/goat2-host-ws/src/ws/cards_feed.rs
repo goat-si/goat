@@ -88,6 +88,12 @@ pub(super) async fn cards(
             match local {
                 None => {}
                 Some(Ok(CardUpdate::Changed(card))) if seen.fresh(&card.id, card.card_seq) => {
+                    if (client.pages.as_ref())
+                        .is_some_and(|pages| pages.hidden.archived.keeps_back(None, &card))
+                    {
+                        client.local_live(card.card_seq);
+                        continue;
+                    }
                     if let Some(pages) = &client.pages {
                         pages.hidden.reveal(&card.id);
                     }
@@ -96,6 +102,7 @@ pub(super) async fn cards(
                     if project_pages::unfolds_launched(&card) {
                         release_launched(&host, &tx, &sub_id, &mut client, card.id.as_str());
                     }
+                    release_archived(&host, &tx, &sub_id, &mut client, &card);
                 }
                 // The same card with host-derived state changed (unread after mark_read, fenced
                 // after a failed log write): re-sent once the subscriber has this version, never
@@ -108,6 +115,7 @@ pub(super) async fn cards(
                         .is_none_or(|pages| pages.hidden.refresh(&served))
                     {
                         client.card_frame(&tx, &sub_id, served, &card);
+                        release_archived(&host, &tx, &sub_id, &mut client, &card);
                     }
                 }
                 Some(Ok(CardUpdate::Removed {
@@ -121,6 +129,8 @@ pub(super) async fn cards(
                     client.local_live(card_seq);
                     client.held.forget(&(None, thread_id.clone()));
                     client.flush_held(&tx, &sub_id);
+                    let released = (client.pages.as_ref())
+                        .map(|pages| pages.hidden.archived.release_removed(None, &thread_id));
                     send(
                         &tx,
                         HostFrame::CardRemoved {
@@ -129,6 +139,14 @@ pub(super) async fn cards(
                             thread_id,
                             card_seq,
                         },
+                    );
+                    cards_remote::send_child_keys(
+                        &host,
+                        None,
+                        &tx,
+                        &sub_id,
+                        &mut client,
+                        released.unwrap_or_default(),
                     );
                 }
                 Some(Ok(CardUpdate::BotChanged(bot))) if host.bot_event_visible(&bot.bot_id) => {
@@ -255,6 +273,19 @@ pub(super) const FIRST_REMOTE_CAUGHT_UP_WAIT: Duration = Duration::from_secs(2);
 
 /// A later `cards_caught_up` (a machine synced after the first one went out) is sent at most this often.
 pub(super) const LATER_CAUGHT_UP_EVERY: Duration = Duration::from_millis(50);
+
+/// Sends the archived cards that were left out and go with a card the feed just sent.
+fn release_archived(
+    host: &Arc<dyn WsHost>,
+    tx: &Tx,
+    sub_id: &str,
+    client: &mut CardsClient,
+    card: &goat2_contracts::ThreadCard,
+) {
+    let Some(pages) = &client.pages else { return };
+    let released = pages.hidden.archived.release(None, card);
+    cards_remote::send_child_keys(host, None, tx, sub_id, client, released);
+}
 
 /// Sends the hidden launched threads of a launcher that was archived, settled or removed: clients may no longer fold
 /// them under its row, so a launch page could not reach them (project_pages::unfolds_launched). Rare, so the index

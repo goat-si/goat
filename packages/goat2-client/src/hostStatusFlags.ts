@@ -12,6 +12,8 @@ export interface HostStatusFlags {
   readonly launchPages: boolean;
   readonly crossMachineLaunchPages: boolean;
   readonly fleetThreadPages: boolean;
+  /** host_status.archivedPages: the host serves archived threads in pages (archived_pages/1). */
+  readonly archivedPages: boolean;
   /** host_status.workspaceFilesThreadScope: workspace file frames may name a thread. */
   readonly workspaceFilesThreadScope: boolean;
   /** Every remote* flag of the latest status (extractRemoteHostCapabilities); null without one. */
@@ -118,6 +120,7 @@ export function readHostStatusFlags(status: object | null | undefined, event: Ho
     launchPages: known("launchPages") === true,
     crossMachineLaunchPages: known("crossMachineLaunchPages") === true,
     fleetThreadPages: known("fleetThreadPages") === true,
+    archivedPages: known("archivedPages") === true,
     workspaceFilesThreadScope: s?.workspaceFilesThreadScope === true,
     remoteCaps: caps,
     remotePanels: remotePanelsSupported === true,

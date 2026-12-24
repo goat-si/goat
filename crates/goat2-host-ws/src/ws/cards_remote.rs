@@ -227,6 +227,22 @@ impl RemoteSide {
                 } else {
                     pages.remote(&m.cursor.node_id, &mut m.changes);
                 }
+            } else if let Some(pages) = pages.as_ref() {
+                let node = &m.cursor.node_id;
+                let index = || {
+                    let held = self.hub.answer_one(node).map(|held| held.changes);
+                    let cards = held
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|change| match change {
+                            CardChange::Changed(card) => Some((*card).clone()),
+                            CardChange::Removed { .. } => None,
+                        });
+                    cards.collect()
+                };
+                let archived = &pages.hidden.archived;
+                let with = archived.recover(Some(node), &mut m.changes, change_card, index);
+                (m.changes).extend(with.into_iter().map(|c| CardChange::Changed(Arc::new(c))));
             }
             match m.reset {
                 Some(reason) if self.may_reset => {
@@ -441,6 +457,10 @@ impl RemoteSide {
                                 released.extend(
                                     pages.hidden.release_for_launcher(Some(&node), launcher),
                                 );
+                            }
+                            if let Some(pages) = &client.pages {
+                                let archived = &pages.hidden.archived;
+                                released.extend(archived.release_after(Some(&node), change));
                             }
                         }
                     }
@@ -763,6 +783,14 @@ pub(super) async fn sleep_or_never(at: Option<tokio::time::Instant>) {
     match at {
         Some(at) => tokio::time::sleep_until(at).await,
         None => std::future::pending().await,
+    }
+}
+
+/// The changed card, or the id of the removed one.
+fn change_card(change: &CardChange) -> Result<&goat2_contracts::ThreadCard, &ThreadId> {
+    match change {
+        CardChange::Changed(card) => Ok(card),
+        CardChange::Removed { thread_id, .. } => Err(thread_id),
     }
 }
 

@@ -47,7 +47,7 @@ impl ListStatus {
     }
 }
 
-type FleetKey = (Key, Option<String>);
+pub(super) type FleetKey = (Key, Option<String>);
 
 fn fleet_key(order: Order, card: &ThreadCard) -> FleetKey {
     (
@@ -56,13 +56,13 @@ fn fleet_key(order: Order, card: &ThreadCard) -> FleetKey {
     )
 }
 
-enum FleetCard {
+pub(super) enum FleetCard {
     Owned(Box<ThreadCard>),
     Shared(Arc<ThreadCard>),
 }
 
 impl FleetCard {
-    fn into_card(self) -> ThreadCard {
+    pub(super) fn into_card(self) -> ThreadCard {
         match self {
             Self::Owned(card) => *card,
             Self::Shared(card) => (*card).clone(),
@@ -70,9 +70,9 @@ impl FleetCard {
     }
 }
 
-struct TopKEntry {
-    key: FleetKey,
-    card: FleetCard,
+pub(super) struct TopKEntry {
+    pub(super) key: FleetKey,
+    pub(super) card: FleetCard,
 }
 
 impl PartialEq for TopKEntry {
@@ -95,7 +95,7 @@ impl Ord for TopKEntry {
     }
 }
 
-struct TopKSelector {
+pub(super) struct TopKSelector {
     limit: usize,
     total_count: u32,
     after_cursor: usize,
@@ -103,7 +103,7 @@ struct TopKSelector {
 }
 
 impl TopKSelector {
-    fn new(limit: usize) -> Self {
+    pub(super) fn new(limit: usize) -> Self {
         Self {
             limit: limit.max(1),
             total_count: 0,
@@ -112,7 +112,7 @@ impl TopKSelector {
         }
     }
 
-    fn offer(
+    pub(super) fn offer(
         &mut self,
         key: FleetKey,
         anchor: Option<&FleetKey>,
@@ -131,7 +131,7 @@ impl TopKSelector {
         }
     }
 
-    fn finish(self) -> (Vec<TopKEntry>, u32, u32) {
+    pub(super) fn finish(self) -> (Vec<TopKEntry>, u32, u32) {
         let shown = self.heap.into_sorted_vec();
         let remaining =
             u32::try_from(self.after_cursor.saturating_sub(shown.len())).unwrap_or(u32::MAX);
@@ -157,7 +157,7 @@ pub(super) struct ListParams {
     pub(super) before: Option<String>,
 }
 
-fn search_scope_digest(
+pub(super) fn search_scope_digest(
     query: &str,
     canonical_scopes: &[(Option<&str>, &str)],
     include_remote: bool,
@@ -269,17 +269,12 @@ pub(super) fn search(
             remaining,
             total_count,
             omitted_count,
+            archived: false,
         });
     }
-    send_terminal_cards(
-        host,
-        tx,
-        sub_id,
-        subs,
-        shown.into_iter().map(|entry| entry.card.into_card()),
-        pages,
-        deferred,
-    );
+    let cards = shown.into_iter().map(|entry| entry.card.into_card());
+    let cards = super::archived::with_owned(host, subs, cards, &mut deferred);
+    send_terminal_cards(host, tx, sub_id, subs, cards, pages, deferred);
     Ok(())
 }
 
@@ -403,6 +398,7 @@ pub(super) fn list(ctx: TerminalCtx<'_>, params: ListParams) -> Result<(), &'sta
         total_count,
         remaining,
         omitted_count,
+        archived: false,
     }];
     send_terminal_cards(
         host,

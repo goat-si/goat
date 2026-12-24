@@ -6676,6 +6676,10 @@
           "additionalProperties": false,
           "description": "First ten ordinary roots per project, plus priority and context cards.",
           "properties": {
+            "archivedPages": {
+              "description": "Leave archived threads out of the answer and of later changes, until one is unarchived\nor read ([ARCHIVED_PAGES_CAPABILITY]). `card_page` then has one page per machine with\n`archived: true` that counts them. Omitted when false.",
+              "type": "boolean"
+            },
             "crossMachineLaunchChildren": {
               "description": "Also fold and page quiet launched threads across local and linked remote machines\n([CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]). Omitted when false.",
               "type": "boolean"
@@ -6892,6 +6896,54 @@
             },
             "status": {
               "description": "Optional status filter: `all` (default), `needs_you`, `active`, or `quiet`.",
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Archived threads of this host and (when `includeRemote` is true) its linked machines, newest\narchive first ([ARCHIVED_PAGES_CAPABILITY]). Bots, side chats and subagents are not listed. The\narchived side chats and subagents of a listed thread come with it when the connection's\nsubscription left them out, beyond `limit`.",
+          "properties": {
+            "before": {
+              "description": "Opaque cursor from the previous `card_page` of the same query, sort and scopes.",
+              "maxLength": 4096,
+              "minLength": 1,
+              "type": "string"
+            },
+            "kind": {
+              "const": "archived",
+              "type": "string"
+            },
+            "limit": {
+              "description": "Page size (default [ARCHIVED_PAGE_STEP]; must be within `1..=FLEET_LIST_PAGE_MAX`).",
+              "format": "uint32",
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "query": {
+              "description": "Optional case-insensitive title substring filter.",
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "scopes": {
+              "description": "Only threads of these projects. Omit for every thread.",
+              "items": {
+                "$ref": "#/$defs/ProjectCardScope"
+              },
+              "maxItems": 200,
+              "minItems": 1,
+              "type": "array"
+            },
+            "sort": {
+              "description": "Defaults to `archived_at`. Also supports `created_at`.",
               "maxLength": 256,
               "minLength": 1,
               "type": "string"

@@ -1,6 +1,7 @@
 // Project windows are independent of the live CardCursor. Only a matching card_page
 // can advance one window. Search and direct selection may warm cards but never page it.
 import type { ProjectCardPage, ProjectCardRequest, ProjectCardScope, ThreadCard } from "@goat2/contracts-rs";
+import { ArchivedThreadPages } from "./archivedPages.ts";
 
 /** The host pages quiet launched threads per launcher (crates/goat2-contracts project_cards.rs). A client asks for it
  * (projectPage initial launchChildren) only from a host that advertises it: an older host refuses the field. */
@@ -58,7 +59,7 @@ type ListFlight = {
 };
 
 const sameScope = (a: ProjectCardPage, b: ProjectCardPage) =>
-  a.nodeId === b.nodeId && a.projectId === b.projectId && a.parentThreadId === b.parentThreadId;
+  a.nodeId === b.nodeId && a.projectId === b.projectId && a.parentThreadId === b.parentThreadId && !a.archived === !b.archived;
 
 const identity = (id: string, node?: string) => JSON.stringify([node, id]);
 
@@ -66,7 +67,7 @@ const sameEntries = (a: readonly ProjectPageState[], b: readonly ProjectPageStat
   a.length === b.length && a.every((page, index) => page === b[index]);
 
 export class ProjectCardPager {
-  /** Every page: project and search windows, and launch pages (parentThreadId). */
+  /** Every page: project and search windows, launch pages (parentThreadId) and the archived threads' counts. */
   private all: readonly ProjectPageState[] = [];
   /** Project and search windows only: what every project reader saw before launch pages. */
   private pages: readonly ProjectPageState[] = [];
@@ -83,12 +84,15 @@ export class ProjectCardPager {
   private listFlight: ListFlight | null = null;
   private listWindow: FleetThreadListWindow | null = null;
 
+  /** The archived threads the host leaves out of the subscription. */
+  readonly archived: ArchivedThreadPages;
   private readonly load: Read;
   private readonly accept: Accept;
 
   constructor(load: Read, accept: Accept) {
     this.load = load;
     this.accept = accept;
+    this.archived = new ArchivedThreadPages(load, accept);
   }
 
   subscribe = (listener: () => void) => {
@@ -142,8 +146,9 @@ export class ProjectCardPager {
   private publish(pages: readonly ProjectPageState[]) {
     if (!pages.length && !this.all.length) return;
     this.all = pages;
-    // A launch page update keeps the project snapshot's identity, and the other way round.
-    const projects = pages.filter(page => page.parentThreadId === undefined);
+    // A launch page update keeps the project snapshot's identity, and the other way round. An archived count is no
+    // project window: nothing in it can be paged with a project read.
+    const projects = pages.filter(page => page.parentThreadId === undefined && !page.archived);
     const launches = pages.filter(page => page.parentThreadId !== undefined);
     if (!sameEntries(projects, this.pages)) this.pages = projects;
     if (!sameEntries(launches, this.launches)) this.launches = launches;
@@ -164,6 +169,7 @@ export class ProjectCardPager {
     this.ready = false;
     this.fleetListReady = false;
     this.crossMachineLaunchReady = false;
+    this.archived.setSupport(false);
     this.publish(this.idle());
   }
 
@@ -172,19 +178,34 @@ export class ProjectCardPager {
       this.ready = false;
       this.fleetListReady = false;
       this.crossMachineLaunchReady = false;
+      this.archived.setSupport(false);
     }
-    this.publish(this.idle().filter(page => nodeId !== undefined && page.nodeId !== nodeId));
+    const kept = this.idle().filter(page => nodeId !== undefined && page.nodeId !== nodeId);
+    const recount = this.countsArchived(this.all, nodeId);
+    this.publish(kept);
+    // The host connection drops every page read on its way when a machine starts over.
+    this.archived.interrupt();
+    if (recount) this.archived.restart();
   }
 
   replace(pages: readonly ProjectCardPage[], nodeId?: string, sort = "updated_at") {
     const kept = this.idle().filter(page => nodeId !== undefined && page.nodeId !== nodeId);
+    const recount = this.countsArchived(this.all, nodeId) || this.countsArchived(pages, nodeId);
     this.ready = true;
     this.publish([...kept, ...pages.map(page => ({ ...page, loading: false, failed: false, sort }))]);
+    if (recount) this.archived.restart();
+  }
+
+  /** Whether the pages of this machine, or of every machine without one, count archived threads. The ones a list read
+   * are then out of date. */
+  private countsArchived(pages: readonly ProjectCardPage[], nodeId: string | undefined) {
+    return pages.some(page => page.archived === true && (nodeId === undefined || page.nodeId === nodeId));
   }
 
   // A live removal, same-sequence read refresh, or promotion wins over an
   // overlapping index read. Keep this set only for the lifetime of that read.
   changed(id: string, nodeId?: string) {
+    this.archived.changed(id, nodeId);
     if (!this.flights.size && this.listFlight === null) return;
     const key = identity(id, nodeId);
     for (const flight of this.flights.values()) flight.changed.add(key);

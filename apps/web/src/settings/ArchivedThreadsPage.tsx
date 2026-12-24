@@ -3,12 +3,15 @@ import { localizeHostError } from "../i18n/hostErrors";
 // Settings › Archived threads (P5-T; owner 2026-11-30): v1's ArchivedThreadsPanel
 // (components/settings/ArchivedThreadsPanel.tsx at 916b5ccc1b2): the archived threads grouped by project, newest archive
 // first (:120-127), each with Unarchive (archive_thread {archived: false}) and confirmed Delete (delete_thread). The
-// host keeps archived cards in the card feed, so the list is the cards with archivedAt.
+// list is the cards with archivedAt. The host leaves most of them out of the card feed, so the page reads them while it is
+// open (sidebar/archivedThreads.ts).
 // Also mounts the 7-day "Recently deleted" restore list (Verdict #36, UX-P5-SAFETY-DOCK) backed by
 // person-only list_delete_receipts / restore_deleted_thread / purge_delete_receipt commands.
 import { useEffect, useRef, useState } from "react";
 import type { ThreadCard, ThreadDeleteReceipt } from "../host/wire.ts";
 import { threadKey } from "../host/threadIdentity.ts";
+import { ARCHIVED_PAGE_STEP, unseenArchived } from "@goat2/client";
+import { useArchivedThreads } from "../sidebar/archivedThreads.ts";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import { useHostStatusFlag } from "../host/hostStatusFlag.ts";
 import { useHostProjects } from "../host/useHostProjects.ts";
@@ -26,6 +29,14 @@ const DANGER = "var(--goat2-danger, #D83A3A)";
 const DANGER_BORDER = "var(--goat2-danger-border, #F2C9C9)";
 const PRIMARY_INK = "var(--goat2-primary-ink, #FFFFFF)";
 
+const NEWEST_ARCHIVED = { sort: "archived_at" } as const;
+
+function newestArchived(cards: Readonly<Record<string, ThreadCard>>): ThreadCard[] {
+  return Object.values(cards)
+    .filter((c) => c.kind !== "bot" && c.archivedAt !== null)
+    .toSorted((a, b) => (b.archivedAt ?? "").localeCompare(a.archivedAt ?? "") || b.id.localeCompare(a.id));
+}
+
 /** Archived thread cards (bots excluded, as the thread list excludes them), grouped by project, newest archive first.
  * A group is keyed by the project id, or by the thread's full folder when it has none (two folders with one name stay
  * apart); its label is the host project's title (v1 shows project.title), else the checkout name. */
@@ -34,10 +45,7 @@ export function archivedGroups(
   projectTitles: ReadonlyMap<string, string> = new Map(),
 ): Array<{ key: string; label: string; threads: ThreadCard[] }> {
   const groups = new Map<string, { key: string; label: string; threads: ThreadCard[] }>();
-  const archived = Object.values(cards)
-    .filter((c) => c.kind !== "bot" && c.archivedAt !== null)
-    .toSorted((a, b) => (b.archivedAt ?? "").localeCompare(a.archivedAt ?? "") || b.id.localeCompare(a.id));
-  for (const c of archived) {
+  for (const c of newestArchived(cards)) {
     const key = c.projectId !== null ? "project:" + c.projectId : "folder:" + c.engine.cwd;
     const label = cardProjectLabel(c, !c.machine && c.projectId ? projectTitles.get(c.projectId) : null) ?? "";
     const group = groups.get(key) ?? { key, label, threads: [] };
@@ -133,6 +141,8 @@ export function ArchivedThreadsMain(props: { readonly onDeleted?: (threadId: str
 
   const projectTitleMap = new Map(projects.map((p) => [p.id as string, p.title]));
   const groups = archivedGroups(cards, projectTitleMap);
+  const pages = useArchivedThreads(client, NEWEST_ARCHIVED);
+  const unseen = unseenArchived(pages.state, newestArchived(cards));
   const shelfReceipts: V1SoftDeletedThreadReceipt[] = deleteReceipts.map((r) => ({
     receiptId: r.receiptId,
     threadId: r.threadId,
@@ -274,7 +284,7 @@ export function ArchivedThreadsMain(props: { readonly onDeleted?: (threadId: str
       <div style={{ display: "flex", flexDirection: "column", gap: 16, maxWidth: 720, paddingBlock: 28, paddingInline: 28, width: "100%", boxSizing: "border-box" }}>
         <h1 style={{ margin: 0, ...text(20, INK, 600) }}>{webT("settings.archived.title")}</h1>
         {error && <div role="alert" style={text(13, DANGER)}>{error}</div>}
-        {groups.length === 0 ? (
+        {groups.length === 0 && unseen === 0 && !pages.state.loading && !pages.state.failed ? (
           <div data-archived-empty="" style={{ display: "flex", flexDirection: "column", gap: 2 }}>
             <div style={text(13, INK, 500)}>{webT("settings.archived.emptyTitle")}</div>
             <div style={text(12, MUTED)}>{webT("settings.archived.emptyDescription")}</div>
@@ -328,6 +338,13 @@ export function ArchivedThreadsMain(props: { readonly onDeleted?: (threadId: str
             </section>
           );
         })}
+        {pages.state.loading || pages.state.failed || unseen > 0 ? (
+          <button type="button" data-archived-more="" disabled={pages.state.loading} aria-busy={pages.state.loading || undefined} onClick={pages.more}
+            style={{ alignSelf: "flex-start", border: "1px solid var(--goat2-border-strong, #DADADA)", borderRadius: 6, background: "var(--goat2-surface, #FFFFFF)", cursor: pages.state.loading ? "default" : "pointer", opacity: pages.state.loading ? 0.6 : 1, paddingBlock: 4, paddingInline: 10, ...text(12, INK, 500) }}>
+            {pages.state.loading ? webT("sidebar.projects.loading") : pages.state.failed ? webT("sidebar.projects.retry")
+              : webT("sidebar.list.showMore", { count: Math.min(unseen, ARCHIVED_PAGE_STEP) })}
+          </button>
+        ) : null}
 
         <V1SoftDeletedThreadsShelf
           receipts={shelfReceipts}

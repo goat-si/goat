@@ -272,6 +272,28 @@ pub(in crate::ws) fn terminal(
                 }
             }
         }
+        ProjectCardRequest::Archived {
+            query,
+            sort,
+            scopes,
+            limit,
+            before,
+        } => archived::list(
+            fleet_list::TerminalCtx {
+                host,
+                tx,
+                sub_id,
+                include_remote,
+                subs,
+            },
+            archived::ArchivedParams {
+                query,
+                sort,
+                scopes,
+                limit,
+                before,
+            },
+        ),
         ProjectCardRequest::Initial { .. } => Err("expected terminal project request"),
         request => {
             let node = match &request {
@@ -280,6 +302,7 @@ pub(in crate::ws) fn terminal(
                 ProjectCardRequest::Initial { .. }
                 | ProjectCardRequest::Children { .. }
                 | ProjectCardRequest::Search { .. }
+                | ProjectCardRequest::Archived { .. }
                 | ProjectCardRequest::List { .. } => unreachable!(),
             };
             if node.is_some() && !include_remote {
@@ -409,17 +432,12 @@ pub(in crate::ws) fn terminal(
                 ProjectCardRequest::Initial { .. }
                 | ProjectCardRequest::Children { .. }
                 | ProjectCardRequest::Search { .. }
+                | ProjectCardRequest::Archived { .. }
                 | ProjectCardRequest::List { .. } => unreachable!(),
             }
-            send_terminal_cards(
-                host,
-                tx,
-                sub_id,
-                subs,
-                cards.into_iter().take(LAUNCH_PAGE_STEP).cloned(),
-                pages,
-                deferred,
-            );
+            let cards = cards.into_iter().take(LAUNCH_PAGE_STEP).cloned();
+            let cards = archived::with_owned(host, subs, cards, &mut deferred);
+            send_terminal_cards(host, tx, sub_id, subs, cards, pages, deferred);
             Ok(())
         }
     }
@@ -432,9 +450,9 @@ pub(super) fn send_terminal_cards(
     subs: &HashMap<String, Sub>,
     cards: impl IntoIterator<Item = ThreadCard>,
     pages: Vec<ProjectCardPage>,
-    deferred: Vec<ThreadId>,
+    mut deferred: Vec<ThreadId>,
 ) {
-    for card in cards {
+    for card in archived::deliver(host, subs, cards, &mut deferred) {
         for hidden in subs.values().filter_map(|s| s.hidden.as_ref()) {
             if let Some(machine) = &card.machine {
                 hidden.remote_reveal(&machine.node_id, &card.id);

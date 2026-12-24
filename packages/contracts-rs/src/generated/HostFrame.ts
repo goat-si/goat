@@ -404,22 +404,23 @@ decisionFreeText?: boolean,
  */
 push?: boolean,
 /**
- * This host pages quiet launched threads per launcher (capability
- * [crate::LAUNCH_PAGES_CAPABILITY]: `projectPage.initial.launchChildren`,
- * `projectPage.children`, `card_page.pages[].parentThreadId`). Omitted when false.
+ * This host pages quiet launched threads per launcher ([crate::LAUNCH_PAGES_CAPABILITY]).
+ * Omitted when false.
  */
 launchPages?: boolean,
 /**
- * This host rolls up and pages quiet launched threads per launcher across local and linked remote
- * machines (capability [crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]:
- * `projectPage.initial.crossMachineLaunchChildren`). Omitted when false.
+ * This host pages quiet launched threads per launcher across local and linked remote
+ * machines ([crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]). Omitted when false.
  */
 crossMachineLaunchPages?: boolean,
 /**
- * This host serves cursor-paged all-threads / per-machine listing across the fleet
- * (capability [crate::FLEET_THREAD_PAGES_CAPABILITY]: `projectPage.list`). Omitted when false.
+ * This host lists the fleet's threads in pages ([crate::FLEET_THREAD_PAGES_CAPABILITY]).
  */
 fleetThreadPages?: boolean,
+/**
+ * Archived threads are served in pages ([crate::ARCHIVED_PAGES_CAPABILITY]).
+ */
+archivedPages?: boolean,
 /**
  * This host serves images, files and pages of a thread on another machine
  * (`create_asset_url` / `workspace_asset_url` with `machine`): that machine mints the URL and
