@@ -124,6 +124,12 @@ describe("a search in contents", () => {
     expect(shown()).toEqual(["Renamed"]);
     h.live(record("listed", { title: "Renamed", updatedAtMs: 6, archivedAtMs: 7 }));
     expect(shown()).toEqual([]);
+    // Undoing the archive.
+    h.live(record("listed", { title: "Renamed", updatedAtMs: 6 }));
+    expect(shown()).toEqual(["Renamed"]);
+    h.live(record("listed", { updatedAtMs: 6 }), true);
+    h.live(record("listed", { updatedAtMs: 8 }));
+    expect(shown()).toEqual([]);
   });
 });
 
@@ -154,6 +160,23 @@ describe("a machine that cannot answer", () => {
     expect(h.asked("artifact_facets").slice(7)).toEqual([{ type: "artifact_facets", projectId: "p0" }]);
     await h.count(7, 9);
     expect(h.controller.facets(null, filters[0]!).facets?.total).toBe(9);
+  });
+});
+
+describe("counts while artifacts keep changing", () => {
+  it("finishes the round on its way and takes its answers before it counts again", async () => {
+    const h = harness();
+    const filters = Array.from({ length: 6 }, (_, i): ArtifactLibraryFilter => ({ projectId: "p" + String(i) }));
+    for (const filter of filters) h.controller.useFacets(null, filter, () => {});
+    for (let nth = 0; nth < 6; nth += 1) {
+      h.live(record("n" + String(nth)));
+      h.elapse();
+      await h.count(nth, nth + 1);
+    }
+    expect(h.asked("artifact_facets")).toHaveLength(6);
+    expect(filters.map((filter) => h.controller.facets(null, filter).facets?.total)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(h.elapse()).toEqual([ARTIFACT_FACETS_DELAY_MS]);
+    expect(h.asked("artifact_facets")).toHaveLength(10);
   });
 });
 

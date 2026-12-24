@@ -110,6 +110,8 @@ export class ArtifactFacetHolds {
   private readSoon(): void {
     this.timer ??= this.timers.setTimeout(() => {
       this.timer = null;
+      // Counts still on their way are waited for: starting over each time would leave the last ones unread for good.
+      if (this.outdated && this.waiting.length + this.running.size > 0) return;
       if (this.outdated) this.readAll();
       else for (const entry of this.held.values()) if (entry.read === null && entry.busy) this.readOne(entry);
     }, ARTIFACT_FACETS_DELAY_MS);
@@ -143,7 +145,11 @@ export class ArtifactFacetHolds {
       if (next.entry.read !== next.read || next.entry.watchers.size === 0) continue;
       const { running } = this;
       running.add(next.read);
-      void this.ask(next.entry, next.read).finally(() => { running.delete(next.read); this.readNext(); });
+      void this.ask(next.entry, next.read).finally(() => {
+        running.delete(next.read);
+        this.readNext();
+        if (this.live && this.outdated && this.waiting.length + this.running.size === 0) this.readSoon();
+      });
     }
   }
 

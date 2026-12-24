@@ -33,7 +33,7 @@ export interface ArtifactPageSource {
   /** The page after this cursor; null for the first page. */
   request(machine: MachineRef | null, cursor: string | null): ArtifactPageRequest;
   page(result: CommandResult): ArtifactPage;
-  /** Whether the record belongs to the window. listed: a page or an earlier change already put it there. */
+  /** Whether the record belongs to the window. listed: the window has it, or a page since the first one had it. */
   matches(artifact: ArtifactRecord, listed: boolean): boolean;
   /** The order the pages come in. */
   compare(a: ArtifactRecord, b: ArtifactRecord): number;
@@ -102,6 +102,8 @@ class ArtifactWindow {
   private cursor: string | null = null;
   /** Rows of an earlier subscription that no page since has covered, and the pages read for them. */
   private readonly stale = new Set<string>();
+  /** What the pages of this subscription held, also once a change took it out: undoing the change brings it back. */
+  private readonly listed = new Set<string>();
   private pagesBack = 0;
   /** The first page has been read, ever and on this subscription. */
   private ranged = false;
@@ -155,12 +157,13 @@ class ArtifactWindow {
   onUpdated(artifact: ArtifactRecord, deleted: boolean): void {
     const id = artifact.artifactId;
     this.stale.delete(id);
+    if (deleted) this.listed.delete(id);
     const heard = this.read?.get(id);
     if (deleted || !heard || heard.deleted || heard.artifact.updatedAtMs <= artifact.updatedAtMs) this.read?.set(id, { artifact, deleted });
     const known = this.rows.get(id);
     if (!deleted && known && known.updatedAtMs > artifact.updatedAtMs) return;
     // A loaded record stays loaded where its new place is; a new one past the loaded range comes with a later page.
-    if (!deleted && this.source.matches(artifact, known !== undefined) && (known || this.inRange(artifact))) this.rows.set(id, artifact);
+    if (!deleted && this.source.matches(artifact, known !== undefined || this.listed.has(id)) && (known || this.inRange(artifact))) this.rows.set(id, artifact);
     else if (!this.rows.delete(id)) return;
     this.showRows({});
   }
@@ -185,6 +188,7 @@ class ArtifactWindow {
     const page = this.source.page(result);
     if (first) {
       this.pagesBack = 0;
+      this.listed.clear();
       for (const id of this.rows.keys()) if (!heard.has(id)) this.stale.add(id);
     }
     this.fresh = true;
@@ -212,6 +216,7 @@ class ArtifactWindow {
       const said = heard.get(id);
       heard.delete(id);
       if (said?.deleted) continue;
+      this.listed.add(id);
       const live = this.stale.delete(id) ? said?.artifact : this.rows.get(id) ?? said?.artifact;
       const record = live && live.updatedAtMs >= artifact.updatedAtMs ? live : artifact;
       // The host chose the page's records; only what the feed said later is checked here.
@@ -220,7 +225,7 @@ class ArtifactWindow {
     }
     // Made or changed while the page was read, and not in it: only what the loaded range now covers.
     for (const [id, { artifact, deleted }] of heard) {
-      if (!deleted && !this.rows.has(id) && this.source.matches(artifact, false) && this.inRange(artifact)) this.rows.set(id, artifact);
+      if (!deleted && !this.rows.has(id) && this.source.matches(artifact, this.listed.has(id)) && this.inRange(artifact)) this.rows.set(id, artifact);
     }
   }
 
