@@ -89,6 +89,8 @@ data class BotSummary(
     val defaultModelId: String? = null,
     val defaultProviderInstanceId: String? = null,
     val defaultReasoningEffort: String = "",
+    /** The threads of the bot's further chats, closed ones too. */
+    val chatThreadIds: List<String> = emptyList(),
 )
 
 enum class PullRequestBadgeState {

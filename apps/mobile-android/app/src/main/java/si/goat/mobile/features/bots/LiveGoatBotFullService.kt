@@ -97,6 +97,8 @@ internal class LiveGoatBotFullService(
     @Volatile private var cachedLibrarySupported: Boolean = true
     @Volatile private var cachedProactive: GoatBotProactiveState = GoatBotProactiveState()
     @Volatile private var activeChatTabThreadId: String? = null
+    /** A chat that was asked for before the bot's own list of chats was there to check it against. */
+    @Volatile private var askedChatThreadId: String? = null
     @Volatile private var lastThread: Pair<String?, String>? = null
     @Volatile private var pendingModelOverride: PendingBotModelOverride? = null
     @Volatile private var pendingDeferredSwitch: PendingBotDeferredSwitch? = null
@@ -186,9 +188,18 @@ internal class LiveGoatBotFullService(
         }?.let { LiveGoatBotFullSupport.stripRawThreadId(it.id) }
     }
 
+    /** The chat asked for, once the bot is known to have it open (web `activeBotChat`), else the one picked before. */
+    private fun chosenRawThreadId(profile: LiveBotProfile?): String? {
+        val asked = askedChatThreadId ?: return activeChatTabThreadId
+        if (profile == null) return asked
+        askedChatThreadId = null
+        if (RustWave2BotSessionAdapter.projectOpenTabs(profile).any { it.threadId == asked }) activeChatTabThreadId = asked
+        return activeChatTabThreadId
+    }
+
     /** The chat that was picked, or the one the bot itself names. */
     private fun namedRawThreadId(route: BotTargetRoute, profile: LiveBotProfile?): String? = (
-        activeChatTabThreadId?.takeIf { it.isNotBlank() }
+        chosenRawThreadId(profile)?.takeIf { it.isNotBlank() }
             ?: profile?.session?.takeIf { it.isNotBlank() }
             ?: LiveGoatBotFullSupport.matchWorkspaceBot(runtime.workspaceFlow.value.bots, botId, route.effectiveEnvId)?.sessionThreadId?.takeIf { it.isNotBlank() }
         )?.let(LiveGoatBotFullSupport::stripRawThreadId)
@@ -268,12 +279,27 @@ internal class LiveGoatBotFullService(
     override suspend fun selectChatTab(tabId: String, threadId: String): M4CResult<GoatBotFullSnapshot> {
         val cleanTid = LiveGoatBotFullSupport.stripRawThreadId(threadId)
         if (cleanTid.isNotBlank()) {
+            askedChatThreadId = null
             activeChatTabThreadId = cleanTid
-            pendingModelOverride = null
-            pendingDeferredSwitch = null
-            synchronized(optimisticMessages) { optimisticMessages.clear() }
+            forgetUnsentChanges()
         }
         return loadSnapshotInternal(forceReadPage = true)
+    }
+
+    private fun forgetUnsentChanges() {
+        pendingModelOverride = null
+        pendingDeferredSwitch = null
+        synchronized(optimisticMessages) { optimisticMessages.clear() }
+    }
+
+    override suspend fun openChat(threadId: String): M4CResult<GoatBotFullSnapshot> {
+        askedChatThreadId = LiveGoatBotFullSupport.stripRawThreadId(threadId).takeIf { it.isNotBlank() }
+        // What was written in the chat before belongs there.
+        val route = resolveRoute()
+        val before = lastSnapshot?.activeThreadId
+        val opened = activeRawThreadId(route, if (route.isRemoteHub) cachedRemoteProfile(route) else directProfile(route))
+        if (before != null && opened != before) forgetUnsentChanges()
+        return loadSnapshotInternal(forceReadPage = false)
     }
 
     private suspend fun loadSnapshotInternal(forceReadPage: Boolean): M4CResult<GoatBotFullSnapshot> = coroutineScope {
@@ -608,6 +634,7 @@ internal class LiveGoatBotFullService(
         return when (val res = runtime.performCanonicalRpc(carrier.environmentId, "bot_chat_tab", carrier.address(params, withOwner = true), cid)) {
             is CoreValueResult.Failure -> res.toM4c()
             is CoreValueResult.Success -> {
+                askedChatThreadId = null
                 if (op == "close" && activeChatTabThreadId == closeThreadId) {
                     activeChatTabThreadId = profile?.session?.let(LiveGoatBotFullSupport::stripRawThreadId)
                 } else {

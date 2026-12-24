@@ -29,6 +29,7 @@ import si.goat.mobile.features.settings.M4CBiometricAuthorizer
 import si.goat.mobile.features.settings.M4CBiometricOutcome
 import si.goat.mobile.features.settings.findComponentActivity
 import si.goat.mobile.features.threads.detail.CrossThreadBot
+import si.goat.mobile.navigation.BotChatTarget
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatFilesScope
 import si.goat.mobile.navigation.GoatNavigator
@@ -68,6 +69,7 @@ fun GoatDestinationRegistry.registerGoatBot(coreClient: GoatCoreClient) {
         }
         val viewModel = rememberGoatBotViewModel(coreClient, bot.botId, bot.rosterEnvironmentId)
         val snapshot = viewModel.uiState.collectAsStateWithLifecycle().value.snapshot
+        GoatBotOpenRequestEffect(navigator, bot, viewModel, snapshot)
         val environmentId = snapshot?.environmentId
         val liveVoiceEntry = rememberGoatBotLiveVoiceEntry(
             coreClient = coreClient,
@@ -143,7 +145,7 @@ fun GoatDestinationRegistry.registerGoatBot(coreClient: GoatCoreClient) {
 /** Opens a bot's own chat over the screen that names it, so Back returns there. Null when this app has no bot chat. */
 internal fun botChatOpener(navigator: GoatNavigator): ((CrossThreadBot) -> Unit)? =
     if (navigator.canOpen(GoatRouteName.GoatBot)) {
-        { bot -> navigator.push(GoatRoute.GoatBot(bot.botId, bot.environmentId)) }
+        { bot -> navigator.openBotChat(BotChatTarget(bot.botId, bot.environmentId, bot.chatThreadId, bot.entry.isMain)) }
     } else {
         null
     }

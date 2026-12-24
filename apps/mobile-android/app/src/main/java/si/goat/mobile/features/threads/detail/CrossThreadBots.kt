@@ -25,6 +25,7 @@ import si.goat.mobile.features.bots.face.BotFacePlace
 import si.goat.mobile.features.bots.tab.BotRosterAvatar
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.board.decodeRemoteMachineThreadId
+import si.goat.mobile.navigation.botWithChat
 
 /** The bot whose own chat a thread is. A thread a bot only started is not one. */
 @Immutable
@@ -34,6 +35,8 @@ data class CrossThreadBot(
     /** What the avatar is drawn from. */
     val entry: BotRosterEntry,
     val environmentId: String? = null,
+    /** Which of the bot's chats the thread is. */
+    val chatThreadId: String? = null,
 )
 
 /** Which bot a thread belongs to, from the bots and cards this phone already holds. It never asks the computer. */
@@ -79,15 +82,12 @@ internal object CrossThreadBots {
         if (workspace == null || workspace.bots.isEmpty()) return null
         val place = placeOf(threadId, machine, workspace, currentEnvironmentId) ?: return null
         val (environmentId, rawId) = place
-        workspace.bots.firstOrNull { bot ->
-            val session = bot.sessionThreadId?.let { HostScopedThreadId.parse(it).threadId.trim() }.orEmpty()
-            session == rawId && livesOn(bot, environmentId)
-        }?.let { return of(it) }
-        // A further chat tab or a channel conversation: only its card says that it is a bot's own chat.
+        botWithChat(workspace.bots.filter { livesOn(it, environmentId) }, rawId)?.let { return of(it).copy(chatThreadId = rawId) }
+        // A channel conversation or a chat from before: only its card says that it is a bot's own chat.
         val key = HostScopedThreadId.format(environmentId, rawId)
         if (metadata[key]?.isBotSession != true) return null
         val botId = workspace.threads.firstOrNull { it.id == key }?.botId ?: return null
-        return workspace.bots.firstOrNull { it.id == botId && livesOn(it, environmentId) }?.let(::of)
+        return workspace.bots.firstOrNull { it.id == botId && livesOn(it, environmentId) }?.let(::of)?.copy(chatThreadId = rawId)
     }
 
     private fun placeOf(
@@ -101,7 +101,8 @@ internal object CrossThreadBots {
         val rawId = (remote?.threadId ?: scoped.threadId).trim()
         val named = machine?.trim()?.takeIf { it.isNotEmpty() } ?: remote?.nodeId
         val environmentId = when {
-            named != null -> workspace.hosts.filter { it.id == named || it.name.equals(named, ignoreCase = true) }.singleOrNull()?.id
+            named != null -> (workspace.hosts.firstOrNull { it.isMachine(named) }
+                ?: workspace.hosts.filter { it.name.equals(named, ignoreCase = true) }.singleOrNull())?.id
                 ?: return null
             else -> scoped.environmentId.ifBlank { currentEnvironmentId.orEmpty() }
         }

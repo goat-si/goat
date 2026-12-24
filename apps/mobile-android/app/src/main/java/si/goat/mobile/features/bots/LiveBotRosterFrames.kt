@@ -435,6 +435,7 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
                     defaultModelId = parsedModel?.modelId,
                     defaultProviderInstanceId = parsedModel?.instanceId,
                     defaultReasoningEffort = parsedModel?.reasoningEffort.orEmpty(),
+                    chatThreadIds = profile.chatTabs.map { LiveGoatBotFullSupport.stripRawThreadId(it.threadId) },
                 )
             }
 
