@@ -77,7 +77,7 @@
 }
 
 [data-mark-shape="plate"] .chat-markdown mark[data-mark-rank="1"] {
-  border-radius: 4px;
+  border-radius: max(0px, calc(var(--radius-mark) - 2px));
   box-shadow: 0 0 0 2px var(--mark-color);
 }
 
@@ -94,7 +94,7 @@
 
 /* A band tints the whole block that holds the conclusion, on every side alike. */
 [data-mark-intensity][data-mark-shape="band"] .chat-markdown [data-has-mark-rank="1"] {
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   background-color: color-mix(in srgb, var(--mark-color-1) 16%, transparent);
   box-shadow: 0 0 0 4px color-mix(in srgb, var(--mark-color-1) 16%, transparent);
 }

@@ -654,7 +654,7 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
               <CardTooltip label={t(isPinned ? "previewSessions.unpin" : "previewSessions.pin")}>
                 <button
                   type="button"
-                  className={`flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline focus-visible:outline-2 ${isPinned ? "bg-accent text-foreground" : ""}`}
+                  className={`flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline focus-visible:outline-2 ${isPinned ? "bg-accent text-foreground" : ""}`}
                   aria-label={t(isPinned ? "previewSessions.unpin" : "previewSessions.pin")}
                   aria-pressed={isPinned}
                   onClick={() => onTogglePin(card)}
@@ -666,7 +666,7 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
                 <CardTooltip label={t("previewSessions.close")}>
                   <button
                     type="button"
-                    className="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline focus-visible:outline-2"
+                    className="flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline focus-visible:outline-2"
                     aria-label={t("previewSessions.close")}
                     onClick={() => dismissCard(card.id)}
                   >

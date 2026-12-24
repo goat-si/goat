@@ -259,7 +259,7 @@ export function ProjectContentSearchDialog(props: {
 
   const toggleButtonClass = (pressed: boolean) =>
     cn(
-      "inline-flex h-6 min-w-6 cursor-pointer items-center justify-center rounded-[6px] border px-1.5 font-mono text-xs transition-colors duration-[90ms] ease-out hover:duration-0 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+      "inline-flex h-6 min-w-6 cursor-pointer items-center justify-center rounded-md border px-1.5 font-mono text-xs transition-colors duration-[90ms] ease-out hover:duration-0 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
       pressed
         ? "border-[var(--border-bevel-inner)] bg-[var(--goat2-overlay-item-selected)] font-medium text-foreground"
         : "border-transparent bg-transparent text-muted-foreground hover:bg-[var(--goat2-overlay-item-hover)] hover:text-foreground",
@@ -375,7 +375,7 @@ export function ProjectContentSearchDialog(props: {
                 <button
                   aria-selected={isSelected}
                   className={cn(
-                    "flex w-full cursor-pointer flex-col gap-0.5 rounded-[7px] px-2.5 py-1.5 text-left transition-colors duration-[90ms] ease-out hover:duration-0 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                    "flex w-full cursor-pointer flex-col gap-0.5 rounded-[calc(var(--radius-mark)+1px)] px-2.5 py-1.5 text-left transition-colors duration-[90ms] ease-out hover:duration-0 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                     isSelected
                       ? "bg-[var(--goat2-overlay-item-selected)] text-foreground"
                       : "text-foreground hover:bg-[var(--goat2-overlay-item-hover)]",

@@ -9,7 +9,7 @@
   width: min(400px, calc(100vw - 24px));
   overflow: hidden;
   border: var(--hairline-width, 1px) solid var(--border-strong);
-  border-radius: 12px;
+  border-radius: var(--radius-row);
   outline: none;
   background: var(--surface-popover);
   box-shadow: 0 12px 32px rgb(0 0 0 / 0.18);
@@ -25,7 +25,7 @@
 }
 
 .theme-studio-tab {
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   padding: 4px 8px;
   color: var(--fg-muted);
   font-size: 13px;
@@ -63,7 +63,7 @@
 }
 
 .theme-studio-quiet {
-  border-radius: 4px;
+  border-radius: max(0px, calc(var(--radius-mark) - 2px));
   padding: 2px 4px;
   color: var(--fg-muted);
   font-size: 12px;
@@ -86,7 +86,7 @@
   width: 22px;
   height: 22px;
   border: var(--hairline-width, 1px) solid var(--border-strong);
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   padding: 0;
   background: none;
   cursor: pointer;
@@ -97,7 +97,7 @@
 
   &::-webkit-color-swatch {
     border: 0;
-    border-radius: 5px;
+    border-radius: calc(var(--radius-mark) - 1px);
   }
 
   &:focus-visible {
@@ -112,7 +112,7 @@
   resize: none;
   overflow: auto;
   border: var(--hairline-width, 1px) solid var(--border-subtle);
-  border-radius: 8px;
+  border-radius: calc(var(--radius-control) - 2px);
   padding: 10px;
   outline: none;
   background: var(--surface-code-well);
@@ -134,7 +134,7 @@
   z-index: 39;
   top: 0;
   left: 0;
-  border-radius: 4px;
+  border-radius: max(0px, calc(var(--radius-mark) - 2px));
   outline: 2px solid var(--fg-primary);
   outline-offset: -2px;
   background: color-mix(in srgb, var(--fg-primary) 8%, transparent);
@@ -144,7 +144,7 @@
     position: absolute;
     bottom: 100%;
     left: 0;
-    border-radius: 4px;
+    border-radius: max(0px, calc(var(--radius-mark) - 2px));
     padding: 2px 6px;
     background: var(--fg-primary);
     color: var(--fg-on-primary);
