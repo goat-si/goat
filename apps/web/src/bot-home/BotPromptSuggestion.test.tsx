@@ -12,6 +12,7 @@ import { botRow, connectedClient, emitAssistant, installTimelineDomShims, makeBo
 
 let teardown: Array<() => void> = [];
 beforeEach(() => {
+  vi.useFakeTimers();
   window.localStorage.clear();
   setWebLocaleForTest("en");
 });
@@ -20,9 +21,11 @@ afterEach(() => {
   teardown = [];
   setWebLocaleForTest(null);
   document.body.innerHTML = "";
+  vi.useRealTimers();
 });
 
-const flush = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+/** Runs everything due now: the timers are faked, so nothing waits on the clock. */
+const flush = () => act(async () => { await vi.advanceTimersByTimeAsync(0); });
 
 async function openChat(threadId: string, patch: Partial<ThreadCard> = {}) {
   teardown.push(installTimelineDomShims());
