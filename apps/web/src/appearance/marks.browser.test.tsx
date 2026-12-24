@@ -87,6 +87,8 @@ it("shows ranks by intensity", () => {
 });
 
 it("draws the conclusion in each shape and keeps the line height", () => {
+  // Room for the sentence on one line in any font, so a shape's side padding never wraps it.
+  host.style.width = "2400px";
   const height = () => host.querySelector("p")!.getBoundingClientRect().height;
   apply(null);
   const plain = height();

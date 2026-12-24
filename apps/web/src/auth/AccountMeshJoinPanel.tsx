@@ -131,6 +131,24 @@ function refusalCopyKey(code: CloudMeshJoinRefusalCode | undefined): WebTranslat
   }
 }
 
+/** After a denial: why the wait is that long, and how the computer that declined can end it. */
+function DenialHelp({ untilMs }: { readonly untilMs: number | undefined }) {
+  const tr = useWebT();
+  const nowMs = useSecond();
+  if (untilMs !== undefined && untilMs <= nowMs) return null;
+  return (
+    <div data-mesh-join-denied-help="" className="goat2-onb-well" style={SUBTLE_BOX}>
+      <p style={HELP_TEXT}>{tr(untilMs === undefined ? "authGate.recovery.deniedNoTime" : "authGate.recovery.deniedRule")}</p>
+      <p style={HELP_TEXT}>
+        {tr("authGate.recovery.deniedUnblock", {
+          section: tr("settings.account.recovery.blockedTitle"),
+          action: tr("settings.account.recovery.unblock"),
+        })}
+      </p>
+    </div>
+  );
+}
+
 /** How long the denial still lasts. Its own clock: nowMs stands still while no sign-in is pending. */
 function DenialCountdown({ untilMs }: { readonly untilMs: number }) {
   const tr = useWebT();
@@ -144,6 +162,7 @@ function DenialCountdown({ untilMs }: { readonly untilMs: number }) {
   );
 }
 
+const HELP_TEXT = { margin: 0, fontFamily: FONT, fontSize: 12.5, lineHeight: "18px", color: MUTED } as const;
 const STATE_STACK = { display: "flex", flexDirection: "column", gap: 20 } as const;
 
 export function AccountMeshJoinPanel(props: AccountMeshJoinPanelProps) {
@@ -552,6 +571,7 @@ function MeshJoinState({
             {tr("authGate.recovery.listed", { count: meshJoin.listedHostCount })}
           </p>
         ) : null}
+        {meshJoin.listedHostCount === 0 ? null : <p data-mesh-join-phone-note="" style={{ ...HELP_TEXT, fontSize: 12 }}>{tr("authGate.recovery.waitingPhone")}</p>}
         {onUseLocalWhileWaiting ? (
           <button
             type="button"
@@ -728,6 +748,7 @@ function MeshJoinState({
           </div>
           {deniedUntilMs !== undefined ? <DenialCountdown untilMs={deniedUntilMs} /> : null}
         </div>
+        {meshJoin.refusalCode === "denied_by_member" ? <DenialHelp untilMs={deniedUntilMs} /> : null}
         <div style={{ display: "flex", gap: 8 }}>
           {meshJoin.requiresSignIn || meshJoin.canRetry ? (
             <button

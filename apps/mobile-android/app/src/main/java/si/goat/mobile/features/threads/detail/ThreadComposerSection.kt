@@ -277,6 +277,7 @@ internal fun ThreadComposerSection(
             ThreadQueueStripSlot(
                 coreClient = coreClient,
                 isRunning = state.isStreaming,
+                canSteer = state.canSteerActiveTurn,
                 onFeedback = viewModel::showFeedback,
                 outbox = state.outbox,
                 heldTurnId = feedSlice.heldTurnId,

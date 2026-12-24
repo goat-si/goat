@@ -37,7 +37,7 @@ data class SettingsEnvironmentDetailUiState(
     /** RN SettingsEnvironmentDetailRouteScreen.tsx:270: environment label or "Environment". */
     val title: String get() = detail?.label?.takeIf { it.isNotBlank() } ?: "Environment"
 
-    val isMissing: Boolean get() = loaded && loadError == null && detail == null
+    val isMissing: Boolean get() = !removed && loaded && loadError == null && detail == null
 
     val hubCandidate: MobileHubCandidateEvaluation?
         get() = detail?.takeIf { !it.isRelayManaged }?.let {

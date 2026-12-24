@@ -1,0 +1,164 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b31_bot_new_name">新しいボット</string>
+    <plurals name="b31_work_read">
+        <item quantity="other">%1$d 件のファイルを読み取り</item>
+    </plurals>
+    <plurals name="b31_work_list">
+        <item quantity="other">ファイル一覧を %1$d 回表示</item>
+    </plurals>
+    <plurals name="b31_work_edit">
+        <item quantity="other">%1$d 件のファイルを変更</item>
+    </plurals>
+    <plurals name="b31_work_command">
+        <item quantity="other">%1$d 件のコマンドを実行</item>
+    </plurals>
+    <plurals name="b31_work_thread">
+        <item quantity="other">%1$d 件のスレッドを作成</item>
+    </plurals>
+    <plurals name="b31_work_device">
+        <item quantity="other">デバイスを %1$d 回操作</item>
+    </plurals>
+    <plurals name="b31_work_browser">
+        <item quantity="other">ブラウザーを %1$d 回使用</item>
+    </plurals>
+    <plurals name="b31_work_web">
+        <item quantity="other">ウェブを %1$d 回検索</item>
+    </plurals>
+    <plurals name="b31_work_code">
+        <item quantity="other">コードを %1$d 回検索</item>
+    </plurals>
+    <plurals name="b31_work_tool">
+        <item quantity="other">%1$d 件のツールを使用</item>
+    </plurals>
+    <plurals name="b31_work_update">
+        <item quantity="other">%1$d 件の更新を受信</item>
+    </plurals>
+    <plurals name="b31_work_other">
+        <item quantity="other">ほか %1$d 件の操作</item>
+    </plurals>
+    <string-array name="b31_thread_text">
+        <item>{0}作業しました</item>
+        <item>作業しました</item>
+        <item>{0}で停止しました</item>
+        <item>この応答を停止しました</item>
+        <item>{0}続けて作業しました</item>
+        <item>続けて作業しました</item>
+        <item>以前の作業</item>
+        <item>作業中 {0}</item>
+        <item>作業中</item>
+        <item>{0}で停止</item>
+        <item>停止</item>
+        <item>考え中</item>
+        <item>思考</item>
+        <item>思考 (×{0#})</item>
+        <item>サブエージェントを待っています</item>
+        <item>{0#} 件のサブエージェントを待っています</item>
+        <item>{0*} · {1#} ステップ</item>
+        <item>{0*} · {1#} ステップ</item>
+        <item>元に戻す</item>
+        <item>コピーしました</item>
+        <item>展開済み</item>
+        <item>折りたたみ済み</item>
+        <item>ツール呼び出し {0#} 件を表示中</item>
+        <item>{0#} 行追加、{1#} 行削除</item>
+        <item>ツール呼び出しに失敗</item>
+        <item>セッションの状態</item>
+        <item>状態を閉じる</item>
+        <item>モデル</item>
+        <item>マシン</item>
+        <item>ワークスペース</item>
+        <item>コンテキスト</item>
+        <item>{0}（オフライン）</item>
+        <item>オフライン</item>
+        <item>接続中のホスト</item>
+        <item>デフォルトのモデル</item>
+        <item>ローカルワークスペース</item>
+        <item>ワークスペースなし</item>
+        <item>ターン実行中</item>
+        <item>{0#} 件待機中</item>
+        <item>コンテキストの使用はまだありません</item>
+        <item>実行中のフォローアップ</item>
+        <item>{0*}、実行中のフォローアップ</item>
+        <item>方向を変える</item>
+        <item>キューに追加</item>
+        <item>停止に応答していません</item>
+        <item>強制停止</item>
+        <item>強制停止しています…</item>
+        <item>エージェントを強制停止</item>
+        <item>保留中のターンがあります</item>
+        <item>再起動後、保留中のターンがあります</item>
+        <item>再開</item>
+        <item>保留中のターンを停止</item>
+        <item>待機中のメッセージを編集</item>
+        <item>保存</item>
+        <item>キャンセル</item>
+        <item>今すぐ方向を変える</item>
+        <item>上へ移動</item>
+        <item>下へ移動</item>
+        <item>待機中のメッセージを削除</item>
+        <item>添付ファイル</item>
+        <item>待機中のメッセージ</item>
+        <item>最後までスクロール</item>
+        <item>{0}、最新のメッセージへ移動</item>
+        <item>メッセージを送信</item>
+        <item>メッセージに追加</item>
+        <item>{0} の現在のターンを停止</item>
+        <item>{0} の現在のターンを停止しています</item>
+        <item>新しいチャット</item>
+        <item>閉じたチャットを再び開く</item>
+        <item>{0} のホームを開く</item>
+        <item>モデルを切り替える</item>
+        <item>セッションの状態を表示</item>
+        <item>ボードを開く</item>
+        <item>プランモードに切り替える</item>
+        <item>デフォルトモードに切り替える</item>
+        <item>別の質問をする</item>
+        <item>/side と同じ</item>
+        <item>このスレッドをフォーク</item>
+        <item>コンテキストを消去して新しいセッションを開始</item>
+        <item>ボットのモデルを切り替える</item>
+        <item>使えるスキルを見る</item>
+        <item>実行中のアプリをメンション</item>
+        <item>このワークスペースのファイルとフォルダーを検索</item>
+        <item>別の会話スレッドを参照</item>
+        <item>このターンで接続中のコンピューターのアプリを表示、操作</item>
+        <item>このターンで内蔵ブラウザーを使う</item>
+        <item>このターンで接続中のデバイスやシミュレーターを表示、操作</item>
+        <item>内蔵スキル</item>
+        <item>このホストはコンピューターの操作に対応していません。</item>
+        <item>このホストではコンピューターの操作がオフです。</item>
+        <item>設定 &gt; コンピューターで操作の許可が必要です。</item>
+        <item>ボット</item>
+        <item>スレッド</item>
+        <item>スレッド · {0}</item>
+        <item>候補を閉じる</item>
+        <item>スキル</item>
+        <item>アプリ</item>
+        <item>ファイル</item>
+        <item>スレッド</item>
+        <item>コンピューター</item>
+        <item>ブラウザー</item>
+        <item>スマートフォン</item>
+        <item>ファイルを検索中…</item>
+        <item>読み込み中…</item>
+        <item>一致するプルリクエストはありません。</item>
+        <item>「#{0}」に一致するプルリクエストはありません。</item>
+        <item>一致するメンションはありません。</item>
+        <item>「@{0}」に一致するメンションはありません。</item>
+        <item>スキルが見つかりません。</item>
+        <item>「${0}」に一致するスキルはありません。</item>
+        <item>一致するコマンドはありません。</item>
+        <item>「/{0}」に一致するコマンドやスキルはありません。</item>
+        <item>新しいメッセージ {0#} 件</item>
+        <item>新しいメッセージ {0#} 件</item>
+        <item>新着</item>
+        <item>保留中</item>
+        <item>保留</item>
+        <item>{0}、最初のメッセージへ移動</item>
+        <item>新しいメッセージの通知を隠す</item>
+        <item>新しいメッセージ</item>
+        <item>開始しています</item>
+        <item>{0} を開始しています</item>
+    </string-array>
+</resources>
