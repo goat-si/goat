@@ -1,10 +1,11 @@
 //! Repairs a damaged text index. Opening the index file reads none of the FTS pages, so without this a damaged one failed
 //! every search and append until a person deleted the file.
 
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use goat2_thread_store::sqlite_space::{FtsCheck, FtsHealth, heal_fts, is_damage};
-use rusqlite::{Transaction, params};
+use rusqlite::{Connection, Transaction, params};
 
 use super::{
     DROP_PAIR_TRIGGER_SQL, PAIR_TRIGGER_SCHEMA, SearchError, SearchIndex, SearchResult,
@@ -20,18 +21,25 @@ pub(super) const START_CHECK: FtsCheck = FtsCheck::Within(Duration::from_secs(2)
 
 impl SearchIndex {
     /// Repairs the index when a write of the backfill met damage. Without that the backfill would try the same write
-    /// forever.
+    /// forever. Damage that is still there after one repair is somewhere else in the file, which the next open makes
+    /// again.
     pub(super) fn heal_after(&self, why: &SearchError) {
-        if let SearchError::Sql(sql) = why
-            && is_damage(sql)
-            && let Err(why) = self.heal(FtsCheck::KnownDamaged)
-        {
+        let SearchError::Sql(sql) = why else { return };
+        if !is_damage(sql) {
+            return;
+        }
+        let healed = if self.damage_met.swap(true, Ordering::SeqCst) {
+            recreate_at_next_open(&lock(&self.write)).map_err(SearchError::from)
+        } else {
+            self.heal(FtsCheck::KnownDamaged).map(drop)
+        };
+        if let Err(why) = healed {
             tracing::warn!(%why, "search index: damaged text index not repaired");
         }
     }
 
-    /// Checks both text indexes as far as `check` asks and fills them again from `messages` when one is damaged. No thread is read. Runs on the
-    /// backfill thread and ends at once with [SearchIndex::stop_backfill].
+    /// Checks both text indexes as far as `check` asks and fills them again from `messages` when one is damaged. No
+    /// thread is read. Runs on the backfill thread and ends at once with [SearchIndex::stop_backfill].
     pub(super) fn heal(&self, check: FtsCheck) -> SearchResult<FtsHealth> {
         let mut conn = lock(&self.write);
         let health = heal_fts(
@@ -47,18 +55,19 @@ impl SearchIndex {
                 tracing::info!("search index: text index check or repair not finished");
             }
             FtsHealth::Repaired => tracing::warn!("search index: damaged text index repaired"),
-            FtsHealth::Beyond => {
-                conn.execute(
-                    "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, '1')",
-                    [META_DAMAGED],
-                )?;
-                tracing::warn!(
-                    "search index: the text index is damaged; the next start makes the file again"
-                );
-            }
+            FtsHealth::Beyond => recreate_at_next_open(&conn)?,
         }
         Ok(health)
     }
+}
+
+fn recreate_at_next_open(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, '1')",
+        [META_DAMAGED],
+    )?;
+    tracing::warn!("search index: the index file is damaged; the next start makes it again");
+    Ok(())
 }
 
 fn refill(tx: &Transaction<'_>) -> rusqlite::Result<()> {

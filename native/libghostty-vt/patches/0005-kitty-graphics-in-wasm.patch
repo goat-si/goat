@@ -1,15 +1,17 @@
 diff --git a/src/build/GhosttyLibVt.zig b/src/build/GhosttyLibVt.zig
-index c12f10f..23ffc59 100644
+index c12f10f..2bb60a3 100644
 --- a/src/build/GhosttyLibVt.zig
 +++ b/src/build/GhosttyLibVt.zig
-@@ -56,7 +56,9 @@ pub fn initWasm(
+@@ -56,7 +56,11 @@ pub fn initWasm(
  
      // One instance holds one terminal. Memory growth fails above this, which
      // the terminal handles as out of memory, instead of taking the whole tab.
 -    exe.max_memory = 64 * 1024 * 1024;
-+    // A full scrollback with many links takes up to 80 MiB while it is resized,
-+    // and all image data 20 MiB (src/terminal/kitty/graphics_pool.zig).
-+    exe.max_memory = 128 * 1024 * 1024;
++    // A full scrollback with many links takes up to 90 MiB while a grid of
++    // 480x135 is resized, and images add up to 40 MiB: 20 for their data
++    // (src/terminal/kitty/graphics_pool.zig), the rest because their rows and
++    // lists change which freed blocks the text can use again.
++    exe.max_memory = 192 * 1024 * 1024;
  
      // There is no entrypoint for this wasm module.
      exe.entry = .disabled;
@@ -58,7 +60,7 @@ index 136e0f1..315b8b0 100644
          // These are synthesized based on other options.
          opts.addOption(bool, "tmux_control_mode", self.oniguruma);
 diff --git a/src/terminal/kitty/graphics_exec.zig b/src/terminal/kitty/graphics_exec.zig
-index 6c72ec4..1a92b06 100644
+index 6c72ec4..c363a05 100644
 --- a/src/terminal/kitty/graphics_exec.zig
 +++ b/src/terminal/kitty/graphics_exec.zig
 @@ -2,6 +2,7 @@ const std = @import("std");
@@ -69,7 +71,27 @@ index 6c72ec4..1a92b06 100644
  const Terminal = @import("../Terminal.zig");
  const command = @import("graphics_command.zig");
  const image = @import("graphics_image.zig");
-@@ -249,6 +250,7 @@ fn display(
+@@ -96,7 +97,7 @@ pub fn execute(
+ /// state.
+ fn query(
+     alloc: Allocator,
+-    terminal: *const Terminal,
++    terminal: *Terminal,
+     cmd: *const Command,
+ ) Response {
+     const t = cmd.control.query;
+@@ -117,6 +118,10 @@ fn query(
+ 
+     // Attempt to load the image. If we cannot, then set an appropriate error.
+     const storage = &terminal.screens.active.kitty_images;
++    if (comptime Image.shares_region) makeRoomFor(alloc, terminal, t) catch |err| {
++        encodeError(&result, err);
++        return result;
++    };
+     var loading = LoadingImage.init(alloc, cmd, storage.image_limits) catch |err| {
+         encodeError(&result, err);
+         return result;
+@@ -249,6 +254,7 @@ fn display(
          .rows = d.rows,
          .z = d.z,
      };
@@ -77,7 +99,7 @@ index 6c72ec4..1a92b06 100644
      storage.addPlacement(
          alloc,
          img.id,
-@@ -313,7 +315,12 @@ fn loadAndAddImage(
+@@ -313,7 +319,12 @@ fn loadAndAddImage(
      var loading: LoadingImage = if (storage.loading) |loading| loading: {
          // Note: we do NOT want to call "cmd.toOwnedData" here because
          // we're _copying_ the data. We want the command data to be freed.
@@ -91,7 +113,7 @@ index 6c72ec4..1a92b06 100644
  
          // If we have more then we're done
          if (t.more_chunks) return .{ .image = loading.image, .more = true };
-@@ -327,7 +334,25 @@ fn loadAndAddImage(
+@@ -327,7 +338,19 @@ fn loadAndAddImage(
          }
  
          break :loading loading.*;
@@ -105,20 +127,14 @@ index 6c72ec4..1a92b06 100644
 +                if (other.loading) |old| old.destroy(alloc);
 +                other.loading = null;
 +            }
-+            const wanted: Image = .{
-+                .width = t.width,
-+                .height = t.height,
-+                .format = t.format,
-+                .compression = t.compression,
-+            };
-+            try makeRegionRoom(alloc, terminal, try wanted.transferSize());
++            try makeRoomFor(alloc, terminal, t);
 +        }
 +        break :first try .init(alloc, cmd, storage.image_limits);
 +    };
  
      // We only want to deinit on error. If we're chunking, then we don't
      // want to deinit at all. If we're not chunking, then we'll deinit
-@@ -360,8 +385,13 @@ fn loadAndAddImage(
+@@ -360,8 +383,13 @@ fn loadAndAddImage(
      // loading.debugDump() catch unreachable;
  
      // Validate and store our image
@@ -132,10 +148,21 @@ index 6c72ec4..1a92b06 100644
      try storage.addImage(alloc, img);
  
      // Get our display settings
-@@ -374,6 +404,25 @@ fn loadAndAddImage(
+@@ -374,6 +402,37 @@ fn loadAndAddImage(
      return .{ .image = img, .display = display_ };
  }
  
++/// Make room for what a program is about to send.
++fn makeRoomFor(alloc: Allocator, terminal: *Terminal, t: command.Transmission) EncodeableError!void {
++    const wanted: Image = .{
++        .width = t.width,
++        .height = t.height,
++        .format = t.format,
++        .compression = t.compression,
++    };
++    try makeRegionRoom(alloc, terminal, try wanted.transferSize());
++}
++
 +/// Evict images until the region for image data has room for len more bytes: the
 +/// active screen's first, whose own limit would soon ask for the same, then the
 +/// other screen's.
@@ -148,8 +175,9 @@ index 6c72ec4..1a92b06 100644
 +
 +fn evictUntilRoom(alloc: Allocator, screen: *Screen, len: usize) Allocator.Error!void {
 +    const storage = &screen.kitty_images;
-+    // Larger steps each time: a step looks at all images and placements.
-+    var step = len / 64 + 1;
++    // A step looks at all images and placements, so each one frees a good part:
++    // thousands of tiny images must not cost one step each.
++    var step = @max(len / 64 + 1, storage.total_bytes / 8);
 +    while (!Image.hasRoom(len) and storage.total_bytes > 0) : (step *|= 2) {
 +        _ = try storage.evictImage(alloc, screen, @min(step, storage.total_bytes));
 +    }
@@ -158,7 +186,7 @@ index 6c72ec4..1a92b06 100644
  const EncodeableError = Image.Error || Allocator.Error;
  
  /// Encode an error code into a message for a response.
-@@ -393,6 +442,59 @@ fn encodeError(r: *Response, err: EncodeableError) void {
+@@ -393,6 +452,59 @@ fn encodeError(r: *Response, err: EncodeableError) void {
      }
  }
  
@@ -650,7 +678,7 @@ index 0000000..558fe13
 +    try testing.expectEqual(@as(usize, 0), pool.used.count());
 +}
 diff --git a/src/terminal/kitty/graphics_storage.zig b/src/terminal/kitty/graphics_storage.zig
-index 76a4b94..0576823 100644
+index 76a4b94..755b506 100644
 --- a/src/terminal/kitty/graphics_storage.zig
 +++ b/src/terminal/kitty/graphics_storage.zig
 @@ -152,6 +152,11 @@ pub const ImageStorage = struct {
@@ -725,7 +753,39 @@ index 76a4b94..0576823 100644
          assert(req <= self.total_limit);
  
          // Ironically we allocate to evict. We should probably redesign the
-@@ -744,6 +775,7 @@ pub const ImageStorage = struct {
+@@ -678,24 +709,16 @@ pub const ImageStorage = struct {
+         var candidates: std.ArrayList(Candidate) = .empty;
+         defer candidates.deinit(alloc);
+ 
++        // One pass over the placements, not one for each image.
++        var placed: std.AutoHashMapUnmanaged(u32, void) = .empty;
++        defer placed.deinit(alloc);
++        var placed_it = self.placements.keyIterator();
++        while (placed_it.next()) |key| try placed.put(alloc, key.image_id, {});
++
+         var it = self.images.iterator();
+         while (it.next()) |kv| {
+             const img = kv.value_ptr;
+-
+-            // This is a huge waste. See comment above about redesigning
+-            // our data structures to avoid this. Eviction should be very
+-            // rare though and we never have that many images/placements
+-            // so hopefully this will last a long time.
+-            const used = used: {
+-                var p_it = self.placements.iterator();
+-                while (p_it.next()) |p_kv| {
+-                    if (p_kv.key_ptr.image_id == img.id) {
+-                        break :used true;
+-                    }
+-                }
+-
+-                break :used false;
+-            };
++            const used = placed.contains(img.id);
+ 
+             try candidates.append(alloc, .{
+                 .id = img.id,
+@@ -744,6 +767,7 @@ pub const ImageStorage = struct {
              var p_it = self.placements.iterator();
              while (p_it.next()) |entry| {
                  if (entry.key_ptr.image_id == c.id) {
@@ -733,7 +793,7 @@ index 76a4b94..0576823 100644
                      self.placements.removeByPtr(entry.key_ptr);
                      any_evicted = true;
                  }
-@@ -854,47 +886,38 @@ pub const ImageStorage = struct {
+@@ -854,47 +878,38 @@ pub const ImageStorage = struct {
              // the width and height from them directly, we don't need
              // to adjust for aspect ratio.
              if (self.columns > 0 and self.rows > 0) {
@@ -796,7 +856,7 @@ index 76a4b94..0576823 100644
          }
  
          /// Returns the size in grid cells that this placement takes up.
-@@ -908,24 +931,24 @@ pub const ImageStorage = struct {
+@@ -908,24 +923,24 @@ pub const ImageStorage = struct {
          } {
              // If we have a specified columns and rows then this is trivial.
              if (self.columns > 0 and self.rows > 0) return .{
@@ -829,7 +889,7 @@ index 76a4b94..0576823 100644
              };
              // NOTE: Above `divCeil`s can only fail if the cell size is 0,
              //       in such a case it seems safe to return 0 for this.
-@@ -945,7 +968,7 @@ pub const ImageStorage = struct {
+@@ -945,7 +960,7 @@ pub const ImageStorage = struct {
                  .virtual => return null,
              };
  
@@ -838,7 +898,7 @@ index 76a4b94..0576823 100644
                  .offset => |v| v,
                  .overflow => |v| v.end,
              };
-@@ -953,7 +976,7 @@ pub const ImageStorage = struct {
+@@ -953,7 +968,7 @@ pub const ImageStorage = struct {
                  // We need to sub one here because the x value is
                  // one width already. So if the image is width "1"
                  // then we add zero to X because X itself is width 1.

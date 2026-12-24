@@ -46,14 +46,15 @@ Baseline `origin/goat2` `c97eca55b2` (2026-12-24). Observed there unless marked 
 - **W5 images** (`patches/0005`, `kittyImages.ts`, `imageLayer.ts`). WASM gets Kitty graphics with the direct medium only. One image is at most
   8 MiB, and so is the storage of a screen. All image data, also of unfinished and compressed images, shares one region of 20 MiB with its own page
   allocator, because the WASM allocator never gives freed memory to another size. When it is full, the oldest images go: first the active
-  screen's, then the other's. A terminal has one unfinished image. The size of an image is reserved from its first chunk, and compressed data must
+  screen's, at least an eighth of its bytes at a time, then the other's. A terminal has one unfinished image. The size of an image is reserved from its first chunk, and compressed data must
   inflate to exactly that size. Raw RGBA (`f=32`) and RGB (`f=24`) are drawn. PNG is refused, no decoder is installed. Images with `z >= 0` are above text.
   With `z < 0` they show only through blank cells. Unicode placeholders are not drawn. The patch also bounds the rows an image can move the cursor, keeps the
   limits over a reset, releases the pins of replaced and evicted placements, and drops a loading image when its data is refused.
   `core.write` sends everything through its 8 KiB scratch buffer, so output never needs an allocation from a full instance.
-- **W6 memory proof.** The maximum of an instance goes from 64 to 128 MiB. Measured: with the 64 MiB binary of the baseline, resizing a full scrollback of links
-  after using the other screen already failed without any image (it needs 68 MiB). Tests fill the scrollback with links, flood images of six kinds and
-  resize four times, five rounds each: memory settles between 54 and 86 MiB and stays there. Images add at most 21 MiB.
+- **W6 memory proof.** The maximum of an instance goes from 64 to 192 MiB. Measured: with the 64 MiB binary of the baseline, resizing a full scrollback of
+  links after using the other screen already failed without any image (it needs 68 MiB). With links in the whole scrollback, floods of six kinds of
+  images and grids up to 240x70, memory settles between 54 and 87 MiB and stays there. In a 480x135 grid it reaches 187 MiB, with or without images.
+  Known limit: at 640x180 with a scrollback full of links a resize can still fail, as it did before and far earlier. Typical use is 7 to 32 MiB.
 - **W7** `verifyAsciiBundle` names the file, position and character of the first non-ASCII character of each emitted script. It found that workers are built without the ASCII setting
   (12 scripts); `vite.config.ts` now sets it for them too. The PDF worker is copied from its package as it is and is the one exception.
 - **W8** (`markdownRenderer.ts`). Mounted text is counted by its users. Only text nobody shows is in the LRU: 64 entries, 4 MiB
@@ -71,11 +72,12 @@ Baseline `origin/goat2` `c97eca55b2` (2026-12-24). Observed there unless marked 
   as "announced" or "taken back", with the program's pid and never its command. The host has no key to check the mac, so this is what a program
   said, and nothing acts on it. A prompt (OSC 133;A) ends it, and a new attach makes it unknown because output was missed. Reports over
   4 KiB are not seen. terminal/ports.rs finds listening TCP ports of a terminal's session and descendants: /proc on Linux, ps and lsof on macOS
-  (ids and ports only), unknown on Windows and when a program belongs to another user. Both are in the answer of terminal.list as ports and
+  (ids and ports only), unknown on Windows and, on Linux, when a program belongs to another user. Both are in the answer of terminal.list as ports and
   resumeAnnounced, null when unknown, behind the same grant. goat2-host-mcp-dispatch adds them to the core crate's answer and the catalog's
   output schema names them. Mirror terminals get null.
 - **R3 search repair** (`goat2-thread-store` `sqlite_space.rs`, `goat2-host-search`). `heal_fts` runs FTS5's integrity check. Damage is
-  repaired in one transaction by the caller's refill and checked again, or rolled back. The search worker runs it once after its backfill. The check
+  repaired in one transaction by the caller's refill and checked again, or rolled back. The search worker runs it once after its backfill, and at once, without the check, when a write reports damage. Damage that
+  is reported again marks the file for the next open. The check
   has a time limit, and both stop with the host. Message text is in `messages`, so no thread is read again. When SQLite cannot even empty the
   damaged table, a mark in `meta` makes the next open recreate the file, which the backfill fills from the threads.
 - **R4 backup copy.** Copies go 4 MiB at a time and ask between pieces whether to stop. A stopped or failed copy leaves nothing behind.
@@ -110,6 +112,13 @@ Independent audit (Opus 5.6, high), one round: GO-WITH-FIXES, 7 blockers. All ar
 `delete-all` cannot clear, a repair that blocks shutdown, and `ConnectInfo<SocketAddr>`. Of the other findings: one opaque canvas for all
 glyphs, `e2e/terminal-ime-preedit.spec.ts` joins the change, and the artifact copy is made with mode 0600.
 Reported by the audit and checked here: the core passes Kitty APC to live viewers (private hc 0.1.23), and a late attach gets no images.
+
+## Code review (Phase C)
+
+Independent review (Opus 5.6, high), two rounds. Round 1 at `b10335a68c`: FAIL, one P1. Images could take the memory the text needs, because freed
+WASM memory is only used again for the same size class, and three P2: repair not started for damage already reported, ports hidden by one ended
+child, composition repaints that read half-changed images. All fixed in `336a32e865`. Round 2 there: PASS, 0 P0, 0 P1. Its P2 and P3 are fixed after it, without a third
+round: one repair per run and then a new file at the next open, larger eviction steps, room for a support query, the higher memory maximum.
 
 ## Active Branches/SHAs
 

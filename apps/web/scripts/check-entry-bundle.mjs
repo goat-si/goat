@@ -307,13 +307,13 @@ export function workerAssetProblems(files) {
   return problems;
 }
 
+/** Copied from their package as they are (pdfWorker?url), so the build's charset does not reach them. */
+const VERBATIM_SCRIPTS = /(?:^|\/)pdf\.worker\.min-[^/]+\.mjs$/;
+
 /**
  * The first character outside ASCII of each emitted script. One such character makes V8 keep the whole script as two-byte
  * text, twice the memory. The build asks for ASCII output, and a plugin that writes code later can undo it.
  */
-/** Copied from their package as they are (pdfWorker?url), so the build's charset does not reach them. */
-const VERBATIM_SCRIPTS = /(?:^|\/)pdf\.worker\.min-[^/]+\.mjs$/;
-
 export function verifyAsciiBundle(output) {
   const problems = [];
   for (const [fileName, item] of Object.entries(output)) {

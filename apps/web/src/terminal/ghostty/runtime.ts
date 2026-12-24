@@ -60,7 +60,7 @@ function loadModules(): Promise<GhosttyModules> {
 }
 
 /**
- * One instance of libghostty-vt, for one terminal. Its memory cannot grow above 128 MiB, 20 of them for the
+ * One instance of libghostty-vt, for one terminal. Its memory cannot grow above 192 MiB, 20 of them for the
  * region of all image data (the maximum is part of the binary, native/libghostty-vt/patches), so a hostile program exhausts or traps only its own terminal, and closing a
  * terminal gives all of its memory back.
  */

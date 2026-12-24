@@ -98,3 +98,26 @@ fn a_stopped_index_does_not_start_a_repair() {
     );
     assert_eq!(text_hits(&index, "penguin"), Some(300));
 }
+
+#[test]
+fn damage_that_a_repair_does_not_end_makes_the_next_open_start_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = SearchIndex::open(dir.path()).unwrap();
+    add_messages(&index);
+    let marked = |index: &SearchIndex| -> bool {
+        lock(&index.write)
+            .prepare("SELECT 1 FROM meta WHERE key = ?1")
+            .unwrap()
+            .exists([heal::META_DAMAGED])
+            .unwrap()
+    };
+    let damage = SearchError::Sql(rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+        None,
+    ));
+    index.heal_after(&damage);
+    assert!(!marked(&index), "the first report is repaired in place");
+    assert_eq!(text_hits(&index, "penguin"), Some(300));
+    index.heal_after(&damage);
+    assert!(marked(&index));
+}

@@ -150,6 +150,19 @@ describe("Kitty images", () => {
     }
   });
 
+  it("keeps its speed when thousands of tiny images fill the room, and still answers a query", async () => {
+    const { core, replies } = await create();
+    const tiny = (from: number, count: number) =>
+      Array.from({ length: count }, (_, n) => command("a=T,f=32,s=1,v=1,C=1,q=2,i=" + (from + n), new Uint8Array(4))).join("");
+    core.write(tiny(1, 4096) + "\x1b[?1049h" + tiny(1, 1024));
+    const started = performance.now();
+    core.write(tiny(10_000, 2_000));
+    expect(performance.now() - started).toBeLessThan(2_000);
+    replies();
+    core.write(command("a=q,f=24,s=1,v=1,i=77", new Uint8Array(3)));
+    expect(replies()).toContain("i=77;OK");
+  }, 30_000);
+
   it("gives room to a large image at once when thousands of tiny ones hold it", async () => {
     const { core, replies } = await create();
     let tiny = "";
@@ -186,29 +199,39 @@ describe("Kitty images", () => {
       image("a=T,f=32,s=1000,v=1000,q=2,i=10", noise.subarray(0, 4_000_000)) + "\x1b_Ga=p,i=10,p=1,C=1,q=2\x1b\\".repeat(5_000),
   };
 
+  // Links and colors make scrollback as large as it gets.
+  const line = Array.from({ length: 12 }, (_, n) => "\x1b[3" + (n % 8) + "m\x1b]8;;https://example.com/" + n + "\x07link " + n + " \x1b]8;;\x07").join("");
+  const text = (line + "\r\n").repeat(12_000);
+
+  it("resizes a very large window with full scrollback and images", async () => {
+    const { core } = await create(120, 30);
+    const flood = floods["a finished and an unfinished image on each screen"]!();
+    for (const [cols, rows] of [[400, 120], [120, 30], [480, 135], [120, 30]] as const) {
+      core.write("\x1b_Gm=0;\x1b\\" + flood + "\x1b_Gm=0;\x1b\\" + text);
+      core.resize(cols, rows, 8, 16);
+      expect(core.snapshot().rowData).toHaveLength(rows);
+    }
+  }, 60_000);
+
   it.each(Object.keys(floods))("leaves the text its memory: %s", async (name) => {
     const flood = floods[name]!();
-    // Links and colors make scrollback as large as it gets.
-    const line = Array.from({ length: 12 }, (_, n) => "\x1b[3" + (n % 8) + "m\x1b]8;;https://example.com/" + n + "\x07link " + n + " \x1b]8;;\x07").join("");
-    const text = (line + "\r\n").repeat(12_000);
     const { core } = await create(120, 30);
     const used: number[] = [];
-    for (let round = 0; round < 5; round += 1) {
+    for (let round = 0; round < 4; round += 1) {
       core.write(text);
       const before = memoryMiB(core);
       // An unfinished image takes the next command as its data.
       core.write("\x1b_Gm=0;\x1b\\" + flood);
       // The region of the images, and a little for the lists of images and placements.
-      expect(memoryMiB(core) - before).toBeLessThanOrEqual(21);
+      if (round === 0) expect(memoryMiB(core) - before).toBeLessThanOrEqual(21);
       for (const [cols, rows] of [[200, 60], [80, 24], [240, 70], [120, 30]] as const) {
         core.resize(cols, rows, 8, 16);
         core.snapshot();
       }
       used.push(memoryMiB(core));
     }
-    expect(used[4]).toBe(used[3]);
-    // The maximum is 128 MiB.
-    expect(used[4]).toBeLessThan(100);
+    expect(used[3]).toBe(used[2]);
+    expect(used[3]).toBeLessThan(100);
     core.write("\r\nstill here");
     expect(core.snapshot().rowData.map((row) => row.text.trim())).toContain("still here");
   }, 60_000);

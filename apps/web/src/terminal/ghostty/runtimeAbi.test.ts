@@ -35,7 +35,7 @@ describe("vendored libghostty-vt WebAssembly", () => {
     expect(embeddedRevision).toBe(pinnedVersion.trim());
   });
 
-  it("cannot grow above 128 MiB", async () => {
+  it("cannot grow above 192 MiB", async () => {
     const result = await WebAssembly.instantiate(
       decodeWasmDataUrl(wasmDataUrl).buffer as ArrayBuffer,
       { env: { log: () => {} } },
@@ -44,12 +44,12 @@ describe("vendored libghostty-vt WebAssembly", () => {
     const memory = instance.exports.memory as WebAssembly.Memory;
     // Out of memory is an answer, not a trap, and smaller requests still work after it.
     const allocate = instance.exports.ghostty_wasm_alloc_u8_array as WasmFunction;
-    expect(allocate(128 * 1024 * 1024)).toBe(0);
+    expect(allocate(192 * 1024 * 1024)).toBe(0);
     expect(allocate(16)).toBeGreaterThan(0);
     const pages = memory.buffer.byteLength / 65_536;
-    expect(() => memory.grow(2049 - pages)).toThrow(RangeError);
-    memory.grow(2048 - pages);
-    expect(memory.buffer.byteLength).toBe(128 * 1024 * 1024);
+    expect(() => memory.grow(3073 - pages)).toThrow(RangeError);
+    memory.grow(3072 - pages);
+    expect(memory.buffer.byteLength).toBe(192 * 1024 * 1024);
   });
 
   it("routes terminal-generated replies through the shared callback table", async () => {

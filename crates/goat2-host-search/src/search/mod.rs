@@ -420,6 +420,8 @@ pub struct SearchIndex {
     backfill: Mutex<backfill::State>,
     /// The background backfill: stop flag, its wake-up and its thread, joined at host shutdown.
     stop: Arc<AtomicBool>,
+    /// A write already reported damage since this file was opened ([SearchIndex::heal_after]).
+    damage_met: AtomicBool,
     wake: (Mutex<()>, std::sync::Condvar),
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
     /// Bumped (under the write lock) when a rebuild empties the index, so a backfill pass that
@@ -807,6 +809,7 @@ impl SearchIndex {
             pair_text_pending: AtomicBool::new(existing),
             backfill: Mutex::new(backfill::State::default()),
             stop: Arc::default(),
+            damage_met: AtomicBool::new(false),
             wake: (Mutex::new(()), std::sync::Condvar::new()),
             worker: Mutex::new(None),
             generation: AtomicU64::new(0),
