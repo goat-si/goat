@@ -86,8 +86,6 @@
   "prDetail.permissionsLoadFailed": "Impossible de charger les autorisations.",
   "prDetail.postComment": "Commenter",
   "prDetail.posting": "Publication...",
-  "prDetail.rawParseFailed": "Impossible d’analyser le correctif. Le correctif brut est affiché.",
-  "prDetail.rawUnsupported": "Format de diff non pris en charge. Le correctif brut est affiché.",
   "prDetail.reactedWith": "Réaction « {reaction} » : {names}",
   "prDetail.reactionConfused": "confus",
   "prDetail.reactionEyes": "yeux",

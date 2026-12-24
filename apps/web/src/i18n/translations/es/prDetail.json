@@ -86,8 +86,6 @@
   "prDetail.permissionsLoadFailed": "No se pudieron cargar los permisos.",
   "prDetail.postComment": "Comentar",
   "prDetail.posting": "Publicando...",
-  "prDetail.rawParseFailed": "No se pudo interpretar el parche. Se muestra sin procesar.",
-  "prDetail.rawUnsupported": "Formato de diff no compatible. Se muestra el parche sin procesar.",
   "prDetail.reactedWith": "Reacción «{reaction}»: {names}",
   "prDetail.reactionConfused": "confusión",
   "prDetail.reactionEyes": "ojos",

@@ -86,8 +86,6 @@
   "prDetail.permissionsLoadFailed": "Не удалось загрузить разрешения.",
   "prDetail.postComment": "Отправить",
   "prDetail.posting": "Публикация...",
-  "prDetail.rawParseFailed": "Не удалось разобрать патч. Показан исходный патч.",
-  "prDetail.rawUnsupported": "Формат diff не поддерживается. Показан исходный патч.",
   "prDetail.reactedWith": "Реакция «{reaction}»: {names}",
   "prDetail.reactionConfused": "недоумение",
   "prDetail.reactionEyes": "глаза",

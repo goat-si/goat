@@ -86,8 +86,6 @@
   "prDetail.permissionsLoadFailed": "无法加载权限。",
   "prDetail.postComment": "发表评论",
   "prDetail.posting": "正在发布...",
-  "prDetail.rawParseFailed": "无法解析补丁。显示原始补丁。",
-  "prDetail.rawUnsupported": "不支持的差异格式。显示原始补丁。",
   "prDetail.reactedWith": "{reaction}表情回应：{names}",
   "prDetail.reactionConfused": "困惑",
   "prDetail.reactionEyes": "眼睛",

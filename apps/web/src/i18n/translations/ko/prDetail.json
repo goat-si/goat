@@ -86,8 +86,6 @@
   "prDetail.permissionsLoadFailed": "권한을 불러오지 못했어요.",
   "prDetail.postComment": "댓글 남기기",
   "prDetail.posting": "게시 중...",
-  "prDetail.rawParseFailed": "패치를 해석하지 못했어요. 원본 패치를 표시해요.",
-  "prDetail.rawUnsupported": "지원하지 않는 diff 형식이에요. 원본 패치를 표시해요.",
   "prDetail.reactedWith": "{reaction} 반응: {names}",
   "prDetail.reactionConfused": "혼란",
   "prDetail.reactionEyes": "눈",

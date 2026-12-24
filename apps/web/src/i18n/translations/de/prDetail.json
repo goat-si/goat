@@ -86,8 +86,6 @@
   "prDetail.permissionsLoadFailed": "Berechtigungen konnten nicht geladen werden.",
   "prDetail.postComment": "Kommentieren",
   "prDetail.posting": "Wird gesendet...",
-  "prDetail.rawParseFailed": "Der Patch konnte nicht gelesen werden. Der rohe Patch wird angezeigt.",
-  "prDetail.rawUnsupported": "Nicht unterstütztes Diff-Format. Der rohe Patch wird angezeigt.",
   "prDetail.reactedWith": "Reaktion „{reaction}“: {names}",
   "prDetail.reactionConfused": "verwirrt",
   "prDetail.reactionEyes": "Augen",

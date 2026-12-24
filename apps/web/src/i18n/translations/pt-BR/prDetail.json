@@ -86,8 +86,6 @@
   "prDetail.permissionsLoadFailed": "Não foi possível carregar as permissões.",
   "prDetail.postComment": "Comentar",
   "prDetail.posting": "Publicando...",
-  "prDetail.rawParseFailed": "Não foi possível interpretar o patch. O patch bruto é exibido.",
-  "prDetail.rawUnsupported": "Formato de diff não compatível. O patch bruto é exibido.",
   "prDetail.reactedWith": "Reação “{reaction}”: {names}",
   "prDetail.reactionConfused": "confuso",
   "prDetail.reactionEyes": "olhos",

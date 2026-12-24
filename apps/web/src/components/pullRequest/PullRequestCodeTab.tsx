@@ -47,13 +47,6 @@ import "../../i18n/groups/prDetail";
 import { useLocalViewedFiles } from "../../forge/localViewedFiles";
 
 type ReviewGroup = { threads: ReadonlyArray<PullRequestReviewThread>; pending: ReadonlyArray<PendingReviewComment>; draft: boolean };
-/** lib/diffRendering names why a patch shows raw in fixed English; every other reason stays as it is. */
-function rawPatchReason(reason: string, t: ReturnType<typeof useWebT>): string {
-  if (reason === "Unsupported diff format. Showing raw patch.") return t("prDetail.rawUnsupported");
-  if (reason === "Failed to parse patch. Showing raw patch.") return t("prDetail.rawParseFailed");
-  return reason;
-}
-
 export function PullRequestCodeTab({ pages, commits, reviewThreads, commit, onSelectedCommitChange, loading, error, nextCursor, onLoadMore, onRetry, port, input, withheld, onLoadWithheld, revealUrl, onRevealSettled, revealExhausted, viewed, viewedError, viewedPending, onViewedChange, localViewedKey }: {
   localViewedKey: string | null;
   viewed: Awaited<ReturnType<NonNullable<ForgePort["getPullRequestViewedFiles"]>>> | null; viewedError: boolean; viewedPending: boolean; onViewedChange: ((path: string, checked: boolean) => void) | undefined;
@@ -240,7 +233,7 @@ export function PullRequestCodeTab({ pages, commits, reviewThreads, commit, onSe
         {fileTreeOpen ? <aside className="flex w-[min(20rem,40%)] min-w-48 shrink-0 border-l border-border/60"><DiffFileTree ariaLabel={t("prDetail.fileTree", { number: input.pullRequest.number })} entries={entries} onSelectFile={(path) => { const item = items.find((candidate) => resolveFileDiffPath(candidate.fileDiff) === path); if (item) { setFoldChoices((choices) => withFileDiffFold(choices, item.id, false)); reveal.request(item.id); } }} /></aside> : null}
       </div>
       {nextCursor ? <div className="shrink-0 border-t border-border/60 p-2"><Button type="button" size="xs" variant="outline" className="w-full" disabled={loading} onClick={error ? onRetry : onLoadMore}>{t(error ? "status.action.retry" : loading ? "prDetail.loadingMoreFiles" : "prDetail.loadMoreFiles")}</Button></div> : null}
-      {parsedSlices.map((parsed, index) => parsed?.kind === "raw" ? <pre key={index} className="max-h-48 overflow-auto whitespace-pre-wrap p-3 text-xs">{rawPatchReason(parsed.reason, t)}{"\n"}{parsed.text}</pre> : null)}
+      {parsedSlices.map((parsed, index) => parsed?.kind === "raw" ? <pre key={index} className="max-h-48 overflow-auto whitespace-pre-wrap p-3 text-xs">{parsed.reason}{"\n"}{parsed.text}</pre> : null)}
     </div>
   );
 }

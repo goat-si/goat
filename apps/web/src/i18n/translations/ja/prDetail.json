@@ -86,8 +86,6 @@
   "prDetail.permissionsLoadFailed": "権限を読み込めませんでした。",
   "prDetail.postComment": "コメントする",
   "prDetail.posting": "投稿中...",
-  "prDetail.rawParseFailed": "パッチを解析できませんでした。元のパッチを表示します。",
-  "prDetail.rawUnsupported": "対応していない差分形式です。元のパッチを表示します。",
   "prDetail.reactedWith": "{reaction}のリアクション: {names}",
   "prDetail.reactionConfused": "困惑",
   "prDetail.reactionEyes": "目",

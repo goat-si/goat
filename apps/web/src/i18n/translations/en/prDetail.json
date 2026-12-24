@@ -86,8 +86,6 @@
   "prDetail.permissionsLoadFailed": "Could not load permissions.",
   "prDetail.postComment": "Comment",
   "prDetail.posting": "Posting...",
-  "prDetail.rawParseFailed": "Failed to parse patch. Showing raw patch.",
-  "prDetail.rawUnsupported": "Unsupported diff format. Showing raw patch.",
   "prDetail.reactedWith": "{names} reacted with {reaction} emoji",
   "prDetail.reactionConfused": "confused",
   "prDetail.reactionEyes": "eyes",
