@@ -6,10 +6,11 @@
 //! revision check, which covers the time between the comparison and the write.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use uuid::Uuid;
 
-use super::redact::PromptView;
+use super::redact::{MirrorRedactor, PromptView};
 pub use super::reducer::PromptKind;
 
 pub const MAX_TICKET_TTL_MS: u64 = 120_000;
@@ -48,15 +49,26 @@ pub struct PromptOption {
     pub role: OptionRole,
 }
 
+/// What an answer to a prompt decides about.
+#[derive(Clone, PartialEq, Eq)]
+pub enum PromptSubject {
+    Command {
+        text: String,
+        /// False when the program cut the command short on its screen.
+        complete: bool,
+    },
+    /// The question itself says all of it ("Edit src/main.rs?").
+    Question,
+    /// The program shows something apart from the question that could not be read.
+    Unknown,
+}
+
 /// A prompt as read from the screen, unredacted. Its `Debug` shows no text.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PromptContent {
     pub kind: PromptKind,
     pub question: String,
-    /// What the program asks to run or change, when it shows that apart from the question.
-    pub command: Option<String>,
-    /// False when the program cut the command short on its screen.
-    pub command_complete: bool,
+    pub subject: PromptSubject,
     pub options: Vec<PromptOption>,
 }
 
@@ -202,6 +214,7 @@ impl ActionTicket {
 /// What a redeemed ticket allows: choose this option while the terminal still shows this screen.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Answer {
+    prompt: PromptOccurrenceId,
     pub option_label: String,
     pub screen: ScreenStamp,
 }
@@ -242,8 +255,10 @@ pub enum TicketRefusal {
 }
 
 /// The open tickets of one terminal. Times are on the host's monotonic clock.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct TicketBook {
+    /// The terminal's own redactor: what it hides decides what may be approved.
+    redactor: Arc<MirrorRedactor>,
     open: VecDeque<ActionTicket>,
     /// `client_request_id` and ticket of each accepted request, oldest first.
     spent: VecDeque<(String, Uuid)>,
@@ -251,6 +266,15 @@ pub struct TicketBook {
 }
 
 impl TicketBook {
+    pub fn new(redactor: Arc<MirrorRedactor>) -> Self {
+        Self {
+            redactor,
+            open: VecDeque::new(),
+            spent: VecDeque::new(),
+            answered: None,
+        }
+    }
+
     /// A ticket for `option_label` of the prompt on screen. An option that would approve something the person cannot see in
     /// full gets none ([PromptView]).
     pub fn issue(
@@ -265,7 +289,7 @@ impl TicketBook {
         if self.answered == Some(*prompt) {
             return Err(TicketRefusal::AlreadyAnswered);
         }
-        check_option(content, option_label)?;
+        self.check_option(content, option_label)?;
         let ticket = ActionTicket {
             id: Uuid::new_v4(),
             epoch: live.epoch,
@@ -318,7 +342,8 @@ impl TicketBook {
             return Err(TicketRefusal::WrongActor);
         }
         let ticket = self.open.remove(at).ok_or(TicketRefusal::NotFound)?;
-        ticket.fits(live, now_ms)?;
+        let content = ticket.fits(live, now_ms)?;
+        self.check_option(content, &ticket.exact_option_label)?;
 
         if self.spent.len() >= MAX_SPENT {
             self.spent.pop_front();
@@ -330,19 +355,50 @@ impl TicketBook {
         self.open
             .retain(|open| open.prompt_occurrence_id != ticket.prompt_occurrence_id);
         Ok(Answer {
+            prompt: ticket.prompt_occurrence_id,
             option_label: ticket.exact_option_label,
             screen: ticket.screen_revision,
         })
+    }
+
+    /// The terminal refused this answer and nothing was typed: its prompt can be answered again, with a new ticket. Never
+    /// call it when it is not known whether the answer was typed.
+    pub fn not_typed(&mut self, answer: &Answer) {
+        if self.answered == Some(answer.prompt) {
+            self.answered = None;
+        }
     }
 
     /// After the machine slept, events were lost, the program ended or the terminal was attached again.
     pub fn void_all(&mut self) {
         self.open.clear();
     }
+
+    fn check_option(&self, content: &PromptContent, label: &str) -> Result<(), TicketRefusal> {
+        let mut matching = content
+            .options
+            .iter()
+            .enumerate()
+            .filter(|(_, option)| option.label == label);
+        let (Some((index, _)), None) = (matching.next(), matching.next()) else {
+            return Err(TicketRefusal::NoSuchOption);
+        };
+        let view = PromptView::of(content, &self.redactor);
+        if view.options.get(index).is_some_and(|option| option.offered) {
+            Ok(())
+        } else {
+            Err(TicketRefusal::NotFullyShown)
+        }
+    }
 }
 
 impl ActionTicket {
-    fn fits(&self, live: &LiveTerminal, now_ms: u64) -> Result<(), TicketRefusal> {
+    /// The prompt on screen, when everything but the option is as the ticket knows it.
+    fn fits<'a>(
+        &self,
+        live: &'a LiveTerminal,
+        now_ms: u64,
+    ) -> Result<&'a PromptContent, TicketRefusal> {
         if now_ms >= self.expires_at_ms {
             return Err(TicketRefusal::Expired);
         }
@@ -362,24 +418,7 @@ impl ActionTicket {
         if live.screen != self.screen_revision {
             return Err(TicketRefusal::ScreenMoved);
         }
-        check_option(content, &self.exact_option_label)
-    }
-}
-
-fn check_option(content: &PromptContent, label: &str) -> Result<(), TicketRefusal> {
-    let mut matching = content
-        .options
-        .iter()
-        .enumerate()
-        .filter(|(_, option)| option.label == label);
-    let (Some((index, _)), None) = (matching.next(), matching.next()) else {
-        return Err(TicketRefusal::NoSuchOption);
-    };
-    let view = PromptView::of(content);
-    if view.options.get(index).is_some_and(|option| option.offered) {
-        Ok(())
-    } else {
-        Err(TicketRefusal::NotFullyShown)
+        Ok(content)
     }
 }
 

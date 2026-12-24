@@ -409,6 +409,8 @@ pub(super) struct PaneControl {
     pub(super) input_order: Arc<tokio::sync::Mutex<()>>,
     /// Inputs sent to the terminal so far (see [leased]).
     pub(super) inputs: AtomicU64,
+    /// Interrupts that arrived so far, written or not.
+    pub(super) interrupts: AtomicU64,
     pub(super) program_state: Arc<Mutex<ProgramStateStore>>,
     pub(super) dec9001: Arc<Mutex<super::conpty_dec9001::Dec9001Tracker>>,
 }
@@ -419,6 +421,7 @@ impl PaneControl {
             lease: Arc::new(Mutex::new(PaneLeaseState::new(initial_lease_epoch))),
             input_order: Arc::new(tokio::sync::Mutex::new(())),
             inputs: AtomicU64::new(0),
+            interrupts: AtomicU64::new(0),
             program_state: Arc::new(Mutex::new(ProgramStateStore::new())),
             dec9001: Arc::new(Mutex::new(super::conpty_dec9001::Dec9001Tracker::new())),
         }

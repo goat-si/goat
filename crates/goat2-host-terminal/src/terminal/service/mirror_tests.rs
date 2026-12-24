@@ -98,7 +98,10 @@ async fn records_keep_the_process_and_leave_out_its_arguments() {
     live["foreground"] = json!({
         "pid": 4343, "name": "cli", "cwd": "/work", "argv": ["cli", "--task", TASK]
     });
+    // A program can put its task into the window title.
+    live["title"] = json!(TASK);
     let mut finished = record("t2", labels(dir.path(), None), "finished");
+    finished["title"] = json!("vim");
     finished["pid"] = Value::Null;
     finished["foreground"] = Value::Null;
     let core = FakeCore::start(vec![live, finished]).await;
@@ -117,6 +120,7 @@ async fn records_keep_the_process_and_leave_out_its_arguments() {
     assert!(!format!("{info:?}").contains(TASK));
     let info = terminals.record("t2").await.unwrap();
     assert_eq!((info.pid, info.foreground), (None, None));
+    assert_eq!(info.title, "vim");
 }
 
 #[tokio::test]

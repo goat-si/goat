@@ -16,7 +16,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use super::super::lease::{PaneInput, WriteOutcome};
-use super::leased::InputCheck;
+use super::leased::{InputCheck, InputCount};
 use super::screen::ScreenRevision;
 use super::{TerminalError, TerminalService};
 
@@ -59,8 +59,8 @@ impl CheckedWrite {
 /// The one Enter that may follow a paste. It is spent by [`TerminalService::enter_at_revision`], whatever comes of it.
 pub struct PendingEnter {
     attach_id: u64,
-    /// How many inputs the terminal had got when the paste was sent, the paste included.
-    inputs: u64,
+    /// The inputs up to the paste, itself included, and the interrupts up to the call that asked for it.
+    count: InputCount,
     input: PaneInput,
 }
 
@@ -89,6 +89,8 @@ impl TerminalService {
         expected: ScreenRevision,
     ) -> Result<CheckedPaste, TerminalError> {
         let attached = self.live(address)?;
+        // Before the paste waits for the write gate: an interrupt pressed meanwhile is meant for it.
+        let interrupts = attached.control.interrupts.load(Ordering::Acquire);
         let enter_input = PaneInput {
             bytes: b"\r".to_vec(),
             input_seq: input.input_seq.saturating_add(1),
@@ -96,14 +98,14 @@ impl TerminalService {
         };
         let check = InputCheck {
             expected,
-            after_inputs: None,
+            since_paste: None,
         };
         let (outcome, inputs) = self.write_checked(&attached, input, Some(check)).await?;
         let enter = inputs
             .filter(|_| outcome.is_written())
             .map(|inputs| PendingEnter {
                 attach_id: attached.id,
-                inputs,
+                count: InputCount { inputs, interrupts },
                 input: enter_input,
             });
         Ok(CheckedPaste { outcome, enter })
@@ -125,7 +127,7 @@ impl TerminalService {
         }
         let check = InputCheck {
             expected,
-            after_inputs: Some(pending.inputs),
+            since_paste: Some(pending.count),
         };
         let (outcome, _) = self
             .write_checked(&attached, pending.input, Some(check))

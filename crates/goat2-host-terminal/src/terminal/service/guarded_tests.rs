@@ -375,6 +375,47 @@ async fn an_interrupt_the_lease_refuses_still_voids_the_enter() {
 }
 
 #[tokio::test]
+async fn an_interrupt_while_the_paste_waits_leaves_no_enter() {
+    let pane = Pane::open().await;
+    let now = pane.screen().await.revision;
+    let attached = pane.terminals.registered("t1").unwrap();
+    // Another write has the gate.
+    let gate = attached.control.input_order.clone().lock_owned().await;
+    let paste = pane
+        .terminals
+        .paste_at_revision("t1", pane.input(1, PASTE), now);
+    let mut paste = std::pin::pin!(paste);
+    std::future::poll_fn(|cx| {
+        assert!(paste.as_mut().poll(cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    // Refused by the lease, but it was pressed after the paste was asked for.
+    let interrupt = pane.terminals.write("t1", b"\x03");
+    let mut interrupt = std::pin::pin!(interrupt);
+    std::future::poll_fn(|cx| {
+        assert!(interrupt.as_mut().poll(cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    drop(gate);
+    let (paste, interrupt) = tokio::join!(paste, interrupt);
+    assert!(matches!(
+        interrupt,
+        Err(TerminalError::NotLeaseHolder { .. })
+    ));
+    let paste = paste.unwrap();
+    assert!(paste.outcome.is_written());
+    pane.shows("do it").await;
+    let now = pane.screen().await.revision;
+    assert_eq!(
+        pane.enter(paste.enter.unwrap(), now, Duration::ZERO).await,
+        CheckedWrite::Stale(StaleInput::OtherInput)
+    );
+    assert_eq!(pane.typed().await.len(), 1);
+}
+
+#[tokio::test]
 async fn a_lost_lease_refuses_the_enter() {
     let pane = Pane::open().await;
     let pending = pane.paste().await;

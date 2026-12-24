@@ -34,12 +34,17 @@ Contracts, drivers, dispatch and the apps come in the next slice (PR-H1b). Nothi
 - **`read_for_mcp` and `write_for_mcp` answer `NotOwned`** for a mirror, which the MCP surface already maps to a refusal.
 - **Rest within the first 30 seconds is unknown**, also after work was seen. Prompts, work and exits are reported at once.
 - **A blocked report without a kind, or for a sign-in, is a question**, never an approval.
-- **Approve needs the whole command.** Redacted, cut, disguised (control or invisible characters) or missing text leaves only
-  declining. `TicketBook::issue` applies the same rule, so a caller cannot skip it.
-- **Where a wrapped secret ends is not always certain.** The redaction then hides more: a key that ends the widest row of its
-  block can take the first word of the next row with it.
+- **Approve needs everything that it decides about.** Redacted, cut, disguised (control or invisible characters) or unread text
+  leaves only declining, for questions too. The caller says whether a command, the question alone or something it could not
+  read is at stake. `TicketBook` applies the same rule with the terminal's own redactor, so a caller cannot skip it.
+- **The values the CLI was started with are matched without spaces, breaks and frames**, in part as well, so the layout never
+  decides whether one is found. The shared rules see rows joined again, whatever their width.
+- **Where a wrapped secret ends is not always certain.** The redaction then hides more: a key that ends its row can take the
+  first word of the next row with it.
+- **A mirror's window title is not in `TerminalInfo`**, because a CLI can put its task there.
 - **Residual risk:** output the CLI printed that has not reached the host cannot be seen by the writer's check. hc has no write
-  that depends on a position.
+  that depends on a position. The rest of a secret that is in no known value and whose first characters have scrolled off the
+  screen has no shape a rule could recognise (a private key is still found by its rows).
 
 ## Active Branches/SHAs
 
@@ -50,10 +55,18 @@ Contracts, drivers, dispatch and the apps come in the next slice (PR-H1b). Nothi
 ## Verification Proofs
 
 - RED on the baseline: 3 of the 4 OSC parity tests and the mirror MCP test failed.
-- RED against naive bodies (checks switched off): 8 of the 13 mirror and guarded-input tests and 22 of the 34 `terminal_mirror`
+- RED against naive bodies (checks switched off): 8 of the first 13 mirror and guarded-input tests and 22 of the first 34 `terminal_mirror`
   tests failed. Without the input count, the ledger answered that an Enter which was never sent had been written.
 - `GOAT2_HC_SMOKE_BIN=<hc 0.1.23> cargo test -p goat2-host-terminal --lib -- --ignored real_hc_mirror`: 3 of 3 runs passed
   (process facts, stable read, paste and Enter, status parity of two real frames).
+- Independent review, round 1 (Opus 5.6, high, on `5ae4b5d2f3`): 0 P0, 6 P1, 7 P2, each shown by a probe or a code path. Four P1
+  were secrets that leaked by layout (rows narrower than their neighbours, more than 32 rows, a key without its first row, a
+  second encoded secret in a link), one was invisible characters in an approvable command, one was the raw window title. All 13
+  are fixed with a test each. The two terminal findings were reproduced as failing tests first.
+- Layout fuzz (a throwaway test, not in the tree): 180,000 screens with 13 kinds of secret in random words, broken by width or by
+  words at 12 to 111 columns, with and without frames and wider rows around them. A leak is 10 characters in a row of a secret
+  that is hidden when unbroken. The version after the first fixes leaked in up to 2.6% of the screens of one kind; the last one
+  in 3 of all 180,000, each where a hidden word directly before a credential took its name.
 - The results of the gates on the head are in the PR.
 - NOT RUN: `real_hc_older_core_*` (needs an older hc), a load proof, Windows.
 
@@ -62,4 +75,7 @@ Contracts, drivers, dispatch and the apps come in the next slice (PR-H1b). Nothi
 - PR-H1b wires this to the contracts, the drivers and the apps, and reads the start time of the child process for tickets.
 - The MCP listing shows that a mirror exists (handle, status, exit code), never its output. PR-H1b decides whether to list it.
 - PR-H1b must call `ActivityReducer::tick` every few seconds: a gap above 10 seconds is read as sleep and voids tickets.
+- The shared `basic-auth` rule takes any word of 8 or more characters after the plain word "basic" for a credential, so
+  `basic api_key = value` leaves the value in sight everywhere else in GOAT. Only the mirror works around it. The fix belongs in
+  `packages/secret-redaction/rules.json` and is not part of this slice.
 - A tab in a pasted task is refused with the other control characters.

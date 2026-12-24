@@ -204,6 +204,40 @@ fn rest_needs_two_samples_apart() {
 }
 
 #[test]
+fn a_second_sample_that_never_comes_does_not_keep_work_on_screen() {
+    let mut reducer = started();
+    let _ = reducer.observe(EPOCH, program(41_000, ProgramReport::Working));
+    let _ = reducer.observe(EPOCH, program(42_000, ProgramReport::Idle));
+    for ms in (43_000..42_000 + SILENCE_MS).step_by(1_000) {
+        assert_eq!(
+            reducer.tick(at(ms)).report.activity,
+            TerminalActivity::Working
+        );
+    }
+    let report = reducer.tick(at(42_000 + SILENCE_MS)).report;
+    assert_eq!(
+        (report.activity, report.cause, report.stale),
+        (TerminalActivity::Unknown, Cause::Settling, true)
+    );
+}
+
+#[test]
+fn an_exit_counts_even_when_it_is_older_than_the_last_tick() {
+    let mut reducer = started();
+    let _ = reducer.observe(EPOCH, program(41_000, ProgramReport::Working));
+    let _ = reducer.tick(at(42_000));
+    let mut exit = program(41_999, ProgramReport::Working);
+    exit.exit = Some(ExitFacts {
+        code: Some(1),
+        signal: None,
+        completed: false,
+    });
+    let reduction = reducer.observe(EPOCH, exit);
+    assert_eq!(reduction.report.activity, TerminalActivity::Failed);
+    assert_eq!(reduction.void_tickets, Some(TicketsVoid::Exit));
+}
+
+#[test]
 fn a_prompt_that_is_gone_is_not_shown_while_rest_settles() {
     let mut reducer = started();
     let _ = reducer.observe(

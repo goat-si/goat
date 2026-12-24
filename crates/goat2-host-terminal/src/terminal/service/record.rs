@@ -17,6 +17,7 @@ pub struct TerminalInfo {
     pub cols: u16,
     pub rows: u16,
     pub live: bool,
+    /// The window title the program set. Empty for a mirror: such a CLI can put its task there.
     pub title: String,
     /// Why the program ended or is pending (herdr-core `reason`), when it did.
     pub reason: Option<String>,
@@ -146,6 +147,7 @@ impl Owner {
                 .and_then(Value::as_i64)
                 .and_then(|c| i32::try_from(c).ok())
         };
+        let is_mirror = has_role(record, RelayedRole::Mirror);
         let agent_owner = record
             .get("labels")
             .and_then(|labels| labels.get(LABEL_AGENT_OWNER))
@@ -160,7 +162,11 @@ impl Owner {
             cols: u16_of("cols"),
             rows: u16_of("rows"),
             live: record.get("state").and_then(Value::as_str) == Some("live"),
-            title: str_of("title"),
+            title: if is_mirror {
+                String::new()
+            } else {
+                str_of("title")
+            },
             reason: record
                 .get("reason")
                 .and_then(Value::as_str)
@@ -171,7 +177,7 @@ impl Owner {
             foreground: TerminalForeground::of(record),
             agent_owner,
             is_tui: tui_record(record),
-            is_mirror: has_role(record, RelayedRole::Mirror),
+            is_mirror,
         })
     }
 }

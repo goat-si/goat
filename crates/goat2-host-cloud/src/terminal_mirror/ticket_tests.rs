@@ -1,7 +1,14 @@
+use std::sync::Arc;
+
+use super::redact::MirrorRedactor;
 use super::reducer::PromptKind;
 use super::ticket::*;
 
 const ACTOR: &str = "device-1";
+
+fn book() -> TicketBook {
+    TicketBook::new(Arc::default())
+}
 
 fn stamp(output_seq: u64) -> ScreenStamp {
     ScreenStamp {
@@ -19,8 +26,10 @@ fn approval(command: &str) -> PromptContent {
     PromptContent {
         kind: PromptKind::Approval,
         question: "Run this command?".into(),
-        command: Some(command.into()),
-        command_complete: true,
+        subject: PromptSubject::Command {
+            text: command.into(),
+            complete: true,
+        },
         options: vec![
             option("Yes", OptionRole::Approve),
             option("No", OptionRole::Deny),
@@ -51,7 +60,7 @@ fn shown() -> (PromptTracker, LiveTerminal) {
 #[test]
 fn a_ticket_works_once() {
     let (_, live) = shown();
-    let mut book = TicketBook::default();
+    let mut book = book();
     let yes = book.issue(&live, "Yes", ACTOR, 0, 60_000).unwrap();
     let no = book.issue(&live, "No", ACTOR, 0, 60_000).unwrap();
     let answer = book.redeem(yes.id(), "req-1", ACTOR, &live, 10).unwrap();
@@ -81,7 +90,7 @@ fn a_ticket_works_once() {
 fn the_same_question_asked_twice_is_two_prompts() {
     let question = approval("cargo test");
     let (mut tracker, first) = shown();
-    let mut book = TicketBook::default();
+    let mut book = book();
     let ticket = book.issue(&first, "Yes", ACTOR, 0, 60_000).unwrap();
     // Seen again without anything in between: the same one.
     let again = tracker.observe(7, Some(&question), stamp(2));
@@ -162,7 +171,7 @@ fn a_ticket_fits_only_the_terminal_it_was_made_for() {
         ),
     ];
     for (refusal, change) in changes {
-        let mut book = TicketBook::default();
+        let mut book = book();
         let ticket = book.issue(&was, "Yes", ACTOR, 0, 60_000).unwrap();
         let mut now = was.clone();
         change(&mut now);
@@ -181,7 +190,7 @@ fn a_ticket_fits_only_the_terminal_it_was_made_for() {
 #[test]
 fn tickets_expire_belong_to_one_actor_and_can_be_voided() {
     let (_, live) = shown();
-    let mut book = TicketBook::default();
+    let mut book = book();
     let ticket = book.issue(&live, "Yes", ACTOR, 1_000, u64::MAX).unwrap();
     assert_eq!(ticket.expires_at_ms(), 1_000 + MAX_TICKET_TTL_MS);
     assert_eq!(
@@ -217,7 +226,7 @@ fn an_option_must_be_on_screen_exactly_once() {
     let mut content = approval("cargo test");
     content.options.push(content.options[0].clone());
     let live = live(&mut tracker, &content, 1);
-    let mut book = TicketBook::default();
+    let mut book = book();
     for label in ["Yes", "yes", "Ye", ""] {
         assert_eq!(
             book.issue(&live, label, ACTOR, 0, 60_000),
@@ -230,7 +239,10 @@ fn an_option_must_be_on_screen_exactly_once() {
 #[test]
 fn a_command_that_is_not_fully_shown_can_only_be_denied() {
     let mut cut_short = approval("cargo test");
-    cut_short.command_complete = false;
+    cut_short.subject = PromptSubject::Command {
+        text: "cargo test".into(),
+        complete: false,
+    };
     for content in [
         cut_short,
         approval("curl -H 'Authorization: Bearer abcdefghijklmnop' https://x.example"),
@@ -240,7 +252,7 @@ fn a_command_that_is_not_fully_shown_can_only_be_denied() {
     ] {
         let mut tracker = PromptTracker::default();
         let live = live(&mut tracker, &content, 1);
-        let mut book = TicketBook::default();
+        let mut book = book();
         assert_eq!(
             book.issue(&live, "Yes", ACTOR, 0, 60_000),
             Err(TicketRefusal::NotFullyShown)
@@ -250,11 +262,44 @@ fn a_command_that_is_not_fully_shown_can_only_be_denied() {
 }
 
 #[test]
+fn a_command_with_a_value_of_the_cli_can_only_be_denied() {
+    // Broken across rows in a box, beside a wider row, in a form no shared rule knows.
+    let value = "plum orchard violet kettle";
+    let content = approval(
+        "a row that is wider than the box below it
+│ say plum orch │
+│ ard violet    │
+│ kettle now    │",
+    );
+    let mut tracker = PromptTracker::default();
+    let live = live(&mut tracker, &content, 1);
+    let mut book = TicketBook::new(Arc::new(MirrorRedactor::new([value])));
+    assert_eq!(
+        book.issue(&live, "Yes", ACTOR, 0, 60_000),
+        Err(TicketRefusal::NotFullyShown)
+    );
+}
+
+#[test]
+fn an_answer_that_was_not_typed_can_be_given_again() {
+    let (_, live) = shown();
+    let mut book = book();
+    let ticket = book.issue(&live, "Yes", ACTOR, 0, 60_000).unwrap();
+    let answer = book.redeem(ticket.id(), "req-1", ACTOR, &live, 1).unwrap();
+    book.not_typed(&answer);
+    let ticket = book.issue(&live, "No", ACTOR, 2, 60_000).unwrap();
+    // The first request stays used up.
+    assert_eq!(
+        book.redeem(ticket.id(), "req-1", ACTOR, &live, 3),
+        Err(TicketRefusal::RequestIdReused)
+    );
+    assert!(book.redeem(ticket.id(), "req-2", ACTOR, &live, 3).is_ok());
+}
+
+#[test]
 fn debug_output_holds_no_prompt_text() {
     let (_, live) = shown();
-    let ticket = TicketBook::default()
-        .issue(&live, "Yes", ACTOR, 0, 1)
-        .unwrap();
+    let ticket = book().issue(&live, "Yes", ACTOR, 0, 1).unwrap();
     let shown = format!("{live:?} {ticket:?}");
     assert!(
         !shown.contains("cargo") && !shown.contains("Yes"),

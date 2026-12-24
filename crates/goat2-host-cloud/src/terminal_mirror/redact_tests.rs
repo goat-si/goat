@@ -1,20 +1,20 @@
-use std::sync::{Mutex, MutexGuard, PoisonError};
-
 use super::redact::*;
 use super::reducer::PromptKind;
-use super::ticket::{OptionRole, PromptContent, PromptOption};
+use super::ticket::{OptionRole, PromptContent, PromptOption, PromptSubject};
 
 const HIDDEN: &str = "[REDACTED]";
-
-/// Registered values are shared by the process and change how much of a growing text is held back.
-fn alone() -> MutexGuard<'static, ()> {
-    static REGISTERED: Mutex<()> = Mutex::new(());
-    REGISTERED.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 /// A made-up key in a known shape, put together here so that no scanner takes this file for a leak.
 fn key() -> String {
     ["sk", "-ant-", "api03-", &"Ab3dEf6hIj".repeat(9)].concat()
+}
+
+fn screen(raw: &str) -> Redacted {
+    MirrorRedactor::default().screen(raw)
+}
+
+fn view(content: &PromptContent) -> PromptView {
+    PromptView::of(content, &MirrorRedactor::default())
 }
 
 /// No run of `len` characters of `secret` is in `text`.
@@ -25,46 +25,145 @@ fn assert_hidden(text: &str, secret: &str, len: usize) {
     }
 }
 
-#[test]
-fn plain_text_drops_sequences_and_keeps_links_apart() {
-    let raw = "\x1b[1;31mred\x1b[0m \x1b]8;id=1;https://x.example/a\x1b\\link\x1b]8;;\x1b\\\x1b]0;title\x07!\x1b(B\x1b[3Cgap\x1b[5;1Hmoved\r\nnext\rover\u{200b}\x08 \x1b[38;5";
-    let plain = plain_text(raw);
-    assert_eq!(plain.text, "red link! gap\nmoved\nnext\nover ");
-    assert_eq!(plain.links, ["https://x.example/a"]);
+fn approval(command: Option<&str>) -> PromptContent {
+    let option = |label: &str, role| PromptOption {
+        label: label.into(),
+        role,
+    };
+    PromptContent {
+        kind: PromptKind::Approval,
+        question: "Run this?".into(),
+        subject: command.map_or(PromptSubject::Question, |text| PromptSubject::Command {
+            text: text.into(),
+            complete: true,
+        }),
+        options: vec![
+            option("Yes", OptionRole::Approve),
+            option("Tell it something else", OptionRole::Answer),
+            option("No", OptionRole::Deny),
+        ],
+    }
+}
+
+fn offered(view: &PromptView) -> Vec<bool> {
+    view.options.iter().map(|option| option.offered).collect()
 }
 
 #[test]
-fn a_key_broken_by_colours_or_invisible_characters_is_hidden() {
+fn escape_sequences_go_and_links_are_kept_apart() {
+    let raw = "\x1b[1;31mred\x1b[0m \x1b]8;id=1;https://x.example/a\x1b\\link\x1b]8;;\x1b\\\x1b]0;title\x07!\x1b(B\x1b[3Cgap\x1b[5;1Hmoved\r\nnext\rover\u{200b}\x08 \x1b[38;5";
+    let shown = screen(raw);
+    assert_eq!(shown.text, "red link! gap\nmoved\nnext\nover ");
+    assert_eq!(
+        MirrorRedactor::default().links(raw),
+        [Redacted {
+            text: "https://x.example/a".into(),
+            touched: false
+        }]
+    );
+    // Pictures keep their parts.
+    assert_eq!(
+        screen("ok ✔\u{fe0f} 👩\u{200d}💻").text,
+        "ok ✔\u{fe0f} 👩\u{200d}💻"
+    );
+}
+
+#[test]
+fn a_key_with_something_unseen_inside_is_hidden() {
     let key = key();
     let (head, tail) = key.split_at(30);
-    for split in ["\x1b[0m\x1b[33m", "\u{200b}", "\x1b]0;t\x07", "\u{ad}"] {
-        let shown = redact_screen(&format!("key {head}{split}{tail} end"), Some(200));
-        assert!(shown.touched);
-        assert_eq!(shown.text, format!("key {HIDDEN} end"));
+    for split in [
+        "\x1b[0m\x1b[33m",
+        "\x1b]0;t\x07",
+        // An escape that starts again in the middle of another.
+        "\x1b\x1b[31m",
+        "\x1b]0;t\x1b[31m",
+        "\x1b[3\x1b[1m",
+        "\x1b[C",
+        "\x1b[15G",
+        "\u{200b}",
+        "\u{ad}",
+        "\u{34f}",
+        "\u{fe0f}",
+        "\u{200d}",
+        "\u{206a}",
+        "\u{3164}",
+        "\u{e0041}",
+    ] {
+        let shown = screen(&format!(
+            "key {head}{split}{tail} end\na much longer row {}",
+            "of text ".repeat(20)
+        ));
+        assert!(shown.touched, "{split:?}");
+        assert_hidden(&shown.text, &key[6..], 8);
+        assert!(shown.text.starts_with("key ") && shown.text.contains("of text"));
     }
+}
+
+/// `text` broken after every `width` characters, each row inside a frame.
+fn broken(text: &str, width: usize, open: &str, close: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let rows: Vec<String> = chars
+        .chunks(width)
+        .map(|row| format!("{open}{:width$}{close}", row.iter().collect::<String>()))
+        .collect();
+    rows.join("\n")
 }
 
 #[test]
 fn a_key_broken_across_rows_is_hidden_wherever_it_breaks() {
     let key = key();
+    let wide = "a row that is wider than all of the others ".repeat(4);
     // From a break after a few characters of the key to a row that just takes all of it.
     for width in 14..130 {
         for (open, close) in [("", ""), ("│ ", " │"), ("  ", "")] {
-            let framed = |text: &str| format!("{open}{text:width$}{close}");
-            let line: Vec<char> = format!("export API={key}").chars().collect();
-            let mut rows = vec![framed("Run this?"), String::new()];
-            rows.extend(
-                line.chunks(width)
-                    .map(|row| framed(&row.iter().collect::<String>())),
-            );
-            rows.extend([String::new(), framed("1. Yes")]);
-            for cols in [u16::try_from(width + 4).ok(), None] {
-                let shown = redact_screen(&rows.join("\n"), cols);
+            for (above, below) in [
+                ("Run this?\n\n", "\n\n1. Yes"),
+                (&*format!("{wide}\n"), &*format!("\n{wide}")),
+            ] {
+                let rows = broken(&format!("export API={key}"), width, open, close);
+                let shown = screen(&format!("{above}{rows}{below}"));
                 assert!(shown.touched, "width {width}");
                 assert_hidden(&shown.text, &key[6..], 8);
-                assert!(shown.text.contains("Run this?") && shown.text.contains("1. Yes"));
+                assert!(shown.text.starts_with(above));
+                assert!(shown.text.ends_with(&below[below.len() - 6..]));
             }
         }
+    }
+}
+
+#[test]
+fn a_key_broken_at_its_hyphens_is_hidden() {
+    let shown = screen(&format!(
+        "API={}\n{}\n{}",
+        "sk-ant-", "api03-Ab3dEf6hIjAb3-", "dEf6hIjAb3dEf6hIjAb3dEf6hIj then"
+    ));
+    assert_eq!(shown.text, format!("API={HIDDEN} then"));
+}
+
+#[test]
+fn a_token_longer_than_a_page_is_hidden() {
+    let part = |n: usize| "Ab3dEf6hIj_".repeat(n);
+    let token = format!("eyJ{}.eyJ{}.{}", part(60), part(200), part(8));
+    for width in [40, 80, 200] {
+        for (open, close) in [("", ""), ("│ ", " │")] {
+            let rows = broken(&format!("jwt {token}"), width, open, close);
+            let shown = screen(&format!("before it\n{rows}\n\nafter it"));
+            assert!(shown.touched, "width {width}");
+            assert_hidden(&shown.text, &token, 12);
+            assert!(shown.text.starts_with("before it\n") && shown.text.ends_with("\n\nafter it"));
+        }
+    }
+}
+
+#[test]
+fn a_long_token_broken_in_its_first_characters_is_hidden() {
+    let part = |n: usize| "Ab3dEf6hIj_".repeat(n);
+    let token = format!("eyJ{}.eyJ{}.{}", part(60), part(60), part(8));
+    for before in 34..40 {
+        let text = format!("{} {token}", "w".repeat(before));
+        let shown = screen(&broken(&text, 40, "", ""));
+        assert_hidden(&shown.text, &token, 12);
     }
 }
 
@@ -84,164 +183,220 @@ fn a_name_and_its_value_on_two_rows_are_hidden() {
             "send with Bearer\nabcdefghijklmnopqrstuvwxyz\nabcdefgh and go",
             "abcdefgh",
         ),
+        ("{\"access_token\": \"one two\nthree four\nfive\"}", "two"),
+        ("{\"access_token\": \"one two\nthree four\nfive\"}", "five"),
+        ("password=\"one two\nthree four\nfive\" now", "two"),
+        // The name is broken.
+        ("the passwor\nd=\"one two\nthree four\nfive\" now", "one"),
+        ("the passwor\nd=\"one two\nthree four\nfive\" now", "three"),
+        ("a B\nearer abcdefg\nhijklmnopq\nrstuvw and", "hijklm"),
+        // A rule takes the name for a value.
+        (
+            "basic\napi_key =\nplainlookingvalue\nand",
+            "plainlookingvalue",
+        ),
+        ("basic api_key = plainlookingvalue and", "plainlookingvalue"),
+        ("Yes basic\n password=\"one\ntwo three\nfour\" run", "three"),
+        ("token =\npassword=\"one\ntwo three\nfour\" run", "three"),
+        ("a basic token\nBearer abcde\nfghijklmno\npqrst", "fghijk"),
+        (
+            "basic tool\n--token\nplainlookingvalue",
+            "plainlookingvalue",
+        ),
+        ("password=\"one two\nthree four\nfive\" now", "three"),
+        ("password=\"one two\nthree four\nfive\" now", "five"),
     ] {
-        let shown = redact_screen(rows, None);
+        let shown = screen(rows);
         assert!(shown.touched);
         assert!(!shown.text.contains(value), "{shown:?}");
     }
 }
 
 #[test]
-fn a_private_key_block_is_hidden_in_a_frame_and_without_its_end() {
+fn what_follows_a_quoted_value_is_shown() {
+    for text in [
+        "password=\"one two\nthree\" and then\nmore of it",
+        "password=\"one two three\" and then\nmore of it",
+    ] {
+        assert_eq!(
+            screen(text).text,
+            format!("password=\"{HIDDEN}\" and then\nmore of it")
+        );
+    }
+}
+
+#[test]
+fn a_private_key_is_hidden_whatever_part_of_it_is_on_screen() {
     let begin = ["-----BEGIN ", "RSA PRIVATE KEY-----"].concat();
     let end = ["-----END ", "RSA PRIVATE KEY-----"].concat();
-    let shown = redact_screen(
-        &format!("a\n│ {begin} │\n│ TUlJRXZnSUJB │\n│ c2hvcnQ= │\n│ {end} │\nb"),
-        Some(80),
-    );
+    let shown = screen(&format!(
+        "a\n│ {begin} │\n│ TUlJRXZnSUJB │\n│ c2hvcnQ= │\n│ {end} │\nb"
+    ));
     assert_eq!(shown.text, format!("a\n│ {HIDDEN} │\nb"));
-    let shown = redact_screen(&format!("a\n{begin}\nTUlJRXZ\n\nb"), Some(80));
+    let shown = screen(&format!("a\n{begin}\nTUlJRXZ\n\nb"));
     assert_eq!(shown.text, format!("a\n{HIDDEN}\n\nb"));
-    let public = "-----BEGIN PUBLIC KEY-----\nabc\n-----END PUBLIC KEY-----";
-    assert_eq!(redact_screen(public, Some(80)).text, public);
+    // The first rows have scrolled away, or the first and the last.
+    let body = ["TUlJRXZnSUJBREFOQmdrcWhraUc5dzBCQVFFRkFBU0NCS2d3Z2dTa0FnRUFBb0lC"; 6].join("\n");
+    let shown = screen(&format!("{body}\nc2hvcnQ=\n{end}\n$ ls"));
+    assert_eq!(shown.text, format!("{HIDDEN}\n$ ls"));
+    let shown = screen(&format!("{body}\nc2hvcnQ="));
+    assert_eq!(shown.text, HIDDEN);
+
+    let public = "-----BEGIN PUBLIC KEY-----\nabc\n-----END PUBLIC KEY-----\nand on";
+    assert_eq!(screen(public).text, public);
 }
 
 #[test]
 fn ordinary_rows_stay_unchanged() {
-    let screen = "╭──────────╮\n│ > fix it │\n╰──────────╯\n\n  1. Yes, and basic tokens are fine\n  2. No\n한글 문장입니다\ncommit 3f2a1b9 of feat/login\n";
-    let shown = redact_screen(screen, Some(40));
-    assert_eq!(shown.text, screen);
+    let text = "╭──────────╮\n│ > fix it │\n╰──────────╯\n\n  1. Yes, and Basic is a BASIC word\n  1. Yes, and basic tokens are fine\n  2. No\n한글 문장입니다\ncommit 3f2a1b9 of feat/login\nsrc/main.rs\nCargo.toml\ncrates/goat2-host-terminal/src/terminal/service.rs\nREADME\nfn token() {\n    let session = \"open\";\n}\n";
+    let shown = screen(text);
+    assert_eq!(shown.text, text);
     assert!(!shown.touched);
-    let shown = redact_screen(&format!("before\nAPI={}\n\nafter", key()), Some(200));
+    let shown = screen(&format!("before\nAPI={}\n\nafter", key()));
     assert_eq!(shown.text, format!("before\nAPI={HIDDEN}\n\nafter"));
 }
 
 #[test]
 fn values_the_cli_was_started_with_are_hidden_in_every_form() {
-    let _alone = alone();
-    let value = "correct horse/battery\"staple";
-    let held = MirrorSecrets::new([value, "short"]);
+    let value = "correct horse/battery\"staple!";
+    let redactor = MirrorRedactor::new([value, "short"]);
     for form in [
         value.to_owned(),
-        "correct horse/battery\\\"staple".to_owned(),
-        "correct%20horse%2Fbattery%22staple".to_owned(),
+        "correct horse/battery\\\"staple!".to_owned(),
+        "correct%20horse%2Fbattery%22staple!".to_owned(),
+        "correct+horse%2Fbattery%22staple%21".to_owned(),
     ] {
-        let shown = redact_screen(&format!("got {form} back"), Some(80));
+        let shown = redactor.screen(&format!("got {form} back"));
         assert_eq!(shown.text, format!("got {HIDDEN} back"));
     }
-    drop(held);
-    assert!(!redact_screen(value, Some(80)).touched);
+    assert!(!redactor.screen("too short to hide").touched);
+    drop(redactor);
+    assert!(!screen(value).touched);
+}
+
+#[test]
+fn values_the_cli_was_started_with_are_hidden_however_they_are_laid_out() {
+    let value = "maple+river stone lantern velvet copper meadow";
+    let redactor = MirrorRedactor::new([value]);
+    let wide = "a row that is wider than all of the others ".repeat(3);
+    let compact = value.replace(' ', "");
+    for width in 5..60 {
+        for (open, close) in [("", ""), ("│ ", " │")] {
+            let rows = broken(&format!("say {value} now"), width, open, close);
+            let shown = redactor.screen(&format!("{wide}\n{rows}\n{wide}"));
+            assert!(shown.touched, "width {width}");
+            assert_hidden(&shown.text.replace([' ', '\n', '│'], ""), &compact, 5);
+        }
+    }
+    // Cut off by the program, or by either edge of the screen.
+    for (part, shown) in [
+        ("say maple+river sto… more", format!("say {HIDDEN}… more")),
+        ("say maple+riv", format!("say {HIDDEN}")),
+        ("copper meadow\nnext", format!("{HIDDEN}\nnext")),
+    ] {
+        assert_eq!(redactor.screen(part).text, shown);
+    }
+    assert!(!redactor.screen("a maple by the river").touched);
 }
 
 #[test]
 fn a_growing_block_never_shows_the_start_of_a_key() {
-    let _alone = alone();
     let key = key();
     let (head, tail) = key.split_at(60);
     let text = format!("I will use the key\nAPI={head}\n{tail}\nand then go on\nwith the work.\n");
+    let redactor = MirrorRedactor::default();
     let mut longest = 0;
     for end in 0..=text.len() {
-        let shown = redact_streaming(&text[..end], false, Some(64));
+        let shown = redactor.growing(&text[..end]);
         assert_hidden(&shown.text, &key, 6);
         longest = longest.max(shown.text.len());
     }
     assert!(longest > "I will use the key\nAPI=".len());
-    let done = redact_streaming(&text, true, Some(64));
     assert_eq!(
-        done.text,
+        redactor.screen(&text).text,
         format!("I will use the key\nAPI={HIDDEN}\nand then go on\nwith the work.\n")
     );
 }
 
 #[test]
-fn a_growing_block_holds_open_quotes_key_blocks_and_registered_values() {
-    let _alone = alone();
+fn a_growing_block_holds_what_is_not_complete() {
+    let redactor = MirrorRedactor::new(["first line of it\nsecond line of it"]);
     for unfinished in [
         "ok\npassword=\"one two\nthr".to_owned(),
+        "ok\npassword=\"one two\nthree and\nfour and\nfiv".to_owned(),
         ["ok\n-----BEGIN ", "PRIVATE KEY-----\nTUlJRXZ\nshort\n"].concat(),
         "ok\nAuthorization: Bearer\nabc".to_owned(),
+        "ok\nfirst line of it\nsecond li\n".to_owned(),
+        "ok\nfirst li\n".to_owned(),
     ] {
-        let shown = redact_streaming(&unfinished, false, None);
-        for leaked in ["two", "TUl", "short", "abc", "Bearer"] {
+        let shown = redactor.growing(&unfinished);
+        for leaked in [
+            "two", "three", "TUl", "short", "abc", "Bearer", "first", "second",
+        ] {
             assert!(!shown.text.contains(leaked), "{leaked} in {shown:?}");
         }
-        assert!(shown.text.starts_with("ok"));
+        assert!(shown.text.starts_with("ok"), "{shown:?}");
     }
-    // A registered value may hold line breaks and look like prose.
-    let _held = MirrorSecrets::new(["first line of it\nsecond line of it"]);
-    let shown = redact_streaming("first line of it\nsecond", false, None);
-    assert_eq!(shown.text, "");
-}
-
-#[test]
-fn prose_streams_row_by_row() {
-    let _alone = alone();
-    let shown = redact_streaming("one two\nthree four\nfi", false, Some(80));
+    // Prose comes row by row.
+    let shown = redactor.growing("one two\nthree four\nfi");
     assert_eq!(shown.text, "one two\nthree four\n");
 }
 
 #[test]
 fn links_lose_their_secrets_also_when_encoded() {
-    let shown = redact_link("https://x.example/cb?access_token=abcdef123456&tab=1");
+    let redactor = MirrorRedactor::default();
+    let shown = redactor.link("https://x.example/cb?access_token=abcdef123456&tab=1");
     assert!(shown.touched && !shown.text.contains("abcdef123456"));
     assert!(shown.text.starts_with("https://x.example/cb?access_token="));
+    // One secret in sight does not keep another one from being found.
+    let inner = "redirect_uri=https%3A%2F%2Fapp.example%2Fcb%3Faccess_token%3Dqwerty987654";
+    for query in [
+        inner.to_owned(),
+        format!("client_secret=abcdef123456&{inner}"),
+        format!("next={}", inner.replace('%', "%25")),
+    ] {
+        let shown = redactor.link(&format!("https://x.example/authorize?{query}"));
+        assert_eq!(shown.text, format!("https://x.example/authorize?{HIDDEN}"));
+        assert!(shown.touched);
+    }
 
     let key = key().replace('-', "%2D");
-    let shown = redact_link(&format!("https://x.example/cb?next={key}"));
-    assert_eq!(shown.text, format!("https://x.example/cb?{HIDDEN}"));
     assert_eq!(
-        redact_link(&format!("https://x.example/{key}")).text,
+        redactor.link(&format!("https://x.example/{key}")).text,
         HIDDEN
     );
-
-    let plain = redact_link("https://x.example/a%20b?tab=1#top");
+    let plain = redactor.link("https://x.example/a%20b?tab=1#top");
     assert_eq!(plain.text, "https://x.example/a%20b?tab=1#top");
     assert!(!plain.touched);
 }
 
 #[test]
 fn labels_are_redacted_before_they_are_cut() {
-    let label = redact_label(&format!("\x1b[1mUsing {}", key()), 20);
+    let redactor = MirrorRedactor::default();
+    let label = redactor.label(&format!("\x1b[1mUsing {}", key()), 20);
     assert_eq!(label.text, format!("Using {HIDDEN}"));
     assert!(label.touched && !label.clipped);
-    let label = redact_label("abcdefgh", 4);
+    let label = redactor.label("abcdefgh", 4);
     assert_eq!((label.text.as_str(), label.clipped), ("abcd…", true));
 }
 
-fn approval(command: Option<&str>) -> PromptContent {
-    let option = |label: &str, role| PromptOption {
-        label: label.into(),
-        role,
-    };
-    PromptContent {
-        kind: PromptKind::Approval,
-        question: "Run this?".into(),
-        command: command.map(str::to_owned),
-        command_complete: true,
-        options: vec![
-            option("Yes", OptionRole::Approve),
-            option("Tell it something else", OptionRole::Answer),
-            option("No", OptionRole::Deny),
-        ],
-    }
-}
-
-fn offered(view: &PromptView) -> Vec<bool> {
-    view.options.iter().map(|option| option.offered).collect()
-}
-
 #[test]
-fn approve_is_offered_only_for_a_command_shown_in_full() {
+fn approve_is_offered_only_for_what_was_shown_in_full() {
     use ApproveHidden as H;
-    let view = PromptView::of(&approval(Some("cargo test\n  --all")));
-    assert_eq!(view.approve_hidden, None);
-    assert!(!view.redaction_touched_command);
-    assert_eq!(offered(&view), [true, true, true]);
-    // An edit is described by its question.
-    assert_eq!(PromptView::of(&approval(None)).approve_hidden, None);
+    let plain = view(&approval(Some("cargo test\n  --all ✔\u{fe0f}")));
+    assert_eq!(plain.approve_hidden, None);
+    assert!(!plain.redaction_touched_command);
+    assert_eq!(offered(&plain), [true, true, true]);
+    // An edit that its question describes.
+    assert_eq!(view(&approval(None)).approve_hidden, None);
 
-    let mut cut_short = approval(Some("cargo test"));
-    cut_short.command_complete = false;
+    let mut unread = approval(None);
+    unread.subject = PromptSubject::Unknown;
+    let mut cut_short = approval(None);
+    cut_short.subject = PromptSubject::Command {
+        text: "cargo test".into(),
+        complete: false,
+    };
     let mut nothing = approval(None);
     nothing.question = " ".into();
     let mut in_question = approval(None);
@@ -249,7 +404,7 @@ fn approve_is_offered_only_for_a_command_shown_in_full() {
     let wrapped = format!("export API={}\n{}", &key()[..60], &key()[60..]);
     let with_key = format!("echo {}", key());
     let long = "a ".repeat(MAX_COMMAND_CHARS);
-    for (content, reason, touched) in [
+    let mut cases = vec![
         (approval(Some(&with_key)), H::Redacted, true),
         (approval(Some(&wrapped)), H::Redacted, true),
         (approval(Some("echo [REDACTED]")), H::Redacted, true),
@@ -261,15 +416,23 @@ fn approve_is_offered_only_for_a_command_shown_in_full() {
             H::Disguised,
             false,
         ),
-        (approval(Some("ls \u{2066}x")), H::Disguised, false),
         (approval(Some("  ")), H::Missing, false),
         (nothing, H::Missing, false),
-    ] {
-        let view = PromptView::of(&content);
-        assert_eq!(view.approve_hidden, Some(reason), "{view:?}");
-        assert_eq!(view.redaction_touched_command, touched, "{view:?}");
-        assert_eq!(offered(&view), [false, false, true]);
-        assert!(!format!("{view:?}").contains(&key()[..20]));
+        (unread, H::Missing, false),
+    ];
+    for unseen in "\u{2066}\u{3164}\u{115f}\u{1160}\u{ffa0}\u{2800}\u{34f}\u{206a}\u{2065}\u{e0041}\u{e0100}\u{2028}\u{180b}\u{fe0f}\u{200d}".chars() {
+        let command = format!("ls a{unseen}b");
+        cases.push((approval(Some(&command)), H::Disguised, false));
+    }
+    for (mut content, reason, touched) in cases {
+        for kind in [PromptKind::Approval, PromptKind::Question] {
+            content.kind = kind;
+            let view = view(&content);
+            assert_eq!(view.approve_hidden, Some(reason), "{view:?}");
+            assert_eq!(view.redaction_touched_command, touched, "{view:?}");
+            assert_eq!(offered(&view), [false, false, true]);
+            assert!(!format!("{view:?}").contains(&key()[..20]));
+        }
     }
 }
 
@@ -277,7 +440,7 @@ fn approve_is_offered_only_for_a_command_shown_in_full() {
 fn an_option_with_a_hidden_part_is_not_offered() {
     let mut content = approval(Some("ls"));
     content.options[0].label = format!("Yes, always allow {}", key());
-    let view = PromptView::of(&content);
+    let view = view(&content);
     assert_eq!(offered(&view), [false, true, true]);
     assert_eq!(view.options[0].label, format!("Yes, always allow {HIDDEN}"));
 }

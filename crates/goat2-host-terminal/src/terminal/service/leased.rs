@@ -17,8 +17,15 @@ use super::{Attached, PaneControl, TerminalError, TerminalService, brain_holds};
 #[derive(Debug, Clone, Copy)]
 pub(super) struct InputCheck {
     pub(super) expected: ScreenRevision,
-    /// Only while the terminal got exactly this many inputs (an Enter after its paste).
-    pub(super) after_inputs: Option<u64>,
+    /// Set for an Enter: nothing may have come since its paste.
+    pub(super) since_paste: Option<InputCount>,
+}
+
+/// How much came to a terminal: inputs that were sent to the writer, and interrupts that arrived.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct InputCount {
+    pub(super) inputs: u64,
+    pub(super) interrupts: u64,
 }
 
 impl PaneControl {
@@ -28,10 +35,17 @@ impl PaneControl {
     }
 
     /// Counts an interrupt when it arrives: it waits for the write gate like any input, and an Enter must not slip in
-    /// before it.
+    /// before it. It keeps a count of its own, because the lease may still refuse it.
     pub(super) fn note_interrupt(&self, bytes: &[u8]) {
         if is_interrupt(bytes) {
-            self.count_input();
+            self.interrupts.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    fn input_count(&self) -> InputCount {
+        InputCount {
+            inputs: self.inputs.load(Ordering::Acquire),
+            interrupts: self.interrupts.load(Ordering::Acquire),
         }
     }
 }
@@ -81,8 +95,8 @@ impl TerminalService {
 
         // Before the ledger: input that came after the paste may have taken the Enter's sequence number, and the
         // ledger would then answer that the Enter was written.
-        let after_inputs = check.and_then(|check| check.after_inputs);
-        if after_inputs.is_some_and(|inputs| inputs != control.inputs.load(Ordering::Acquire)) {
+        let since_paste = check.and_then(|check| check.since_paste);
+        if since_paste.is_some_and(|count| count != control.input_count()) {
             return Ok((CheckedWrite::Stale(StaleInput::OtherInput), None));
         }
 
@@ -95,7 +109,7 @@ impl TerminalService {
             }
         }
         // An Enter is not counted: the writer compares with the count of its paste.
-        let counted = after_inputs.unwrap_or_else(|| control.count_input());
+        let counted = since_paste.map_or_else(|| control.count_input(), |count| count.inputs);
 
         let lease_for_guard = control.lease.clone();
         let clock_for_guard = self.lease_clock.clone();
@@ -122,9 +136,9 @@ impl TerminalService {
             let Some(check) = check else {
                 return true;
             };
-            let interrupted = check.after_inputs.is_some_and(|inputs| {
-                inputs != attached_for_guard.control.inputs.load(Ordering::Acquire)
-            });
+            let interrupted = check
+                .since_paste
+                .is_some_and(|count| count != attached_for_guard.control.input_count());
             let found = if interrupted {
                 Some(StaleInput::OtherInput)
             } else {

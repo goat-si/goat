@@ -245,12 +245,14 @@ impl ActivityReducer {
         self.keep(Some(TicketsVoid::NewEpoch))
     }
 
-    /// Takes the evidence of `epoch` at one moment. A sample of another epoch or from before the last call is ignored.
+    /// Takes the evidence of `epoch` at one moment. A sample of another epoch is ignored, and so is one from before the
+    /// last call unless it holds the exit: that is often the last thing there is to see.
     pub fn observe(&mut self, epoch: u64, sample: Sample) -> Reduction {
-        if self.ended || epoch != self.report.epoch || sample.at.mono_ms < self.last.mono_ms {
+        let late = sample.at.mono_ms < self.last.mono_ms;
+        if self.ended || epoch != self.report.epoch || (late && sample.exit.is_none()) {
             return self.keep(None);
         }
-        let woke = self.advance(sample.at);
+        let woke = !late && self.advance(sample.at);
         if !self.sample.is_some_and(|last| last.same_evidence(&sample)) {
             self.changed_ms = sample.at.mono_ms;
         }
@@ -355,7 +357,10 @@ impl ActivityReducer {
         // One sample of rest: a program known to be working or at rest stays so until the second. Anything else
         // (a prompt that is gone, a failure) must not be shown on.
         let before = self.report.activity;
-        if before != TerminalActivity::Working && !before.is_rest() {
+        let waiting_ms = self
+            .rest
+            .map_or(0, |rest| now_ms.saturating_sub(rest.first_ms));
+        if (before != TerminalActivity::Working && !before.is_rest()) || waiting_ms >= SILENCE_MS {
             self.set(TerminalActivity::Unknown, Cause::Settling, stale);
         }
     }
