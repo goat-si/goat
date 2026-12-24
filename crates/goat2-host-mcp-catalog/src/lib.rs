@@ -176,7 +176,9 @@ interface Phone { kind: "phone"; identity: string; deviceId?: string; environmen
   clipboard(o: { action: "read" | "write"; text?: string; scope?: "none" | "read_only" | "write_only" | "read_write" }): Promise<object>; // refused by default (clipboard_scope_denied)
   batch(steps: { method: string; target?: PhoneTarget | { x: number; y: number }; args?: object }[], o?: { expectedForegroundBundle?: string }): Promise<object>; // 1..16 steps, stops on failure
   fillSecret(handle: string, mode?: "keypad" | "ax_press" | "text", target?: PhoneTarget): Promise<object>;
-  claimControl(): Promise<object>; releaseControl(): Promise<object>; releaseHid(): Promise<object>;
+  claimControl(): Promise<object>;
+  releaseControl(): Promise<object>;
+  releaseHid(): Promise<object>;
   waitFor(text: string, o?: { timeoutMs?: number }): Promise<object>;
   waitGone(text: string, o?: { timeoutMs?: number }): Promise<object>;
   waitStable(o?: { stableMs?: number; timeoutMs?: number }): Promise<object>;
