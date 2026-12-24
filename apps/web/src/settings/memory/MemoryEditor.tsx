@@ -385,7 +385,7 @@ export function MemoryEditor({
                         minWidth: 0,
                       }}
                     >
-                      <div style={{ ...text(12, MUTED, 600), textTransform: "uppercase" }}>
+                      <div style={text(12, MUTED, 600)}>
                         {webT("settings.memory.editor.yours")}
                       </div>
                       <pre
@@ -415,7 +415,7 @@ export function MemoryEditor({
                         minWidth: 0,
                       }}
                     >
-                      <div style={{ ...text(12, MUTED, 600), textTransform: "uppercase" }}>
+                      <div style={text(12, MUTED, 600)}>
                         {webT("settings.memory.editor.theirs")}
                       </div>
                       <pre

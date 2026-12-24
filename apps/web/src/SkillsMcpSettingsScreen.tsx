@@ -136,7 +136,7 @@ export function SkillsMcpSettingsScreen({
   const machineKey = managedMachineKey(useSettingsMachineScope()?.scope);
   return (
     <FallbackToastProviders>
-      <SettingsPageContainer>
+      <SettingsPageContainer className="pt-13">
         <ConnectorsHubSection
           remoteMachineId={host.remoteTarget?.nodeId ?? null}
           targetLabel={host.targetLabel}

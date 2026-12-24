@@ -6,7 +6,7 @@
 
 .welcome-providers .welcome-bubble {
   font-size: 14.5px;
-  margin: 0 0 14px;
+  margin-bottom: 14px;
 }
 
 .welcome-providers :is(button, a, select):focus-visible {

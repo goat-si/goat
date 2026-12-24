@@ -14,6 +14,8 @@ import type { KeyboardShortcutsDialogProps } from "./KeyboardShortcutsDialog.tsx
 import { closeShortcutsHelp as closeShortcutsHelpFn } from "./shortcutsHelpStore.ts";
 import { ExpandedImageDialog as DeferredExpandedImageDialog } from "./deferredExpandedImageDialog.ts";
 import { HelpDocsDialog as DeferredHelpDocsDialog, ReportProblemDialog as DeferredReportProblemDialog } from "./help/deferredHelpDialogs.ts";
+import { RouteSuspenseFallback } from "./components/RouteSuspenseFallback.tsx";
+import { InboxSidebarPending } from "./inbox/InboxSidebarLoading.tsx";
 import { RightPanelLoadFailed } from "./rightPanel/RightPanelLoadFailed.tsx";
 import { featureSlotHost } from "./feature-slots/FeatureSlot.tsx";
 import { OpenCommandPaletteDialog } from "./components/CommandPalette.tsx";
@@ -126,8 +128,8 @@ const ThreadRightPanel = deferredSurface(() => import("./rightPanel/V1ThreadRigh
 const FleetScreen = deferredSurface(() => import("./fleet/FleetScreen.tsx").then((m) => m.FleetScreen), { reloadGuard: "fleet-screen" });
 const FleetSidebar = deferredSurface(() => import("./fleet/FleetScreen.tsx").then((m) => m.FleetSidebar), { reloadGuard: "fleet-sidebar" });
 const InboxScreen = deferredSurface(() => import("./inbox/InboxScreen.tsx").then((m) => m.InboxScreen), { reloadGuard: "inbox-screen" });
-const InboxSidebar = deferredSurface(() => import("./inbox/InboxScreen.tsx").then((m) => m.InboxSidebar), { reloadGuard: "inbox-sidebar" });
-const InboxDetail = deferredSurface(() => import("./inbox/InboxScreen.tsx").then((m) => m.InboxDetail), { reloadGuard: "inbox-detail" });
+const InboxSidebar = deferredSurface(() => import("./inbox/InboxScreen.tsx").then((m) => m.InboxSidebar), { pending: InboxSidebarPending, reloadGuard: "inbox-sidebar" });
+const InboxDetail = deferredSurface(() => import("./inbox/InboxScreen.tsx").then((m) => m.InboxDetail), { pending: RouteSuspenseFallback, reloadGuard: "inbox-detail" });
 const GeneralScreen = deferredSurface(() => import("./GeneralSettingsScreen").then((m) => m.GeneralSettingsScreen), { reloadGuard: "general-settings" });
 const StorageScreen = deferredSurface(() => import("./StorageSettingsScreen").then((m) => m.StorageSettingsScreen), { reloadGuard: "storage-settings" });
 const DiskUsageSection = deferredSurface(() => import("./DiskUsageSection").then((m) => m.V1DiskUsageSection), { reloadGuard: "disk-usage" });

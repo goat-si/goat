@@ -74,5 +74,6 @@
   "inbox.untitledThread": "Fil sans titre",
   "inbox.unwatchedNotice": "Les détails complets de ce fil ne sont pas encore chargés dans la boîte de réception. Ouvrez le fil pour répondre directement.",
   "inbox.updateRemote": "Mettez à jour GOAT 2 sur {machine} pour voir et traiter ses demandes.",
-  "inbox.waitingHeader": "En attente ({count})"
+  "inbox.waitingHeader": "En attente ({count})",
+  "inbox.waitingLabel": "En attente"
 }

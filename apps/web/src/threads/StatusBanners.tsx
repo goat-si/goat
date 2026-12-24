@@ -333,7 +333,7 @@ export function StatusBanners(props: {
               alignItems: "flex-start",
               backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)",
               border: "1px solid var(--goat2-border, #ECECEE)",
-              borderRadius: "var(--radius-composer)",
+              borderRadius: "var(--radius-card)",
               boxSizing: "border-box",
               color: "var(--goat2-ink, #111113)",
               display: "flex",
