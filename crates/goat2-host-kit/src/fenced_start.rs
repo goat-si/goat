@@ -47,6 +47,7 @@ pub fn system_command(name: &str) -> io::Result<Command> {
     let path = program::system(name)?;
     let is_checked = path.is_absolute();
     let mut command = Command::new(path);
+    goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
     if is_checked {
         remove_code_variables(&mut command);
     }

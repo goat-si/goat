@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use goat2_engine_api::vault_fence::{
-    FenceDecision, FenceRequest, FenceScope, FenceStartError, FolderList, HostFence,
-    ProgramRefusal, SignInCheck, ThreadFence, UnfencedStart, fence_for_this_thread,
+    AccountChange, FenceDecision, FenceRequest, FenceScope, FenceStartError, FolderList, HostFence,
+    InstallHold, ProgramRefusal, SignInCheck, ThreadFence, UnfencedStart, fence_for_this_thread,
 };
 
 /// Set for whatever the launcher starts.
@@ -162,7 +162,18 @@ impl HostFence for FakeFence {
         None
     }
 
-    fn program_updated(&self, _name: &str, _written: &Path) {}
+    fn accounts_changed(&self, _change: &AccountChange) -> Vec<ProgramRefusal> {
+        Vec::new()
+    }
+
+    /// No test installs anything through this fence.
+    fn hold_for_install(&self) -> Option<InstallHold> {
+        None
+    }
+
+    fn program_updated(&self, _name: &str, _written: &Path) -> Result<(), ProgramRefusal> {
+        Ok(())
+    }
 
     fn program_installed(&self, _name: &str, _written: &Path) -> Result<(), ProgramRefusal> {
         Ok(())

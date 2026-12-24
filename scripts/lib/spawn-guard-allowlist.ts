@@ -13,4 +13,10 @@ export const SPAWN_GUARD_ALLOWLIST: Readonly<Record<string, { readonly maxMatche
   "crates/goat2-host-projects/src/projects/clone/spawn.rs": { maxMatches: 2, reason: "name match only: posix_spawn and the fork fallback's pipe live in helpers that spawn_git_on_path calls only inside spawn_locked (R-FP-8a)" },
   "crates/goat2-host-worktree/src/worktree/git.rs": { maxMatches: 1, reason: "not migrated yet (goat2-host-worktree slice)" },
   "crates/goat2-host-kit/src/shell_environment.rs": { maxMatches: 1, reason: "kept outside the lock: the login-shell probe spawns on a worker its caller abandons at a deadline, and a spawn stuck in exec would hold the process-wide lock for every guarded spawn; starts once in main before the runtime, but an abandoned worker can spawn later (residual; spawn_cloexec s23 review)" },
+  "crates/goat2-host-mcp-dispatch/src/mcp/environment.rs": { maxMatches: 1, reason: "name match only: FencedCommand::spawn takes the lock itself (goat2-engine-api vault_fence/command/start.rs)" },
+  "crates/goat2-host-projects/src/projects/scripts/fenced.rs": { maxMatches: 2, reason: "name match only: FencedCommand::spawn takes the lock itself (goat2-engine-api vault_fence/command/start.rs)" },
+  "crates/goat2-host-projects/src/projects/scripts/runner.rs": { maxMatches: 1, reason: "name match only: FencedCommand::spawn takes the lock itself (goat2-engine-api vault_fence/command/start.rs)" },
+  "crates/goat2-host-scheduler/src/gate_script.rs": { maxMatches: 1, reason: "name match only: FencedCommand::spawn takes the lock itself (goat2-engine-api vault_fence/command/start.rs)" },
+  "crates/goat2-host-terminal/src/bg_process_fenced.rs": { maxMatches: 1, reason: "name match only: FencedCommand::spawn takes the lock itself (goat2-engine-api vault_fence/command/start.rs)" },
+  "crates/goat2-host-worktree/src/worktree/setup_script/run.rs": { maxMatches: 2, reason: "name match only: FencedCommand::spawn takes the lock itself (goat2-engine-api vault_fence/command/start.rs)" },
 };

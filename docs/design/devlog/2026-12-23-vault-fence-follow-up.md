@@ -254,3 +254,40 @@ Linux with the real fence, live at `2e1fb73648` (kernel 6.12.115, x86_64, Landlo
 A fenced program there can also end other programs of the same user. Both are reasons why Linux never reports `Enforced`.
 
 NOT RUN: Linux on aarch64, kernels with Landlock below 6, real container and display services, and the packaged app.
+## 5. Handover (2026-12-25)
+
+SV-6B is not finished. There is no PR, `VAULT_FENCE_READY` is false, and nothing reports `Enforced`.
+
+DONE
+
+- Phase 1 and 2: the fence itself, the host side, second mounts and planted links on Linux, the guard for data folders.
+- Phase 3, step 1: programs, homes, libraries and arguments that run without the fence are written down and protected, the
+  provider accounts are read before the first start, and only the person's own device changes them.
+- Phase 3, step 2, commands: `process.run`, setup scripts, project scripts, gate scripts and the login shell run behind the
+  fence. System programs are no longer looked up on `PATH`.
+- Phase 3, step 2, files: uploads, `workspace.*`, `docs.*`, `repo.map`, media, attachments, `html.*`, `thread.diff` and new
+  work folders refuse hidden folders for a fenced agent.
+
+REMAINING
+
+- [ ] **Git and gh (not built, needs a decision).** Its measurement stopped it. `git status` with 500 secret files, 200 runs,
+  release build, load about 11: the host's decision and the launcher add 60.5 ms (median) and 69.7 ms (p95), with a full set
+  of providers 69.9 and 100.3 ms. The limit was 30 ms. macOS needs 48.7 ms to load the profile of 820 rules. Choices: make the
+  profile smaller, raise the limit, or stop giving each git call a fence of its own. Without the second names below
+  `/System/Volumes/Data` the profile loads in 15.9 ms, and whether the fence still holds then is not tested.
+- [ ] Browser and desktop: `screen.app()`, the host's ports in tabs, the debugging port of the browser, the lookup of `aside`.
+- [ ] Other programs: `aws` and `op` as unfenced starts, ssh, device tools, the check of `hc` when it starts, the Pen supervisor,
+  `caffeinate`, `systemd-inhibit`, `gdbus`, `dbus-monitor`, and a test that lists every program start of the host.
+- [ ] Engines: Codex through the launcher with the MCP-only listener, Claude with `--setting-sources user` last, every unfenced
+  start asks `account_refusal` and passes its arguments and homes.
+- [ ] Codex home: a session works with its settings read-only (measured with 0.179.0 on macOS, a fake model and no sign-in). Codex
+  marks a project as trusted by itself, so sessions in other access modes then start the MCP servers of the project's
+  `.codex/config.toml`. Passing `projects={"<path>"={trust_level="untrusted"}}` turned that off in every mode tried.
+- [ ] Phase 4: refusals by tool, `workflow.run`, `project.clone` with a target folder, marks on child threads and schedules, restart
+  when the access mode changes, refusal of other providers.
+- [ ] Phase 5: fenced sessions end before an update switches links.
+- [ ] Phase 6: `automatic_vault_use_allowed` reads the real status, the settings page, live tests, activation.
+- [ ] An independent review of the whole branch. The last two P1 fixes of phase 2 (`4da0fef04b`) and all of phase 3 have had none
+  after they were built.
+
+NOT RUN: the merged tree on Linux or Windows, the complete library tests of all changed crates on the merged tree, PR Fast Gate.
