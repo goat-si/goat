@@ -62,6 +62,7 @@
     {"name": "a rank and one word", "input": ":mark[a]{rank=1 warn} b", "text": "a b", "marks": [{"start": 0, "end": 1, "rank": 1, "tone": "neutral"}]},
     {"name": "code inside a list item", "input": "- a\n\n      :mark[b]\n\n  :mark[c]", "text": "- a\n\n      :mark[b]\n\n  c", "marks": [{"start": 23, "end": 24, "rank": 2, "tone": "neutral"}]},
     {"name": "a rule inside a list item", "input": "- * * *\n- :mark[a]", "text": "- * * *\n- a", "marks": [{"start": 10, "end": 11, "rank": 2, "tone": "neutral"}]},
+    {"name": "a deep fence that continues a paragraph", "input": "a\n    ```\nb :mark[c]{rank=1}", "text": "a\n    ```\nb c", "marks": [{"start": 12, "end": 13, "rank": 1, "tone": "neutral"}]},
     {"name": "a colon at the end", "streaming": true, "input": "Result:", "text": "Result", "marks": []},
     {"name": "part of an opener", "streaming": true, "input": "Result :mar", "text": "Result ", "marks": []},
     {"name": "an open mark", "streaming": true, "input": "a :mark[so far", "text": "a so far", "marks": []},
@@ -78,7 +79,8 @@
     {"name": "a space that may lead to braces", "streaming": true, "input": "a :mark[b] ", "text": "a b", "marks": [{"start": 2, "end": 3, "rank": 2, "tone": "neutral"}]},
     {"name": "open fence", "streaming": true, "input": "```\n:mark[b]{ra", "text": "```\n:mark[b]{ra", "marks": []},
     {"name": "a colon in open code", "streaming": true, "input": "```\nkey:", "text": "```\nkey:", "marks": []},
-    {"name": "an escaped colon", "streaming": true, "input": "a \\:", "text": "a \\:", "marks": []}
+    {"name": "an escaped colon", "streaming": true, "input": "a \\:", "text": "a \\:", "marks": []},
+    {"name": "a word that may turn into a name", "streaming": true, "input": "a :mark[b]{rank=1 foo t", "text": "a b", "marks": [{"start": 2, "end": 3, "rank": 1, "tone": "neutral"}]}
   ],
   "palette": [
     {"name": "no marks", "marks": null, "variantMarks": null, "dark": false, "styles": [

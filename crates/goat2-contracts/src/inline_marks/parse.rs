@@ -182,7 +182,7 @@ impl Scanner<'_> {
             let end = self.text[at..]
                 .find('\n')
                 .map_or(self.bytes.len(), |n| at + n + 1);
-            let line = Line::read(&self.bytes[at..end]);
+            let mut line = Line::read(&self.bytes[at..end]);
             let start = std::mem::replace(&mut at, end);
             if let Some(open) = &fence {
                 if line.quotes >= open.quotes {
@@ -193,12 +193,15 @@ impl Scanner<'_> {
                 }
                 fence = None;
             }
-            let continues = block.is_some() && line.kind == LineKind::Text;
-            if line.kind != LineKind::Blank && !line.item && !continues {
-                if line.indent >= column + 4 && block.is_none() {
+            if line.kind != LineKind::Blank && !line.item && line.indent >= column + 4 {
+                if block.is_none() {
                     // Without a paragraph to continue this is indented code.
                     continue;
                 }
+                line.kind = LineKind::Text;
+            }
+            let continues = block.is_some() && line.kind == LineKind::Text;
+            if line.kind != LineKind::Blank && !line.item && !continues {
                 column = column.min(line.indent);
             }
             if line.item {
@@ -392,7 +395,8 @@ impl Scanner<'_> {
             if !matches!(bytes.get(i), Some(b'=' | b':')) {
                 // `.class` and `#id` are attributes too.
                 words += usize::from(!name.starts_with(['.', '#']));
-                if words > 1 {
+                // A word at the very end may still turn into a name.
+                if words > 1 && i < end {
                     break false;
                 }
                 continue;
@@ -438,7 +442,7 @@ impl Scanner<'_> {
             if taken {
                 return Attributes { end: i + 1, ..all };
             }
-        } else if streaming && i == end && words <= 1 {
+        } else if streaming && i == end {
             let start = self.text[brace + 1..end].trim_start();
             let may_name = |name: &str| name.starts_with(start) || start.starts_with(name);
             if !spaced || may_name("rank") || may_name("tone") {
