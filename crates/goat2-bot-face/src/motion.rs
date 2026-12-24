@@ -615,7 +615,7 @@ impl FaceMotion {
         steps
     }
 
-    /// Next entry of the shuffled bag: never what was drawn last, no big move after another, and no full turn too soon.
+    /// Next entry of the shuffled bag: never what was played last, no big move after another, and no full turn too soon.
     fn draw(&mut self) -> Option<BagEntry> {
         let source = self.rule.bag.entries();
         for _ in 0..2 {
@@ -683,6 +683,8 @@ impl FaceMotion {
             self.last_full_turn = self.tick;
         }
         self.big = data.big;
+        // Also for a move from a cue or a person, so the first draw after it does not repeat it.
+        self.last = Some(BagEntry::Move(self.variant(wanted)));
         let steps = self.steps(data.len);
         self.running.push(Running {
             data,

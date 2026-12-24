@@ -53,6 +53,13 @@ Review fixes at `ccb770bc9f`:
 - `BotFaceOnScreenTests` told a full turn by the width of the outline, which a hop and a headbutt change as much. It reads
   the eyes now, as Android does, with the same limits.
 
+Second review, at `0943399c28`:
+- A move from an opening, a celebration or a person counts as the last one now, so the next draw does not repeat it. In
+  `thr-33` a nod had followed the opening nod of waiting. It is a golden case, and removing the fix fails both engines.
+- The edge light test also covers GOAT in a dark colour and checks that the light is there. It fails without the light in
+  `GoatBotFace.tsx` and without the dark value of `--g3d-edge`.
+- The worker chunk is 24,782 bytes gzip, 24,777 before. The move counts stay within 0.01 a minute.
+
 NOT RUN: `BotFaceOnScreenTests` (29 tests, they need an iOS Simulator), the growth of the phone libraries, the packaged
 desktop app, Safari and Firefox.
 
