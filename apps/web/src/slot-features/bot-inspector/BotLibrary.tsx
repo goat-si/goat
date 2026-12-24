@@ -3,7 +3,7 @@
 // (ThreadView.lines) and says so when older lines are not loaded; it never scans folders or invents rows. Memory has
 // its own entry here so the bot's markdown memory is never mistaken for a file. The parent mounts this only while the
 // Library tab is open, so nothing is projected while Home shows (D6).
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import type { ArtifactRecord, LogLine, MachineRef } from "@goat2/contracts-rs";
 import { confirmDialog } from "../../surfaces.ts";
 import { useHostContext, useHostSelector, useOptionalHostClient, useThreadView } from "../../host/HostProvider.tsx";
@@ -12,9 +12,10 @@ import { threadKeyParts } from "../../host/threadIdentity.ts";
 import { useWebT } from "../../i18n/index.ts";
 import { ArtifactKindIcon } from "../../artifacts/ArtifactIcons.tsx";
 import { ArtifactQuickActions } from "../../artifacts/ArtifactQuickActions.tsx";
-import { matchesArtifactQuery, threadArtifacts } from "../../artifacts/artifactGroups.ts";
+import { matchesArtifactQuery } from "../../artifacts/artifactGroups.ts";
 import { openInArtifacts } from "../../artifacts/navigation.ts";
-import { useArtifactScopes } from "../../artifacts/useArtifacts.ts";
+import { useArtifactWindow, useArtifactsFeed } from "../../artifacts/useArtifacts.ts";
+import { threadArtifactSource } from "../../host/artifacts.ts";
 import { shortTime } from "../../lib/format.ts";
 import { classifyLibraryFileType, LibraryFileIcon, MemoryBookIcon, SearchChromeIcon } from "../../bot-home/BotChromeChips.tsx";
 import { fillCopy } from "../../bot-home/copy.ts";
@@ -182,7 +183,18 @@ export function BotLibraryView({ botName, view, online, now, onOpenMemory, artif
 }
 
 const NO_CONVERSATION = { lines: [], hasOlder: false, caughtUp: true } as const;
-const LOCAL_ONLY = [null] as const;
+
+/**
+ * All of one thread's artifacts. The tab lists and searches every one and has no control that asks for more, so it asks
+ * for the next page itself, one after another, until the last one or a page that fails.
+ */
+function useThreadArtifacts(client: HostClient | null, machine: MachineRef | null, threadId: string | null) {
+  const { view, loadMore } = useArtifactWindow(client, machine, threadId === null ? null : threadArtifactSource(threadId));
+  useEffect(() => {
+    if (view.status === "ready" && view.hasMore && !view.reading && view.message === null) loadMore();
+  }, [view, loadMore]);
+  return view;
+}
 
 /** The Library tab on the live host: the bot conversation's loaded view, read only while this tab is mounted. */
 export function BotLibrary({
@@ -198,12 +210,11 @@ export function BotLibrary({
 }) {
   const loaded = useThreadView(threadId);
   const client = useOptionalHostClient();
-  const feed = useArtifactScopes(client, machine ? [machine] : LOCAL_ONLY);
-  const scopeKey = machine ? machine.nodeId : "local";
-  const scope = feed.scopes[scopeKey];
+  const feed = useArtifactsFeed(client);
   const rawThreadId = threadId === null ? null : (threadKeyParts(threadId)?.threadId ?? threadId);
+  const listed = useThreadArtifacts(client, machine, rawThreadId);
   const artifacts = feed.known && feed.available
-    ? { items: rawThreadId === null ? [] : threadArtifacts(feed, machine, rawThreadId), loading: scope?.status !== "ready" }
+    ? { items: listed.artifacts, loading: rawThreadId !== null && listed.status !== "ready" }
     : null;
   const online = useHostSelector((s) => s.connection === "open", Object.is);
   const { now } = useHostContext();
