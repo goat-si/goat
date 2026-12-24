@@ -195,7 +195,9 @@ pub fn ps1_script(recipe: &WindowsRecipe) -> String {
                    Install-Into $RepairPrefix @('--prefix', $RepairPrefix)\n  \
                    exit $LASTEXITCODE\n\
                  }}\n\
+                 $ErrorActionPreference = 'Continue'\n\
                  $prefix = (& $npmCmd.Source prefix -g 2>$null | Select-Object -First 1)\n\
+                 $ErrorActionPreference = 'Stop'\n\
                  $useDefault = $false\n\
                  if ($prefix -and (Test-Path -LiteralPath $prefix)) {{\n  \
                    try {{\n    \
@@ -284,7 +286,9 @@ pub fn ps1_script(recipe: &WindowsRecipe) -> String {
 /// `Install-Into <prefix> <npm arguments>`: the install, and once more when it failed over what a stopped or
 /// overlapping one left. npm moves the copy it replaces to `.<name>-<8 characters>`, always the same name for one
 /// path, and cannot delete it while the CLI runs (install_recipes_posix.rs tells the rest). Windows keeps no time at
-/// which a folder was moved. The last access, the nearest thing, tells most npm runs in a terminal apart. One that cannot be deleted gets another name, which frees the one npm needs.
+/// which a folder was moved, but moving one changes the folder it is in. So a leftover is one that was there before
+/// this install, in a folder nothing changed for ten minutes: an npm running in a terminal keeps its copy. One that
+/// cannot be deleted gets another name, which frees the one npm needs.
 fn ps1_install_into(package: &str, arguments: &str) -> String {
     let (scope, name) = package.rsplit_once('/').unwrap_or(("", package));
     let folder = ps_quote(&format!("node_modules\\{}", scope.replace('/', "\\")));
@@ -296,12 +300,17 @@ fn ps1_install_into(package: &str, arguments: &str) -> String {
         ps_quote(name),
     );
     format!(
-        "function Clear-Leftovers([string]$root) {{\n  \
+        "function Find-Leftovers([string]$root) {{\n  \
            $dir = Join-Path $root {folder}\n  \
-           $main = Join-Path $dir {name}\n  \
+           if (-not (Test-Path -LiteralPath $dir)) {{ return }}\n  \
+           if ($AfterStop -ne 'stopped' -and (Get-Item -LiteralPath $dir -Force).LastWriteTimeUtc -gt [DateTime]::UtcNow.AddMinutes(-10)) {{ return }}\n  \
+           Get-ChildItem -LiteralPath $dir -Directory -Force -ErrorAction SilentlyContinue | Where-Object {{ $_.Name -match {pattern} }}\n\
+         }}\n\
+         function Clear-Leftovers([string]$root, $leftovers) {{\n  \
+           $main = Join-Path (Join-Path $root {folder}) {name}\n  \
            $cleared = $false\n  \
-           foreach ($old in @(Get-ChildItem -LiteralPath $dir -Directory -Force -ErrorAction SilentlyContinue | Where-Object {{ $_.Name -match {pattern} }})) {{\n    \
-             if ($AfterStop -ne 'stopped' -and $old.LastAccessTimeUtc -gt [DateTime]::UtcNow.AddMinutes(-10)) {{ continue }}\n    \
+           foreach ($old in $leftovers) {{\n    \
+             if (-not (Test-Path -LiteralPath $old.FullName)) {{ continue }}\n    \
              $works = Test-Path -LiteralPath (Join-Path $main 'package.json')\n    \
              if (-not $works -and (Test-Path -LiteralPath (Join-Path $old.FullName 'package.json'))) {{\n      \
                Remove-Item -LiteralPath $main -Recurse -Force -ErrorAction SilentlyContinue\n      \
@@ -317,9 +326,10 @@ fn ps1_install_into(package: &str, arguments: &str) -> String {
            return $cleared\n\
          }}\n\
          function Install-Into([string]$root, [string[]]$npmArguments) {{\n  \
+           $leftovers = @(Find-Leftovers $root)\n  \
            & $npmCmd.Source install -g @npmArguments {arguments}\n  \
            if ($LASTEXITCODE -ne 0) {{\n    \
-             if (Clear-Leftovers $root) {{\n      \
+             if (Clear-Leftovers $root $leftovers) {{\n      \
                Write-Output 'Cleared what a stopped npm install left behind. Trying again.'\n      \
                & $npmCmd.Source install -g @npmArguments {arguments}\n    \
              }}\n  \
@@ -845,7 +855,7 @@ mod tests {
         std::fs::create_dir_all(root.join("bin")).unwrap();
         let npm = r#"@echo off
 setlocal
-if "%~1"=="prefix" (echo ROOT\global& exit /b 0)
+if "%~1"=="prefix" (echo npm warn Unknown user config 1>&2& echo ROOT\global& exit /b 0)
 >>"ROOT\calls" echo %*
 set "prefix=ROOT\global"
 if "%~3"=="--prefix" set "prefix=%~4"
@@ -897,9 +907,14 @@ exit /b 0
         assert_eq!(code, Some(0), "{said}");
         assert_eq!(installed("local\\goat2-npm").trim(), "new");
 
-        // A leftover beside the copy: one more try after it is out of the way.
+        // One that was moved there a moment ago may belong to an npm in a terminal: it stays.
         package(scope("global").join("codex"), "old");
         package(scope("global").join(".codex-Ab12Cd34"), "older");
+        let (code, said) = install("", "");
+        assert_eq!(code, Some(1), "{said}");
+        assert!(scope("global").join(".codex-Ab12Cd34").exists());
+
+        // After an install GOAT stopped it is a leftover: one more try once it is out of the way.
         package(scope("global").join(".codex-notes"), "mine");
         std::fs::remove_file(root.join("calls")).unwrap();
         let (code, said) = install("", "stopped");
