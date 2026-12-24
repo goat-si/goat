@@ -32,7 +32,9 @@ to be on that computer. The person answers on the phone, because only the phone 
 
 ## Deleting what a removed phone sent
 
-Removing a phone or machine now deletes its unused answers at once. If the removal cannot be written down or the
+Removing a phone or machine now deletes its unused answers at once. That covers sealed answers and the plain ones that
+both apps send on a direct connection or through a trusted hub. The host writes the authenticated sender into the same
+record before it stores the value, and refuses the answer when it cannot. If the removal cannot be written down or the
 deletion fails, the scope stays blocked and both are tried again after 1, 5, 30 and 60 seconds, then every 5 minutes. An answer that is being stored while its
 phone is removed is deleted as well.
 
@@ -59,6 +61,8 @@ sealed answer is never sent to such a target.
 - A hub can show a request of another machine as its own. The phone then has a direct session with the hub and sends the
   value inside it. The card shows the name that the person confirmed for the machine that gets the value.
 - Text in Swift and Kotlin text fields cannot be wiped. The bytes that get sealed are.
+- Phones of a hub go with that hub. Removing a phone on its hub does not delete what it sent to another machine through
+  that hub, because the hub does not tell that machine. Such a value ends after 24 hours, or when the hub is removed.
 - A phone that pairs again gets a new device id, so stored answers of the old pairing are deleted.
 - A sealed answer without a clear reply is not sent again. The person declines, and the agent asks again.
 - On Android, a checked computer with really changed keys has to be paired again in Settings.
@@ -69,6 +73,10 @@ sealed answer is never sent to such a target.
 An independent review by Claude Opus 5.6 passed at ee3742def2 with no P0 or P1. Its P2 and three P3 are fixed with tests
 where behaviour changed: a removal that the ledger could not take was never tried again, a hub with the key of the target
 was refused on iOS only, and Android let the person answer again after a refusal that a hub can write itself.
+
+A second review by Claude Opus 5.6 failed the lane after the merges, with one P1: only sealed answers were on record,
+and the apps send plain ones on a direct connection, so removing a phone deleted nothing. The test had used a frame that
+no app sends. Two tests now send the plain frame over a phone connection, and both failed before the fix.
 
 ## Verification
 

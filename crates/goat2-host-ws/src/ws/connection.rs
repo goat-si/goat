@@ -710,6 +710,11 @@ pub(super) async fn connection(
                             let conn_alive = conn_alive.clone();
                             let authority = phone.as_ref().map(phone::PhoneSession::authority);
                             let from_phone = phone.is_some();
+                            // Removing the phone later has to find the answer it sent.
+                            let answered_by = match &sealed_sender {
+                                crate::api::SealedSender::Phone { id, .. } if matches!(frame, ClientFrame::AnswerSecretRequest { .. }) => Some(goat2_host_mesh::secret_intake::plain::PlainSender::Phone(id.clone())),
+                                _ => None,
+                            };
                             let machine_check_sender = matches!(frame, ClientFrame::MachineCheck { .. }).then(|| sealed_sender.clone());
                             let sealed_sender = matches!(frame, ClientFrame::OpenSecretIntake { .. } | ClientFrame::AnswerSecretEnvelope { .. })
                                 .then(|| sealed_sender.clone());
@@ -722,7 +727,10 @@ pub(super) async fn connection(
                                         else if let Some(sender) = machine_check_sender { crate::machine_check_ws::command(host.phones().as_deref(), &sender, frame) }
                                         else if refused_pick { Err(crate::api::command_error(crate::api::Reason::NotAllowed, "a saved item can only be chosen in GOAT on this computer or on your own phone")) }
                                         else if let Some(sender) = sealed_sender { Box::pin(host.sealed_secret_command(sender, frame)).await }
-                                        else if from_phone { Box::pin(host.command_from_phone_connection(conn_id, conn_alive, frame)).await }
+                                        else if from_phone {
+                                            let command = Box::pin(host.command_from_phone_connection(conn_id, conn_alive, frame));
+                                            match answered_by { Some(sender) => sender.scope(command).await, None => command.await }
+                                        }
                                         else { Box::pin(host.command_from_connection(conn_id, conn_alive, frame)).await }
                                     };
                                     if let Some(trace) = send_trace {

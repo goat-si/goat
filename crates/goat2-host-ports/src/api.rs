@@ -120,6 +120,16 @@ pub enum SealedSender {
 }
 
 impl SealedSender {
+    /// Where the person looks at the request, for the report of how an answer travels.
+    pub fn viewer(&self) -> goat2_host_mesh::secret_route::Viewer {
+        use goat2_host_mesh::secret_route::Viewer;
+        match self {
+            Self::LocalWindow => Viewer::LocalWindow,
+            Self::Browser => Viewer::Unknown,
+            Self::WebSession | Self::Phone { .. } => Viewer::OtherDevice,
+        }
+    }
+
     /// Whether this is certainly a device of the person whose Vault this is: the window of this computer or a paired
     /// phone. Only those see which saved items fit a request, and only those may pick one.
     pub fn may_pick_saved_item(&self) -> bool {

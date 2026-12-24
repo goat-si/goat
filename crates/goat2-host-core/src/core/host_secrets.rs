@@ -1,5 +1,7 @@
 //! Secrets, client auth and memory state held once as `Inner.secrets` (PART_HOT W4 A2).
 
+use goat2_host_mesh::secret_intake::SecretIntake;
+
 use super::*;
 
 /// Secrets, client tokens, approval values and the memory service, held once as `Inner.secrets`
@@ -23,7 +25,7 @@ pub struct SecretsState {
     /// initialized right after `Inner` is wrapped in `Arc` so its ledger holds only `Weak<Inner>`.
     secret_requests: OnceLock<Result<Arc<crate::secrets::SecretRequests>, String>>,
     /// Intake of sealed answers, set at start when its record of used requests opens.
-    secret_intake: OnceLock<Arc<goat2_host_mesh::secret_intake::SecretIntake>>,
+    secret_intake: OnceLock<Arc<SecretIntake>>,
     /// Broadcast wakeup for waiting `handoff.create` callers (`Some(thread_id)` on resolution or
     /// run end; `None` on host shutdown).
     secret_events: broadcast::Sender<Option<ThreadId>>,
@@ -107,9 +109,7 @@ impl SecretsState {
         &self.secret_requests
     }
 
-    pub(super) fn secret_intake(
-        &self,
-    ) -> &OnceLock<Arc<goat2_host_mesh::secret_intake::SecretIntake>> {
+    pub(super) fn secret_intake(&self) -> &OnceLock<Arc<SecretIntake>> {
         &self.secret_intake
     }
 
@@ -159,30 +159,20 @@ impl SecretsState {
 
 impl Host {
     /// Intake of sealed answers. None until [Self::set_secret_intake], and on a host whose record did not open.
-    pub fn secret_intake(&self) -> Option<&Arc<goat2_host_mesh::secret_intake::SecretIntake>> {
+    pub fn secret_intake(&self) -> Option<&Arc<SecretIntake>> {
         self.inner.secrets.secret_intake().get()
     }
 
     /// Installs the intake once, and the deletion of what a removed device sent. False: it was already installed.
-    pub fn set_secret_intake(
-        &self,
-        intake: Arc<goat2_host_mesh::secret_intake::SecretIntake>,
-    ) -> bool {
+    pub fn set_secret_intake(&self, intake: Arc<SecretIntake>) -> bool {
         let host = self.downgrade();
         intake.set_remove_answer(Box::new(move |answer| {
-            host.upgrade().is_some_and(|host| {
-                host.discard_secret_answer(
-                    &answer.thread_id.as_str().into(),
-                    &answer.request_id.as_str().into(),
-                )
-            })
+            let (thread, request) = (answer.thread_id.as_str(), answer.request_id.as_str());
+            let host = host.upgrade();
+            host.is_some_and(|host| host.discard_secret_answer(&thread.into(), &request.into()))
         }));
-        self.track(&tokio::spawn(
-            goat2_host_mesh::secret_intake::retry_removals(
-                Arc::downgrade(&intake),
-                goat2_host_ports::thread_rules::now_ms,
-            ),
-        ));
+        let now_ms = goat2_host_ports::thread_rules::now_ms;
+        self.track(&intake.keep_removing(now_ms));
         self.inner.secrets.secret_intake().set(intake).is_ok()
     }
 

@@ -13,6 +13,7 @@ use goat2_thread_store::sqlite_space;
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, TransactionBehavior, params};
 
 use super::IntakeError;
+use super::plain::{PlainAnswer, PlainSender};
 
 /// Longer than the host keeps any stored answer: 24 hours (goat2-host-secrets SECRET_REF_TTL_MS), and for a sign-in
 /// code some minutes more.
@@ -157,6 +158,42 @@ impl BurnLedger {
         } else {
             Err(IntakeError::AlreadyUsed)
         }
+    }
+
+    /// Records who sent a plain answer, before it is stored. The row names the sender where a sealed answer has the id of
+    /// this machine, so it never counts as a used envelope. A second try of one sender keeps a removal that is not done.
+    pub fn record_plain(
+        &self,
+        answer: &PlainAnswer,
+        scope: &str,
+        sender: &PlainSender,
+        now_ms: i64,
+    ) -> Result<(), IntakeError> {
+        let (device, node, id) = match sender {
+            PlainSender::Phone(id) => (id.as_str(), None, format!("plain:phone:{id}")),
+            PlainSender::Node(id) => ("", Some(id.as_str()), format!("plain:node:{id}")),
+        };
+        self.require_same_file()?;
+        self.held.store(true, Ordering::SeqCst);
+        self.write(|tx| {
+            tx.execute(
+                "INSERT INTO burned(request_id, thread_id, target_node_id, burned_at, scope,
+                   source_device, source_key, source_node)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, '', ?7)
+                 ON CONFLICT DO UPDATE SET burned_at = excluded.burned_at, scope = excluded.scope,
+                   revoked_at = CASE WHEN discarded_at IS NULL THEN revoked_at END, discarded_at = NULL",
+                params![
+                    answer.request_id.as_str(),
+                    answer.thread_id.as_str(),
+                    id,
+                    now_ms,
+                    scope,
+                    device,
+                    node,
+                ],
+            )
+        })
+        .map(|_| ())
     }
 
     pub fn is_burned(

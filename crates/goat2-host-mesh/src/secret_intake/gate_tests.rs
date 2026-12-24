@@ -543,3 +543,53 @@ async fn the_retry_ends_with_the_intake_also_while_something_is_left() {
     drop(intake);
     worker.await.unwrap();
 }
+
+fn plain(request_id: &str) -> plain::PlainAnswer {
+    plain::PlainAnswer {
+        thread_id: "thr_1".into(),
+        request_id: request_id.into(),
+        scope: Some(SCOPE.into()),
+        has_value: true,
+    }
+}
+
+/// The removal was compared while the plain answer was on its way, and nothing would compare it again.
+#[test]
+fn a_plain_answer_that_comes_after_the_removal_of_its_sender_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = start(dir.path());
+    let phone = plain::PlainSender::Phone("phone".into());
+    let hub = plain::PlainSender::Node("hub".into());
+    assert_eq!(host.record_plain(&plain("req_1"), &phone, NOW), Ok(()));
+    let refused = Err(IntakeError::UnknownDevice);
+    assert_eq!(host.record_plain(&plain("req_2"), &hub, NOW), refused);
+    host.compare_phones(Some(&listed(&[])), NOW);
+    assert_eq!(host.record_plain(&plain("req_3"), &phone, NOW), refused);
+    assert!(blocked(&host), "the first answer is still there");
+}
+
+/// A plain answer uses no envelope up, and a second try does not free a value that waits for its removal.
+#[test]
+fn the_record_of_a_plain_answer_keeps_its_removal() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = start(dir.path());
+    let phone = plain::PlainSender::Phone("phone".into());
+    host.record_plain(&plain("req_1"), &phone, NOW).unwrap();
+    assert_eq!(
+        host.ledger().unwrap().is_burned("req_1", "thr_1", "me"),
+        Ok(false)
+    );
+    assert!(!blocked(&host));
+
+    host.compare_phones(Some(&listed(&[])), NOW);
+    let ledger = host.ledger().unwrap();
+    ledger
+        .record_plain(&plain("req_1"), SCOPE, &phone, NOW)
+        .unwrap();
+    assert_eq!(ledger.awaiting_removal().unwrap().len(), 1);
+    ledger.mark_discarded("req_1", "thr_1", NOW).unwrap();
+    ledger
+        .record_plain(&plain("req_1"), SCOPE, &phone, NOW)
+        .unwrap();
+    assert!(ledger.awaiting_removal().unwrap().is_empty());
+}

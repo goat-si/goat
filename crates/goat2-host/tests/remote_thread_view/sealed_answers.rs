@@ -11,6 +11,7 @@ use goat2_host_mesh::secret_intake::{BurnId, BurnSource, IntakeKeys, RevokedSour
 use goat2_pen_proto::identity::PenIdentity;
 use goat2_pen_proto::secret_seal::{self, Expected, Meta, Offer};
 
+use super::phone_answers::{PhoneDoor, paired};
 use super::*;
 
 const HUB_PHONE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -53,6 +54,7 @@ struct Asked {
     key_asked: KeyAsked,
     /// B's own phones.
     own_phones: Arc<Phones>,
+    hub_phones: Arc<Phones>,
     thread: ThreadId,
     caller: Caller,
     input: RequestSecretInput,
@@ -79,7 +81,7 @@ async fn asked_for(origin: Option<&str>) -> Asked {
         assert!(phones.lists(id, &text(phone.noise_pub())));
         phones
     };
-    pair(&mesh.a, HUB_PHONE, 2);
+    let hub_phones = pair(&mesh.a, HUB_PHONE, 2);
     let own_phones = pair(&mesh.b, OWN_PHONE, 3);
 
     let key_asked = KeyAsked::default();
@@ -119,6 +121,7 @@ async fn asked_for(origin: Option<&str>) -> Asked {
         intake,
         key_asked,
         own_phones,
+        hub_phones,
         thread,
         caller,
         input,
@@ -164,6 +167,11 @@ impl Asked {
         let reply = reply.secret_intake.unwrap();
         assert_eq!(json!(reply.route_trust.kind), route);
         reply.offer.unwrap()
+    }
+
+    /// Files of B's secret store that hold the value.
+    fn stored(&self) -> usize {
+        files_containing(&self.mesh.b._dir.path().join("secrets"), SECRET_CANARY).len()
     }
 
     fn is_open(&self) -> bool {
@@ -687,6 +695,75 @@ async fn a_revoked_unused_answer_is_deleted_at_once() {
     );
     let now = asked.mesh.b.host.secret_now_ms();
     assert_eq!(asked.intake.check_scope(&scope, now), Ok(()));
+    asked.close_and_search(None).await;
+}
+
+/// The plain answer that both apps send, over a real phone connection. Returns how many files on B hold it.
+async fn answer_plainly(
+    asked: &Asked,
+    (host, phones): (&Host, &Arc<Phones>),
+    (id, seed): (&str, u8),
+    machine: Option<Value>,
+) -> usize {
+    let door = PhoneDoor::open_for(Arc::new(host.clone()), phones.clone());
+    let key = text(identity(seed).noise_pub());
+    let mut ws = door.connect(paired((id, &key))).await;
+    let mut frame = json!({"type": "answer_secret_request", "reqId": "plain", "clientRequestId": "plain",
+        "threadId": asked.thread, "requestId": asked.request, "answer": {"type": "save", "secret": SECRET_CANARY}});
+    if let Some(machine) = machine {
+        frame["machine"] = machine;
+    }
+    send(&mut ws, frame).await;
+    loop {
+        let reply = receive(&mut ws).await;
+        if reply["reqId"] == "plain" {
+            assert_eq!(reply["type"], "command_result", "{reply}");
+            assert_eq!(reply["ok"], true, "{reply}");
+            break;
+        }
+    }
+    asked.stored()
+}
+
+/// A directly connected phone sends its answer as it is, inside the Pen session. Removing the phone deletes it as well.
+#[tokio::test]
+async fn a_plain_answer_of_a_removed_phone_is_deleted_at_once() {
+    let asked = asked().await;
+    let own = (&asked.mesh.b.host, &asked.own_phones);
+    assert_eq!(answer_plainly(&asked, own, (OWN_PHONE, 3), None).await, 1);
+
+    let _ = asked.own_phones.remove(&[OWN_PHONE.to_owned()]).await;
+
+    assert_eq!(
+        asked.stored(),
+        0,
+        "the value of a removed phone is still on disk"
+    );
+    asked.close_and_search(None).await;
+}
+
+/// The person trusted the hub with a plain answer. When the hub leaves the mesh, what it passed on goes too, and a phone
+/// of this machine that leaves takes nothing of it along.
+#[tokio::test]
+async fn a_plain_answer_of_a_removed_hub_is_deleted_at_once() {
+    let asked = asked().await;
+    let hub = (&asked.mesh.a.host, &asked.hub_phones);
+    let machine = Some(remote());
+    assert_eq!(
+        answer_plainly(&asked, hub, (HUB_PHONE, 2), machine).await,
+        1
+    );
+    let _ = asked.own_phones.remove(&[OWN_PHONE.to_owned()]).await;
+    assert_eq!(asked.stored(), 1);
+
+    let now = asked.mesh.b.host.secret_now_ms();
+    asked.intake.compare_nodes(&BTreeSet::new(), now);
+
+    assert_eq!(
+        asked.stored(),
+        0,
+        "the value of a removed hub is still on disk"
+    );
     asked.close_and_search(None).await;
 }
 

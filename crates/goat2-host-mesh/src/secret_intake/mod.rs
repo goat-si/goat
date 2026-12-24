@@ -8,6 +8,7 @@ mod burn;
 pub mod command;
 mod gate;
 mod keys;
+pub mod plain;
 mod retry;
 mod wire;
 

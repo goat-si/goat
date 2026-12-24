@@ -17,6 +17,8 @@ pub type RemoveAnswer = Box<dyn Fn(&BurnedRequest) -> bool + Send + Sync>;
 pub(super) struct Compared {
     phones: AtomicBool,
     nodes: AtomicBool,
+    /// The phones of this machine, from the last list that could be read.
+    listed: Mutex<Option<BTreeSet<String>>>,
     /// The machines of the mesh, from the last snapshot.
     members: Mutex<Option<BTreeSet<String>>>,
     /// The list whose comparison failed, to be compared again. Held during a comparison, so an older list never
@@ -65,6 +67,7 @@ impl SecretIntake {
     /// removed. Call it after the start and after every change of the list.
     pub fn compare_phones(&self, listed: Option<&BTreeSet<String>>, now_ms: i64) {
         let mut failed = hold(&self.compared.failed_phones);
+        *hold(&self.compared.listed) = listed.cloned();
         *failed = listed.cloned();
         match listed {
             Some(_) => self.compare_failed_phones(&mut failed, now_ms),
@@ -125,6 +128,12 @@ impl SecretIntake {
     pub fn forget_nodes(&self) {
         *hold(&self.compared.failed_nodes) = None;
         self.compared.nodes.store(false, Ordering::SeqCst);
+    }
+
+    /// Whether the last list, if it could be read, has this phone.
+    pub(super) fn may_be_listed(&self, phone: &str) -> bool {
+        let listed = hold(&self.compared.listed);
+        listed.as_ref().is_none_or(|all| all.contains(phone))
     }
 
     /// Whether the last snapshot, if there was one, has this machine.

@@ -1,6 +1,6 @@
 //! Tries again when a removed phone or machine could not be written down, or its values could not be deleted.
 
-use std::sync::Weak;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use super::SecretIntake;
@@ -17,6 +17,13 @@ const DELAYS: [Duration; 5] = [
 impl Drop for SecretIntake {
     fn drop(&mut self) {
         self.removals.notify_one();
+    }
+}
+
+impl SecretIntake {
+    /// Starts [retry_removals] for this intake.
+    pub fn keep_removing(self: &Arc<Self>, now_ms: fn() -> i64) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(retry_removals(Arc::downgrade(self), now_ms))
     }
 }
 

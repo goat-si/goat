@@ -30,11 +30,7 @@ pub(super) async fn from_connection(
         .filter(|machine| {
             crate::mcp::remote_dispatch::resolve_target_machine(host, machine).is_some()
         });
-    let viewer = match &sender {
-        SealedSender::LocalWindow => Viewer::LocalWindow,
-        SealedSender::Browser => Viewer::Unknown,
-        SealedSender::WebSession | SealedSender::Phone { .. } => Viewer::OtherDevice,
-    };
+    let viewer = sender.viewer();
     let offer_for = match &frame {
         Command::OpenSecretIntake {
             thread_id,
@@ -239,7 +235,7 @@ async fn answer(
     let stored = match take_answer(intake, sender, submitted, now_ms).await {
         Err(refused) if !refused.used_up => return Err(refused.error),
         Err(refused) => Err(refused.error),
-        Ok(answer) => secrets::answer_secret_request(host, person, thread, request, answer).await,
+        Ok(answer) => secrets::store_answer(host, person, thread, request, answer).await,
     };
     drop(in_progress);
     match stored {
