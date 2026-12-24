@@ -383,6 +383,46 @@ async fn a_google_server_is_saved_only_after_consent_whatever_it_is_called() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_google_server_saved_switched_off_is_not_switched_on_without_consent() {
+    let r = rig(None).await;
+    let command = async |frame: serde_json::Value| {
+        let sent = r.host.command(serde_json::from_value(frame).unwrap()).await;
+        sent.map(drop).map_err(|error| error.reason)
+    };
+    let switch = async |key: &str, on: bool| {
+        command(serde_json::json!({
+            "type": "patch_mcp_server", "reqId": key, "clientRequestId": key,
+            "name": "gmail", "enabled": on
+        }))
+        .await
+    };
+    let is_on = || {
+        let servers = r.host.settings_store().get().mcp_servers;
+        matches!(servers["gmail"], goat2_contracts::McpServerConfig::Http { enabled, .. } if enabled)
+    };
+    command(serde_json::json!({
+        "type": "upsert_mcp_server", "reqId": "s", "clientRequestId": "s", "name": "gmail",
+        "server": {"transport": "http", "enabled": false,
+                   "url": "https://gmailmcp.googleapis.com/mcp/v1"}
+    }))
+    .await
+    .unwrap();
+    assert_eq!(
+        switch("p1", true).await.unwrap_err(),
+        goat2_contracts::GOOGLE_AI_TRANSFER_CONSENT_REQUIRED
+    );
+    assert!(!is_on());
+    consent(&r.host, "gmail", true);
+    switch("p2", true).await.unwrap();
+    assert!(is_on());
+    // Switching off never needs an answer.
+    consent(&r.host, "gmail", false);
+    switch("p3", false).await.unwrap();
+    assert!(!is_on());
+    r.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_consent_answers_with_the_state_it_was_given_for() {
     let r = rig(None).await;
     let print = r.host.transfer_fingerprint("codex").unwrap();

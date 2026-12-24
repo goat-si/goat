@@ -765,7 +765,11 @@ async fn post_install(
                     if let Err(rm_err) = undone {
                         tracing::error!(connector = %rec.id, %rm_err, "failed to roll back connector install after MCP upsert failure");
                     }
-                    return finish(&s, &headers, transfer::save_failure(&err));
+                    return finish(
+                        &s,
+                        &headers,
+                        transfer::save_failure(&err, "mcp_upsert_failed"),
+                    );
                 }
             }
             finish(
@@ -1017,10 +1021,7 @@ async fn post_update(
             return finish(
                 &s,
                 &headers,
-                json_response(
-                    StatusCode::BAD_REQUEST,
-                    json!({ "code": "mcp_sync_failed", "message": err.message }),
-                ),
+                transfer::save_failure(&err, "mcp_sync_failed"),
             );
         }
     }
@@ -1415,7 +1416,8 @@ async fn post_decide_approval(
                                 if let Err(persist_err) = svc.registry.upsert(rec) {
                                     tracing::error!(connector = %connector_id, %persist_err, "failed persisting disabled fallback state after MCP upsert failure");
                                 }
-                                let (status, mut body) = transfer::save_failure_body(&err);
+                                let (status, mut body) =
+                                    transfer::save_failure_body(&err, "mcp_upsert_failed");
                                 body["decided"] = json!(true);
                                 body["approved"] = json!(false);
                                 return finish(&s, &headers, json_response(status, body));

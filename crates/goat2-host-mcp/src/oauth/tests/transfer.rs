@@ -467,6 +467,17 @@ async fn a_google_sign_in_waits_for_consent_and_a_sign_out_forgets_it() {
     *scope.refusal.lock().unwrap() = None;
     api.begin_login(login("fake"), REDIRECT).await.unwrap();
 
+    // Withdrawn while the browser was open: the sign-in is not kept.
+    let started = api.begin_login(login("fake"), REDIRECT).await.unwrap();
+    let answer = browser(&started.authorization_url).await;
+    *scope.refusal.lock().unwrap() = Some(TransferRefusal::Unavailable);
+    let ended = api.complete_login(answer).await;
+    assert_eq!(ended.unwrap_err(), McpOAuthErrorCode::InvalidState);
+    assert!(!r.e.broker.has_sign_in("fake").unwrap());
+    *scope.refusal.lock().unwrap() = None;
+    signed_in(&r.e).await;
+    scope.withdrawn.store(0, Ordering::SeqCst);
+
     let svc = r.e.broker.connectors_service().unwrap();
     let consents = &svc.transfer_consents;
     for app in ["gmail", "google-drive"] {

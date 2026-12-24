@@ -201,7 +201,14 @@ fn facts_of(
     } else {
         stored_keys::read(driver, &env)
     };
-    let gemini_key = if !env_keys.is_empty() || lists_gemini == Some(true) {
+    // A stored key counts before the next check lists its models.
+    let google_stored = stored
+        .as_ref()
+        .is_some_and(|s| s.gemini.as_ref().is_none_or(|keys| !keys.is_empty()));
+    let hidden = hides_sign_in(instance);
+    let gemini_key = if hidden {
+        GeminiKey::NotRuledOut
+    } else if !env_keys.is_empty() || google_stored || lists_gemini == Some(true) {
         // The engine may prefer a key from its own files, so every candidate counts. It must also have
         // said that no other Google key is in use.
         let says_stored =
@@ -217,10 +224,7 @@ fn facts_of(
         if keys.is_empty() {
             GeminiKey::Unreadable
         } else {
-            GeminiKey::Exact(keys.join(
-                "
-",
-            ))
+            GeminiKey::Exact(keys.join("\n"))
         }
     } else if single_vendor || lists_gemini == Some(false) {
         GeminiKey::None
@@ -255,7 +259,7 @@ fn facts_of(
         found
     };
     let account = text(reported_account);
-    let identity = auth.and_then(|a| {
+    let identity = auth.filter(|_| !hidden).and_then(|a| {
         if let Some(stored) = &stored {
             let mut named = stored.identity.clone()?;
             if let GeminiKey::Exact(keys) = &gemini_key {
@@ -285,6 +289,10 @@ fn facts_of(
         } else {
             Vec::new()
         };
+        // Another key is in use, and nothing here can name it.
+        if key_override && keys.is_empty() {
+            return None;
+        }
         Some([named, keys].concat())
     });
     TransferFacts {
@@ -297,6 +305,21 @@ fn facts_of(
         gemini_key,
         identity,
     }
+}
+
+/// Whether Pi, or an engine built on it, gets a key or an extension as a launch argument. Such a key
+/// wins over every stored one, an extension can bring its own, and the check runs without either.
+fn hides_sign_in(instance: &ProviderInstance) -> bool {
+    matches!(instance.driver.as_str(), "pi" | "omo" | "mhc")
+        && instance
+            .config
+            .get(settings::LAUNCH_ARGS)
+            .is_some_and(|args| {
+                settings::tokenize_launch_args(args).iter().any(|arg| {
+                    let name = arg.split_once('=').map_or(arg.as_str(), |(name, _)| name);
+                    matches!(name, "--api-key" | "--extension" | "-e")
+                })
+            })
 }
 
 fn is_api_key_kind(kind: &str) -> bool {

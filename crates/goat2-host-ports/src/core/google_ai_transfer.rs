@@ -11,7 +11,7 @@ use goat2_host_connectors::ConnectorService;
 use goat2_host_connectors::google_ai_transfer::{
     GeminiKeyUse, KnownServers, TransferConsentStore, TransferDecision, TransferStoreError,
     TransferSubject, WORKSPACE_CONNECTORS, classify, connectors_in_line, decide,
-    workspace_connectors_of, workspace_connectors_of_config,
+    workspace_connectors_of, workspace_connectors_of_config, workspace_connectors_of_input,
 };
 use goat2_host_engines::providers::Providers;
 use goat2_host_engines::providers::transfer_facts::{GeminiKey, TransferFacts};
@@ -107,6 +107,33 @@ impl From<TransferRefusal> for goat2_contracts::CommandError {
             },
         }
     }
+}
+
+fn preset_of(svc: Option<&ConnectorService>, name: &str) -> Option<String> {
+    svc?.registry.get(name)?.catalog_preset_id
+}
+
+/// The connectors a server about to be saved stands for. Empty when it is saved switched off.
+pub fn input_connectors(
+    svc: Option<&ConnectorService>,
+    name: &str,
+    server: &goat2_contracts::McpServerInput,
+) -> WorkspaceSet {
+    let found = workspace_connectors_of_input(name, preset_of(svc, name).as_deref(), server);
+    found.into_iter().map(str::to_owned).collect()
+}
+
+/// The connectors a saved server stands for, switched on or off.
+pub fn saved_connectors(
+    settings: &HostSettings,
+    svc: Option<&ConnectorService>,
+    name: &str,
+) -> WorkspaceSet {
+    let Some(config) = settings.mcp_servers.get(name) else {
+        return WorkspaceSet::new();
+    };
+    let found = workspace_connectors_of_config(name, preset_of(svc, name).as_deref(), config);
+    found.into_iter().map(str::to_owned).collect()
 }
 
 /// Turns facts into a keyed digest; None when the host has no durable private key store.

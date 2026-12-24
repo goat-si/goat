@@ -400,6 +400,8 @@ pub struct StartedSessionCapabilities {
     mcp_servers_epoch: Option<u64>,
     /// Redacted MCP server configuration fingerprint read with that epoch.
     mcp_servers_fingerprint: Option<u64>,
+    /// The sign-in's transfer fingerprint before the engine started.
+    transfer_fingerprint: Option<String>,
 }
 
 /// In-memory fingerprint of the redacted external MCP server settings snapshot. Secret bytes are

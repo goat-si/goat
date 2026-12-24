@@ -194,7 +194,9 @@ impl Actor {
                         screen_capable: capabilities.screen_capable,
                         transfer_fingerprint: self
                             .host
-                            .transfer_fingerprint(&capabilities.provider_instance_id),
+                            .transfer_fingerprint(&capabilities.provider_instance_id)
+                            // Replaced during the start, nobody knows which one the engine read.
+                            .filter(|now| capabilities.transfer_fingerprint.as_ref() == Some(now)),
                         provider_instance_id: capabilities.provider_instance_id,
                         mcp_servers_epoch: capabilities.mcp_servers_epoch,
                         mcp_servers_fingerprint: capabilities.mcp_servers_fingerprint,

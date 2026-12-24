@@ -40,8 +40,10 @@ impl McpOAuthApi for McpOAuthBroker {
         callback: McpOAuthCallback,
     ) -> Result<String, McpOAuthErrorCode> {
         let server = McpOAuthBroker::complete_login(self, callback).await?;
-        // A sign-in that began before the disconnect was confirmed can end after its sign-out.
-        if self.disconnect_unfinished(&server) {
+        // A sign-in that began before the disconnect was confirmed, or before the consent was
+        // withdrawn, can end after it.
+        if self.disconnect_unfinished(&server) || self.workspace_connect_refusal(&server).is_some()
+        {
             McpOAuthBroker::revoke(self, &server).await?;
             return Err(McpOAuthErrorCode::InvalidState);
         }

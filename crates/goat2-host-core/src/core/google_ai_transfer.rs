@@ -3,7 +3,6 @@
 
 use goat2_contracts::{GoogleAiTransferPolicyState, ModelSelection, ThreadId};
 use goat2_host_ports::api::{TransferCommandError, TransferStates};
-use goat2_host_ports::connectors::google_ai_transfer::workspace_connectors_of_input;
 use goat2_host_ports::core::google_ai_transfer::TransferPolicy;
 pub use goat2_host_ports::core::google_ai_transfer::{TransferReceiver, TransferRefusal};
 use goat2_host_speech::realtime::byok_vault::{parse_provider_slug, resolve_byok_api_key};
@@ -92,19 +91,6 @@ impl Host {
         })
     }
 
-    /// [Self::connect_refusal] for a server about to be saved, whatever it is called. One that is
-    /// saved switched off reaches nothing.
-    pub(super) fn mcp_server_transfer_refusal(
-        &self,
-        name: &str,
-        server: &goat2_contracts::McpServerInput,
-    ) -> Option<TransferRefusal> {
-        let connectors = self.inner.mcp.connectors();
-        let preset = connectors.and_then(|svc| svc.registry.get(name)?.catalog_preset_id);
-        let found = workspace_connectors_of_input(name, preset.as_deref(), server);
-        self.connect_refusal(&found.into_iter().map(str::to_owned).collect())
-    }
-
     pub(super) fn google_ai_transfer_all(&self) -> TransferStates {
         let bots = goat2_host_ports::api::WsHost::bots(self);
         self.with_transfer_policy(|policy| policy.states(&bots))
@@ -186,8 +172,11 @@ impl Host {
     }
 
     pub(crate) fn transfer_fingerprint(&self, instance_id: &str) -> Option<String> {
-        self.google_ai_transfer_state(instance_id, None)?
-            .fingerprint
+        // It reads the engine's key files.
+        goat2_thread_store::off_async_workers(|| {
+            self.google_ai_transfer_state(instance_id, None)?
+                .fingerprint
+        })
     }
 
     /// After a stricter answer was saved: ends the runs whose thread holds data that the model they

@@ -106,10 +106,13 @@ fn status_of(code: &str) -> Option<StatusCode> {
     }
 }
 
-/// Why an installed app's server was not saved: the policy's own code, or the general one.
-pub(super) fn save_failure_body(error: &CommandError) -> (StatusCode, serde_json::Value) {
+/// Why an app's server was not saved or switched on: the policy's own code, or the general one.
+pub(super) fn save_failure_body(
+    error: &CommandError,
+    general: &str,
+) -> (StatusCode, serde_json::Value) {
     let Some(status) = status_of(&error.reason) else {
-        let body = json!({ "code": "mcp_upsert_failed", "message": error.message });
+        let body = json!({ "code": general, "message": error.message });
         return (StatusCode::BAD_REQUEST, body);
     };
     let mut body = json!({ "code": error.reason, "message": error.message });
@@ -119,8 +122,8 @@ pub(super) fn save_failure_body(error: &CommandError) -> (StatusCode, serde_json
     (status, body)
 }
 
-pub(super) fn save_failure(error: &CommandError) -> Response {
-    let (status, body) = save_failure_body(error);
+pub(super) fn save_failure(error: &CommandError, general: &str) -> Response {
+    let (status, body) = save_failure_body(error, general);
     json_response(status, body)
 }
 
@@ -313,7 +316,7 @@ mod tests {
                 McpOAuthErrorCode::InvalidRequest,
                 StatusCode::BAD_REQUEST,
             );
-            for response in [sign_in, save_failure(&error)] {
+            for response in [sign_in, save_failure(&error, "mcp_sync_failed")] {
                 assert_eq!(response.status().as_u16(), status, "{code}");
                 let body = body(response).await;
                 assert_eq!(body["code"], code);

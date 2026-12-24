@@ -337,3 +337,60 @@ fn another_api_key_is_another_identity() {
     };
     assert!(from_file("sk-1").is_some() && from_file("sk-1") != from_file("sk-2"));
 }
+
+#[test]
+fn a_pi_key_given_at_launch_is_never_taken_for_the_stored_one() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join(PI);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        path,
+        format!(r#"{{"google":{{"type":"api_key","key":"{KEY}"}}}}"#),
+    )
+    .unwrap();
+    let env = |name: &str| (name == "HOME").then(|| home.path().display().to_string());
+    let pi = |args: &str, uses: bool| {
+        let mut i = instance("pi");
+        i.config.insert(settings::LAUNCH_ARGS.into(), args.into());
+        let p = probe(|a| {
+            a.uses_gemini_api = Some(uses);
+            a.uses_stored_gemini_key = uses.then_some(true);
+        });
+        facts_of(&i, None, Some(&p), None, env)
+    };
+    assert!(pi("--thinking high", true).gemini_key == GeminiKey::Exact(KEY.into()));
+    for args in [
+        "--api-key other",
+        "--api-key=other",
+        "--extension /x.ts",
+        "-e /x.ts",
+    ] {
+        for uses in [true, false] {
+            let facts = pi(args, uses);
+            assert!(facts.gemini_key == GeminiKey::NotRuledOut, "{args}");
+            assert!(facts.identity.is_none(), "{args}");
+        }
+    }
+    // The last check came before the key: a stored key counts at once.
+    assert!(pi("", false).gemini_key == GeminiKey::Unreadable);
+}
+
+#[test]
+fn a_header_in_pis_model_file_can_carry_the_key_and_a_hidden_claude_key_names_nobody() {
+    let good = format!(r#"{{"google":{{"type":"api_key","key":"{KEY}"}}}}"#);
+    let headers = r#"{"providers":{"google":{"headers":{"x-goog-api-key":"other"}}}}"#;
+    let files = [(PI, good.as_str()), (".pi/agent/models.json", headers)];
+    let facts = keyed_engine("pi", &files, &[], Some(true));
+    assert!(facts.gemini_key == GeminiKey::Unreadable);
+
+    let p = probe(|a| {
+        a.auth_type = Some("claude.ai".into());
+        a.email = Some("person@example.com".into());
+        a.source = Some(ProviderAuthSource::ByokApiKey);
+    });
+    let claude = |env: &dyn Fn(&str) -> Option<String>| {
+        facts_of(&instance("claudeAgent"), None, Some(&p), None, env).identity
+    };
+    assert!(claude(&no_env).is_none());
+    assert!(claude(&|n| (n == "ANTHROPIC_API_KEY").then(|| "k".to_owned())).is_some());
+}

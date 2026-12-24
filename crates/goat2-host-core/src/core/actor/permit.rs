@@ -532,6 +532,7 @@ impl Actor {
                 .ok()
                 .map(|store| store.mutation_epoch());
             let mut started_caps = StartedSessionCapabilities {
+                transfer_fingerprint: host.transfer_fingerprint(&instance),
                 provider_instance_id: instance.clone(),
                 mcp_servers_epoch,
                 ..Default::default()

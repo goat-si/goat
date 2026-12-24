@@ -25,11 +25,18 @@ pub fn workspace_connectors_of(
     for label in [Some(name), preset].into_iter().flatten() {
         match_name(label, &mut found);
     }
-    if let Some(host) = url
-        .and_then(|u| url::Url::parse(u.trim()).ok())
-        .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+    if let Some(url) = url.and_then(|u| url::Url::parse(u.trim()).ok())
+        && let Some(host) = url.host_str().map(str::to_ascii_lowercase)
     {
         let host = host.trim_end_matches('.');
+        // A relay to Google can only be told by an address that names the app.
+        match_name(host, &mut found);
+        for segment in url.path_segments().into_iter().flatten() {
+            match_name(segment, &mut found);
+        }
+        for (_, value) in url.query_pairs() {
+            match_name(&value, &mut found);
+        }
         if let Some(service) = host.strip_suffix(".googleapis.com") {
             match service.trim_end_matches("mcp") {
                 "gmail" => found.extend(["gmail"]),

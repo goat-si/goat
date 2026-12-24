@@ -81,7 +81,9 @@ is true:
 The refusal names what the person can settle first: a changed account, then missing consent, then a
 blocked AI. A refused sign-in answers `code` with the policy's code and `error` with
 `invalid_request`, because older clients read a closed list there. A refused install restores the
-record that was there before. A server saved switched off is not checked.
+record that was there before. A server saved switched off is not checked until `PatchMcpServer`
+switches it on, which asks the same question. A sign-in that ends after consent was withdrawn is
+signed out again.
 
 Signing out of every account, removing the server, uninstalling and the confirmed disconnect each
 delete the consent for that server's connectors and stop runs that may no longer continue. Signing out
@@ -102,6 +104,8 @@ Pure logic in `goat2-host-connectors`, for a whole provider instance. First matc
    offered when the exact key is known: the engine reports that all its Google models come from its
    built-in `google` provider at Google's own address with no key in a config file, and every key in
    its `auth.json` and environment is a plain value. The statement covers all of those keys together.
+   A key or an extension among Pi's launch arguments hides which key is used, so it is never offered
+   then, and nobody can consent.
 5. A runtime the host itself has verified as local: `local_only`. A loopback address proves nothing,
    since a local proxy can forward anywhere. Nothing sets this today, so local endpoints ask for
    confirmation until a verified local runtime exists.
@@ -200,7 +204,9 @@ so the marker would change nothing for them and was not built.
 - A goal resumed after an account change is refused until a new message restarts the session.
 - After a disconnect the mark stays on every chat that held the app's data, also when that data was
   removed. Such a chat needs a new consent, or a local model, before it continues.
-- A Pi extension that registers its own `google` provider with another key is not noticed. Neither is
+- An HTTP server that relays to Google is recognised when its name, preset, host, path or query names
+  the app. A relay whose name and address both say nothing about Google cannot be told apart.
+- A Pi extension in Pi's own folder that registers its own `google` provider with another key is not noticed. Neither is
   a project's own OpenCode config, since the check runs outside any project.
 - An API key that no account, environment variable or known file names has no fingerprint, so nobody
   can consent for it. Pi and OpenCode sign-ins without an account id are treated the same way.
@@ -262,6 +268,13 @@ Merged with `goat2` at `6e566d5b856a2eff1b0b6cdc97b5883adae3a36e`. New here:
 
 ## Audit log
 
+- Continuation, round 1 (2026-12-24, new independent reviewer, read only, at `51a90665ea`): FAIL, no P0
+  and three P1. A Pi key among the launch arguments was ignored, `PatchMcpServer` switched a Google
+  server on unchecked, and an HTTP relay named by its address only was not recognised. All are fixed,
+  and each new test failed on the old code first. Also fixed from its P2 notes: a sign-in that ends
+  after consent was withdrawn, a Gemini key stored since the last check, a Claude key nothing names,
+  key headers in Pi's `models.json`, key files read on async threads, and a key replaced while the
+  engine starts.
 - Final diff, round 2 (2026-12-24, new independent reviewer, read only, at `fa59f9ab52`): FAIL, no P0 and
   five P1. It closed all ten findings of round 1. New: a wait that went on in the background, a worker's
   question to its parent, the `goat://threads/<id>/replies` resource and an edit of another chat's

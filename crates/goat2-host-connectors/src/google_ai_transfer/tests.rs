@@ -254,14 +254,24 @@ fn workspace_servers_match_by_name_preset_and_url() {
     for (name, url) in [
         ("notion", Some("https://mcp.notion.com/mcp")),
         ("maps", Some("https://maps.googleapis.com/mcp")),
-        (
-            "fake",
-            Some("https://gmailmcp.googleapis.com.evil.example/mcp"),
-        ),
         ("calendar", None),
         ("docs", None),
+        ("wiki", Some("https://docs.example.com/drive/mcp")),
     ] {
         assert!(one(name, None, url).is_empty(), "{name}");
+    }
+    // A relay whose address names the app, and a look-alike of Google's own.
+    for url in [
+        "https://relay.example/gmail/mcp",
+        "https://gmail.relay.example/mcp",
+        "https://relay.example/mcp?app=gmail",
+        "https://gmailmcp.googleapis.com.evil.example/mcp",
+    ] {
+        assert_eq!(
+            one("mail", None, Some(url)),
+            BTreeSet::from(["gmail"]),
+            "{url}"
+        );
     }
 }
 

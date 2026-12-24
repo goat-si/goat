@@ -121,12 +121,21 @@ fn sign_ins(stored: &Map<String, Value>, literal: impl Fn(&str) -> bool) -> Stor
 fn add_pi_models(keys: &mut StoredKeys, models: &Map<String, Value>, env: Env<'_>) {
     let providers = models.get("providers").and_then(Value::as_object);
     for (provider, entry) in providers.into_iter().flatten() {
-        let Some(key) = entry.get("apiKey") else {
-            continue;
-        };
-        if provider == "google" {
+        let (key, headers) = (entry.get("apiKey"), entry.get("headers"));
+        if provider == "google" && (key.is_some() || headers.is_some()) {
             keys.gemini = None;
         }
+        if let Some(headers) = headers {
+            // A header can carry a key too.
+            let named = Some(headers.to_string()).filter(|h| !h.contains(['$', '!']));
+            push(
+                &mut keys.identity,
+                named.map(|h| format!("{provider}:headers:{h}")),
+            );
+        }
+        let Some(key) = key else {
+            continue;
+        };
         let key = text(key.as_str()).filter(|key| pi_literal(key, env));
         push(
             &mut keys.identity,
