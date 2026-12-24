@@ -24,12 +24,9 @@ Follow-up to #7249, lane S. Base: 66c4f93c040 on feat/desktop-parity-finish. Own
 | Skills & MCP | The page scrolls to the window's edge; its top space is inside the scroll area. |
 | Memory labels | Section labels are in sentence case. |
 | Inbox while loading | No number until the host has answered. Its rows also stand while the Inbox's own code loads, where the sidebar was blank before (`inbox/InboxSidebarLoading.tsx`). |
+| Fleet while loading | The title, the tabs, the band and the loading rows stand while Fleet's own code loads (`fleet/FleetScreenPending.tsx`). |
 | Delete dialog | A caller can name the confirming button (`confirmLabel`). Deleting a thread or a bot's task says "Delete". |
 | Korean back button | "(으)로" is settled by the page's name (`i18n/koreanParticles.ts`). Other messages with both forms are unchanged. |
-
-## Open for the owner
-
-- "Sign in needed" has a red dot in the first run and a blue one in Providers. `DESIGN.md` says red, `providers/view.ts` uses blue on purpose since #4258. Both stay as they are until the owner decides.
 
 ## Guards
 
@@ -39,5 +36,5 @@ Follow-up to #7249, lane S. Base: 66c4f93c040 on feat/desktop-parity-finish. Own
 - `apps/web/src/appearance/cornerSurfaces.browser.test.tsx` and `settings/settingsCorners.browser.test.tsx` compare sharp, normal and soft corners.
 - `apps/web/src/appearance/scrollbarContrast.browser.test.tsx` measures scroll bar thumbs and placeholders at four brightness steps and in forced colours.
 - `apps/web/src/sidebar/sidebarResizeScrollbar.browser.test.tsx` drags at the scroll bar and at the handle.
-- `ConfirmDialogHost.browser.test.tsx`, `onboarding/welcomeShell.browser.test.tsx` and `inbox/inboxLoading.browser.test.tsx` in `apps/web/src` cover the delete button, the first run and the loading Inbox.
+- `ConfirmDialogHost.browser.test.tsx`, `onboarding/welcomeShell.browser.test.tsx` `inbox/inboxLoading.browser.test.tsx` and `fleet/fleetLoading.browser.test.tsx` in `apps/web/src` cover the delete button, the first run and the loading Inbox and Fleet.
 - `apps/web/src/panelAnimations.browser.test.tsx` checks the docked panel's motion for threads and bot chats.

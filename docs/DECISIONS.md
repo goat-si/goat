@@ -279,3 +279,10 @@ Newest at the bottom.
 - **Unread is the blue dot, needs you is the amber dot** (owner, 2026-12-24; [DESIGN.md](../DESIGN.md) §2.2 and §4.3,
   landed with #7249, 66126efff4). This replaces the "one blue dot" rule under 2026-11-28 **Color** above.
   `--signal-unread` marks unread work, `--signal-needs` marks what waits for a person, on desktop, web, iOS and Android.
+
+## 2026-12-25
+
+- **Needs sign-in is the amber dot** (owner, 2026-12-25; [DESIGN.md](../DESIGN.md) §1.2). A provider or an account that
+  waits for a sign-in uses `--signal-needs`, the colour of "needs you", everywhere in the web app. It was red in the first
+  run and blue in Providers. It stays a step to do and no failure (#4258). Needs repair stays red, and a sign-in or an
+  install that is running stays blue. "Not installed" was not part of this decision.

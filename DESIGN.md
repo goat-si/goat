@@ -50,7 +50,7 @@ Never alter the control arrangement, keyboard shortcuts, or host behavior of exi
 ### 1.2 Seven Core Principles
 
 1. **Pure Monochrome Ink Primaries (`FE-COLOR-RESTRAINT-01`, `INV-01`):** Every primary interactive control (send button, primary CTA, active row, active tab/segment, toolbar icon, inline visualize control) uses pure theme-neutral ink (`--fg-primary` / `--fg-on-primary` or neutral tonal steps). Chromatic hue is permitted **only** for:
-   - Live signals: Needs-you (`--signal-needs`, amber on desktop, web, iOS and Android), Unread (`--signal-unread`, `§2.2`) and Needs sign-in / Needs repair / Destructive (`--signal-danger`, `§2.2`). Failed and done thread states remain neutral ink/grey, never red/green.
+   - Live signals: Needs-you and Needs sign-in (`--signal-needs`, amber on desktop, web, iOS and Android), Unread (`--signal-unread`, `§2.2`) and Needs repair / Destructive (`--signal-danger`, `§2.2`). Failed and done thread states remain neutral ink/grey, never red/green.
    - Keyboard focus rings (`--goat2-focus-ring`) and prose hyperlinks (`--fg-link`).
    - Bot face avatars (`@goat2/bot-face`), real provider marks (`@goat2/provider-icons`), syntax/diff/chart data series (`--chart-1..6`), and explicit semantic telemetry/status badges (`--signal-success` / `--signal-warning` in Fleet machine health and explicit warning/success badges, plus `--signal-warning` on the context usage ring and its meter close to compaction, owner 2026-12-24; never thread completion/failure dots).
    - The Settings frame and bar for another machine (`--settings-scope-remote-rim`, `--settings-scope-remote-surface`, mixed from `--signal-warning`, §6.2; owner 2026-12-22). Controls inside the frame stay neutral.
