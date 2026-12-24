@@ -37,6 +37,7 @@ On `2f41e39615`, Mac Studio, unless another commit is named.
 - **Clean `swift build --build-tests`:** 0 warnings.
 - **Full `swift test`:** 6,710 XCTest tests, 92 skipped, 0 failures, and 904 Swift Testing tests, 0 failures. The three known hanging AppKit link tests in `Build26NewTaskListInboxTests` were left out.
 - **iOS Simulator (iPhone, iOS 27.3):** compiles, and 276 tests in the picker, draft, shell and feed suites passed with 3 skipped. The compiler printed one warning, in `Build25SlowNetRenderTests.swift`, which this lane did not change.
+- **iOS Simulator (iPad, iOS 27.3):** the test that switches Light and Dark with the Settings list on screen and checks the colour of every row passed 10 of 10 runs.
 - **Reader tests under CPU load, on `00ae6f5e90`:** two tests, 30 runs each, 60 of 60 passed. NOT RUN: this loop again on the final code. The normal suite above includes both tests.
 - **Catalog:** 0 keys dropped, 0 empty values, and every new key has nine languages.
 - **Scripts:** `check-native-mobile-ratchets.ts --ios` passed, `check-discipline.ts` 0 findings.
@@ -47,7 +48,7 @@ On `2f41e39615`, Mac Studio, unless another commit is named.
 
 ## Open gaps
 
-1. **iPad Settings colours.** The device test saw two rows stay white after one of two switches from Light to Dark on iOS 27.0. The old code did not show it on iOS 27.3, so the fix is a precaution without a failing test. Switch a few times on the iPad with iOS 27.0.
+1. **iPad Settings colours.** The device test saw two rows stay white after one of two switches from Light to Dark on iOS 27.0. The old code did not show it on iOS 27.3, so the fix is a precaution. Its test passes, but it was never seen to fail. Switch a few times on the iPad with iOS 27.0.
 2. **Dictation into a draft for another bot** is refused when the person leaves the chat before the words are ready. It was so before this lane.
 3. **English in the picker.** Step names such as High, and values such as Full access, are still English.
 4. **Small tab labels.** In a 280 pt list, German, French and Portuguese labels shrink, to about two thirds at the smallest.
