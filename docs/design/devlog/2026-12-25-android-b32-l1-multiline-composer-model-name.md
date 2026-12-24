@@ -49,9 +49,8 @@ Baseline: `origin/goat2` at `e7168acd8a` (2026-12-25). The new tests ran on the 
 NOT RUN: an emulator or a phone, TalkBack itself, a live computer, and a review of `f706a13d2e` (the effort whole or left out).
 
 ## Open Gaps
-- (P2, older than this branch) `LiveGoatCoreClientReconnect.kt:657` at `f706a13d2e` calls `toList()` on the entries of a
-  `ConcurrentHashMap`. When the only computer is removed at that moment, it throws in a background job. A test run showed it. By reading
-  the code, the app can meet it too. Next step: iterate the map directly, with a test, in a change of its own.
+- (P2, older than this branch) Closed while joining Beta .32: copying a shared list threw when its only entry went away at that moment, in
+  `LiveGoatCoreClientReconnect.kt` and elsewhere. See [the release entry](./2026-12-25-android-beta32-ship.md).
 - (P3) In Bot Chat and New Task the capsule can follow a wrapping line one frame late when the draft comes back late. The old code did
   too. Next step: read the field's own text, as the Thread does.
 - (P3) A phone that is turned during dictation in a thread can keep the tall composer for a text that fits, until the text is edited.

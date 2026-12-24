@@ -11,10 +11,14 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import si.goat.mobile.core.auth.ConnectionRouteKind
+import si.goat.mobile.core.rpc.UnboundGoatCoreClient
 import si.goat.mobile.core.transport.LiveGoatCoreClientReconnect
 import si.goat.mobile.core.transport.PersistedPairedHost
+import si.goat.mobile.features.liveview.overlay.RustProjectedThreadBoardBinding
+import si.goat.mobile.features.liveview.overlay.Wave11FRemoteTarget
+import si.goat.mobile.features.threads.board.ThreadBoardViewModel
 
-/** The only machine is removed while a background job copies the list of machines. */
+/** The only machine, or the only open board, goes away while a background job copies the list. */
 class Beta32SharedCollectionCopyTest {
     /** Says that it holds one element, and has none left when it is read. */
     private class LastElementGone<T> : AbstractMutableSet<T>() {
@@ -40,13 +44,32 @@ class Beta32SharedCollectionCopyTest {
         assertEquals(setOf("a", "b"), copy.toSet())
     }
 
+    @Test fun aBoardThatClosesDuringAReloadDoesNotThrow() {
+        val errors = CopyOnWriteArrayList<Throwable>()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined + CoroutineExceptionHandler { _, e -> errors += e })
+        val target = Wave11FRemoteTarget("mac", "t1", null, null, null)
+        val board = RustProjectedThreadBoardBinding("brd", UnboundGoatCoreClient(), target)
+        // The set of open boards: it still counts one when the last of them is gone.
+        val closing = object : ConcurrentHashMap<ThreadBoardViewModel, Boolean>() { override val size: Int get() = 1 }
+        field(board, "connectedViewModels").set(board, closing.keySet(true))
+        @Suppress("UNCHECKED_CAST")
+        (field(board, "activeScopes").get(board) as MutableSet<CoroutineScope>).add(scope)
+        try {
+            board.client.reload("brd")
+            assertEquals(emptyList<Throwable>(), errors)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    private fun field(owner: Any, name: String) = owner.javaClass.getDeclaredField(name).apply { isAccessible = true }
+
     @Test fun theKeepaliveJobSurvivesTheRemovalOfTheOnlyMachine() {
         val errors = CopyOnWriteArrayList<Throwable>()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined + CoroutineExceptionHandler { _, e -> errors += e })
         val host = PersistedPairedHost("a", "A", "a", "", "", emptyList(), emptyList(), ConnectionRouteKind.PEN_RELAY)
         val reconnect = LiveGoatCoreClientReconnect(scope, { host }, { listOf(host) }, { true }, { false }, {})
-        LiveGoatCoreClientReconnect::class.java.getDeclaredField("socketMonitors").apply { isAccessible = true }
-            .set(reconnect, LastEntryGoneMap())
+        field(reconnect, "socketMonitors").set(reconnect, LastEntryGoneMap())
         try {
             reconnect.registerKeepaliveMonitor(
                 LiveGoatCoreClientReconnect.SocketMonitor(
