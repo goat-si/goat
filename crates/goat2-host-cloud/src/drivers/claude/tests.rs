@@ -253,10 +253,19 @@ async fn a_message_that_fails_is_told_in_goats_own_words() {
     // It may have been sent before the connection was lost.
     let lost = says("socket hang up").send().await;
     assert!(unknown_outcome(&lost), "{lost:?}");
-    for does in ["exit 0", "echo oops >&2; exit 1"] {
+    for does in [
+        "exit 0",
+        "echo oops >&2; exit 1",
+        // Words of a known reason in a warning say nothing about the message.
+        "echo 'warning: policy file not found, sign-in cached' >&2; echo 'socket hang up' >&2; exit 1",
+    ] {
         let silent = lab(&format!("cat > /dev/null; {does}")).send().await;
         assert!(unknown_outcome(&silent), "{does}: {silent:?}");
     }
+    let forbidden = says("Cloud sessions are disabled by your organization'\\''s policy. Contact")
+        .send()
+        .await;
+    assert!(refused(forbidden).contains("organization"));
     let old = lab("cat > /dev/null; echo \"error: unknown option '--cloud=x'\" >&2; exit 1");
     assert!(refused(old.send().await).contains("Update it"));
 }

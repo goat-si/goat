@@ -37,6 +37,7 @@ const RULE: CloudAccountRule = CloudAccountRule {
 const READ_ONLY: &str = "read-only";
 const READ_ONLY_NOTE: &str = "This session runs without a saved Codex environment, so it can read the repository and not change files.";
 const NOT_FOLLOWED: &str = "GOAT no longer follows this session, so its state is not known here. Look at it on the provider's page.";
+const UNSURE: &str = "It is not known whether the last message arrived. Codex may work on it. Look at the session on the provider's page before you send it again.";
 /// Time kept for the answer after a stop that was not confirmed.
 const ANSWER: Duration = Duration::from_secs(2);
 
@@ -105,7 +106,7 @@ fn update(seen: Seen, read_only: bool) -> SessionUpdate {
             message: Some("Codex reported that the turn failed.".into()),
             ..SessionUpdate::default()
         },
-        Some(End::Lost | End::NotStarted(_)) => not_reported(NOT_FOLLOWED),
+        Some(End::Lost | End::Busy | End::NotStarted(_)) => not_reported(NOT_FOLLOWED),
     }
 }
 
@@ -167,11 +168,7 @@ async fn send(
         return Err(DriverError::WouldWake);
     }
     let id = session_id(known)?;
-    let reserved = follow::reserve(&call.account_id, id).ok_or_else(|| {
-        DriverError::Refused(
-            "The session still works on its last message. Wait for it or stop it first.".into(),
-        )
-    })?;
+    let reserved = follow::reserve(&call.account_id, id).ok_or_else(|| follow::busy())?;
     let args = [
         "exec",
         "resume",
@@ -182,61 +179,57 @@ async fn send(
         "-",
     ];
     let folder = Scratch::new().map_err(|_| cli::not_prepared())?;
-    follow::start(Start {
+    let sent = follow::start(Start {
         command: cli::codex(&call.target, &args.map(str::to_owned), folder.path())?,
         input: text.to_owned(),
         folder,
         account: call.account_id.clone(),
         reserved: Some(reserved),
-    })
-    .await?;
-    Ok(update(Seen::default(), is_read_only(known)))
+    });
+    match sent.await {
+        Ok(_) => Ok(update(Seen::default(), is_read_only(known))),
+        // An error would leave the session as it was, although a new turn may run.
+        Err(DriverError::Unconfirmed(_)) => Ok(not_reported(UNSURE)),
+        Err(error) => Err(error),
+    }
 }
 
 fn is_read_only(known: &SessionRow) -> bool {
     known.stream_position.as_deref() == Some(READ_ONLY)
 }
 
+/// Answers without an error only when the session's last known turn is over.
 async fn stop(call: &DriverCall<'_>, known: &SessionRow) -> Result<SessionUpdate, DriverError> {
-    if !cfg!(unix) {
-        return Err(DriverError::Refused(
-            "GOAT cannot stop a Codex session from this system. Stop it on the provider's page."
-                .into(),
-        ));
-    }
     let id = session_id(known)?;
-    let unchanged = || {
-        if known.state.lifecycle == CloudAgentLifecycle::Sleeping {
-            Ok(SessionUpdate {
-                message: known.state.message.clone(),
-                ..SessionUpdate::default()
-            })
-        } else {
-            Err(DriverError::Refused(
-                "GOAT no longer follows this session, so it cannot stop it. Stop it on the provider's page.".into(),
-            ))
-        }
-    };
+    let refused = |why: &str| Err(DriverError::Refused(why.to_owned()));
+    let unconfirmed = |why: &str| Err(DriverError::Unconfirmed(why.to_owned()));
     let Some(turn) = follow::turn(&call.account_id, id) else {
-        if follow::is_reserved(&call.account_id, id) {
-            return Err(DriverError::Unconfirmed(
-                "A message to this session is just being sent. The session can be stopped again."
-                    .into(),
-            ));
-        }
-        return unchanged();
+        return if follow::is_reserved(&call.account_id, id) {
+            unconfirmed(
+                "A message to this session is just being sent. The session can be stopped again.",
+            )
+        } else {
+            refused(
+                "GOAT follows no turn of this session, so it stopped nothing. If one runs, stop it on the provider's page.",
+            )
+        };
     };
     if turn.now().end.is_none() && turn.stop(call.deadline - ANSWER).await.is_none() {
-        return Err(DriverError::Unconfirmed(
-            "Codex has not confirmed the stop yet. The session can be stopped again.".into(),
-        ));
+        return unconfirmed(
+            "Codex has not confirmed the stop yet. The session can be stopped again.",
+        );
     }
     let seen = turn.now();
     match seen.end {
-        // The message was refused before a turn began, so the session is as it was.
-        Some(End::NotStarted(DriverError::Refused(_) | DriverError::AccessRefused(_))) => {
-            unchanged()
+        Some(End::NotStarted(_)) => {
+            refused("The last message was not started, so there was nothing to stop.")
         }
+        Some(End::Busy) => refused(
+            "This session works on a message GOAT does not follow, so GOAT cannot stop it. Stop it on the provider's page.",
+        ),
+        Some(End::Lost) => unconfirmed(
+            "It is not known whether the turn still runs. Look at the session on the provider's page and stop it there.",
+        ),
         _ => Ok(update(seen, is_read_only(known))),
     }
 }

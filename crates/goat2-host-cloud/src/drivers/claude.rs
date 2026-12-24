@@ -150,22 +150,24 @@ struct Sent {
     error: String,
 }
 
-/// Why a message was not queued, in words of GOAT. Only known reasons mean that nothing was sent.
+/// Why a message was not queued, in words of GOAT. Only the program's own whole sentences mean that nothing was sent.
 fn not_sent(error: &str) -> DriverError {
     let has = |part: &str| error.contains(part);
     let refused = |message: &str| DriverError::Refused(message.to_owned());
-    if has("sign-in") || has("auth login") {
+    if has("Cloud sessions need a claude.ai sign-in") {
         DriverError::AccessRefused(
             "Claude is not signed in to a claude.ai account here. Sign the account in and try again."
                 .into(),
         )
-    } else if has("is archived") {
+    } else if has("is archived and cannot accept new messages") {
         refused("The session is archived and takes no messages. Start a new one.")
-    } else if has("not found") {
+    } else if has("Session not found: ") {
         refused("The account cannot reach this session.")
-    } else if has("policy") {
+    } else if has("Cloud sessions are disabled by your organization's policy")
+        || has("Couldn't verify your organization's policy for cloud sessions")
+    {
         refused("The account's organization does not allow cloud sessions, or could not be asked.")
-    } else if has("unknown option") {
+    } else if has("error: unknown option") {
         refused("This version of Claude Code cannot send messages to cloud sessions. Update it.")
     } else {
         DriverError::Unconfirmed("Claude Code did not say whether the message was sent.".into())

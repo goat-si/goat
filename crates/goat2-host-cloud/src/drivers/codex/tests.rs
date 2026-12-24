@@ -76,9 +76,24 @@ impl Lab {
         let message = json!({ "kind": "send", "text": "And this", "allowWake": true });
         self.control(CloudWakePolicy::AllowWake, message).await
     }
+    /// A stop answers with an error, and a read does not claim to know the state.
+    async fn not_stopped(&self, case: &str) {
+        let stopped = self.stop().await;
+        assert!(stopped.is_err(), "{case}: {stopped:?}");
+        let read = self.read(&L::Sleeping).await.unwrap();
+        assert_eq!(
+            read.lifecycle,
+            Some(L::Unknown("not_reported".into())),
+            "{case}"
+        );
+    }
     async fn stop(&self) -> Result<SessionUpdate, DriverError> {
-        let stop = json!({ "kind": "stop" });
-        self.control(CloudWakePolicy::ReadOnlyCached, stop).await
+        self.stop_from(&L::Sleeping).await
+    }
+    async fn stop_from(&self, stored: &L) -> Result<SessionUpdate, DriverError> {
+        let stop = serde_json::from_value(json!({ "kind": "stop" })).unwrap();
+        let call = self.call(CloudWakePolicy::ReadOnlyCached);
+        CodexCloud.control(&call, &self.row(stored), &stop).await
     }
     fn runs(&self) -> usize {
         self.kit.log("runs").lines().count()
@@ -158,7 +173,7 @@ says 'All done'; echo '{"type":"turn.completed"}'"#,
 
 #[tokio::test]
 async fn a_saved_environment_is_passed_on() {
-    let lab = lab("started; works; forever");
+    let lab = lab("trap 'exit 1' INT; started; works; forever");
     let started = lab.spawn(json!({ "vmPreset": "env_abc-1" })).await.unwrap();
     assert_eq!((started.message, started.stream_position), (None, None));
     assert!(
@@ -262,13 +277,60 @@ async fn a_program_that_fails_after_the_interrupt_was_not_stopped() {
             "trap \"$(cat <<'E'\n{says}; exit 1\nE\n)\" INT; started; works; forever"
         ));
         lab.spawn(json!({})).await.unwrap();
-        let stopped = lab.stop().await.unwrap();
-        assert_eq!(
-            stopped.lifecycle,
-            Some(L::Unknown("not_reported".into())),
-            "{says}"
-        );
+        lab.not_stopped(says).await;
     }
+}
+
+/// The turn before the message is over. Its state would hide a new turn that runs and costs money.
+#[tokio::test]
+async fn after_a_message_with_an_unclear_end_nothing_counts_as_stopped() {
+    let busy = "echo 'Error: remote thread already has an active turn' >&2; exit 1";
+    for (does, is_sent) in [
+        ("echo 'Error: connection lost' >&2; exit 1", true),
+        ("started; kill -KILL $$", true),
+        (busy, false),
+    ] {
+        for with_turn_before in [false, true] {
+            let lab = lab(&format!(
+                r#"[ -e "$log/first" ] || {{ : > "$log/first"; started; works; says Done; echo '{{"type":"turn.completed"}}'; exit; }}
+{does}"#
+            ));
+            if with_turn_before {
+                lab.spawn(json!({})).await.unwrap();
+                assert_eq!(lab.ended().await.lifecycle, Some(L::Sleeping));
+            } else {
+                lab.kit.note("first");
+            }
+            let sent = lab.send().await;
+            if is_sent {
+                let sent = sent.unwrap();
+                assert_eq!(sent.lifecycle, Some(L::Unknown("not_reported".into())));
+                assert_eq!(sent.message.as_deref(), Some(UNSURE));
+            } else {
+                assert!(refused(sent).contains("was not sent"));
+            }
+            lab.not_stopped(does).await;
+        }
+    }
+}
+
+/// After a restart only the stored state is left, and it may be older than the last message.
+#[tokio::test]
+async fn a_stop_without_a_followed_turn_claims_nothing() {
+    let lab = lab("exit 1");
+    for stored in [L::Sleeping, L::Running] {
+        let stopped = lab.stop_from(&stored).await;
+        assert!(refused(stopped).contains("stopped nothing"));
+    }
+    assert_eq!(lab.runs(), 0);
+}
+
+/// What the program said last is not known, so it may have been a lost connection.
+#[tokio::test]
+async fn an_error_output_that_does_not_end_is_no_clean_stop() {
+    let lab = lab("trap 'exit 1' INT; sleep 15 > /dev/null & started; works; forever");
+    lab.spawn(json!({})).await.unwrap();
+    lab.not_stopped("a helper holds it").await;
 }
 
 /// A helper can hold the output open after its program is gone.

@@ -99,9 +99,12 @@ pub(super) enum End {
     /// The program ended by itself after an interrupt and reported no trouble.
     Interrupted,
     Failed,
-    /// The program is gone and did not say how the turn ended. It may still run at the provider.
+    /// The program is gone and did not say how the turn ended, or whether a message began one. It may still run at the
+    /// provider.
     Lost,
-    /// The program ended before the turn began.
+    /// The message was refused because another turn of the session runs, which GOAT does not follow.
+    Busy,
+    /// The program ended before the turn began, and nothing was started.
     NotStarted(DriverError),
 }
 
@@ -144,12 +147,12 @@ pub(super) fn turn(account: &str, session: &str) -> Option<Arc<Turn>> {
     pending.or_else(|| table.turns.get(&key)).cloned()
 }
 
-fn remember(account: &str, session: &str, turn: Arc<Turn>) {
+fn remember(key: Key, turn: Arc<Turn>) {
     let mut table = table();
     if table.turns.len() >= MAX_TURNS {
         table.turns.retain(|_, turn| turn.now().end.is_none());
     }
-    table.turns.insert(key(account, session), turn);
+    table.turns.insert(key, turn);
 }
 
 /// Interrupts the turn unless its caller got the answer.
@@ -236,8 +239,11 @@ pub(super) async fn start(start: Start) -> Result<String, DriverError> {
     };
     let lost = || DriverError::Unconfirmed("Codex ended without an answer.".into());
     let first = (seen.wait_for(known).await).map_err(|_| lost())?.clone();
-    if let Some(End::NotStarted(error)) = first.end {
-        return Err(error);
+    match first.end {
+        Some(End::NotStarted(error)) => return Err(error),
+        Some(End::Busy) => return Err(busy()),
+        Some(End::Lost) if is_message && !first.works => return Err(lost()),
+        _ => {}
     }
     let session = first.session.ok_or_else(lost)?;
     caller.0 = None;
@@ -277,7 +283,8 @@ struct Program {
 impl Program {
     /// Returns whether the program was waited for.
     async fn follow(mut self, mut stdout: ChildStdout, stderr: ChildStderr) -> bool {
-        let errors = tokio::spawn(read_errors(stderr));
+        let errors = Arc::new(Mutex::new(StderrTail::default()));
+        let read_errors = tokio::spawn(read_errors(stderr, Arc::clone(&errors)));
         let (mut line, mut buffer) = (Vec::new(), vec![0; 16 * 1024]);
         let mut too_long = false;
         let (mut status, mut until) = (None, None);
@@ -335,9 +342,9 @@ impl Program {
                 .and_then(Result::ok),
         };
         // A helper that holds the output open must not keep the turn from ending.
-        let errors = tokio::time::timeout(DRAIN, errors).await;
-        let errors = errors.ok().and_then(Result::ok).unwrap_or_default();
-        self.ended(status.and_then(|status| status.code()), &errors);
+        let whole = matches!(tokio::time::timeout(DRAIN, read_errors).await, Ok(Ok(())));
+        let errors = errors.lock().unwrap_or_else(PoisonError::into_inner).text();
+        self.ended(status.and_then(|status| status.code()), &errors, whole);
         status.is_some()
     }
 
@@ -368,14 +375,15 @@ impl Program {
         };
         match event.kind.as_str() {
             "thread.started" => {
-                self.say.send_modify(|seen| seen.session = event.thread_id);
-                if self.reserved.is_none() {
-                    self.remember();
+                // In the table first, so whoever learns the id finds the turn.
+                if let (None, Some(session)) = (&self.reserved, &event.thread_id) {
+                    remember(key(&self.account, session), Arc::clone(&self.turn));
                 }
+                self.say.send_modify(|seen| seen.session = event.thread_id);
             }
             "turn.started" => {
+                self.replace_last();
                 self.say.send_modify(|seen| seen.works = true);
-                self.remember();
                 self.reserved = None;
             }
             "item.completed" => {
@@ -394,11 +402,10 @@ impl Program {
         }
     }
 
-    /// Makes the turn the one of its session.
-    fn remember(&self) {
-        let session = self.say.borrow().session.clone();
-        if let Some(session) = session {
-            remember(&self.account, &session, Arc::clone(&self.turn));
+    /// Makes a message's turn the one of its session, so the turn before it answers nothing any more.
+    fn replace_last(&self) {
+        if let Some(reserved) = &self.reserved {
+            remember(reserved.0.clone(), Arc::clone(&self.turn));
         }
     }
 
@@ -408,39 +415,58 @@ impl Program {
         });
     }
 
-    fn ended(&self, code: Option<i32>, errors: &str) {
+    /// whole: the error output was read to its end.
+    fn ended(&self, code: Option<i32>, errors: &str, whole: bool) {
         let seen = self.say.borrow().clone();
         let began = seen.works || (seen.session.is_some() && self.reserved.is_none());
         // A clean interrupt leaves nothing but the note about the standard input.
-        let quiet = (errors.lines()).all(|line| {
-            line.trim().is_empty() || line.starts_with("Reading additional input from stdin")
-        });
-        self.end(if !began {
-            End::NotStarted(refusal(errors))
+        let quiet = whole
+            && (errors.lines()).all(|line| {
+                line.trim().is_empty() || line.starts_with("Reading additional input from stdin")
+            });
+        let end = if !began {
+            match refusal(errors) {
+                None => End::Busy,
+                // A message may have arrived. Without this the turn before it would speak for the session.
+                Some(DriverError::Unconfirmed(_)) if self.reserved.is_some() => End::Lost,
+                Some(error) => End::NotStarted(error),
+            }
         } else if self.interrupted && !self.trouble && quiet && matches!(code, Some(0 | 1)) {
             End::Interrupted
         } else {
             End::Lost
-        });
+        };
+        if matches!(end, End::Busy | End::Lost) {
+            self.replace_last();
+        }
+        self.end(end);
     }
 }
 
-async fn read_errors(mut from: ChildStderr) -> String {
-    let (mut tail, mut buffer) = (StderrTail::default(), [0; 4096]);
+/// Reads into tail, so what came is there also when the end does not come.
+async fn read_errors(mut from: ChildStderr, tail: Arc<Mutex<StderrTail>>) {
+    let mut buffer = [0; 4096];
     while let Ok(count @ 1..) = from.read(&mut buffer).await {
+        let mut tail = tail.lock().unwrap_or_else(PoisonError::into_inner);
         tail.push(&buffer[..count]);
     }
-    tail.text()
+}
+
+pub(super) fn busy() -> DriverError {
+    DriverError::Refused(
+        "The session still works on a message, so this one was not sent. Wait for it or stop it first.".into(),
+    )
 }
 
 /// Why a program ended before its turn. Its own words can hold paths and addresses, so only known ones are told, in other
-/// words. A start that ended for an unknown reason may have reached the provider.
-fn refusal(errors: &str) -> DriverError {
+/// words. A start that ended for an unknown reason may have reached the provider. None: another turn of the session runs.
+fn refusal(errors: &str) -> Option<DriverError> {
     let has = |parts: &[&str]| parts.iter().any(|part| errors.contains(part));
     let refused = |message: &str| DriverError::Refused(message.to_owned());
     if has(&["already has an active turn"]) {
-        refused("The session still works on its last message. Wait for it or stop it first.")
-    } else if has(&["outcome may be unknown"]) {
+        return None;
+    }
+    Some(if has(&["outcome may be unknown"]) {
         DriverError::Unconfirmed(
             "Codex Cloud did not confirm the start. A saved environment that does not exist is one reason.".into(),
         )
@@ -460,5 +486,5 @@ fn refusal(errors: &str) -> DriverError {
         refused("This version of Codex cannot run cloud sessions. Update it.")
     } else {
         DriverError::Unconfirmed("Codex ended before it confirmed the start.".into())
-    }
+    })
 }
