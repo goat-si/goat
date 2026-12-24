@@ -674,7 +674,8 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
             onThreadComposerSectionComposeForTests = { section += 1 }
             onThreadComposerBarComposeForTests = { bar += 1 }
             repeat(50) { step ->
-                Thread.sleep(2) // The view model reads the real clock.
+                val last = System.currentTimeMillis()
+                while (System.currentTimeMillis() == last) Thread.onSpinWait() // The view model reads the real clock.
                 client.streaming.value += "word "
                 ThreadOpenStore.confirmed(key, 1_000L + step)
                 client.thread.value = client.thread.value!!.let { it.copy(items = listOf(tool(step)) + it.items, unreadBelowCount = step) }
