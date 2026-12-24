@@ -71,13 +71,13 @@ struct UsageTokensPane: View {
                                         if let totals = machine.totals {
                                             Text(viewModel.metric == .tokens
                                                 ? UsageFormatting.formatUsd(totals.costUsd)
-                                                : "\(UsageFormatting.formatTokens(totals.totalTokens)) tokens")
+                                                : GoatL10n.sourceText("\(UsageFormatting.formatTokens(totals.totalTokens)) tokens"))
                                                 .font(GoatTokens.Typography.caption)
                                                 .foregroundStyle(palette.foregroundMuted.color)
                                         } else {
                                             Text(machine.status == .unsupported
-                                                ? "Runs an older build that doesn't share its usage"
-                                                : "Didn't answer: it may be offline or asleep")
+                                                ? GoatL10n.sourceText("Runs an older build that doesn't share its usage")
+                                                : GoatL10n.sourceText("Didn't answer: it may be offline or asleep"))
                                                 .font(GoatTokens.Typography.caption)
                                                 .foregroundStyle(palette.foregroundMuted.color)
                                         }
@@ -98,10 +98,10 @@ struct UsageTokensPane: View {
                             }
                             .buttonStyle(.plain)
                             .listRowBackground(palette.card.color)
-                            .accessibilityLabel("Show usage of: \(machine.name.isEmpty ? machine.id : machine.name)")
+                            .accessibilityLabel(GoatL10n.sourceText("Show usage of: \(machine.name.isEmpty ? machine.id : machine.name)"))
                         }
                     } header: {
-                        Text("By machine")
+                        Text(GoatL10n.sourceText("By machine"))
                             .font(.footnote.weight(.medium))
                             .foregroundStyle(palette.foregroundMuted.color)
                             .textCase(nil)
@@ -144,12 +144,12 @@ struct UsageTokensPane: View {
         // RN UsageRouteScreen.tsx:582-610: Range flex-1 + Metric w-36 side-by-side on iOS.
         HStack(alignment: .center, spacing: 12) {
             if viewModel.showsLiveThreadSnapshots {
-                Text("Live thread snapshots")
+                Text(GoatL10n.sourceText("Live thread snapshots"))
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
-                Picker("Range", selection: Binding(get: { viewModel.range }, set: { viewModel.selectRange($0) })) {
+                Picker(GoatL10n.sourceText("Range"), selection: Binding(get: { viewModel.range }, set: { viewModel.selectRange($0) })) {
                     ForEach(UsageRange.allCases) { range in
                         Text(range.shortLabel)
                             .tag(range)
@@ -157,17 +157,17 @@ struct UsageTokensPane: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                .accessibilityLabel("Range")
+                .accessibilityLabel(GoatL10n.sourceText("Range"))
             }
 
-            Picker("Metric", selection: Binding(get: { viewModel.metric }, set: { viewModel.selectMetric($0) })) {
+            Picker(GoatL10n.sourceText("Metric"), selection: Binding(get: { viewModel.metric }, set: { viewModel.selectMetric($0) })) {
                 ForEach(UsageChartMetric.allCases) { metric in
                     Text(metric.label).tag(metric)
                 }
             }
             .pickerStyle(.segmented)
             .frame(width: 144)
-            .accessibilityLabel("Metric")
+            .accessibilityLabel(GoatL10n.sourceText("Metric"))
         }
     }
 
@@ -177,15 +177,15 @@ struct UsageTokensPane: View {
             Section {
                 HStack(spacing: 8) {
                     GoatProviderGlyph(provider: "codex", size: 18)
-                    Text("ChatGPT shared usage")
+                    Text(GoatL10n.sourceText("ChatGPT shared usage"))
                         .foregroundStyle(palette.foreground.color)
                     Spacer()
-                    Button("Manage usage", action: onManageChatGPTUsage)
+                    Button(GoatL10n.sourceText("Manage usage"), action: onManageChatGPTUsage)
                 }
                 // Only the button opens ChatGPT; a tap on the label does nothing (ChatGptUsageSummary.tsx:27-44).
                 .buttonStyle(.settingsRowAction)
                 .listRowBackground(palette.card.color)
-                Text("\(viewModel.chatGPTUsageAccounts.joined(separator: ", ")). Open ChatGPT with the account you connected.")
+                Text(GoatL10n.sourceText("\(viewModel.chatGPTUsageAccounts.joined(separator: ", ")). Open ChatGPT with the account you connected."))
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .listRowBackground(palette.card.color)
@@ -193,7 +193,7 @@ struct UsageTokensPane: View {
         }
         if viewModel.selectedPeer == nil && !viewModel.snapshot.duplicateSources.isEmpty {
             Section {
-                Text("Counted once across environments sharing a transcript directory: \(viewModel.snapshot.duplicateSources.joined(separator: ", "))")
+                Text(GoatL10n.sourceText("Counted once across environments sharing a transcript directory: \(viewModel.snapshot.duplicateSources.joined(separator: ", "))"))
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .listRowBackground(palette.card.color)
@@ -235,18 +235,18 @@ struct UsageCostSection: View {
             Section {
                 let category = totals.categoryCost ?? UsageCategoryCost(unsplit: totals.costUsd)
                 if category.input > 0 || category.cacheRead > 0 || category.cacheWrite > 0 || category.output > 0 || category.unsplit >= 0.005 {
-                    costRows("By type", [
-                        ("Input", category.input),
+                    costRows(GoatL10n.sourceText("By type"), [
+                        (GoatL10n.sourceText("Input"), category.input),
                         (GoatL10n.string(.usageCacheRead, locale: effectiveLocale), category.cacheRead),
                         (GoatL10n.string(.usageCacheWrite, locale: effectiveLocale), category.cacheWrite),
-                        ("Output", category.output),
-                        ("Other", category.unsplit >= 0.005 ? category.unsplit : 0),
+                        (GoatL10n.sourceText("Output"), category.output),
+                        (GoatL10n.sourceText("Other"), category.unsplit >= 0.005 ? category.unsplit : 0),
                     ])
                         .listRowBackground(palette.card.color)
                 }
                 if let speed = totals.speedCost, speed.fast + speed.ultrafast > 0 {
-                    costRows("By speed", [("Standard", speed.standard), ("Fast", speed.fast), ("Ultrafast", speed.ultrafast)],
-                             aside: "\(UsageFormatting.formatUsd(speed.premium)) premium")
+                    costRows(GoatL10n.sourceText("By speed"), [(GoatL10n.sourceText("Standard"), speed.standard), (GoatL10n.sourceText("Fast"), speed.fast), (GoatL10n.sourceText("Ultrafast"), speed.ultrafast)],
+                             aside: GoatL10n.sourceText("\(UsageFormatting.formatUsd(speed.premium)) premium"))
                         .listRowBackground(palette.card.color)
                 }
             } header: {
@@ -342,8 +342,8 @@ struct UsageProvidersSection: View {
                                 }
                         }.frame(height: 4)
                         Text(viewModel.metric == .cost
-                            ? "\(UsageFormatting.formatPercent(share)) of cost · \(UsageFormatting.formatTokens(row.totalTokens)) tokens"
-                            : "\(UsageFormatting.formatPercent(share)) of tokens · \(UsageFormatting.formatUsd(row.costUsd))")
+                            ? GoatL10n.sourceText("\(UsageFormatting.formatPercent(share)) of cost · \(UsageFormatting.formatTokens(row.totalTokens)) tokens")
+                            : GoatL10n.sourceText("\(UsageFormatting.formatPercent(share)) of tokens · \(UsageFormatting.formatUsd(row.costUsd))"))
                             .font(GoatTokens.Typography.caption)
                             .foregroundStyle(palette.foregroundMuted.color)
                     }
@@ -351,7 +351,7 @@ struct UsageProvidersSection: View {
                     .listRowBackground(palette.card.color)
                 }
             } header: {
-                Text("Providers")
+                Text(GoatL10n.sourceText("Providers"))
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(palette.foregroundMuted.color)
                     .textCase(nil)
@@ -375,20 +375,20 @@ struct UsageTotalsSection: View {
             isSnapshot: viewModel.showsLiveThreadSnapshots, periodOnly: viewModel.periodOnlyModel != nil,
             isPast24Hours: viewModel.range == .oneDay) ?? ""
         let savingsDetail = totals.costUsd > 0
-            ? "\(String(format: "%.1f", totals.cacheSavingsUsd / totals.costUsd))x the raw cost"
-            : "vs full input rates"
+            ? GoatL10n.sourceText("\(String(format: "%.1f", totals.cacheSavingsUsd / totals.costUsd))x the raw cost")
+            : GoatL10n.sourceText("vs full input rates")
         Section {
             totalsGrid([
-                ("Processed tokens", UsageFormatting.formatTokens(totals.totalTokens), perPeriod),
+                (GoatL10n.sourceText("Processed tokens"), UsageFormatting.formatTokens(totals.totalTokens), perPeriod),
                 (GoatL10n.string(.usageCacheSavings, locale: effectiveLocale), UsageFormatting.formatUsd(totals.cacheSavingsUsd), savingsDetail),
-                (GoatL10n.string(.usageCachedInput, locale: effectiveLocale), UsageFormatting.formatTokens(totals.cachedInputTokens), "\(UsageFormatting.formatPercent(cachedShare)) of observed input"),
-                ("Uncached input", UsageFormatting.formatTokens(totals.uncachedInputTokens), "\(UsageFormatting.formatTokens(totals.cacheCreationTokens)) cache writes"),
-                ("Output", UsageFormatting.formatTokens(totals.outputTokens), "incl. \(UsageFormatting.formatTokens(totals.reasoningTokens)) reasoning"),
-                ("Unpriced", UsageFormatting.formatPercent(totals.unpricedShare), "of records, excluded from cost"),
+                (GoatL10n.string(.usageCachedInput, locale: effectiveLocale), UsageFormatting.formatTokens(totals.cachedInputTokens), GoatL10n.sourceText("\(UsageFormatting.formatPercent(cachedShare)) of observed input")),
+                (GoatL10n.sourceText("Uncached input"), UsageFormatting.formatTokens(totals.uncachedInputTokens), GoatL10n.sourceText("\(UsageFormatting.formatTokens(totals.cacheCreationTokens)) cache writes")),
+                (GoatL10n.sourceText("Output"), UsageFormatting.formatTokens(totals.outputTokens), GoatL10n.sourceText("incl. \(UsageFormatting.formatTokens(totals.reasoningTokens)) reasoning")),
+                (GoatL10n.sourceText("Unpriced"), UsageFormatting.formatPercent(totals.unpricedShare), GoatL10n.sourceText("of records, excluded from cost")),
             ])
             .listRowBackground(palette.card.color)
         } header: {
-            Text("Totals")
+            Text(GoatL10n.sourceText("Totals"))
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(palette.foregroundMuted.color)
                 .textCase(nil)
@@ -455,7 +455,7 @@ struct UsageModelsSection: View {
                     .listRowBackground(palette.card.color)
                 }
             } header: {
-                Text("By model")
+                Text(GoatL10n.sourceText("By model"))
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(palette.foregroundMuted.color)
                     .textCase(nil)
@@ -470,14 +470,14 @@ struct UsageModelsSection: View {
         let costShare = costTotal == 0 ? 0 : (model.costUsd ?? 0) / costTotal
         if viewModel.metric == .tokens {
             if model.costUsd == nil {
-                return "\(UsageFormatting.formatPercent(tokenShare)) of tokens · no known rates"
+                return GoatL10n.sourceText("\(UsageFormatting.formatPercent(tokenShare)) of tokens · no known rates")
             }
-            return "\(UsageFormatting.formatPercent(tokenShare)) of tokens · \(UsageFormatting.formatUsd(model.costUsd ?? 0))"
+            return GoatL10n.sourceText("\(UsageFormatting.formatPercent(tokenShare)) of tokens · \(UsageFormatting.formatUsd(model.costUsd ?? 0))")
         }
         if model.costUsd == nil {
-            return "no known rates · \(UsageFormatting.formatTokens(model.totalTokens)) tokens"
+            return GoatL10n.sourceText("no known rates · \(UsageFormatting.formatTokens(model.totalTokens)) tokens")
         }
-        return "\(UsageFormatting.formatPercent(costShare)) of cost · \(UsageFormatting.formatTokens(model.totalTokens)) tokens"
+        return GoatL10n.sourceText("\(UsageFormatting.formatPercent(costShare)) of cost · \(UsageFormatting.formatTokens(model.totalTokens)) tokens")
     }
 
     private func primary(_ model: UsageModelRow) -> String {
@@ -487,6 +487,6 @@ struct UsageModelsSection: View {
         if let cost = model.costUsd {
             return UsageFormatting.formatUsd(cost)
         }
-        return "Unpriced"
+        return GoatL10n.sourceText("Unpriced")
     }
 }

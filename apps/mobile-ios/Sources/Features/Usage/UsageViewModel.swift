@@ -142,20 +142,23 @@ public final class UsageViewModel {
     }
     public var showsCostBreakdown: Bool { mergedCostUsd > 0 }
 
+    /// The host that reads the usage of the other machines.
+    private var ledgerHostName: String { snapshot.fleetLedgerHost ?? GoatL10n.sourceText("The connected host") }
+
     public var tokensPhase: UsageTokensPhase {
         if let selectedPeer {
             if snapshot.peerLedgers[selectedPeer.id] != nil { return .content }
             let name = selectedPeer.name.isEmpty ? selectedPeer.id : selectedPeer.name
             switch snapshot.fleetLedgerStatus {
             case .unsupported:
-                return .message("\(snapshot.fleetLedgerHost ?? "The connected host") runs an older build that can't read other machines' usage. Update GOAT there to see it.")
-            case .loading: return .loading("Reading \(name)…")
-            case .failed: return .message("Couldn't read \(name)'s usage. Try again.")
+                return .message(GoatL10n.sourceText("\(ledgerHostName) runs an older build that can't read other machines' usage. Update GOAT there to see it."))
+            case .loading: return .loading(GoatL10n.sourceText("Reading \(name)…"))
+            case .failed: return .message(GoatL10n.sourceText("Couldn't read \(name)'s usage. Try again."))
             case .ready, nil:
                 let status = snapshot.fleetLedgerMachines.first { $0.id == selectedPeer.id }?.status
                 return .message(status == .unsupported
-                    ? "\(name) runs an older build that doesn't share its usage. Update GOAT there to see it."
-                    : "\(name) didn't answer. It may be offline or asleep.")
+                    ? GoatL10n.sourceText("\(name) runs an older build that doesn't share its usage. Update GOAT there to see it.")
+                    : GoatL10n.sourceText("\(name) didn't answer. It may be offline or asleep."))
             }
         }
         return makeTokensPhase(snapshot: snapshot, selected: selectedEnvironments, isLoading: isLoading, loadError: loadError)
@@ -180,13 +183,13 @@ public final class UsageViewModel {
     public var limitsMessage: String? {
         if let selectedPeer {
             if !(snapshot.peerLimits[selectedPeer.id] ?? []).isEmpty { return nil }
-            return selectedPeer.online ? "No reading" : "Offline"
+            return selectedPeer.online ? GoatL10n.sourceText("No reading") : GoatL10n.sourceText("Offline")
         }
         if !limitAccounts.isEmpty { return nil }
         if selectedEnvironments.isEmpty {
-            return "Select an environment to see limits."
+            return GoatL10n.sourceText("Select an environment to see limits.")
         }
-        return "No provider on the selected environments reports subscription limits."
+        return GoatL10n.sourceText("No provider on the selected environments reports subscription limits.")
     }
 
     public var showsEnvironmentFilter: Bool {
@@ -209,10 +212,10 @@ public final class UsageViewModel {
         guard scopeIsFleet, let status = snapshot.fleetLedgerStatus else { return nil }
         switch status {
         case .ready: return nil
-        case .loading: return "Reading every machine…"
-        case .failed: return "Couldn't read the other machines' usage. Try again."
+        case .loading: return GoatL10n.sourceText("Reading every machine…")
+        case .failed: return GoatL10n.sourceText("Couldn't read the other machines' usage. Try again.")
         case .unsupported:
-            return "\(snapshot.fleetLedgerHost ?? "The connected host") runs an older build that can't read other machines' usage. Update GOAT there to see it."
+            return GoatL10n.sourceText("\(ledgerHostName) runs an older build that can't read other machines' usage. Update GOAT there to see it.")
         }
     }
 

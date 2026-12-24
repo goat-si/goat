@@ -64,11 +64,11 @@ public struct SettingsMemoryBodyGapNotice: Equatable, Sendable {
     public static func resolve(gap: SettingsMemoryBodyGap?, ownRequest: SettingsMemoryOwnRequest?) -> Self {
         if ownRequest == .save { return Self(line: nil, showAgain: false) }
         if ownRequest == .pending || gap == .changed { return Self(line: nil, showAgain: true) }
-        if gap == .unchanged { return Self(line: "Memory text hidden after a minute.", showAgain: true) }
+        if gap == .unchanged { return Self(line: GoatL10n.sourceText("Memory text hidden after a minute."), showAgain: true) }
         if gap == .unavailable {
-            return Self(line: "Memory details are unavailable right now. Visible details have been cleared.", showAgain: false)
+            return Self(line: GoatL10n.sourceText("Memory details are unavailable right now. Visible details have been cleared."), showAgain: false)
         }
-        return Self(line: "This memory is unavailable. Visible details have been cleared.", showAgain: false)
+        return Self(line: GoatL10n.sourceText("This memory is unavailable. Visible details have been cleared."), showAgain: false)
     }
 }
 
@@ -83,12 +83,12 @@ public enum SettingsMemorySaveStatus: Equatable, Sendable {
     public var message: String? {
         switch self {
         case .accepted: return nil
-        case .pending: return "Save submitted for sync."
-        case .stale: return "This memory changed before your save."
-        case .conflicted: return "The save conflicted with another revision."
-        case .deleted: return "This memory was deleted before the save applied."
-        case .refused: return "Memory update failed. The request was refused."
-        case .uncertain: return "The save could not be confirmed. Retry uses the same request."
+        case .pending: return GoatL10n.sourceText("Save submitted for sync.")
+        case .stale: return GoatL10n.sourceText("This memory changed before your save.")
+        case .conflicted: return GoatL10n.sourceText("The save conflicted with another revision.")
+        case .deleted: return GoatL10n.sourceText("This memory was deleted before the save applied.")
+        case .refused: return GoatL10n.sourceText("Memory update failed. The request was refused.")
+        case .uncertain: return GoatL10n.sourceText("The save could not be confirmed. Retry uses the same request.")
         }
     }
 
@@ -136,7 +136,7 @@ public struct SettingsMemoryEditStart: Equatable, Sendable {
 @Observable @MainActor
 public final class SettingsMemoryEditSession {
     public static let editClosedMessage =
-        "Edit closed because this memory is no longer the version you started from. Your unsaved text was not kept."
+        GoatL10n.sourceText("Edit closed because this memory is no longer the version you started from. Your unsaved text was not kept.")
 
     public enum EditedState: Equatable { case no, differs, kept }
 
@@ -299,11 +299,11 @@ public final class SettingsMemoryEditorViewModel {
         self.onClose = onClose
     }
 
-    public var title: String { start != nil ? "Edit memory" : "New memory" }
+    public var title: String { start != nil ? GoatL10n.sourceText("Edit memory") : GoatL10n.sourceText("New memory") }
     public var errorMessage: String? { saveStatus?.message }
     public var needsReview: Bool { saveStatus?.needsReview == true }
     public var isRetryMode: Bool { saveStatus == .uncertain }
-    public var saveButtonTitle: String { isRetryMode ? "Retry save request" : "Save memory" }
+    public var saveButtonTitle: String { isRetryMode ? GoatL10n.sourceText("Retry save request") : GoatL10n.sourceText("Save memory") }
     public var canReviewLatest: Bool { needsReview && onReviewLatest != nil }
 
     public var hasUnsavedChanges: Bool {
@@ -414,12 +414,12 @@ public struct SettingsMemoryEditorView: View {
     public var body: some View {
         SettingsInsetList(title: model.title) {
             Section {
-                SettingsMemoryInlineCopy("Save to: \(model.scopeLabel)")
+                SettingsMemoryInlineCopy(GoatL10n.sourceText("Save to: \(model.scopeLabel)"))
                 if model.text == nil && !model.pending {
-                    SettingsMemoryInlineCopy("The draft is no longer available. Close and reopen this memory.")
+                    SettingsMemoryInlineCopy(GoatL10n.sourceText("The draft is no longer available. Close and reopen this memory."))
                 } else {
                     SettingsMemoryField(
-                        label: "Memory text",
+                        label: GoatL10n.sourceText("Memory text"),
                         text: Binding(
                             get: { model.masked ? "" : (model.text ?? "") },
                             set: { model.updateText($0) }
@@ -429,7 +429,7 @@ public struct SettingsMemoryEditorView: View {
                     )
                     if model.needsReview {
                         if model.canReviewLatest {
-                            SettingsMemoryActionRow(label: "Review latest memory") { model.reviewLatest() }
+                            SettingsMemoryActionRow(label: GoatL10n.sourceText("Review latest memory")) { model.reviewLatest() }
                         }
                     } else {
                         SettingsMemoryActionRow(label: model.saveButtonTitle, disabled: !model.canSave) {
@@ -444,23 +444,23 @@ public struct SettingsMemoryEditorView: View {
         }
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Close") {
+                Button(GoatL10n.sourceText("Close")) {
                     _ = model.guardedClose()
                 }
                 .disabled(model.pending)
-                .accessibilityLabel("Close editor")
+                .accessibilityLabel(GoatL10n.sourceText("Close editor"))
             }
         }
-        .alert("Discard changes?", isPresented: $model.showingDiscardConfirm) {
-            Button("Keep editing", role: .cancel) {}
-            Button("Discard changes", role: .destructive) { model.discardAndClose() }
+        .alert(GoatL10n.sourceText("Discard changes?"), isPresented: $model.showingDiscardConfirm) {
+            Button(GoatL10n.sourceText("Keep editing"), role: .cancel) {}
+            Button(GoatL10n.sourceText("Discard changes"), role: .destructive) { model.discardAndClose() }
         } message: {
-            Text("Your unsaved changes will be lost.")
+            Text(GoatL10n.sourceText("Your unsaved changes will be lost."))
         }
-        .alert("Saving memory", isPresented: $model.showingSavingAlert) {
-            Button("OK", role: .cancel) {}
+        .alert(GoatL10n.sourceText("Saving memory"), isPresented: $model.showingSavingAlert) {
+            Button(GoatL10n.sourceText("OK"), role: .cancel) {}
         } message: {
-            Text("Wait for the save request to finish before closing.")
+            Text(GoatL10n.sourceText("Wait for the save request to finish before closing."))
         }
     }
 }
@@ -484,10 +484,10 @@ public struct SettingsMemoryEditRecoveryView: View {
             SettingsMemoryInlineCopy(message)
         }
         if session.needsReview && canWrite {
-            SettingsMemoryActionRow(label: "Review latest memory") { session.reviewLatest(refresh: refresh) }
+            SettingsMemoryActionRow(label: GoatL10n.sourceText("Review latest memory")) { session.reviewLatest(refresh: refresh) }
         }
         if session.reviewing && session.ownRequest != .pending, item?.status == "active", let revID = item?.revision?.revisionId {
-            SettingsMemoryInlineCopy("Current revision: \(revID)")
+            SettingsMemoryInlineCopy(GoatL10n.sourceText("Current revision: \(revID)"))
         }
     }
 }

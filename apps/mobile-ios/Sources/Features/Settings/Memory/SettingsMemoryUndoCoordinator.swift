@@ -128,14 +128,14 @@ public final class SettingsMemoryUndoCoordinator {
         do {
             if let notice = try undoQueue.takeInterrupted() {
                 alert = SettingsMemoryUndoAlert(
-                    title: "Memory restore interrupted",
-                    message: "GOAT closed before the restore of \(notice.name) was confirmed. Check \(notice.machine) and remove it again if needed."
+                    title: GoatL10n.sourceText("Memory restore interrupted"),
+                    message: GoatL10n.sourceText("GOAT closed before the restore of \(notice.name) was confirmed. Check \(notice.machine) and remove it again if needed.")
                 )
             }
         } catch {
             alert = SettingsMemoryUndoAlert(
-                title: "Memory restore notice unavailable",
-                message: "Could not read the interrupted restore notice. Restart GOAT to try again."
+                title: GoatL10n.sourceText("Memory restore notice unavailable"),
+                message: GoatL10n.sourceText("Could not read the interrupted restore notice. Restart GOAT to try again.")
             )
         }
     }
@@ -182,25 +182,25 @@ public final class SettingsMemoryUndoCoordinator {
             } catch {
                 undoQueue.forget()
                 alert = SettingsMemoryUndoAlert(
-                    title: "Memory restore notice unavailable",
-                    message: "The restore finished, but its saved notice could not be cleared. Restarting GOAT may show an outdated notice."
+                    title: GoatL10n.sourceText("Memory restore notice unavailable"),
+                    message: GoatL10n.sourceText("The restore finished, but its saved notice could not be cleared. Restarting GOAT may show an outdated notice.")
                 )
                 return
             }
             let name = SettingsMemoryV2Helpers.fileDisplayName(for: entry.path)
             alert = SettingsMemoryUndoAlert(
-                title: "Memory",
+                title: GoatL10n.sourceText("Memory"),
                 message: isConflict
-                    ? "A file with that name exists again; nothing was overwritten."
-                    : "Restored \(name)"
+                    ? GoatL10n.sourceText("A file with that name exists again; nothing was overwritten.")
+                    : GoatL10n.sourceText("Restored \(name)")
             )
         } catch is CancellationError {
             return
         } catch {
             undoQueue.fail()
             alert = SettingsMemoryUndoAlert(
-                title: "Memory restore interrupted",
-                message: "Could not restore the file. Open Memory settings to try again."
+                title: GoatL10n.sourceText("Memory restore interrupted"),
+                message: GoatL10n.sourceText("Could not restore the file. Open Memory settings to try again.")
             )
         }
     }
@@ -241,7 +241,7 @@ public struct SettingsMemoryUndoAppModifier: ViewModifier {
                     set: { if !$0 { coordinator.dismissAlert() } }
                 )
             ) {
-                Button("OK", role: .cancel) { coordinator.dismissAlert() }
+                Button(GoatL10n.sourceText("OK"), role: .cancel) { coordinator.dismissAlert() }
             } message: {
                 Text(coordinator.alert?.message ?? "")
             }

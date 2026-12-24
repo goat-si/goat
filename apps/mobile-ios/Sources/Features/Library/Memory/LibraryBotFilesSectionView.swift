@@ -12,9 +12,9 @@ public enum LibraryBotFileFilter: String, CaseIterable, Identifiable, Sendable {
 
     public var label: String {
         switch self {
-        case .all: return "All"
-        case .media: return "Media"
-        case .files: return "Files"
+        case .all: return GoatL10n.sourceText("All")
+        case .media: return GoatL10n.sourceText("Media")
+        case .files: return GoatL10n.sourceText("Files")
         }
     }
 }
@@ -76,7 +76,7 @@ public final class LibraryBotFilesModel {
             return
         } catch {
             guard generation == requestGeneration, !Task.isCancelled else { return }
-            loadState = .failed(GoatCoreError.sanitizeErrorText(error.localizedDescription, fallback: "Could not load bot files."))
+            loadState = .failed(GoatCoreError.sanitizeErrorText(error.localizedDescription, fallback: GoatL10n.sourceText("Could not load bot files.")))
         }
     }
 }
@@ -106,37 +106,37 @@ struct LibraryBotFilesSectionView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Bot files")
+            Text(GoatL10n.sourceText("Bot files"))
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(palette.foregroundMuted.color)
                 .textCase(.uppercase)
 
             if !connected {
-                Text("Bot files are unavailable while \(machine.name) is offline.")
+                Text(GoatL10n.sourceText("Bot files are unavailable while \(machine.name) is offline."))
                     .font(GoatTokens.Typography.body)
                     .foregroundStyle(palette.foregroundMuted.color)
             } else {
                 switch model.loadState {
                 case .idle, .loading:
-                    LibraryLoadingCard(label: "Loading bot files…")
+                    LibraryLoadingCard(label: GoatL10n.sourceText("Loading bot files…"))
                 case .failed(let message):
-                    LibraryMessageCard(title: "Could not load bot files", message: message) {
-                        LibraryCapsuleButton("Try again") {
+                    LibraryMessageCard(title: GoatL10n.sourceText("Could not load bot files"), message: message) {
+                        LibraryCapsuleButton(GoatL10n.sourceText("Try again")) {
                             Task { await model.load(connected: connected) }
                         }
                     }
                 case .loaded(let all):
                     if all.isEmpty {
                         LibraryMessageCard(
-                            title: "No bot files yet",
-                            message: "Files GOAT Bot saves on \(machine.name) will appear here.",
+                            title: GoatL10n.sourceText("No bot files yet"),
+                            message: GoatL10n.sourceText("Files GOAT Bot saves on \(machine.name) will appear here."),
                             spacing: 4
                         )
                     } else {
                         filterPicker
                         let rows = model.filteredFiles(searchQuery: searchQuery)
                         if rows.isEmpty {
-                            Text("No bot files match this filter.")
+                            Text(GoatL10n.sourceText("No bot files match this filter."))
                                 .font(GoatTokens.Typography.body)
                                 .foregroundStyle(palette.foregroundMuted.color)
                                 .padding(.vertical, 6)
@@ -171,7 +171,7 @@ struct LibraryBotFilesSectionView: View {
                                             row
                                         }
                                         .buttonStyle(.plain)
-                                        .accessibilityLabel("Open \(entry.name)")
+                                        .accessibilityLabel(GoatL10n.sourceText("Open \(entry.name)"))
                                     } else {
                                         row.accessibilityElement(children: .combine)
                                     }

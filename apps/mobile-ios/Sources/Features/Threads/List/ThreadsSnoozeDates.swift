@@ -138,19 +138,19 @@ public func decideCustomSnooze(
 }
 
 /// RN snoozeWakeLabel. Counts absolute clock minutes. The calendar is the injected clock context and does not change the label.
-public func snoozeWakeLabel(until: String, now: String, calendar: Calendar) -> String {
-    guard let wake = parseSnoozeInstant(until), let current = parseSnoozeInstant(now) else { return "now" }
-    return snoozeWakeLabel(until: wake, now: current, calendar: calendar)
+public func snoozeWakeLabel(until: String, now: String, calendar: Calendar, locale: Locale? = nil) -> String {
+    guard let wake = parseSnoozeInstant(until), let current = parseSnoozeInstant(now) else { return GoatL10n.sourceText("now", locale: locale) }
+    return snoozeWakeLabel(until: wake, now: current, calendar: calendar, locale: locale)
 }
 
-public func snoozeWakeLabel(until wake: Date, now: Date, calendar _: Calendar) -> String {
+public func snoozeWakeLabel(until wake: Date, now: Date, calendar _: Calendar, locale: Locale? = nil) -> String {
     guard let wakeMs = epochMilliseconds(wake), let nowMs = epochMilliseconds(now), wakeMs > nowMs else {
-        return "now"
+        return GoatL10n.sourceText("now", locale: locale)
     }
     let minutes = max(Int64(1), flooredMinute(wakeMs) - flooredMinute(nowMs))
-    if minutes < 60 { return "\(minutes)m" }
-    if minutes < 24 * 60 { return "\((minutes + 59) / 60)h" }
-    return "\((minutes + 24 * 60 - 1) / (24 * 60))d"
+    if minutes < 60 { return GoatL10n.sourceText("\(minutes)m", locale: locale) }
+    if minutes < 24 * 60 { return GoatL10n.sourceText("\((minutes + 59) / 60)h", locale: locale) }
+    return GoatL10n.sourceText("\((minutes + 24 * 60 - 1) / (24 * 60))d", locale: locale)
 }
 
 private func resolveSnoozeDuration(amount: String, unit: ThreadsSnoozeDurationUnit, now: Date) -> Date? {

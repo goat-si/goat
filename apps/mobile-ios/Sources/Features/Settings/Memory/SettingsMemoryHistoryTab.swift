@@ -21,8 +21,8 @@ struct SettingsMemoryHistoryTab: View {
         }
 
         if model.historyDayGroups.isEmpty {
-            Section("Recent changes") {
-                Text("No history runs recorded yet.")
+            Section(GoatL10n.sourceText("Recent changes")) {
+                Text(GoatL10n.sourceText("No history runs recorded yet."))
                     .font(.footnote)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .listRowBackground(palette.groupedCard.color)
@@ -53,7 +53,7 @@ struct SettingsMemoryHistoryTab: View {
     private func runRow(_ run: SettingsMemoryV2HistoryRun) -> some View {
         let isExpanded = model.isRunExpanded(run.runID)
         let isReverted = model.isRunReverted(run)
-        let fileCountLabel = run.files.count == 1 ? "1 file" : "\(run.files.count) files"
+        let fileCountLabel = run.files.count == 1 ? GoatL10n.sourceText("1 file") : GoatL10n.sourceText("\(run.files.count) files")
         let meta = "\(SettingsMemoryV2Helpers.historyKindLabel(for: run.kind)) · \(SettingsMemoryV2Helpers.formatDateLabel(run.at)) · \(run.deviceLabel) · \(fileCountLabel)"
 
         return VStack(alignment: .leading, spacing: 8) {
@@ -63,7 +63,7 @@ struct SettingsMemoryHistoryTab: View {
                     .foregroundStyle(palette.foreground.color)
                 Spacer(minLength: 8)
                 if isReverted {
-                    Text("Reverted")
+                    Text(GoatL10n.sourceText("Reverted"))
                         .font(.footnote)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
@@ -74,7 +74,7 @@ struct SettingsMemoryHistoryTab: View {
                 .foregroundStyle(palette.foregroundMuted.color)
 
             HStack(spacing: 8) {
-                filterChip(title: isExpanded ? "Hide diff" : "View diff", selected: isExpanded) {
+                filterChip(title: isExpanded ? GoatL10n.sourceText("Hide diff") : GoatL10n.sourceText("View diff"), selected: isExpanded) {
                     model.toggleExpandedRun(run.runID)
                 }
             }
@@ -92,8 +92,8 @@ struct SettingsMemoryHistoryTab: View {
                                     model.showDiffMeta.toggle()
                                 } label: {
                                     Text(model.showDiffMeta
-                                        ? "Hide metadata"
-                                        : "Hiding \(parsed.hiddenMetaCount) timestamp metadata lines · Show metadata")
+                                        ? GoatL10n.sourceText("Hide metadata")
+                                        : GoatL10n.sourceText("Hiding \(parsed.hiddenMetaCount) timestamp metadata lines · Show metadata"))
                                         .font(.footnote)
                                         .monospacedDigit()
                                         .foregroundStyle(palette.foregroundMuted.color)
@@ -103,8 +103,8 @@ struct SettingsMemoryHistoryTab: View {
                             ForEach(Array(parsed.lines.enumerated()), id: \.offset) { _, line in
                                 let prefix = line.kind == .add ? "+" : (line.kind == .remove ? "-" : " ")
                                 let a11y = line.kind == .add
-                                    ? "Added line: \(line.text)"
-                                    : (line.kind == .remove ? "Removed line: \(line.text)" : line.text)
+                                    ? GoatL10n.sourceText("Added line: \(line.text)")
+                                    : (line.kind == .remove ? GoatL10n.sourceText("Removed line: \(line.text)") : line.text)
                                 Text("\(prefix) \(line.text)")
                                     .font(.footnote)
                                     .foregroundStyle(lineColor(line.kind))

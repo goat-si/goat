@@ -11,7 +11,7 @@ struct UsageChartCard: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(viewModel.metric == .cost ? "Raw token cost" : "Processed tokens")
+                    Text(viewModel.metric == .cost ? GoatL10n.sourceText("Raw token cost") : GoatL10n.sourceText("Processed tokens"))
                         .font(GoatTokens.Typography.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                     Text(headline)
@@ -24,7 +24,7 @@ struct UsageChartCard: View {
                 }
                 Spacer()
                 if viewModel.periodOnlyModel == nil {
-                Picker("Chart", selection: Binding(
+                Picker(GoatL10n.sourceText("Chart"), selection: Binding(
                     get: { viewModel.displayedChartKind },
                     set: { viewModel.selectChartKind($0) }
                 )) {
@@ -34,16 +34,16 @@ struct UsageChartCard: View {
                 }
                 .pickerStyle(.segmented)
                 .frame(maxWidth: viewModel.chartKindOptions.count > 2 ? 210 : 140)
-                .accessibilityLabel("Chart")
+                .accessibilityLabel(GoatL10n.sourceText("Chart"))
                 }
             }
 
             if let model = viewModel.periodOnlyModel {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("\(model.model), \(viewModel.range == .all ? "All" : viewModel.range.rawValue)")
-                    Text("\(UsageFormatting.formatTokens(viewModel.mergedTokens)) tokens · \(model.costUsd == nil ? "Unpriced" : UsageFormatting.formatUsd(viewModel.mergedCostUsd))")
+                    Text("\(model.model), \(viewModel.range == .all ? GoatL10n.sourceText("All") : viewModel.range.rawValue)")
+                    Text(GoatL10n.sourceText("\(UsageFormatting.formatTokens(viewModel.mergedTokens)) tokens · \(model.costUsd == nil ? GoatL10n.sourceText("Unpriced") : UsageFormatting.formatUsd(viewModel.mergedCostUsd))"))
                         .font(GoatTokens.Typography.sectionTitle)
-                    Text("Daily usage by model isn't available yet. This shows the total for the period.")
+                    Text(GoatL10n.sourceText("Daily usage by model isn't available yet. This shows the total for the period."))
                         .font(GoatTokens.Typography.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
@@ -106,7 +106,7 @@ struct UsageChartCard: View {
                 .font(GoatTokens.Typography.caption)
                 .foregroundStyle(palette.foregroundMuted.color)
             } else {
-                Text("No activity in this window.")
+                Text(GoatL10n.sourceText("No activity in this window."))
                     .font(GoatTokens.Typography.body)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .frame(maxWidth: .infinity, minHeight: 180)
@@ -126,11 +126,10 @@ struct UsageChartCard: View {
 
     private var subhead: String {
         if viewModel.metric == .cost {
-            return "* if billed at full API rate"
+            return GoatL10n.sourceText("* if billed at full API rate")
         }
         let count = viewModel.merged.totals.sessions
-        let noun = count == 1 ? "session" : "sessions"
-        return "Across \(UsageFormatting.formatCount(count)) \(noun)"
+        return count == 1 ? GoatL10n.sourceText("Across 1 session") : GoatL10n.sourceText("Across \(UsageFormatting.formatCount(count)) sessions")
     }
 
     private var chartSeries: (columns: [UsageChartColumn], heatmap: UsageHeatmap?) {
@@ -232,7 +231,7 @@ struct UsageColumnChart: View {
         .frame(height: 180)
         .opacity(1)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(metric == .cost ? "Raw token cost" : "Processed tokens")
+        .accessibilityLabel(metric == .cost ? GoatL10n.sourceText("Raw token cost") : GoatL10n.sourceText("Processed tokens"))
     }
 
 }
@@ -295,7 +294,7 @@ struct UsageHeatmapGrid: View {
                     Text(UsageFormatting.formatDayLong(picked.date))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(palette.foreground.color)
-                    Text("\(UsageFormatting.formatTokens(picked.totalTokens)) tokens · \(UsageFormatting.formatUsd(picked.costUsd)) · \(sessionCount(picked.sessions))")
+                    Text(GoatL10n.sourceText("\(UsageFormatting.formatTokens(picked.totalTokens)) tokens · \(UsageFormatting.formatUsd(picked.costUsd)) · \(sessionCount(picked.sessions))"))
                         .font(GoatTokens.Typography.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
@@ -309,11 +308,11 @@ struct UsageHeatmapGrid: View {
                 )
             }
             HStack {
-                Text(heatmap.activeDays == 1 ? "1 active day" : "\(heatmap.activeDays) active days")
+                Text(heatmap.activeDays == 1 ? GoatL10n.sourceText("1 active day") : GoatL10n.sourceText("\(heatmap.activeDays) active days"))
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                 Spacer()
-                Text("Less")
+                Text(GoatL10n.sourceText("Less"))
                     .goatFont(.badge)
                     .foregroundStyle(palette.foregroundMuted.color)
                 ForEach(0..<5, id: \.self) { grade in
@@ -321,7 +320,7 @@ struct UsageHeatmapGrid: View {
                         .fill(palette.foreground.color.opacity(gradeOpacity[grade]))
                         .frame(width: 11, height: 11)
                 }
-                Text("More")
+                Text(GoatL10n.sourceText("More"))
                     .goatFont(.badge)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
@@ -389,10 +388,10 @@ struct UsageHeatmapGrid: View {
     }
 
     private func value(_ day: UsageHeatmapDay) -> String {
-        metric == .cost ? UsageFormatting.formatUsd(day.costUsd) : "\(UsageFormatting.formatTokens(day.totalTokens)) tokens"
+        metric == .cost ? UsageFormatting.formatUsd(day.costUsd) : GoatL10n.sourceText("\(UsageFormatting.formatTokens(day.totalTokens)) tokens")
     }
 
     private func sessionCount(_ count: Int) -> String {
-        count == 1 ? "1 session" : "\(count) sessions"
+        count == 1 ? GoatL10n.sourceText("1 session") : GoatL10n.sourceText("\(count) sessions")
     }
 }

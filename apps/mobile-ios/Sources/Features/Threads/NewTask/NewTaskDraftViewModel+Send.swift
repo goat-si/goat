@@ -37,8 +37,8 @@ extension NewTaskDraftViewModel {
         }
         if record.attachments.count > maxAttachments {
             alert = NewTaskDraftAlert(
-                title: "Too many attachments",
-                message: "Remove attachments until there are at most \(maxAttachments)."
+                title: GoatL10n.sourceText("Too many attachments"),
+                message: GoatL10n.sourceText("Remove attachments until there are at most \(maxAttachments).")
             )
             return nil
         }
@@ -49,8 +49,8 @@ extension NewTaskDraftViewModel {
         if let target = fleetTarget, let fleetClient {
             if let link = flow.activePullRequest(for: record) {
                 alert = NewTaskDraftAlert(
-                    title: "Could not check out PR #\(link.number)",
-                    message: "\(target.machineLabel) can only check out a pull request from one of its threads. Choose a branch or another machine."
+                    title: GoatL10n.sourceText("Could not check out PR #\(link.number)"),
+                    message: GoatL10n.sourceText("\(target.machineLabel) can only check out a pull request from one of its threads. Choose a branch or another machine.")
                 )
                 return nil
             }
@@ -121,8 +121,8 @@ extension NewTaskDraftViewModel {
                         // The finished message could not be cleared; sending again would reuse its id.
                         isSubmitting = false
                         alert = NewTaskDraftAlert(
-                            title: "Could not queue task",
-                            message: flow.store.lastWriteError ?? "The task could not be saved to the outbox."
+                            title: GoatL10n.sourceText("Could not queue task"),
+                            message: flow.store.lastWriteError ?? GoatL10n.sourceText("The task could not be saved to the outbox.")
                         )
                         return nil
                     }
@@ -141,8 +141,8 @@ extension NewTaskDraftViewModel {
             } catch {
                 isSubmitting = false
                 alert = NewTaskDraftAlert(
-                    title: "Could not queue task",
-                    message: Self.resolvedErrorMessage(error, fallback: "The task could not be saved to the outbox.")
+                    title: GoatL10n.sourceText("Could not queue task"),
+                    message: Self.resolvedErrorMessage(error, fallback: GoatL10n.sourceText("The task could not be saved to the outbox."))
                 )
                 return nil
             }
@@ -171,8 +171,8 @@ extension NewTaskDraftViewModel {
         } catch {
             isSubmitting = false
             alert = NewTaskDraftAlert(
-                title: "Could not queue task",
-                message: Self.resolvedErrorMessage(error, fallback: "The task could not be saved to the outbox.")
+                title: GoatL10n.sourceText("Could not queue task"),
+                message: Self.resolvedErrorMessage(error, fallback: GoatL10n.sourceText("The task could not be saved to the outbox."))
             )
             return nil
         }
@@ -217,8 +217,8 @@ extension NewTaskDraftViewModel {
             }
             isSubmitting = false
             alert = NewTaskDraftAlert(
-                title: "Could not queue task",
-                message: Self.resolvedErrorMessage(error, fallback: "The task could not be saved to the outbox.")
+                title: GoatL10n.sourceText("Could not queue task"),
+                message: Self.resolvedErrorMessage(error, fallback: GoatL10n.sourceText("The task could not be saved to the outbox."))
             )
             return nil
         }
@@ -263,19 +263,21 @@ extension NewTaskDraftViewModel {
         await flow.finishAttaching(draftId: draftId)
         if let after = flow.store.record(draftId), after.environmentId != before?.environmentId {
             // The default machine opened after the tap, so the person has not seen where this starts.
-            let place = isScratchDraft ? "with no project" : "in \(resolvedProjectLabel)"
+            let message = isScratchDraft
+                ? GoatL10n.sourceText("It now starts with no project on \(resolvedMachineLabel). Send again to start it there.")
+                : GoatL10n.sourceText("It now starts in \(resolvedProjectLabel) on \(resolvedMachineLabel). Send again to start it there.")
             alert = NewTaskDraftAlert(
-                title: "This task moved", message: "It now starts \(place) on \(resolvedMachineLabel). Send again to start it there."
+                title: GoatL10n.sourceText("This task moved"), message: message
             )
             return false
         }
         let number = flow.pullRequestLinks[draftId]?.number
         guard await flow.finishPullRequestLookup(draftId: draftId) else {
             alert = NewTaskDraftAlert(
-                title: number.map { "Could not load PR #\($0)" } ?? "Could not load the pull request",
+                title: number.map { GoatL10n.sourceText("Could not load PR #\($0)") } ?? GoatL10n.sourceText("Could not load the pull request"),
                 message: flow.isPullRequestPending(draftId)
-                    ? "Reconnect the machine and send again. Your message is still in this draft."
-                    : "Your message is still in this draft. Send again to start from your default branch."
+                    ? GoatL10n.sourceText("Reconnect the machine and send again. Your message is still in this draft.")
+                    : GoatL10n.sourceText("Your message is still in this draft. Send again to start from your default branch.")
             )
             return false
         }
@@ -290,14 +292,14 @@ extension NewTaskDraftViewModel {
             return Self.checkedOut(branch: prepared.branch, path: prepared.worktreePath)
         }
         func refuse(_ message: String) -> NewTaskWorkspaceSelection? {
-            alert = NewTaskDraftAlert(title: "Could not check out PR #\(link.number)", message: message)
+            alert = NewTaskDraftAlert(title: GoatL10n.sourceText("Could not check out PR #\(link.number)"), message: message)
             return nil
         }
         guard isEnvironmentConnected else {
-            return refuse("Reconnect the machine and send again. Your message is still in this draft.")
+            return refuse(GoatL10n.sourceText("Reconnect the machine and send again. Your message is still in this draft."))
         }
         guard let ops = flow.client as? any GoatGitAndWorkspaceOpsClientProtocol else {
-            return refuse("This machine cannot check out pull requests.")
+            return refuse(GoatL10n.sourceText("This machine cannot check out pull requests."))
         }
         let outcome: GitPreparePullRequestThreadOutcome
         do {
@@ -305,13 +307,13 @@ extension NewTaskDraftViewModel {
                 environmentID: project.environmentId, cwd: project.workspaceRoot, reference: url, mode: .worktree, threadID: nil
             )
         } catch {
-            return refuse(Self.resolvedErrorMessage(error, fallback: "The pull request could not be checked out."))
+            return refuse(Self.resolvedErrorMessage(error, fallback: GoatL10n.sourceText("The pull request could not be checked out.")))
         }
         // Nothing starts for a draft that was discarded or pointed elsewhere while the host worked.
         guard let current = flow.store.record(draftId), flow.activePullRequest(for: current) == link else { return nil }
         guard outcome.isOnPullRequestHead,
               let path = outcome.worktreePath?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty else {
-            return refuse("The PR worktree could not advance to the latest commit. Your message is still in this draft.")
+            return refuse(GoatL10n.sourceText("The PR worktree could not advance to the latest commit. Your message is still in this draft."))
         }
         return Self.checkedOut(branch: outcome.branch, path: path)
     }
