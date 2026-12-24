@@ -1,6 +1,5 @@
 package si.goat.mobile.features.threads.detail
 
-import android.os.SystemClock
 import si.goat.mobile.core.rpc.Beta18NoReplySuppression
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.OutboxMessageItem
@@ -290,7 +289,7 @@ internal fun resolvePlainUserRowInput(
  * The message the composer is sending. The list goes to its end for that one and for nothing else, so the send says so itself: a row
  * with a message of this person can also come with a refresh, a reconnect or another branch.
  */
-internal class ThreadComposerSends(private val nowMs: () -> Long = { SystemClock.uptimeMillis() }) {
+internal class ThreadComposerSends(private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L }) {
     private var sentAt: Long? = null
 
     fun sending() { sentAt = nowMs() }
