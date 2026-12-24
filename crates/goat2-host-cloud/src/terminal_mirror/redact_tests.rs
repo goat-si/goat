@@ -849,3 +849,105 @@ fn a_second_shape_inside_a_long_token_does_not_show_its_start() {
         }
     }
 }
+
+#[test]
+fn commands_that_name_key_markers_are_read() {
+    let begin = "-----BEGIN";
+    let end = ["-----END ", "PRIVATE KEY-----"].concat();
+    for command in [
+        format!("sed -n '/{begin}/,/{end}/p' bundle.pem > key.pem"),
+        format!(
+            "awk '/{begin}/,/{}/' bundle.pem",
+            end.replace("KEY-----", "KEY")
+        ),
+        format!("sed '/{begin}/,/-----END.*PRIVATE KEY/d' bundle.pem"),
+        format!("grep -v -e '{begin}' -e '{end}' key.pem | base64 -d"),
+        format!("{end}{begin}{end}{begin}{begin}{end}"),
+    ] {
+        let _ = MirrorRedactor::default().growing(&command);
+        let shown = view(&approval(Some(&command)));
+        assert_eq!(shown.approve_hidden, Some(ApproveHidden::Redacted));
+    }
+}
+
+#[test]
+fn a_secret_in_a_diff_whose_marks_touch_the_text_is_hidden() {
+    let token = [
+        "eyJ",
+        "t220sbHB8zwZruma5fhbGciOiJIUzI1NiJ9",
+        ".eyJ",
+        &"stS2JzgeFiTLtwHmChZd".repeat(7),
+        ".n7yLm56Dx3A69f4Ilud6dOStcpInq",
+    ]
+    .concat();
+    let known = "Tm9-harbor-Violet-0042-meadow-Copper-9981-stone-Bridge";
+    let redactor = MirrorRedactor::new([known]);
+    for (first, below) in [
+        ("  2 +", "    +"),
+        ("  2 -", "    -"),
+        (">", ">"),
+        ("-", "-"),
+        ("+", "+"),
+        (">>", ">>"),
+    ] {
+        for name in [
+            "",
+            "SERVICE_LINK=",
+            "const db = createClient(url, \"",
+            "token: ",
+        ] {
+            for secret in [&token, &key(), known] {
+                for width in [26, 40, 75, 400] {
+                    let text = format!("{name}{secret}");
+                    let rows: Vec<&str> = text
+                        .as_bytes()
+                        .chunks(width)
+                        .map(|row| std::str::from_utf8(row).unwrap())
+                        .collect();
+                    let text = format!("{first}{}\n", rows.join(&format!("\n{below}")));
+                    for shown in [redactor.screen(&text), redactor.growing(&text)] {
+                        let shown = shown.text.replace(['\n', ' ', '>', '+', '-'], "");
+                        assert_hidden(&shown, &secret.replace('-', ""), 10);
+                    }
+                }
+            }
+        }
+    }
+    let diff = "  2 -let a = 1;\n  2 +let a = 2;\n    +let b = 3;\n-p\n-x --token";
+    assert_eq!(screen(diff).text, diff);
+    // The mark belongs to the flag that names the value.
+    assert!(
+        !screen("-token plumorchard\n-x")
+            .text
+            .contains("plumorchard")
+    );
+}
+
+#[test]
+fn a_known_value_with_marks_in_it_is_hidden_in_every_layout() {
+    let value = "tulip + Zx9 + h77 + ab1";
+    let shown = MirrorRedactor::new([value]).screen("say tulip + Zx9 \n+ h77 + ab1 now");
+    assert_eq!(shown.text, format!("say {HIDDEN} now"));
+    let value = "- plum one\n- kiwi two\n- fig three";
+    let shown =
+        MirrorRedactor::new([value]).screen("│ - plum one  │\n│ - kiwi two  │\n│ - fig three │\n");
+    for part in ["plum", "kiwi", "three"] {
+        assert!(!shown.text.contains(part), "{}", shown.text);
+    }
+}
+
+#[test]
+fn rows_that_start_with_a_hyphen_of_the_secret_are_not_a_gutter() {
+    let tail = "Sl33LA2XiSIEtWNvq19nVo7g7BiJ8lgxyRjobYKTKiL3IkDj";
+    let shown = screen(&format!("the key is {}\n-ant-api03-MH\n-{tail} and", "sk"));
+    assert_hidden(&shown.text, tail, 8);
+    let shown = screen(&format!(
+        "2 +the key is {}\n  +-ant-api03-MH\n  +-{tail} and",
+        "sk"
+    ));
+    assert_hidden(&shown.text, tail, 8);
+    // A shell goes on after a backslash.
+    let value = "plum-Zx9-orchard-h77-violet";
+    let shown = MirrorRedactor::new([value]).screen("say plum-Zx9-or\\\nchard-h7\\\n7-violet now");
+    assert_eq!(shown.text, format!("say {HIDDEN} now"));
+}

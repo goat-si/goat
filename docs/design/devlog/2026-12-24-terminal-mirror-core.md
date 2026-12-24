@@ -38,7 +38,7 @@ Contracts, drivers, dispatch and the apps come in the next slice (PR-H1b). Nothi
 - **Approve needs everything that it decides about.** Redacted, cut, disguised (control or invisible characters) or unread text
   leaves only declining, for questions too. The caller says whether a command, the question alone or something it could not
   read is at stake. `TicketBook` applies the same rule with the terminal's own redactor, so a caller cannot skip it.
-- **The values the CLI was started with are matched without spaces, breaks and frames**, in part as well, so the layout never
+- **The values the CLI was started with are matched without spaces, breaks, frames and marks**, in part as well, so the layout never
   decides whether one is found. The shared rules see rows joined again, whatever their width.
 - **Where a wrapped secret ends is not always certain.** The redaction then hides more: a key that ends its row can take the
   first word of the next row with it.
@@ -46,7 +46,8 @@ Contracts, drivers, dispatch and the apps come in the next slice (PR-H1b). Nothi
   still moves the cursor between its characters is hidden whole: two attempts to guess what such moves mean both leaked.
 - **The width of a row is a range.** Marks and joined pictures take a different number of cells from program to program, so an
   uncertain width never ends a wrapped secret.
-- **Marks that a program repeats before every row (`> `, `# `, `+ `, `- `, bullets) count as a frame.** In a list, the first word
+- **Marks that a program repeats before every row (`> `, `# `, `+ `, `- `, bullets) count as a frame.** One that touches the text
+  (`+text`) counts when a row beside it has the same one in the same column, or a line number is before it. In a list, the first word
   of the item below a hidden value can therefore be hidden with it.
 - **A token that starts with `eyJ` is looked through for 16 KiB.** If it goes on after that, all of it is hidden, so the limit
   cannot show anything.
@@ -86,17 +87,23 @@ Contracts, drivers, dispatch and the apps come in the next slice (PR-H1b). Nothi
   beside another column (stated above), rows with two line numbers, Ctrl+C with lock keys or other layouts in the kitty form,
   approvable commands with a no-break space, and quadratic time on repeated markers. All others are fixed, with tests that
   failed first; the time was measured.
+- Independent review, round 5 (same model, on `38bb36b350`): 0 P0, 2 P1, 1 P2. P1: a panic on commands that name key markers
+  (`sed '/-----BEGIN/,/-----END .../p'`), which the round 4 fix had brought in, and a wrapped token in a diff whose marks touch the
+  text. P2: known values that hold a mark themselves. All are fixed with tests that failed first.
 - Layout fuzz (a throwaway program, not in the tree) on the final code. A leak is 12 letters and digits in a row of a secret that is
-  hidden when unbroken, on the full screen or at one of three random points while it grows. 1,175,009 texts, 0 leaks, 0 panics:
-  - 8 kinds of secret and known values, wrapped by cell width or by words at 14 to 113 columns, after Korean, Japanese, combining
-    marks and joined emoji, with 18 kinds of frames, prefixes, bullets and line numbers;
+  hidden when unbroken, on the full screen or at one of three random points while it grows. 1,174,999 texts, 0 leaks, 0 panics:
+  - 8 kinds of secret and known values with and without marks, wrapped by cell width or by words at 14 to 113 columns, after
+    Korean, Japanese, combining marks and joined emoji, with 28 kinds of frames, prefixes, touching marks, bullets, line numbers
+    and marks at the end of a row;
   - private key rows, whole or cut, with and without markers, with 11 kinds of gutter, some after a certificate or armor headers.
-  - The same program finds the round 4 leaks in the commit before the fixes, in about half of the texts with a repeated prefix.
+  - Beside them 200,000 texts of key markers in random order, for panics only.
+  - An earlier version of the same program finds the round 4 leaks in the commit before their fixes, in about half of the texts
+    with a repeated prefix.
 - On the way the fuzz found leaks no review had: a dot before a long token was counted as one of its dots, a row of a growing
   secret that looks like a word released the rows above it, an end marker that was still growing or wrapped was not
   recognized, and a second token shape inside a long token took away the edge where it starts. All are fixed.
 - 10,134 windows of 40 rows from repository files: 29 hide more than the shared rules alone.
-- Time of `screen` in a release build for 800 rows of 90 characters: 1 to 141 ms by content. The slowest case took 1.9 s before.
+- Time of `screen` in a release build for 800 rows of 90 characters: 1 to 155 ms by content. The slowest case took 1.9 s before.
 - The results of the gates on the head are in the PR.
 - NOT RUN: `real_hc_older_core_*` (needs an older hc), a load proof, Windows.
 

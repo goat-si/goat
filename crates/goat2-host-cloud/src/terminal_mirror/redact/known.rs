@@ -1,6 +1,6 @@
 //! The values the mirrored CLI was started with, found however the terminal laid them out.
 //!
-//! They are compared without spaces, line breaks and frames, so it makes no difference where a row was broken. A part counts
+//! They are compared without spaces, line breaks, frames and marks such as a quote's or a diff's, so it makes no difference where a row was broken. A part counts
 //! too, wherever it is in the value and in the text: a value can be cut off, scroll away under a fixed row, or stand beside
 //! another column.
 
@@ -11,19 +11,24 @@ use goat2_secret_redaction::{
     LiveSecretGroup, MIN_LIVE_SECRET_BYTES, register_live_secret_variants,
 };
 
-use super::rows::{HIDDEN, is_frame, text_start};
+use super::rows::{HIDDEN, is_frame, is_mark};
 
 /// The shortest part of a value that is hidden anywhere.
 const MIN_PART_CHARS: usize = 12;
 /// The shortest part at the edge of a row: the end of a value where the row starts, or its start where the row ends.
 const MIN_EDGE_CHARS: usize = 8;
+/// The shortest value that is looked for, without its spaces and marks. The shared rules still find a shorter one as it is.
+const MIN_VALUE_CHARS: usize = 6;
 /// The start of a value this long keeps the end of a growing text back.
 const MIN_HELD_CHARS: usize = 4;
 
 #[derive(Default)]
 pub(super) struct KnownValues {
-    /// Each value without spaces and frames, as it is, JSON-escaped and URL-encoded.
+    /// Each value without spaces, frames and marks, as it is, JSON-escaped and URL-encoded.
     needles: Vec<Vec<char>>,
+    /// The marks that values start with, and those they end with. They are hidden with the value they touch.
+    first_marks: Vec<char>,
+    last_marks: Vec<char>,
     /// Where each run of [MIN_PART_CHARS] is in them, by its hash.
     parts: HashMap<u64, Vec<(usize, usize)>>,
     /// Registered with the shared redaction too, so nothing else in this process prints them.
@@ -49,6 +54,13 @@ impl KnownValues {
             known
                 ._registered
                 .extend(register_live_secret_variants(value));
+            let is_shown_mark = |c: &char| is_mark(*c);
+            known
+                .first_marks
+                .extend(value.chars().take_while(is_shown_mark));
+            known
+                .last_marks
+                .extend(value.chars().rev().take_while(is_shown_mark));
             let json = serde_json::Value::from(value).to_string();
             let form: String = url::form_urlencoded::byte_serialize(value.as_bytes()).collect();
             // What JavaScript's encodeURIComponent leaves alone.
@@ -63,8 +75,8 @@ impl KnownValues {
             .iter()
             .fold(form.clone(), |text, (from, to)| text.replace(from, to));
             for form in [value, &json[1..json.len() - 1], &form, &component] {
-                let needle: Vec<char> = form.chars().filter(|c| !is_frame(*c)).collect();
-                if needle.len() >= MIN_EDGE_CHARS && !known.needles.contains(&needle) {
+                let needle: Vec<char> = form.chars().filter(|c| is_compared(*c)).collect();
+                if needle.len() >= MIN_VALUE_CHARS && !known.needles.contains(&needle) {
                     for (at, part) in needle.windows(MIN_PART_CHARS).enumerate() {
                         let places = known.parts.entry(hash(part.iter().copied())).or_default();
                         places.push((known.needles.len(), at));
@@ -91,9 +103,11 @@ impl KnownValues {
                 continue;
             };
             let last = &compact[at + len - 1];
-            out.push_str(&text[copied..compact[at].at]);
+            let before = &text[copied..compact[at].at];
+            out.push_str(before.trim_end_matches(self.first_marks.as_slice()));
             out.push(HIDDEN);
-            copied = last.at + last.c.len_utf8();
+            let after = &text[last.at + last.c.len_utf8()..];
+            copied = text.len() - after.trim_start_matches(self.last_marks.as_slice()).len();
             at += len;
         }
         out.push_str(&text[copied..]);
@@ -162,20 +176,22 @@ struct Shown {
     starts_row: bool,
 }
 
+/// Spaces, frames and marks are not compared, neither in a value nor in the text: a program can put them before every row, and
+/// a backslash after it.
+fn is_compared(c: char) -> bool {
+    !is_frame(c) && !is_mark(c) && c != '\\'
+}
+
 fn compact(text: &str) -> Vec<Shown> {
+    let mut starts_row = true;
     let mut out = Vec::with_capacity(text.len());
-    let mut row_at = 0;
-    for row in text.split_inclusive('\n') {
-        let start = text_start(row);
-        let mut starts_row = true;
-        for (at, c) in row[start..].char_indices() {
-            if !is_frame(c) {
-                let at = row_at + start + at;
-                out.push(Shown { at, c, starts_row });
-                starts_row = false;
-            }
+    for (at, c) in text.char_indices() {
+        if is_compared(c) {
+            out.push(Shown { at, c, starts_row });
+            starts_row = false;
+        } else {
+            starts_row |= c == '\n';
         }
-        row_at += row.len();
     }
     out
 }

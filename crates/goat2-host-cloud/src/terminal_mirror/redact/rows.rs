@@ -33,7 +33,7 @@ pub(super) fn is_frame(c: char) -> bool {
 }
 
 /// Characters a program puts before a row: of a quote, a comment, a list or a diff.
-fn is_mark(c: char) -> bool {
+pub(super) fn is_mark(c: char) -> bool {
     matches!(
         c,
         '>' | '#' | '+' | '-' | '*' | '/' | ';' | '%' | '!' | '~' | '$'
@@ -42,7 +42,7 @@ fn is_mark(c: char) -> bool {
 
 /// Where the text of a row starts, after its frame and the marks before it. A program can repeat them on every row of a word
 /// that it wraps.
-pub(super) fn text_start(row: &str) -> usize {
+fn text_start(row: &str) -> usize {
     let mut text = row.trim_start_matches(is_frame);
     loop {
         let after = text.trim_start_matches(is_mark);
@@ -56,6 +56,81 @@ pub(super) fn text_start(row: &str) -> usize {
     }
 }
 
+/// Where a mark can stand in a row, after its frame and its line numbers, and whether it has such a number.
+fn mark_place(row: &str) -> (usize, bool) {
+    let text = row.trim_start_matches(is_frame);
+    let mut rest = text;
+    loop {
+        let after = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+        if after.len() == rest.len() || !after.starts_with(is_frame) {
+            break;
+        }
+        rest = after.trim_start_matches(is_frame);
+    }
+    if rest.len() < text.len() && rest.starts_with(is_mark) {
+        (row.len() - rest.len(), true)
+    } else {
+        (row.len() - text.len(), false)
+    }
+}
+
+/// Marks before one row that are compared with the rows around it, one after another.
+const MAX_GUTTER_MARKS: usize = 4;
+
+/// Where the text of every row starts. A mark that touches it can also be its first character. It is a gutter when the row
+/// above or below has the same one in the same column, or when a line number is before it. Of the readings that are left,
+/// the one that hides the most counts.
+fn starts(rows: &[&str]) -> Vec<usize> {
+    let mut gutters = vec![0; rows.len()];
+    for _ in 0..MAX_GUTTER_MARKS {
+        let marks: Vec<Option<(usize, char, usize, bool)>> = rows
+            .iter()
+            .zip(&gutters)
+            .map(|(row, from)| {
+                let (place, numbered) = mark_place(&row[*from..]);
+                let at = from + place;
+                let c = row[at..].chars().next().filter(|c| is_mark(*c))?;
+                let column = row[..at].chars().map(|c| cells(c).1).sum();
+                Some((column, c, at + c.len_utf8(), numbered))
+            })
+            .collect();
+        let same = |n: Option<usize>, column: usize, c: char| {
+            n.and_then(|n| marks.get(n)?.as_ref())
+                .is_some_and(|other| (other.0, other.1) == (column, c))
+        };
+        for (n, mark) in marks.iter().enumerate() {
+            if let Some((column, c, after, numbered)) = *mark
+                && (numbered || same(n.checked_sub(1), column, c) || same(Some(n + 1), column, c))
+            {
+                gutters[n] = after;
+            }
+        }
+    }
+    let hidden = |text: &str| visible(text) - visible(&shared_rules(text));
+    rows.iter()
+        .zip(gutters)
+        .map(|(row, gutter)| {
+            let plain = text_start(row);
+            let (place, _) = mark_place(row);
+            let mut readings = vec![gutter + text_start(&row[gutter..]), plain];
+            if let Some(c) = row[place..].chars().next().filter(|c| is_mark(*c)) {
+                readings.push(place + c.len_utf8());
+            }
+            readings.dedup();
+            if readings.len() == 1 {
+                return plain;
+            }
+            // The first of equal ones.
+            let most = readings.iter().map(|at| hidden(&row[*at..])).max();
+            readings
+                .iter()
+                .copied()
+                .find(|at| Some(hidden(&row[*at..])) == most)
+                .unwrap_or(plain)
+        })
+        .collect()
+}
+
 /// Whether a row separates blocks of text. A quote or a comment can go on around it.
 fn is_empty(row: &str) -> bool {
     row.chars().all(|c| is_frame(c) || matches!(c, '>' | '#'))
@@ -66,6 +141,8 @@ fn is_empty(row: &str) -> bool {
 struct Row<'a> {
     before: &'a str,
     core: Cow<'a, str>,
+    /// The text with the mark that touches it, when there is one: it can belong to the text after all.
+    marked: Option<&'a str>,
     after: &'a str,
     end: (usize, usize),
     redacted: Redacted,
@@ -75,13 +152,23 @@ struct Row<'a> {
 }
 
 impl<'a> Row<'a> {
-    fn of(row: &'a str) -> Self {
-        let start = text_start(row);
-        let end = row.trim_end_matches(is_frame).len().max(start);
+    fn of(row: &'a str, start: usize) -> Self {
+        // A shell and some programs put a mark where a row goes on below.
+        let end = row
+            .trim_end_matches(is_frame)
+            .trim_end_matches(['\\', '↩', '↵', '⏎'])
+            .trim_end_matches(is_frame)
+            .len()
+            .max(start);
         let core = &row[start..end];
         Self {
             before: &row[..start],
             core: Cow::Borrowed(core),
+            marked: row[..start]
+                .chars()
+                .next_back()
+                .filter(|c| is_mark(*c))
+                .map(|mark| &row[start - mark.len_utf8()..end]),
             after: &row[end..],
             end: row[..end]
                 .chars()
@@ -99,6 +186,7 @@ impl<'a> Row<'a> {
         Self {
             before: from.before,
             core: Cow::Owned(text.clone()),
+            marked: None,
             after: to.after,
             end: to.end,
             redacted: Redacted {
@@ -106,6 +194,13 @@ impl<'a> Row<'a> {
                 touched: true,
             },
             open_end: !to.is_one_word() || to.may_go_on(edge) || names_a_value(&to.core),
+        }
+    }
+
+    fn text(&self, joint: Joint) -> &str {
+        match self.marked {
+            Some(marked) if joint == Joint::WordWithMark => marked,
+            _ => &self.core,
         }
     }
 
@@ -117,6 +212,23 @@ impl<'a> Row<'a> {
     /// broken by width ends every row but its last there, and a hyphen or a slash can end one earlier.
     fn may_go_on(&self, edge: usize) -> bool {
         self.end.1 + 1 >= edge || self.core.ends_with(|c: char| c.is_ascii_punctuation())
+    }
+}
+
+/// What is between the first two rows of a secret.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Joint {
+    /// The break is inside a word.
+    Word,
+    /// As before, and the mark that touches each row is a part of it.
+    WordWithMark,
+    /// The break is at the space between a name and its value.
+    Space,
+}
+
+impl Joint {
+    fn gap(self) -> &'static str {
+        if self == Self::Space { " " } else { "" }
     }
 }
 
@@ -213,7 +325,12 @@ fn mask_basic(text: &str) -> Option<String> {
 }
 
 fn redact_pass(text: &str) -> String {
-    let mut rows: Vec<Row<'_>> = text.split('\n').map(Row::of).collect();
+    let rows: Vec<&str> = text.split('\n').collect();
+    let mut rows: Vec<Row<'_>> = rows
+        .iter()
+        .zip(starts(&rows))
+        .map(|(row, start)| Row::of(row, start))
+        .collect();
     let mut out: Vec<String> = Vec::with_capacity(rows.len());
     let mut at = 0;
     while at < rows.len() {
@@ -246,7 +363,10 @@ pub(super) fn key_marker(text: &str, marker: &str) -> (Option<usize>, bool) {
         .char_indices()
         .nth(MAX_MARKER_CHARS)
         .map_or(name.len(), |(at, _)| at);
-    let end = name[..limit].find("-----");
+    // The dashes of the next marker do not end this one.
+    let end = name[..limit]
+        .find("-----")
+        .filter(|at| !name[*at..].starts_with(BEGIN) && !name[*at..].starts_with(END));
     let label: String = name[..end.unwrap_or(limit)]
         .chars()
         .filter(char::is_ascii_uppercase)
@@ -339,6 +459,9 @@ fn hide_key_blocks(plain: &str) -> String {
             // Only the marker: the end of the block can be cut off, and the next END can belong to a key.
             at = begin + marker.unwrap_or(BEGIN.len());
             out.push_str(&plain[begin..at]);
+            if end.is_some_and(|end| end < at) {
+                end = find(END, at);
+            }
         }
         next_begin = find(BEGIN, at);
     }
@@ -475,9 +598,11 @@ fn hidden_end(rows: &[Row<'_>], first: usize) -> Option<(usize, String)> {
 /// A secret that starts in row `first` and goes on below: the last row it reaches and the text to show for all of them.
 /// The first break is inside a word, or at the space between a name and its value; later ones are inside the value.
 fn wrapped_secret(rows: &[Row<'_>], first: usize) -> Option<(usize, String)> {
-    let (last, joined) = ["", " "]
+    let has_mark = rows.get(first + 1).is_some_and(|row| row.marked.is_some());
+    let (last, joined) = [Joint::Word, Joint::Space, Joint::WordWithMark]
         .into_iter()
-        .filter_map(|gap| grow(rows, first, gap))
+        .filter(|joint| has_mark || *joint != Joint::WordWithMark)
+        .filter_map(|joint| grow(rows, first, joint))
         .max_by_key(|(last, joined)| (*last, std::cmp::Reverse(visible(joined))))?;
     let safe = rows[first..=last]
         .iter()
@@ -492,11 +617,15 @@ fn wrapped_secret(rows: &[Row<'_>], first: usize) -> Option<(usize, String)> {
 
 /// Whether a word that came from row `first` can go on from row `last` to the next: every row between has to be a part of
 /// it. The second row may also hold the end of a broken name and the start of its value.
-fn goes_on(rows: &[Row<'_>], first: usize, last: usize, gap: &str) -> bool {
+fn goes_on(rows: &[Row<'_>], first: usize, last: usize, joint: Joint) -> bool {
     let (Some(from), Some(to)) = (rows.get(last), rows.get(last + 1)) else {
         return false;
     };
-    let anchor = if gap.is_empty() { first } else { first + 1 };
+    let anchor = if joint == Joint::Space {
+        first + 1
+    } else {
+        first
+    };
     let edge = rows.get(anchor).map_or(0, |row| row.end.0);
     !from.core.is_empty()
         && !to.core.is_empty()
@@ -505,13 +634,13 @@ fn goes_on(rows: &[Row<'_>], first: usize, last: usize, gap: &str) -> bool {
 
 /// The last row to join in order to find a secret that starts in row `first`. `None`: a token starts there that is too long to
 /// be looked through.
-fn find_end(rows: &[Row<'_>], first: usize, gap: &str) -> Option<usize> {
+fn find_end(rows: &[Row<'_>], first: usize, joint: Joint) -> Option<usize> {
     let mut near = first;
-    while near < first + MAX_FIND_ROWS && goes_on(rows, first, near, gap) {
+    while near < first + MAX_FIND_ROWS && goes_on(rows, first, near, joint) {
         near += 1;
     }
     // Joined, because the break can be inside these three characters.
-    if !join(rows[first..].iter().take(2).map(|row| &*row.core), gap).contains("eyJ") {
+    if !joined(&rows[first..rows.len().min(first + 2)], joint).contains("eyJ") {
         return Some(near);
     }
     // The rule needs the two dots of such a token, and some characters after the second one. The token is the last word of
@@ -519,11 +648,11 @@ fn find_end(rows: &[Row<'_>], first: usize, gap: &str) -> Option<usize> {
     let mut run = String::new();
     let mut last = first;
     loop {
-        let core = &rows[last].core;
-        let more = goes_on(rows, first, last, gap);
+        let core = rows[last].text(joint);
+        let more = goes_on(rows, first, last, joint);
         let tail = core.rsplit_once(char::is_whitespace).map(|(_, tail)| tail);
         let head = core.split(char::is_whitespace).next();
-        if last == first + 1 && !gap.is_empty() {
+        if last == first + 1 && joint == Joint::Space {
             run.clear();
         }
         run.push_str(
@@ -553,12 +682,12 @@ fn find_end(rows: &[Row<'_>], first: usize, gap: &str) -> Option<usize> {
     }
 }
 
-fn grow(rows: &[Row<'_>], first: usize, gap: &str) -> Option<(usize, String)> {
-    let Some(find_end) = find_end(rows, first, gap) else {
-        let start = join(rows[first..=first + 1].iter().map(|row| &*row.core), gap);
+fn grow(rows: &[Row<'_>], first: usize, joint: Joint) -> Option<(usize, String)> {
+    let Some(find_end) = find_end(rows, first, joint) else {
+        let start = joined(&rows[first..=first + 1], joint);
         let head = shared_rules(&start[..start.find("eyJ")?]);
         let last = (first + 1..)
-            .find(|last| !goes_on(rows, first, *last, gap))
+            .find(|last| !goes_on(rows, first, *last, joint))
             .unwrap_or(first + 1);
         return Some((last, format!("{head}{}", replacement())));
     };
@@ -569,7 +698,7 @@ fn grow(rows: &[Row<'_>], first: usize, gap: &str) -> Option<(usize, String)> {
         if last == first {
             return None;
         }
-        if let Some(joined) = crosses(&rows[first..=last], gap) {
+        if let Some(joined) = crosses(&rows[first..=last], joint) {
             break (last, joined);
         }
         if last == find_end {
@@ -578,13 +707,10 @@ fn grow(rows: &[Row<'_>], first: usize, gap: &str) -> Option<(usize, String)> {
         size *= 2;
     };
     for _ in 0..MAX_STEPS {
-        if !goes_on(rows, first, last, gap) {
+        if !goes_on(rows, first, last, joint) {
             return Some((last, found));
         }
-        let joined = shared_rules(&join(
-            rows[first..=last + 1].iter().map(|row| &*row.core),
-            gap,
-        ));
+        let joined = shared_rules(&joined(&rows[first..=last + 1], joint));
         // Goes on only while the next row is swallowed too.
         if visible(&joined) >= visible(&found) + visible(&rows[last + 1].redacted.text) {
             return Some((last, found));
@@ -592,7 +718,7 @@ fn grow(rows: &[Row<'_>], first: usize, gap: &str) -> Option<(usize, String)> {
         last += 1;
         found = joined;
     }
-    while goes_on(rows, first, last, gap) {
+    while goes_on(rows, first, last, joint) {
         last += 1;
     }
     Some((last, found))
@@ -600,14 +726,26 @@ fn grow(rows: &[Row<'_>], first: usize, gap: &str) -> Option<(usize, String)> {
 
 /// The redacted rows as one text, when that hides more than each row alone and also more than the rows below the first one
 /// do without it: a row that has no part in a secret must not take away the edge that shows where it starts.
-fn crosses(window: &[Row<'_>], gap: &str) -> Option<String> {
-    let joined = shared_rules(&join(window.iter().map(|row| &*row.core), gap));
-    let apart = join(window.iter().map(|row| row.redacted.text.as_str()), gap);
+fn crosses(window: &[Row<'_>], joint: Joint) -> Option<String> {
+    let joined = shared_rules(&joined(window, joint));
+    let apart = join(
+        window.iter().map(|row| row.redacted.text.as_str()),
+        joint.gap(),
+    );
     if visible(&joined) >= visible(&apart) {
         return None;
     }
-    let below = shared_rules(&join(window[1..].iter().map(|row| &*row.core), ""));
+    let below = shared_rules(&join(window[1..].iter().map(|row| row.text(joint)), ""));
     (visible(&joined) < visible(&window[0].redacted.text) + visible(&below)).then_some(joined)
+}
+
+/// The text of the rows as one. The marks before the first one never belong to a secret that starts in it.
+fn joined(rows: &[Row<'_>], joint: Joint) -> String {
+    let texts = rows.iter().enumerate().map(|(n, row)| match n {
+        0 => &*row.core,
+        _ => row.text(joint),
+    });
+    join(texts, joint.gap())
 }
 
 /// The rows as one text, with `gap` at the first break only.
