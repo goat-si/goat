@@ -243,7 +243,7 @@ pub trait CloudAgentDriver: Send + Sync + 'static {
 pub fn all() -> Vec<Arc<dyn CloudAgentDriver>> {
     vec![
         Arc::new(devin::DevinCloud::default()),
-        Arc::new(grok::GrokCloud),
+        Arc::new(grok::GrokCloud::default()),
         Arc::new(codex::CodexCloud),
         Arc::new(claude::ClaudeCloud),
         Arc::new(antigravity::AntigravityCloud),

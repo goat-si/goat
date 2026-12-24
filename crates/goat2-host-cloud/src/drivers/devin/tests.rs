@@ -700,3 +700,88 @@ fn only_a_clear_no_counts_as_dollars() {
         assert!(!says_self_serve(unclear), "{unclear}");
     }
 }
+
+/// A program that writes down how it was started and then speaks just enough of the protocol.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_accounts_own_program_runs_in_an_empty_folder_with_the_accounts_variables() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct Own(std::path::PathBuf);
+    impl CloudAccounts for Own {
+        fn accounts(&self, rule: &CloudAccountRule) -> Vec<CloudAccountRow> {
+            Accounts.accounts(rule)
+        }
+        fn check(&self, _: &CloudAccountRule, _: &str) -> Result<(), AccountRefusal> {
+            Ok(())
+        }
+        fn check_session(&self, _: &CloudAccountRule, _: &str) -> Result<(), AccountRefusal> {
+            Ok(())
+        }
+        fn check_cost(&self, _: &str) -> Result<(), AccountRefusal> {
+            Ok(())
+        }
+        fn select(&self, _: &CloudAccountRule) -> Result<String, AccountRefusal> {
+            Ok("devin".into())
+        }
+        fn target(&self, id: &str) -> Result<ProviderTarget, String> {
+            Accounts.target(id)
+        }
+        fn agent_command<'a>(
+            &'a self,
+            _: &'a str,
+        ) -> goat2_host_engines::providers::InstalledCommand<'a> {
+            let command = goat2_engine_api::LaunchSpec {
+                binary: Some(self.0.clone()),
+                args: vec!["--quiet".into(), "acp".into()],
+                ..Default::default()
+            };
+            Box::pin(async { Ok(command) })
+        }
+        fn secret_setting(&self, _: &str, _: &str) -> Option<String> {
+            None
+        }
+        fn stored_secrets(&self) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("my-devin");
+    let notes = dir.path().join("notes");
+    let script = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" \"$XDG_DATA_HOME\" \"$(ls -A | wc -l | tr -d ' ')\" \"$PWD\" > '{}'\nread line\n\
+         echo '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"protocolVersion\":1}}}}'\nread line\n",
+        notes.display()
+    );
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let accounts = Own(program);
+    let mut target = Accounts.target("devin").unwrap();
+    target.launch = Some(goat2_engine_api::LaunchSpec {
+        env: [(
+            "XDG_DATA_HOME".to_owned(),
+            "/accounts/devin/data".to_owned(),
+        )]
+        .into(),
+        ..Default::default()
+    });
+    let call = DriverCall::new(
+        CloudAgentProviderIdKnown::Devin,
+        "devin",
+        target,
+        &accounts,
+        CloudWakePolicy::ReadOnlyCached,
+        Instant::now() + Duration::from_secs(20),
+    );
+    let acp = Cli.open(&call).await.expect("the program answers");
+    let notes = std::fs::read_to_string(&notes).unwrap();
+    let [args, data, files, folder] = notes.lines().collect::<Vec<_>>()[..] else {
+        panic!("{notes}")
+    };
+    assert_eq!(args, "--quiet acp --cloud --process-model=in-process");
+    assert_eq!(data, "/accounts/devin/data");
+    assert_eq!(files, "0");
+    drop(acp);
+    assert!(!std::path::Path::new(folder).exists());
+}

@@ -351,7 +351,7 @@ async fn a_start_is_listed_with_its_account_repository_and_page() {
         ..SessionUpdate::default()
     }));
     let started = lab.session(spawn()).await.unwrap();
-    let page = "https://app.devin.ai/sessions/devin-abc123def456";
+    let page = "https://app.devin.ai/sessions/abc123def456";
     assert_eq!(started.url.as_deref(), Some(page));
     assert_eq!(started.provider_instance_id.as_str(), "one");
     assert_eq!(started.repository.as_deref(), Some("github.com/acme/app"));
