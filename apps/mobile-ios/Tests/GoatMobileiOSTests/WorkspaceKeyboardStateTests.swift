@@ -20,6 +20,7 @@ final class WorkspaceKeyboardStateTests: XCTestCase {
             (CGRect(x: 0, y: 874, width: 402, height: 0), Self.portrait),
             // The hidden keyboard's landscape frame, reported on the portrait screen.
             (CGRect(x: 0, y: 402, width: 402, height: 224), Self.portrait),
+            (CGRect(x: 0, y: 402, width: 402, height: 328), Self.portrait),
             // Below the screen, and beside it while a page slides away.
             (CGRect(x: 0, y: 402, width: 874, height: 224), Self.landscape),
             (CGRect(x: 402, y: 650, width: 402, height: 224), Self.portrait),
@@ -45,6 +46,17 @@ final class WorkspaceKeyboardStateTests: XCTestCase {
             keyboard.handle(.didHide)
             XCTAssertFalse(keyboard.isVisible)
         }
+    }
+
+    /// The same old frame on an iPhone SE with Display Zoom would reach the bottom edge. Nothing has the focus then.
+    func testAnOldFrameOnASmallScreenLeavesTheTabs() {
+        let screen = CGRect(x: 0, y: 0, width: 320, height: 568)
+        let endFrame = CGRect(x: 0, y: 320, width: 320, height: 253)
+        XCTAssertTrue(WorkspaceKeyboardState.isDocked(endFrame, on: screen), "the frame alone does not tell")
+        let keyboard = WorkspaceKeyboardState()
+        keyboard.handle(.willShow, endFrame: endFrame, screen: screen, isTyping: false)
+        keyboard.handle(.didShow, endFrame: endFrame, screen: screen, isTyping: false)
+        XCTAssertFalse(keyboard.isVisible)
     }
 
     /// While someone types, a turn hides the keyboard and shows it again in several steps.

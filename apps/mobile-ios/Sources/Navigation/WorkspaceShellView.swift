@@ -256,9 +256,25 @@ private struct WorkspaceDockBar<Dock: View>: ViewModifier {
         keyboard.handle(
             event,
             endFrame: note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
-            screen: (note.object as? UIScreen)?.bounds
+            screen: (note.object as? UIScreen)?.bounds,
+            isTyping: UIResponder.workspaceFocused() is any UIKeyInput
         )
     }
     #endif
 }
+
+#if canImport(UIKit)
+private extension UIResponder {
+    private static weak var workspaceReported: UIResponder?
+
+    static func workspaceFocused() -> UIResponder? {
+        workspaceReported = nil
+        // An action sent to nil goes to the first responder.
+        UIApplication.shared.sendAction(#selector(workspaceReportFocus), to: nil, from: nil, for: nil)
+        return workspaceReported
+    }
+
+    @objc func workspaceReportFocus() { UIResponder.workspaceReported = self }
+}
+#endif
 

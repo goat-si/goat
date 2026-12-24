@@ -66,6 +66,11 @@ final class WorkspaceDockRotationTests: XCTestCase {
             // Seen on Inbox and Library: the hidden keyboard's landscape frame, in the middle of the portrait screen.
             postShow(CGRect(x: 0, y: 402, width: 402, height: 224))
             await expectTabs("\(tab), back in portrait with the landscape frame")
+
+            // On a very small screen the old frame reaches the bottom edge like a real keyboard, but nothing has the focus.
+            let screen = UIScreen.main.bounds
+            postShow(CGRect(x: 0, y: screen.height - 328, width: screen.width, height: 328))
+            await expectTabs("\(tab), back in portrait with a frame at the bottom and no focus")
         }
     }
 
@@ -73,9 +78,12 @@ final class WorkspaceDockRotationTests: XCTestCase {
         try requirePhone()
         _ = await openShell(in: nil)
         await expectTabs("before typing")
+        let field = try addField()
+        XCTAssertTrue(field.becomeFirstResponder())
         let screen = UIScreen.main.bounds
         postShow(CGRect(x: 0, y: screen.height - 328, width: screen.width, height: 328))
         await expectNoTabs("the keyboard is up")
+        field.resignFirstResponder()
         NotificationCenter.default.post(name: UIResponder.keyboardDidHideNotification, object: UIScreen.main)
         await expectTabs("the keyboard went away")
     }
@@ -120,8 +128,7 @@ final class WorkspaceDockRotationTests: XCTestCase {
     func testRealTurnsKeepTheTabsAwayWhileTypingOnATab() async throws {
         try requirePhone()
         _ = await openShell(in: try hostScene())
-        let field = UITextField(frame: CGRect(x: 80, y: 100, width: 120, height: 40))
-        try XCTUnwrap(window?.rootViewController?.view).addSubview(field)
+        let field = try addField()
         field.becomeFirstResponder()
         await expectNoTabs("typing in portrait")
         await turn(to: .landscapeRight)
@@ -197,6 +204,13 @@ final class WorkspaceDockRotationTests: XCTestCase {
         let shown = expectation(forNotification: UIResponder.keyboardDidShowNotification, object: nil)
         XCTAssertTrue(workspace.navigator.navigate(.goatBot()))
         await fulfillment(of: [shown], timeout: 15)
+    }
+
+    /// A text field on the tab itself.
+    private func addField() throws -> UITextField {
+        let field = UITextField(frame: CGRect(x: 80, y: 100, width: 120, height: 40))
+        try XCTUnwrap(window?.rootViewController?.view).addSubview(field)
+        return field
     }
 
     private func turn(to orientation: UIInterfaceOrientationMask) async {

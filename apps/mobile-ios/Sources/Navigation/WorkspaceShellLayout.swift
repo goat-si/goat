@@ -50,17 +50,18 @@ public final class WorkspaceKeyboardState {
 
     public init() {}
 
-    /// `endFrame` is where a show says the keyboard ends up, and `screen` the bounds of that screen. Once the keyboard has
-    /// been used, UIKit posts a show on every turn of the phone even while the keyboard is down, with no hide after it, so a
-    /// show counts only when its frame is on the screen. A show that does not say its frame or screen counts.
-    public func handle(_ event: Event, endFrame: CGRect? = nil, screen: CGRect? = nil) {
+    /// `endFrame` is where a show says the keyboard ends up, `screen` the bounds of that screen, and `isTyping` whether
+    /// something that takes typing has the focus. Once the keyboard has been used, UIKit posts a show on every turn of the
+    /// phone even while the keyboard is down, with no hide after it, so a show counts only while someone types and its frame
+    /// is on the screen. A show that does not say its frame or screen counts by the focus alone.
+    public func handle(_ event: Event, endFrame: CGRect? = nil, screen: CGRect? = nil, isTyping: Bool = true) {
         let next: Bool
         switch event {
         case .willShow, .didShow:
             if let endFrame, let screen {
-                next = Self.isDocked(endFrame, on: screen)
+                next = isTyping && Self.isDocked(endFrame, on: screen)
             } else {
-                next = true
+                next = isTyping
             }
         case .didHide, .enteredBackground:
             next = false
@@ -69,7 +70,8 @@ public final class WorkspaceKeyboardState {
     }
 
     /// An iPhone keyboard on the screen reaches its bottom edge. The shows without a keyboard have an empty frame at that
-    /// edge, or the frame from before the turn, which can lie in the middle of the screen.
+    /// edge, or the frame from before the turn, which lies in the middle of the screen. On a very small screen that old frame
+    /// can reach the edge too, which is why the focus counts as well.
     static func isDocked(_ frame: CGRect, on screen: CGRect) -> Bool {
         !frame.isEmpty && frame.intersects(screen) && frame.maxY >= screen.maxY - 1
     }
