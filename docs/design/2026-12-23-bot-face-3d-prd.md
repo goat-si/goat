@@ -65,6 +65,7 @@ Member bots replace headbutt with nod and ear flick with a quick shiver.
 | connecting | Half-closed eyes, still |
 
 - Each state draws moves from a shuffled bag, so the same move never repeats back to back. The bot id seeds the order on iOS and Android, so two bots do not move together. On web a face starts anew more often, so each start takes the next of a short list of seeds that bring a working bot no full turn in the first 8 s. The seed is FNV-1a (32 bit) over the UTF-16 units of the id, and 1 when the result is 0.
+- Only a run that the thread card calls completed (`latestRunOutcome`) leads to finished. A run that a person stopped, that was interrupted, or whose end is unknown leaves the face at rest, also when part of the answer has arrived. A stopped worker still counts as the newest end, so an older success is not celebrated in its place. Failed follows the card's status.
 - Full turns (spin, flip) happen at most once every 15 s by themselves, across state changes. A turn the person asks for by touch is not limited.
 - After 60 s in one state, pauses between moves become three times longer. In working they become eight times longer, and its small bob stops too.
 
