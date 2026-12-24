@@ -13,7 +13,7 @@ import {
   refreshDeviceHubAccess,
   useDeviceHubAccess,
 } from "~/state/device";
-import { formatEnvironmentQueryError } from "~/state/query";
+import { formatDeviceError } from "~/device/deviceErrorText";
 import { useEnvironmentScope } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
 import type { AtomCommandResult } from "~/lib/atomCommands.ts";
@@ -22,6 +22,7 @@ import { DeviceLiveView } from "~/device/DeviceLiveView";
 import { DeviceToolsPanel } from "./DeviceToolsPanel";
 import { useDeviceControls } from "./useDeviceControls";
 import { useDocumentVisible } from "./useDocumentVisible";
+import "../../i18n/groups/surfaceView.ts";
 
 const DOWNLOAD_URL_LIFETIME_MS = 60_000;
 
@@ -136,7 +137,7 @@ export function DeviceWorkspace(props: {
               }),
       (result) => {
         if (result._tag === "Failure") {
-          const message = formatEnvironmentQueryError(result.cause);
+          const message = formatDeviceError(result.cause);
           if (action === "androidResume" || action === "deviceResume") {
             toastManager.add({ type: "error", title: t("deviceUi.resumeFailed", { device: props.device.name }), description: message });
           }
@@ -184,7 +185,7 @@ export function DeviceWorkspace(props: {
         if (cause instanceof DeviceScreenshotError && cause.status === 401)
           refreshDeviceHubAccess(props.environmentId);
         setScreenshotError(
-          cause instanceof Error ? cause.message : "Screenshot capture failed. Try again.",
+          cause instanceof Error ? cause.message : t("surfaceView.screenshotFailed"),
         );
       })
       .finally(() => {
