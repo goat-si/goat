@@ -125,7 +125,7 @@
     <string name="library_no_paired_machines">Noch keine gekoppelten Geräte. Kopple einen Computer, um Bots und Threads zu synchronisieren.</string>
 
     <!-- Pairing -->
-    <string name="pairing_title">GOAT 2-Host koppeln</string>
+    <string name="pairing_title">GOAT2-Host koppeln</string>
     <string name="pairing_add_host">Host hinzufügen</string>
     <string name="pairing_scan_qr">QR-Code scannen</string>
     <string name="pairing_paste_link">Kopplungslink einfügen</string>

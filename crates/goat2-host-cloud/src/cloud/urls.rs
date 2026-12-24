@@ -92,11 +92,15 @@ fn origins(provider: Provider) -> Origins {
             home: Some("https://chatgpt.com/codex"),
             api: &["chatgpt.com"],
         },
-        // The API answers with a page address. Its host is confirmed with the driver.
+        // Grok's cloud agents run on Cursor's service. Its API reference names these addresses.
         Provider::Grok => Origins {
-            page: None,
-            home: None,
-            api: &[],
+            page: Some(Page {
+                hosts: &["cursor.com"],
+                prefix: "/agents/",
+                id: cursor_id,
+            }),
+            home: Some("https://cursor.com/agents"),
+            api: &["api.cursor.com"],
         },
         // The Gemini API has no page per session.
         Provider::Antigravity => Origins {
@@ -154,7 +158,13 @@ pub fn api_url(provider: Provider, raw: &str) -> Result<Url, UrlRefusal> {
 /// The page of a session, built from its id. None when the id is not in the provider's format.
 pub fn session_page(provider: Provider, session_id: &str) -> Option<String> {
     let page = origins(provider).page?;
-    (page.id)(session_id).then(|| format!("https://{}{}{session_id}", page.hosts[0], page.prefix))
+    // Devin's own links leave out the prefix of the id.
+    let shown = match provider {
+        Provider::Devin => session_id.strip_prefix("devin-").unwrap_or(session_id),
+        _ => session_id,
+    };
+    ((page.id)(session_id) && (page.id)(shown))
+        .then(|| format!("https://{}{}{shown}", page.hosts[0], page.prefix))
 }
 
 /// The provider's own list of sessions, for a session whose id is not known.
@@ -183,7 +193,10 @@ pub fn install_page(provider: Provider, raw: &str) -> Result<String, UrlRefusal>
             Err(UrlRefusal::Path)
         };
     }
-    let hosts = origins(provider).page.map_or(&[][..], |page| page.hosts);
+    let hosts = match provider {
+        Provider::Grok => &["grok.com"][..],
+        _ => origins(provider).page.map_or(&[][..], |page| page.hosts),
+    };
     on_host(raw, hosts).map(String::from)
 }
 
@@ -233,11 +246,14 @@ mod tests {
         for (raw, why) in refused {
             assert_eq!(api_url(Provider::Devin, raw), Err(why), "{raw}");
         }
-        // Nothing is confirmed for Grok yet, so nothing is sent there.
-        assert_eq!(
-            api_url(Provider::Grok, "https://api.x.ai/v1"),
-            Err(UrlRefusal::Host)
-        );
+        assert!(api_url(Provider::Grok, "https://api.cursor.com/v1/agents").is_ok());
+        for other in [
+            "https://api.x.ai/v1",
+            "https://cursor.com/v1",
+            "https://grok.com/v1",
+        ] {
+            assert_eq!(api_url(Provider::Grok, other), Err(UrlRefusal::Host));
+        }
     }
 
     #[test]
@@ -245,8 +261,8 @@ mod tests {
         let pages = [
             (
                 Provider::Devin,
-                "devin-abc123def456",
-                "https://app.devin.ai/sessions/devin-abc123def456",
+                "abc123def456",
+                "https://app.devin.ai/sessions/abc123def456",
             ),
             (
                 Provider::Claude,
@@ -269,6 +285,11 @@ mod tests {
                 "https://chatgpt.com/codex/tasks/task_e_68ab12cd34ef",
             ),
             (
+                Provider::Grok,
+                "bc-1a2b3c4d-5e6f",
+                "https://cursor.com/agents/bc-1a2b3c4d-5e6f",
+            ),
+            (
                 Provider::Cursor,
                 "bc-1a2b3c4d-5e6f",
                 "https://cursor.com/agents/bc-1a2b3c4d-5e6f",
@@ -287,6 +308,10 @@ mod tests {
         ] {
             assert_eq!(session_page(Provider::Claude, bad), None, "{bad}");
         }
+        let devin = session_page(Provider::Devin, "devin-abc123def456");
+        let page = "https://app.devin.ai/sessions/abc123def456";
+        assert_eq!(devin.as_deref(), Some(page));
+        assert_eq!(session_page(Provider::Devin, "devin-abc"), None);
         assert_eq!(session_page(Provider::Grok, "agent-12345678"), None);
         assert_eq!(session_page(Provider::Antigravity, "abc123def456"), None);
         let query = "https://claude.ai/code/cse_ABCdef12345?next=https://evil.test";
@@ -294,8 +319,17 @@ mod tests {
             session_id_of(Provider::Claude, query),
             Err(UrlRefusal::Path)
         );
-        let other = "https://cursor.com/agents/bc-1a2b3c4d-5e6f";
-        assert_eq!(session_id_of(Provider::Grok, other), Err(UrlRefusal::Host));
+        // Only Grok and Cursor have their pages there, and no other site is Grok's.
+        let page = "https://cursor.com/agents/bc-1a2b3c4d-5e6f";
+        for provider in [Provider::Devin, Provider::Claude, Provider::Codex] {
+            assert_eq!(session_id_of(provider, page), Err(UrlRefusal::Host));
+        }
+        for other in [
+            "https://grok.com/agents/bc-1a2b3c4d-5e6f",
+            "https://www.cursor.com/agents/bc-1a2b3c4d-5e6f",
+        ] {
+            assert_eq!(session_id_of(Provider::Grok, other), Err(UrlRefusal::Host));
+        }
     }
 
     #[test]
@@ -303,6 +337,9 @@ mod tests {
         let app = "https://github.com/apps/claude/installations/new";
         assert_eq!(install_page(Provider::Claude, app).as_deref(), Ok(app));
         assert!(install_page(Provider::Devin, "https://app.devin.ai/settings").is_ok());
+        let integrations = "https://grok.com/dashboard/integrations";
+        assert!(install_page(Provider::Grok, integrations).is_ok());
+        assert!(install_page(Provider::Cursor, integrations).is_err());
         for bad in [
             "https://github.com/login",
             "https://github.com/apps/",

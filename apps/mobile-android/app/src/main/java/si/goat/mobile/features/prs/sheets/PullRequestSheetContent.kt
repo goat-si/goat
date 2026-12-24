@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import si.goat.mobile.features.prs.ui.PullRequestSheetHeader
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /**
  * Shared Android sheet and full-screen modal container for pull request forms.
@@ -135,6 +136,7 @@ internal fun PullRequestPrimaryButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     Button(
         onClick = onClick,
@@ -161,7 +163,7 @@ internal fun PullRequestPrimaryButton(
             )
         }
         Text(
-            text = label,
+            text = tr(label),
             style = MaterialTheme.typography.labelLarge,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -181,9 +183,10 @@ internal fun <T> PullRequestCapsuleSegmentedControl(
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tr = appCopy()
     // Lane A4's shared segmented control; a disabled control dims and ignores taps.
     GoatSegmentedControl(
-        options = options.map { it.second },
+        options = options.map { tr(it.second) },
         selectedIndex = options.indexOfFirst { it.first == selected }.coerceAtLeast(0),
         onSelect = { index -> if (enabled) onSelect(options[index].first) },
         modifier = modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.4f),
@@ -209,6 +212,7 @@ internal fun PullRequestFormTextField(
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     OutlinedTextField(
         value = value,
@@ -224,7 +228,7 @@ internal fun PullRequestFormTextField(
         singleLine = singleLine,
         placeholder = {
             Text(
-                text = placeholder,
+                text = tr(placeholder),
                 style = MaterialTheme.typography.bodyLarge,
                 color = colors.foregroundMuted,
             )
@@ -247,7 +251,7 @@ internal fun PullRequestFormTextField(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = minHeight)
-            .semantics { contentDescription = accessibilityLabel }
+            .semantics { contentDescription = tr(accessibilityLabel) }
             .onFocusChanged { focusState -> if (!focusState.isFocused) onBlur?.invoke() },
     )
 }

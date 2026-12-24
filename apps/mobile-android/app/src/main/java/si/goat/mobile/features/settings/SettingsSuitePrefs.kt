@@ -590,6 +590,9 @@ object SettingsAccountDeletion {
         return goat2.firstOrNull { it.connected } ?: goat2.firstOrNull()
     }
 
+    /** Deleting the account here goes through a computer. Without a connected one the website is the way that works now. */
+    fun needsWebsite(environments: List<SettingsEnvironment>): Boolean = primaryEnvironment(environments)?.connected != true
+
     fun canSubmit(
         account: SettingsAccountState,
         form: SettingsDeletionForm,

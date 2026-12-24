@@ -66,6 +66,7 @@ import si.goat.mobile.designsystem.theme.GoatType
 import si.goat.mobile.designsystem.theme.cardAlt
 import si.goat.mobile.designsystem.theme.icon
 import si.goat.mobile.designsystem.theme.iconMuted
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /** RN grouped card radius (24dp, matching Environment, Choose project, and Branch screens). */
 internal val NewTaskCardRadius: Dp = GoatRadius.InsetSection
@@ -448,21 +449,24 @@ data class NewTaskAlert(
     val message: String?,
     val buttons: List<NewTaskAlertButton> = listOf(NewTaskAlertButton("OK")),
     val onDismiss: (() -> Unit)? = null,
+    /** The message is only a name, such as a project's, and is shown as it is. */
+    val messageIsName: Boolean = false,
 )
 
 @Composable
 internal fun NewTaskAlertDialog(alert: NewTaskAlert, onDismiss: () -> Unit) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     AlertDialog(
         onDismissRequest = { onDismiss(); alert.onDismiss?.invoke() },
         containerColor = colors.card,
-        title = { Text(alert.title, color = colors.foreground) },
-        text = alert.message?.let { message -> { Text(message, color = colors.foregroundMuted) } },
+        title = { Text(tr(alert.title), color = colors.foreground) },
+        text = alert.message?.let { message -> { Text(if (alert.messageIsName) message else tr.message(message), color = colors.foregroundMuted) } },
         confirmButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 val okLabel = stringResource(R.string.a8_composer_ok)
                 alert.buttons.forEach { button ->
-                    val resolvedLabel = if (button.label == "OK") okLabel else button.label
+                    val resolvedLabel = if (button.label == "OK") okLabel else tr(button.label)
                     TextButton(onClick = { onDismiss(); button.onClick() }) { Text(resolvedLabel, color = colors.foreground) }
                 }
             }
@@ -480,15 +484,16 @@ internal fun NewTaskPromptDialog(
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     var value by rememberSaveable { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.card,
-        title = { Text(title, color = colors.foreground) },
+        title = { Text(tr(title), color = colors.foreground) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(message, color = colors.foregroundMuted)
+                Text(tr.message(message), color = colors.foregroundMuted)
                 OutlinedTextField(
                     value = value,
                     onValueChange = { value = it },

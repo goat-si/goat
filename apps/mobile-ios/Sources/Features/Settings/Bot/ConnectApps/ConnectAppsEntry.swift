@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The way in to Connect Apps, used in Settings > Connectors and under the bots.
+/// The way in to Connect Apps from Settings > Connectors. The Bots tab has it in its header.
 struct ConnectAppsEntryRow: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale

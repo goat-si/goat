@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /**
  * Public QR approval entry for lane A5 (pairing / in-app QR scanner).
@@ -145,9 +146,10 @@ fun QrApprovalSheet(
     onSelectHost: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val mesh = state.payload is ApproveQrPayload.MeshJoin
-    val title = if (mesh || state.payload == null) "Approve new computer" else "Approve temporary web login"
+    val title = if (mesh || state.payload == null) tr("Approve new computer") else tr("Approve temporary web login")
     val dismissible = state.phase != QrApprovalPhase.SIGNING
     GoatModalSheet(dismissible = dismissible, onClose = onClose) {
         Column(
@@ -178,17 +180,18 @@ fun QrApprovalSheet(
 
 @Composable
 private fun SuccessBlock(mesh: Boolean, onClose: () -> Unit) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     Text(
-        if (mesh) "Computer approved" else "Temporary web login approved",
+        if (mesh) tr("Computer approved") else tr("Temporary web login approved"),
         color = colors.foreground,
         style = MaterialTheme.typography.titleMedium,
     )
     Text(
         if (mesh) {
-            "The new computer can now join your GOAT 2 mesh. You can revoke its access anytime in Settings > Account."
+            tr("The new computer can now join your GOAT2 mesh. You can revoke its access anytime in Settings > Account.")
         } else {
-            "Read-only temporary access is active for up to 2 hours. You can revoke it anytime in Settings > Account."
+            tr("Read-only temporary access is active for up to 2 hours. You can revoke it anytime in Settings > Account.")
         },
         color = colors.foreground,
         style = MaterialTheme.typography.bodyMedium,
@@ -213,11 +216,12 @@ private fun ReviewBlock(
     onSelectHost: (String) -> Unit,
     onRequestKeyBind: () -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     WarningBlock(mesh)
     if (state.phase == QrApprovalPhase.LOADING) {
         Text(
-            "Verifying QR request details\u2026",
+            tr("Verifying QR request details\u2026"),
             color = colors.foregroundMuted,
             style = MaterialTheme.typography.bodyMedium,
         )
@@ -247,7 +251,7 @@ private fun ReviewBlock(
     }
     val error = state.error
     if (!error.isNullOrBlank()) {
-        Text(error, color = colors.danger, style = MaterialTheme.typography.bodyMedium)
+        Text(tr.message(error), color = colors.danger, style = MaterialTheme.typography.bodyMedium)
     }
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
         // QrApprovalSheet.tsx:751-777
@@ -263,15 +267,15 @@ private fun ReviewBlock(
             onClick = onApprove,
             enabled = state.approveEnabled,
             modifier = Modifier.weight(1f).heightIn(min = 48.dp).semantics {
-                contentDescription = if (mesh) "Approve with Biometrics" else "Approve Temporary Web Access"
+                contentDescription = if (mesh) tr("Approve with Biometrics") else tr("Approve Temporary Web Access")
             },
             colors = ButtonDefaults.buttonColors(containerColor = colors.foreground, contentColor = colors.screen),
         ) {
             Text(
                 when {
-                    state.phase == QrApprovalPhase.SIGNING -> "Confirming\u2026"
-                    mesh -> "Approve with Biometrics"
-                    else -> "Approve Temporary Web Access"
+                    state.phase == QrApprovalPhase.SIGNING -> tr("Confirming\u2026")
+                    mesh -> tr("Approve with Biometrics")
+                    else -> tr("Approve Temporary Web Access")
                 },
                 style = MaterialTheme.typography.labelMedium,
                 textAlign = TextAlign.Center,
@@ -282,6 +286,7 @@ private fun ReviewBlock(
 
 @Composable
 private fun WarningBlock(mesh: Boolean) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val shape = RoundedCornerShape(GoatTokens.CardRadius)
     Column(
@@ -292,12 +297,12 @@ private fun WarningBlock(mesh: Boolean) {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text("Check before approving", color = colors.danger, style = MaterialTheme.typography.bodyMedium)
+        Text(tr("Check before approving"), color = colors.danger, style = MaterialTheme.typography.bodyMedium)
         Text(
             if (mesh) {
-                "Only approve if you just scanned this QR on your own computer right in front of you."
+                tr("Only approve if you just scanned this QR on your own computer right in front of you.")
             } else {
-                "Never approve a code someone sent you by chat, email, or screenshot."
+                tr("Never approve a code someone sent you by chat, email, or screenshot.")
             },
             color = colors.foreground,
             style = MaterialTheme.typography.bodySmall,
@@ -307,18 +312,19 @@ private fun WarningBlock(mesh: Boolean) {
 
 @Composable
 private fun MeshDetails(mesh: MeshInspect, expiresLabel: String) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("New computer details", color = colors.foreground, style = MaterialTheme.typography.bodyMedium)
-        MetaRow("Device", mesh.deviceName)
+        Text(tr("New computer details"), color = colors.foreground, style = MaterialTheme.typography.bodyMedium)
+        MetaRow(tr("Device"), mesh.deviceName)
         val os = mesh.os
         if (!os.isNullOrBlank()) MetaRow("OS", os)
         val network = mesh.network
-        if (!network.isNullOrBlank()) MetaRow("Network", network, mono = true)
+        if (!network.isNullOrBlank()) MetaRow(tr("Network"), network, mono = true)
         val account = mesh.account
-        if (!account.isNullOrBlank()) MetaRow("Account", account)
-        MetaRow("Fingerprint", mesh.hostFingerprint, mono = true)
-        MetaRow("Expires", expiresLabel, mono = true)
+        if (!account.isNullOrBlank()) MetaRow(tr("Account"), account)
+        MetaRow(tr("Fingerprint"), mesh.hostFingerprint, mono = true)
+        MetaRow(tr("Expires"), expiresLabel, mono = true)
     }
 }
 
@@ -329,24 +335,25 @@ private fun WebDetails(
     expiresLabel: String,
     onSelectHost: (String) -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val selected = web.computers.firstOrNull { it.environmentId == selectedHostId } ?: web.computers.firstOrNull()
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Verified website origin", color = colors.foregroundMuted, style = MaterialTheme.typography.bodySmall)
+        Text(tr("Verified website origin"), color = colors.foregroundMuted, style = MaterialTheme.typography.bodySmall)
         Text(web.origin, color = colors.foreground, style = GoatTokens.MonoStyle)
         Text(
-            "Read-only temporary access \u00B7 2 hours max",
+            tr("Read-only temporary access \u00B7 2 hours max"),
             color = colors.foreground,
             style = MaterialTheme.typography.bodySmall,
         )
         val browser = web.browser
-        if (!browser.isNullOrBlank()) MetaRow("Browser", browser)
+        if (!browser.isNullOrBlank()) MetaRow(tr("Browser"), browser)
         val network = web.network
-        if (!network.isNullOrBlank()) MetaRow("Network", network, mono = true)
-        if (selected != null) MetaRow("Computer", selected.label)
-        MetaRow("Expires", expiresLabel, mono = true)
+        if (!network.isNullOrBlank()) MetaRow(tr("Network"), network, mono = true)
+        if (selected != null) MetaRow(tr("Computer"), selected.label)
+        MetaRow(tr("Expires"), expiresLabel, mono = true)
         if (web.computers.size > 1) {
-            Text("Grant access to computer", color = colors.foregroundMuted, style = MaterialTheme.typography.bodySmall)
+            Text(tr("Grant access to computer"), color = colors.foregroundMuted, style = MaterialTheme.typography.bodySmall)
             web.computers.forEach { option ->
                 val active = option.environmentId == selectedHostId
                 Row(
@@ -400,12 +407,13 @@ private fun MetaRow(label: String, value: String, mono: Boolean = false) {
 
 @Composable
 private fun CodeField(mesh: Boolean, code: String, onCodeChange: (String) -> Unit) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
-    val label = if (mesh) "6-digit verification code" else "2-digit number match"
+    val label = if (mesh) tr("6-digit verification code") else tr("2-digit number match")
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         // QrApprovalSheet.tsx:661-662 and 692
         Text(
-            if (mesh) "Enter 6-digit code from the new computer" else "Enter 2-digit number shown in the browser",
+            if (mesh) tr("Enter 6-digit code from the new computer") else tr("Enter 2-digit number shown in the browser"),
             color = colors.foreground,
             style = MaterialTheme.typography.bodyMedium,
         )
@@ -434,7 +442,7 @@ private fun CodeField(mesh: Boolean, code: String, onCodeChange: (String) -> Uni
             },
         )
         Text(
-            "One wrong code cancels this QR challenge immediately.",
+            tr("One wrong code cancels this QR challenge immediately."),
             color = colors.foregroundMuted,
             style = MaterialTheme.typography.bodySmall,
         )
@@ -491,6 +499,7 @@ private fun BindKeyBlock(
     onRequest: () -> Unit,
     onRetry: () -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val shape = RoundedCornerShape(GoatTokens.CardRadius)
     Column(
@@ -501,7 +510,7 @@ private fun BindKeyBlock(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(QrVerification.BIND_TITLE, color = colors.foreground, style = MaterialTheme.typography.bodyMedium)
+        Text(tr(QrVerification.BIND_TITLE), color = colors.foreground, style = MaterialTheme.typography.bodyMedium)
         Text(
             QrVerification.bindBody(machine, pendingOnDesktop),
             color = colors.foregroundMuted,
@@ -514,7 +523,7 @@ private fun BindKeyBlock(
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 48.dp)
-                    .semantics { contentDescription = QrVerification.bindButtonLabel(binding) },
+                    .semantics { contentDescription = tr(QrVerification.bindButtonLabel(binding)) },
             ) {
                 Text(
                     QrVerification.bindButtonLabel(binding),
@@ -526,10 +535,10 @@ private fun BindKeyBlock(
                 Button(
                     onClick = onRetry,
                     enabled = !submitting,
-                    modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Retry approval" },
+                    modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = tr("Retry approval") },
                     colors = ButtonDefaults.buttonColors(containerColor = colors.foreground, contentColor = colors.screen),
                 ) {
-                    Text("Retry approval", style = MaterialTheme.typography.labelMedium)
+                    Text(tr("Retry approval"), style = MaterialTheme.typography.labelMedium)
                 }
             }
         }

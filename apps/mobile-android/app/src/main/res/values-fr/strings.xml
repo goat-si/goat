@@ -125,7 +125,7 @@
     <string name="library_no_paired_machines">Aucune machine associée pour le moment. Associez un ordinateur pour synchroniser bots et fils.</string>
 
     <!-- Pairing -->
-    <string name="pairing_title">Associer un hôte GOAT 2</string>
+    <string name="pairing_title">Associer un hôte GOAT2</string>
     <string name="pairing_add_host">Ajouter un hôte</string>
     <string name="pairing_scan_qr">Scanner le code QR</string>
     <string name="pairing_paste_link">Coller le lien de jumelage</string>

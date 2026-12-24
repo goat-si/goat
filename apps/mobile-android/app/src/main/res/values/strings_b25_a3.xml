@@ -204,8 +204,8 @@
         <item>Merge pull request</item>
         <item>Merge request status, {0*}</item>
         <item>Merge unavailable</item>
-        <item>Merge {0} into {1} using {2*}. Layers above #{3} stay open.</item>
-        <item>Merge {0} stack layers?</item>
+        <item>Merge #{0} into {1} using {2*}. Layers above #{3} stay open.</item>
+        <item>Merge {0#} stack layers?</item>
         <item>Merged</item>
         <item>Mocks</item>
         <item>More actions</item>
@@ -215,7 +215,7 @@
         <item>Newest</item>
         <item>Newest first</item>
         <item>Next stop</item>
-        <item>Next · {0} of {1}</item>
+        <item>Next · {0#} of {1#}</item>
         <item>No activity matches these filters.</item>
         <item>No checks reported</item>
         <item>No checks reported.</item>
@@ -296,8 +296,8 @@
         <item>Squash</item>
         <item>Squash and merge</item>
         <item>Stack</item>
-        <item>Stack, {0} of {1}</item>
-        <item>Stack, {0} of {1}, showing saved stack</item>
+        <item>Stack, {0#} of {1#}</item>
+        <item>Stack, {0#} of {1#}, showing saved stack</item>
         <item>Start a new thread</item>
         <item>Start tour</item>
         <item>Started {0}</item>
@@ -305,8 +305,8 @@
         <item>Starting work from this PR requires source control write access.</item>
         <item>Stop the provider from automatically merging this merge request.</item>
         <item>Stop the provider from automatically merging this pull request.</item>
-        <item>Stop {0}</item>
-        <item>Stop {0}: {1}</item>
+        <item>Stop {0#}</item>
+        <item>Stop {0#}: {1}</item>
         <item>Submit review</item>
         <item>Submit review · {0}</item>
         <item>Test files are hidden from this review.</item>
@@ -365,33 +365,32 @@
         <item>source control</item>
         <item>the overview</item>
         <item>through 1 file</item>
-        <item>through {0} files</item>
+        <item>through {0#} files</item>
         <item>thumbs down</item>
         <item>thumbs up</item>
-        <item>{0} and {1}</item>
-        <item>{0} approved</item>
-        <item>{0} awaiting action</item>
+        <item>{0#} approved</item>
+        <item>{0#} awaiting action</item>
         <item>{0} behind {1}</item>
-        <item>{0} changed files</item>
-        <item>{0} check failing</item>
-        <item>{0} checks failing</item>
-        <item>{0} completed</item>
-        <item>{0} files</item>
-        <item>{0} hidden</item>
-        <item>{0} need attention</item>
-        <item>{0} needs attention</item>
-        <item>{0} of {1}</item>
-        <item>{0} of {1} passed</item>
-        <item>{0} pending</item>
+        <item>{0#} changed files</item>
+        <item>{0#} check failing</item>
+        <item>{0#} checks failing</item>
+        <item>{0#} completed</item>
+        <item>{0#} files</item>
+        <item>{0#} hidden</item>
+        <item>{0#} need attention</item>
+        <item>{0#} needs attention</item>
+        <item>{0#} of {1#}</item>
+        <item>{0#} of {1#} passed</item>
+        <item>{0#} pending</item>
         <item>{0} reacted with {1*} emoji</item>
-        <item>{0} reviewer</item>
-        <item>{0} reviewers</item>
+        <item>{0#} reviewer</item>
+        <item>{0#} reviewers</item>
         <item>{0*} stack ({1})</item>
-        <item>{0} stops</item>
-        <item>{0} test files hidden</item>
-        <item>{0} viewed</item>
-        <item>{0} visible files</item>
-        <item>{0} waiting for approval</item>
+        <item>{0#} stops</item>
+        <item>{0#} test files hidden</item>
+        <item>{0#} viewed</item>
+        <item>{0#} visible files</item>
+        <item>{0#} waiting for approval</item>
         <item>{0*} · auto-merge off</item>
         <item>{0*} · auto-merge on</item>
         <item>{0}, Review requested</item>
@@ -548,7 +547,7 @@
         <item>Merge pull request</item>
         <item>Merge request status, {0}</item>
         <item>Merge unavailable</item>
-        <item>Merge {0} into {1} using {2}. Layers above #{3} stay open.</item>
+        <item>Merge #{0} into {1} using {2}. Layers above #{3} stay open.</item>
         <item>Merge {0} stack layers?</item>
         <item>Merged</item>
         <item>Mocks</item>
@@ -712,7 +711,6 @@
         <item>through {0} files</item>
         <item>thumbs down</item>
         <item>thumbs up</item>
-        <item>{0} and {1}</item>
         <item>{0} approved</item>
         <item>{0} awaiting action</item>
         <item>{0} behind {1}</item>

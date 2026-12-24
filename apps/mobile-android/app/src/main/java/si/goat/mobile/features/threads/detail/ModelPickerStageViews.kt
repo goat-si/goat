@@ -64,8 +64,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import si.goat.mobile.designsystem.components.GoatGlyphRenderingMode
-import si.goat.mobile.designsystem.components.GoatProviderGlyph
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.threads.ComposerModelOption
@@ -158,7 +156,7 @@ internal fun PickerModelStage(
             }
         }
 
-        ProviderDockRow(tabs = tabs, activeTab = activeTab, onSelectTab = onSelectTab)
+        ProviderDockRow(models = models, tabs = tabs, activeTab = activeTab, onSelectTab = onSelectTab)
 
         Spacer(modifier = Modifier.height(6.dp))
 
@@ -172,6 +170,7 @@ internal fun PickerModelStage(
                 .padding(horizontal = 12.dp),
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
+                ModelPickerAccountBar(models = models, activeTab = activeTab, onSelectTab = onSelectTab)
                 ModelSearchFilterLine(
                     query = picker.query,
                     placeholder = picker.searchPlaceholder(models),
@@ -406,11 +405,13 @@ private fun ModelSearchFilterLine(
 
 @Composable
 private fun ProviderDockRow(
+    models: List<ComposerModelOption>,
     tabs: List<ModelPickerProviderTab>,
     activeTab: ModelPickerProviderTab,
     onSelectTab: (ModelPickerProviderTab) -> Unit,
 ) {
     val colors = GoatTheme.colors
+    val accounts = remember(models) { models.distinctBy { it.providerInstanceKey }.associateBy { it.providerInstanceKey } }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -451,12 +452,7 @@ private fun ProviderDockRow(
                             modifier = Modifier.size(16.dp),
                         )
                         is ModelPickerProviderTab.Provider -> {
-                            GoatProviderGlyph(
-                                provider = tab.name,
-                                size = 14.dp,
-                                renderingMode = GoatGlyphRenderingMode.MONOCHROME,
-                                tint = contentColor,
-                            )
+                            accounts[tab.key]?.let { ProviderAccountGlyph(it, size = 14.dp, tint = contentColor) }
                             Text(
                                 text = tab.name,
                                 style = MaterialTheme.typography.labelLarge.copy(

@@ -9,6 +9,7 @@ public struct SettingsMachineDetailPage: View {
     @State private var showPermissions = false
     @State private var showComputerUseAdvanced = false
     @State private var worktrees: WorktreeInventoryViewModel?
+    @State private var cloudAgents: CloudAgentsModel?
 
     public init(model: SettingsMachineDetailViewModel) {
         self.model = model
@@ -75,6 +76,14 @@ public struct SettingsMachineDetailPage: View {
 
                 if model.showsWorktrees {
                     worktreesSection
+                }
+
+                if model.showsCloudAgents {
+                    Section {
+                        SettingsMachineActionRow(title: CloudAgentsText.title(), systemImage: "cloud",
+                                                 accessibilityLabel: CloudAgentsText.title()) { cloudAgents = model.makeCloudAgents() }
+                            .listRowBackground(palette.card.color)
+                    }
                 }
 
                 if model.canCheckForUpdates || model.showsGoatVersion {
@@ -189,8 +198,18 @@ public struct SettingsMachineDetailPage: View {
             Text(model.setAsHubPrompt?.message ?? "")
         }
         .sheet(item: $worktrees) { WorktreeInventorySheetView(viewModel: $0) }
+        .sheet(item: $cloudAgents) { CloudAgentsSheet(model: $0) }
+        .onReceive(NotificationCenter.default.publisher(for: .goatCloudAgentsDidChange)) { change in
+            guard change.object as? String == model.environmentID else { return }
+            Task {
+                await model.loadCloudAgents()
+                if model.showsCloudAgents { await cloudAgents?.load() }
+            }
+        }
         .task(id: model.providerConnected) {
             await model.load()
+            // After a reconnect the open page shows what the computer says now.
+            if !Task.isCancelled, model.showsCloudAgents { await cloudAgents?.load() }
             if !Task.isCancelled { await model.observeProviders() }
         }
     }

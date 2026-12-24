@@ -52,6 +52,7 @@ import si.goat.mobile.features.prs.ui.PullRequestSheetHeader
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /**
  * Reviewer request / unrequest sheet.
@@ -93,10 +94,11 @@ internal fun PullRequestReviewersBody(
     onSubmitManual: (Boolean) -> Unit,
     onRetry: () -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     Column(Modifier.fillMaxWidth()) {
         PullRequestSheetHeader(
-            title = "Request review",
+            title = tr("Request review"),
             subtitle = state.subtitle,
             onClose = onClose,
         )
@@ -113,19 +115,19 @@ internal fun PullRequestReviewersBody(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text(
-                            text = "Tap someone to request a review. Tap a requested reviewer to remove the request.",
+                            text = tr("Tap someone to request a review. Tap a requested reviewer to remove the request."),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.foregroundMuted,
                         )
                         ReviewerSearchInput(
                             value = state.query,
                             onValueChange = onQueryChange,
-                            placeholder = "Search reviewers",
-                            accessibilityLabel = "Search reviewers",
+                            placeholder = tr("Search reviewers"),
+                            accessibilityLabel = tr("Search reviewers"),
                         )
                         if (!state.allowed && !state.detailLoading) {
                             Text(
-                                text = "Requesting reviews requires write access and an open ${state.terminology.singular}.",
+                                text = tr("Requesting reviews requires write access and an open ${state.terminology.singular}."),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.foregroundMuted,
                             )
@@ -133,7 +135,7 @@ internal fun PullRequestReviewersBody(
                         state.actionError?.let { err ->
                             SelectionContainer {
                                 Text(
-                                    text = err,
+                                    text = tr.message(err),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = colors.danger,
                                 )
@@ -161,12 +163,12 @@ internal fun PullRequestReviewersBody(
                             val queryError = state.queryError
                             PullRequestEmptyState(
                                 title = when {
-                                    queryError != null -> "Couldn't load reviewers"
-                                    state.query.trim().isNotEmpty() -> "No matching reviewers"
-                                    else -> "No reviewers available"
+                                    queryError != null -> tr("Couldn't load reviewers")
+                                    state.query.trim().isNotEmpty() -> tr("No matching reviewers")
+                                    else -> tr("No reviewers available")
                                 },
-                                detail = queryError ?: "Search people and teams with access to this repository.",
-                                actionLabel = if (queryError != null) "Retry" else null,
+                                detail = queryError ?: tr("Search people and teams with access to this repository."),
+                                actionLabel = if (queryError != null) tr("Retry") else null,
                                 onAction = if (queryError != null) onRetry else null,
                             )
                         }
@@ -188,7 +190,7 @@ internal fun PullRequestReviewersBody(
                 state.truncation?.let { truncation ->
                     item(key = "truncation") {
                         Text(
-                            text = reviewerTruncationLabel(truncation, state.searchError),
+                            text = tr(reviewerTruncationLabel(truncation, state.searchError)),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.foregroundMuted,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
@@ -213,18 +215,19 @@ private fun ReviewerCandidateRow(
     pendingKey: String?,
     onClick: () -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val rowKey = reviewerKey(item.kind, item.id)
     val enabled = allowed && pendingKey == null
     val description = when {
         item.isRequested && item.kind == PullRequestReviewerKind.TEAM ->
-            "Remove review request from team ${item.login}"
+            tr("Remove review request from team ${item.login}")
         item.isRequested ->
-            "Remove review request from ${item.login}"
+            tr("Remove review request from ${item.login}")
         item.kind == PullRequestReviewerKind.TEAM ->
-            "Request review from team ${item.login}"
+            tr("Request review from team ${item.login}")
         else ->
-            "Request review from ${item.login}"
+            tr("Request review from ${item.login}")
     }
     Column(Modifier.fillMaxWidth()) {
         Row(
@@ -269,7 +272,7 @@ private fun ReviewerCandidateRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
-                        text = "Requested",
+                        text = tr("Requested"),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                     )
@@ -298,6 +301,7 @@ private fun ManualReviewerFallback(
     onQueryChange: (String) -> Unit,
     onSubmitManual: (Boolean) -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     Column(
         modifier = Modifier
@@ -315,26 +319,26 @@ private fun ManualReviewerFallback(
                 )
             } else {
                 Text(
-                    text = state.detailError ?: "Couldn't load this ${state.terminology.singular}.",
+                    text = state.detailError ?: tr("Couldn't load this ${state.terminology.singular}."),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.danger,
                 )
             }
         } else {
             Text(
-                text = "This provider accepts a reviewer ID but cannot list candidates.",
+                text = tr("This provider accepts a reviewer ID but cannot list candidates."),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.foregroundMuted,
             )
             ReviewerSearchInput(
                 value = state.query,
                 onValueChange = onQueryChange,
-                placeholder = "Reviewer login or ID",
-                accessibilityLabel = "Reviewer ID",
+                placeholder = tr("Reviewer login or ID"),
+                accessibilityLabel = tr("Reviewer ID"),
             )
             val canAct = state.allowed && state.query.trim().isNotEmpty() && state.pendingKey == null
             PullRequestPrimaryButton(
-                label = "Request review",
+                label = tr("Request review"),
                 enabled = canAct,
                 loading = state.pendingKey != null,
                 onClick = { onSubmitManual(true) },
@@ -347,7 +351,7 @@ private fun ManualReviewerFallback(
                     .heightIn(min = GoatTokens.MinTouchTarget),
             ) {
                 Text(
-                    text = "Remove review request",
+                    text = tr("Remove review request"),
                     style = MaterialTheme.typography.labelLarge,
                     color = if (canAct) colors.foreground else colors.foregroundMuted,
                 )
@@ -355,7 +359,7 @@ private fun ManualReviewerFallback(
             state.actionError?.let { err ->
                 SelectionContainer {
                     Text(
-                        text = err,
+                        text = tr.message(err),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.danger,
                     )
@@ -372,6 +376,7 @@ private fun ReviewerSearchInput(
     placeholder: String,
     accessibilityLabel: String,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     OutlinedTextField(
         value = value,
@@ -379,7 +384,7 @@ private fun ReviewerSearchInput(
         singleLine = true,
         placeholder = {
             Text(
-                text = placeholder,
+                text = tr(placeholder),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.foregroundMuted,
                 maxLines = 1,
@@ -399,6 +404,6 @@ private fun ReviewerSearchInput(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = GoatTokens.MinTouchTarget)
-            .semantics { contentDescription = accessibilityLabel },
+            .semantics { contentDescription = tr(accessibilityLabel) },
     )
 }

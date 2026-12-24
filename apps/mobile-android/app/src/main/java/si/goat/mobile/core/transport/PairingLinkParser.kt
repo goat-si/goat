@@ -167,7 +167,7 @@ object PairingLinkParser {
 
     private fun parseJvmFallback(rawInput: String, compiledRelays: List<String>, nowEpochSeconds: Long): PairingParseResult {
         val trimmed = rawInput.trim()
-        if (trimmed.isEmpty()) return PairingParseResult.Invalid("Enter a GOAT 2 pairing link, QR code, or manual code.")
+        if (trimmed.isEmpty()) return PairingParseResult.Invalid("Enter a GOAT2 pairing link, QR code, or manual code.")
         if (hasForbiddenChars(trimmed)) return PairingParseResult.Invalid("Pairing payload contains invalid control characters.")
         if (!trimmed.contains("://")) {
             return if (MANUAL_CODE_REGEX.matches(trimmed)) PairingParseResult.Valid(ParsedPairingPayload.ManualCode(trimmed))

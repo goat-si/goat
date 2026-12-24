@@ -3,7 +3,7 @@
     <string name="decisions_target_notice">通知から開いたリクエスト</string>
     <string name="decisions_target_missing">このリクエストはもう保留中ではないか、コンピューターに接続できません。</string>
     <string name="decisions_target_open_task">タスクを開く</string>
-    <string name="decisions_notice_update_machine">%1$s の GOAT 2 を更新してください</string>
+    <string name="decisions_notice_update_machine">%1$s の GOAT2 を更新してください</string>
     <string name="decisions_notice_machine_settings">マシンの設定</string>
     <string name="decisions_notice_check_again">もう一度確認</string>
     <string name="decisions_notice_unreadable">%1$s はこのスレッドのリクエストを読み取れませんでした。</string>

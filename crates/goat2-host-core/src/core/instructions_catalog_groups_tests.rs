@@ -349,4 +349,18 @@ pub(in super::super) const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "connector.uninstall",
         ],
     },
+    CatalogGroup {
+        label: "Cloud agents",
+        paths: &[
+            "cloud.capabilities",
+            "cloud.preflight",
+            "cloud.status",
+            "cloud.start",
+            "cloud.sleep",
+            "cloud.wake",
+            "cloud.keep_awake",
+            "cloud.raise_budget",
+            "cloud.stop",
+        ],
+    },
 ];

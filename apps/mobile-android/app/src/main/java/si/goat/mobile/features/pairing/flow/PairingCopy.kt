@@ -41,9 +41,9 @@ fun connectHubEntryLabel(savedEnvironmentCount: Int): String =
 /** RN `formatPenChannelMismatch` (pairingErrorCopy.ts). */
 fun formatPenChannelMismatch(mismatch: PenChannelMismatch): String =
     if (mismatch.scanned == PenChannel.DEV) {
-        "This pairing code is for GOAT 2 Dev, not GOAT 2. Open GOAT 2 on your computer, or scan with GOAT 2 Dev on this phone."
+        "This pairing code is for GOAT 2 Dev, not GOAT2. Open GOAT2 on your computer, or scan with GOAT 2 Dev on this phone."
     } else {
-        "This pairing code is for GOAT 2, not GOAT 2 Dev. Open GOAT 2 Dev on your computer, or scan with GOAT 2 on this phone."
+        "This pairing code is for GOAT2, not GOAT 2 Dev. Open GOAT 2 Dev on your computer, or scan with GOAT2 on this phone."
     }
 
 /** RN `formatRejectedPairingInput` (pairingErrorCopy.ts), for every input the page does not act on. */

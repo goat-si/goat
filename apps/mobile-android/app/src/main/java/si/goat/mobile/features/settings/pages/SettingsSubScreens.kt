@@ -220,7 +220,7 @@ private fun SettingsSubScreenContent(
             // RN goes back after a completed deletion; leave once per completion seen on this page.
             val seen = remember { state.deletionCompletions }
             LaunchedEffect(state.deletionCompletions) { if (state.deletionCompletions > seen) actions.back() }
-            SettingsAccountDeleteForm(viewModel, state)
+            SettingsAccountDeleteForm(viewModel, state, actions)
         } else if (route == SettingsRoute.MEMORY) {
             SettingsMemoryV2Screen(viewModel = viewModel, routeEnvironmentId = environmentId)
         } else if (route == SettingsRoute.PROVIDER_ACCOUNTS) {

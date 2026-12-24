@@ -42,6 +42,7 @@
     <string name="bot_roster_member">Bot membro</string>
     <string name="bot_roster_needs_computer">Precisa de você · %1$s</string>
     <string name="bot_roster_working_computer">Trabalhando · %1$s</string>
+    <string name="bot_roster_empty">Ainda não há bots disponíveis.</string>
     <string name="bot_roster_no_computer">Indisponível até que um computador com GOAT Bot se conecte</string>
     <string name="bot_roster_update_computer">Atualize o GOAT em %1$s para adicionar bots</string>
     <string name="bot_roster_no_permission">Você não tem permissão para adicionar bots em %1$s</string>

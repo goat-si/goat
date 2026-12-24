@@ -278,11 +278,11 @@ internal fun PullRequestReviewersRow(
         if (expanded) {
             Column(Modifier.fillMaxWidth().padding(start = 24.dp)) {
                 summary.reviews.forEach { entry ->
-                    val reviewerName = entry.comment.author?.login ?: "Unknown reviewer"
+                    val reviewerName = entry.comment.author?.login ?: tr("Unknown reviewer")
                     val stateLabel = when (entry.state) {
-                        "APPROVED" -> if (entry.outdated) "Approved before the latest commit" else "Approved"
-                        "CHANGES_REQUESTED" -> "Changes requested"
-                        else -> "Commented"
+                        "APPROVED" -> if (entry.outdated) tr("Approved before the latest commit") else tr("Approved")
+                        "CHANGES_REQUESTED" -> tr("Changes requested")
+                        else -> tr("Commented")
                     }
                     val icon = when (entry.state) {
                         "APPROVED" -> Icons.Rounded.Check
@@ -391,7 +391,7 @@ internal fun PullRequestBranchRow(
         state.canAsk &&
         pr.state == PullRequestState.OPEN &&
         pr.mergeability == PullRequestMergeability.CONFLICTING
-    val summary = if (state.actionBusy) "Updating\u2026" else PullRequestStatus.branchSummary(pr)
+    val summary = if (state.actionBusy) tr("Updating\u2026") else PullRequestStatus.branchSummary(pr)
     val clean = pr.mergeability == PullRequestMergeability.MERGEABLE
     val conflicting = pr.mergeability == PullRequestMergeability.CONFLICTING
     val title = when {
@@ -433,7 +433,7 @@ internal fun PullRequestBranchRow(
                     add(PullRequestMenuItem(id = PullRequestAgentTask.CONFLICTS.wire, title = tr("Resolve conflicts")))
                 }
                 methods.forEach { method ->
-                    add(PullRequestMenuItem(id = "update:${method.wire}", title = tr(if (method == PullRequestUpdateMethod.REBASE) "Update with rebase" else "Update with merge")))
+                    add(PullRequestMenuItem(id = "update:${method.wire}", title = tr(if (method == PullRequestUpdateMethod.REBASE) tr("Update with rebase") else tr("Update with merge"))))
                 }
             }
             PullRequestMenu(

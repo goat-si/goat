@@ -53,6 +53,7 @@ import si.goat.mobile.features.prs.review.ReviewLine
 import si.goat.mobile.features.prs.review.ReviewWordDiff
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /**
  * Row composables for [PullRequestFileDiffScreen]: file header, withheld notice, hunk header,
@@ -67,6 +68,7 @@ internal fun DiffFileHeaderRow(
     onToggleCollapse: () -> Unit,
     onToggleViewed: () -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     Column(Modifier.fillMaxWidth().background(colors.groupedCard)) {
         Row(
@@ -80,7 +82,7 @@ internal fun DiffFileHeaderRow(
         ) {
             Icon(
                 imageVector = if (collapsed) Icons.Rounded.ChevronRight else Icons.Rounded.KeyboardArrowDown,
-                contentDescription = if (collapsed) "Expand file" else "Collapse file",
+                contentDescription = if (collapsed) tr("Expand file") else tr("Collapse file"),
                 tint = colors.foregroundMuted,
                 modifier = Modifier.size(18.dp),
             )
@@ -94,7 +96,7 @@ internal fun DiffFileHeaderRow(
                 )
                 if (file.previousPath != null) {
                     Text(
-                        text = "Renamed from ${file.previousPath}",
+                        text = tr("Renamed from ${file.previousPath}"),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                         maxLines = 1,
@@ -108,7 +110,7 @@ internal fun DiffFileHeaderRow(
                     Modifier
                         .size(GoatTokens.MinTouchTarget)
                         .clickable(role = Role.Checkbox, onClick = onToggleViewed)
-                        .semantics { contentDescription = if (viewed) "Mark unviewed" else "Mark viewed" },
+                        .semantics { contentDescription = if (viewed) tr("Mark unviewed") else tr("Mark viewed") },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -145,10 +147,11 @@ internal fun DiffFileNoticeRow(
 
 @Composable
 internal fun DiffHunkRow(row: PullRequestDiffRow.Hunk) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val label = if (row.context.isNullOrBlank()) row.header else "${row.header} ${row.context}"
     Text(
-        text = label,
+        text = tr(label),
         color = colors.diffHunkForeground,
         style = GoatTokens.MonoStyle.copy(fontSize = 12.sp),
         maxLines = 1,
@@ -170,6 +173,7 @@ internal fun DiffCodeLineRow(
     onTap: () -> Unit,
     onLongPress: () -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val displayNumber = line.newLineNumber ?: line.oldLineNumber
     val marker = when (line.change) {
@@ -217,7 +221,7 @@ internal fun DiffCodeLineRow(
     }
 
     val lineA11y = buildString {
-        append(if (displayNumber != null) "Line $displayNumber" else "Diff line")
+        append(if (displayNumber != null) tr("Line $displayNumber") else tr("Diff line"))
         when (line.change) {
             ReviewChange.ADD -> append(", added")
             ReviewChange.DELETE -> append(", removed")

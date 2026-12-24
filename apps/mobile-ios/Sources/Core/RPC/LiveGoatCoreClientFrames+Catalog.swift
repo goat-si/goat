@@ -21,6 +21,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
     private var composerConfigBaselineByScopedThread: [String: LiveThreadEngineConfig] = [:]
     private var remoteGateFlagsByEnv: [String: MobileWireRemoteCommandGateFlags] = [:]
     private var authoritativeGateStatusEnvs: Set<String> = []
+    private var cloudAgentsEnvs: Set<String> = []
     private var remoteSubCapsByEnv: [String: MobileWireRemoteSubscriptionCapabilities] = [:]
     let providerSlashStore = LiveProviderSlashCommandsStore()
 
@@ -48,6 +49,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
             botChatTabsSupportedByEnv.removeValue(forKey: environmentID)
             remoteGateFlagsByEnv.removeValue(forKey: environmentID)
             authoritativeGateStatusEnvs.remove(environmentID)
+            cloudAgentsEnvs.remove(environmentID)
             remoteSubCapsByEnv.removeValue(forKey: environmentID)
             composerConfigBaselineByScopedThread = composerConfigBaselineByScopedThread.filter { !$0.key.hasPrefix(scopedPrefix) }
             let remaining = Set(fleetPeersByTransport.values.flatMap(\.keys))
@@ -112,15 +114,29 @@ final class LiveHostCatalogStore: @unchecked Sendable {
         let isFullHostStatus = root["pressure"] != nil && root["disk"] != nil && root["admission"] != nil
         let hasExplicitFalseGate = Self.remoteGateWireKeys.contains { MobileWireRoutingBridge.exactJSONBool(root[$0]) == false }
         let isAuthoritative = isFullHostStatus || hasExplicitFalseGate
-        lock.withLock {
+        let runsCloudAgents = CloudAgentsRules.core.isAvailable(json)
+        let hasCloudAgentsNews: Bool = lock.withLock {
+            let ran = cloudAgentsEnvs.contains(environmentID)
+            if isAuthoritative || runsCloudAgents {
+                if runsCloudAgents { cloudAgentsEnvs.insert(environmentID) } else { cloudAgentsEnvs.remove(environmentID) }
+            }
             if let parsedGates { remoteGateFlagsByEnv[environmentID] = parsedGates }
             if isAuthoritative { authoritativeGateStatusEnvs.insert(environmentID) }
             if let parsedSubCaps { remoteSubCapsByEnv[environmentID] = parsedSubCaps }
+            return ran != cloudAgentsEnvs.contains(environmentID)
+        }
+        if hasCloudAgentsNews {
+            DispatchQueue.main.async { NotificationCenter.default.post(name: .goatCloudAgentsDidChange, object: environmentID) }
         }
     }
 
     func remoteCommandGateFlags(for environmentID: String) -> MobileWireRemoteCommandGateFlags? {
         lock.withLock { remoteGateFlagsByEnv[environmentID] }
+    }
+
+    /// This machine starts cloud agents with its own accounts (`host_status.cloudAgents`).
+    func runsCloudAgents(environmentID: String) -> Bool {
+        lock.withLock { cloudAgentsEnvs.contains(environmentID) }
     }
 
     /// Returns the unmodified fail-closed R-19A gate flags parsed from `host_status` whenever an
