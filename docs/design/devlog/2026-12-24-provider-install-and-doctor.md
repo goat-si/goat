@@ -149,6 +149,6 @@ start' caused by PowerShell 7's module path, and a version warning for a CLI tha
 - NOT RUN: an install started from the app's own window on Windows and macOS. The scripts and the host's functions were run directly.
 - NOT RUN: a real AppImage. Its variables are covered by unit tests.
 - Without a network an install that has a leftover to clear ends after about two and a half minutes on Windows: npm goes through its own retries twice.
-- Not from this branch, on `goat2` at `e3bc64ff81` too: five provider tests fail on Windows, two `read_after` tests of the thread store hang there, and
-  `goat2-host-core` is at 88,049 lines of 88,000.
+- Not from this branch, on `goat2` at `e3bc64ff81` too: five provider tests failed on Windows (one is fixed here), and two `read_after` tests of the
+  thread store hang there.
 - The doctor asks each CLI for its version. Codex writes a small folder under `~/.codex/tmp` when asked.

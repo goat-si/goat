@@ -112,7 +112,7 @@ fn foreign_access(path: &Path, meta: &std::fs::Metadata, shown: &str) -> Foreign
         (
             format!("Another account or group on this PC can change {shown}."),
             format!(
-                "In its Properties > Security, leave only your account, SYSTEM and Administrators with write access to {shown}."
+                "In its Properties > Security > Advanced, turn off inheritance, then leave only your account, SYSTEM and Administrators with write access to {shown}."
             ),
         )
     }))
@@ -181,19 +181,21 @@ pub fn database_checks(
         }
     }
     if checks.is_empty() {
-        let depth = if all.is_empty() {
-            "There are none yet.".to_owned()
-        } else if at_rest {
+        let depth = if at_rest {
             format!("{read} read through without an error.")
         } else {
             "Quit GOAT and run this again to have them read through too.".to_owned()
         };
-        let summary = format!(
-            "{} databases, {} and {} of write-ahead logs. {depth}",
-            all.len(),
-            megabytes(bytes),
-            megabytes(logs)
-        );
+        let summary = if all.is_empty() {
+            "There are no databases yet.".to_owned()
+        } else {
+            format!(
+                "{} databases, {} and {} of write-ahead logs. {depth}",
+                all.len(),
+                megabytes(bytes),
+                megabytes(logs)
+            )
+        };
         checks.push(Check::new(
             Area::Databases,
             "databases",
