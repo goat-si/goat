@@ -484,6 +484,8 @@ pub struct Phones {
     /// Pending LocalUiOnly Desktop confirmations for first-time approval signPub pinning on
     /// already-paired phones (eliminating silent TOFU first-bind race).
     sign_key_binds: Mutex<BTreeMap<String, PendingSignKeyBind>>,
+    /// The check with six digits. None on a host that does not serve it.
+    machine_checks: std::sync::OnceLock<crate::machine_check::MachineChecks>,
     /// Removed phones the offline trust store took neither in its journal nor its database; retried
     /// with every later removal (offline_trust/tombstone.rs).
     offline_unrevoked: Mutex<Vec<String>>,
@@ -554,6 +556,11 @@ fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// Whether a paired phone with this grant ([Phones::session_grant]) may act for the person on this machine.
+pub fn may_operate(trust: &PhoneTrustLevel, scopes: &[String]) -> bool {
+    *trust == PhoneTrustLevel::Owner && scopes.iter().any(|s| s == "orchestration:operate")
 }
 
 impl Phones {
@@ -683,6 +690,7 @@ impl Phones {
             room_flush: tokio::sync::Mutex::new(()),
             room_rotating: std::sync::atomic::AtomicBool::new(false),
             sign_key_binds: Mutex::new(BTreeMap::new()),
+            machine_checks: std::sync::OnceLock::new(),
             offline_unrevoked: Mutex::new(Vec::new()),
         }
     }
@@ -1083,6 +1091,23 @@ impl Phones {
         list.iter()
             .find(|p| p.id == id && p.noise_pub == noise_pub)
             .and_then(|p| p.sign_pub.clone())
+    }
+
+    /// The name of a phone that is still listed.
+    pub fn name_for(&self, id: &str, noise_pub: &str) -> Option<String> {
+        let list = self.list.lock().unwrap_or_else(|p| p.into_inner());
+        list.iter()
+            .find(|p| p.id == id && p.noise_pub == noise_pub)
+            .map(|p| p.name.clone())
+    }
+
+    /// Lets phones check this machine with six digits. False: that was set already.
+    pub fn serve_machine_checks(&self, checks: crate::machine_check::MachineChecks) -> bool {
+        self.machine_checks.set(checks).is_ok()
+    }
+
+    pub fn machine_checks(&self) -> Option<&crate::machine_check::MachineChecks> {
+        self.machine_checks.get()
     }
 
     /// Current phone-list generation counter (used to bind pending sign-key confirmations).

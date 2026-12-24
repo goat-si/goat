@@ -13,6 +13,7 @@ import { FakeTerminals } from "../fakeTerminals.ts";
 import { FakeMemory } from "../fakeMemory.ts";
 import { FakeArtifacts } from "../fakeArtifacts.ts";
 import { FakeProactiveStore } from "./proactive.ts";
+import type { FakeOnePassword } from "./onePasswordScene.ts";
 import { createDefaultFakeCodexHooksState, type FakeCodexHooksState } from "./codexHooks.ts";
 import { DEFAULT_PROACTIVE_BOT_SETTINGS, isProviderReadyForSelection, resolveCatalogFreshness } from "@goat2/client";
 import { persistenceEnabled, supportsPersistence } from "@goat2/client/persistence";
@@ -39,6 +40,7 @@ export abstract class FakeHostState {
   protected appearance: ClientAppearanceSettings = { themeMode: "system", customThemes: [] };
   protected clientSettings: import("../../onboarding/welcomeSettings.ts").WelcomeSettings = {};
   protected appearanceSyncSupported = true;
+  protected themeStudioSupported = true;
   /** Tests: update_appearance refused (all, or those whose theme CSS contains cssIncludes), as the host refuses CSS. */
   protected appearanceUpdateRefusal: { readonly message: string; readonly cssIncludes?: string } | null = null;
   /** Tests: update_appearance answered only once this settles (a slow host). */
@@ -161,6 +163,8 @@ export abstract class FakeHostState {
   /** create_phone_invite calls the host took (tests read them). */
   phoneInviteCalls = 0;
   protected phoneSubs = new Set<string>();
+  protected machineCheck: { readonly runId: string; readonly phoneName: string; readonly code: string; readonly expiresAt: number } | null = null;
+  protected onePassword: FakeOnePassword | null = null;
   protected phoneList: PhoneRow[] = [];
   protected phoneInvite: PhoneInvite | null = null;
   protected phonePairings = new Map<string, { inviteId: string; name: string; platform: string; code: string; expiresAt: string }>();

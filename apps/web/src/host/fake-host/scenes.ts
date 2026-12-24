@@ -14,8 +14,10 @@ import { type FakeWorld } from "./types.ts";
 import { item } from "./helpers.ts";
 import { FakeHostState } from "./state.ts";
 import type { FakeMachineLedger } from "./usageScope.ts";
+import type { FakeOnePassword } from "./onePasswordScene.ts";
 import type { CommandValue, OrchestrationRequest, ThreadGroup } from "@goat2/contracts-rs";
 import { applyGroupChange, orderedGroups } from "./threadGroups.ts";
+import { FakeCloudAgents, withLocalWork } from "../fakeCloudAgents.ts";
 import { seedDemoCodexHooksEntries } from "./codexHooks.ts";
 import type { CodexHooksListEntry, CodexHooksStatus } from "@goat2/contracts-rs";
 
@@ -191,6 +193,11 @@ export abstract class FakeHostScenes extends FakeHostState {
     this.appearance = next;
   }
 
+  /** Tests: a host from before the Theme Studio. */
+  setThemeStudioSupported(supported: boolean): void {
+    this.themeStudioSupported = supported;
+  }
+
   /** Tests: an agent or another window changed appearance; the host stores it and pushes it to every window. */
   pushAppearance(next: ClientAppearanceSettings): void {
     this.appearance = next;
@@ -324,6 +331,13 @@ export abstract class FakeHostScenes extends FakeHostState {
     queueMicrotask(() => this.emitThreadGroups());
     return this.ok(change.value);
   }
+  /** Tests and the demo preset "cloud": cloud agents and the Git steps of a handoff (host_status.cloudAgents). */
+  cloudAgents: FakeCloudAgents | null = null;
+  serveCloudAgents(scene: FakeCloudAgents = withLocalWork(new FakeCloudAgents())): FakeCloudAgents {
+    this.cloudAgents = scene;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+    return scene;
+  }
   /** Serve subscribe_fleet_usage (host_status.fleetUsage) with these machines, as goat2-host does (P3-2 scene). */
   serveFleetUsage(machines: FleetMachineUsage[]) {
     this.fleetUsageMachines = machines;
@@ -422,6 +436,20 @@ export abstract class FakeHostScenes extends FakeHostState {
   protected endPairing(pairingId: string, outcome: "accepted" | "declined" | "expired") {
     this.phonePairings.delete(pairingId);
     for (const subId of this.phoneSubs) this.emit({ type: "phone_pairing_ended", subId, pairingId, outcome });
+  }
+  /** A paired phone checks this computer: its window shows six digits. */
+  showMachineCheck(check: { readonly runId: string; readonly phoneName: string; readonly code: string; readonly expiresAt: number }) {
+    this.machineCheck = check;
+    for (const subId of this.phoneSubs) this.emit({ type: "machine_check_code", subId, ...check });
+  }
+  endMachineCheck() {
+    const check = this.machineCheck;
+    this.machineCheck = null;
+    if (check !== null) for (const subId of this.phoneSubs) this.emit({ type: "machine_check_ended", subId, runId: check.runId });
+  }
+  serveOnePassword(accounts: FakeOnePassword) {
+    this.onePassword = accounts;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
   }
   /** The live invite stopped pairing (phone_invite_ended). */
   protected endPhoneInvite(inviteId: string, reason: "replaced" | "expired" | "cancelled" | "used" | "ended") {
@@ -529,13 +557,15 @@ export abstract class FakeHostScenes extends FakeHostState {
       ...(this.storageCompaction !== null ? { storageCompact: true } : {}),
       ...(this.computerUseAppsByThread !== null ? { computerUseApps: true } : {}),
       ...(this.desktopAppsListing !== null ? { desktopApps: true } : {}),
-      ...(this.appearanceSyncSupported ? { appearanceSync: true, appearanceReview: true } : {}),
+      ...(this.appearanceSyncSupported ? { appearanceSync: true, appearanceReview: true, ...(this.themeStudioSupported ? { themeStudio: true } : {}) } : {}),
       ...(this.managedSecrets !== null ? { secrets: true } : {}),
+      ...(this.onePassword !== null ? { secretProviders: true } : {}),
       ...(this.devImportStatus !== null ? { devImport: this.devImportStatus } : {}),
       ...(this.lanScene !== null ? { lanConnections: this.lanStatus(this.lanScene) } : {}),
       ...(this.fleetProviders !== null ? { remoteSettings: true, remoteProviderFlows: true, remoteProviderSetup: true } : {}),
       ...(this.artifacts !== null ? { artifacts: true, remoteArtifacts: true } : {}),
       ...(this.fleetUsageMachines !== null ? { fleetUsage: true } : {}),
+      ...(this.cloudAgents !== null ? { cloudAgents: true } : {}),
       ...(this.threadGroups !== null ? { threadGroups: true } : {}),
       ...(this.remoteUsageLedgers !== null ? { remoteUsageLedger: true } : {}),
       multiFolderThreads: true,

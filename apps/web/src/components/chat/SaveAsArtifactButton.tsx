@@ -10,6 +10,7 @@ import { findThreadCard } from "../../host/threadIdentity.ts";
 import { useWebT } from "../../i18n/index.ts";
 import { createArtifact, useArtifactsFeed } from "../../artifacts/api.ts";
 import { rememberSavedArtifact } from "../../artifacts/savedArtifacts.ts";
+import { usePanelThreadId } from "../../rightPanel/panelThreadContext.ts";
 import { openArtifactWhereThePersonIs } from "./TurnArtifactCards.tsx";
 import { Button } from "~/components/ui/button";
 import { toastManager } from "~/components/ui/toast";
@@ -58,6 +59,7 @@ export function SaveAsArtifactButton(props: {
   const feed = useArtifactsFeed(client);
   const [state, setState] = useState<"idle" | "saving" | "saved">("idle");
   const threadKey = props.threadRef ? String(props.threadRef.threadId) : null;
+  const panelThreadId = usePanelThreadId(threadKey);
   const card = client && threadKey ? findThreadCard(client.getSnapshot().state.cards, threadKey) : null;
   const machine = card?.machine ?? null;
   if (!client || !threadKey || !feed.available || (machine !== null && !feed.remote)) return null;
@@ -92,7 +94,7 @@ export function SaveAsArtifactButton(props: {
         type: "success",
         title: t("artifacts.save.saved"),
         description: answer.value.artifact.title,
-        actionProps: { children: t("artifacts.save.open"), onClick: () => { openArtifactWhereThePersonIs(target, threadKey); } },
+        actionProps: { children: t("artifacts.save.open"), onClick: () => { openArtifactWhereThePersonIs(target, panelThreadId); } },
       });
     } catch (cause) {
       setState("idle");

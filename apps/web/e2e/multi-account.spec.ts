@@ -174,6 +174,24 @@ for (const scheme of ["light", "dark"] as const) {
   });
 }
 
+for (const scheme of ["light", "dark"] as const) {
+  test("Settings lists a provider once and shows its accounts beside it (" + scheme + ")", async ({ page }) => {
+    await open(page, "1PBB-2", scheme);
+    const list = page.locator("[data-providers-sidebar]");
+    const codex = list.locator('[data-provider-row="codex"]');
+    await expect(list.locator("[data-provider-row]")).toHaveCount(9);
+    await expect(codex).toHaveText("CodexReady · 2 accounts");
+    await page.locator('[data-account-card="codex-2"] [data-account-name]').click();
+    await expect(page.locator('[data-provider-detail="codex-2"]')).toBeVisible();
+    await expect(codex).toHaveAttribute("aria-current", "page");
+    await page.mouse.move(1400, 880);
+    await page.screenshot({ path: SHOTS + "/provider-rows-" + scheme + ".png" });
+    await list.getByRole("textbox", { name: "Search providers" }).fill("work");
+    await expect(list.locator("[data-provider-row]")).toHaveCount(1);
+    await expect(codex).toBeVisible();
+  });
+}
+
 test("the account cards and dialogs hold Korean text in a narrow window", async ({ page }) => {
   await open(page, "1PBB-2", "light");
   await page.evaluate(() => { document.documentElement.lang = "ko"; });

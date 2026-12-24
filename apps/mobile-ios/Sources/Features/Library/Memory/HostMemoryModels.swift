@@ -84,11 +84,11 @@ public enum HostMemoryLocalError: Error, Sendable, Equatable, LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .notConnected: return "Machine is not connected."
-        case .loadFailed: return "Could not load host memory."
-        case .readUnavailable: return "Reading host memory files is unavailable on this connection."
-        case .readFailed: return "Could not read memory file."
-        case .notFound: return "Memory file was not found."
+        case .notConnected: return GoatL10n.sourceText("Machine is not connected.")
+        case .loadFailed: return GoatL10n.sourceText("Could not load host memory.")
+        case .readUnavailable: return GoatL10n.sourceText("Reading host memory files is unavailable on this connection.")
+        case .readFailed: return GoatL10n.sourceText("Could not read memory file.")
+        case .notFound: return GoatL10n.sourceText("Memory file was not found.")
         }
     }
 }

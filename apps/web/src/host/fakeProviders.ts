@@ -384,6 +384,12 @@ export class FakeProviders {
           rest.probe = this.beforeOff.get(f.instanceId) ?? rest.probe;
           this.beforeOff.delete(f.instanceId);
         }
+        const window = f.config?.autoCompactWindow;
+        if (window !== undefined) {
+          rest.config = [...(rest.config ?? []).filter((key) => key !== "autoCompactWindow"), ...(window === null ? [] : ["autoCompactWindow"])];
+          if (window === null) delete rest.autoCompactWindow;
+          else rest.autoCompactWindow = Number(window);
+        }
         this.replace({ ...rest, driver: f.driver, enabled: f.enabled, ...(f.displayName ? { displayName: f.displayName } : {}), ...(f.acpAgentId ? { acpAgentId: f.acpAgentId } : {}) });
         return { ok: true, value: {} };
       }

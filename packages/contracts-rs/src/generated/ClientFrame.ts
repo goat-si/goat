@@ -65,6 +65,7 @@ import type { KeybindingEntry } from "./KeybindingEntry.ts";
 import type { KnownProjectIcon } from "./KnownProjectIcon.ts";
 import type { LiveViewInputEvent } from "./LiveViewInputEvent.ts";
 import type { LiveViewRemoteGuardAction } from "./LiveViewRemoteGuardAction.ts";
+import type { MachineCheckRequest } from "./MachineCheckRequest.ts";
 import type { MachineInterest } from "./MachineInterest.ts";
 import type { MachineRef } from "./MachineRef.ts";
 import type { McpAppRequestBody } from "./McpAppRequestBody.ts";
@@ -124,6 +125,7 @@ import type { PullRequestThreadResolutionWireInput } from "./PullRequestThreadRe
 import type { PullRequestUpdateWireInput } from "./PullRequestUpdateWireInput.ts";
 import type { PullRequestWatchPolicy } from "./PullRequestWatchPolicy.ts";
 import type { RemoteLiveAccessPatch } from "./RemoteLiveAccessPatch.ts";
+import type { RemoteVaultAction } from "./RemoteVaultAction.ts";
 import type { ReplyModelOverride } from "./ReplyModelOverride.ts";
 import type { RequestId } from "./RequestId.ts";
 import type { RequestOutcomeKnown } from "./RequestOutcomeKnown.ts";
@@ -150,6 +152,7 @@ import type { ScreenTabReset } from "./ScreenTabReset.ts";
 import type { SealedSecretEnvelope } from "./SealedSecretEnvelope.ts";
 import type { SearchQuery } from "./SearchQuery.ts";
 import type { SecretPlaintext } from "./SecretPlaintext.ts";
+import type { SecretProvidersRequest } from "./SecretProvidersRequest.ts";
 import type { SecretRequestAnswer } from "./SecretRequestAnswer.ts";
 import type { SecretScope } from "./SecretScope.ts";
 import type { SessionClearReason } from "./SessionClearReason.ts";
@@ -664,7 +667,15 @@ machine?: MachineRef, requestId: RequestId, } | { "type": "answer_secret_envelop
 /**
  * The thread's machine when it runs on another one.
  */
-machine?: MachineRef, requestId: RequestId, envelope: SealedSecretEnvelope, } | { "type": "upsert_mcp_server", reqId: string, clientRequestId: string, name: string, server: McpServerInput,
+machine?: MachineRef, requestId: RequestId, envelope: SealedSecretEnvelope, } | { "type": "remote_vault", reqId: string, clientRequestId: string, threadId: ThreadId,
+/**
+ * The thread's machine when it runs on another one.
+ */
+machine?: MachineRef, requestId: RequestId, action: RemoteVaultAction, } | { "type": "machine_check", reqId: string, clientRequestId: string, request: MachineCheckRequest, } | { "type": "secret_providers", reqId: string, clientRequestId: string,
+/**
+ * Another Pen-linked machine whose accounts are meant.
+ */
+machine?: MachineRef, request: SecretProvidersRequest, } | { "type": "upsert_mcp_server", reqId: string, clientRequestId: string, name: string, server: McpServerInput,
 /**
  * Add or change this MCP server on another Pen-linked machine (only sent when
  * `host_status.remoteMcpEdit` is true): that machine stores it; the secret values travel
@@ -1501,7 +1512,12 @@ machine?: MachineRef, } | { "type": "regenerate_thread_title", reqId: string, cl
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
  */
-machine?: MachineRef, } | { "type": "set_thread_parent", reqId: string, clientRequestId: string, threadId: ThreadId, parentThreadId: ThreadId | null, machine?: MachineRef, } | { "type": "rename_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
+machine?: MachineRef, } | { "type": "set_thread_parent", reqId: string, clientRequestId: string, threadId: ThreadId, parentThreadId: ThreadId | null,
+/**
+ * True, with a null parentThreadId, also cuts the thread off its parent or
+ * launcher: it reports there no more and no longer keeps it from being deleted.
+ */
+detach?: boolean, machine?: MachineRef, } | { "type": "rename_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).

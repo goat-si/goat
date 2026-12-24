@@ -11,6 +11,8 @@ import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.features.threads.accountFor
+import si.goat.mobile.features.threads.newtask.optionIn
 import si.goat.mobile.features.usage.ModelDescriptorsRecord
 import si.goat.mobile.features.usage.ModelSwitchOptionsSanitizer
 import java.util.Locale
@@ -228,7 +230,7 @@ internal object LiveGoatBotModelSelection {
                 targetModelId = wirePending.modelId,
                 targetModelLabel = opt?.label?.takeIf { it.isNotBlank() } ?: wirePending.modelId,
                 targetProviderInstanceId = wirePending.instanceId,
-                targetProviderLabel = opt?.provider?.takeIf { it.isNotBlank() } ?: wirePending.instanceId,
+                targetProviderLabel = opt?.accountFor(wirePending.instanceId)?.provider?.takeIf { it.isNotBlank() } ?: wirePending.instanceId,
                 runId = activeRunId,
             )
         }
@@ -257,12 +259,23 @@ internal object LiveGoatBotModelSelection {
                 targetModelId = nextProfile.modelId,
                 targetModelLabel = opt?.label?.takeIf { it.isNotBlank() } ?: nextProfile.modelId,
                 targetProviderInstanceId = nextProfile.instanceId,
-                targetProviderLabel = opt?.provider?.takeIf { it.isNotBlank() } ?: nextProfile.instanceId,
+                targetProviderLabel = opt?.accountFor(nextProfile.instanceId)?.provider?.takeIf { it.isNotBlank() } ?: nextProfile.instanceId,
                 runId = activeRunId,
             )
         }
 
         return null
+    }
+
+    /**
+     * The one account that has [modelId], when the chosen account belongs to another provider: a switch from Claude to a Codex
+     * model can still carry the old account. Another account of the same provider is never taken; it has its own sign-in and limits.
+     * Only for a switch: with a model of [current] the person kept the model, and "default" names a different model per provider.
+     */
+    private fun otherProviderOf(instanceId: String, modelId: String, available: List<ComposerModelOption>, current: Set<String>): ComposerModelOption? {
+        if (modelId in current || modelId.equals("default", ignoreCase = true)) return null
+        val driver = available.firstOrNull { it.providerInstanceId == instanceId }?.providerDriver ?: return null
+        return available.filter { it.id == modelId }.singleOrNull()?.takeIf { it.providerDriver != null && it.providerDriver != driver }
     }
 
     suspend fun performSelectModel(
@@ -291,9 +304,15 @@ internal object LiveGoatBotModelSelection {
             return M4CResult.Failure(M4CServiceError.ValidationFailed("Choose an available model."))
         }
         val requestedInst = selection.providerInstanceId?.takeIf { it.isNotBlank() }
-        val matching = available.filter { it.id == modelId }
-        val resolvedOption = ComposerModelOption.resolve(available, modelId, requestedInst)
-            ?: if (!modelId.equals("default", ignoreCase = true) && matching.size == 1) matching.single() else null
+        val resolvedOption = if (requestedInst != null) {
+            val current = setOfNotNull(
+                (profile?.parsedModel ?: parseBotModelSelectionJson(profile?.modelJson))?.modelId,
+                rawTid?.let { runtime.frames.threadModels.current(HostScopedThreadId.format(route.effectiveEnvId, it)).modelId },
+            )
+            selection.optionIn(available) ?: otherProviderOf(requestedInst, modelId, available, current)
+        } else {
+            ComposerModelOption.resolve(available, modelId)
+        }
         val inst = resolvedOption?.providerInstanceId?.takeIf { it.isNotBlank() }
             ?: route.targetNodeId?.let { runtime.frames.usageAndCatalog.providerInstanceId(it, modelId, requestedInst) }
             ?: runtime.frames.usageAndCatalog.providerInstanceId(transport, modelId, requestedInst)

@@ -249,6 +249,11 @@ fn texts(root: &Object, key: &str) -> impl Iterator<Item = String> {
     list.into_iter().flatten().filter_map(text)
 }
 
+/// GitHub is signed in to under Source Control, so it is no app to connect. Older hosts still list it.
+fn is_source_control(platform: Option<&str>) -> bool {
+    platform.is_some_and(|platform| platform.eq_ignore_ascii_case("github"))
+}
+
 /// `None` when there is no snapshot: empty text or `null`.
 pub(super) fn parse(raw: &str) -> Result<Option<Snapshot>, ConnectAppsError> {
     if raw.trim().is_empty() {
@@ -270,12 +275,16 @@ pub(super) fn parse(raw: &str) -> Result<Option<Snapshot>, ConnectAppsError> {
     let machine_id = string(root, "machineId")
         .ok_or_else(|| ConnectAppsError::InvalidSnapshot("snapshot has no machineId".to_owned()))?;
     let mut skipped = 0;
+    let mut catalog = records(root, "catalog", &mut skipped, |e| &e.id, catalog_entry)?;
+    catalog.retain(|entry| !is_source_control(entry.channel_platform.as_deref()));
+    let mut channels = records(root, "channels", &mut skipped, |c| &c.platform, channel)?;
+    channels.retain(|channel| !is_source_control(Some(&channel.platform)));
     Ok(Some(Snapshot {
         machine_id,
         phone_can_install_catalog: is_true(root, "phoneCanInstallCatalog"),
-        catalog: records(root, "catalog", &mut skipped, |e| &e.id, catalog_entry)?,
+        catalog,
         connectors: records(root, "connectors", &mut skipped, |c| &c.id, connector)?,
-        channels: records(root, "channels", &mut skipped, |c| &c.platform, channel)?,
+        channels,
         recommended_ids: texts(root, "recommendedIds").collect(),
         install_approvals: install_approvals(root),
         tools: lists(root, "connectorTools", |tool| {

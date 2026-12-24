@@ -51,12 +51,10 @@ internal class LiveGoatCoreClientActions(
         runtime.outboxSync.attachmentUploader = uploader
         runtime.outboxSync.onAttachmentBoundToLogicalEnv = onAttachmentBoundToLogicalEnv
     }
-    /** Answers a request by its id alone, for one that only its thread shows. */
+    /** Answers a request that only its thread shows. An id that several computers or threads use says nothing about which one is meant. */
     suspend fun respondToThreadRequest(requestId: String, outcome: String, content: JSONObject.() -> Unit = {}): CoreActionResult {
-        val known = runtime.threadRequestTarget(requestId)
-            ?: workspaceFlow.value.inboxItems.firstOrNull { it.id == requestId }?.threadId?.let(runtime::resolveScopedThreadId)?.let { it.environmentId to it.threadId }
+        val (environmentId, rawThreadId) = runtime.threadRequestTarget(requestId)
             ?: return CoreActionResult.Rejected("Cannot resolve the request: thread context is unavailable.")
-        val (environmentId, rawThreadId) = known
         val params = JSONObject().put("threadId", rawThreadId).put("requestId", requestId).put("outcome", outcome).apply(content)
         return resolveRequestOrQueue(environmentId.ifBlank { null }, rawThreadId, params)
     }

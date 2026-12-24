@@ -179,6 +179,15 @@ extension PreviewGoatCoreClient {
             return providerAccounts.environment
         }
     }
+    public func setProviderAccountAccent(environmentID: String, instanceID: String, accentColor: String?) async throws {
+        let providerAccounts = workspaceProviderAccounts[environmentID] ?? self.providerAccounts
+        try checkForcedError()
+        try providerAccounts.lock.withLock {
+            try providerAccounts.check(environmentID, instanceID)
+            guard let index = providerAccounts.environment.providers.firstIndex(where: { $0.instanceID == instanceID }) else { return }
+            providerAccounts.environment.providers[index].accentColor = ProviderAccentPalette.normalized(accentColor)
+        }
+    }
     public func subscribeProviderAccounts(environmentID: String) async throws -> AsyncThrowingStream<SettingsProviderEnvironment, any Error> {
         let providerAccounts = workspaceProviderAccounts[environmentID] ?? self.providerAccounts
         try checkForcedError()

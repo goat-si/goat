@@ -126,6 +126,10 @@ internal fun SettingsAccountScreen(
                 )
             }
         }
+        // Whether there is an account is not known while its computer is away, and the page below needs that computer.
+        if (!account.statusLoaded && !account.statusLoading && SettingsAccountDeletion.needsWebsite(snapshot.environments)) {
+            item { AccountDeletionWebsiteCard(actions) }
+        }
         items(webLoginAlerts, key = { "web-login-alert:" + it.sessionId }) { alert ->
             TemporaryWebLoginAlertCard(
                 alert = alert,

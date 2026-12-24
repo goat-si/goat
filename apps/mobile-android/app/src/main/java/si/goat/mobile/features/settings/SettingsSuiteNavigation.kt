@@ -28,6 +28,8 @@ sealed interface SettingsTarget {
         val routeFor: String? = null,
     ) : SettingsTarget
     data class EnvironmentDetail(val environmentId: String) : SettingsTarget
+    /** The 1Password accounts of one machine. */
+    data class SecretProviders(val environmentId: String) : SettingsTarget
     data class License(val entryKey: String) : SettingsTarget
     data object Legal : SettingsTarget
     data class Url(val url: String) : SettingsTarget
@@ -115,6 +117,9 @@ object SettingsSuiteRoutes {
         SettingsTarget.Diagnostics -> GoatRoute.settingsPageRoute(GoatRouteName.SettingsDiagnostics)
         is SettingsTarget.PairMachine -> GoatRoute.settingsPageRoute(GoatRouteName.SettingsEnvironmentNew, pairingParams(target))
         is SettingsTarget.EnvironmentDetail -> GoatRoute.SettingsEnvironmentDetail(target.environmentId)
+        is SettingsTarget.SecretProviders -> GoatRoute.settingsPageRoute(
+            GoatRouteName.SettingsSecretProviders, GoatRouteParams(mapOf(ENVIRONMENT_ID to target.environmentId)),
+        )
         is SettingsTarget.License -> GoatRoute.SettingsOpenSourceLicense(target.entryKey)
         SettingsTarget.Legal -> GoatRoute.SettingsLegal
         is SettingsTarget.Url -> null

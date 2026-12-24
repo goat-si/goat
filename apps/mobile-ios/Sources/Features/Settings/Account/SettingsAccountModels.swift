@@ -135,7 +135,7 @@ public enum SettingsAccountLabels {
         switch provider.lowercased() { case "github": "GitHub"; case "apple": "Apple"; default: "Google" }
     }
     public static func tier(_ tier: String) -> String {
-        switch tier.lowercased() { case "ultra": "Ultra"; case "pro": "Pro"; case "free": "Free"; default: "Waitlist" }
+        switch tier.lowercased() { case "ultra": "Ultra"; case "pro": "Pro"; case "free": GoatL10n.sourceText("Free"); default: GoatL10n.sourceText("Waitlist") }
     }
 }
 

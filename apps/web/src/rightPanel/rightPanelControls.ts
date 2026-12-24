@@ -75,8 +75,8 @@ export function useThreadRightPanel(threadId: string | null, fullPane = false) {
   const toggleMaximized = useStableCallback(() => {
     toggleThreadRightPanelMaximized(threadId);
   });
-  const openAgents = useStableCallback((selectedAgentKey?: string) => {
-    if (threadId !== null) useRightPanelStore.getState().openAgents(ref, selectedAgentKey);
+  const openAgents = useStableCallback((selectedAgentKey?: string, sourceThreadId?: string) => {
+    if (threadId !== null) useRightPanelStore.getState().openAgents(ref, selectedAgentKey, sourceThreadId);
   });
   return { ref, open, maximized, sheet, close, toggle, toggleMaximized, openAgents };
 }

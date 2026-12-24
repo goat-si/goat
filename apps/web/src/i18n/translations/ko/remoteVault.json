@@ -1,0 +1,15 @@
+{
+  "remoteVault.approveThere": "{host}의 GOAT 창이나 {host}에 연결된 휴대폰에서 이 요청을 열고 전달해 주세요.",
+  "remoteVault.failed": "처리하지 못했고, 아무것도 보내지 않았어요. 다시 시도해 주세요.",
+  "remoteVault.itemChanged": "{host}에 이 항목이 없거나 여기서 쓸 수 없어요. 아무것도 보내지 않았어요.",
+  "remoteVault.outdated": "{host}와 {machine}의 GOAT를 업데이트하면 쓸 수 있어요.",
+  "remoteVault.requestClosed": "요청이 바뀌었거나 이미 끝났어요.",
+  "remoteVault.runThere": "{host}에서 실행",
+  "remoteVault.runningThere": "이 단계를 {host}에서 실행하라고 에이전트에게 알렸어요.",
+  "remoteVault.saved": "이 항목은 {host}에 저장돼 있어요. 지금 작업은 {machine}에서 하고 있어요.",
+  "remoteVault.sendOnce": "{host}에서 1회 전달",
+  "remoteVault.sentOnce": "{host}에서 한 번 보냈어요. {machine}에는 저장하지 않아요.",
+  "remoteVault.title": "다른 컴퓨터에 저장된 항목",
+  "remoteVault.typeHere": "직접 입력",
+  "remoteVault.unknown": "이미 보냈을 수도 있어요. 다시 누르기 전에 작업을 확인해 주세요."
+}

@@ -34,7 +34,7 @@ import { loadThreadSectionMenu } from "../orchestration/lazy.ts";
 import type { SectionCommandPort } from "../orchestration/sectionMenu.ts";
 import { requestCustomSnooze } from "../components/CustomSnoozeDialogHost.tsx";
 import type { SidebarProjectSnapshot } from "../sidebarProjectGrouping.ts";
-import type { ThreadGroup } from "@goat2/contracts-rs";
+import type { RepositoryIdentity, ThreadGroup } from "@goat2/contracts-rs";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { forkOperation } from "../forkOperation.ts";
 import { remoteCardGroupOf } from "./sidebarProjects.ts";
@@ -47,6 +47,7 @@ import { getSnoozeSettings } from "../generalSnoozePrefs.ts";
 import { webT } from "../i18n/index.ts";
 import { shortcutLabelForCommand } from "../keybindings.ts";
 import { getResolvedKeybindings } from "../keybindingsStore.ts";
+import { cloudAgentsOn } from "../cloud-agents/cloudAgentsFlag.ts";
 import { popOutThread, threadPopoutRefOf, threadPopoutsBridge } from "../desktop/threadPopouts.ts";
 
 function activeThreadShortcutLabels(): Partial<Record<ThreadActionMenuId, string | null>> {
@@ -650,7 +651,7 @@ export async function stopDelegatedChildThread(input: {
   }
 }
 
-const MOVE_PARENT_IDS = new Set<string>(["move-under-thread", "move-to-top-level"]);
+const MOVE_PARENT_IDS = new Set<string>(["move-under-thread", "move-to-top-level", "detach-thread"]);
 
 /**
  * Merges a section or hierarchy move action into the single `Move▸` submenu at the start of the Organise group
@@ -729,6 +730,21 @@ function runTopSectionPick(picked: string, member: string, create: (member: stri
   return true;
 }
 
+/** A person's own thread with a folder, on a host with a cloud provider that works. */
+function canContinueInCloud(card: ThreadCard, client: MenuClient | null): boolean {
+  return cloudAgentsOn(client) && card.kind === "user" && !card.sideChatOf && Boolean(effectiveThreadCwd(card));
+}
+
+/** Opens the handoff dialog. Its chunk loads now, because few threads go to a cloud. */
+function continueInCloud(card: ThreadCard, identity: RepositoryIdentity | null, client: MenuClient | null, onError: (message: string) => void): void {
+  void import("../cloud-agents/threadHandoff.ts").then(
+    (chunk) => { if (client) chunk.openThreadHandoff(client as HostClient, card, identity); },
+    () => onError(webT("app.chunkLoadFailed")),
+  );
+}
+
+type MenuClient = Pick<HostClient, "command" | "getSnapshot"> & Partial<Pick<HostClient, "remoteThreadCommands" | "remoteSideChatFork">>;
+
 /** Shows the sidebar thread context menu for a card and executes the picked action (v1 Sidebar.tsx:2436-2690). */
 export function openSidebarThreadMenu(input: {
   readonly card: ThreadCard;
@@ -739,7 +755,7 @@ export function openSidebarThreadMenu(input: {
   readonly projectGroups: ReadonlyArray<SidebarProjectSnapshot>;
   readonly scopeKeys: ReadonlyArray<string>;
   readonly setScopeKeys: (keys: ReadonlyArray<string>) => void;
-  readonly hostClient: Pick<HostClient, "command" | "getSnapshot"> & Partial<Pick<HostClient, "remoteThreadCommands" | "remoteSideChatFork">> | null;
+  readonly hostClient: MenuClient | null;
   readonly forkingRef: { current: boolean };
   readonly onOpenThread: (threadId: string) => void;
   readonly pinOrderKey: () => string | null;
@@ -757,7 +773,7 @@ export function openSidebarThreadMenu(input: {
   readonly onArchive: (threadId: string) => void;
   readonly onError: (message: string) => void;
   readonly onOpenProjectSettings: (projectId: string | null) => void;
-  readonly threadParent?: { choose: () => void; top: () => void } | undefined;
+  readonly threadParent?: { choose: () => void; top: () => void; detach?: () => void } | undefined;
   readonly onNewTopSection?: (member: string) => void;
   /** P15-6 (#5498): the host's thread groups, for "Move to section"; null when the host keeps none. */
   readonly threadSections?: { readonly groups: ReadonlyArray<ThreadGroup>; readonly port: SectionCommandPort } | null;
@@ -797,10 +813,19 @@ export function openSidebarThreadMenu(input: {
       if (hasDisplayParent(card)) {
         entries = withSectionItem(entries, { id: "move-to-top-level", icon: "arrow-up-from-line", label: webT("sidebar.move.top") });
       }
+      if (input.threadParent.detach) {
+        entries = withSectionItem(entries, { id: "detach-thread", icon: "unlink", label: webT("sidebar.move.detach") });
+      }
+    }
+    if (canContinueInCloud(card, hostClient)) {
+      const busy = card.status === "running" || card.status === "queued";
+      entries = withSectionItem(entries, { id: "continue-in-cloud", label: webT("sidebar.cloud.continue"), ...(busy ? { disabled: true, detail: webT("sidebar.cloud.busy") } : {}) });
     }
     const picked = await showContextMenuFallback(entries, position);
+    if (picked === "continue-in-cloud") return continueInCloud(card, threadProjectGroup?.repositoryIdentity ?? null, hostClient, input.onError);
     if (picked === "move-under-thread") return input.threadParent?.choose();
     if (picked === "move-to-top-level") return input.threadParent?.top();
+    if (picked === "detach-thread") return input.threadParent?.detach?.();
     if (picked === null) return;
     if (input.onNewTopSection && runTopSectionPick(picked, id, input.onNewTopSection)) return;
     if (menu && sections && menu.runThreadSectionPick(picked, card, sections.groups, sections.port, input.onError)) return;

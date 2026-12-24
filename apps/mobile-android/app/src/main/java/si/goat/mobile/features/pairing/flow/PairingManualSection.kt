@@ -30,6 +30,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
@@ -44,6 +46,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /**
  * Mirrors RN `PairingInputRow` (`PairingManualSection.tsx`):
@@ -60,6 +63,7 @@ fun PairingInputRow(
     imeAction: ImeAction = ImeAction.Done,
     onSubmit: (() -> Unit)? = null,
     onFocus: (() -> Unit)? = null,
+    focusRequester: FocusRequester? = null,
 ) {
     val colors = GoatTheme.colors
     var wasFocused by remember { mutableStateOf(false) }
@@ -95,6 +99,7 @@ fun PairingInputRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = GoatTokens.MinTouchTarget)
+                .then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
                 .onFocusChanged { focusState ->
                     val focused = focusState.isFocused
                     if (focused && !wasFocused) {
@@ -141,7 +146,9 @@ fun PairingManualSection(
     penSubmitDisabled: Boolean,
     onFocusPenInput: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    penInputFocus: FocusRequester? = null,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
 
     val expandedLabel = stringResource(if (expanded) R.string.settings_suite_expanded else R.string.settings_suite_collapsed)
@@ -185,13 +192,13 @@ fun PairingManualSection(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                PairingSectionLabel(text = "Or paste a Pen pairing link")
+                PairingSectionLabel(text = tr("Or paste a Pen pairing link"))
                 PairingCard(
                     contentPadding = PaddingValues(0.dp),
                     verticalSpacing = 0.dp,
                 ) {
                     PairingInputRow(
-                        label = "Pen link",
+                        label = tr("Pen link"),
                         value = penLinkInput,
                         onValueChange = onChangePenLink,
                         placeholder = "goat2://pair?pen=…",
@@ -201,18 +208,19 @@ fun PairingManualSection(
                             if (!penSubmitDisabled) onSubmitPenLink()
                         },
                         onFocus = onFocusPenInput,
+                        focusRequester = penInputFocus,
                     )
                 }
                 Box(modifier = Modifier.padding(horizontal = 4.dp)) {
                     PairingPill(
-                        label = "Pair with link",
+                        label = tr("Pair with link"),
                         tone = PairingPillTone.Primary,
                         enabled = !penSubmitDisabled,
                         onClick = onSubmitPenLink,
                     )
                 }
                 PairingCaption(
-                    text = "Paste a goat2://pair?pen=… link from GOAT Desktop to verify a 6-digit code without using the camera.",
+                    text = tr("Paste a goat2://pair?pen=… link from GOAT Desktop to verify a 6-digit code without using the camera."),
                 )
             }
         }

@@ -238,7 +238,6 @@
     <string name="b23_conn_oauth_state">OAuth state</string>
     <string name="b23_conn_auth_code">Authorization code</string>
     <string name="b23_conn_complete_sign_in">Complete sign-in</string>
-    <string name="b23_conn_cta_source_control">Open Source Control</string>
     <string name="b23_conn_cta_channels">Open Channels</string>
     <string name="b23_conn_built_in">Built-in</string>
     <string name="b23_conn_not_connected">Not connected</string>
@@ -1011,7 +1010,7 @@
     <string name="b23_set_fleet_value">%1$s · %2$s in fleet</string>
     <string name="b23_set_unknown_device">Unknown device</string>
     <string name="b23_set_memory_on_device">Memory · %1$s</string>
-    <string name="b23_set_goat_connect_unavailable">GOAT Connect · Unavailable</string>
+    <string name="b23_set_goat_connect_unavailable">Remote connection unavailable</string>
     <string name="b23_set_connect_tailscale_for_now">Connect with Tailscale for now.</string>
     <string name="b23_set_no_results">No results</string>
     <string name="b23_set_no_settings_match">No settings match “%1$s”.</string>

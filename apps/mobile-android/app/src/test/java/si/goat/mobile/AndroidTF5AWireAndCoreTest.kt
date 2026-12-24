@@ -1045,23 +1045,9 @@ class AndroidTF5AWireAndCoreTest {
         val peerNode = "env-peer-inbox"
         connectHub(bridge, hubEnv)
 
-        // Deliver host settings containing a 1Password secretProvider
-        bridge.emitInboundFrame(
-            hubEnv,
-            "sock-$hubEnv",
-            JSONObject()
-                .put("type", "settings")
-                .put(
-                    "settings",
-                    JSONObject().put(
-                        "secretProviders",
-                        JSONObject().put(
-                            "op-work",
-                            JSONObject().put("kind", "one_password").put("label", "1Password Work"),
-                        ),
-                    ),
-                )
-                .toString(),
+        // The accounts page or an open card read them from the computer before
+        si.goat.mobile.features.settings.secretproviders.OnePasswordAccounts.remember(
+            peerNode, listOf(si.goat.mobile.features.settings.secretproviders.OnePasswordAccount("op-work", "1Password Work", "team.1password.com")),
         )
 
         bridge.emitInboundFrame(

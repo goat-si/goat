@@ -44,6 +44,7 @@ import si.goat.mobile.features.threads.detail.PickerEffortStage
 import si.goat.mobile.features.threads.detail.PickerModelStage
 import si.goat.mobile.features.threads.detail.matchesSelection
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /** Maps Option A picker runtime labels onto [NewTaskRuntimeMode] so Stage 1 & 2 footers stay in sync. */
 internal fun pickerRuntimeModeToNewTaskRuntimeMode(label: String): NewTaskRuntimeMode = when (label.trim().lowercase()) {
@@ -149,6 +150,7 @@ fun NewTaskModelPickerScreen(flow: NewTaskFlow) {
             models = state.availableModels,
             picker = picker.forDisplay(activeModel),
             onSelectTab = { picker = picker.selectTab(it) },
+            onSelectAccount = { picker = picker.selectAccount(it) },
             onQueryChange = { picker = picker.updateQuery(it) },
             onBack = { navigator.goBack() },
             onChoose = { option ->
@@ -181,25 +183,26 @@ fun NewTaskModelPickerScreen(flow: NewTaskFlow) {
 /** RN ThreadSettingsFooter's Runtime dropdown (ThreadSettingsControls.tsx:255-271, 459-475). */
 @Composable
 private fun RuntimeChoice(current: NewTaskRuntimeMode, enabled: Boolean, onChoose: (NewTaskRuntimeMode) -> Unit) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     var open by remember { mutableStateOf(false) }
     Box(Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
         Row(
             modifier = Modifier
                 .heightIn(min = 44.dp)
-                .semantics(mergeDescendants = true) { contentDescription = "Runtime, " + current.label }
+                .semantics(mergeDescendants = true) { contentDescription = tr("Runtime") + ", " + tr.phrase(current.label) }
                 .clickable(enabled = enabled, role = Role.Button) { open = true }
                 .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Icon(Icons.Outlined.Shield, contentDescription = null, tint = colors.foregroundMuted, modifier = Modifier.size(14.dp))
-            Text(current.label, style = MaterialTheme.typography.bodyMedium, color = if (enabled) colors.foreground else colors.foregroundTertiary)
+            Text(tr.phrase(current.label), style = MaterialTheme.typography.bodyMedium, color = if (enabled) colors.foreground else colors.foregroundTertiary)
         }
         GoatMenu(
             expanded = open,
             onDismissRequest = { open = false },
-            title = "Runtime",
+            title = tr("Runtime"),
             items = NewTaskRuntimeMode.entries.map { mode ->
                 GoatMenuAction(id = "runtime:" + mode.wire, title = mode.label, subtitle = mode.description, selected = mode == current, onClick = { onChoose(mode) })
             },

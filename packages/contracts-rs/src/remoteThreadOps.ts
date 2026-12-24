@@ -29,7 +29,7 @@ export type MachineScopedFrameType = FrameTypeWithKey<"machine">;
  */
 export interface RemoteOwnerOp { readonly remote: "owner"; readonly since?: RemoteHostCapability; readonly what?: string }
 /** Host status flags that turn on more forwarded frames. */
-export type RemoteHostCapability = "remoteArtifacts" | "remoteThreadCommands" | "remoteSecretAnswers" | "remoteAssets" | "remoteSkills" | "remotePreview" | "remoteSideChatFork" | "remoteMoreThreadCommands" | "remoteThreadWorkspace" | "remoteRemoveWorktree" | "remoteMergeAndReceipts" | "remoteComputerUse" | "remoteWorktreeScripts" | "remoteConversationBranching" | "remoteMemory" | "remoteProjects";
+export type RemoteHostCapability = "remoteArtifacts" | "remoteThreadCommands" | "remoteSecretAnswers" | "remoteAssets" | "remoteSkills" | "remotePreview" | "remoteSideChatFork" | "remoteMoreThreadCommands" | "remoteThreadWorkspace" | "remoteRemoveWorktree" | "remoteMergeAndReceipts" | "remoteComputerUse" | "remoteWorktreeScripts" | "remoteConversationBranching" | "remoteMemory" | "remoteProjects" | "remoteVault";
 /** Deliberately served by the connected host for any thread (say why). */
 export interface RemoteLocalOp { readonly remote: "local"; readonly why: string }
 /** Not available for a thread on another machine yet; `what` names the action for the person ("Renaming"). */
@@ -119,6 +119,9 @@ export const REMOTE_THREAD_OPS = {
   // secret_intake.rs). Clients send these only to a host with host status secretIntake.
   open_secret_intake: { remote: "owner", since: "remoteSecretAnswers", what: "Checking the connection for a secret request of" },
   answer_secret_envelope: { remote: "owner", since: "remoteSecretAnswers", what: "Answering a secret request of" },
+  // A Vault item on a third machine: the machine that asked looks for it. The host whose Vault has it sends it itself
+  // (goat2-host-core commands/remote_vault.rs), so that a tap counts only there.
+  remote_vault: { remote: "owner", since: "remoteVault", what: "Using a saved item of another machine for" },
   mcp_app_request: { remote: "owner", since: "remoteProjects", what: "Using app views of" },
   revert_checkpoint: cmd("Reverting a checkpoint of"), memory_turn_receipt: { remote: "owner", since: "remoteMergeAndReceipts", what: "Reading memory receipts of" },
   // Rewind, branch switch and the file restore that can go with a rewind run on the machine that owns the thread

@@ -271,7 +271,7 @@ final class Build21CreditsRecoveryGroupsRpcsTests: XCTestCase {
         // Restored receipts are filtered out; newest first by deletedAt
         XCTAssertEqual(vm.deletedRows.map(\.receiptID), ["rcpt-1", "rcpt-2"])
         XCTAssertEqual(vm.deletedRows[0].displayTitle(locale: Locale(identifier: "en")), "Fix migration script")
-        XCTAssertTrue(vm.deletedRows[0].expiryLabel(now: RFC3339FastParser.parseDate("2026-12-21T10:00:00Z")!, locale: Locale(identifier: "ko")).contains("6d"))
+        XCTAssertTrue(vm.deletedRows[0].expiryLabel(now: RFC3339FastParser.parseDate("2026-12-21T10:00:00Z")!, locale: Locale(identifier: "ko")).contains("6일"))
 
         // Restore rcpt-1
         await vm.restoreDeletedReceipt(vm.deletedRows[0])

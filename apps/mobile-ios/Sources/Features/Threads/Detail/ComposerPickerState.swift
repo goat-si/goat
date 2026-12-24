@@ -62,7 +62,7 @@ public struct ComposerPickerExtras: Sendable, Equatable, Hashable {
     }
 }
 
-/// One tab of the horizontal provider dock: `★` favorites, then one tab per provider.
+/// One tab of the horizontal provider dock: `★` favorites, then one tab per provider account (`ComposerModelOption.providerKey`).
 public enum ComposerProviderTab: Hashable, Sendable {
     case favorites
     case provider(String)
@@ -143,11 +143,8 @@ public struct ComposerPickerState: Sendable, Equatable {
         traits(for: selectedModel)
     }
 
-    /// Provider labels in first-seen order.
-    public var providers: [String] {
-        var seen = Set<String>()
-        return models.compactMap { seen.insert($0.providerLabel).inserted ? $0.providerLabel : nil }
-    }
+    /// Keys of the provider tabs.
+    public var providers: [String] { accounts.map(\.id) }
 
     public var dockTabs: [ComposerProviderTab] {
         [.favorites] + providers.map { .provider($0) }
@@ -155,7 +152,7 @@ public struct ComposerPickerState: Sendable, Equatable {
 
     public var activeTab: ComposerProviderTab {
         if let chosenTab { return chosenTab }
-        if let provider = selectedModel?.providerLabel ?? providers.first { return .provider(provider) }
+        if let provider = selectedModel?.providerKey ?? providers.first { return .provider(provider) }
         return .favorites
     }
 
@@ -197,9 +194,13 @@ public struct ComposerPickerState: Sendable, Equatable {
         let scoped: [ComposerModelOption]
         switch activeTab {
         case .favorites:
-            scoped = searching ? models : models.filter { extras.favoriteModelIDs.contains($0.id) }
+            let shown = Set(providers)
+            let listed = models.filter { shown.contains($0.providerKey) && (searching || extras.favoriteModelIDs.contains($0.id)) }
+            scoped = listed.enumerated().sorted {
+                ($0.element.providerSortIndex ?? Int.max, $0.offset) < ($1.element.providerSortIndex ?? Int.max, $1.offset)
+            }.map(\.element)
         case .provider(let provider):
-            scoped = models.filter { $0.providerLabel == provider }
+            scoped = models.filter { $0.providerKey == provider }
         }
         let includeLegacy = manageHidden || showLegacy || (activeTab == .favorites && !searching) || searching
         let filtered = scoped.filter { model in
@@ -213,6 +214,8 @@ public struct ComposerPickerState: Sendable, Equatable {
             return model.displayName.localizedCaseInsensitiveContains(query)
                 || (model.subtitle?.localizedCaseInsensitiveContains(query) ?? false)
                 || model.providerLabel.localizedCaseInsensitiveContains(query)
+                || (ProviderAccountIdentity.driverName(model.providerDriver)?.localizedCaseInsensitiveContains(query) ?? false)
+                || (model.providerAccountLabel?.localizedCaseInsensitiveContains(query) ?? false)
                 || model.id.localizedCaseInsensitiveContains(query)
         }
         // RN `favoritesFirst` (`thread-settings-sheet-state.ts:8-18`): starred models rise to the top.
@@ -237,7 +240,7 @@ public struct ComposerPickerState: Sendable, Equatable {
     }
 
     public var searchPlaceholder: String {
-        if case .provider(let provider) = activeTab { return "Search \(provider) models" }
+        if let account = account(for: activeTab) { return "Search \(account.name) models" }
         return "Search all models"
     }
 

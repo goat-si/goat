@@ -131,7 +131,7 @@ private fun FilesSectionHeader(state: PullRequestFilesUiState, onToggleHideTestF
                 modifier = Modifier.semantics { heading() },
             )
             val caption = if (state.isLoading) {
-                state.detail?.let { pr -> tr(if (pr.changedFiles == 1) "1 file" else "${pr.changedFiles} files") }
+                state.detail?.let { pr -> tr(if (pr.changedFiles == 1) tr("1 file") else tr("${pr.changedFiles} files")) }
             } else {
                 state.summaryDescription?.let { translatedParts(it, tr) }
             }

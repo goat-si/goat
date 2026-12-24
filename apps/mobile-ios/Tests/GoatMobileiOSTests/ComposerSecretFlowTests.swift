@@ -371,7 +371,8 @@ final class ComposerSecretFlowTests: XCTestCase {
             case .intake(let intake):
                 XCTAssertTrue([.unverified, .directUnpinnedSas].contains(tier))
                 XCTAssertTrue(SecretRouteState.reported(intake).locksInput)
-            case .notReported: XCTFail("\(tier)")
+            // A report alone never makes a route sealed. Only an offer that this phone checked does.
+            case .notReported, .sealed, .offerRefused: XCTFail("\(tier)")
             }
         }
     }

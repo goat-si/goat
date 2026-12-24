@@ -20,6 +20,7 @@ import {
 export { MAX_UPDATE_MANIFEST_BYTES, validateFeedUrl, type ValidateFeedUrlOptions } from "./updateIntegrity.ts";
 import { buildManifestUrl, isRecord, parseOfferFromManifest, type PendingOffer } from "./updateFeedOffer.ts";
 import { DeltaSecurityError, DesktopDeltas } from "./deltaOta.ts";
+import type { UpdateFetch } from "./updateFetch.ts";
 import { RELEASE_MLDSA65_PUBLIC_KEY_PEM } from "./deltaManifest.ts";
 import type { DownloadedUpdateInfo, QuitAndInstallOutcome, QuitAndInstallRequest, UpdaterEvent, UpdaterListener, UpdaterPort } from "./UpdaterPort.ts";
 
@@ -70,7 +71,8 @@ export interface ElectronUpdaterAdapterOptions {
   readonly platform?: NodeJS.Platform;
   readonly arch?: string;
   readonly osVersion?: string | null;
-  readonly fetch?: typeof globalThis.fetch;
+  /** The proxy-aware client of updateFetch.ts. Required: Node's own fetch knows no proxy. */
+  readonly fetch: UpdateFetch;
   readonly requestTimeoutMs?: number;
   readonly downloadTimeoutMs?: number;
   readonly maxDownloadBytes?: number;
@@ -152,7 +154,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
   private readonly options: ElectronUpdaterAdapterOptions;
   private readonly platform: NodeJS.Platform;
   private readonly arch: string;
-  private readonly fetchImpl: typeof globalThis.fetch;
+  private readonly fetchImpl: UpdateFetch;
   private readonly requestTimeoutMs: number;
   private readonly downloadTimeoutMs: number;
   private readonly maxDownloadBytes: number;
@@ -191,7 +193,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
     this.options = options;
     this.platform = options.platform ?? process.platform;
     this.arch = options.arch ?? process.arch;
-    this.fetchImpl = options.fetch ?? globalThis.fetch;
+    this.fetchImpl = options.fetch;
     this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     this.downloadTimeoutMs = options.downloadTimeoutMs ?? DEFAULT_DOWNLOAD_TIMEOUT_MS;
     this.maxDownloadBytes = options.maxDownloadBytes ?? DEFAULT_MAX_DOWNLOAD_BYTES;
@@ -929,7 +931,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
         if (verifiedSha256 === null) throw new UpdateDiagnostic("updateDiagnostic43");
         const outcome = await this.options.installUpdate(downloaded.file, downloaded.info, request, verifiedSha256);
         // The first handoff wins: a later request only joins it, its helper still reads the first artifact.
-        if (outcome !== "deferred" && this.handedOffFile === null) this.handedOffFile = downloaded.file;
+        if (outcome === undefined && this.handedOffFile === null) this.handedOffFile = downloaded.file;
         return outcome;
       } else if (this.options.nativeAutoUpdater !== undefined) {
         if (this.options.verifyDownloadedArtifact !== undefined) {

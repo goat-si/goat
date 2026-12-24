@@ -91,6 +91,7 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
       full = withSectionItem(full, { id: "thread-section:menu", label: "Move to section", icon: "folder", children: [{ id: "thread-section:new", label: "New section" }] });
       full = withSectionItem(full, { id: "move-under-thread", label: "Move under thread…", icon: "git-branch" });
       full = withSectionItem(full, { id: "move-to-top-level", label: "Move to top level", icon: "arrow-up-from-line" });
+      full = withSectionItem(full, { id: "detach-thread", label: "Detach from parent thread", icon: "unlink" });
 
       // State (4) | Work (Fork, Pop out) | Organise (Move, Copy thread link, Copy, More) | Lifecycle (Archive, Delete) = 12 rows.
       expect(full).toHaveLength(12);
@@ -104,10 +105,11 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
       expect(byId(full, "copy-thread")?.separatorBefore).toBe(false);
       expect(byId(full, "copy")?.separatorBefore).toBe(false);
       expect(byId(full, THREAD_MENU_MOVE_ID)?.children?.map((item) => item.id)).toEqual([
-        "top-menu", "thread-section:menu", "move-under-thread", "move-to-top-level",
+        "top-menu", "thread-section:menu", "move-under-thread", "move-to-top-level", "detach-thread",
       ]);
       expect(byId(full, "move-under-thread")?.separatorBefore).toBe(true);
       expect(byId(full, "move-to-top-level")?.separatorBefore).toBe(false);
+      expect(byId(full, "detach-thread")?.separatorBefore).toBe(false);
 
       for (const item of full) {
         expect(item.icon, item.id).toBeDefined();

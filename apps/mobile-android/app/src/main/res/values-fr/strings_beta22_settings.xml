@@ -51,12 +51,12 @@
     <string name="b22_update_check_error">Impossible de rechercher les mises à jour.</string>
     <string name="b22_update_runtimes">Mises à jour de runtimes disponibles : %1$s</string>
     <string name="b22_update_runtime_failed">Vérification impossible : %1$s</string>
-    <string name="b22_update_host_too_old">%1$s utilise une ancienne version de GOAT 2 qui ne peut pas signaler ses mises à jour ici. Mettez à jour GOAT 2 directement sur %1$s, puis vérifiez à nouveau.</string>
+    <string name="b22_update_host_too_old">%1$s utilise une ancienne version de GOAT2 qui ne peut pas signaler ses mises à jour ici. Mettez à jour GOAT2 directement sur %1$s, puis vérifiez à nouveau.</string>
     <string name="b22_update_relay_slow">%1$s est relié via le relais Pen et n’a pas répondu à temps à la vérification des mises à jour. Le relais est peut-être lent ; vérifiez à nouveau.</string>
-    <string name="b22_update_no_answer">%1$s n’a pas répondu à temps à la vérification des mises à jour. GOAT 2 y est peut-être occupé ou en cours de redémarrage ; vérifiez à nouveau.</string>
+    <string name="b22_update_no_answer">%1$s n’a pas répondu à temps à la vérification des mises à jour. GOAT2 y est peut-être occupé ou en cours de redémarrage ; vérifiez à nouveau.</string>
     <string name="b22_update_still_checking">%1$s vérifie encore ses runtimes. Ils apparaîtront ici une fois la vérification terminée.</string>
     <string name="b22_update_unreachable">%1$s est injoignable par Pen pour le moment. Vérifiez qu’elle est allumée et reliée, puis vérifiez à nouveau.</string>
-    <string name="b22_update_on_machine">Mettez à jour %1$s sur cette machine : ouvrez-y GOAT 2 et choisissez Mettre à jour, ou laissez ses mises à jour automatiques activées.</string>
+    <string name="b22_update_on_machine">Mettez à jour %1$s sur cette machine : ouvrez-y GOAT2 et choisissez Mettre à jour, ou laissez ses mises à jour automatiques activées.</string>
     <!-- Settings a phone may only read -->
     <string name="b22_host_only_note">Modifiez ce réglage sur l’ordinateur. Un téléphone peut seulement le consulter.</string>
     <!-- Pairing, failure messages and the diagnosis card -->

@@ -28,7 +28,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
@@ -56,6 +58,7 @@ import si.goat.mobile.features.pairing.pairing.PairingHost
 import si.goat.mobile.features.pairing.qr.LumaQrFrameDecoder
 import si.goat.mobile.designsystem.components.LocalGoatHaptics
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /** Holds the page's [PairingRouteViewModel] in the route's ViewModel store, so rotation keeps the attempt. */
 internal class PairingRouteHolder(host: PairingHost, penChannel: PenChannel, params: PairingRouteParams) : ViewModel() {
@@ -90,6 +93,7 @@ fun PairingRouteScreen(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tr = appCopy()
     val context = LocalContext.current
     val holder: PairingRouteHolder = viewModel(
         factory = remember(host, penChannel) {
@@ -113,6 +117,8 @@ fun PairingRouteScreen(
     val decoder = remember { LumaQrFrameDecoder() }
     var cameraRefused by rememberSaveable { mutableStateOf(false) }
     var cameraGranted by remember { mutableStateOf(PairingPlatform.cameraGranted(context)) }
+    val linkFocus = remember { FocusRequester() }
+    var revealsLinkField by remember { mutableStateOf(false) }
 
     val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         cameraGranted = granted
@@ -133,7 +139,7 @@ fun PairingRouteScreen(
                 PairingEffect.RequestNotificationPermission -> Unit
                 is PairingEffect.ClearClipboardIfText -> PairingPlatform.clearClipboardIfText(context, effect.text)
                 PairingEffect.RevealTop -> scope.launch { scroll.animateScrollTo(0) }
-                PairingEffect.RevealManual -> scope.launch { scroll.animateScrollTo(scroll.maxValue) }
+                PairingEffect.RevealManual -> revealsLinkField = true
                 PairingEffect.Leave -> currentOnClose()
             }
         }
@@ -182,7 +188,7 @@ fun PairingRouteScreen(
 
     Column(modifier.fillMaxSize().background(GoatTheme.colors.screen)) {
         PairingPageHeader(
-            title = state.copy.title,
+            title = tr(state.copy.title),
             // Back asks first while a Pen pairing runs, like the system Back (usePairingLifecycleGuards.ts).
             onBack = { if (!vm.requestLeave()) onClose() },
             bottomBorder = false,
@@ -191,7 +197,7 @@ fun PairingRouteScreen(
             actions = if (state.advancedExpanded) {
                 listOf(
                     PairingHeaderAction(
-                        contentDescription = if (state.isSubmitting) "Connecting" else state.copy.title,
+                        contentDescription = if (state.isSubmitting) tr("Connecting") else tr(state.copy.title),
                         enabled = !state.penLinkSubmitDisabled && !state.isSubmitting,
                         // The face says it when it is there.
                         loading = state.isSubmitting && !showsFace,
@@ -281,9 +287,9 @@ fun PairingRouteScreen(
                     frameDecoder = decoder,
                     cardModifier = Modifier.onPlaced { room.scanCard = it },
                 )
-                PairingCaption(state.copy.scanHint)
+                PairingCaption(tr(state.copy.scanHint))
                 if (cameraAvailable) {
-                    PairingCaption("Camera access is only requested when you tap the scanner to read a pairing QR code.")
+                    PairingCaption(tr("Camera access is only requested when you tap the scanner to read a pairing QR code."))
                 }
                 NoAccountPairingNotes(hasAccount = state.hasAccount)
             }
@@ -295,7 +301,7 @@ fun PairingRouteScreen(
                 onRetryIdentity = vm::onRetryPenIdentity,
             )
             state.diagnosis?.let { diagnosis ->
-                PairingDiagnosticsCard(diagnosis, state.penError ?: state.errorMessage ?: "Failed to pair with the environment.")
+                PairingDiagnosticsCard(diagnosis, state.penError ?: state.errorMessage ?: tr("Failed to pair with the environment."))
             }
             state.errorMessage?.let { message ->
                 PairingCaption(
@@ -312,8 +318,17 @@ fun PairingRouteScreen(
                 onSubmitPenLink = vm::onPenLinkSubmit,
                 penSubmitDisabled = state.penLinkSubmitDisabled,
                 onFocusPenInput = { scope.launch { scroll.animateScrollTo(scroll.maxValue) } },
+                penInputFocus = linkFocus,
             ) }
         }
+    }
+    // Below the section, so its field is on the page when this runs. The end of the page is known after the next frame.
+    LaunchedEffect(revealsLinkField, state.advancedExpanded) {
+        if (!revealsLinkField || !state.advancedExpanded) return@LaunchedEffect
+        linkFocus.requestFocus()
+        withFrameNanos { }
+        scope.launch { scroll.animateScrollTo(scroll.maxValue) }
+        revealsLinkField = false
     }
     PairingDialogs(
         dialog = state.dialog,
@@ -324,5 +339,6 @@ fun PairingRouteScreen(
             PairingPlatform.openAppSettings(context)
         },
         onConfirmCancelPairing = vm::onConfirmCancelPairing,
+        onConfirmNewKeys = vm::onConfirmNewKeys,
     )
 }

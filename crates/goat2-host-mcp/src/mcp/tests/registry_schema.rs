@@ -126,6 +126,7 @@ fn registry_schema_fields_match_structs() {
             // lists them.
             "thread.launch" => {
                 let mut full = e.clone();
+                full["examples"][0]["args"]["linked"] = json!(true);
                 full["examples"][0]["args"]["interactionMode"] = json!("plan");
                 full["examples"][0]["args"]["botWorkKind"] = json!("coding");
                 full["examples"][0]["args"]["attachments"] = json!(["/work/shot.png"]);
@@ -473,6 +474,22 @@ fn registry_schema_fields_match_structs() {
             "pull_request.activity" => fields_host::<extra_dispatch::PullRequestActivityArgs>(e),
             "review_findings.record" => fields::<goat2_contracts::ReviewFindingsRecordMcpInput>(e),
             "review_findings.export" => fields::<extra_dispatch::ReviewFindingsExportArgs>(e),
+            "cloud.capabilities" => fields::<goat2_host_ports::mcp::cloud::CloudCapabilitiesArgs>(e),
+            "cloud.preflight" => fields_of::<goat2_contracts::CloudAgentPreflightRequest>(
+                e,
+                json!({"providerId":"devinCloud","providerInstanceId":"d","repos":[{"remoteUrl":"https://github.com/a/b"}],
+                    "refresh":true,"includeAlternatives":true}),
+            ),
+            "cloud.status" => fields::<goat2_host_ports::mcp::cloud::CloudStatusArgs>(e),
+            "cloud.start" => fields_of::<goat2_host_ports::mcp::cloud::CloudStartArgs>(
+                e,
+                json!({"providerId":"devinCloud","providerInstanceId":"d","prompt":"p","repos":[],"title":"t","model":"m",
+                    "effort":"high","vmPreset":"v","operatingSystem":"linux","maxCostCents":1,"clientRequestId":"k"}),
+            ),
+            "cloud.sleep" | "cloud.stop" => fields::<goat2_host_ports::mcp::cloud::CloudSessionArgs>(e),
+            "cloud.wake" => fields::<goat2_host_ports::mcp::cloud::CloudWakeArgs>(e),
+            "cloud.keep_awake" => fields::<goat2_host_ports::mcp::cloud::CloudKeepAwakeArgs>(e),
+            "cloud.raise_budget" => fields::<goat2_host_ports::mcp::cloud::CloudRaiseBudgetArgs>(e),
             "computer_use.request" => fields::<extra_dispatch::ComputerUseRequestArgs>(e),
             "computer_use.update" => fields::<extra_dispatch::ComputerUseUpdateArgs>(e),
             "queue.list" => fields_host::<extra_dispatch::QueueListArgs>(e),
@@ -572,6 +589,9 @@ fn registry_schema_fields_match_structs() {
             "skill.set_enabled" => fields::<control_extended::SkillSetEnabledArgs>(e),
             "secret.list" => fields::<control_extended::SecretListArgs>(e),
             "secret.fetch" => fields::<control_extended::SecretFetchArgs>(e),
+            "secret.locate_peer_vault" => {
+                fields::<goat2_host_ports::mcp::remote_vault::LocatePeerVaultArgs>(e)
+            }
             "channel.list" => fields::<control_extended::ChannelListArgs>(e),
             "channel.status" => fields::<control_extended::ChannelStatusArgs>(e),
             "worktree.status" => fields_host::<part5_ops::WorktreeStatusArgs>(e),
@@ -629,6 +649,7 @@ fn registry_schema_fields_match_structs() {
                 args["model"] = json!("gemini-nano-banana-3");
                 args["referenceImages"] = json!(["assets/ref.png"]);
                 args["resolution"] = json!("2K");
+                args["quality"] = json!("high");
                 args["outputFormat"] = json!("png");
                 fields_of::<goat2_contracts::MediaGenerateImageArgs>(e, args);
             }
@@ -638,6 +659,7 @@ fn registry_schema_fields_match_structs() {
                 args["model"] = json!("gemini-nano-banana-3");
                 args["aspectRatio"] = json!("1:1");
                 args["resolution"] = json!("2K");
+                args["quality"] = json!("high");
                 args["transparentBackground"] = json!(true);
                 args["outputFormat"] = json!("png");
                 fields_of::<goat2_contracts::MediaEditImageArgs>(e, args);
@@ -914,6 +936,7 @@ fn display_parent_schema_matches_keyed_organize_actions() {
     for args in [
         json!({"action":"reparent","parentThreadId":"target","clientRequestId":"move"}),
         json!({"action":"unparent","clientRequestId":"top"}),
+        json!({"action":"detach","threadId":"child","clientRequestId":"cut"}),
     ] {
         assert!(schema.is_valid(&args), "{args}");
     }
@@ -924,6 +947,8 @@ fn display_parent_schema_matches_keyed_organize_actions() {
         json!({"action":"reparent","parentThreadId":"target","clientRequestId":"move","parentHost":"elsewhere"}),
         json!({"action":"reparent","parentThreadId":"target","clientRequestId":"move","snoozedUntil":"2030-01-01T00:00:00Z"}),
         json!({"action":"unparent"}),
+        json!({"action":"detach"}),
+        json!({"action":"detach","clientRequestId":"cut","parentThreadId":"target"}),
         json!({"action":"unparent","clientRequestId":"top","parentThreadId":null}),
         json!({"action":"unparent","clientRequestId":"top","parentThreadId":"target"}),
         json!({"action":"pin","clientRequestId":"pin","parentThreadId":"target"}),

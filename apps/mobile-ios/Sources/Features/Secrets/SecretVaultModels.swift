@@ -127,6 +127,16 @@ public struct SecretVaultDetails: Sendable, Hashable, Codable {
         }
     }
 
+    /// The saved items as the connection's own reply gives them. Without that field the request's own list stays.
+    func replacingSaved(choices: [VaultChoiceItem]?, skip: SecretVaultSkipReason?) -> SecretVaultDetails {
+        guard choices != nil || skip != nil else { return self }
+        return SecretVaultDetails(
+            fieldKind: fieldKind, choices: fieldKind == .card ? [] : choices ?? self.choices, skip: skip ?? self.skip, route: route,
+            previewImageDataURL: previewImageDataURL, fileTtlSeconds: fileTtlSeconds, filled: filled,
+            allowsPhoneVaultSave: allowsPhoneVaultSave, origins: origins
+        )
+    }
+
     /// A page update of the same request can carry less than the opening entry did.
     func merged(over older: SecretVaultDetails?) -> SecretVaultDetails {
         guard let older else { return self }
@@ -178,30 +188,4 @@ public struct PendingComposerSecretChip: Identifiable, Sendable, Hashable {
         case .reference(let reference): reference
         }
     }
-}
-
-/// Fields 1 to 15 of the sealed envelope draft. Sealing happens in the shared Rust code once the host accepts envelopes.
-struct SealedSecretEnvelopePayload: Sendable {
-    let fields: [Data?]
-
-    init?(fields: [Data?]) {
-        guard fields.count == 15 else { return nil }
-        self.fields = fields
-    }
-}
-
-/// The six digit check of a machine that was reached without a pinned key.
-enum DirectSasVerificationState: Sendable, Equatable {
-    /// This phone has no key material to derive a code from, so there is nothing to compare.
-    case unavailable
-    case pending(code: String)
-    case confirmed
-    case mismatch
-
-    init(code: String?) {
-        let digits = code?.filter { $0.isASCII && $0.isNumber } ?? ""
-        self = digits.count == 6 ? .pending(code: digits) : .unavailable
-    }
-
-    var allowsInput: Bool { self == .confirmed }
 }

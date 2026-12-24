@@ -24,6 +24,7 @@ import si.goat.mobile.designsystem.components.GoatInboxQuestionOption
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.bots.botPlainLine
 import si.goat.mobile.features.bots.RoutedMarkdown
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /** RN InboxTabScreen.tsx:1115-1200, 1375-1584. */
 @Composable
@@ -38,6 +39,7 @@ fun InboxRequestBody(
     decisionsRoute: Boolean = false,
     onOpenSideChat: ((threadId: String) -> Unit)? = null,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     InboxRequestEffect(item, actions)
     val busy = item.responding || item.id in state.busy
@@ -48,15 +50,15 @@ fun InboxRequestBody(
             InboxQueueKind.APPROVAL -> {
                 if (focus) {
                     val (badge, title) = inboxFocusApprovalHeading(item)
-                    Text(badge, style = MaterialTheme.typography.labelMedium, color = colors.attention)
-                    Text(title, style = MaterialTheme.typography.titleMedium, color = colors.foreground)
+                    Text(tr.phrase(badge), style = MaterialTheme.typography.labelMedium, color = colors.attention)
+                    Text(tr.phrase(title), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
                 }
                 item.detail?.let { Text(it, color = colors.foreground, style = MaterialTheme.typography.bodyMedium) }
                 item.approvalReason?.let { Text(it, color = colors.foregroundMuted, style = MaterialTheme.typography.bodySmall) }
                 if (focus) item.approvalFullAccessOverride?.let { reason ->
                     var expanded by remember(item.id, item.requestId) { mutableStateOf(false) }
                     GoatInboxLink(stringResource(R.string.inbox_queue_full_access_question), expanded = expanded) { expanded = !expanded }
-                    if (expanded) Text(inboxFullAccessExplanation(reason), style = MaterialTheme.typography.bodySmall,
+                    if (expanded) Text(tr.phrase(inboxFullAccessExplanation(reason)), style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted)
                 }
                 val capability = item.isApprovalLive(grouped = !focus)
@@ -67,7 +69,7 @@ fun InboxRequestBody(
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     options.forEach { option ->
-                        val label = if (!focus) groupedApprovalLabel(option) else option.label
+                        val label = if (!focus) groupedApprovalLabel(option) else tr.phrase(option.label)
                         GoatInboxActionPill(label, option.decision == "accept", enabled = enabled && capability) { onApprove(option.decision) }
                     }
                 }
@@ -103,8 +105,8 @@ fun InboxRequestBody(
                     style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
             }
             InboxQueueKind.DECISION -> {
-                Text(item.title, style = MaterialTheme.typography.titleMedium, color = colors.foreground)
-                item.detail?.let { RoutedMarkdown(it, item.environmentId, threadId = item.threadId) }
+                Text(inboxItemTitle(item), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
+                item.detail?.let { RoutedMarkdown(if (item.isResend) resendDetail(it) else it, item.environmentId, threadId = item.threadId) }
                 val resumable = item.isRequestLive()
                 val canAnswerDecision = enabled && resumable
                 InboxNotResumable(item)
@@ -112,7 +114,7 @@ fun InboxRequestBody(
                     style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                 val choice = actions.decisionChoice(item)
                 item.decisionOptions.forEach { option ->
-                    GoatInboxActionPill(option.label + if (option.id == item.decisionRecommended) stringResource(R.string.inbox_decision_recommended) else "",
+                    GoatInboxActionPill(decisionLabel(item, option) + if (option.id == item.decisionRecommended) stringResource(R.string.inbox_decision_recommended) else "",
                         primary = choice == option.id, enabled = canAnswerDecision, modifier = Modifier.fillMaxWidth()) { actions.chooseDecision(item, option.id) }
                 }
                 item.decisionOptions.find { it.id == choice }?.consequence?.let {
@@ -140,9 +142,33 @@ fun InboxRequestBody(
                 ) { actions.secret(item, InboxSecretReply.Decline()) }
             }
         }
-        state.errors[item.id]?.let { GoatInboxError(it) }
+        state.errors[item.id]?.let { GoatInboxError(tr.phrase(it)) }
         if (!focus && onOpenThread != null) GoatInboxLink(stringResource(R.string.inbox_queue_open_thread), onClick = onOpenThread)
     }
+}
+
+/** A resend request has two fixed answers, named by this app. The options of any other decision are the words of whoever asks. */
+@Composable
+private fun decisionLabel(item: InboxQueueItem, option: InboxDecisionOption): String {
+    return when {
+        item.isResend && option.id == "resend" && option.label == "Resend" -> stringResource(R.string.b30_resend_send)
+        item.isResend && option.id == "dropped" && option.label == "Drop" -> stringResource(R.string.b30_resend_drop)
+        else -> option.label
+    }
+}
+
+private val InboxQueueItem.isResend: Boolean
+    get() = kind == InboxQueueKind.DECISION && decisionOptions.map { it.id }.toSet() == setOf("resend", "dropped")
+
+/** The title of a card. For a resend request the computer writes a fixed sentence, which is shown in the phone's language. */
+@Composable
+internal fun inboxItemTitle(item: InboxQueueItem): String = if (item.isResend) appCopy().message(item.title) else item.title
+
+/** That sentence, and below it the messages as they were written. */
+@Composable
+private fun resendDetail(detail: String): String {
+    val sentence = detail.substringBefore("\n\n")
+    return appCopy().message(sentence) + detail.removePrefix(sentence)
 }
 
 /** RN InboxTabScreen.tsx:85-100 translates only the three canonical labels. */

@@ -29,11 +29,11 @@ public struct FilesBrowserView: View {
                 get: { viewModel.searchOpen },
                 set: { open in if open != viewModel.searchOpen { viewModel.toggleSearch() } }
             ),
-            prompt: "Search files"
+            prompt: GoatL10n.sourceText("Search files")
         )
         .filesSearchScopes($viewModel.searchMode)
-        .navigationTitle("Files")
-        .modifier(FilesHeaderTitleModifier(title: "Files", subtitle: viewModel.headerSubtitle, mutedColor: palette.foregroundMuted.color))
+        .navigationTitle(GoatL10n.sourceText("Files"))
+        .modifier(FilesHeaderTitleModifier(title: GoatL10n.sourceText("Files"), subtitle: viewModel.headerSubtitle, mutedColor: palette.foregroundMuted.color))
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -41,12 +41,12 @@ public struct FilesBrowserView: View {
             ToolbarItemGroup(placement: .primaryAction) {
                 if viewModel.canWriteFiles {
                     Button { showNewFolder = true } label: { Image(systemName: "folder.badge.plus").foregroundStyle(palette.foreground.color) }
-                        .accessibilityLabel("New folder")
+                        .accessibilityLabel(GoatL10n.sourceText("New folder"))
                 }
             }
         }
         .sheet(isPresented: $showNewFolder) {
-            NewFolderSheet(viewModel: viewModel, location: viewModel.context?.projectName ?? "Workspace")
+            NewFolderSheet(viewModel: viewModel, location: viewModel.context?.projectName ?? GoatL10n.sourceText("Workspace"))
         }
         .navigationDestination(item: $opened) { file in
             FileScreen(viewModel: FileScreenViewModel(

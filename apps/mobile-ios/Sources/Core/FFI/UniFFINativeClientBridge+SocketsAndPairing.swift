@@ -300,7 +300,7 @@ extension UniFFINativeClientBridge {
             relays: request.relays, direct: request.direct, service: request.service, timeoutMs: UInt64(request.timeoutMs)
         )
         let opened = try pairingService.pairOpen(dial: dial, inviteSecretB64: request.secretB64)
-        return PenPairingOpenedRecord(handleID: opened.pairingId, sasCode: opened.code, peerAddress: nil)
+        return PenPairingOpenedRecord(handleID: opened.pairingId, sasCode: opened.code, peerAddress: nil, sasB64: opened.sasB64)
     }
 
     public func pairHttp(handleID: String, method: String, path: String, bodyText: String?, timeoutMs: UInt32) throws -> PenPairingHttpResponse {

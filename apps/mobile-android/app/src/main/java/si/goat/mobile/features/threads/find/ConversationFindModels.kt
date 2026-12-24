@@ -3,6 +3,7 @@ package si.goat.mobile.features.threads.find
 import java.util.Locale
 import si.goat.mobile.R
 import si.goat.mobile.features.liveview.overlay.Wave11FText
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 
 data class ConversationFindEntry(
     val id: String,
@@ -29,7 +30,7 @@ private val WHITESPACE_RUN = Regex("\\s+")
  * Port of apps/mobile conversationFindMatches.ts plainFindText, in that order.
  */
 fun plainFindText(markdown: String): String {
-    val withoutFences = FENCE.replace(markdown, "")
+    val withoutFences = FENCE.replace(InlineMarkScanner.strip(markdown), "")
     val withoutImages = IMAGE.replace(withoutFences) { match -> match.groupValues[1] }
     val withoutLinks = LINK.replace(withoutImages) { match -> match.groupValues[1] }
     val withoutMarkers = HEADING_OR_QUOTE.replace(withoutLinks, "")

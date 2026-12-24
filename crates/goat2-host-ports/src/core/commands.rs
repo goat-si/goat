@@ -311,6 +311,9 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::AnswerSecretRequest { .. }
         | Command::OpenSecretIntake { .. }
         | Command::AnswerSecretEnvelope { .. }
+        | Command::RemoteVault { .. }
+        | Command::MachineCheck { .. }
+        | Command::SecretProviders { .. }
         | Command::ListSecrets { .. }
         | Command::CreateSecret { .. }
         | Command::RotateSecret { .. }

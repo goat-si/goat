@@ -127,6 +127,15 @@ pub struct ThreadLaunchMcpInput {
     #[ts(optional)]
     #[schemars(with = "bool")]
     pub notify_on_completion: Option<bool>,
+    /// False makes an independent thread: no parent, no launchedBy and no completion wake.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub linked: Option<bool>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -295,6 +304,12 @@ struct ThreadLaunchRaw {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "crate::serde_util::present_nonnull"
     )]
+    linked: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
     notify_webhook: Option<bool>,
     #[serde(
         default,
@@ -437,6 +452,7 @@ impl<'de> Deserialize<'de> for ThreadLaunchMcpInput {
             attachments: r.attachments,
             standing_instructions: r.standing_instructions,
             notify_on_completion: r.notify_on_completion,
+            linked: r.linked,
             notify_webhook: r.notify_webhook,
             notify_target: r.notify_target,
             launched_by: r.launched_by,
@@ -467,6 +483,7 @@ impl Serialize for ThreadLaunchMcpInput {
             attachments: self.attachments.clone(),
             standing_instructions: self.standing_instructions,
             notify_on_completion: self.notify_on_completion,
+            linked: self.linked,
             notify_webhook: self.notify_webhook,
             notify_target: self.notify_target.clone(),
             launched_by: self.launched_by.clone(),

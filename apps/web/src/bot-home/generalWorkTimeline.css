@@ -17,12 +17,13 @@
   gap: .55rem;
   margin-block: .45rem .85rem;
 }
-.gw-meta, .gw-count, .gw-track p {
+/* The answer controls (.bh-worker-answer) keep the look they have in every other panel and thread. */
+.gw-meta, .gw-count, .gw-track p:where(:not(.bh-worker-answer *)) {
   font-size: .875rem;
   color: var(--goat2-muted);
   font-variant-numeric: tabular-nums;
 }
-.gw-track p { margin-block: 1.25rem; }
+.gw-track p:where(:not(.bh-worker-answer *)) { margin-block: 1.25rem; }
 .gw-track .gw-dot {
   display: block;
   box-sizing: border-box;
@@ -39,7 +40,7 @@
   font-size: .875rem;
   font-weight: 500;
 }
-.gw-track :where(button:not(.bh-button)) {
+.gw-track :where(button:not(.bh-button, .bh-worker-answer *)) {
   cursor: pointer;
   color: inherit;
   background: transparent;
@@ -49,13 +50,13 @@
   border-radius: .5rem;
   transition: background-color 90ms ease-out;
 }
-.gw-track button:disabled { opacity: .55; cursor: default; }
-.gw-track button:enabled:hover { background-color: var(--goat2-surface-subtle); transition-duration: 0ms; }
-.gw-track button:focus-visible { outline: medium solid var(--goat2-focus-ring); outline-offset: -.1rem; }
-.gw-track ol { margin: 1.25rem 0; padding: 0; list-style: none; }
-.gw-track li { position: relative; color: var(--goat2-muted); }
-.gw-track li[data-state="active"], .gw-track li:last-child:not([data-state="upcoming"]) { color: var(--goat2-ink); font-weight: 500; }
-.gw-track li button {
+.gw-track button:where(:not(.bh-worker-answer *)):disabled { opacity: .55; cursor: default; }
+.gw-track button:where(:not(.bh-worker-answer *)):enabled:hover { background-color: var(--goat2-surface-subtle); transition-duration: 0ms; }
+.gw-track button:where(:not(.bh-worker-answer *)):focus-visible { outline: medium solid var(--goat2-focus-ring); outline-offset: -.1rem; }
+.gw-track > ol { margin: 1.25rem 0; padding: 0; list-style: none; }
+.gw-track > ol > li { position: relative; color: var(--goat2-muted); }
+.gw-track > ol > li[data-state="active"], .gw-track > ol > li:last-child:not([data-state="upcoming"]) { color: var(--goat2-ink); font-weight: 500; }
+.gw-track > ol > li button {
   display: grid;
   grid-template-columns: 1.5rem minmax(0, 1fr) auto;
   align-items: center;
@@ -64,7 +65,7 @@
   width: 100%;
   min-height: 3.5rem;
 }
-.gw-track li:not(:last-child)::after {
+.gw-track > ol > li:not(:last-child)::after {
   content: "";
   pointer-events: none;
   position: absolute;
@@ -75,7 +76,7 @@
   --gw-line: color-mix(in srgb, var(--goat2-muted) 42%, transparent);
   background: var(--gw-line);
 }
-.gw-track li[data-next="upcoming"]::after { background: repeating-linear-gradient(var(--gw-line) 0 .25rem, transparent .25rem .5rem); }
+.gw-track > ol > li[data-next="upcoming"]::after { background: repeating-linear-gradient(var(--gw-line) 0 .25rem, transparent .25rem .5rem); }
 .gw-mark { display: grid; place-items: center; }
 .gw-summary, .gw-result span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .gw-count { white-space: nowrap; }

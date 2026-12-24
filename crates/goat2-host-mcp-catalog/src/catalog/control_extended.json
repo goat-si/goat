@@ -890,6 +890,40 @@
     }
   },
   {
+    "path": "secret.locate_peer_vault",
+    "name": "goat_secret_locate_peer_vault",
+    "summary": "Find which linked machine has a saved login or key for a site.",
+    "description": "Ask the linked machines whether their Vault has an item saved for exactly this site. You get the machine, the name of the item and its site, and never a value or a user name.",
+    "guide": "Use it when a step needs a login or key that this machine does not have. The value stays where it is: start a child task on that machine with task.create and target.host set to hostId, give it only the step that needs the item, and let it report the result without the value. That machine's own Vault rules and approvals decide there. Only an exact site matches: a subdomain or another port is another site. notReached lists machines that did not answer, so they may have an item too. With no item, ask the person with handoff.create, and its card also offers a one-time transfer.",
+    "effect": "read",
+    "requires": "thread",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "origin": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "description": "The https URL or origin of the site."
+        }
+      },
+      "required": ["origin"]
+    },
+    "examples": [
+      {
+        "title": "Find where the login of a site is saved",
+        "args": { "origin": "https://deploy.example.com" }
+      }
+    ],
+    "annotations": {
+      "title": "Find a saved item on another machine",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
     "path": "channel.list",
     "name": "goat_channel_list",
     "summary": "List host integration channels and availability.",

@@ -49,6 +49,21 @@ class ConnectAppsProjectionTest {
         cases.forEach { (case, expected) -> assertEquals(case.first, expected, notion(case.second)) }
     }
 
+    @Test
+    fun anUnavailableAppThatNobodyIsSignedInToIsNotConnected() {
+        for (count in 1..2) {
+            val figma = Wire.connector("figma", "connected") { put("accounts", accounts(*BooleanArray(count) { true })) }
+            val view = view(Wire.snapshot(figma))
+            val app = checkNotNull(view.app("figma"))
+            assertTrue("The catalog says so", app.unavailable)
+            assertEquals(ConnectAppState.SIGN_IN_AGAIN to ConnectAppAction.UNAVAILABLE, app.state to app.action)
+            assertEquals(0 to false, view.connectedCount to view.showReauthDot)
+            assertTrue(view.sections(ConnectAppsFilter(connectedOnly = true)) { "" }.isEmpty())
+        }
+        val one = view(Wire.snapshot(Wire.connector("figma", "connected") { put("accounts", accounts(true, false)) }))
+        assertEquals("One account still works", ConnectAppState.CONNECTED to 1, one.app("figma")?.state to one.connectedCount)
+    }
+
     private fun accounts(vararg signedOut: Boolean) = JSONArray(signedOut.mapIndexed { index, out -> Wire.account("a$index", "Account $index", needsSignIn = out, isDefault = index == 0) })
 
     @Test
@@ -146,14 +161,14 @@ class ConnectAppsProjectionTest {
         val able = view(Wire.snapshot { googleOpen().put("phoneCanInstallCatalog", true) })
         assertEquals(ConnectAppAction.CONNECT, able.app("notion")?.action)
         assertEquals(ConnectAppAction.CONNECT, able.app("gmail")?.action)
-        val released = view(Wire.snapshot { put("phoneCanInstallCatalog", true).getJSONArray("catalog").apply { getJSONObject(0).put("topic", "developer") }.appleApps().remove("unavailableReason") })
+        val released = view(Wire.snapshot { put("phoneCanInstallCatalog", true).getJSONArray("catalog").apply { getJSONObject(1).put("topic", "productivity") }.appleApps().remove("unavailableReason") })
         assertEquals("Mac apps are set up on the Mac", ConnectAppAction.ADD_ON_COMPUTER, released.app("apple-apps")?.action)
     }
 
     @Test
     fun theCatalogIsReadWithAndWithoutTheNewerFields() {
         val old = LiveSettingsSuiteParsers.parseConnectorsSnapshot(Wire.snapshot(), null).apps
-        assertEquals(18, old.catalog.size)
+        assertEquals("Every entry except GitHub", 17, old.catalog.size)
         assertNull(old.recommendedIds)
         assertFalse(old.phoneCanInstallCatalog)
         assertTrue(old.catalog.all { it.featured == null && it.topic == null })
@@ -164,7 +179,7 @@ class ConnectAppsProjectionTest {
             getJSONArray("catalog").getJSONObject(1).put("topic", "design").put("featured", true)
         }
         val parsed = LiveSettingsSuiteParsers.parseConnectorsSnapshot(newer, null).apps
-        assertEquals(ConnectAppTopic.DESIGN, parsed.catalog[1].topic)
+        assertEquals(ConnectAppTopic.DESIGN, parsed.catalog.first { it.id == "notion" }.topic)
         assertEquals("jun@example.com", parsed.installed.single().accounts.single().email)
         val view = view(newer)
         assertEquals("Connected and unknown apps are not recommended", listOf("linear"), view.recommendedIds)
@@ -182,7 +197,7 @@ class ConnectAppsProjectionTest {
             Wire.connector("my-tool", "connected") { put("catalogPresetId", JSONObject.NULL).put("displayName", "My tool") },
         ) { put("channels", JSONArray(listOf(Wire.channel("github", true), Wire.channel("slack", false)))) }
         val calm = view(snapshot)
-        assertEquals("Notion, My tool and GitHub", 3, calm.connectedCount)
+        assertEquals("Notion and My tool, and not the GitHub sign-in", 2, calm.connectedCount)
         assertFalse("A failure or a changed app is no sign-in", calm.showReauthDot)
         assertTrue(calm.app("my-tool")!!.custom)
         snapshot.getJSONArray("connectors").getJSONObject(0).put("accounts", signedOut)
@@ -272,7 +287,21 @@ class ConnectAppsProjectionTest {
         val names = listOf("github", "slack", "discord", "telegram", "notion")
         val all = view(Wire.snapshot(*names.map { id -> Wire.connector(id, "connected") { put("catalogPresetId", JSONObject.NULL) } }.toTypedArray())).apps
         assertEquals(all.map { it.id }.distinct(), all.map { it.id })
-        assertEquals("The connector and the channel are both there", listOf(null, "github"), all.filter { it.id.endsWith("github") }.map { it.connectorId })
+        assertEquals("The connector and the channel are both there", listOf(null, "slack"), all.filter { it.id.endsWith("slack") }.map { it.connectorId })
+        assertEquals("A server a person named github is the only GitHub", listOf("github"), all.filter { it.id.endsWith("github") }.map { it.connectorId })
+    }
+
+    /** GitHub is signed in to under Source Control. [Wire] is an older computer, which still lists it next to the channels. */
+    @Test
+    fun gitHubIsNoAppToConnect() {
+        val catalog = Wire.snapshot { put("recommendedIds", JSONArray(listOf("github", "notion"))) }
+        val withoutCatalog = Wire.snapshot { put("catalog", JSONArray()) }
+        for ((why, snapshot) in listOf("with a catalog" to catalog, "without a catalog" to withoutCatalog)) {
+            val view = view(snapshot)
+            assertTrue("$why: Slack stays", view.app("slack") != null)
+            assertTrue("$why: ${view.apps.map { it.id }}", view.apps.none { "github" in it.id || it.channelPlatform == "github" })
+            assertFalse(why, "github" in view.recommendedIds || "github" in view.featuredIds)
+        }
     }
 
     @Test
@@ -298,7 +327,7 @@ class ConnectAppsProjectionTest {
         )
         val shown = sections.flatMap { section -> section.apps.map { it.id } }
         assertEquals(shown.distinct(), shown)
-        assertEquals(17, shown.size)
+        assertEquals(16, shown.size)
         val design = view(Wire.snapshot()).sections(ConnectAppsFilter(topic = ConnectAppTopic.DESIGN)) { "" }
         assertEquals(listOf("figma"), design.single().apps.map { it.id })
         val connected = view(Wire.snapshot(Wire.connector("notion", "connected"), Wire.connector("linear", "expired"))).sections(ConnectAppsFilter(connectedOnly = true)) { "" }

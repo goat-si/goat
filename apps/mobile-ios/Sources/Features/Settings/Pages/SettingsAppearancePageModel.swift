@@ -164,6 +164,10 @@ struct HostLook: Equatable, Sendable {
     let themeID: String?
     let light: GoatColorPalette?
     let dark: GoatColorPalette?
+    /// How its theme draws marks, for each appearance.
+    let lightMarks: GoatMarkTheme?
+    let darkMarks: GoatMarkTheme?
+    let rowSlots: ThreadRowSlots?
     var review: Review?
 
     /// Reads a read_appearance answer or an appearance_updated frame. Nil when it carries no appearance.
@@ -182,6 +186,9 @@ struct HostLook: Equatable, Sendable {
         }
         light = palette("light")
         dark = palette("dark")
+        lightMarks = GoatMarkTheme.decode(theme: custom, isDark: false, over: (light ?? .light).screen)
+        darkMarks = GoatMarkTheme.decode(theme: custom, isDark: true, over: (dark ?? .dark).screen)
+        rowSlots = ThreadRowSlots((settings["layout"] as? [String: Any])?["sidebarRowSlots"])
 
         if let raw = settings["themeReview"] as? [String: Any], let generation = (raw["generation"] as? NSNumber)?.intValue {
             let applied = (raw["applied"] as? [String: Any])?["themeId"] as? String
@@ -244,6 +251,16 @@ final class HostThemeStore {
         let own = (scheme == .dark ? document.darkThemeId : document.lightThemeId) ?? document.themeId
         guard own == nil, let builtIn = look.themeID.flatMap({ GoatThemePaletteID(rawValue: $0.lowercased()) }) else { return nil }
         return builtIn.palette(for: scheme)
+    }
+
+    /// How to draw marks, and where a thread row's parts go. Both are the app's own while the phone follows no computer.
+    func marks(for scheme: ColorScheme, document: SettingsPreferenceDocument) -> GoatMarkTheme {
+        guard document.resolvedSyncHostTheme, let look = focusedMachineID.flatMap({ looks[$0] }) else { return .plain }
+        return (scheme == .dark ? look.darkMarks : look.lightMarks) ?? .plain
+    }
+
+    func rowSlots(document: SettingsPreferenceDocument) -> ThreadRowSlots? {
+        document.resolvedSyncHostTheme ? focusedMachineID.flatMap { looks[$0]?.rowSlots } : nil
     }
 
     /// A change the computer pushed.

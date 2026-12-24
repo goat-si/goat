@@ -3027,3 +3027,67 @@ fn runs_ocx_recognizes_unix_and_windows_npm_cmd_shims() {
     assert!(runs_ocx(&mk(r"C:\Users\super\AppData\Roaming\npm\ocx.cmd")));
     assert!(!runs_ocx(&mk("/Applications/OpenCodex.app")));
 }
+
+/// #7237: the cause of a failed runtime update is in the host log too, not only in the dialog's result.
+#[tokio::test]
+async fn a_failed_runtime_update_is_written_to_the_host_log() {
+    #[derive(Clone, Default)]
+    struct Log(Arc<Mutex<String>>);
+    impl tracing::field::Visit for Log {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            let mut text = self.0.lock().unwrap();
+            text.push_str(&format!("{}={value:?} ", field.name()));
+        }
+    }
+    impl tracing::Subscriber for Log {
+        fn enabled(&self, meta: &tracing::Metadata<'_>) -> bool {
+            *meta.level() <= tracing::Level::WARN
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            event.record(&mut self.clone());
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+    goat2_host_testkit::keep_tracing_callsites_live();
+    let log = Log::default();
+    let _guard = tracing::subscriber::set_default(log.clone());
+    let entry = FleetRuntimeUpdateEntry {
+        id: "local:codex".into(),
+        host: "local".into(),
+        machine_label: "Local Box".into(),
+        runtime: "codex".into(),
+        kind: FleetRuntimeKind::ProviderCli,
+        open_codex_role: None,
+        current_version: Some("1.0.0".into()),
+        available_version: Some("1.1.0".into()),
+        update_available: true,
+        selectable: true,
+        reason: None,
+        migrate_from: None,
+    };
+    let backend = MockFleetBackend::new(vec![]);
+    backend.set_runtime_outcome(
+        "local:codex",
+        Err("exited with code 1: npm error code EBUSY".into()),
+    );
+    let target = mk_target("local", "local", "Local Box", true, &["local"]);
+    let result = super::entries::execute_runtime_apply_with_timeout(
+        &backend,
+        &target,
+        &entry,
+        Duration::from_secs(10),
+    )
+    .await;
+    assert_eq!(result.status, FleetApplyItemStatus::Failed);
+    let text = log.0.lock().unwrap().clone();
+    assert!(
+        text.contains("codex") && text.contains("npm error code EBUSY"),
+        "{text}"
+    );
+}

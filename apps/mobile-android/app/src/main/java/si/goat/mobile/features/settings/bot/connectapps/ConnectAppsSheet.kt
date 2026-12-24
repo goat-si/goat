@@ -107,8 +107,8 @@ internal fun ConnectAppsScreen(controller: ConnectAppsController, onClose: () ->
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { controller.resumed() }
     BackHandler(enabled = state.openAppId != null || state.setupAppId != null || state.filter.connectedOnly) { controller.back() }
 
-    val onApp: (ConnectApp) -> Unit = { app -> if (app.channelPlatform != null) onOpenSettings?.invoke(app.settingsRoute) else controller.open(app.id) }
-    val onAction: (ConnectApp) -> Unit = { app -> if (app.channelPlatform != null) onOpenSettings?.invoke(app.settingsRoute) else controller.act(app) }
+    val onApp: (ConnectApp) -> Unit = { app -> if (app.channelPlatform != null) onOpenSettings?.invoke(SettingsRoute.CHANNELS) else controller.open(app.id) }
+    val onAction: (ConnectApp) -> Unit = { app -> if (app.channelPlatform != null) onOpenSettings?.invoke(SettingsRoute.CHANNELS) else controller.act(app) }
     val setup = state.setupApp
     val open = state.openApp
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
@@ -165,9 +165,6 @@ internal fun ConnectAppsScreen(controller: ConnectAppsController, onClose: () ->
         )
     }
 }
-
-/** Where a channel is connected: GitHub with the computer's source control, the messengers with the channels. */
-internal val ConnectApp.settingsRoute: SettingsRoute get() = if (channelPlatform == "github") SettingsRoute.SOURCE_CONTROL else SettingsRoute.CHANNELS
 
 private val SearchBarClearance = 64.dp
 

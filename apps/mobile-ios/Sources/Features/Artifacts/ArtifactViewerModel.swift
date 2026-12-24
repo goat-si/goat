@@ -83,7 +83,7 @@ public final class ArtifactViewerModel {
         self.selectedVersion = route.version
     }
 
-    public var title: String { artifact?.title ?? "Artifact" }
+    public var title: String { artifact?.title ?? GoatL10n.sourceText("Artifact") }
     public var versions: [ArtifactVersionRecord] { detail?.versions ?? [] }
     public var currentVersion: ArtifactVersionRecord? {
         guard let version else { return nil }
@@ -109,8 +109,9 @@ public final class ArtifactViewerModel {
         guard let artifact else { return "" }
         let shown = version ?? artifact.latestVersion
         let count = artifact.versionCount ?? versions.count
-        let latest = version == artifact.latestVersion ? " · Latest" : ""
-        return "v\(shown) of \(count)\(latest) · \(route.machineLabel)"
+        let position = version == artifact.latestVersion
+            ? GoatL10n.sourceText("v\(shown) of \(count) · Latest") : GoatL10n.sourceText("v\(shown) of \(count)")
+        return "\(position) · \(route.machineLabel)"
     }
 
     // MARK: - Route gate
@@ -349,9 +350,9 @@ public final class ArtifactViewerModel {
             if case .denied = classified { _ = stop(after: classified); return }
             guard generation == openGeneration else { return }
             if case .pinLimit = classified {
-                pinMessage = "This artifact already has \(ArtifactsModel.maxPinnedVersions) pinned versions. Unpin one first."
+                pinMessage = GoatL10n.sourceText("This artifact already has \(ArtifactsModel.maxPinnedVersions) pinned versions. Unpin one first.")
             } else {
-                pinMessage = classified.hostMessage ?? "Could not change the pin."
+                pinMessage = classified.hostMessage ?? GoatL10n.sourceText("Could not change the pin.")
             }
         }
     }
@@ -375,7 +376,7 @@ public final class ArtifactViewerModel {
             return
         }
         let title = renameValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        await mutate(fallback: "Could not rename artifact.") {
+        await mutate(fallback: GoatL10n.sourceText("Could not rename artifact.")) {
             try await self.client.renameArtifact(machineID: self.route.machineID, artifactID: artifact.artifactId, title: title)
         } onSuccess: { value in
             self.renameOpen = false
@@ -386,7 +387,7 @@ public final class ArtifactViewerModel {
     /// RN `performStar` (`ArtifactsBrowser.tsx:509-516`).
     public func performStar() async {
         guard let artifact, !actionBusy, !pinBusy else { return }
-        await mutate(fallback: "Could not change the star.") {
+        await mutate(fallback: GoatL10n.sourceText("Could not change the star.")) {
             try await self.client.setArtifactStarred(
                 machineID: self.route.machineID, artifactID: artifact.artifactId, starred: !artifact.starred
             )
@@ -434,7 +435,7 @@ public final class ArtifactViewerModel {
             let classified = ArtifactsClientError.classify(error)
             if case .denied = classified { _ = stop(after: classified); return false }
             if generation == openGeneration {
-                actionError = classified.hostMessage ?? "Could not delete artifact."
+                actionError = classified.hostMessage ?? GoatL10n.sourceText("Could not delete artifact.")
             }
             return false
         }
@@ -463,15 +464,15 @@ public final class ArtifactViewerModel {
             } catch {
                 let classified = ArtifactsClientError.classify(error)
                 if case .denied = classified { _ = stop(after: classified); return }
-                actionError = classified.hostMessage ?? "Could not load versions."
+                actionError = classified.hostMessage ?? GoatL10n.sourceText("Could not load versions.")
             }
         } catch {
             let classified = ArtifactsClientError.classify(error)
             if case .denied = classified { _ = stop(after: classified); return }
             if case .versionConflict = classified {
-                actionError = "This artifact changed. Refresh and try again."
+                actionError = GoatL10n.sourceText("This artifact changed. Refresh and try again.")
             } else {
-                actionError = classified.hostMessage ?? "Could not restore this version."
+                actionError = classified.hostMessage ?? GoatL10n.sourceText("Could not restore this version.")
             }
         }
     }
@@ -528,9 +529,9 @@ public final class ArtifactViewerModel {
         case .success:
             return true
         case .failure(.versionConflict):
-            actionError = "This artifact changed. Refresh and try again."
+            actionError = GoatL10n.sourceText("This artifact changed. Refresh and try again.")
         case .failure(let error):
-            actionError = error.hostMessage ?? "Could not update artifact."
+            actionError = error.hostMessage ?? GoatL10n.sourceText("Could not update artifact.")
         }
         return false
     }
@@ -575,7 +576,7 @@ public final class ArtifactViewerModel {
     public var exportDescriptor: ArtifactExportDescriptor? {
         guard case .ready(let content, _) = text else { return nil }
         return ArtifactsModel.exportDescriptor(
-            title: artifact?.title ?? "Artifact",
+            title: artifact?.title ?? GoatL10n.sourceText("Artifact"),
             kind: artifact?.kind ?? "code",
             text: content
         )

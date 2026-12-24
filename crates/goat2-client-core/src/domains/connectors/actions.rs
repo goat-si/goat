@@ -213,7 +213,6 @@ pub(super) fn reconsent_hash(connector: &Connector) -> Option<&str> {
 
 pub(super) fn channel_action(platform: &str) -> Action {
     match platform {
-        "github" => Action::OpenSourceControl,
         "slack" | "discord" | "telegram" => Action::OpenChannel,
         _ => Action::ManageOnComputer,
     }

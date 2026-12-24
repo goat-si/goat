@@ -39,7 +39,23 @@ enum ThreadMarkdownMixedImages {
         }
         guard !pieces.isEmpty else { return nil }
         _ = appendText(upTo: units.count)
-        return pieces
+        return balancingMarks(of: pieces)
+    }
+
+    /// A mark around an image covers the words on both sides of it. Texts that held nothing but its syntax are gone.
+    private static func balancingMarks(of pieces: [Piece]) -> [Piece] {
+        let texts = pieces.compactMap { if case .text(let text) = $0 { text } else { nil } }
+        guard texts.contains(where: InlineMarkScanner.mayContain) else { return pieces }
+        var balanced = InlineMarkScanner.balancing(texts)[...]
+        return pieces.reduce(into: []) { result, piece in
+            switch piece {
+            case .text:
+                let text = balanced.removeFirst()
+                if !InlineMarkScanner.strip(text).allSatisfy(\.isWhitespace) { result.append(.text(text)) }
+            case .images(let images):
+                if case .images(let previous)? = result.last { result[result.count - 1] = .images(previous + images) } else { result.append(piece) }
+            }
+        }
     }
 
     private static func isEscaped(_ units: [UInt16], at index: Int) -> Bool {

@@ -809,6 +809,9 @@ function sanitizedHtmlFrom(container: Element): string {
     }
     node.remove();
   }
+  // A mark is how this theme shows the text: pasted elsewhere it would turn into the target's yellow highlighter.
+  for (const mark of container.querySelectorAll("mark[data-mark-rank]")) mark.replaceWith(...mark.childNodes);
+  for (const block of container.querySelectorAll("[data-has-mark-rank]")) block.removeAttribute("data-has-mark-rank");
   return `<meta charset="utf-8">${container.innerHTML}`;
 }
 

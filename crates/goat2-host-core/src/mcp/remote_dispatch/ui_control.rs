@@ -3,6 +3,7 @@
 //! Split out of `remote_dispatch.rs` (PART_HOT W3 slice 5); items keep their `remote_dispatch::` paths.
 
 use super::*;
+use goat2_host_peer::rpc::outdated_if_bad_frame;
 
 pub(crate) async fn ui_thread_control(
     host: &Host,
@@ -165,6 +166,11 @@ pub(crate) async fn ui_thread_control(
                 "Update the remote machine to send it sealed answers from here",
             ));
         }
+        Some(ThreadCommandKind::RemoteVault)
+            if !client.supports(goat2_host_peer::peer::MESH_CAP_REMOTE_VAULT) =>
+        {
+            return Err(outdated(&format!("Update GOAT 2 on {}", client.peer_name)));
+        }
         Some(ThreadCommandKind::MoreCommand) if !client.supports_ui_more_thread_commands => {
             return Err(outdated(&format!(
                 "Update GOAT 2 on {} to reorder its pinned threads or stop its held Codex turns from another machine",
@@ -314,6 +320,7 @@ pub(crate) async fn ui_thread_control(
             ..
         }
     );
+    let detaches = matches!(&frame, goat2_contracts::ClientFrame::SetThreadParent { detach, .. } if *detach == Some(true));
     let is_delete = matches!(frame, goat2_contracts::ClientFrame::DeleteThread { .. });
     let is_artifact_read = matches!(frame, goat2_contracts::ClientFrame::ArtifactReadText { .. });
     // GOAT 1 #3148: read the caller's authority again before the bytes go and before the message goes.
@@ -405,7 +412,10 @@ pub(crate) async fn ui_thread_control(
             machine,
             has_send_context_records,
             has_send_model_override,
-        ) {
+        )
+        .or_else(|| {
+            detaches.then(|| outdated_if_bad_frame(&error, machine, "detach its threads"))?
+        }) {
             return Err(outdated_err);
         }
         return Err(goat2_contracts::CommandError {
@@ -732,30 +742,13 @@ fn translate_send_input_bad_frame_if_outdated(
     has_context_records: bool,
     has_model_override: bool,
 ) -> Option<goat2_contracts::CommandError> {
-    if (!has_context_records && !has_model_override)
-        || error.code != ErrorCode::InvalidRequest
-        || error.reason != "bad_frame"
-    {
-        return None;
-    }
-    let label = if machine.name.trim().is_empty() {
-        machine.node_id.as_str()
-    } else {
-        machine.name.trim()
-    };
     let feature = match (has_context_records, has_model_override) {
         (true, true) => "send context mentions and one-reply model overrides to its threads",
         (true, false) => "send context mentions to its threads",
         (false, true) => "send one-reply model overrides to its threads",
-        (false, false) => unreachable!(),
+        (false, false) => return None,
     };
-    Some(goat2_contracts::CommandError {
-        code: ErrorCode::FailedPrecondition,
-        reason: "remote_outdated".into(),
-        message: format!("Update GOAT 2 on {label} to {feature}"),
-        retryable: false,
-        details: None,
-    })
+    outdated_if_bad_frame(error, machine, feature)
 }
 
 #[cfg(test)]

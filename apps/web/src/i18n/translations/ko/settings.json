@@ -165,8 +165,6 @@
   "settings.connectors.openCatalog": "카탈로그 보기",
   "settings.connectors.openChannelSettings": "{name} 채널 설정 열기",
   "settings.connectors.openChannels": "채널 열기",
-  "settings.connectors.openSourceControl": "소스 제어 열기",
-  "settings.connectors.openSourceControlSettings": "{name} 소스 제어 설정 열기",
   "settings.connectors.pendingApprovalsTitle": "소유자 승인 대기",
   "settings.connectors.placement.localHost": "로컬 호스트",
   "settings.connectors.placement.machineBound": "기기: {machine}",

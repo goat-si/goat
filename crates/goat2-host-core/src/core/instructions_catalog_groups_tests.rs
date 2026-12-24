@@ -306,6 +306,7 @@ pub(in super::super) const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "telegram.upload",
             "secret.list",
             "secret.fetch",
+            "secret.locate_peer_vault",
             "computer_use.request",
             "computer_use.update",
         ],
@@ -347,6 +348,20 @@ pub(in super::super) const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "connector.draft_manifest",
             "connector.install",
             "connector.uninstall",
+        ],
+    },
+    CatalogGroup {
+        label: "Cloud agents",
+        paths: &[
+            "cloud.capabilities",
+            "cloud.preflight",
+            "cloud.status",
+            "cloud.start",
+            "cloud.sleep",
+            "cloud.wake",
+            "cloud.keep_awake",
+            "cloud.raise_budget",
+            "cloud.stop",
         ],
     },
 ];

@@ -197,7 +197,7 @@ class GoogleReleaseGateTest {
         val open = view(Wire.snapshot(*others) { googleOpen() }).apps.filter { it.id !in google }
         for ((why, change) in shut) assertEquals(why, open, view(Wire.snapshot(*others) { change() }).apps.filter { it.id !in google })
         for (id in listOf("notion", "linear", "sentry", "supabase", "cloudflare")) assertEquals(id, ConnectAppAction.SIGN_IN, open.first { it.id == id }.action)
-        for (id in listOf("github", "slack", "discord", "telegram")) assertEquals(id, ConnectAppAction.CONNECT, open.first { it.id == id }.action)
+        for (id in listOf("slack", "discord", "telegram")) assertEquals(id, ConnectAppAction.CONNECT, open.first { it.id == id }.action)
     }
 
     private fun TestScope.show(computer: LiveComputer, dark: Boolean = false): TestScreen {

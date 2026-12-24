@@ -18,7 +18,7 @@ use super::*;
 const OWNER_PHONE: (&str, &str) = ("aaaaaaaaaaaaaaaaaaaaaaaaaa", "key-owner");
 const READER_PHONE: (&str, &str) = ("bbbbbbbbbbbbbbbbbbbbbbbbbb", "key-reader");
 
-fn paired((id, key): (&str, &str)) -> PhoneDeliveryClient {
+pub(super) fn paired((id, key): (&str, &str)) -> PhoneDeliveryClient {
     PhoneDeliveryClient::Client(ServiceClient {
         id: id.into(),
         noise_pub: key.into(),
@@ -39,7 +39,7 @@ fn temporary_web() -> PhoneDeliveryClient {
 }
 
 /// The paired-phone router of one host, reached over loopback TCP instead of a Pen session.
-struct PhoneDoor {
+pub(super) struct PhoneDoor {
     streams: mpsc::Sender<(PeerIo, PhoneDeliveryClient)>,
     server: tokio::task::JoinHandle<()>,
 }
@@ -54,6 +54,10 @@ impl PhoneDoor {
             goat2_contracts::PhoneTrustLevel::Owner,
             vec!["orchestration:read".into()],
         );
+        Self::open_for(host, phones)
+    }
+
+    pub(super) fn open_for(host: Arc<dyn WsHost>, phones: Arc<Phones>) -> Self {
         let (streams, rx) = mpsc::channel(8);
         let server = tokio::spawn(serve_phones_and_temp_web(
             rx,
@@ -68,7 +72,7 @@ impl PhoneDoor {
         Self { streams, server }
     }
 
-    async fn connect(&self, client: PhoneDeliveryClient) -> UiSocket {
+    pub(super) async fn connect(&self, client: PhoneDeliveryClient) -> UiSocket {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}/ws", listener.local_addr().unwrap());
         let streams = self.streams.clone();

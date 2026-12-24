@@ -10,6 +10,7 @@ import si.goat.mobile.core.ffi.RustHydratedThreadMetadata
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.core.transport.PersistedPairedHost
 import si.goat.mobile.features.settings.provideraccounts.LiveProviderAccountsStore
+import si.goat.mobile.features.settings.provideraccounts.ProviderAccentPreferences
 import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerModelBlock
@@ -18,6 +19,12 @@ import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerOptionValue
 import si.goat.mobile.features.threads.ComposerRuntimeMode
 import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.features.threads.ProviderAccountLook
+import si.goat.mobile.features.threads.ProviderAccountSeed
+import si.goat.mobile.features.threads.maskProviderEmail
+import si.goat.mobile.features.threads.maskProviderLabel
+import si.goat.mobile.features.threads.providerAccountLooks
+import si.goat.mobile.features.threads.providerInstanceDisplayName
 
 /**
  * Thread-safe host catalog & usage-ledger store for [LiveGoatCoreClient]:
@@ -32,6 +39,11 @@ internal class LiveGoatCoreClientUsageAndCatalog(
     private val lock = Any()
     private val usageOps = RustWave2UsageQueueAdapter.createHandle()
     internal val providerAccountsStore = LiveProviderAccountsStore()
+    /** Colours picked on this phone. The live client replaces it with the stored ones before the first frame. */
+    @Volatile internal var accentPreferences = ProviderAccentPreferences()
+        set(value) { field = value; providerAccountsStore.accentPreferences = value }
+    private class AccountSeeds(val pickEnvironmentId: String?, val seeds: List<ProviderAccountSeed>)
+    private val accountSeedsByEnv = HashMap<String, AccountSeeds>()
     private val instanceByEnvAndModel = HashMap<String, LinkedHashMap<String, String>>()
     private val instancesByEnvAndModel = HashMap<String, HashMap<String, LinkedHashSet<String>>>()
     private val descriptorsByEnv = HashMap<String, HashMap<Pair<String, String>, ModelDescriptorsRecord>>()
@@ -51,6 +63,7 @@ internal class LiveGoatCoreClientUsageAndCatalog(
             descriptorsByEnv.remove(environmentId); modelsByEnv.remove(environmentId)
             configuredWidgetProvidersByEnv.remove(environmentId); limitGroupsByEnv.remove(environmentId)
             usageLedgerByEnv.remove(environmentId)
+            accountSeedsByEnv.remove(environmentId)
         }
         _providersVersion.value += 1L
     }
@@ -70,12 +83,22 @@ internal class LiveGoatCoreClientUsageAndCatalog(
         val configuredProviders = LinkedHashSet<UsageProviderKind>()
         val limitGroups = ArrayList<UsageLimitGroup>()
         val nowMs = clockMs()
+        val seeds = accountSeeds(environmentId.takeIf { root.isNull("machine") } ?: synchronized(lock) { accountSeedsByEnv[targetEnv]?.pickEnvironmentId }, providersArr)
+        val looks = accountLooks(seeds)
+        val usageLabels = HashMap<String, String>()
+        root.optJSONArray("usage").forEachObj { usageLabels[it.optNonNullString("providerInstanceId").trim()] = it.optNonNullString("accountLabel") }
 
         providersArr.forEachObj { provider ->
             if (provider.has("enabled") && !provider.optBoolean("enabled", true)) return@forEachObj
             val instanceId = provider.optNonNullString("instanceId").trim()
             val driver = provider.optNonNullString("driver").trim().ifEmpty { instanceId }
-            val providerLabel = provider.optNonNullString("displayName").trim().ifEmpty { driver.replaceFirstChar { it.uppercaseChar() } }
+            // A person can call an account by its address. This name is only shown, so the address in it is masked too.
+            val providerLabel = providerInstanceDisplayName(driver, instanceId, provider.optNonNullString("displayName")).let { maskProviderLabel(it) ?: it }
+            val auth = (provider.optJSONObject("probe") ?: provider).optJSONObject("auth")
+            val accountLabel = maskProviderLabel(auth?.optNonNullString("label")) ?: maskProviderLabel(provider.optJSONObject("usage")?.optNonNullString("accountLabel"))
+                ?: maskProviderLabel(usageLabels[instanceId])
+            val maskedEmail = maskProviderEmail(auth?.optNonNullString("email"))
+            val look = looks[instanceId] ?: ProviderAccountLook()
             val usageKind = UsageProviderKind.fromId(driver) ?: UsageProviderKind.fromId(instanceId)
             if (usageKind != null) configuredProviders.add(usageKind)
             val block = modelBlock(provider)
@@ -95,6 +118,8 @@ internal class LiveGoatCoreClientUsageAndCatalog(
                         isDefault = rawModel.optBoolean("isDefault", false), isLegacy = rawModel.optBoolean("isLegacy", false),
                         subtitle = rawModel.optNonNullString("subProvider").trim().ifEmpty { null }, isUnavailable = block != null,
                         defaultEffort = desc.defaultEffortLabel(), details = ComposerModelDetails(desc.traits(), block),
+                        providerDriver = driver, providerAccountLabel = accountLabel,
+                        providerMaskedEmail = maskedEmail, providerHasSiblings = look.hasSiblings,
                     ))
                 }
             }
@@ -108,14 +133,49 @@ internal class LiveGoatCoreClientUsageAndCatalog(
             if (limitGroups.none { it.id == "$targetEnv:$instId" }) limitGroups.add(parseLimitGroup(targetEnv, kind, kind.label, instId, usageObj, nowMs))
         }
         synchronized(lock) {
+            // The colours are read under the lock, so one picked while the frame was parsed is not lost.
+            val coloured = withAccents(modelOptions, seeds)
             for (env in if (wireTargetEnv != targetEnv) listOf(targetEnv, wireTargetEnv) else listOf(targetEnv)) {
                 instanceByEnvAndModel[env] = instanceMap; instancesByEnvAndModel[env] = instancesMap
-                descriptorsByEnv[env] = descriptorMap; modelsByEnv[env] = modelOptions
+                descriptorsByEnv[env] = descriptorMap; modelsByEnv[env] = coloured
+                accountSeedsByEnv[env] = seeds
             }
             configuredWidgetProvidersByEnv[targetEnv] = configuredProviders
             limitGroupsByEnv[targetEnv] = limitGroups
         }
         _providersVersion.value += 1L
+    }
+
+    private fun accountSeeds(pickEnvironmentId: String?, providers: JSONArray): AccountSeeds {
+        val seeds = ArrayList<ProviderAccountSeed>(providers.length())
+        providers.forEachObj { provider ->
+            val instanceId = provider.optNonNullString("instanceId").trim()
+            val driver = provider.optNonNullString("driver").trim().ifEmpty { instanceId }
+            if (instanceId.isNotEmpty()) seeds.add(ProviderAccountSeed(instanceId, driver, provider.optBoolean("enabled", true), provider.optNonNullString("accentColor")))
+        }
+        return AccountSeeds(pickEnvironmentId, seeds)
+    }
+
+    private fun accountLooks(accounts: AccountSeeds): Map<String, ProviderAccountLook> = providerAccountLooks(
+        accounts.seeds.map { seed -> seed.copy(pickedAccent = accounts.pickEnvironmentId?.let { accentPreferences.get(it, seed.instanceId) }) },
+    )
+
+    private fun withAccents(models: List<ComposerModelOption>, accounts: AccountSeeds): List<ComposerModelOption> {
+        val looks = accountLooks(accounts)
+        return models.map { option -> looks[option.providerInstanceId]?.let { option.copy(providerAccentColor = it.accent) } ?: option }
+    }
+
+    /** Colours the models of [environmentId] again after a pick on this phone; answers the environments whose lists changed. */
+    fun recolorAccounts(environmentId: String): Set<String> {
+        providerAccountsStore.recolor(environmentId)
+        val changed = synchronized(lock) {
+            accountSeedsByEnv.filterValues { it.pickEnvironmentId == environmentId }.mapNotNull { (env, accounts) ->
+                modelsByEnv[env] = withAccents(modelsByEnv[env] ?: return@mapNotNull null, accounts)
+                env
+            }.toSet()
+        }
+        _providersVersion.value += 1L
+        return changed
     }
 
     /** Signed out or not installed, as RN `modelOptions.ts:331` reads it. An unknown state does not block a model. */

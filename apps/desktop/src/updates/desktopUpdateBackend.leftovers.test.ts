@@ -1,3 +1,4 @@
+import type { HostStopResult } from "../hostSupervisorContract.ts";
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { mkdir, mkdtemp, readdir, realpath, rm, stat, utimes, writeFile } from "node:fs/promises";
@@ -55,7 +56,8 @@ interface Harness {
 async function macHarness(
   fakeOptions: (paths: { readonly dir: string; readonly updatesDir: string; readonly cacheDir: string }) => FakeInPlaceOptions = () => ({}),
   platform: NodeJS.Platform = "darwin",
-  options: Partial<Pick<CreateDesktopUpdaterBackendOptions, "hostHandoff" | "rendererRestart" | "hostProcessId" | "runningWork" | "autoDownload">> = {},
+  options: Partial<Pick<CreateDesktopUpdaterBackendOptions, "hostHandoff" | "hostCore" | "rendererRestart" | "hostProcessId" | "runningWork" | "autoDownload" | "hasLiveWindow" | "openVerifiedArtifact" | "ipcMain" | "awayRecheckMs">> = {},
+  fileName = "goat2-1.2.0-arm64.dmg",
 ): Promise<Harness> {
   const dir = await makeTempDir();
   const appDir = join(dir, "GOAT 2.app");
@@ -70,7 +72,7 @@ async function macHarness(
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const fixture = makeSignedFixture(Buffer.from("signed-macos-dmg-release-payload"), {
     version: "1.2.0",
-    fileName: "goat2-1.2.0-arm64.dmg",
+    fileName,
     signWith: privateKey,
   });
   const inPlace = makeFakeInPlaceDeps({ appName: "GOAT 2.app", ...fakeOptions({ dir, updatesDir, cacheDir }) });
@@ -107,50 +109,63 @@ async function macHarness(
 
 const attaches = (inPlace: FakeInPlaceDeps) => inPlace.calls.filter((c) => c.file === "hdiutil" && c.args[0] === "attach").length;
 
-describe("UI-only restart across releases", () => {
-  const host = { pid: 1717, instance: "original" };
+const host = { pid: 1717, instance: "original" };
+const busyWork = { count: () => 2, refresh: async () => 2, subscribe: () => () => {} };
+type HostHandoff = NonNullable<CreateDesktopUpdaterBackendOptions["hostHandoff"]>;
+const handoff = (over: Partial<HostHandoff> = {}): HostHandoff => ({
+  currentPid: () => host.pid,
+  compatible: async () => host,
+  release: async () => assert.fail("nothing to keep"),
+  stop: async () => ({ kind: "stopped" }),
+  resume: async () => {},
+  ...over,
+});
+
+describe("app-only restart across releases", () => {
   for (const scenario of ["compatible", "incompatible", "host-changed", "release-failed"] as const) {
     it(scenario, async () => {
       let probes = 0;
       let releases = 0;
       const h = await macHarness(undefined, "darwin", {
         autoDownload: true,
-        runningWork: { count: () => 2, refresh: async () => 2, subscribe: () => () => {} },
+        hasLiveWindow: () => true,
+        runningWork: busyWork,
         hostProcessId: () => host.pid,
-        hostHandoff: {
-          currentPid: () => host.pid,
+        hostHandoff: handoff({
           compatible: async (_path, version) => {
             assert.equal(version, "1.2.0");
             probes++;
             if (scenario === "incompatible") return null;
-            return scenario === "host-changed" && probes > 1 ? { ...host, instance: "different" } : host;
+            return scenario === "host-changed" && probes > 2 ? { ...host, instance: "different" } : host;
           },
           release: async (target) => {
             assert.deepEqual(target, host);
             releases++;
             return scenario !== "release-failed";
           },
-          stopIfIdle: async () => assert.fail("active host must never be stopped"),
-        },
+          stop: async () => assert.fail("the kept host must never be stopped"),
+        }),
       });
       try {
         h.backend.configure();
         await h.backend.updates.check();
         assert.equal(h.backend.updates.getState().installPolicy, "install-on-quit");
         assert.equal(h.backend.updates.getState().status, "ready");
+        const asked = await h.backend.updates.install();
+        assert.equal(asked.state.status, "restarting_confirm_active");
+        assert.equal(asked.state.restart?.uiOnlyAvailable, scenario !== "incompatible");
         assert.equal(h.quitCalls(), 0);
-        const result = await h.backend.updates.install();
+        assert.equal(h.inPlace.spawns.length, 0, "nothing is handed off before the answer");
+        const result = await h.backend.updates.install({ mode: "ui-only" });
         assert.equal(result.completed, scenario === "compatible");
         assert.equal(h.quitCalls(), scenario === "compatible" ? 1 : 0);
         assert.equal(h.inPlace.spawns.length, scenario === "compatible" || scenario === "release-failed" ? 1 : 0);
         assert.equal(releases, scenario === "compatible" || scenario === "release-failed" ? 1 : 0);
         if (scenario === "compatible") {
-          assert.equal(probes, 3);
           assert.deepEqual(h.backend.preservedHost(), host);
           assert.equal(h.inPlace.spawns[0]?.args[16], "", "the helper only waits for Electron");
         } else if (scenario === "incompatible") {
-          assert.equal(result.state.pendingRestartReason, "running-work");
-          assert.equal(result.state.pendingRestartWorkCount, 2);
+          assert.equal(result.state.status, "restarting_confirm_active");
         } else {
           assert.equal(result.state.errorContext, "install");
           assert.equal(h.backend.preservedHost(), null);
@@ -161,25 +176,170 @@ describe("UI-only restart across releases", () => {
       } finally { h.backend.dispose(); }
     });
   }
+});
 
-  it("cancels the armed helper if new work wins the host idle-stop race", async () => {
+describe("full update of app and host", () => {
+  it("stops the host with force only after the person agreed, and keeps none", async () => {
+    const stops: unknown[] = [];
+    const h = await macHarness(undefined, "darwin", {
+      autoDownload: true, hasLiveWindow: () => true, runningWork: busyWork,
+      hostHandoff: handoff({ stop: async (version, force) => { stops.push([version, force]); return { kind: "stopped" }; } }),
+    });
+    try {
+      h.backend.configure();
+      await h.backend.updates.check();
+      await h.backend.updates.install();
+      assert.deepEqual(stops, []);
+      assert.equal((await h.backend.updates.install({ mode: "force" })).completed, true);
+      assert.deepEqual(stops, [["1.2.0", true]]);
+      assert.equal(h.backend.preservedHost(), null);
+      assert.equal(h.quitCalls(), 1);
+    } finally { h.backend.dispose(); }
+  });
+
+  it("an idle update stops a compatible host instead of keeping it", async () => {
+    const stops: unknown[] = [];
     const h = await macHarness(undefined, "darwin", {
       autoDownload: true,
-      hostHandoff: {
-        currentPid: () => host.pid,
-        compatible: async () => null,
-        release: async () => assert.fail("nothing to detach"),
-        stopIfIdle: async () => false,
-      },
+      hostHandoff: handoff({
+        compatible: async () => assert.fail("an idle update never asks to keep the host"),
+        stop: async (version, force) => { stops.push([version, force]); return { kind: "stopped" }; },
+      }),
+    });
+    try {
+      h.backend.configure();
+      await h.backend.updates.check();
+      assert.equal((await h.backend.updates.install()).completed, true);
+      assert.deepEqual(stops, [["1.2.0", false]]);
+      assert.equal(h.backend.preservedHost(), null);
+    } finally { h.backend.dispose(); }
+  });
+
+  it("a host that cannot be stopped keeps the app open and says why", async () => {
+    let resumed = 0;
+    const h = await macHarness(undefined, "darwin", {
+      autoDownload: true, hasLiveWindow: () => true, runningWork: busyWork,
+      hostHandoff: handoff({
+        stop: async () => ({ kind: "refused", reason: "another GOAT 2 app started it." }),
+        resume: async () => { resumed += 1; },
+      }),
+    });
+    try {
+      h.backend.configure();
+      await h.backend.updates.check();
+      await h.backend.updates.install();
+      const { state } = await h.backend.updates.install({ mode: "force" });
+      assert.equal(h.quitCalls(), 0);
+      assert.equal(h.backend.isQuittingForUpdate(), false);
+      assert.match(state.message ?? "", /another GOAT 2 app started it/);
+      assert.equal(await exists(h.inPlace.spawns[0]!.args[15]!), true, "the armed helper is told to give up");
+      assert.ok(resumed > 0);
+    } finally { h.backend.dispose(); }
+  });
+
+  it("a chosen wait survives a host that refuses once, and installs when it agrees", async () => {
+    let running = 1;
+    const listeners = new Set<() => void>();
+    const results: HostStopResult[] = [{ kind: "refused", reason: "the host did not accept the stop." }, { kind: "stopped" }];
+    const h = await macHarness(undefined, "darwin", {
+      autoDownload: true, hasLiveWindow: () => true, awayRecheckMs: 10,
+      runningWork: { count: () => running, refresh: async () => running, subscribe: (l) => { listeners.add(l); return () => listeners.delete(l); } },
+      hostHandoff: handoff({ stop: async () => results.shift() ?? assert.fail("asked too often") }),
+    });
+    try {
+      h.backend.configure();
+      await h.backend.updates.check();
+      await h.backend.updates.install();
+      await h.backend.updates.install({ mode: "when-work-finishes" });
+      running = 0;
+      for (const listener of [...listeners]) listener();
+      await until(() => h.quitCalls() === 1, "the second look to install");
+      assert.equal(h.backend.updates.getState().errorContext, null);
+      assert.equal(results.length, 0);
+    } finally { h.backend.dispose(); }
+  });
+
+  it("a chosen wait the host keeps refusing ends with the reason", async () => {
+    let asked = 0;
+    const h = await macHarness(undefined, "darwin", {
+      autoDownload: true, hasLiveWindow: () => true, awayRecheckMs: 5,
+      hostHandoff: handoff({ stop: async () => { asked += 1; return { kind: "refused", reason: "the host did not accept the stop." }; } }),
+    });
+    try {
+      h.backend.configure();
+      await h.backend.updates.check();
+      await h.backend.updates.install({ mode: "when-work-finishes" });
+      await until(() => h.backend.updates.getState().errorContext === "install", "the refusal to be shown");
+      assert.match(h.backend.updates.getState().message ?? "", /did not accept the stop/);
+      assert.equal(asked, 5);
+      assert.equal(h.quitCalls(), 0);
+    } finally { h.backend.dispose(); }
+  });
+
+  it("an installer that does not open brings the stopped host back", async () => {
+    const events: string[] = [];
+    const h = await macHarness(undefined, "linux", {
+      openVerifiedArtifact: async () => { events.push("open"); return "no handler"; },
+      hostHandoff: handoff({
+        stop: async () => { events.push("stop"); return { kind: "stopped" }; },
+        resume: async () => { events.push("resume"); },
+      }),
+    }, "goat2-1.2.0-arm64.deb");
+    try {
+      await h.backend.adapter.checkForUpdates();
+      await h.backend.adapter.downloadUpdate();
+      await assert.rejects(async () => { await h.backend.adapter.quitAndInstall(); }, /no handler/);
+      assert.equal(h.quitCalls(), 0);
+      assert.deepEqual(events.slice(0, 3), ["stop", "open", "resume"]);
+    } finally { h.backend.dispose(); }
+  });
+
+  it("cancels the armed helper and asks when new work wins the host idle-stop race", async () => {
+    const h = await macHarness(undefined, "darwin", {
+      autoDownload: true, hasLiveWindow: () => true,
+      hostHandoff: handoff({ stop: async () => ({ kind: "busy", busyThreads: 1 }) }),
     });
     try {
       h.backend.configure();
       await h.backend.updates.check();
       const result = await h.backend.updates.install();
       assert.equal(result.completed, false);
+      assert.equal(result.state.status, "restarting_confirm_active");
+      assert.equal(result.state.restart?.activeWorkCount, 1);
       assert.equal(h.quitCalls(), 0);
       assert.equal(h.inPlace.spawns.length, 1);
       assert.equal(await exists(h.inPlace.spawns[0]!.args[15]!), true);
+    } finally { h.backend.dispose(); }
+  });
+
+  it("Restart host now asks the host and is refused while an update restarts", async () => {
+    const ipcMain = new FakeIpcMain();
+    const forces: boolean[] = [];
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const h = await macHarness(undefined, "darwin", {
+      autoDownload: true, ipcMain,
+      hostHandoff: handoff({ stop: async () => { await held; return { kind: "stopped" }; } }),
+      hostCore: {
+        stale: () => ({ running: "goat2-v0.9.0", shipped: "goat2-v1.0.0", replaceQueued: true }),
+        restart: async (force) => { forces.push(force); return force ? { kind: "replaced", previousPid: 1 } : { kind: "busy", busyThreads: 2, record: {} as never }; },
+      },
+    });
+    try {
+      assert.equal(h.backend.updates.getState().hostCore?.runningVersion, "v0.9.0");
+      const restart = (payload?: unknown) => ipcMain.invoke("goat2:update-restart-host", { sender: {}, senderFrame: {} }, payload);
+      assert.deepEqual(await restart(), { kind: "busy", busyThreads: 2 });
+      assert.deepEqual(await restart({ force: "yes" }), { kind: "busy", busyThreads: 2 });
+      assert.deepEqual(await restart({ force: true }), { kind: "replaced" });
+      assert.deepEqual(forces, [false, false, true]);
+      h.backend.configure();
+      await h.backend.updates.check();
+      const install = h.backend.updates.install();
+      await until(() => h.backend.updates.getState().status === "restarting_swapping", "the swap to start");
+      assert.equal((await restart({ force: true }) as { kind: string }).kind, "refused");
+      assert.equal(forces.length, 3);
+      release();
+      await install;
     } finally { h.backend.dispose(); }
   });
 
@@ -192,12 +352,7 @@ describe("UI-only restart across releases", () => {
         prepare: async () => ++checks === 1,
         cancel: async () => { cancelled = true; },
       },
-      hostHandoff: {
-        currentPid: () => host.pid,
-        compatible: async () => null,
-        release: async () => assert.fail("no active handoff"),
-        stopIfIdle: async () => assert.fail("unconfirmed window must keep its host"),
-      },
+      hostHandoff: handoff({ stop: async () => assert.fail("unconfirmed window must keep its host") }),
     });
     try {
       h.backend.configure();

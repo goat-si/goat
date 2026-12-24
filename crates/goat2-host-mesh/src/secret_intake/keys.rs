@@ -21,6 +21,17 @@ pub struct HostKeys {
     pub phones: Arc<Phones>,
 }
 
+impl HostKeys {
+    /// This machine's public keys, for the check with six digits.
+    pub fn machine_keys(&self) -> Option<goat2_pen_proto::machine_check::MachineKeys> {
+        self.host_identity()
+            .map(|id| goat2_pen_proto::machine_check::MachineKeys {
+                sign_pub: *id.sign_pub(),
+                noise_pub: *id.noise_pub(),
+            })
+    }
+}
+
 impl IntakeKeys for HostKeys {
     /// Read for each offer, so that this process does not hold the private key and a new identity is picked up.
     fn host_identity(&self) -> Option<PenIdentity> {

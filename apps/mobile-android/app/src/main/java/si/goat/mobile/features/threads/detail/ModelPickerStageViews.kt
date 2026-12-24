@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -64,12 +65,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import si.goat.mobile.designsystem.components.GoatGlyphRenderingMode
-import si.goat.mobile.designsystem.components.GoatProviderGlyph
+import si.goat.mobile.R
+import si.goat.mobile.designsystem.l10n.appCopy
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.features.threads.providerTabKey
 
 /**
  * Stage 2 (`ThreadSettingsModelStage.tsx`):
@@ -83,6 +85,7 @@ internal fun PickerModelStage(
     activeModel: ComposerModelOption?,
     picker: ModelPickerState,
     onSelectTab: (ModelPickerProviderTab) -> Unit,
+    onSelectAccount: (ComposerModelOption) -> Unit,
     onQueryChange: (String) -> Unit,
     onBack: () -> Unit,
     onClose: () -> Unit,
@@ -98,15 +101,17 @@ internal fun PickerModelStage(
     modifier: Modifier = Modifier,
     listModifier: Modifier = Modifier.height(360.dp),
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val tabs = ModelPickerState.dockTabs(models)
     val activeTab = picker.activeTab(models)
+    val activeAccount = (activeTab as? ModelPickerProviderTab.Provider)?.let { picker.activeAccount(models, it.key) }
     val visibleModels = picker.visibleModels(models)
     val steps = ModelPickerState.effortSteps(activeModel)
     val listState = rememberLazyListState()
-    LaunchedEffect(activeTab, picker.draft.modelId, picker.draft.providerInstanceId) {
+    LaunchedEffect(activeTab, activeAccount?.providerInstanceKey, picker.draft.modelId, picker.draft.providerInstanceId) {
         val selectedIndex = visibleModels.indexOfFirst { ModelPickerState.rowMarking(it, picker.draft).selectedFill }
-        if (selectedIndex >= 0) listState.scrollToItem(selectedIndex)
+        listState.scrollToItem(selectedIndex.coerceAtLeast(0))
     }
     Column(
         modifier = modifier
@@ -126,13 +131,13 @@ internal fun PickerModelStage(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = "Back to reasoning",
+                    contentDescription = tr("Back to reasoning"),
                     tint = colors.foreground,
                     modifier = Modifier.size(22.dp),
                 )
             }
             Text(
-                text = MODEL_PICKER_STAGE_TITLE,
+                text = tr(MODEL_PICKER_STAGE_TITLE),
                 style = MaterialTheme.typography.titleMedium.copy(
                     fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -151,14 +156,14 @@ internal fun PickerModelStage(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
-                    contentDescription = "Close",
+                    contentDescription = tr("Close"),
                     tint = colors.foreground,
                     modifier = Modifier.size(20.dp),
                 )
             }
         }
 
-        ProviderDockRow(tabs = tabs, activeTab = activeTab, onSelectTab = onSelectTab)
+        ProviderDockRow(models = models, picker = picker, tabs = tabs, activeTab = activeTab, onSelectTab = onSelectTab)
 
         Spacer(modifier = Modifier.height(6.dp))
 
@@ -172,9 +177,10 @@ internal fun PickerModelStage(
                 .padding(horizontal = 12.dp),
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
+                activeAccount?.let { ModelPickerAccountMenu(ModelPickerState.tabAccounts(models, it.providerTabKey), it, onSelectAccount) }
                 ModelSearchFilterLine(
                     query = picker.query,
-                    placeholder = picker.searchPlaceholder(models),
+                    placeholder = tr(picker.searchPlaceholder(models)),
                     hasLegacyModels = picker.hasLegacyModels(models),
                     showLegacy = picker.showLegacy,
                     manageHidden = picker.manageHidden,
@@ -203,7 +209,7 @@ internal fun PickerModelStage(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    text = picker.emptyStateText(models),
+                                    text = tr(picker.emptyStateText(models)),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = colors.foregroundMuted,
                                     textAlign = TextAlign.Center,
@@ -253,7 +259,7 @@ internal fun PickerModelStage(
                     modifier = Modifier.weight(1f),
                 )
                 Text(
-                    text = picker.effortTitle(activeModel),
+                    text = pickerEffortTitle(picker, activeModel),
                     fontSize = 12.sp,
                     lineHeight = 16.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -291,6 +297,7 @@ private fun ModelSearchFilterLine(
     onToggleShowLegacy: () -> Unit,
     onToggleManageHidden: () -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     var filterMenuExpanded by remember { mutableStateOf(false) }
     val filtered = showLegacy || manageHidden
@@ -357,7 +364,7 @@ private fun ModelSearchFilterLine(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Cancel,
-                    contentDescription = "Clear model search",
+                    contentDescription = tr("Clear model search"),
                     tint = colors.foregroundTertiary,
                     modifier = Modifier.size(16.dp),
                 )
@@ -370,7 +377,7 @@ private fun ModelSearchFilterLine(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.FilterList,
-                    contentDescription = "Filter models",
+                    contentDescription = tr("Filter models"),
                     tint = if (filtered) colors.foreground else colors.foregroundTertiary,
                     modifier = Modifier.size(18.dp),
                 )
@@ -380,10 +387,10 @@ private fun ModelSearchFilterLine(
                 onDismissRequest = { filterMenuExpanded = false },
                 cornerRadius = 18.dp,
             ) {
-                PickerMenuSectionHeader(MODEL_FILTER_HEADER, verticalPadding = 8.dp)
+                PickerMenuSectionHeader(tr(MODEL_FILTER_HEADER), verticalPadding = 8.dp)
                 if (hasLegacyModels) {
                     PickerCheckMenuItem(
-                        label = MODEL_FILTER_SHOW_LEGACY,
+                        label = tr(MODEL_FILTER_SHOW_LEGACY),
                         selected = showLegacy,
                         onClick = {
                             filterMenuExpanded = false
@@ -392,7 +399,7 @@ private fun ModelSearchFilterLine(
                     )
                 }
                 PickerCheckMenuItem(
-                    label = MODEL_FILTER_MANAGE_HIDDEN,
+                    label = tr(MODEL_FILTER_MANAGE_HIDDEN),
                     selected = manageHidden,
                     onClick = {
                         filterMenuExpanded = false
@@ -406,11 +413,16 @@ private fun ModelSearchFilterLine(
 
 @Composable
 private fun ProviderDockRow(
+    models: List<ComposerModelOption>,
+    picker: ModelPickerState,
     tabs: List<ModelPickerProviderTab>,
     activeTab: ModelPickerProviderTab,
     onSelectTab: (ModelPickerProviderTab) -> Unit,
 ) {
     val colors = GoatTheme.colors
+    val accounts = remember(models, picker.chosenAccounts, picker.draft.modelId, picker.draft.providerInstanceId) {
+        tabs.filterIsInstance<ModelPickerProviderTab.Provider>().associate { it.key to picker.activeAccount(models, it.key) }
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -423,8 +435,9 @@ private fun ProviderDockRow(
         tabs.forEach { tab ->
             val active = tab == activeTab
             val label = when (tab) {
-                ModelPickerProviderTab.Favorites -> "Favorites"
-                is ModelPickerProviderTab.Provider -> tab.name
+                ModelPickerProviderTab.Favorites -> stringResource(R.string.b30_picker_favorites)
+                // The dot alone does not say which of several accounts the tab lists.
+                is ModelPickerProviderTab.Provider -> listOfNotNull(tab.name, accounts[tab.key]?.provider).distinct().joinToString(", ")
             }
             val contentColor = if (active) colors.foreground else colors.foregroundMuted
             Surface(
@@ -451,12 +464,7 @@ private fun ProviderDockRow(
                             modifier = Modifier.size(16.dp),
                         )
                         is ModelPickerProviderTab.Provider -> {
-                            GoatProviderGlyph(
-                                provider = tab.name,
-                                size = 14.dp,
-                                renderingMode = GoatGlyphRenderingMode.MONOCHROME,
-                                tint = contentColor,
-                            )
+                            accounts[tab.key]?.let { ProviderAccountGlyph(it, size = 14.dp, tint = contentColor) }
                             Text(
                                 text = tab.name,
                                 style = MaterialTheme.typography.labelLarge.copy(
@@ -500,6 +508,7 @@ internal fun PickerModelStage(
     models: List<ComposerModelOption>,
     picker: ModelPickerState,
     onSelectTab: (ModelPickerProviderTab) -> Unit,
+    onSelectAccount: (ComposerModelOption) -> Unit,
     onQueryChange: (String) -> Unit,
     onBack: () -> Unit,
     onChoose: (ComposerModelOption) -> Unit,
@@ -524,6 +533,7 @@ internal fun PickerModelStage(
         activeModel = activeModel,
         picker = picker,
         onSelectTab = onSelectTab,
+        onSelectAccount = onSelectAccount,
         onQueryChange = onQueryChange,
         onBack = onBack,
         onClose = onBack,

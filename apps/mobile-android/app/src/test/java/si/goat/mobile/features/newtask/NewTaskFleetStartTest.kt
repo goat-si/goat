@@ -100,7 +100,7 @@ class NewTaskFleetStartTest {
         val docs = catalog.project(NewTaskProjectRef("host-mac-lan", "docs-site"))!!
         assertEquals(FleetSwitch.ChooseProject, fleetSwitch(catalog, docs, FleetClient.STUDIO))
         assertEquals(FleetSwitch.Switched(noProjectStartLocation(FleetClient.STUDIO)), fleetSwitch(catalog, noProjectStartLocation("host-mac-lan"), FleetClient.STUDIO))
-        assertEquals("Needs a GOAT 2 update · via Mac Studio (Office)", fleetStatusLine(catalog, catalog.environment(FleetClient.OLD_BOX)!!))
+        assertEquals("Needs a GOAT2 update · via Mac Studio (Office)", fleetStatusLine(catalog, catalog.environment(FleetClient.OLD_BOX)!!))
     }
 
     @Test

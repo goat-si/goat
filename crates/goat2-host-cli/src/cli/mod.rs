@@ -10,6 +10,7 @@ pub mod client;
 pub mod computer_use_cmd;
 pub mod domains;
 mod entry;
+pub mod host_cmd;
 pub mod output;
 pub mod service_cmd;
 pub mod slot;
@@ -156,6 +157,10 @@ pub async fn run_args(argv: Vec<String>) -> CliOutput {
         return domains::board_cmd::execute_output(&data_dir, board_cmd, parsed.json).await;
     }
 
+    if let args::CliCommand::Cloud(cloud_cmd) = &parsed.command {
+        return domains::cloud_cmd::execute_output(&data_dir, cloud_cmd, parsed.json).await;
+    }
+
     let outcome = match &parsed.command {
         args::CliCommand::SlotRun(slot_args) => slot::execute(&data_dir, slot_args).await,
         args::CliCommand::Storage(storage_cmd) => {
@@ -165,6 +170,9 @@ pub async fn run_args(argv: Vec<String>) -> CliOutput {
         | args::CliCommand::ServiceUninstall { .. }
         | args::CliCommand::ServiceStatus { .. } => {
             service_cmd::execute(&data_dir, &parsed.command).await
+        }
+        args::CliCommand::HostRestart { force } => {
+            host_cmd::execute_restart(&data_dir, *force).await
         }
         args::CliCommand::UpdateCheck { .. } | args::CliCommand::UpdateApply { .. } => {
             update_cmd::execute(&data_dir, &parsed.command).await

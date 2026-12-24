@@ -11,6 +11,7 @@
 
 pub mod budget;
 pub mod builtin;
+pub mod cloud_agents;
 mod disk;
 pub mod frontmatter;
 pub mod genui;

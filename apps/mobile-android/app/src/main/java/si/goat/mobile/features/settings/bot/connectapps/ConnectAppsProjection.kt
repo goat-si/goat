@@ -25,7 +25,7 @@ internal object ConnectAppsProjection : ConnectAppsProjector {
             appOf(CatalogApp(channel.platform, channel.name, authMode = ConnectorAuthMode.CHANNEL, channelPlatform = channel.platform), null, channel, input, local)
         }
         val listed = known + channels
-        // A connector can carry the name of a channel, such as "github". It is an app of its own and gets an ID of its own.
+        // A connector can carry the name of a channel, such as "slack". It is an app of its own and gets an ID of its own.
         val others = input.installed.filter { it.id !in taken }.distinctBy { it.id }.map { app ->
             appOf(null, app, null, input, local, id = if (listed.any { it.id == app.id }) "connector:${app.id}" else app.id)
         }
@@ -48,7 +48,10 @@ internal object ConnectAppsProjection : ConnectAppsProjector {
         val approval = input.approvals.firstOrNull {
             it.kind == SettingsConnectorApprovalKind.INSTALL && it.connectorId.isNotBlank() && (it.connectorId == installed?.id || (entry?.channelPlatform == null && it.connectorId == entry?.id))
         }
-        val host = hostState(installed, channel)
+        val sharesGoogleData = entry?.googleWorkspace == true || installed?.googleWorkspace == true
+        val googleShut = sharesGoogleData && (!input.googleConnectionsOpen || local.googleRulingMissing)
+        val closed = googleShut || entry != null && (entry.unavailable || (entry.id in KNOWN_UNAVAILABLE && input.catalog.none { it.topic != null || it.featured != null }))
+        val host = hostState(installed, channel, closed)
         val state = when {
             approval != null || host == ConnectAppState.PENDING_APPROVAL -> ConnectAppState.PENDING_APPROVAL
             id in local.connecting -> ConnectAppState.CONNECTING
@@ -62,9 +65,6 @@ internal object ConnectAppsProjection : ConnectAppsProjector {
             !entry.macOnly && entry.authMode != ConnectorAuthMode.LOCAL_STDIO
         val turnedOff = installed != null && isTurnedOff(installed)
         val hasOwnClient = installed != null && installed.id in input.ownClientIds
-        val sharesGoogleData = entry?.googleWorkspace == true || installed?.googleWorkspace == true
-        val googleShut = sharesGoogleData && (!input.googleConnectionsOpen || local.googleRulingMissing)
-        val closed = googleShut || entry != null && (entry.unavailable || (entry.id in KNOWN_UNAVAILABLE && input.catalog.none { it.topic != null || it.featured != null }))
         // Someone who has it connected, or has something to decide, keeps that.
         // Allowing a Google app more, or letting a bot add one, is a new connection too, so only one that works is kept.
         val unavailable = if (googleShut) host != ConnectAppState.CONNECTED
@@ -103,15 +103,18 @@ internal object ConnectAppsProjection : ConnectAppsProjector {
 
     private fun isTurnedOff(app: InstalledApp) = app.setupState == "disabled" || (!app.enabled && app.setupState != "pending_approval")
 
-    /** What the computer says on its own. */
-    private fun hostState(app: InstalledApp?, channel: AppChannel?): ConnectAppState {
+    /**
+     * What the computer says on its own. For an app that is [closed] the shared core gives the reason it is closed in place of the sign-out, so
+     * the accounts say that nobody is signed in any more.
+     */
+    private fun hostState(app: InstalledApp?, channel: AppChannel?, closed: Boolean): ConnectAppState {
         if (channel != null) return if (channel.connected) ConnectAppState.CONNECTED else ConnectAppState.NOT_CONNECTED
         if (app == null) return ConnectAppState.NOT_CONNECTED
         val setUp = app.setupState in setOf("connected", "active", "")
         return when {
             app.setupState == "pending_approval" -> ConnectAppState.PENDING_APPROVAL
             isTurnedOff(app) -> ConnectAppState.NOT_CONNECTED
-            app.signedOut -> ConnectAppState.SIGN_IN_AGAIN
+            app.signedOut || (closed && app.accounts.isNotEmpty() && app.accounts.all { it.needsSignIn }) -> ConnectAppState.SIGN_IN_AGAIN
             app.setupState == "needs_reconsent" || app.health == "needs_reconsent" -> ConnectAppState.NEEDS_RECONSENT
             app.failed || app.setupState == "failed" -> ConnectAppState.FAILED
             app.setupState in setOf("installing", "auth_in_progress", "verifying") -> ConnectAppState.CONNECTING
@@ -168,7 +171,7 @@ internal object ConnectAppsProjection : ConnectAppsProjector {
     /** Apps that cannot be connected on a computer too old to say so: their provider has not approved GOAT, or they are not released. */
     private val KNOWN_UNAVAILABLE = setOf("figma", "apple-apps")
     private val KNOWN_RECOMMENDED = listOf("gmail", "google-calendar", "notion")
-    private val KNOWN_FEATURED = listOf("google-drive", "slack", "github", "linear")
+    private val KNOWN_FEATURED = listOf("google-drive", "slack", "linear")
 }
 
 /** What the person narrowed the list to. */

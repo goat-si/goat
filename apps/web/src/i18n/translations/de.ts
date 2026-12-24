@@ -22,6 +22,7 @@ import ns_changes from "./de/changes.json";
 import ns_chart from "./de/chart.json";
 import ns_chat from "./de/chat.json";
 import ns_childApprovals from "./de/childApprovals.json";
+import ns_cloudAgents from "./de/cloudAgents.json";
 import ns_codeCell from "./de/codeCell.json";
 import ns_codexHooks from "./de/codexHooks.json";
 import ns_composer from "./de/composer.json";
@@ -54,6 +55,7 @@ import ns_hosted from "./de/hosted.json";
 import ns_inbox from "./de/inbox.json";
 import ns_lineage from "./de/lineage.json";
 import ns_liveVoiceOrb from "./de/liveVoiceOrb.json";
+import ns_marks from "./de/marks.json";
 import ns_mcpApp from "./de/mcpApp.json";
 import ns_mediaGen from "./de/mediaGen.json";
 import ns_modelChip from "./de/modelChip.json";
@@ -94,6 +96,7 @@ import ns_rail from "./de/rail.json";
 import ns_rail_hostPressureAgents from "./de/rail.hostPressureAgents.json";
 import ns_relay from "./de/relay.json";
 import ns_remote from "./de/remote.json";
+import ns_remoteVault from "./de/remoteVault.json";
 import ns_residency from "./de/residency.json";
 import ns_rightPanel from "./de/rightPanel.json";
 import ns_rollback from "./de/rollback.json";
@@ -119,6 +122,7 @@ import ns_settings_lead from "./de/settings.lead.json";
 import ns_settings_machines from "./de/settings.machines.json";
 import ns_settings_memory from "./de/settings.memory.json";
 import ns_settings_notifications from "./de/settings.notifications.json";
+import ns_settings_onePassword from "./de/settings.onePassword.json";
 import ns_settings_permissions from "./de/settings.permissions.json";
 import ns_settings_projects from "./de/settings.projects.json";
 import ns_settings_routines from "./de/settings.routines.json";
@@ -146,6 +150,8 @@ import ns_status from "./de/status.json";
 import ns_terminal from "./de/terminal.json";
 import ns_terminalPaste from "./de/terminalPaste.json";
 import ns_terminals from "./de/terminals.json";
+import ns_themeGuard from "./de/themeGuard.json";
+import ns_themeStudio from "./de/themeStudio.json";
 import ns_thread from "./de/thread.json";
 import ns_threadDelete from "./de/threadDelete.json";
 import ns_threadPr from "./de/threadPr.json";
@@ -185,6 +191,7 @@ const catalog = {
   ...ns_chart,
   ...ns_chat,
   ...ns_childApprovals,
+  ...ns_cloudAgents,
   ...ns_codeCell,
   ...ns_codexHooks,
   ...ns_composer,
@@ -217,6 +224,7 @@ const catalog = {
   ...ns_inbox,
   ...ns_lineage,
   ...ns_liveVoiceOrb,
+  ...ns_marks,
   ...ns_mcpApp,
   ...ns_mediaGen,
   ...ns_modelChip,
@@ -257,6 +265,7 @@ const catalog = {
   ...ns_rail_hostPressureAgents,
   ...ns_relay,
   ...ns_remote,
+  ...ns_remoteVault,
   ...ns_residency,
   ...ns_rightPanel,
   ...ns_rollback,
@@ -282,6 +291,7 @@ const catalog = {
   ...ns_settings_machines,
   ...ns_settings_memory,
   ...ns_settings_notifications,
+  ...ns_settings_onePassword,
   ...ns_settings_permissions,
   ...ns_settings_projects,
   ...ns_settings_routines,
@@ -309,6 +319,8 @@ const catalog = {
   ...ns_terminal,
   ...ns_terminalPaste,
   ...ns_terminals,
+  ...ns_themeGuard,
+  ...ns_themeStudio,
   ...ns_thread,
   ...ns_threadDelete,
   ...ns_threadPr,

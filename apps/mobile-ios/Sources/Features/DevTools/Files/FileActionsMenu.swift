@@ -14,8 +14,8 @@ enum FileActionsMenu {
         guard presentation.canToggleMode else { return [] }
         let table = presentation.delimiter != nil
         return [
-            ModeItem(mode: .preview, title: table ? "Table" : "Preview", symbol: table ? "tablecells" : "eye"),
-            ModeItem(mode: .source, title: "Source", symbol: "doc.text"),
+            ModeItem(mode: .preview, title: table ? GoatL10n.sourceText("Table") : GoatL10n.sourceText("Preview"), symbol: table ? "tablecells" : "eye"),
+            ModeItem(mode: .source, title: GoatL10n.sourceText("Source"), symbol: "doc.text"),
         ]
     }
 

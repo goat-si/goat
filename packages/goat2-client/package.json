@@ -380,6 +380,10 @@
       "types": "./src/provider-meta/index.ts",
       "import": "./src/provider-meta/index.ts"
     },
+    "./inline-mark-text": {
+      "types": "./src/shared/inlineMarkText.ts",
+      "import": "./src/shared/inlineMarkText.ts"
+    },
     "./goat-bot-preview-text": {
       "types": "./src/shared/goatBotPreviewText.ts",
       "import": "./src/shared/goatBotPreviewText.ts"
@@ -607,6 +611,10 @@
     "./secret-pending-keys": {
       "types": "./src/secrets/secretPendingKeys.ts",
       "import": "./src/secrets/secretPendingKeys.ts"
+    },
+    "./remote-vault": {
+      "types": "./src/secrets/remoteVault.ts",
+      "import": "./src/secrets/remoteVault.ts"
     },
     "./secret-request-drafts": {
       "types": "./src/secrets/secretRequestDrafts.ts",

@@ -11,6 +11,7 @@ import si.goat.mobile.features.bots.string
 internal object DirectConnectAppsUniFfi {
     private const val BLOCKED = "free_gemini_blocked"
     private const val CAREFUL = "personal_plan_confirm"
+    private val CLOSED_REASONS = setOf("needs_provider_approval", "not_released")
 
     fun projectConnectAppsJson(snapshotJson: String, queryJson: String): String {
         val root = JSONObject(snapshotJson)
@@ -46,6 +47,17 @@ internal object DirectConnectAppsUniFfi {
     private fun item(connector: JSONObject, catalog: List<JSONObject>): JSONObject {
         val id = connector.getString("id")
         val entry = catalog.firstOrNull { it.optString("id") == (connector.string("catalogPresetId") ?: id) }
+        val app = openItem(connector, id, entry)
+        if (entry == null || entry.isNull("unavailableReason") || app.getString("state") == "needs_reconsent") return app
+        // Nobody can sign in to a closed app, so it does not ask, and why it is closed takes the place of the sign-out (project.rs closed).
+        app.put("needsReauth", false)
+        if (app.getString("state") == "needs_reauth" || app.optString("stateReason") == "sign_in_required") {
+            app.put("state", "not_connected").put("stateReason", entry.string("unavailableReason")?.takeIf { it in CLOSED_REASONS } ?: "unknown")
+        }
+        return app
+    }
+
+    private fun openItem(connector: JSONObject, id: String, entry: JSONObject?): JSONObject {
         val spec = connector.optJSONObject("spec")
         val hasSignIn = if (spec?.has("oauth_supported") == true) spec.optBoolean("oauth_supported") else entry?.optBoolean("oauthSupported") == true
         val accounts = connector.optJSONArray("accounts").objects()

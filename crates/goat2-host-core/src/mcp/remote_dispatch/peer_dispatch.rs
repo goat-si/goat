@@ -214,6 +214,16 @@ pub async fn handle_peer_rpc_body(
             }
             return ui_artifact_read(host, req_id, artifact_id, version, offset, len).await;
         }
+        PeerRpcBody::VaultPeer { call } => {
+            let access = access.map(AsRef::as_ref);
+            Box::pin(goat2_host_mesh::remote_vault::host::serve(
+                host,
+                &peer.node_id,
+                access,
+                call,
+            ))
+            .await
+        }
         PeerRpcBody::OpencodexChildLink { .. } => goat2_host_peer::rpc::child_link_off_socket(),
         PeerRpcBody::OpencodexChildSync { link_id } => {
             // Fleet maintenance from this machine's OpenCodex Home: full peers only (checked again here for

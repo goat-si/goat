@@ -78,6 +78,7 @@ final class GoatSelectableProseUITextView: UITextView {
 
     override func draw(_ rect: CGRect) {
         drawBlockquoteSurfaces()
+        drawMarks()
         super.draw(rect)
     }
 

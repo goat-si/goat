@@ -41,7 +41,8 @@ import si.goat.mobile.features.threads.detail.ModelPickerState
 import si.goat.mobile.features.threads.detail.ThreadPendingRequestsState
 import si.goat.mobile.features.threads.detail.ThreadUiState
 import si.goat.mobile.features.threads.detail.canRespondToApproval
-import si.goat.mobile.features.threads.detail.composerPlaceholderText
+import si.goat.mobile.features.threads.detail.ComposerPlaceholder
+import si.goat.mobile.features.threads.detail.composerPlaceholder
 import si.goat.mobile.features.threads.detail.shortEffortStepLabel
 
 /**
@@ -331,7 +332,7 @@ class ThreadSheetsParityTest {
             hasSnapshot = true,
             items = listOf(pendingApprovalItem),
         )
-        assertEquals("Decline with feedback", composerPlaceholderText(pendingState))
+        assertEquals(ComposerPlaceholder.DECLINE_WITH_FEEDBACK, composerPlaceholder(pendingState))
 
         val approvedState = pendingState.copy(
             items = listOf(
@@ -340,17 +341,17 @@ class ThreadSheetsParityTest {
                 ),
             ),
         )
-        assertEquals("Ask anything", composerPlaceholderText(approvedState))
+        assertEquals(ComposerPlaceholder.ASK_ANYTHING, composerPlaceholder(approvedState))
         assertEquals(
-            "Decline with feedback",
-            composerPlaceholderText(approvedState.copy(hasPendingApproval = true)),
+            ComposerPlaceholder.DECLINE_WITH_FEEDBACK,
+            composerPlaceholder(approvedState.copy(hasPendingApproval = true)),
         )
         assertEquals(
-            "Decline with feedback",
-            composerPlaceholderText(approvedState, hasPendingApproval = true),
+            ComposerPlaceholder.DECLINE_WITH_FEEDBACK,
+            composerPlaceholder(approvedState, hasPendingApproval = true),
         )
-        assertEquals("Ask anything", composerPlaceholderText(approvedState.copy(isOffline = true)))
-        assertEquals("Connect a host to message", composerPlaceholderText(approvedState.copy(hasSnapshot = false)))
+        assertEquals(ComposerPlaceholder.ASK_ANYTHING, composerPlaceholder(approvedState.copy(isOffline = true)))
+        assertEquals(ComposerPlaceholder.CONNECT_HOST, composerPlaceholder(approvedState.copy(hasSnapshot = false)))
     }
 
     @Test

@@ -42,6 +42,7 @@ import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.features.pairing.pairing.PairingHost
 import si.goat.mobile.features.pairing.pairing.SavedEnvironment
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /**
  * Port of RN `useConnectHubEntryLabel` (`features/connection/useConnectHubEntryLabel.ts`).
@@ -73,6 +74,7 @@ fun ConnectionsRouteScreen(
     onAddConnection: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tr = appCopy()
     val snapshot by host.connections.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val colors = GoatTheme.colors
@@ -137,8 +139,8 @@ fun ConnectionsRouteScreen(
                                 is CoreActionResult.Unavailable,
                                 is CoreActionResult.Rejected,
                                 -> showActionError(
-                                    title = "Could not remove environment",
-                                    fallbackMessage = "The environment could not be removed.",
+                                    title = tr("Could not remove environment"),
+                                    fallbackMessage = tr("The environment could not be removed."),
                                     result = result,
                                 )
                             }
@@ -146,7 +148,7 @@ fun ConnectionsRouteScreen(
                     },
                 ) {
                     Text(
-                        text = "Remove",
+                        text = tr("Remove"),
                         style = PairingText.smMedium,
                         color = colors.danger,
                     )
@@ -155,7 +157,7 @@ fun ConnectionsRouteScreen(
             dismissButton = {
                 TextButton(onClick = { pendingRemoval = null }) {
                     Text(
-                        text = "Cancel",
+                        text = tr("Cancel"),
                         style = PairingText.smMedium,
                         color = colors.foreground,
                     )
@@ -204,13 +206,13 @@ fun ConnectionsRouteScreen(
             .imePadding(),
     ) {
         PairingPageHeader(
-            title = "Environments",
+            title = tr("Environments"),
             onBack = onBack,
             bottomBorder = false,
             centered = true,
             actions = listOf(
                 PairingHeaderAction(
-                    contentDescription = connectHubEntryLabel(snapshot.environments),
+                    contentDescription = tr(connectHubEntryLabel(snapshot.environments)),
                     icon = Icons.Rounded.Add,
                     circled = true,
                     onClick = onAddConnection,
@@ -242,8 +244,8 @@ fun ConnectionsRouteScreen(
                     scope.launch {
                         val result = host.reconnectEnvironment(environmentId)
                         showActionError(
-                            title = "Could not reconnect environment",
-                            fallbackMessage = "The environment could not be reconnected.",
+                            title = tr("Could not reconnect environment"),
+                            fallbackMessage = tr("The environment could not be reconnected."),
                             result = result,
                         )
                     }
@@ -260,11 +262,11 @@ fun ConnectionsRouteScreen(
                         val dependentsParagraph =
                             if (dependents.isNullOrBlank()) "" else "\n\n$dependents"
                         val message =
-                            "Forget ${environment.label} and its cached threads on this device. " +
-                                "Switch it off instead to keep it saved.$dependentsParagraph"
+                            tr("Forget ${environment.label} and its cached threads on this device.") + " " +
+                                tr("Switch it off instead to keep it saved.") + dependentsParagraph
                         pendingRemoval = PendingEnvironmentRemoval(
                             environmentId = environment.environmentId,
-                            title = "Remove from this device?",
+                            title = tr("Remove from this device?"),
                             message = message,
                         )
                     }
@@ -273,8 +275,8 @@ fun ConnectionsRouteScreen(
                     scope.launch {
                         val result = host.setEnvironmentEnabled(environmentId, enabled)
                         showActionError(
-                            title = "Could not update environment",
-                            fallbackMessage = "The environment could not be updated.",
+                            title = tr("Could not update environment"),
+                            fallbackMessage = tr("The environment could not be updated."),
                             result = result,
                         )
                     }
@@ -297,8 +299,8 @@ fun ConnectionsRouteScreen(
                             is CoreActionResult.Unavailable,
                             is CoreActionResult.Rejected,
                             -> showActionError(
-                                title = "Could not update environment",
-                                fallbackMessage = "The environment could not be updated.",
+                                title = tr("Could not update environment"),
+                                fallbackMessage = tr("The environment could not be updated."),
                                 result = result,
                             )
                         }
@@ -328,8 +330,8 @@ fun ConnectionsRouteScreen(
                                 result is CoreActionResult.Rejected
                             ) {
                                 errorAlert = ConnectionErrorAlert(
-                                    title = "Could not save pull request routing permission",
-                                    message = "Try again before leaving this screen.",
+                                    title = tr("Could not save pull request routing permission"),
+                                    message = tr("Try again before leaving this screen."),
                                 )
                             }
                         }
@@ -356,6 +358,7 @@ fun LocalEnvironmentList(
     opensDetails: Boolean = false,
     hubEnvironmentId: String? = null,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
 
     if (environments.isEmpty()) {
@@ -383,7 +386,7 @@ fun LocalEnvironmentList(
                 )
             }
             Text(
-                text = "No environments connected yet.\nTap + to pair a machine.",
+                text = tr("No environments connected yet.\nTap + to pair a machine."),
                 style = PairingText.sm,
                 color = colors.foregroundMuted,
                 textAlign = TextAlign.Center,

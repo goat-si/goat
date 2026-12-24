@@ -110,14 +110,14 @@ struct UsageEnvironmentMenu: View {
         let allMachinesLabel = GoatL10n.string(.machinesAll, locale: effectiveLocale)
         let offlineLabel = GoatL10n.string(.commonOffline, locale: effectiveLocale)
         Menu {
-            Section("Environments") {
+            Section(GoatL10n.sourceText("Environments")) {
                 Button {
                     viewModel.selectAllEnvironments()
                 } label: {
                     if viewModel.allEnvironmentsSelected {
-                        Label("All environments", systemImage: "checkmark")
+                        Label(GoatL10n.sourceText("All environments"), systemImage: "checkmark")
                     } else {
-                        Text("All environments")
+                        Text(GoatL10n.sourceText("All environments"))
                     }
                 }
                 if viewModel.showsAllMachines {
@@ -129,7 +129,7 @@ struct UsageEnvironmentMenu: View {
                         } else {
                             Text(allMachinesLabel)
                         }
-                        Text("Every machine a connected host reaches")
+                        Text(GoatL10n.sourceText("Every machine a connected host reaches"))
                     }
                 }
                 ForEach(viewModel.snapshot.environments) { environment in
@@ -163,7 +163,7 @@ struct UsageEnvironmentMenu: View {
                 : "line.3.horizontal.decrease.circle.fill")
                 .foregroundStyle(palette.icon.color)
         }
-        .accessibilityLabel("Filter usage environments")
+        .accessibilityLabel(GoatL10n.sourceText("Filter usage environments"))
     }
 }
 

@@ -477,6 +477,7 @@ fn tier1_describe_output_schema_opt_in_and_screen_topics_work() {
         ("core", "interface TargetBase"),
         ("tab", "Tab.fillSecret"),
         ("app", "App.selectText"),
+        ("phone", "phone.batch("),
         ("errors", "Done.verdict"),
         ("all", "contract screen-target/36"),
     ] {

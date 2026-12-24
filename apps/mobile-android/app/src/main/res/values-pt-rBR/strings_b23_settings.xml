@@ -43,7 +43,7 @@
     <string name="b23_mem_filter_reverts">Reversões</string>
     <string name="b23_mem_kind_revert">Reversão</string>
     <string name="b23_mem_kind_edit">Edição</string>
-    <string name="b23_mem_retention_never">Nunca</string>
+    <string name="b23_mem_retention_never">Nunca excluir</string>
     <string name="b23_mem_retention_30">30 dias</string>
     <string name="b23_mem_retention_90">90 dias</string>
     <string name="b23_mem_group_core">Essencial</string>
@@ -238,7 +238,6 @@
     <string name="b23_conn_oauth_state">State do OAuth</string>
     <string name="b23_conn_auth_code">Código de autorização</string>
     <string name="b23_conn_complete_sign_in">Concluir login</string>
-    <string name="b23_conn_cta_source_control">Abrir controle de versão</string>
     <string name="b23_conn_cta_channels">Abrir canais</string>
     <string name="b23_conn_built_in">Nativo</string>
     <string name="b23_conn_not_connected">Não conectado</string>
@@ -1011,7 +1010,7 @@
     <string name="b23_set_fleet_value">%1$s · %2$s na frota</string>
     <string name="b23_set_unknown_device">Dispositivo desconhecido</string>
     <string name="b23_set_memory_on_device">Memória · %1$s</string>
-    <string name="b23_set_goat_connect_unavailable">GOAT Connect · Indisponível</string>
+    <string name="b23_set_goat_connect_unavailable">Conexão remota indisponível</string>
     <string name="b23_set_connect_tailscale_for_now">Por enquanto, conecte-se com o Tailscale.</string>
     <string name="b23_set_no_results">Nenhum resultado</string>
     <string name="b23_set_no_settings_match">Nenhuma configuração corresponde a “%1$s”.</string>

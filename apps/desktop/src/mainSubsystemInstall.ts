@@ -13,6 +13,7 @@ import {
   ipcMain,
   MessageChannelMain,
   nativeImage,
+  net,
   powerMonitor,
   session,
   shell,
@@ -35,7 +36,7 @@ import { registerUpdateReadinessSources } from "./updates/updateReadinessGate.ts
 import { isPermissionGuideOpen } from "./permissions/showPermissionGuide.ts";
 import { IPC_CHANNELS } from "./ipcChannels.ts";
 import { createWindowPrivateBytesReader } from "./runtime/lowMemoryWatchdog.ts";
-import type { InstallChoice } from "./updates/DesktopUpdates.ts";
+import type { InstallChoice, InstallQuestion } from "./updates/desktopUpdatesHelpers.ts";
 import { createBackgroundThrottlingController } from "./window/backgroundThrottling.ts";
 
 type Subsystems = typeof import("./mainSubsystems.ts");
@@ -82,6 +83,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     createHostRunningWorkAdapter,
     createPreviewManager,
     createScreenRelay,
+    createUpdateFetch,
     DesktopShellEnvironment,
     isRetryableDevelopmentRendererLoadFailure,
     MacPasskeyExecutor,
@@ -304,27 +306,40 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     arch: process.arch,
     runningUnderARM64Translation: app.runningUnderARM64Translation,
     env: process.env,
+    // hostEnv, unlike process.env, also has the proxy variables of the person's login shell.
+    fetch: createUpdateFetch({
+      request: (options) => net.request(options),
+      fromPartition: (partition, options) => session.fromPartition(partition, options),
+      env: () => hostEnv,
+      ready: () => shellEnvironment.firstAnswer(),
+      log,
+    }),
     runningWork: runningWorkAdapterRef,
     // An automatic update quits only after this computer has been idle a while (updatePresence.ts).
     presence: { awaySeconds: () => powerMonitor.getSystemIdleTime() },
     ipcMain,
     isTrustedInvoke: trustedInvoke,
     getBroadcastTargets: appUpdateTargets,
-    askInstall: async (): Promise<InstallChoice> => {
+    askInstall: async ({ uiOnlyAvailable }: InstallQuestion): Promise<InstallChoice> => {
       const win = mainWindow();
+      const choices: ReadonlyArray<readonly [InstallChoice, string]> = [
+        ["now", desktopText("updateStopWorkAndRestart")],
+        ["when-work-finishes", desktopText("installAfterWork")],
+        ...(uiOnlyAvailable ? [["ui-only", desktopText("updateAppOnly")] as const] : []),
+        ["later", desktopText("cancel")],
+      ];
       const options: Electron.MessageBoxOptions = {
         type: "question",
         message: desktopText("installUpdatePrompt"),
-        detail:
-          desktopText("installUpdateDetail"),
-        buttons: [desktopText("restartNow"), desktopText("installAfterWork"), desktopText("later")],
+        detail: [desktopText("installUpdateDetail"), ...(uiOnlyAvailable ? [desktopText("updateAppOnlyDetail")] : [])].join("\n\n"),
+        buttons: choices.map(([, label]) => label),
         defaultId: 1,
-        cancelId: 2,
+        cancelId: choices.length - 1,
       };
       const { response } = await (win && !win.isDestroyed()
         ? dialog.showMessageBox(win, options)
         : dialog.showMessageBox(options));
-      return response === 0 ? "now" : response === 1 ? "when-work-finishes" : "later";
+      return choices[response]?.[0] ?? "later";
     },
     openVerifiedArtifact: (filePath: string) => shell.openPath(filePath),
     openUpdateLog: async (logPath: string) => {
@@ -359,11 +374,15 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
         return compatibleHostForStagedApp({ stagedPath, platform: process.platform, dataDir, expectedPid, targetVersion });
       },
       release: (identity: { pid: number; instance: string }) => supervisor.releaseForUpdate(identity),
-      stopIfIdle: async (version: string) => {
-        if (supervisor.state.mode === "owned") return supervisor.stopOwnedIfIdleForUpdate(version);
-        if (supervisor.state.mode === "attached") return (await supervisor.attachedWorkStatus())?.busyThreads === 0;
-        return supervisor.state.phase === "stopped";
+      stop: (version: string, force: boolean) => supervisor.stopForUpdate(version, force),
+      resume: () => supervisor.resumeAfterUpdateStop(),
+    },
+    hostCore: {
+      stale: () => {
+        const { mode, stale, replaceQueued } = supervisor.state;
+        return mode === "attached" && stale ? { ...stale, replaceQueued } : null;
       },
+      restart: (force: boolean) => supervisor.restartStaleHost(force),
     },
     log,
   };

@@ -190,6 +190,32 @@ pub(super) fn unknown_phone_error(raw: &str) -> PhoneError {
     .with_detail(token)
 }
 
+/// Why an observation left the session tainted, as `taintReason` in its reply.
+pub(super) fn taint_clear_reason(
+    err: &goat2_phone::PhoneError,
+    observation: &Value,
+) -> &'static str {
+    let password_field = observation.get("hasPasswordField") == Some(&Value::Bool(true))
+        || observation
+            .get("maskedRegions")
+            .and_then(Value::as_array)
+            .is_some_and(|regions| !regions.is_empty());
+    match err {
+        goat2_phone::PhoneError::StaleSnapshot { .. } => "stale_snapshot",
+        err if err
+            .to_string()
+            .contains(goat2_phone::TAINT_CLEAR_REFUSED_CODE) =>
+        {
+            if password_field {
+                "password_field_visible"
+            } else {
+                goat2_phone::TAINT_CLEAR_REFUSED_CODE
+            }
+        }
+        _ => "taint_clear_failed",
+    }
+}
+
 pub(super) fn policy_code(code: &str) -> &str {
     match code {
         "hard_denied_app"
@@ -227,6 +253,7 @@ pub(super) fn policy_code(code: &str) -> &str {
         | "ax_timeout"
         | "developer_mode_disabled"
         | "developer_mode_required"
+        | "ddi_not_mounted"
         | "hid_unavailable"
         | "tunnel_unavailable"
         | "accessibility_unavailable"

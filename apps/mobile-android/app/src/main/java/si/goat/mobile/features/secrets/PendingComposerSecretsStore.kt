@@ -40,7 +40,18 @@ fun secretThreadKey(environmentId: String, threadId: String): String {
 }
 
 /** Where an answer stands. A card that disappears proves nothing, so there is no "sent" state here. */
-enum class SecretSubmission { IDLE, SAVING_TO_VAULT, AWAITING, RESPONDING, NOT_SENT }
+enum class SecretSubmission {
+    IDLE, SAVING_TO_VAULT, AWAITING, RESPONDING, NOT_SENT,
+
+    /** The answer is being sealed, signed and sent. */
+    SEALING,
+
+    /** The computer confirmed the sealed answer. */
+    DELIVERED,
+
+    /** A sealed answer left this phone and nobody said what became of it. This request takes no other answer. */
+    UNCLEAR,
+}
 
 /** The typed answer to one request. It lives outside composition and is never written to saved instance state. */
 @Stable
@@ -74,7 +85,7 @@ class SecretRequestDraft internal constructor(val key: SecretRequestKey, val kin
     val hasValue: Boolean get() = fields.values.any { it.text.isNotEmpty() }
     val busy: Boolean
         get() = submission == SecretSubmission.SAVING_TO_VAULT || submission == SecretSubmission.AWAITING ||
-            submission == SecretSubmission.RESPONDING
+            submission == SecretSubmission.RESPONDING || submission == SecretSubmission.SEALING || submission == SecretSubmission.DELIVERED
 
     fun field(name: String): TextFieldState = fields.getValue(name)
 
@@ -97,6 +108,21 @@ class SecretRequestDraft internal constructor(val key: SecretRequestKey, val kin
     fun answerSent() { submission = SecretSubmission.AWAITING }
 
     fun notSent() { submission = SecretSubmission.NOT_SENT }
+
+    fun beginSealing() { submission = SecretSubmission.SEALING }
+
+    /** Nothing left this phone, so what was typed stays. */
+    fun sealingStopped() { submission = SecretSubmission.IDLE }
+
+    fun sealedDelivered() {
+        clearFields()
+        submission = SecretSubmission.DELIVERED
+    }
+
+    fun sealedUnclear() {
+        clearFields()
+        submission = SecretSubmission.UNCLEAR
+    }
 
     /** Follows the card's `responding` flag. It ends while the card is still open only when the answer was not accepted. */
     fun onResponding(responding: Boolean) {
@@ -128,7 +154,7 @@ class SecretRequestDraft internal constructor(val key: SecretRequestKey, val kin
         providerId = ""
         saveToVault = false
         target = null
-        if (!busy) submission = SecretSubmission.IDLE
+        if (!busy && submission != SecretSubmission.UNCLEAR) submission = SecretSubmission.IDLE
     }
 
     override fun toString() = "SecretRequestDraft(${key.requestId}, [redacted])"
@@ -277,7 +303,8 @@ class PendingComposerSecretsStore internal constructor(
             held.draft.clear()
             if (held.retention.holders == 0) {
                 if (openSheet == held.draft.key) openSheet = null
-                draftEntries.remove()
+                // Forgetting this one would allow a second answer to the same request.
+                if (held.draft.submission != SecretSubmission.UNCLEAR) draftEntries.remove()
             }
         }
     }
@@ -301,6 +328,7 @@ class PendingComposerSecretsStore internal constructor(
         if (previous?.kind == kind) return previous
         val held = HeldDraft(SecretRequestDraft(key, kind))
         held.draft.startedOver = previous?.hasValue == true
+        if (previous?.submission == SecretSubmission.UNCLEAR) held.draft.sealedUnclear()
         previous?.clear()
         drafts[key] = held
         updateRetention(held.retention)

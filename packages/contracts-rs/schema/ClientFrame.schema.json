@@ -5087,6 +5087,63 @@
         }
       ]
     },
+    "MachineCheckRequest": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "start",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The phone's number. A run takes one.",
+          "properties": {
+            "nonce": {
+              "type": "string"
+            },
+            "op": {
+              "const": "reveal",
+              "type": "string"
+            },
+            "runId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "runId",
+            "nonce"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The phone or the machine's window is done with the run, whatever the person said.",
+          "properties": {
+            "op": {
+              "const": "end",
+              "type": "string"
+            },
+            "runId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "runId"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "MachineInterest": {
       "anyOf": [
         {
@@ -5556,6 +5613,30 @@
       "const": true,
       "description": "The literal true, required on a refusal.",
       "type": "boolean"
+    },
+    "OnePasswordAccount": {
+      "properties": {
+        "account": {
+          "description": "Sign-in address or account id for op.",
+          "type": "string"
+        },
+        "id": {
+          "description": "Name of the entry. References carry it as their provider.",
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "vault": {
+          "description": "Vault for references that name only an item and a field.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "account"
+      ],
+      "type": "object"
     },
     "OrchestrationRequest": {
       "description": "What the person's UI asks for in the `orchestration_change` frame: a thread group change or a force stop.",
@@ -8327,6 +8408,74 @@
       },
       "type": "object"
     },
+    "RemoteVaultAction": {
+      "description": "What a person does with a pending secret request whose item is on another machine.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Ask the linked machines which of them have an item for the site of the request.",
+          "properties": {
+            "type": {
+              "const": "locate",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Close the request and tell the agent to run this step on the machine that has the item.",
+          "properties": {
+            "itemId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "run_there",
+              "type": "string"
+            },
+            "vaultHost": {
+              "$ref": "#/$defs/MachineRef"
+            }
+          },
+          "required": [
+            "type",
+            "vaultHost",
+            "itemId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Send the item once, sealed for this request. Only a person connected to the machine that has the item can\napprove it.",
+          "properties": {
+            "canonicalOrigin": {
+              "description": "The site the person saw on the card.",
+              "type": "string"
+            },
+            "itemId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "transfer_once",
+              "type": "string"
+            },
+            "vaultHost": {
+              "$ref": "#/$defs/MachineRef"
+            }
+          },
+          "required": [
+            "type",
+            "vaultHost",
+            "itemId",
+            "canonicalOrigin"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "ReplyModelOverride": {
       "description": "`SendInput.modelOverride`: this one reply runs on `selection`; the thread's and the bot's own\nmodel stay as they are, and so does every later reply. Bound to the input (and its\n`clientRequestId`): a retry with the same key and another override is `idempotency_conflict`.\nAn override on another provider than the thread's carries consent with scope `one_reply`.",
       "properties": {
@@ -9413,6 +9562,106 @@
     "SecretPlaintext": {
       "description": "Write-only secret plaintext carried on client create and rotate commands.\nNever printed in `Debug` output, never echoed in deserialization errors, and never returned on\nany host frame.",
       "type": "string"
+    },
+    "SecretProvidersRequest": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "list",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Adds the account, or replaces the one with this id.",
+          "properties": {
+            "account": {
+              "$ref": "#/$defs/OnePasswordAccount"
+            },
+            "op": {
+              "const": "set",
+              "type": "string"
+            },
+            "revision": {
+              "description": "The revision this edit started from. Another one is refused as a conflict.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "account",
+            "revision"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "inUseConfirmed": {
+              "default": false,
+              "description": "The person saw where the account is used. Without it, an account in use is refused.",
+              "type": "boolean"
+            },
+            "op": {
+              "const": "remove",
+              "type": "string"
+            },
+            "revision": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "revision"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "test",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "where_used",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "SecretReference": {
       "description": "v1 `SecretReference`: a pointer into a password manager (stage 2), e.g. a 1Password `op://` path.\nReading applies v1's checks (provider slug of at most 64, one-line reference of at most 1024\nUTF-16 units, both trimmed and non-blank); read errors and `Debug` never show the reference.",
@@ -13317,6 +13566,109 @@
         "threadId",
         "requestId",
         "envelope"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "A pending secret request whose item may be saved on another machine. Answered by `command_result`,\nwith `remoteVault` for locate. Send it only when the host status has `remoteVault`.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/RemoteVaultAction"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one."
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "remote_vault",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "requestId",
+        "action"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "One step of the check with six digits between a paired phone and this machine. Answered by `command_result`\nwith `machineCheck`. Send it only when the host status has `machineCheck`. It names no other machine.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "request": {
+          "$ref": "#/$defs/MachineCheckRequest"
+        },
+        "type": {
+          "const": "machine_check",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "request"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The 1Password accounts of a machine: list, set, remove, test, where used. Answered by `command_result` with\n`secretProviders`. Send it only when the host status has `secretProviders`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Another Pen-linked machine whose accounts are meant."
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "request": {
+          "$ref": "#/$defs/SecretProvidersRequest"
+        },
+        "type": {
+          "const": "secret_providers",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "request"
       ],
       "type": "object"
     },
@@ -20869,6 +21221,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "detach": {
+          "description": "True, with a null parentThreadId, also cuts the thread off its parent or\nlauncher: it reports there no more and no longer keeps it from being deleted.",
+          "type": "boolean"
         },
         "machine": {
           "$ref": "#/$defs/ClosedMachineRef"
