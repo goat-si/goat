@@ -892,3 +892,6 @@ mod guarded_tests;
 
 #[cfg(all(test, unix))]
 mod mirror_tests;
+
+#[cfg(all(test, unix))]
+mod real_hc_mirror_tests;
