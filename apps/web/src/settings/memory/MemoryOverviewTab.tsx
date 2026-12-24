@@ -18,6 +18,7 @@ import { MemorySearchPanel, type MemorySearchBotOption } from "./MemorySearchPan
 import { type MemoryOverviewScopeFilter } from "./memoryViewModel.ts";
 import { deferredSurface } from "../../deferredSurface.ts";
 import { webT } from "../../i18n/index.ts";
+import { CARD_SURFACE } from "../../cardSurface.ts";
 
 // PR-057: the rich editor (TipTap starter kit, ProseMirror plugins, the markdown codec) is its own chunk. Opening a file
 // fetches it, and Edit waits for it with the file still shown, so the editor never opens blank; a chunk that did not
@@ -243,9 +244,7 @@ export function MemoryOverviewTab({
         aria-label={webT("settings.memory.browserAria")}
         data-memory-browser=""
         style={{
-          backgroundColor: "var(--goat2-surface, #FFFFFF)",
-          border: "1px solid var(--goat2-border, #ECECEC)",
-          borderRadius: 12,
+          ...CARD_SURFACE,
           display: "flex",
           minHeight: 400,
           overflow: "hidden",

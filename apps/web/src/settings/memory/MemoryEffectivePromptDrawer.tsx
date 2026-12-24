@@ -282,12 +282,7 @@ export function MemoryEffectivePromptDrawer({
                   {matchingPreview.excludeSharedMemory ? (
                     <span
                       data-memory-prompt-isolated-badge=""
-                      style={{
-                        backgroundColor: "var(--surface-code-well, var(--goat2-surface-muted, #F5F6F8))",
-                        borderRadius: 6,
-                        padding: "2px 8px",
-                        ...text(12, INK, 600),
-                      }}
+                      style={text(12, MUTED)}
                     >
                       {webT("settings.memory.prompt.isolatedBadge")}
                     </span>

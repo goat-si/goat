@@ -21,7 +21,7 @@
   appearance: none;
   background-color: transparent;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--radius-mark);
   box-sizing: border-box;
   color: var(--fg-faint);
   cursor: pointer;
@@ -59,7 +59,7 @@
   align-items: center;
   appearance: none;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--radius-mark);
   box-sizing: border-box;
   display: inline-flex;
   flex-shrink: 0;
@@ -344,7 +344,7 @@ html.dark [data-effort-slider-thumb] {
 
 [data-effort-layer] {
   background-color: var(--surface-popover);
-  border-radius: 16px;
+  border-radius: var(--radius-card);
   box-shadow: var(--cc-float-shadow);
   box-sizing: border-box;
   display: flex;
@@ -367,7 +367,7 @@ html.dark [data-effort-slider-thumb] {
   appearance: none;
   background-color: transparent;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-mark);
   color: var(--fg-faint);
   cursor: pointer;
   display: inline-flex;
@@ -435,7 +435,7 @@ html.dark [data-effort-slider-thumb] {
   appearance: none;
   background-color: transparent;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   color: var(--fg-muted);
   cursor: pointer;
   display: inline-flex;
@@ -483,7 +483,7 @@ html.dark [data-effort-slider-thumb] {
 [data-effort-subcard] {
   animation: goat2-popup-enter var(--goat2-overlay-duration) var(--goat2-overlay-ease);
   background-color: var(--surface-popover);
-  border-radius: 14px;
+  border-radius: var(--radius-menu);
   box-shadow: var(--cc-float-shadow);
   box-sizing: border-box;
   display: flex;
@@ -523,7 +523,7 @@ html.dark [data-effort-slider-thumb] {
   appearance: none;
   background-color: transparent;
   border: 0;
-  border-radius: 9px;
+  border-radius: var(--radius-control);
   box-sizing: border-box;
   color: var(--fg-primary);
   cursor: pointer;
@@ -597,7 +597,7 @@ html.dark [data-effort-slider-thumb] {
 
 [data-model-tray] {
   background-color: var(--surface-bevel-outer);
-  border-radius: 18px;
+  border-radius: var(--radius-card);
   box-shadow: var(--cc-float-shadow);
   box-sizing: border-box;
   display: flex;
@@ -645,7 +645,7 @@ html.dark [data-effort-slider-thumb] {
   align-items: center;
   appearance: none;
   border: 0;
-  border-radius: 9px;
+  border-radius: var(--radius-control);
   color: var(--fg-muted);
   display: flex;
   flex-shrink: 0;
@@ -674,7 +674,7 @@ html.dark [data-effort-slider-thumb] {
 
 [data-model-hero] {
   background-color: var(--surface-popover);
-  border-radius: 13px;
+  border-radius: var(--radius-control);
   box-shadow: var(--cc-card-shadow);
   display: flex;
   flex: 1 1 0%;
@@ -730,7 +730,7 @@ html.dark [data-effort-slider-thumb] {
 
 [data-model-tray] [data-model-row-item] {
   align-items: center;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   display: flex;
   flex-shrink: 0;
   gap: 6px;
@@ -738,7 +738,7 @@ html.dark [data-effort-slider-thumb] {
   padding-inline: 10px 6px;
 }
 
-/* The app-wide selected keycap (app.css [data-selected="true"]) reads as a recessed row on the raised card in dark; the
+/* The app-wide selected row (app.css [data-selected="true"]) reads as a recessed row on the raised card in dark; the
    v23 list uses a flat tonal fill instead, the same in both themes. */
 [data-model-chip-popup] [data-model-tray] [data-model-row-item][data-selected="true"] {
   background-color: var(--cc-tint-active) !important;
@@ -790,7 +790,7 @@ html.dark [data-effort-slider-thumb] {
   appearance: none;
   background-color: transparent;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   color: var(--fg-muted);
   cursor: pointer;
   display: inline-flex;
@@ -832,7 +832,7 @@ html.dark [data-effort-slider-thumb] {
 [data-footer-dropdown-menu] {
   animation: goat2-popup-enter var(--goat2-overlay-duration) var(--goat2-overlay-ease);
   background-color: var(--surface-popover);
-  border-radius: 12px;
+  border-radius: var(--radius-menu);
   bottom: calc(100% + 8px);
   box-shadow: var(--cc-float-shadow);
   box-sizing: border-box;

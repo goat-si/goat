@@ -4,6 +4,7 @@
 // remote_unreachable (ui_panel.rs), a render or feed with not_available (remote_dispatch_artifacts.rs,
 // remote_artifacts.rs), and the shell's own transport with no_answer or disconnected.
 import { useWebT } from "../i18n/index.ts";
+import { EmptyState } from "../components/ui/empty.tsx";
 import { ArtifactsIcon } from "./ArtifactIcons.tsx";
 
 const OFFLINE_REASONS = new Set(["remote_unreachable", "peer_unreachable", "not_available", "no_answer", "disconnected", "identity_changed"]);
@@ -17,14 +18,17 @@ export function ArtifactMachineOffline(props: { readonly machineLabel: string; r
   const webT = useWebT();
   return (
     <div className="artifact-viewer-offline" data-artifact-offline="" role="status">
-      <span className="artifact-well-empty-icon"><ArtifactsIcon size={22} /></span>
-      <p className="artifact-well-empty-title">{webT("artifacts.offline.title", { machine: props.machineLabel })}</p>
-      <p className="artifact-well-empty-body">{webT("artifacts.offline.body", { machine: props.machineLabel })}</p>
-      {props.onRetry ? (
-        <button type="button" className="artifact-restore" data-artifact-offline-retry="" onClick={props.onRetry}>
-          {webT("artifacts.offline.retry")}
-        </button>
-      ) : null}
+      <EmptyState
+        icon={<ArtifactsIcon size={24} />}
+        title={webT("artifacts.offline.title", { machine: props.machineLabel })}
+        description={webT("artifacts.offline.body", { machine: props.machineLabel })}
+      >
+        {props.onRetry ? (
+          <button type="button" className="artifact-restore" data-artifact-offline-retry="" onClick={props.onRetry}>
+            {webT("artifacts.offline.retry")}
+          </button>
+        ) : null}
+      </EmptyState>
     </div>
   );
 }

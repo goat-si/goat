@@ -17,8 +17,12 @@ pub(super) struct RunSink {
 
 #[async_trait]
 impl UnifiedChannelInboundSink for RunSink {
-    async fn deliver_inbound(&self, msg: UnifiedInboundMessage) -> Result<ThreadId, String> {
-        self.inner.deliver_inbound(msg).await
+    async fn deliver_inbound(
+        &self,
+        msg: UnifiedInboundMessage,
+        accepted: OnAccepted<'_>,
+    ) -> Result<ThreadId, String> {
+        self.inner.deliver_inbound(msg, accepted).await
     }
     fn subscribe_thread_updates(&self) -> Option<mpsc::UnboundedReceiver<ThreadId>> {
         self.inner.subscribe_thread_updates()

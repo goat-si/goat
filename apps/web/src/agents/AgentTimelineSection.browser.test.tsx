@@ -1,3 +1,4 @@
+import '../app.css'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
@@ -9,6 +10,9 @@ import type { AgentEntry, AgentProjection } from './model'
 import { V1Boundary } from '../V1Boundary'
 import { V1AgentInlineRow } from './V1AgentInlineRow'
 import { ProviderSubagentBar } from '../components/chat/ProviderSubagentBar'
+
+/** --signal-needs of app.css in light. */
+const NEEDS_YOU = 'rgb(154, 71, 8)'
 
 function projection(total: number): AgentProjection {
   const entries: AgentEntry[] = Array.from({ length: total }, (_, i) => ({
@@ -178,7 +182,7 @@ it('virtualizes uncapped attention rows and hides unavailable actions', async ()
     expect(host.querySelectorAll('[data-agent-row]').length).toBeGreaterThan(0)
     expect(host.querySelectorAll('[data-agent-row]').length).toBeLessThan(30)
     const dot = host.querySelector<HTMLElement>('[data-agent-row] span[data-needs-you-dot]')!
-    expect(getComputedStyle(dot).backgroundColor).toBe('rgb(1, 105, 204)')
+    expect(getComputedStyle(dot).backgroundColor).toBe(NEEDS_YOU)
     const scroll = [...host.querySelectorAll<HTMLElement>('div')].find(node => node.scrollHeight > node.clientHeight && getComputedStyle(node).overflowY === 'auto')!
     expect(scroll).toBeDefined()
     scroll.scrollTop = scroll.scrollHeight
@@ -220,7 +224,7 @@ it('activates the named disclosure and chip from the keyboard', async () => {
     expect(reveal).toHaveBeenCalledTimes(2)
     for (const container of [disclosure, chip]) {
       const dot = container.querySelector<HTMLElement>('span[data-needs-you-dot]')!
-      expect(getComputedStyle(dot).backgroundColor).toBe('rgb(1, 105, 204)')
+      expect(getComputedStyle(dot).backgroundColor).toBe(NEEDS_YOU)
     }
   } finally {
     root.unmount()

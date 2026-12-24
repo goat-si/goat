@@ -9,6 +9,8 @@
   "pulls.density.compact": "Kompakt",
   "pulls.density.detailed": "Detailliert",
   "pulls.detailPaneAria": "Pull Request {repository}#{number}",
+  "pulls.display": "Ansicht",
+  "pulls.displayAria": "Ansichtsoptionen",
   "pulls.emptyDescription": "Hier erscheinen die Pull Requests aller Projekte dieses Arbeitsbereichs.",
   "pulls.emptyFilteredDescription": "Erweitere den Status-, Beteiligungs- oder Projektfilter, um mehr zu sehen.",
   "pulls.emptyFilteredTitle": "Nichts unter diesen Filtern",

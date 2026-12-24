@@ -37,7 +37,7 @@ it("puts Read and the send time directly under the latest read user bubble", asy
   const row = () => mounted.host.querySelector<HTMLElement>('[data-timeline-row-kind="message"][data-message-role="user"][data-message-id="req:cr-1"]');
   await vi.waitFor(() => expect(row()?.querySelector('[data-bot-slot="read-receipt"] .bot-read-receipt')).toBeInstanceOf(HTMLElement), { timeout: 10000 });
   const receipt = row()!.querySelector<HTMLElement>('[data-bot-slot="read-receipt"] .bot-read-receipt')!;
-  const bubble = row()!.querySelector<HTMLElement>("[data-user-message-body]")!.closest<HTMLElement>(".rounded-2xl")!;
+  const bubble = row()!.querySelector<HTMLElement>("[data-user-message-body]")!.closest<HTMLElement>("[data-user-message-bubble]")!;
   const sent = new Intl.DateTimeFormat("en", { hour: "numeric", minute: "2-digit" }).format(new Date("2026-12-05T03:12:00Z"));
 
   const bubbleBox = bubble.getBoundingClientRect();
@@ -82,7 +82,7 @@ it("shows one meta line under the latest read bubble: Read and its time beside t
   const middle = (el: HTMLElement) => { const box = el.getBoundingClientRect(); return (box.top + box.bottom) / 2; };
   expect(Math.abs(middle(receipt) - middle(copyButton))).toBeLessThanOrEqual(3);
   expect(copyButton.getBoundingClientRect().right).toBeLessThanOrEqual(receipt.getBoundingClientRect().left);
-  const bubbleRight = latest.querySelector<HTMLElement>("[data-user-message-body]")!.closest<HTMLElement>(".rounded-2xl")!.getBoundingClientRect().right;
+  const bubbleRight = latest.querySelector<HTMLElement>("[data-user-message-body]")!.closest<HTMLElement>("[data-user-message-bubble]")!.getBoundingClientRect().right;
   expect(bubbleRight - receipt.getBoundingClientRect().right).toBeGreaterThanOrEqual(0);
   expect(bubbleRight - receipt.getBoundingClientRect().right).toBeLessThanOrEqual(8);
   // v1's own time for this message is not drawn a second time.

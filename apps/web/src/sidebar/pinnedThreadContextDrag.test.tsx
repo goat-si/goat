@@ -123,7 +123,7 @@ function mount(extra: { readonly props?: Partial<ThreadSidebarListProps>; readon
     onSnoozedOpenChange: noop, onOpenThread: noop, onPin: noop, onUnpin: noop,
     onReorderPinned: async (threadId, orderKey) => { reorders.push({ threadId, orderKey }); return true; },
     onRename: noop, onSettle: noop, onUnsettle: noop, onSnooze: noop, onUnsnooze: noop, onSetAutoSettle: noop,
-    onArchive: noop, onRegenerateTitle: noop, onDelete: noop, onError: noop, onMarkRead: async () => true, providers: null,
+    onArchive: noop, onRegenerateTitle: noop, onDelete: noop, onError: noop, onMarkThreadsRead: async () => new Set<string>(), providers: null,
     ...extra.props,
   };
   const stage = createElement(MuxStage, {

@@ -5,7 +5,7 @@
   justify-content: center;
   padding: 0;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   background: transparent;
   cursor: pointer;
 }
@@ -21,7 +21,7 @@
   width: min(280px, calc(100vw - 32px));
   padding: 12px;
   border: var(--hairline-width, 1px) solid var(--border-subtle);
-  border-radius: 12px;
+  border-radius: var(--radius-menu);
   background: var(--surface-popover);
   box-shadow: var(--shadow-popover);
   color: var(--fg-muted);
@@ -131,7 +131,7 @@
   min-height: 28px;
   padding: 4px 8px;
   border: var(--hairline-width, 1px) solid var(--border-strong);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   background: transparent;
   color: var(--fg-primary);
   font: inherit;

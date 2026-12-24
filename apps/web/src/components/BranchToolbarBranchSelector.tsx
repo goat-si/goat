@@ -756,7 +756,7 @@ export function BranchToolbarBranchSelector({
     resolvedActiveBranch,
     resolvedActiveBranchIsRemote,
     startFromOrigin,
-  });
+  }, webT);
 
   const branchPrBranch = resolveBranchToolbarPrBranch({
     activeThreadBranch,
