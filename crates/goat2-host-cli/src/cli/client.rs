@@ -833,6 +833,7 @@ pub async fn execute(data_dir: &Path, command: &CliCommand) -> CliOutcome {
         CliCommand::Usage { window, refresh } => execute_usage(data_dir, *window, *refresh).await,
         CliCommand::ServiceInstall { .. }
         | CliCommand::ServiceUninstall { .. }
+        | CliCommand::Uninstall(_)
         | CliCommand::ServiceStatus { .. } => super::service_cmd::execute(data_dir, command).await,
         CliCommand::UpdateCheck { .. } | CliCommand::UpdateApply { .. } => {
             super::update_cmd::execute(data_dir, command).await

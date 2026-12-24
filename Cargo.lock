@@ -2357,6 +2357,7 @@ dependencies = [
  "goat2-host-kit",
  "goat2-host-peer",
  "goat2-host-ports",
+ "goat2-host-screen",
  "goat2-host-secrets",
  "goat2-host-service",
  "goat2-host-store",

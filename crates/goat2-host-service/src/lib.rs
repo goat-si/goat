@@ -19,6 +19,7 @@ pub mod config;
 pub mod decommission;
 pub mod group_feed;
 pub mod host_process;
+pub mod keepalive;
 pub(crate) mod lock_retry;
 pub mod offload;
 pub mod offload_fleet;
@@ -26,6 +27,7 @@ pub mod offload_fleet;
 mod process_identity;
 pub mod service;
 pub mod ssh;
+pub mod uninstall;
 pub mod update;
 pub(crate) mod windows_system;
 

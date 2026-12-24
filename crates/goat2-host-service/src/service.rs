@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 
 pub mod activate;
 pub mod auto_update;
+pub mod definitions;
 pub mod env;
 pub mod fleet_latest;
 pub mod fleet_member;

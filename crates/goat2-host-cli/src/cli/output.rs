@@ -30,12 +30,12 @@ pub fn format_outcome(
     }
 }
 
-fn redact_output_text(text: &str) -> String {
+pub(super) fn redact_output_text(text: &str) -> String {
     let redacted = crate::secrets::redact::redact_text(text);
     crate::auth::client_tokens::redact_client_tokens(&redacted)
 }
 
-fn redact_output_value(value: &mut Value) {
+pub(super) fn redact_output_value(value: &mut Value) {
     crate::control::redact_value(value, &[]);
     crate::auth::client_tokens::redact_client_tokens_value(value);
 }
@@ -658,6 +658,7 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
             | CliCommand::Version
             | CliCommand::Auth(_)
             | CliCommand::Repl(_)
+            | CliCommand::Uninstall(_)
             | CliCommand::Board(BoardCommand::Watch { .. }),
         )
         | None => {}

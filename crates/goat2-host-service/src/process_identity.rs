@@ -104,6 +104,102 @@ fn reaped(pid: u32) -> Option<bool> {
     (rc != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)).then_some(true)
 }
 
+/// The parent of `pid`; None when it cannot be read (always on Windows).
+#[cfg(target_os = "macos")]
+fn parent(pid: u32) -> Option<u32> {
+    let info: libc::proc_bsdinfo =
+        pid_info(libc::c_int::try_from(pid).ok()?, libc::PROC_PIDTBSDINFO)?;
+    Some(info.pbi_ppid)
+}
+
+#[cfg(target_os = "linux")]
+fn parent(pid: u32) -> Option<u32> {
+    stat_fields(&pid.to_string())?
+        .split_ascii_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn parent(_: u32) -> Option<u32> {
+    None
+}
+
+/// Whether `ancestor` is a parent of `pid`, at any depth.
+pub(crate) fn descends_from(pid: u32, ancestor: u32) -> bool {
+    let mut at = pid;
+    // A chain is never this long; the bound only ends a loop made by reused pids.
+    for _ in 0..256 {
+        match parent(at) {
+            Some(up) if up == ancestor => return true,
+            Some(up) if up > 1 => at = up,
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// The program each process of this user runs. Linux hides it for a host (it turns core dumps off), so there the
+/// first word of its command line stands in, links resolved.
+#[cfg(target_os = "linux")]
+pub(crate) fn executables() -> Vec<(u32, std::path::PathBuf)> {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|pid| crate::keepalive::is_ours(*pid))
+        .filter_map(|pid| {
+            let exe = std::fs::read_link(format!("/proc/{pid}/exe")).or_else(|_| {
+                let line = std::fs::read(format!("/proc/{pid}/cmdline"))?;
+                let first = line.split(|b| *b == 0).next().unwrap_or_default();
+                std::fs::canonicalize(std::ffi::OsStr::from_bytes(first))
+            });
+            Some((pid, exe.ok()?))
+        })
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn executables() -> Vec<(u32, std::path::PathBuf)> {
+    use std::os::unix::ffi::OsStrExt;
+    // SAFETY: a null buffer asks only for the number of pids.
+    let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    let mut pids: Vec<libc::c_int> = vec![0; usize::try_from(count).unwrap_or(0) + 64];
+    let Ok(bytes) = libc::c_int::try_from(std::mem::size_of_val(pids.as_slice())) else {
+        return Vec::new();
+    };
+    // SAFETY: proc_listallpids writes at most `bytes` bytes into `pids` and returns the count.
+    let listed = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+    pids.truncate(usize::try_from(listed).unwrap_or(0));
+    // SAFETY: geteuid has no preconditions.
+    let me = unsafe { libc::geteuid() };
+    pids.into_iter()
+        .filter_map(|pid| {
+            let info: libc::proc_bsdinfo = pid_info(pid, libc::PROC_PIDTBSDINFO)?;
+            if info.pbi_uid != me {
+                return None;
+            }
+            let mut path = vec![0u8; 4096];
+            // SAFETY: proc_pidpath writes at most the given size into `path` and returns the length.
+            let len = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), 4096) };
+            path.truncate(usize::try_from(len).ok().filter(|len| *len > 0)?);
+            Some((
+                u32::try_from(pid).ok()?,
+                std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&path)),
+            ))
+        })
+        .collect()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub(crate) fn executables() -> Vec<(u32, std::path::PathBuf)> {
+    Vec::new()
+}
+
 /// Resident memory (bytes) summed per process group, what `ps -A -o pgid=,rss=` adds up:
 /// `proc_listallpids`, then each process's group and task resident size. Processes of other
 /// accounts, whose task info is refused, are left out (the host only asks for its engines' groups).
