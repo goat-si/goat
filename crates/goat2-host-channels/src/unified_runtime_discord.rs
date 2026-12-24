@@ -479,11 +479,12 @@ pub(super) async fn process_discord_inbound(
             let on_accepted = |accepted: AcceptedInbound<'_>| {
                 accepted_here.store(true, Ordering::SeqCst);
                 deps.unconfirmed.accepted(&request_id, accepted.thread);
-                if accepted.repeated
+                if earlier.is_none()
+                    && accepted.repeated
                     && !accepted.running
                     && let Some(ref tok) = token_for_rekey
                 {
-                    // Its answer is already out: the command's reply must not take the next one.
+                    // Answered before a restart: the command's reply must not take the next answer.
                     deps.discord_interactions
                         .remove_thread_token(&target_tid, tok);
                 }
