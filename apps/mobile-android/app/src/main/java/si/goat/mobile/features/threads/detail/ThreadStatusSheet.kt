@@ -54,6 +54,7 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.LiveGoatCoreClientActions
 import si.goat.mobile.designsystem.components.GoatPillButton
+import si.goat.mobile.designsystem.l10n.threadCopy
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -218,6 +219,7 @@ fun ThreadStatusSheet(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
+    val copy = threadCopy()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
@@ -253,7 +255,7 @@ fun ThreadStatusSheet(
                         modifier = Modifier.size(18.dp),
                     )
                     Text(
-                        text = "Session status",
+                        text = copy("Session status"),
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.foreground,
                         modifier = Modifier.semantics { heading() },
@@ -264,7 +266,7 @@ fun ThreadStatusSheet(
                         .size(GoatTokens.MinTouchTarget)
                         .clip(CircleShape)
                         .clickable(role = Role.Button, onClick = onDismiss)
-                        .semantics { contentDescription = "Dismiss status" },
+                        .semantics { contentDescription = copy("Dismiss status") },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -279,10 +281,10 @@ fun ThreadStatusSheet(
             HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.border)
 
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                StatusSheetField(label = "Model", value = snapshot.providerModel)
-                StatusSheetField(label = "Machine", value = snapshot.machine)
-                StatusSheetField(label = "Workspace", value = snapshot.workspace)
-                StatusSheetField(label = "Context", value = snapshot.contextUsage)
+                StatusSheetField(label = copy("Model"), value = copy.phrase(snapshot.providerModel))
+                StatusSheetField(label = copy("Machine"), value = copy(snapshot.machine))
+                StatusSheetField(label = copy("Workspace"), value = copy.phrase(snapshot.workspace))
+                StatusSheetField(label = copy("Context"), value = copy(snapshot.contextUsage))
                 contextFraction?.let { ThreadContextMeter(it) }
                 if (onPreCompactFork != null) {
                     Text(
@@ -299,7 +301,7 @@ fun ThreadStatusSheet(
                 HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.border)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Mid-run follow-up",
+                        text = copy("Mid-run follow-up"),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         color = colors.foregroundMuted,
@@ -328,7 +330,7 @@ fun ThreadStatusSheet(
                 HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.border)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Not responding to Stop",
+                        text = copy("Not responding to Stop"),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         color = colors.danger,
@@ -344,7 +346,7 @@ fun ThreadStatusSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = GoatTokens.MinTouchTarget)
-                            .semantics { contentDescription = "Force stop the agent" },
+                            .semantics { contentDescription = copy("Force stop the agent") },
                     ) {
                         if (snapshot.isForceStopping) {
                             CircularProgressIndicator(
@@ -354,7 +356,7 @@ fun ThreadStatusSheet(
                             )
                         }
                         Text(
-                            text = if (snapshot.isForceStopping) "Force stopping..." else "Force stop",
+                            text = copy(if (snapshot.isForceStopping) "Force stopping..." else "Force stop"),
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                         )
                     }
@@ -395,6 +397,8 @@ private fun StatusDispatchPill(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
+    val copy = threadCopy()
+    val spoken = copy("$label mid-run follow-up")
     Surface(
         onClick = onClick,
         shape = CircleShape,
@@ -404,12 +408,12 @@ private fun StatusDispatchPill(
             .heightIn(min = GoatTokens.MinTouchTarget)
             .semantics {
                 selected = isSelected
-                contentDescription = "$label mid-run follow-up"
+                contentDescription = spoken
             },
     ) {
         Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 16.dp)) {
             Text(
-                text = label,
+                text = copy(label),
                 style = MaterialTheme.typography.labelLarge.copy(
                     fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                 ),
@@ -537,6 +541,9 @@ internal fun assembleThreadUiState(
     runStopPhase: ThreadRunStopPhase,
     isForceStopping: Boolean,
     feedbackMessage: String?,
+    hostCanPromote: Boolean? = null,
+    /** The message [feedbackMessage] says is waiting. Its own row says so too, once it is there. */
+    queuedNoticeFor: String? = null,
 ): ThreadUiState {
     val isStreaming = liveSnapshot?.isStreaming ?: false
     val isOffline = liveSnapshot?.isOffline ?: (effectiveSnapshot != null)
@@ -547,6 +554,7 @@ internal fun assembleThreadUiState(
         activeRunId = runBoundaries.lastOrNull { it.finishedAtEpochMs == null }?.runId,
         itemsNewestFirst = items,
         modelOverrideRunIds = ThreadLogFactsStore.modelOverrideRunsFor(HostScopedThreadId.parse(threadId).threadId),
+        hostCanPromote = hostCanPromote.takeIf { isStreaming },
     )
     val effectiveSelection = effectiveSnapshot?.composerSelection ?: ComposerSelection()
     val localCommand = resolveComposerSendIntercept(
@@ -596,7 +604,7 @@ internal fun assembleThreadUiState(
         sendPresentation = sendPresentation,
         runStopPhase = if (isStreaming) runStopPhase else ThreadRunStopPhase.NONE,
         isForceStopping = isForceStopping,
-        feedbackMessage = feedbackMessage,
+        feedbackMessage = feedbackMessage.takeUnless { queuedNoticeFor != null && outbox.any { it.id == queuedNoticeFor } },
         hasSnapshot = effectiveSnapshot != null,
         hasPendingApproval = effectiveSnapshot?.openApprovals()?.isNotEmpty() == true,
         localWorkspaceAvailable = threadLocalWorkspaceAvailable(effectiveSnapshot),

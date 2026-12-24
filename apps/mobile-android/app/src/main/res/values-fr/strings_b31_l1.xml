@@ -1,0 +1,174 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b31_bot_new_name">Nouveau bot</string>
+    <plurals name="b31_work_read">
+        <item quantity="one">%1$d fichier lu</item>
+        <item quantity="other">%1$d fichiers lus</item>
+    </plurals>
+    <plurals name="b31_work_list">
+        <item quantity="one">fichiers listés %1$d fois</item>
+        <item quantity="other">fichiers listés %1$d fois</item>
+    </plurals>
+    <plurals name="b31_work_edit">
+        <item quantity="one">%1$d fichier modifié</item>
+        <item quantity="other">%1$d fichiers modifiés</item>
+    </plurals>
+    <plurals name="b31_work_command">
+        <item quantity="one">%1$d commande exécutée</item>
+        <item quantity="other">%1$d commandes exécutées</item>
+    </plurals>
+    <plurals name="b31_work_thread">
+        <item quantity="one">%1$d fil créé</item>
+        <item quantity="other">%1$d fils créés</item>
+    </plurals>
+    <plurals name="b31_work_device">
+        <item quantity="one">appareil utilisé %1$d fois</item>
+        <item quantity="other">appareil utilisé %1$d fois</item>
+    </plurals>
+    <plurals name="b31_work_browser">
+        <item quantity="one">navigateur utilisé %1$d fois</item>
+        <item quantity="other">navigateur utilisé %1$d fois</item>
+    </plurals>
+    <plurals name="b31_work_web">
+        <item quantity="one">%1$d recherche sur le Web</item>
+        <item quantity="other">%1$d recherches sur le Web</item>
+    </plurals>
+    <plurals name="b31_work_code">
+        <item quantity="one">%1$d recherche dans le code</item>
+        <item quantity="other">%1$d recherches dans le code</item>
+    </plurals>
+    <plurals name="b31_work_tool">
+        <item quantity="one">%1$d outil utilisé</item>
+        <item quantity="other">%1$d outils utilisés</item>
+    </plurals>
+    <plurals name="b31_work_update">
+        <item quantity="one">%1$d mise à jour reçue</item>
+        <item quantity="other">%1$d mises à jour reçues</item>
+    </plurals>
+    <plurals name="b31_work_other">
+        <item quantity="one">%1$d autre action</item>
+        <item quantity="other">%1$d autres actions</item>
+    </plurals>
+    <string-array name="b31_thread_text">
+        <item>A travaillé pendant {0}</item>
+        <item>A travaillé</item>
+        <item>Vous avez arrêté après {0}</item>
+        <item>Vous avez arrêté cette réponse</item>
+        <item>A continué pendant {0}</item>
+        <item>A continué</item>
+        <item>Travail précédent</item>
+        <item>Travaille depuis {0}</item>
+        <item>En cours</item>
+        <item>Arrêté après {0}</item>
+        <item>Arrêté</item>
+        <item>Réflexion en cours</item>
+        <item>Réflexion</item>
+        <item>Réflexion (×{0#})</item>
+        <item>En attente d\'un sous-agent</item>
+        <item>En attente de {0#} sous-agents</item>
+        <item>{0*} · {1#} étape</item>
+        <item>{0*} · {1#} étapes</item>
+        <item>Rétablir</item>
+        <item>Copié</item>
+        <item>Développé</item>
+        <item>Réduit</item>
+        <item>{0#} appels d\'outils affichés</item>
+        <item>{0#} lignes ajoutées, {1#} supprimées</item>
+        <item>échec de l\'appel d\'outil</item>
+        <item>État de la session</item>
+        <item>Fermer l\'état</item>
+        <item>Modèle</item>
+        <item>Machine</item>
+        <item>Espace de travail</item>
+        <item>Contexte</item>
+        <item>{0} (hors ligne)</item>
+        <item>Hors ligne</item>
+        <item>Hôte connecté</item>
+        <item>Modèle par défaut</item>
+        <item>Espace de travail local</item>
+        <item>Aucun espace de travail</item>
+        <item>Tour en cours</item>
+        <item>{0#} en attente</item>
+        <item>Aucun contexte utilisé pour l\'instant</item>
+        <item>Message pendant l\'exécution</item>
+        <item>{0*}, message pendant l\'exécution</item>
+        <item>Réorienter</item>
+        <item>Mettre en file</item>
+        <item>Ne répond pas à l\'arrêt</item>
+        <item>Forcer l\'arrêt</item>
+        <item>Arrêt forcé en cours…</item>
+        <item>Forcer l\'arrêt de l\'agent</item>
+        <item>Un tour est retenu</item>
+        <item>Un tour est retenu après le redémarrage</item>
+        <item>Reprendre</item>
+        <item>Arrêter le tour retenu</item>
+        <item>Modifier le message en attente</item>
+        <item>Enregistrer</item>
+        <item>Annuler</item>
+        <item>Réorienter maintenant</item>
+        <item>Monter</item>
+        <item>Descendre</item>
+        <item>Retirer le message en attente</item>
+        <item>Pièces jointes</item>
+        <item>Message en attente</item>
+        <item>Aller à la fin</item>
+        <item>{0}, va au plus récent</item>
+        <item>Envoyer le message</item>
+        <item>Ajouter au message</item>
+        <item>Arrêter le tour en cours de {0}</item>
+        <item>Arrêt du tour en cours de {0}</item>
+        <item>Nouvelle discussion</item>
+        <item>Rouvrir la discussion fermée</item>
+        <item>Ouvre l\'accueil de {0}</item>
+        <item>Changer de modèle</item>
+        <item>Afficher l\'état de la session</item>
+        <item>Ouvrir le tableau</item>
+        <item>Passer en mode plan</item>
+        <item>Passer en mode par défaut</item>
+        <item>Poser une question à part</item>
+        <item>Identique à /side</item>
+        <item>Dupliquer ce fil</item>
+        <item>Effacer le contexte et démarrer une nouvelle session</item>
+        <item>Changer le modèle du bot</item>
+        <item>Parcourir les compétences disponibles</item>
+        <item>Mentionner une application ouverte</item>
+        <item>Rechercher des fichiers et dossiers dans cet espace de travail</item>
+        <item>Faire référence à un autre fil</item>
+        <item>Voir et utiliser les apps de l\'ordinateur connecté pendant ce tour</item>
+        <item>Utiliser le navigateur intégré pendant ce tour</item>
+        <item>Voir et utiliser un appareil ou simulateur connecté pendant ce tour</item>
+        <item>Compétence intégrée</item>
+        <item>Cet hôte ne prend pas en charge l\'utilisation de l\'ordinateur.</item>
+        <item>L\'utilisation de l\'ordinateur est désactivée sur cet hôte.</item>
+        <item>Autorisations requises dans Réglages &gt; Ordinateur.</item>
+        <item>Bot</item>
+        <item>Fil</item>
+        <item>Fil · {0}</item>
+        <item>Fermer les suggestions</item>
+        <item>Compétences</item>
+        <item>Apps</item>
+        <item>Fichiers</item>
+        <item>Fils</item>
+        <item>Ordinateur</item>
+        <item>Navigateur</item>
+        <item>Téléphone</item>
+        <item>Recherche de fichiers…</item>
+        <item>Chargement…</item>
+        <item>Aucune pull request correspondante.</item>
+        <item>Aucune pull request ne correspond à « #{0} ».</item>
+        <item>Aucune mention correspondante.</item>
+        <item>Aucune mention ne correspond à « @{0} ».</item>
+        <item>Aucune compétence trouvée.</item>
+        <item>Aucune compétence ne correspond à « ${0} ».</item>
+        <item>Aucune commande correspondante.</item>
+        <item>Aucune commande ni compétence ne correspond à « /{0} ».</item>
+        <item>{0#} nouveau message</item>
+        <item>{0#} nouveaux messages</item>
+        <item>Nouveaux</item>
+        <item>Retenu</item>
+        <item>Retenir</item>
+        <item>{0}, va au premier</item>
+        <item>Masquer l\'avis de nouveaux messages</item>
+        <item>Nouveaux messages</item>
+    </string-array>
+</resources>

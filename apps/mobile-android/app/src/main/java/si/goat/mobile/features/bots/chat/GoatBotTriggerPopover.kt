@@ -1,6 +1,7 @@
 package si.goat.mobile.features.bots.chat
 
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.l10n.threadCopy
 import si.goat.mobile.features.threads.detail.ComposerContextWireCodec
 import si.goat.mobile.features.threads.detail.CrossThreadBot
 import si.goat.mobile.features.threads.detail.CrossThreadBotFace
@@ -75,6 +76,8 @@ internal fun GoatBotTriggerPopover(
 ) {
     if (sections.isEmpty()) return
     val colors = GoatTheme.colors
+    val copy = threadCopy()
+    val dismiss = copy("Dismiss suggestions")
     val shape = RoundedCornerShape(16.dp)
     val shadowAlpha = if (colors.isDark) GoatComposerStyle.ShadowAlphaDark else GoatComposerStyle.ShadowAlphaLight
     val shadowRadius = if (colors.isDark) GoatComposerStyle.ShadowRadiusDark else GoatComposerStyle.ShadowRadiusLight
@@ -124,7 +127,7 @@ internal fun GoatBotTriggerPopover(
                                 .size(GoatTokens.MinTouchTarget)
                                 .clip(CircleShape)
                                 .clickable(role = Role.Button, onClick = onDismiss)
-                                .semantics { contentDescription = "Dismiss suggestions" },
+                                .semantics { contentDescription = dismiss },
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -165,7 +168,7 @@ internal fun GoatBotTriggerPopover(
                         )
                         if (row.description.isNotBlank()) {
                             Text(
-                                text = row.description,
+                                text = if (row.kind == GoatBotSuggestionKind.THREAD) copy(row.description) else copy.message(row.description),
                                 color = colors.foregroundMuted,
                                 fontSize = 12.sp,
                                 maxLines = 1,

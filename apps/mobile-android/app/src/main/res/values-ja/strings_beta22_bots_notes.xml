@@ -58,7 +58,6 @@
     <string name="b22_bot_stop_silent">%1$s が応答しません。ボットはまだ作業中かもしれません。</string>
     <string name="b22_bot_stop_again">もう一度停止</string>
     <string name="b22_bot_queued_waiting">このターンの終了待ち: %1$d 件</string>
-    <string name="b22_bot_unsent_waiting">未送信のメッセージ: %1$d 件。コンピュータが戻ると送信されます。</string>
     <string name="b22_bot_no_other_work">ほかの作業はありません。</string>
     <string name="b22_bot_suggest_hide">提案を隠す: %1$s</string>
 </resources>

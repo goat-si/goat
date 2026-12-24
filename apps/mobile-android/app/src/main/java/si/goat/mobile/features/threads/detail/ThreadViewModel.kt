@@ -207,6 +207,7 @@ class ThreadViewModel(
             hasBoard = chromeState.hasBoard, followUpBehavior = chromeState.followUpBehavior,
             runStopPhase = activeStopPhase, isForceStopping = chromeState.isForceStopping,
             feedbackMessage = chromeState.feedbackMessage?.let(::plain),
+            hostCanPromote = chromeState.card.canPromoteToSteer, queuedNoticeFor = chromeState.queuedNoticeFor?.takeIf { it.second == chromeState.feedbackMessage }?.first,
         ).copy(
             promptSuggestion = projection.promptSuggestion,
             promptSuggestionEnvironmentId = projection.resolvedEnvironmentId,
@@ -758,7 +759,7 @@ class ThreadViewModel(
     private fun showSendResult(result: CoreActionResult, message: String?) {
         queuedNoticeJob?.cancel()
         val shown = if (result is CoreActionResult.QueuedOffline) result.message.takeIf(OutboxCopy::saysSaved) ?: say(ThreadNotice.QUEUED) else message
-        chrome.update { it.copy(feedbackMessage = shown) }
+        chrome.update { it.copy(feedbackMessage = shown, queuedNoticeFor = (result as? CoreActionResult.QueuedOffline)?.outboxId?.let { id -> id to shown.orEmpty() }) }
         if (result is CoreActionResult.QueuedOffline) queuedNoticeJob = scope.launch {
             threadFlow.awaitOutboxSettled(result.outboxId)
             chrome.update { if (it.feedbackMessage == shown) it.copy(feedbackMessage = null) else it }

@@ -1,0 +1,162 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b31_bot_new_name">新机器人</string>
+    <plurals name="b31_work_read">
+        <item quantity="other">读取了 %1$d 个文件</item>
+    </plurals>
+    <plurals name="b31_work_list">
+        <item quantity="other">列出文件 %1$d 次</item>
+    </plurals>
+    <plurals name="b31_work_edit">
+        <item quantity="other">更改了 %1$d 个文件</item>
+    </plurals>
+    <plurals name="b31_work_command">
+        <item quantity="other">运行了 %1$d 条命令</item>
+    </plurals>
+    <plurals name="b31_work_thread">
+        <item quantity="other">创建了 %1$d 个线程</item>
+    </plurals>
+    <plurals name="b31_work_device">
+        <item quantity="other">操控设备 %1$d 次</item>
+    </plurals>
+    <plurals name="b31_work_browser">
+        <item quantity="other">使用浏览器 %1$d 次</item>
+    </plurals>
+    <plurals name="b31_work_web">
+        <item quantity="other">搜索网页 %1$d 次</item>
+    </plurals>
+    <plurals name="b31_work_code">
+        <item quantity="other">搜索代码 %1$d 次</item>
+    </plurals>
+    <plurals name="b31_work_tool">
+        <item quantity="other">使用了 %1$d 个工具</item>
+    </plurals>
+    <plurals name="b31_work_update">
+        <item quantity="other">收到 %1$d 条更新</item>
+    </plurals>
+    <plurals name="b31_work_other">
+        <item quantity="other">其他操作 %1$d 项</item>
+    </plurals>
+    <string-array name="b31_thread_text">
+        <item>已工作 {0}</item>
+        <item>已完成工作</item>
+        <item>你在 {0} 后停止</item>
+        <item>你停止了此回复</item>
+        <item>继续工作 {0}</item>
+        <item>已继续</item>
+        <item>较早的工作</item>
+        <item>正在工作 {0}</item>
+        <item>正在工作</item>
+        <item>{0} 后停止</item>
+        <item>已停止</item>
+        <item>正在思考</item>
+        <item>已思考</item>
+        <item>已思考 (×{0#})</item>
+        <item>正在等待子智能体</item>
+        <item>正在等待 {0#} 个子智能体</item>
+        <item>{0*} · {1#} 个步骤</item>
+        <item>{0*} · {1#} 个步骤</item>
+        <item>还原</item>
+        <item>已复制</item>
+        <item>已展开</item>
+        <item>已折叠</item>
+        <item>正在显示 {0#} 次工具调用</item>
+        <item>新增 {0#} 行，删除 {1#} 行</item>
+        <item>工具调用失败</item>
+        <item>会话状态</item>
+        <item>关闭状态</item>
+        <item>模型</item>
+        <item>机器</item>
+        <item>工作区</item>
+        <item>上下文</item>
+        <item>{0}（离线）</item>
+        <item>离线</item>
+        <item>已连接的主机</item>
+        <item>默认模型</item>
+        <item>本地工作区</item>
+        <item>无工作区</item>
+        <item>回合进行中</item>
+        <item>{0#} 条排队中</item>
+        <item>尚无上下文用量</item>
+        <item>运行中的后续消息</item>
+        <item>{0*}，运行中的后续消息</item>
+        <item>调整方向</item>
+        <item>加入队列</item>
+        <item>未响应停止</item>
+        <item>强制停止</item>
+        <item>正在强制停止…</item>
+        <item>强制停止智能体</item>
+        <item>有挂起的回合</item>
+        <item>重启后有挂起的回合</item>
+        <item>恢复</item>
+        <item>停止挂起的回合</item>
+        <item>编辑排队的消息</item>
+        <item>保存</item>
+        <item>取消</item>
+        <item>立即调整方向</item>
+        <item>上移</item>
+        <item>下移</item>
+        <item>移除排队的消息</item>
+        <item>附件</item>
+        <item>排队的消息</item>
+        <item>滚动到底部</item>
+        <item>{0}，滚动到最新消息</item>
+        <item>发送消息</item>
+        <item>添加到消息</item>
+        <item>停止 {0} 当前的回合</item>
+        <item>正在停止 {0} 当前的回合</item>
+        <item>新聊天</item>
+        <item>重新打开已关闭的聊天</item>
+        <item>打开 {0} 的主页</item>
+        <item>切换模型</item>
+        <item>显示会话状态</item>
+        <item>打开看板</item>
+        <item>切换到计划模式</item>
+        <item>切换到默认模式</item>
+        <item>提一个旁支问题</item>
+        <item>与 /side 相同</item>
+        <item>分叉此线程</item>
+        <item>清除上下文并开始新会话</item>
+        <item>切换机器人的模型</item>
+        <item>浏览可用技能</item>
+        <item>提及正在运行的应用</item>
+        <item>搜索此工作区中的文件和文件夹</item>
+        <item>引用另一个对话线程</item>
+        <item>在本回合中查看并操作所连接电脑上的应用</item>
+        <item>在本回合中使用内置浏览器</item>
+        <item>在本回合中查看并操作所连接的设备或模拟器</item>
+        <item>内置技能</item>
+        <item>此主机不支持电脑操控。</item>
+        <item>此主机已停用电脑操控。</item>
+        <item>需要在“设置 &gt; 电脑”中授予电脑操控权限。</item>
+        <item>机器人</item>
+        <item>线程</item>
+        <item>线程 · {0}</item>
+        <item>关闭建议</item>
+        <item>技能</item>
+        <item>应用</item>
+        <item>文件</item>
+        <item>线程</item>
+        <item>电脑</item>
+        <item>浏览器</item>
+        <item>手机</item>
+        <item>正在搜索文件…</item>
+        <item>正在加载…</item>
+        <item>没有匹配的拉取请求。</item>
+        <item>没有与“#{0}”匹配的拉取请求。</item>
+        <item>没有匹配的提及。</item>
+        <item>没有与“@{0}”匹配的提及。</item>
+        <item>未找到技能。</item>
+        <item>没有与“${0}”匹配的技能。</item>
+        <item>没有匹配的命令。</item>
+        <item>没有与“/{0}”匹配的命令或技能。</item>
+        <item>{0#} 条新消息</item>
+        <item>{0#} 条新消息</item>
+        <item>新消息</item>
+        <item>已挂起</item>
+        <item>挂起</item>
+        <item>{0}，滚动到第一条</item>
+        <item>隐藏新消息提示</item>
+        <item>新消息</item>
+    </string-array>
+</resources>

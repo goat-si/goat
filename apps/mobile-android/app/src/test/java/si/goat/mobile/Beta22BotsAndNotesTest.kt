@@ -63,6 +63,7 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.bots.chat.GoatBotChatScreen
+import si.goat.mobile.features.bots.chat.GoatBotChatRow
 import si.goat.mobile.features.bots.chat.GoatBotDelivery
 import si.goat.mobile.features.bots.chat.GoatBotEntry
 import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
@@ -690,7 +691,8 @@ class Beta22BotsAndNotesTest {
         assertEquals("", viewModel.uiState.value.composerText)
         val row = viewModel.uiState.value.snapshot!!.entries.filterIsInstance<GoatBotEntry.User>().single()
         assertEquals(GoatBotDelivery.QUEUED, row.delivery)
-        assertTrue(shows("Unsent messages: 1"))
+        assertTrue("Its row says that it waits", viewModel.uiState.value.rows.filterIsInstance<GoatBotChatRow.Item>().single().showReceipt)
+        assertFalse("Nothing says it a second time", shows("Unsent messages"))
         // The app dies. Only the native outbox is left, and the next process reads it.
         controller!!.pause().stop().destroy()
         controller = null

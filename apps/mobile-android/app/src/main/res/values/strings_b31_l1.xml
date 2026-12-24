@@ -1,0 +1,298 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Work summaries of a thread. Their parts are joined with commas (ThreadWorkCopy.kt). -->
+    <string name="b31_bot_new_name">New bot</string>
+    <plurals name="b31_work_read">
+        <item quantity="one">%1$d file read</item>
+        <item quantity="other">%1$d files read</item>
+    </plurals>
+    <plurals name="b31_work_list">
+        <item quantity="one">files listed %1$d time</item>
+        <item quantity="other">files listed %1$d times</item>
+    </plurals>
+    <plurals name="b31_work_edit">
+        <item quantity="one">%1$d file changed</item>
+        <item quantity="other">%1$d files changed</item>
+    </plurals>
+    <plurals name="b31_work_command">
+        <item quantity="one">%1$d command run</item>
+        <item quantity="other">%1$d commands run</item>
+    </plurals>
+    <plurals name="b31_work_thread">
+        <item quantity="one">%1$d thread created</item>
+        <item quantity="other">%1$d threads created</item>
+    </plurals>
+    <plurals name="b31_work_device">
+        <item quantity="one">device used %1$d time</item>
+        <item quantity="other">device used %1$d times</item>
+    </plurals>
+    <plurals name="b31_work_browser">
+        <item quantity="one">browser used %1$d time</item>
+        <item quantity="other">browser used %1$d times</item>
+    </plurals>
+    <plurals name="b31_work_web">
+        <item quantity="one">web searched %1$d time</item>
+        <item quantity="other">web searched %1$d times</item>
+    </plurals>
+    <plurals name="b31_work_code">
+        <item quantity="one">code searched %1$d time</item>
+        <item quantity="other">code searched %1$d times</item>
+    </plurals>
+    <plurals name="b31_work_tool">
+        <item quantity="one">%1$d tool used</item>
+        <item quantity="other">%1$d tools used</item>
+    </plurals>
+    <plurals name="b31_work_update">
+        <item quantity="one">%1$d update received</item>
+        <item quantity="other">%1$d updates received</item>
+    </plurals>
+    <plurals name="b31_work_other">
+        <item quantity="one">%1$d other action</item>
+        <item quantity="other">%1$d other actions</item>
+    </plurals>
+    <!-- English copy that the logic of threads, queues and composer menus writes, and below it the same lines in this language (CopyTranslator.threads). -->
+    <string-array name="b31_thread_source" translatable="false">
+        <item>Worked for {0}</item>
+        <item>Worked</item>
+        <item>You stopped after {0}</item>
+        <item>You stopped this response</item>
+        <item>Continued for {0}</item>
+        <item>Continued</item>
+        <item>Earlier work</item>
+        <item>Working for {0}</item>
+        <item>Working</item>
+        <item>Stopped after {0}</item>
+        <item>Stopped</item>
+        <item>Thinking</item>
+        <item>Thought</item>
+        <item>Thought (×{0#})</item>
+        <item>Waiting on a subagent</item>
+        <item>Waiting on {0#} subagents</item>
+        <item>{0*} · {1#} step</item>
+        <item>{0*} · {1#} steps</item>
+        <item>Revert</item>
+        <item>Copied</item>
+        <item>Expanded</item>
+        <item>Collapsed</item>
+        <item>Showing {0#} tool calls</item>
+        <item>{0#} lines added, {1#} removed</item>
+        <item>tool call failed</item>
+        <item>Session status</item>
+        <item>Dismiss status</item>
+        <item>Model</item>
+        <item>Machine</item>
+        <item>Workspace</item>
+        <item>Context</item>
+        <item>{0} (offline)</item>
+        <item>Offline</item>
+        <item>Connected host</item>
+        <item>Default model</item>
+        <item>Local workspace</item>
+        <item>No workspace</item>
+        <item>Active turn</item>
+        <item>{0#} queued</item>
+        <item>No context usage yet</item>
+        <item>Mid-run follow-up</item>
+        <item>{0*} mid-run follow-up</item>
+        <item>Steer</item>
+        <item>Queue</item>
+        <item>Not responding to Stop</item>
+        <item>Force stop</item>
+        <item>Force stopping...</item>
+        <item>Force stop the agent</item>
+        <item>Held turn active</item>
+        <item>Held turn active after restart</item>
+        <item>Resume</item>
+        <item>Stop held turn</item>
+        <item>Edit queued message</item>
+        <item>Save</item>
+        <item>Cancel</item>
+        <item>Steer now</item>
+        <item>Move up</item>
+        <item>Move down</item>
+        <item>Remove queued message</item>
+        <item>Attachments</item>
+        <item>Queued message</item>
+        <item>Scroll to end</item>
+        <item>{0}, scrolls to the newest</item>
+        <item>Send message</item>
+        <item>Add to message</item>
+        <item>Stop {0}\'s current turn</item>
+        <item>Stopping {0}\'s current turn</item>
+        <item>New chat</item>
+        <item>Reopen closed chat</item>
+        <item>Opens {0}\'s home</item>
+        <item>Switch model</item>
+        <item>Show session status</item>
+        <item>Open the board</item>
+        <item>Switch to plan mode</item>
+        <item>Switch to default mode</item>
+        <item>Ask a side question</item>
+        <item>Same as /side</item>
+        <item>Fork this thread</item>
+        <item>Clear context and start a fresh session</item>
+        <item>Switch the bot\'s model</item>
+        <item>Browse available skills</item>
+        <item>Mention a running application</item>
+        <item>Search files and folders in this workspace</item>
+        <item>Reference another conversation thread</item>
+        <item>See and operate apps on the connected computer for this turn</item>
+        <item>Use the built-in browser for this turn</item>
+        <item>See and operate a connected device or simulator for this turn</item>
+        <item>Built-in skill</item>
+        <item>Computer use is not supported on this host.</item>
+        <item>Computer use is disabled on this host.</item>
+        <item>Computer use permissions required in Settings &gt; Computer.</item>
+        <item>Bot</item>
+        <item>Thread</item>
+        <item>Thread · {0}</item>
+        <item>Dismiss suggestions</item>
+        <item>Skills</item>
+        <item>Apps</item>
+        <item>Files</item>
+        <item>Threads</item>
+        <item>Computer</item>
+        <item>Browser</item>
+        <item>Phone</item>
+        <item>Searching files…</item>
+        <item>Loading…</item>
+        <item>No matching pull requests.</item>
+        <item>No pull requests matching \"#{0}\".</item>
+        <item>No matching mentions.</item>
+        <item>No matching mentions for \"@{0}\".</item>
+        <item>No skills found.</item>
+        <item>No skills matching \"${0}\".</item>
+        <item>No matching commands.</item>
+        <item>No command or skill matching \"/{0}\".</item>
+        <item>{0#} new message</item>
+        <item>{0#} new messages</item>
+        <item>New</item>
+        <item>Held</item>
+        <item>Hold</item>
+        <item>{0}, scrolls to the first</item>
+        <item>Hide new messages</item>
+        <item>New messages</item>
+    </string-array>
+    <string-array name="b31_thread_text">
+        <item>Worked for {0}</item>
+        <item>Worked</item>
+        <item>You stopped after {0}</item>
+        <item>You stopped this response</item>
+        <item>Continued for {0}</item>
+        <item>Continued</item>
+        <item>Earlier work</item>
+        <item>Working for {0}</item>
+        <item>Working</item>
+        <item>Stopped after {0}</item>
+        <item>Stopped</item>
+        <item>Thinking</item>
+        <item>Thought</item>
+        <item>Thought (×{0#})</item>
+        <item>Waiting on a subagent</item>
+        <item>Waiting on {0#} subagents</item>
+        <item>{0*} · {1#} step</item>
+        <item>{0*} · {1#} steps</item>
+        <item>Revert</item>
+        <item>Copied</item>
+        <item>Expanded</item>
+        <item>Collapsed</item>
+        <item>Showing {0#} tool calls</item>
+        <item>{0#} lines added, {1#} removed</item>
+        <item>tool call failed</item>
+        <item>Session status</item>
+        <item>Dismiss status</item>
+        <item>Model</item>
+        <item>Machine</item>
+        <item>Workspace</item>
+        <item>Context</item>
+        <item>{0} (offline)</item>
+        <item>Offline</item>
+        <item>Connected host</item>
+        <item>Default model</item>
+        <item>Local workspace</item>
+        <item>No workspace</item>
+        <item>Active turn</item>
+        <item>{0#} queued</item>
+        <item>No context usage yet</item>
+        <item>Mid-run follow-up</item>
+        <item>{0*} mid-run follow-up</item>
+        <item>Steer</item>
+        <item>Queue</item>
+        <item>Not responding to Stop</item>
+        <item>Force stop</item>
+        <item>Force stopping...</item>
+        <item>Force stop the agent</item>
+        <item>Held turn active</item>
+        <item>Held turn active after restart</item>
+        <item>Resume</item>
+        <item>Stop held turn</item>
+        <item>Edit queued message</item>
+        <item>Save</item>
+        <item>Cancel</item>
+        <item>Steer now</item>
+        <item>Move up</item>
+        <item>Move down</item>
+        <item>Remove queued message</item>
+        <item>Attachments</item>
+        <item>Queued message</item>
+        <item>Scroll to end</item>
+        <item>{0}, scrolls to the newest</item>
+        <item>Send message</item>
+        <item>Add to message</item>
+        <item>Stop {0}\'s current turn</item>
+        <item>Stopping {0}\'s current turn</item>
+        <item>New chat</item>
+        <item>Reopen closed chat</item>
+        <item>Opens {0}\'s home</item>
+        <item>Switch model</item>
+        <item>Show session status</item>
+        <item>Open the board</item>
+        <item>Switch to plan mode</item>
+        <item>Switch to default mode</item>
+        <item>Ask a side question</item>
+        <item>Same as /side</item>
+        <item>Fork this thread</item>
+        <item>Clear context and start a fresh session</item>
+        <item>Switch the bot\'s model</item>
+        <item>Browse available skills</item>
+        <item>Mention a running application</item>
+        <item>Search files and folders in this workspace</item>
+        <item>Reference another conversation thread</item>
+        <item>See and operate apps on the connected computer for this turn</item>
+        <item>Use the built-in browser for this turn</item>
+        <item>See and operate a connected device or simulator for this turn</item>
+        <item>Built-in skill</item>
+        <item>Computer use is not supported on this host.</item>
+        <item>Computer use is disabled on this host.</item>
+        <item>Computer use permissions required in Settings &gt; Computer.</item>
+        <item>Bot</item>
+        <item>Thread</item>
+        <item>Thread · {0}</item>
+        <item>Dismiss suggestions</item>
+        <item>Skills</item>
+        <item>Apps</item>
+        <item>Files</item>
+        <item>Threads</item>
+        <item>Computer</item>
+        <item>Browser</item>
+        <item>Phone</item>
+        <item>Searching files…</item>
+        <item>Loading…</item>
+        <item>No matching pull requests.</item>
+        <item>No pull requests matching \"#{0}\".</item>
+        <item>No matching mentions.</item>
+        <item>No matching mentions for \"@{0}\".</item>
+        <item>No skills found.</item>
+        <item>No skills matching \"${0}\".</item>
+        <item>No matching commands.</item>
+        <item>No command or skill matching \"/{0}\".</item>
+        <item>{0#} new message</item>
+        <item>{0#} new messages</item>
+        <item>New</item>
+        <item>Held</item>
+        <item>Hold</item>
+        <item>{0}, scrolls to the first</item>
+        <item>Hide new messages</item>
+        <item>New messages</item>
+    </string-array>
+</resources>
