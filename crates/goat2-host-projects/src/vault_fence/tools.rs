@@ -16,7 +16,7 @@
 //! Limit: what a program that `credential_process` names loads itself.
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 

@@ -63,6 +63,7 @@ const CHOOSERS: &[&str] = &[
     "asdf",
     "proto-shim",
     "proto",
+    "vp",
 ];
 /// Folders of the system, for a `PATH` on which no other folder is left.
 const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
@@ -654,7 +655,8 @@ impl Programs {
         Ok(Inspected { start, parts })
     }
 
-    /// The nearest folder with a `package.json`, or the script's own folder.
+    /// The outermost `node_modules` around a script, because its interpreter looks for modules in all of them. Otherwise the
+    /// nearest folder with a `package.json`, or the script's own folder.
     fn package_folder<'a>(&self, real: &'a Path) -> &'a Path {
         let holds_home = |dir: &Path| {
             self.env
@@ -662,8 +664,10 @@ impl Programs {
                 .as_ref()
                 .is_some_and(|home| home.starts_with(dir))
         };
-        (real.ancestors().skip(1).take_while(|dir| !holds_home(dir)))
-            .find(|dir| dir.join("package.json").is_file())
+        let above = || real.ancestors().skip(1).take_while(|dir| !holds_home(dir));
+        let is_modules = |dir: &&Path| dir.file_name().is_some_and(|name| name == "node_modules");
+        (above().filter(is_modules).last())
+            .or_else(|| above().find(|dir| dir.join("package.json").is_file()))
             .or_else(|| real.parent())
             .unwrap_or(real)
     }
@@ -856,7 +860,13 @@ pub(super) fn real_file(program: &Path) -> Result<PathBuf, ProgramRefusal> {
         .map_err(|error| unusable(program, &error))?
         .real;
     let is_chooser = |name: &OsStr| CHOOSERS.iter().any(|chooser| name == *chooser);
-    if real.file_name().is_some_and(is_chooser) {
+    // An interpreter keeps its name, also with a version after it.
+    let asked = program.file_name().and_then(OsStr::to_str);
+    let interpreter = asked.filter(|name| INTERPRETERS.contains(name));
+    let is_another = |name: &OsStr| {
+        interpreter.is_some_and(|interpreter| !name.to_string_lossy().starts_with(interpreter))
+    };
+    if (real.file_name()).is_some_and(|name| is_chooser(name) || is_another(name)) {
         return Err(cannot_protect(
             program,
             "it belongs to a version manager, which chooses another program",

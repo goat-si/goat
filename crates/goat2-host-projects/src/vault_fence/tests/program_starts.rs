@@ -527,3 +527,43 @@ fn a_shim_of_a_version_manager_is_refused() {
         assert!(refused.to_string().contains("version manager"), "{refused}");
     }
 }
+/// A version manager that nobody put on the list. An interpreter keeps its name wherever it really lies.
+#[test]
+fn an_interpreter_that_leads_to_a_program_with_another_name_is_refused() {
+    let host = Host::new();
+    file(&host.home.join("tool/bin/unknown-manager"), "native");
+    let shims = host.home.join("tool/shims");
+    link(
+        &shims.join("node"),
+        &host.home.join("tool/bin/unknown-manager"),
+    );
+    file(&host.home.join("python/bin/python3.13"), "native");
+    link(
+        &shims.join("python3"),
+        &host.home.join("python/bin/python3.13"),
+    );
+    let path = host.path(&["tool/shims"]);
+    let fence = on(&host, &path);
+    let start = |name: &str| fence.unfenced_start(Path::new(name), &[], Some(&path));
+    let refused = start("node").unwrap_err();
+    assert!(refused.to_string().contains("version manager"), "{refused}");
+    start("python3").unwrap();
+}
+
+/// Node and bun look for a module in every folder of that name above the package.
+#[test]
+fn the_modules_beside_a_package_cannot_be_changed() {
+    let host = Host::new();
+    let modules = host.home.join("global/node_modules");
+    let package = modules.join("@provider/cli");
+    file(&package.join("package.json"), "{}");
+    file(&package.join("cli.js"), "#!/usr/bin/env node\n");
+    file(&modules.join("helper/index.js"), "native");
+    file(&host.home.join("node/bin/node"), "native");
+    link(&host.home.join("bin/claude"), &package.join("cli.js"));
+    let fence = on(&host, &host.path(&["bin", "node/bin"]));
+    let plan = policy_of(&fence, &session("t1")).plan().unwrap();
+    assert!(plan.protects(&package.join("cli.js")));
+    assert!(plan.protects(&modules.join("helper/index.js")));
+    assert!(plan.protects(&modules.join("planted/index.js")));
+}
