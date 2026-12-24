@@ -6,7 +6,9 @@ import type { El } from "../parts.tsx";
 // @paper-parts-body
 // @paper-parts-segment 0
 /** 2R-1 0 */
-export function Frame({ top, rail, sidebar, main }: { top: ReactNode; rail: ReactNode; sidebar: ReactNode; main: ReactNode }) {
+export function Frame({ top, rail, sidebar, main, floor = 'well' }: { top: ReactNode; rail: ReactNode; sidebar: ReactNode; main: ReactNode;
+  /** 'page' is the floor of a page made of cards (DESIGN.md §2.1 --surface-page). The page itself paints no background. */
+  floor?: 'well' | 'page' }) {
   return (
     <div data-frame="" style={{ backgroundColor: 'var(--surface-shell)', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', fontSize: '12px', fontSynthesis: 'none', lineHeight: '16px', MozOsxFontSmoothing: 'grayscale', overflow: 'clip', overflowWrap: 'anywhere', WebkitFontSmoothing: 'antialiased' }}>
       <div style={{ backgroundColor: 'var(--surface-shell)', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: 0, height: '100%', minHeight: '0px', overflow: 'clip', position: 'relative', width: '100%' }}>
@@ -15,7 +17,7 @@ export function Frame({ top, rail, sidebar, main }: { top: ReactNode; rail: Reac
           {rail}
           <div data-card="" style={{ backgroundColor: 'var(--surface-sidebar)', borderBottomLeftRadius: 'var(--well-radius)', borderLeftColor: 'var(--shell-rim)', borderLeftStyle: 'solid', borderLeftWidth: '1px', borderTopColor: 'var(--well-rim-top)', borderTopLeftRadius: 'var(--well-radius)', borderTopStyle: 'solid', borderTopWidth: '1px', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexGrow: '1', minWidth: '0px', overflow: 'clip' }}>
             {sidebar}
-            <div data-main-well="" style={{ backgroundColor: 'var(--surface-well)', borderBottomLeftRadius: 'var(--well-radius)', borderLeftColor: 'var(--well-rim)', borderLeftStyle: 'solid', borderLeftWidth: '1px', borderTopColor: 'var(--well-rim-top)', borderTopLeftRadius: 'var(--well-radius)', borderTopStyle: 'solid', borderTopWidth: '1px', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexDirection: 'column', flexGrow: '1', margin: '0px', minHeight: '0px', minWidth: '0px', overflow: 'clip' }}>
+            <div data-main-well="" data-floor={floor} style={{ backgroundColor: floor === 'page' ? 'var(--surface-page)' : 'var(--surface-well)', borderBottomLeftRadius: 'var(--well-radius)', borderLeftColor: 'var(--well-rim)', borderLeftStyle: 'solid', borderLeftWidth: '1px', borderTopColor: 'var(--well-rim-top)', borderTopLeftRadius: 'var(--well-radius)', borderTopStyle: 'solid', borderTopWidth: '1px', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexDirection: 'column', flexGrow: '1', margin: '0px', minHeight: '0px', minWidth: '0px', overflow: 'clip' }}>
               {main}
             </div>
           </div>
@@ -671,7 +673,7 @@ export function ModelChip({ glyph, model, button }: { glyph: ReactNode; model: R
 /** 2R-1 0.0.1.1.1.0.1 */
 export function Panel({ children }: { children: ReactNode }) {
   return (
-    <div style={{ borderLeftColor: 'var(--goat2-border, #ECECEC)', borderLeftStyle: 'solid', borderLeftWidth: '1px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: '0', gap: '16px', minWidth: '0px', overflow: 'clip', paddingBlock: '18px', paddingInline: '16px', width: 'var(--goat2-bot-panel-width, 320px)' }}>
+    <div style={{ backgroundColor: 'var(--surface-page)', borderLeftColor: 'var(--goat2-border, #ECECEC)', borderLeftStyle: 'solid', borderLeftWidth: '1px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: '0', gap: '16px', minWidth: '0px', overflow: 'clip', paddingBlock: '18px', paddingInline: '16px', width: 'var(--goat2-bot-panel-width, 320px)' }}>
       {children}
     </div>
   );

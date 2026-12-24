@@ -52,6 +52,7 @@ import {
 } from "./PermissionsPage.tsx";
 import { SETTINGS_COMPUTER_USE_PATH } from "./SettingsMode.tsx";
 import { ComputerUseSetupDialog } from "./setup/ComputerUseSetupDialog.tsx";
+import { CARD_SURFACE } from "../cardSurface.ts";
 
 export { SETTINGS_COMPUTER_USE_PATH };
 
@@ -61,9 +62,7 @@ type PermissionPane = GuidePane;
 const showCopyFailure = (el: HTMLElement | null) => el?.scrollIntoView?.({ block: "nearest" });
 
 const CARD_STYLE: CSSProperties = {
-  backgroundColor: "var(--surface-well)",
-  border: "1px solid var(--border-subtle)",
-  borderRadius: 12,
+  ...CARD_SURFACE,
   padding: "18px 20px",
   display: "flex",
   flexDirection: "column",
@@ -499,7 +498,6 @@ export function ComputerUseSettingsMain({
     <div
       data-settings-page="computer-use"
       style={{
-        backgroundColor: "var(--goat2-canvas, #FFFFFF)",
         display: "flex",
         flex: "1 1 0%",
         justifyContent: "center",

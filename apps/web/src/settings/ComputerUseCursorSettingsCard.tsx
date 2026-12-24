@@ -18,6 +18,7 @@ import { syncHostAgentCursorSettings } from "../surfaces.ts";
 import { useCuaCopy, type CuaLocale } from "../surfaces.ts";
 import type { HostSettingsUpdatePatch, ScopedHostSettingsSaveOutcome } from "./scopedHostSettings.ts";
 import "./computerUseCursorCard.css";
+import { CARD_SURFACE } from "../cardSurface.ts";
 
 export type CursorSettingsFeedStatus = "loading" | "live" | "unavailable";
 
@@ -33,9 +34,7 @@ export interface ComputerUseCursorSettingsCardProps {
 }
 
 const CARD_STYLE: CSSProperties = {
-  backgroundColor: "var(--goat2-surface, #FFFFFF)",
-  border: "1px solid var(--goat2-border, #ECECEC)",
-  borderRadius: 12,
+  ...CARD_SURFACE,
   padding: "16px 18px",
   display: "flex",
   flexDirection: "column",

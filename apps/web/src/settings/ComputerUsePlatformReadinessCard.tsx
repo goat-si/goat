@@ -283,8 +283,7 @@ export function ComputerUsePlatformReadinessCard({
           <div
             role="status"
             style={{
-              backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-              border: "1px solid var(--goat2-border, #ECECEC)",
+              backgroundColor: "var(--surface-code-well)",
               borderRadius: 8,
               padding: "8px 12px",
               ...text(12, INK),
@@ -396,8 +395,7 @@ export function ComputerUsePlatformReadinessCard({
                     display: "flex",
                     flexDirection: "column",
                     gap: 10,
-                    backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-                    border: "1px solid var(--goat2-border, #ECECEC)",
+                    backgroundColor: "var(--surface-code-well)",
                     borderRadius: 8,
                     padding: "12px 14px",
                   }}
@@ -578,8 +576,7 @@ export function ComputerUsePlatformReadinessCard({
           role="status"
           data-cua-non-mac-next-step=""
           style={{
-            backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-            border: "1px solid var(--goat2-border, #ECECEC)",
+            backgroundColor: "var(--surface-code-well)",
             borderRadius: 8,
             padding: "8px 12px",
             ...text(12, INK),
@@ -681,8 +678,7 @@ export function ComputerUsePlatformReadinessCard({
                   display: "flex",
                   flexDirection: "column",
                   gap: 8,
-                  backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-                  border: "1px solid var(--goat2-border, #ECECEC)",
+                  backgroundColor: "var(--surface-code-well)",
                   borderRadius: 8,
                   padding: "12px 14px",
                 }}

@@ -145,8 +145,7 @@ export function ChannelCapabilityNote({ platform, capability, botHandle }: {
     <div
       data-channel-capability={platform}
       style={{
-        backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle, #FAFAFA))",
-        border: `1px solid ${BORDER}`, borderRadius: 8, padding: "8px 12px",
+        backgroundColor: "var(--surface-code-well)", borderRadius: 8, padding: "8px 12px",
         display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap",
       }}
     >
@@ -346,7 +345,7 @@ export function ChannelBotBindingsEditor({ bindings, availableBots, scopeOptions
       </div>
       <ErrorLine error={error} />
       {bindings.length > 0 ? (
-        <div role="list" style={{ border: `1px solid ${BORDER}`, borderRadius: 8, backgroundColor: SURFACE, overflow: "hidden" }}>
+        <div role="list" style={{ borderRadius: 8, backgroundColor: "var(--surface-code-well)", overflow: "hidden" }}>
           {bindings.map((binding, idx) => (
             <div key={`${binding.scopeId}\0${binding.botId}`} role="listitem" data-channel-binding-row={binding.scopeId}
               style={{ ...rowBetween, padding: "7px 12px", borderBottom: idx < bindings.length - 1 ? `1px solid ${LINE}` : undefined }}>
@@ -492,7 +491,7 @@ export function ChannelLinkedUsersCard({
       ) : null}
       <ErrorLine error={error} />
       {linkedUsers.length > 0 ? (
-        <div role="list" style={{ border: `1px solid ${BORDER}`, borderRadius: 8, backgroundColor: SURFACE, overflow: "hidden" }}>
+        <div role="list" style={{ borderRadius: 8, backgroundColor: "var(--surface-code-well)", overflow: "hidden" }}>
           {linkedUsers.map((user, idx) => (
             <div key={user.externalUserId} role="listitem" data-linked-channel-user={user.externalUserId}
               style={{ ...rowBetween, padding: "7px 12px", borderBottom: idx < linkedUsers.length - 1 ? `1px solid ${LINE}` : undefined }}>
@@ -904,9 +903,8 @@ export function ChannelByobConnectionsList({
       <div
         role="list"
         style={{
-          border: `1px solid ${BORDER}`,
           borderRadius: 8,
-          backgroundColor: SURFACE,
+          backgroundColor: "var(--surface-code-well)",
           overflow: "hidden",
         }}
       >

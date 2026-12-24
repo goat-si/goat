@@ -752,7 +752,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   let showsDisconnected = false;
   if (ui.mode === "routines") {
     screen = (
-      <LazyRouteBoundary route="routines-content"><Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.routines")}</TopBarTitle>, stamp)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><RoutinesMode
+      <LazyRouteBoundary route="routines-content"><Suspense fallback={<P.Frame floor="page" top={renderTopBar(<TopBarTitle>{webT("nav.routines")}</TopBarTitle>, stamp)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><RoutinesMode
         top={renderTopBar(<TopBarTitle>{webT("nav.routines")}</TopBarTitle>, stamp)}
         rail={rail}
         wrapSidebar={wrapFrameSidebar}
@@ -795,7 +795,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     );
   } else if (ui.mode === "fleet") {
     screen = (
-      <LazyRouteBoundary route="fleet-content"><Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.fleet")}</TopBarTitle>)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><FleetMode ui={ui} setUi={setUi} rail={rail}
+      <LazyRouteBoundary route="fleet-content"><Suspense fallback={<P.Frame floor="page" top={renderTopBar(<TopBarTitle>{webT("nav.fleet")}</TopBarTitle>)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><FleetMode ui={ui} setUi={setUi} rail={rail}
         returnBanner={returnBot ? {
           targetId: returnBot.botId,
           label: returnBot.name,
@@ -831,12 +831,12 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     );
   } else if (ui.mode === "usage") {
     screen = (
-      <LazyRouteBoundary route="usage-content"><Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.usage")}</TopBarTitle>)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><WithHostCards render={(cards) => <UsageMode setUi={setUi} rail={rail} wrapSidebar={wrapFrameSidebar} cards={cards} bots={rows}
+      <LazyRouteBoundary route="usage-content"><Suspense fallback={<P.Frame floor="page" top={renderTopBar(<TopBarTitle>{webT("nav.usage")}</TopBarTitle>)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><WithHostCards render={(cards) => <UsageMode setUi={setUi} rail={rail} wrapSidebar={wrapFrameSidebar} cards={cards} bots={rows}
         top={renderTopBar(<TopBarTitle>{webT("nav.usage")}</TopBarTitle>)} />} /><LazyRouteLoaded route="usage-content" /></Suspense></LazyRouteBoundary>
     );
   } else if (ui.mode === "inbox") {
     screen = (
-      <LazyRouteBoundary route="inbox-content"><Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.inbox")}</TopBarTitle>, stamp)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><InboxMode
+      <LazyRouteBoundary route="inbox-content"><Suspense fallback={<P.Frame floor="page" top={renderTopBar(<TopBarTitle>{webT("nav.inbox")}</TopBarTitle>, stamp)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><InboxMode
         top={renderTopBar(<TopBarTitle>{webT("nav.inbox")}</TopBarTitle>, stamp)}
         rail={rail}
         wrapSidebar={responsiveSidebar.effectiveOpen ? wrapFrameSidebar : null}
@@ -852,7 +852,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       /><LazyRouteLoaded route="inbox-content" /></Suspense></LazyRouteBoundary>
     );
   } else if (ui.mode === "settings") {
-    screen = <Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.settings")}</TopBarTitle>)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}>
+    screen = <Suspense fallback={<P.Frame floor="page" top={renderTopBar(<TopBarTitle>{webT("nav.settings")}</TopBarTitle>)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}>
       <WithHostCards render={(cards) => <SettingsRouteContent ui={ui} setUi={setUi} rail={rail} renderTopBar={renderTopBar} responsiveSidebar={responsiveSidebar}
         wrapFrameSidebar={wrapFrameSidebar} settingsHash={settingsHash} setSettingsHash={setSettingsHash} railCustomized={railCustomized}
         rows={rows} cards={cards} memoryReviewPending={dreamReview.proposal !== null} recoveryRoute={recoveryRoute} />} />

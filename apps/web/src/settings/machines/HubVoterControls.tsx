@@ -24,6 +24,7 @@ import {
 } from "./HubRoleControls.tsx";
 import { MachineAvailabilityBadge } from "./MachineAvailabilityBadge.tsx";
 import { INK, Laptop, MUTED, mText } from "./MachineControls.tsx";
+import { CARD_SURFACE } from "../../cardSurface.ts";
 
 type WebTranslate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
 
@@ -225,8 +226,7 @@ export function HubVoterSection({
 
       <div
         style={{
-          borderRadius: 12,
-          boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+          ...CARD_SURFACE,
           display: "flex",
           flexDirection: "column",
           overflow: "clip",
@@ -469,8 +469,7 @@ export function HubVoterSection({
           </div>
           <div
             style={{
-              borderRadius: 12,
-              boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+              ...CARD_SURFACE,
               display: "flex",
               flexDirection: "column",
               overflow: "clip",
@@ -540,9 +539,8 @@ export function HubVoterSection({
         <div
           data-home-voter-editor-bar=""
           style={{
-            backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+            backgroundColor: "var(--surface-code-well)",
             borderRadius: 10,
-            boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
             display: "flex",
             flexDirection: "column",
             gap: 8,

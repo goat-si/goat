@@ -7,6 +7,7 @@ import { ModelChip } from "../../providers/ModelChip.tsx";
 import { RemoteProvidersScope } from "../../providers/RemoteProvidersScope.tsx";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip.tsx";
 import { FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
+import { CARD_SURFACE } from "../../cardSurface.ts";
 
 export interface MemoryDreamingBarProps {
   readonly detail: MemoryStatusDetail;
@@ -264,9 +265,7 @@ export function MemoryDreamingBar({
       data-memory-dream-resolved-mode={detail.dreamResolvedMode ?? "deterministic"}
       data-memory-dream-badge-state={badgeState}
       style={{
-        backgroundColor: "var(--goat2-surface, #FFFFFF)",
-        border: "1px solid var(--goat2-border, #ECECEC)",
-        borderRadius: 12,
+        ...CARD_SURFACE,
         padding: "12px 16px",
         display: "flex",
         flexDirection: "column",
@@ -490,8 +489,7 @@ export function MemoryDreamingBar({
             gap: 8,
             padding: "7px 10px",
             borderRadius: 8,
-            backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-            border: "1px solid var(--goat2-border, #ECECEC)",
+            backgroundColor: "var(--surface-code-well)",
             ...text(12, INK, 500),
           }}
         >

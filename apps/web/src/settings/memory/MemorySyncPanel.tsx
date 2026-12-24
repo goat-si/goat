@@ -8,6 +8,7 @@ import {
   formatRelativeMemoryTime,
   type MemoryPeerDisplay,
 } from "./memoryViewModel.ts";
+import { CARD_SURFACE } from "../../cardSurface.ts";
 
 export interface MemorySyncPanelProps {
   readonly status: MemoryStatusSnapshot;
@@ -113,9 +114,7 @@ export function MemorySyncPanel({
       aria-label={webT("settings.memory.sync.title")}
       data-memory-sync-card=""
       style={{
-        backgroundColor: "var(--goat2-surface, #FFFFFF)",
-        border: "1px solid var(--goat2-border, #ECECEC)",
-        borderRadius: 12,
+        ...CARD_SURFACE,
         padding: "16px 18px",
         display: "flex",
         flexDirection: "column",
@@ -387,8 +386,7 @@ export function MemorySyncPanel({
                 alignItems: "center",
                 justifyContent: "space-between",
                 gap: 8,
-                backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-                border: "1px solid var(--goat2-border, #ECECEC)",
+                backgroundColor: "var(--surface-code-well)",
                 borderRadius: 8,
                 padding: "8px 10px",
               }}

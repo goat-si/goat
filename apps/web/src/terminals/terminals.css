@@ -99,7 +99,6 @@
   scrollbar-width: thin;
 }
 
-.goat-terminals-list-empty,
 .goat-terminals-launcher-empty {
   margin: 0;
   padding: 10px 8px;
@@ -553,22 +552,6 @@
   padding-top: 12vh;
 }
 
-.goat-terminals-empty-head { display: flex; flex-direction: column; align-items: center; gap: 4px; text-align: center; }
-
-.goat-terminals-empty-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 40px;
-  height: 40px;
-  margin-bottom: 6px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 10px;
-  color: var(--fg-muted);
-}
-
-.goat-terminals-empty-title { margin: 0; color: var(--fg-primary); font-size: 14px; font-weight: 600; }
-.goat-terminals-empty-body { margin: 0; color: var(--fg-muted); font-size: 13px; }
 .goat-terminals-empty .goat-terminals-launcher { flex: 0 1 auto; padding-top: 16px; }
 
 .goat-terminals-default {

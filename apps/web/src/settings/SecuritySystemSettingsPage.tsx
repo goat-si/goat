@@ -88,7 +88,6 @@ export function VaultSecretsPage() {
     <div
       data-settings-page="secrets"
       style={{
-        backgroundColor: "var(--surface-well, var(--goat2-canvas, #FFFFFF))",
         display: "flex",
         flex: "1 1 0%",
         flexDirection: "column",
@@ -153,7 +152,6 @@ export function SecuritySystemSettingsMain({
       data-settings-page="security-system"
       data-security-system-tab={activeTab}
       style={{
-        backgroundColor: "var(--surface-well, var(--goat2-canvas, #FFFFFF))",
         display: "flex",
         flex: "1 1 0%",
         flexDirection: "column",

@@ -15,6 +15,7 @@ import {
   stripNoisyFrontmatterDiffLines,
   type UnifiedDiffRow,
 } from "./memoryViewModel.ts";
+import { CARD_SURFACE } from "../../cardSurface.ts";
 
 export type MemoryHistoryFilter = "all" | "dreaming" | "extraction" | "edit" | "revert";
 
@@ -46,9 +47,7 @@ const FILTER_OPTIONS: ReadonlyArray<{
 
 const MONO_FONT = "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)";
 const CARD_STYLE: CSSProperties = {
-  backgroundColor: "var(--goat2-surface, #FFFFFF)",
-  border: "1px solid var(--goat2-border, #ECECEC)",
-  borderRadius: 12,
+  ...CARD_SURFACE,
 };
 const PILL_STYLE: CSSProperties = {
   backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
@@ -177,7 +176,7 @@ function FileDiffCard({
   const removedAria = webT("settings.memory.history.removedLineAria");
 
   return (
-    <div data-memory-diff-file={file.path} style={{ border: "1px solid var(--goat2-border, #ECECEC)", borderRadius: 8, overflow: "hidden", backgroundColor: "var(--goat2-surface, #FFFFFF)" }}>
+    <div data-memory-diff-file={file.path} style={{ borderRadius: 8, overflow: "hidden", backgroundColor: "var(--surface-code-well)"}}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap", padding: "7px 10px", backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)", borderBottom: `1px solid ${LINE}` }}>
         <code style={{ fontFamily: MONO_FONT, fontSize: 12, fontWeight: 500, color: INK, overflowWrap: "anywhere" }}>{file.path}</code>
         {stripped.hiddenLineCount > 0 ? (

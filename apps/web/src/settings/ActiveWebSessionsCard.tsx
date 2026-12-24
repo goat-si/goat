@@ -202,7 +202,6 @@ export function ActiveWebSessionsCard() {
           data-web-sessions-pending-revoke-notice=""
           style={{
             backgroundColor: CODE_WELL,
-            border: `1px solid ${LINE}`,
             borderRadius: 10,
             padding: "10px 12px",
             ...text(12, MUTED),
@@ -250,10 +249,6 @@ export function ActiveWebSessionsCard() {
         <div
           data-web-sessions-empty=""
           style={{
-            backgroundColor: CODE_WELL,
-            border: `1px solid ${LINE}`,
-            borderRadius: 10,
-            padding: "12px 14px",
             display: "flex",
             flexDirection: "column",
             gap: 4,
