@@ -12,6 +12,7 @@ pub mod agent_load;
 pub mod content_hash;
 pub mod crash_class;
 pub mod device_audit;
+pub mod doctor;
 pub mod host_diagnostics;
 pub mod host_log;
 pub mod mcp_telemetry;

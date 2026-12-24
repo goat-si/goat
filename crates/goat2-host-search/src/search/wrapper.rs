@@ -424,6 +424,19 @@ fn settle(
 }
 
 impl ThreadStore for SearchingStore {
+    fn recover_thread(&self, id: &ThreadId) -> StoreResult<crate::store::RecoveredThread> {
+        let recovered = self.inner.recover_thread(id)?;
+        if let Some(settled) = &recovered.settled {
+            self.queue_written(
+                id,
+                settled.card.clone(),
+                settled.lines.clone(),
+                &Delivered::new(),
+            );
+        }
+        Ok(recovered)
+    }
+
     fn recovery_boundary(&self, id: &ThreadId) -> StoreResult<goat2_contracts::ThreadCursor> {
         self.inner.recovery_boundary(id)
     }

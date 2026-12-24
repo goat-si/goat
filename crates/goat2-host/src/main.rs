@@ -61,6 +61,8 @@ fn main() {
     // Helpers that run as Node get it set on their own command.
     // SAFETY: startup runs before the runtime or any other threads are created.
     unsafe { std::env::remove_var("ELECTRON_RUN_AS_NODE") };
+    // An AppImage's library, Python and data folders are for the desktop app, not for what the host starts.
+    shell_environment::leave_app_image();
     // The launchers' allocator settings took effect when the process started; drop the ones they
     // added so no child inherits them (service/env.rs HOST_MALLOC_ENV).
     goat2_host::service::env::take_host_malloc_env();
@@ -212,12 +214,8 @@ fn main() {
     }
     // A serving host starts its Claude reaper with its first Claude launch (#5694); only this binary can, never a test.
     goat2_engine_claude::process::orphans::enable_reaper();
-    // Desktop prepares this environment; all changes here precede runtime threads.
-    if std::env::var("GOAT2_SHELL_PROBE").as_deref() != Ok("0")
-        && std::env::var("GOAT2_SHELL_ENV").as_deref() != Ok("desktop")
-    {
-        shell_environment::hydrate();
-    }
+    // All changes here precede runtime threads.
+    shell_environment::hydrate();
     #[cfg(unix)]
     // SAFETY: setpgid(0, 0) puts this process in its own group so the shell can stop the whole
     // host tree with one signal; no memory is touched.

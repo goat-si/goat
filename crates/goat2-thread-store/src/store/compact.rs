@@ -162,7 +162,10 @@ impl Store {
             {
                 let _ = fs::remove_file(sealed.path);
             }
-            Err(e) => slot.health = Health::Poisoned(format!("compaction swap failed: {e}")),
+            Err(e) => {
+                slot.health = Health::Poisoned(format!("compaction swap failed: {e}"));
+                slot.swap_uncertain = true;
+            }
         }
         done(&mut slot);
     }
@@ -191,7 +194,7 @@ impl Store {
         card: &ThreadCard,
         fold: &Fold,
         event: &mut LogEvent,
-    ) -> Result<Option<String>> {
+    ) -> Result<blob::ItemBlobs> {
         let invalid = |msg: String| Err(StoreError::InvalidEvent(msg));
         if let Some(field) = crate::known::event(event) {
             return invalid(format!("invalid or unknown value in {field}"));
@@ -695,6 +698,6 @@ impl Store {
             }
             _ => {}
         }
-        Ok(None)
+        Ok(blob::ItemBlobs::default())
     }
 }

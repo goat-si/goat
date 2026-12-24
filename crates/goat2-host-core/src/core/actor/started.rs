@@ -43,10 +43,7 @@ impl Actor {
             }
             drop(permit);
             self.workspace_hold = None;
-            self.fail_pending_goal_control(
-                Reason::RestartRequired,
-                "this thread could not save its log; restart GOAT to continue",
-            );
+            self.fail_pending_goal_control(Reason::RestartRequired, FENCED);
             return;
         }
         match result {

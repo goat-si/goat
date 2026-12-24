@@ -567,10 +567,13 @@ pub struct AntigravityEnvironment {
 
 /// v1 `antigravityEnvironment` (:206-248). `base_env` is the inherited environment; the credential
 /// goes in the environment only for the API-key methods (the GCP pair stays in `settings.json`).
+/// Only the unpacked Python runtime (`harness_path`) gets a private temp folder. The native program and
+/// the shells it opens use the system's, which the system cleans up.
 pub fn antigravity_environment(
     profile: &AntigravityProfile,
     base_env: &HashMap<String, String>,
     auth: &AntigravityAuthConfig,
+    harness_path: Option<&Path>,
     runtime_temp_directory: Option<&Path>,
 ) -> AntigravityEnvironment {
     let mut remove: Vec<String> = REMOVED_ENVIRONMENT_KEYS
@@ -631,15 +634,17 @@ pub fn antigravity_environment(
     // binary. GOAT 2's helper is the real `node` and `agy` is native, so nothing needs it, and
     // every shell `agy` opens would inherit it: `code`, Cursor or Slack started there run as Node
     // and exit. It stays in REMOVED_ENVIRONMENT_KEYS so an inherited one is dropped too.
-    let temp = runtime_temp_directory
-        .unwrap_or(&profile.temp_directory)
-        .display()
-        .to_string();
-    if profile.windows {
-        set.push(("TEMP".to_owned(), temp.clone()));
-        set.push(("TMP".to_owned(), temp));
-    } else {
-        set.push(("TMPDIR".to_owned(), temp));
+    if harness_path.is_some() {
+        let temp = runtime_temp_directory
+            .unwrap_or(&profile.temp_directory)
+            .display()
+            .to_string();
+        if profile.windows {
+            set.push(("TEMP".to_owned(), temp.clone()));
+            set.push(("TMP".to_owned(), temp));
+        } else {
+            set.push(("TMPDIR".to_owned(), temp));
+        }
     }
     AntigravityEnvironment { remove, set }
 }
@@ -1249,13 +1254,27 @@ mod tests {
             api_key: "secret".into(),
             ..Default::default()
         };
-        let env = antigravity_environment(&profile, &base, &auth, Some(Path::new("/t")));
+        let harness = Some(Path::new("/opt/harness"));
+        let env = antigravity_environment(&profile, &base, &auth, harness, Some(Path::new("/t")));
         assert!(env.remove.contains(&"GOOGLE_API_KEY".to_owned()));
         assert!(env.remove.contains(&"Gemini_Home".to_owned()));
         let set: HashMap<_, _> = env.set.into_iter().collect();
         assert_eq!(set["GEMINI_API_KEY"], "secret");
         assert_eq!(set["GEMINI_HOME"], "/p");
         assert_eq!(set["TMPDIR"], "/t");
+        for windows in [false, true] {
+            profile.windows = windows;
+            let native =
+                antigravity_environment(&profile, &base, &auth, None, Some(Path::new("/t")));
+            assert!(
+                !native
+                    .set
+                    .iter()
+                    .any(|(name, _)| matches!(name.as_str(), "TMPDIR" | "TEMP" | "TMP")),
+                "the native program's shells would fill GOAT's folder"
+            );
+        }
+        profile.windows = false;
         assert_eq!(set["AGY_CLI_DISABLE_AUTO_UPDATE"], "true");
         assert!(!set.contains_key("SSH_CONNECTION"));
         assert!(!set.contains_key("ELECTRON_RUN_AS_NODE"));
@@ -1368,7 +1387,7 @@ mod tests {
                 auth_method: method,
                 ..Default::default()
             };
-            let env = antigravity_environment(&profile, &base_env, &auth, None);
+            let env = antigravity_environment(&profile, &base_env, &auth, None, None);
             assert!(
                 env.remove
                     .iter()
@@ -1461,7 +1480,7 @@ mod tests {
             AntigravityCredentialStorage::IsolatedProfile
         );
 
-        let env = antigravity_environment(&profile, &base_env, &system_oauth, None);
+        let env = antigravity_environment(&profile, &base_env, &system_oauth, None, None);
         let set: HashMap<_, _> = env.set.into_iter().collect();
         assert!(
             !set.contains_key("AGY_CLI_FORCE_FILE_TOKEN_STORAGE"),

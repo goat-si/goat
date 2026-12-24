@@ -5138,7 +5138,7 @@ async fn pr_link_watch_and_detail_refuse_missing_worktree_and_wiring_checks_prep
                     seq: 1,
                 },
             },
-            delivered_in_wait: false,
+            only_if_running: false,
         },
     );
     let deadline = Instant::now() + Duration::from_secs(5);
