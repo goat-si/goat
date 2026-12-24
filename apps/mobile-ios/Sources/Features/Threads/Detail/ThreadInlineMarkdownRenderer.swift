@@ -413,7 +413,7 @@ public struct ThreadReferenceChipView: View {
             onTap(threadID, url)
         } label: {
             HStack(spacing: 5) {
-                Image(systemName: "text.bubble")
+                Image(systemName: GoatArtifactLink.chipSymbol(href: url?.absoluteString ?? ""))
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(palette.iconMuted.color)
                 Text(label)
@@ -436,8 +436,10 @@ public struct ThreadReferenceChipView: View {
             .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Open referenced thread \(label)")
+        .accessibilityLabel(isArtifact ? Text(verbatim: label) : Text("Open referenced thread \(label)"))
     }
+
+    private var isArtifact: Bool { url.flatMap { GoatArtifactLink($0.absoluteString) } != nil }
 }
 
 /// Renders inline markdown prose parsing `source` ONCE per render (via `InlineMarkdownParser.parseCached`).

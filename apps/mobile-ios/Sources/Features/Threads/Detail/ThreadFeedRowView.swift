@@ -645,7 +645,7 @@ public struct ThreadFeedRowView: View {
                         resolve: rosterArrived ? { card in
                             card.machineHints(in: context).lazy.compactMap { viewModel.resolveDeliveryThread?(card.threadID, $0)?.bot }.first
                         } : nil,
-                        open: workspace.map { workspace in { workspace.openBotChat($0) } },
+                        open: workspace.map { workspace in { workspace.openBotChat($0, threadID: $1) } },
                         loadAvatar: workspace?.botAvatarLoader
                     )
                 )

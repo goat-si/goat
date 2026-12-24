@@ -248,6 +248,15 @@ class GoatNavigator(
     /** True when the screen of entry [key] kept it on the stack (RN `beforeRemove` with `preventDefault`). */
     fun removalBlocked(key: Long): Boolean = beforeRemoveGuards[key]?.invoke() == true
 
+    /** Leaves the page of a machine that was just removed for the list of machines, also when a link opened the page. */
+    fun leaveRemovedMachine() {
+        val below = stack.dropLast(1)
+        val list = below.indexOfLast { it.route.name == GoatRouteName.SettingsEnvironments }
+        if (list >= 0) return state.setStack(below.take(list + 1))
+        val machines = GoatRoute.settingsPageRoute(GoatRouteName.SettingsEnvironments)?.takeIf(registry::canDraw)
+        state.setStack(if (machines == null) below else below + state.entry(machines))
+    }
+
     fun popToWorkspace() {
         state.setStack(emptyList())
     }

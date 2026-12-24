@@ -28,6 +28,7 @@ fn sample_cached_bot(env_id: &str, bot_id: &str, name: &str, is_main: bool) -> C
         is_main,
         session_thread_id: format!("thr-{bot_id}"),
         face: BotFaceSummary::default(),
+        last_activity_at_ms: None,
     }
 }
 

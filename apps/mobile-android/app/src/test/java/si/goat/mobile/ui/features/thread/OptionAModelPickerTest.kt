@@ -205,9 +205,9 @@ class OptionAModelPickerTest {
         assertFalse("model rows carry no border (PHIL-01)", rowBody.contains("BorderStroke") || rowBody.contains(".border("))
 
         val components = source("ThreadComposerComponents.kt")
-        val chipBody = functionBody(components, "internal fun ComposerModelChip(")
+        val chipBody = functionBody(components, "internal fun ComposerCompactModelTrigger(")
         assertFalse("composer chip is borderless (INV-03)", chipBody.contains("BorderStroke"))
-        assertTrue("composer chip keeps the 48dp target", chipBody.contains("GoatTokens.MinTouchTarget"))
+        assertTrue("composer chip keeps the 48dp target", chipBody.contains("GoatLayout.MinTouchTarget"))
         assertFalse("the bar no longer uses the outlined button chip", components.contains("OutlinedButton("))
     }
 

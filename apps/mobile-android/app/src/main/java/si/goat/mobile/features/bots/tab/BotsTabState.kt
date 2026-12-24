@@ -134,7 +134,7 @@ internal class BotsTabState(
     fun cancelSearch() { searchOpen = false; query = "" }
     fun toggleMachinePin(id: String) { fleet.togglePin(id); fleetState = fleet.state }
     fun sections(computer: String, entries: List<BotRosterEntry>): RosterSections =
-        revision.let { if (query.isBlank()) pins.sections(computer, entries, showAll) else botSearchSections(entries, query) }
+        revision.let { if (query.isBlank()) pins.sections(computer, entries, showAll) else botSearchSections(pins.sections(computer, entries, showAll = true), query) }
     fun pin(computer: String, entries: List<BotRosterEntry>, id: String) { pins.pin(computer, entries, id); revision++ }
     fun unpin(computer: String, entries: List<BotRosterEntry>, id: String) { pins.unpin(computer, entries, id); revision++ }
     fun openBot(bot: BotRosterEntry, roster: BotRosterSnapshot) {

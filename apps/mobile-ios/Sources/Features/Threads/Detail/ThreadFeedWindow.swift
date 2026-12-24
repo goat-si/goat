@@ -138,6 +138,12 @@ extension ThreadFeedRow {
         return row.message.item.role == .assistant
     }
 
+    /// The header of the turn that runs. It opens and folds nothing.
+    var isWorkingHeader: Bool { if case .runFold(let fold) = self { fold.isWorking } else { false } }
+
+    /// The header of a turn whose rows show below it.
+    var isOpenTurnHeader: Bool { if case .runFold(let fold) = self { fold.isWorking || fold.isExpanded } else { false } }
+
     /// A guess, for a row that was never laid out. It only decides how long the scroll bar is.
     var likelyHeight: CGFloat {
         guard case .message(let row) = self else { return 32 }
@@ -176,7 +182,7 @@ struct ThreadFeedRowFrame: Equatable {
     /// top to bottom. `arrived` are the replies the feed did not have before. A streamed reply is one when it is saved, because it gets
     /// its own ID then. When the next reply takes the streamed row first, the place is `lost` until the saved one comes.
     static func place(
-        keeping top: CGFloat, viewport: CGFloat, before: [Self], after: [Self], arrived: Set<String>, lost: LostPlace?
+        keeping top: CGFloat, viewport: CGFloat, before: [Self], after: [Self], arrived: Set<String>, lost: LostPlace?, headers: Set<String> = []
     ) -> (top: CGFloat, lost: LostPlace?) {
         let new = arrived.isEmpty ? [] : after.filter { arrived.contains($0.rowID) }
         if let lost, let row = new.first(where: lost.isIn) { return (row.minY + lost.into, nil) }
@@ -186,7 +192,9 @@ struct ThreadFeedRowFrame: Equatable {
         guard let first = shown.first else { return (top, lost) }
         // The end of a row, with half a screen for what follows it.
         func end(of row: Self) -> CGFloat { max(row.minY, row.maxY - viewport / 2) }
-        if let old = shown.first(where: { now[$0.rowID] != nil }), let row = now[old.rowID] {
+        // A header moves up with an older page. It says where the reader is only when no other row does.
+        if let old = shown.first(where: { now[$0.rowID] != nil && !headers.contains($0.rowID) }) ?? shown.first(where: { now[$0.rowID] != nil }),
+           let row = now[old.rowID] {
             let moved = top + row.minY - old.minY
             if row.maxY > moved { return (moved, lost) }
         }

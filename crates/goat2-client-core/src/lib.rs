@@ -40,6 +40,7 @@ pub mod fleet_projector;
 pub mod inbox_requests;
 pub mod indexes;
 pub mod ingest;
+pub mod inline_marks;
 pub mod internal_delivery;
 pub mod links;
 pub mod mobile_ui_contracts;

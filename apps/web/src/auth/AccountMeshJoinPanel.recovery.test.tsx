@@ -69,6 +69,28 @@ describe("AccountMeshJoinPanel without another computer", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("says why the wait is long and how the other computer ends it, until it is over", async () => {
+    await show(meshJoin({ state: "refused", refusalCode: "denied_by_member", deniedUntilMs: NOW_MS + 86_400_000, canRetry: true }));
+    const help = () => ui.find("[data-mesh-join-denied-help]")?.textContent;
+    expect(help()).toContain("15 minutes, then 2 hours, then 24 hours");
+    expect(help()).toContain('find "Blocked computers" and choose "Unblock"');
+    expect(ui.find("[data-mesh-join-invite-input]"), "a code gets past the wait").not.toBeNull();
+    await tick(86_401_000);
+    expect(help()).toBeUndefined();
+    ui.unmount();
+    await show(meshJoin({ state: "refused", refusalCode: "denied_by_member", canRetry: true }));
+    expect(help(), "no time came with the denial").toContain("up to 24 hours");
+    expect(ui.find("[data-mesh-join-denied-timer]")).toBeNull();
+  });
+
+  it("does not let a person wait for a phone that cannot approve alone", async () => {
+    await show(meshJoin({ listedHostCount: 1 }));
+    expect(ui.find("[data-mesh-join-phone-note]")?.textContent).toContain("only while your other computer is on");
+    ui.unmount();
+    await show(meshJoin({ listedHostCount: 0 }));
+    expect(ui.find("[data-mesh-join-phone-note]")).toBeNull();
+  });
+
   it("explains each refusal and offers nothing for an account being deleted", async () => {
     await show(meshJoin({ state: "refused", refusalCode: "account_deleting", reason: "raw text" }));
     expect(ui.text()).toContain("being deleted");
