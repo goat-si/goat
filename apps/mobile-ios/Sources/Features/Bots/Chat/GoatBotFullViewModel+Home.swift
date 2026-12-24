@@ -154,7 +154,15 @@ extension GoatBotFullViewModel {
             startTask = Task { [weak self] in await self?.start() }
             return
         }
-        guard bot != nil, chatID != nil else { return }
+        guard bot != nil, chatID != nil else {
+            // The bots could not be listed before the person left. They came to try again.
+            if case .failed = loadPhase, needsResumeRefresh {
+                needsResumeRefresh = false
+                retry()
+            }
+            return
+        }
+        followMissingRoster()
         if needsResumeRefresh {
             needsResumeRefresh = false
             let captured = generation

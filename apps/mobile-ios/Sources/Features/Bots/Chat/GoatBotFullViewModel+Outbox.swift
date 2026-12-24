@@ -49,7 +49,8 @@ extension GoatBotFullViewModel {
         guard rows.isEmpty, loadPhase != .loaded, let saved = await service.savedChat(botID: serviceBotID, chatID: chatID),
               captured == generation, !Task.isCancelled, rows.isEmpty, loadPhase != .loaded else { return }
         isShowingSavedMessages = true
-        replaceRows(saved.rows)
+        // The way up from the saved messages. The computer's page can start later than they do.
+        take(window: saved, rows: saved.rows)
         activityPlacement = saved.activityPlacement
         restoreOutboxRows()
         loadPhase = .loaded
@@ -148,9 +149,11 @@ extension GoatBotFullViewModel {
             delivery: GoatBotDelivery(entry, isOnline: isBotOnline), attachments: attachments.map(ThreadMessageAttachment.init(onPhone:))
         )
         let match = Self.matchKey(row)
-        optimisticBaselineUserCountByKey[key] = rows.filter {
-            $0.kind == .user && !$0.id.hasPrefix("local-") && Self.matchKey($0) == match
-        }.count
+        let newest = rows.compactMap(\.origin.seq).max()
+        optimisticNewestSeqByKey[key] = newest
+        optimisticBaselineUserCountByKey[key] = rows.count {
+            $0.kind == .user && !$0.id.hasPrefix("local-") && (newest == nil || $0.origin.seq == nil) && Self.matchKey($0) == match
+        }
         sentAttachmentsByKey[key] = attachments
         replaceRows(rows + [row])
     }
@@ -203,6 +206,7 @@ extension GoatBotFullViewModel {
     private func dropLocalRow(_ rowID: String) {
         sentAttachmentsByKey[rowID] = nil
         optimisticBaselineUserCountByKey[rowID] = nil
+        optimisticNewestSeqByKey[rowID] = nil
         replaceRows(rows.filter { $0.id != rowID })
     }
 

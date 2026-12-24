@@ -74,6 +74,19 @@ extension GoatBotFullViewModel {
         return label?.isEmpty == false ? label : nil
     }
 
+    /// What the button of the model picker stands for: the account for its mark, and all of it for VoiceOver.
+    var activeModelPhrase: ComposerRailPhrase? {
+        guard let state = activeModelState ?? bot?.modelState else { return nil }
+        let config = state.configuration
+        let model = ComposerModelOption.resolve(
+            in: state.availableModels, modelID: config.modelID, providerInstanceID: config.providerInstanceID, fallbackProviderID: state.providerID
+        )
+        return ComposerRailPhrase(
+            config: config, descriptors: model?.optionDescriptors ?? [], supportsEffort: model?.supportsReasoningEffort ?? true,
+            providerLabel: model?.providerLabel ?? config.providerInstanceID ?? state.providerID, model: model, models: state.availableModels
+        )
+    }
+
     public var canOpenModelPicker: Bool {
         guard chatCanSend else { return false }
         if let state = activeModelState ?? bot?.modelState {
@@ -258,10 +271,13 @@ extension GoatBotFullViewModel {
     /// Preserves local optimistic `local-*` user rows that are still in-flight or failed (so Retry/Edit/Discard
     /// stays available) while dropping any optimistic row only once the server snapshot echoes a NEW matching user
     /// message beyond the baseline count present when the message was enqueued.
+    /// `keepsSent` also holds on to a message the computer has taken, for a page that was put together before that.
     static func reconcileOptimisticRows(
         existing: [GoatBotChatRow],
         incoming: [GoatBotChatRow],
-        baselineCounts: [String: Int] = [:]
+        baselineCounts: [String: Int] = [:],
+        sentAfter: [String: UInt64] = [:],
+        keepsSent: Bool = false
     ) -> [GoatBotChatRow] {
         let localOptimistic = existing.filter { row in
             guard row.kind == .user, row.id.hasPrefix("local-") else { return false }
@@ -269,7 +285,7 @@ extension GoatBotFullViewModel {
             case .sending, .queued, .waitingForConnection, .failed:
                 return true
             case .sent, .delivered, .read:
-                return false
+                return keepsSent
             }
         }
         guard !localOptimistic.isEmpty else { return incoming }
@@ -299,7 +315,10 @@ extension GoatBotFullViewModel {
             }
             let trimmed = matchKey(row)
             let baseline = baselineCounts[row.id] ?? 0
-            let incomingTotal = incomingCountByText[trimmed, default: 0]
+            // An older page can have the same words. Only a line written after the send can be this message.
+            let incomingTotal = sentAfter[row.id].map { sent in
+                incoming.count { $0.kind == .user && ($0.origin.seq ?? .max) > sent && matchKey($0) == trimmed }
+            } ?? incomingCountByText[trimmed, default: 0]
             let alreadyConsumed = consumedNewByText[trimmed, default: 0]
             if !trimmed.isEmpty, incomingTotal > baseline + alreadyConsumed {
                 consumedNewByText[trimmed, default: 0] = alreadyConsumed + 1

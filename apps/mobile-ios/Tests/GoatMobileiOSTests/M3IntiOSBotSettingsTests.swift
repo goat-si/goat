@@ -263,10 +263,16 @@ final class M3IntiOSBotSettingsTests: XCTestCase {
             rawJSON: #"{"type":"settings","subId":"s","settings":{"proactiveBot":{"enabled":true,"proactivityLevel":"balanced","morningBriefingEnabled":true,"morningBriefingTime":"09:00","morningBriefingWeekdays":[1,2,3,4,5],"contextualNudgesEnabled":true,"paused":false,"sources":{"threadsEnabled":true,"githubEnabled":false,"slackEnabled":false,"slackChannelIds":[],"discordEnabled":false,"discordChannelIds":[]},"mutedRepos":["org/repo"],"mutedChannels":[],"mutedProjects":[],"dailyTokenBudget":50000,"nudgeCooldownMinutes":30}}}"#
         )
 
+        // The host pushes its bots with the cards. It refuses list_bots for itself on a phone connection.
+        bridge.emitInboundFrame(
+            environmentID: "env-mbp",
+            socketID: socketID,
+            rawJSON: #"{"type":"bot_changed","subId":"c","bot":{"botId":"goat","name":"GOAT Bot","purpose":"Main","face":{"shape":"classic","color":"slate","goat":true,"imageUrl":"/api/bots/avatars/av_0123456789abcdef0123456789abcdef.png"},"role":"main","sessionThreadId":"thr-main","defaultModelSelection":{"instanceId":"codex","model":"gpt-5.4"},"approvedFallbacks":[{"selection":{"instanceId":"claude","model":"claude-opus-4-6"},"consent":{"fromProvider":"codex","selection":{"instanceId":"claude","model":"claude-opus-4-6"},"consentedAt":"2026-12-19T00:00:00Z","scope":"bot"}}],"excludeSharedMemory":true}}"#
+        )
+        await client.waitForDrainIdle()
+
         bridge.rpcResponder = { method, paramsJSON in
             switch method {
-            case "list_bots":
-                return (true, #"{"bots":[{"botId":"goat","name":"GOAT Bot","purpose":"Main","face":{"shape":"classic","color":"slate","goat":true,"imageUrl":"/api/bots/avatars/av_0123456789abcdef0123456789abcdef.png"},"role":"main","sessionThreadId":"thr-main","defaultModelSelection":{"instanceId":"codex","model":"gpt-5.4"},"approvedFallbacks":[{"selection":{"instanceId":"claude","model":"claude-opus-4-6"},"consent":{"fromProvider":"codex","selection":{"instanceId":"claude","model":"claude-opus-4-6"},"consentedAt":"2026-12-19T00:00:00Z","scope":"bot"}}],"excludeSharedMemory":true}]}"#, nil)
             case "proactive_action":
                 let action = ((try? JSONSerialization.jsonObject(with: Data(paramsJSON.utf8)) as? [String: Any])?["action"] as? [String: Any])?["action"] as? String
                 switch action {
@@ -532,7 +538,7 @@ final class M3IntiOSBotSettingsTests: XCTestCase {
                 environmentID: "env-sec", botID: "goat",
                 update: .init(name: nil, avatarImageURL: nil, colorChanged: true, color: "cobalt")
             )
-            XCTFail("saveSettingsBotProfile must throw when list_bots fails instead of clobbering BotFace")
+            XCTFail("saveSettingsBotProfile must throw while the bots are not known instead of clobbering BotFace")
         } catch {}
         XCTAssertFalse(bridge.recordedRPCs.contains(where: { $0.method == "update_bot" }))
     }

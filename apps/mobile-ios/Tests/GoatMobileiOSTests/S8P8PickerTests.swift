@@ -36,11 +36,7 @@ final class S8P8PickerTests: XCTestCase {
             supportsEffort: true,
             providerLabel: "OpenAI"
         )
-        XCTAssertEqual(
-            ComposerRailPhraseView.slots(for: fastHigh, iconOnly: false),
-            [.provider, .modelLabel("GPT-6.3 Astra"), .speedBolts(1), .effortLabel("High"), .chevron],
-            "Speed bolts go after the model label in the rail (RN ComposerModelControl.tsx:66-89,146-180)"
-        )
+        XCTAssertEqual(fastHigh.accessibilityLabel, "Model GPT-6.3 Astra, OpenAI, effort High, Fast speed")
 
         let ultrafastPersistent = ComposerRailPhrase(
             config: ComposerConfiguration(
@@ -56,17 +52,7 @@ final class S8P8PickerTests: XCTestCase {
             supportsEffort: true,
             providerLabel: "OpenAI"
         )
-        XCTAssertEqual(
-            ComposerRailPhraseView.slots(for: ultrafastPersistent, iconOnly: false),
-            [.provider, .modelLabel("GPT-6.3 Astra"), .speedBolts(2), .infinitySymbol, .chevron],
-            "Ultrafast bolts and infinity SF Symbol go after the model label without rendering Unicode infinity text"
-        )
-
-        XCTAssertEqual(
-            ComposerRailPhraseView.slots(for: ultrafastPersistent, iconOnly: true),
-            [.provider, .chevron],
-            "Compact icon-only rail keeps only the provider glyph and chevron (RN ComposerInlineControl)"
-        )
+        XCTAssertEqual(ultrafastPersistent.accessibilityLabel, "Model GPT-6.3 Astra, OpenAI, Persistent, Ultrafast speed")
     }
 
     func testP8B1_09_ThreadDetailViewHasNoHardDividerAboveComposer() throws {

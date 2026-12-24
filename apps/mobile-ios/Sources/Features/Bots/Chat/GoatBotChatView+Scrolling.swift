@@ -138,23 +138,6 @@ extension GoatBotChatView {
         }
     }
 
-    func loadOlderHistoryPreservingAnchor(proxy: ScrollViewProxy) async {
-        let anchorID = viewModel.rows.first?.id
-        await viewModel.loadOlderHistory()
-        if let anchorID, !viewModel.rows.isEmpty {
-            scrollTracker.placeKeeper.forget()
-            proxy.scrollTo(anchorID, anchor: .top)
-        }
-    }
-
-    func olderHistoryHeader(proxy: ScrollViewProxy) -> some View {
-        GoatBotOlderHistoryHeaderView(
-            viewModel: viewModel,
-            isFollowingBottom: { scrollTracker.anchor.isFollowingBottom },
-            onLoadOlder: { Task { await loadOlderHistoryPreservingAnchor(proxy: proxy) } }
-        )
-    }
-
     /// Rows of the live chat, in the lazy stack or below it.
     func feedRows(_ items: ArraySlice<GoatBotChatListItem>, width: CGFloat, proxy: ScrollViewProxy) -> some View {
         GoatBotChatFeedRows(
@@ -207,6 +190,8 @@ struct GoatBotFeedInteractionModifier: ViewModifier {
     let tracker: GoatBotFeedScrollTracker
     /// Brings the chat back to its last row when it shows only empty space.
     let recoverIfStranded: @MainActor () -> Void
+    /// The reader touches the chat, or came to rest.
+    var onReaderMove: @MainActor (_ isDrag: Bool) -> Void = { _ in }
 
     func body(content: Content) -> some View {
         content
@@ -232,7 +217,10 @@ struct GoatBotFeedInteractionModifier: ViewModifier {
             // One handler, in this order: the place is taken once the finger no longer counts.
             .onScrollPhaseChange { old, phase in
                 tracker.anchor.handleScrollPhase(interacting: phase == .interacting, decelerating: phase == .decelerating)
-                if phase == .interacting { tracker.cancelPendingScroll() }
+                if phase == .interacting {
+                    tracker.cancelPendingScroll()
+                    onReaderMove(true)
+                }
                 if phase == .animating {
                     tracker.anchor.animatedScrollBegan()
                 } else if old == .animating {
@@ -241,6 +229,7 @@ struct GoatBotFeedInteractionModifier: ViewModifier {
                 // A bounce past the end returns by itself; only a chat at rest in empty space needs help.
                 guard phase == .idle else { return }
                 tracker.placeKeeper.remember()
+                onReaderMove(false)
                 Task { @MainActor in recoverIfStranded() }
             }
     }

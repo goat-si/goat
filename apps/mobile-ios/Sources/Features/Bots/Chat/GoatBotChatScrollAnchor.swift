@@ -10,6 +10,8 @@ struct GoatBotFeedScrollGeometry: Equatable, Sendable {
     let topFadeBucket: UInt8
     /// Empty space below the last row fills the bottom of the viewport.
     var pastEnd = false
+    /// Close to the first row, as in a thread.
+    var nearTop = false
 
     static func measure(
         offsetY: CGFloat,
@@ -36,7 +38,8 @@ struct GoatBotFeedScrollGeometry: Equatable, Sendable {
             pastEnd: ChatFeedEnd.isPastEnd(
                 offsetY: offsetY, contentHeight: safeContent, containerHeight: safeContainer,
                 insetTop: safeInsetTop, insetBottom: safeInsetBottom
-            )
+            ),
+            nearTop: offsetY.isFinite && offsetY + safeInsetTop <= 80
         )
     }
 }
@@ -243,12 +246,14 @@ final class GoatBotFeedScrollTracker {
     private(set) lazy var placeKeeper: GoatBotFeedPlaceKeeper = {
         let keeper = GoatBotFeedPlaceKeeper(places: places)
         keeper.holds = { [weak self] in self.map { $0.isAtRest && !$0.anchor.isFollowingBottom } ?? false }
+        keeper.follows = { [weak self] in self?.anchor.isFollowingBottom ?? false }
         return keeper
     }()
     /// The rows that are not in the lazy stack, and the chat they belong to.
     private var eagerRows = ThreadFeedEagerRows()
     private var eagerChatID: String?
     var pastEnd = false
+    var older = GoatBotOlderHistoryTrigger()
     var stabilizeTask: Task<Void, Never>?
     /// The chat whose follow is under way.
     var stabilizingChatID: String?

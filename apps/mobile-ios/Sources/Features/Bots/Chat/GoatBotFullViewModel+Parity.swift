@@ -407,15 +407,17 @@ extension GoatBotFullViewModel {
     }
 
     /// Takes the saved name and face into the open chat without reloading it.
-    func refreshBotProfile() async {
+    @discardableResult
+    func refreshBotProfile() async -> Bool {
         let captured = generation
         guard let listed = try? await service.listBots(), captured == generation, let bot,
-              let updated = listed.first(where: { matchesSeededBot($0, seededBotID: bot.id, seededMachineID: bot.machineID) }) else { return }
+              let updated = listed.first(where: { matchesSeededBot($0, seededBotID: bot.id, seededMachineID: bot.machineID) }) else { return false }
         bots = listed
         self.bot = updated
         chats = updated.chats
         // The composer sends the mode it shows with the next model change, so it must not keep the old one.
         if chatID == updated.chats.first?.id, let state = updated.modelState { activeModelState = state }
+        return true
     }
 
     /// Nil for a cancelled call, which is not a failure to report.

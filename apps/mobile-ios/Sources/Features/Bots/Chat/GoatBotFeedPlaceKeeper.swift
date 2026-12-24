@@ -14,6 +14,8 @@ final class GoatBotFeedPlaceKeeper {
     let places: ThreadFeedRowPlaces
     /// Whether somebody reads here and nothing else moves the chat.
     var holds: @MainActor () -> Bool = { false }
+    /// Whether the chat stands at its end, which older rows do not change.
+    var follows: @MainActor () -> Bool = { false }
 
     init(places: ThreadFeedRowPlaces) { self.places = places }
 
@@ -25,6 +27,11 @@ final class GoatBotFeedPlaceKeeper {
     /// The content height that belongs to `reading`.
     private var contentHeight: CGFloat = 0
     private var isMoving = false
+    /// Older rows are on their way. They come in above the reader, also while a finger moves the chat.
+    private var isInserting = false
+    /// The rows that were read when older ones came in.
+    private var pinned: [ThreadFeedReadingPlace] = []
+    private var tracks: Bool { isInserting ? !follows() : !readerMoves && holds() }
 
     private var readerMoves: Bool { scroll.map { $0.isTracking || $0.isDragging || $0.isDecelerating } ?? false }
 
@@ -38,14 +45,42 @@ final class GoatBotFeedPlaceKeeper {
     /// Rows were laid out, and nothing is drawn yet.
     fileprivate func laidOut() {
         guard let scroll, scroll.window != nil, !isMoving else { return }
-        if holds(), !readerMoves {
+        guard pinned.isEmpty else { return settlePin() }
+        if tracks {
             isMoving = true
             // The topmost row can be gone, then the next one tells.
-            _ = reading.first { places.correct(to: $0) }
-            stayInContent(scroll)
+            _ = reading.contains { places.correct(to: $0) }
+            // A finger past the edge springs back by itself.
+            if !readerMoves { stayInContent(scroll) }
             isMoving = false
         }
         remember()
+    }
+
+    /// Older rows were just put above. At the top the lazy stack lays those out and drops the ones that are read, so nothing tells
+    /// their place until the chat stands there again.
+    func pin(among rowIDs: Set<String>) { pinned = reading.filter { rowIDs.contains($0.rowID) } }
+
+    /// Moves the chat down by what came in, and then to the row itself once it is laid out.
+    func settlePin() {
+        guard let scroll, !pinned.isEmpty, !isMoving else { return }
+        isMoving = true
+        if pinned.contains(where: { places.correct(to: $0) }) {
+            pinned = []
+        } else {
+            scroll.contentOffset.y += max(0, scroll.contentSize.height - contentHeight)
+            contentHeight = scroll.contentSize.height
+        }
+        isMoving = false
+        if pinned.isEmpty { remember() }
+    }
+
+    /// The pinned row that never came back, and the point of it that `scrollTo` puts on the same point of the screen.
+    var lostPin: (rowID: String, anchor: CGFloat)? {
+        pinned.first.map { place in
+            let room = place.viewport - place.height
+            return (place.rowID, abs(room) < 1 ? 0 : place.top / room)
+        }
     }
 
     private func stayInContent(_ scroll: UIScrollView) {
@@ -59,17 +94,32 @@ final class GoatBotFeedPlaceKeeper {
 
     /// Takes the rows on screen as the place to keep.
     func remember() {
-        guard let scroll else { return }
+        guard let scroll, pinned.isEmpty else { return }
         contentHeight = scroll.contentSize.height
-        reading = holds() && !readerMoves ? places.onScreen : []
+        reading = tracks ? places.onScreen : []
+    }
+
+    func beginInsert() {
+        isInserting = true
+        remember()
+    }
+
+    func endInsert() {
+        isInserting = false
+        pinned = []
+        remember()
     }
 
     /// The chat is about to be moved on purpose.
-    func forget() { reading = [] }
+    func forget() {
+        reading = []
+        pinned = []
+    }
 
     private func scrolled() {
         guard !isMoving, let scroll else { return }
-        if readerMoves { return reading = [] }
+        guard pinned.isEmpty else { return }
+        if readerMoves, !isInserting { return reading = [] }
         // SwiftUI also moves the offset by itself in the middle of a new layout. That is not where the reader went.
         guard abs(scroll.contentSize.height - contentHeight) < 0.5 else { return }
         remember()
@@ -77,6 +127,11 @@ final class GoatBotFeedPlaceKeeper {
     #else
     func remember() {}
     func forget() {}
+    func pin(among rowIDs: Set<String>) {}
+    func settlePin() {}
+    var lostPin: (rowID: String, anchor: CGFloat)? { nil }
+    func beginInsert() {}
+    func endInsert() {}
     #endif
 }
 
