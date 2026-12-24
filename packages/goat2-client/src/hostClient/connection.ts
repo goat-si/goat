@@ -139,9 +139,9 @@ export abstract class HostClientConnection extends HostClientForge {
       const key = threadKey(card.id, card.machine);
       if (request.kind === "next" || request.kind === "children" || request.kind === "list") this.transientPageCards.delete(key);
       else if (!current[key]) this.transientPageCards.add(key);
-      if (current[key] && current[key].cardSeq >= card.cardSeq) continue;
       // During a full answer the card counts as part of it, or the end of the answer would drop it.
       const full = this.foldsDescendants && this.fullSync?.subId === subId ? this.fullSync.cards : null;
+      if (current[key] && current[key].cardSeq >= card.cardSeq && (!full || full.has(key))) continue;
       const step = cardFrameStep({ type: "card_changed", card, subId }, current, full);
       if (step) this.writeCard(step.key, step.card);
     }

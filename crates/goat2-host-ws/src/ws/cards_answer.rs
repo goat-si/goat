@@ -26,15 +26,16 @@ pub(super) async fn cards_answer(
         _ => 0,
     });
     if let (Some(reason), Some(_)) = (read.reset, &client.cursor) {
-        send(
-            tx,
-            HostFrame::CardsReset {
-                machine: None,
-                sub_id: sub_id.to_owned(),
-                reason,
-                epoch: read.cursor.epoch.clone(),
-            },
-        );
+        let reset = HostFrame::CardsReset {
+            machine: None,
+            sub_id: sub_id.to_owned(),
+            reason,
+            epoch: read.cursor.epoch.clone(),
+        };
+        match &client.pages {
+            Some(pages) => pages.hidden.reset(None, || send(tx, reset)),
+            None => send(tx, reset),
+        }
     }
     // push/1 known cards: a client without a cursor names what it holds; same epoch and cardSeq is
     // not sent again, and a listed card the store no longer has is removed.

@@ -94,6 +94,8 @@ pub(super) fn children(
 ) -> Result<(), &'static str> {
     let (live_id, hidden) = live;
     let mut deferred = Vec::new();
+    // Every unread thread of a group can come in one answer: it counts as one burst.
+    let room = tx.has_burst_room();
     {
         let Some(mut fold) = hidden.fold() else {
             return Err("descendant pages need a foldDescendants subscription");
@@ -107,6 +109,9 @@ pub(super) fn children(
         ack(tx, sub_id, vec![answer.page], None);
     }
     hidden.send_page_updates(tx, live_id);
+    if room {
+        tx.burst_done();
+    }
     if !deferred.is_empty() {
         host.refresh_snapshot_cards(deferred);
     }
@@ -115,21 +120,27 @@ pub(super) fn children(
 
 /// Cards of any other one-shot read (lookup, search, list, next) leave the held set with the held
 /// cards they name. Those go out on the live subscription, so the read's own size does not change.
-pub(super) fn sent(host: &dyn WsHost, tx: &Tx, subs: &HashMap<String, Sub>, cards: &[ThreadCard]) {
-    for (id, sub) in subs {
-        let Some(hidden) = sub.hidden.as_ref().filter(|hidden| hidden.folds()) else {
-            continue;
-        };
+/// `queue` queues the read's own frames, under the same lock as its cards leave the set.
+pub(super) fn sent(
+    host: &dyn WsHost,
+    tx: &Tx,
+    subs: &HashMap<String, Sub>,
+    cards: &[ThreadCard],
+    queue: impl FnOnce(),
+) {
+    let Some((id, hidden)) = folded(subs) else {
+        return queue();
+    };
+    if let Some(mut fold) = hidden.fold() {
         let mut named = Vec::new();
-        if let Some(mut fold) = hidden.fold() {
-            for card in cards {
-                let node = card.machine.as_ref().map(|m| m.node_id.as_str());
-                named.extend(fold.sent(node, card));
-            }
+        for card in cards {
+            let node = card.machine.as_ref().map(|m| m.node_id.as_str());
+            named.extend(fold.sent(node, card));
         }
         send_cards(tx, id, cards_of(host, &named).0);
-        hidden.send_page_updates(tx, id);
+        queue();
     }
+    hidden.send_page_updates(tx, id);
 }
 
 impl ProjectFeed {
@@ -271,6 +282,9 @@ impl ProjectFeed {
             .insert(node.to_owned(), pages.clone());
         if self.reveal_local_launchers(&local_cards, &family, &mut revealed) {
             self.full_flush = true;
+            if let Some(mut fold) = self.hidden.fold() {
+                fold.note(&revealed);
+            }
         }
         self.scoped.insert(node.to_owned(), pages);
         revealed

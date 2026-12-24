@@ -246,6 +246,123 @@ async fn a_machine_that_starts_over_or_leaves_keeps_the_other_counts() {
     assert_eq!(page(&again, "root", false)["remaining"], 4);
 }
 
+/// A subscription driven step by step, so a frame is dropped or an event missed at one exact point.
+struct Steps {
+    host: Arc<dyn WsHost>,
+    side: RemoteSide,
+    client: CardsClient,
+    tx: Tx,
+    raw: tokio::sync::mpsc::UnboundedReceiver<Outgoing>,
+}
+
+impl Steps {
+    async fn start(host: &Arc<Fake>, hub: &Arc<RemoteCards>) -> Self {
+        let host: Arc<dyn WsHost> = host.clone();
+        let (sender, raw) = tokio::sync::mpsc::unbounded_channel();
+        let mut steps = Self {
+            side: RemoteSide::new(host.clone(), hub.clone(), false, Duration::from_secs(120)),
+            host,
+            client: CardsClient {
+                local_management: false,
+                pages: Some(crate::ws::project_pages::ProjectFeed::new(None, true, true, true, None).ok().unwrap()),
+                cursor: None,
+                bots: HashSet::new(),
+                policy: None,
+                held: Default::default(),
+                local_sent: None,
+                known: None,
+                whole_next: true,
+                pages_due: None,
+            },
+            tx: Tx::new(sender, 64 << 20).for_subscription(),
+            raw,
+        };
+        steps.answer().await;
+        steps
+    }
+
+    /// The first answer, or the one after an overflow.
+    async fn answer(&mut self) {
+        cards_answer(&self.host, &self.tx.unbounded(), "live", &mut self.client, Some(&mut self.side)).await;
+    }
+
+    fn caught_up(&mut self) {
+        self.side.caught_up(&self.tx, "live", &mut self.client);
+    }
+
+    fn events(&mut self) {
+        while let Ok(event) = self.side.rx.try_recv() {
+            assert!(self.side.on_event(event, &self.tx, "live", &mut self.client));
+        }
+    }
+
+    fn frames(&mut self) -> Vec<(Value, usize)> {
+        let mut out = Vec::new();
+        while let Ok(frame) = self.raw.try_recv() {
+            let text = frame.into_text();
+            out.push((serde_json::from_str(&text).unwrap(), text.len()));
+        }
+        out
+    }
+}
+
+#[tokio::test]
+async fn an_overflow_that_drops_a_late_sync_starts_that_machine_over() {
+    let (_dir, host, _url) = push_host().await;
+    let hub = RemoteCards::new(NonZeroUsize::new(1000).unwrap());
+    *host.remote.lock().unwrap() = Some(hub.clone());
+    let mut feed = hub.attach(machine("peer")).unwrap();
+    // The deadline passes when one launched thread is here and its launcher is not: it is a row of its own.
+    let mut cards = family();
+    let early = cards.iter().position(|c| c.id.0 == "launch-00").unwrap();
+    cards[..=early].rotate_right(1);
+    for (i, card) in cards.iter_mut().enumerate() {
+        card.card_seq = i as u64 + 1;
+    }
+    let first = cards[0].clone();
+    feed.apply(|p| (p.changed(first), ()));
+    let mut steps = Steps::start(&host, &hub).await;
+    steps.caught_up();
+    assert!(ids(&steps.frames()).contains("launch-00"));
+
+    steps.tx.mark_behind();
+    sync(&mut feed, &cards);
+    steps.events();
+    assert!(steps.frames().is_empty(), "the late sync is dropped");
+    steps.tx.wait_drained().await;
+    steps.answer().await;
+    let again = steps.frames();
+    assert!(again.iter().any(|(f, _)| f["type"] == "cards_reset" && f["machine"]["nodeId"] == "peer"));
+    let shown = ids(&again);
+    assert!(shown.contains("root") && !shown.contains("launch-00"), "{shown:?}");
+    assert_eq!(page(&again, "root", false)["remaining"], 4);
+    assert_eq!(page(&again, "root", true)["remaining"], 30);
+}
+
+#[tokio::test]
+async fn a_machine_whose_arrival_was_missed_before_the_first_caught_up_is_folded() {
+    let (_dir, host, _url) = push_host().await;
+    let hub = RemoteCards::new(NonZeroUsize::new(1000).unwrap());
+    *host.remote.lock().unwrap() = Some(hub.clone());
+    let _slow = hub.attach(machine("slow")).unwrap();
+    let mut steps = Steps::start(&host, &hub).await;
+    steps.frames();
+    let mut feed = hub.attach(machine("peer")).unwrap();
+    sync(&mut feed, &family());
+    // The receiver lagged: the catch-up starts from what this subscription was sent.
+    steps.side.rx = hub.subscribe();
+    let mut after = steps.side.local.clone().unwrap();
+    after.remotes = steps.side.delivered();
+    let full = steps.tx.unbounded();
+    steps.side.answer(&full, "live", Some(&after), None, steps.client.pages.as_mut());
+    steps.caught_up();
+    let frames = steps.frames();
+    assert_eq!(ids(&frames).len(), 11, "root and its ten newest launches: {:?}", ids(&frames));
+    assert_eq!(page(&frames, "root", false)["remaining"], 4);
+    assert_eq!(page(&frames, "root", true)["remaining"], 30);
+}
+
+
 #[tokio::test]
 async fn descendant_reads_need_the_subscription_that_holds_them() {
     let peer = peer().await;

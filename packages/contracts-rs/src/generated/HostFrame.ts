@@ -399,25 +399,21 @@ remoteSecretAnswers?: boolean,
  */
 decisionFreeText?: boolean,
 /**
- * This host serves the push budget (capability [crate::PUSH_CAPABILITY]: `set_push`,
- * `subscribe_cards.options`). Omitted when false.
+ * The push budget ([crate::PUSH_CAPABILITY]: `set_push`, `subscribe_cards.options`). Omitted when false.
  */
 push?: boolean,
 /**
- * This host pages quiet launched threads per launcher (capability
- * [crate::LAUNCH_PAGES_CAPABILITY]: `projectPage.initial.launchChildren`,
+ * Pages quiet launched threads per launcher ([crate::LAUNCH_PAGES_CAPABILITY]: `launchChildren`,
  * `projectPage.children`, `card_page.pages[].parentThreadId`). Omitted when false.
  */
 launchPages?: boolean,
 /**
- * This host rolls up and pages quiet launched threads per launcher across local and linked remote
- * machines (capability [crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]:
+ * The same across this and linked machines ([crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]:
  * `projectPage.initial.crossMachineLaunchChildren`). Omitted when false.
  */
 crossMachineLaunchPages?: boolean,
 /**
- * This host holds back finished subagents and quiet launch groups (capability
- * [crate::DESCENDANT_PAGES_CAPABILITY]: `projectPage.initial.foldDescendants`). Omitted when false.
+ * [crate::DESCENDANT_PAGES_CAPABILITY]: `projectPage.initial.foldDescendants`. Omitted when false.
  */
 descendantPages?: boolean,
 /**

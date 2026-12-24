@@ -37,7 +37,7 @@ impl Hidden {
         self.cross_machine_launch
     }
 
-    pub(super) fn folds(&self) -> bool {
+    pub(in crate::ws) fn folds(&self) -> bool {
         self.fold.is_some()
     }
 
@@ -48,6 +48,16 @@ impl Hidden {
             fold.lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         })
+    }
+
+    /// Queues a reset of one machine, or of all, in step with the reads answered beside it: a card
+    /// queued after the reset stays with the client.
+    pub(in crate::ws) fn reset(&self, node: Option<&str>, queue: impl FnOnce()) {
+        let mut fold = self.fold();
+        if let Some(fold) = fold.as_mut() {
+            fold.reset(node);
+        }
+        queue();
     }
 
     /// A changed card of this machine. None: it stays held. Some: these held cards go out first.

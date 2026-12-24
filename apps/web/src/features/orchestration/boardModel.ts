@@ -73,6 +73,10 @@ export function boardView(group: ThreadGroup, cards: Readonly<Record<string, Thr
   };
 }
 
+/** The members whose cards this client does not have. */
+export const missingMembers = (group: ThreadGroup, cards: Readonly<Record<string, ThreadCard>>): readonly string[] =>
+  boardView(group, cards).machines.flatMap((m) => m.members).flatMap((member) => (member.card ? [] : [member.key]));
+
 /** A cost in its currency (an engine may report one Intl does not know: then the code and the amount). */
 export function formatCost(amount: number, currency: string): string {
   try {

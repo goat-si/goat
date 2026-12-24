@@ -35,7 +35,7 @@ struct Place(Option<String>, Option<String>, Option<String>);
 impl Place {
     fn of(card: &ThreadCard) -> Self {
         let project = card.project_id.as_ref().map(|id| id.0.clone());
-        let folder = project.is_none().then(|| card.engine.cwd.clone());
+        let folder = project.is_none().then(|| card.resolved_cwd().to_owned());
         Self(project, card.repository_key.clone(), folder)
     }
 
@@ -74,8 +74,9 @@ pub(in crate::ws) struct Fold {
     snoozed: HashSet<LauncherKey>,
     changed: HashSet<GroupKey>,
     pages: HashMap<GroupKey, ProjectCardPage>,
-    /// Everything sent out of the held set, for a client that dropped it in an overflow.
-    released: Vec<ChildKey>,
+    /// Everything sent outside a projection since the last reset of its machine. The client has it, so
+    /// it is not held again, and an overflow that dropped it sends it again.
+    released: HashSet<LauncherKey>,
 }
 
 /// One answered `children` read: its cards, the held cards those name, and its page.
@@ -260,12 +261,10 @@ impl Fold {
             let node = key.0.as_deref();
             let sort = cross_launch_key(self.order, node, card);
             members.entry(group.clone()).or_default().push(sort.clone());
-            let sent = match fresh {
-                None => false,
-                Some(node) => {
+            let sent = self.released.contains(&key)
+                || fresh.is_some_and(|node| {
                     !old.contains_key(&key) && (node.is_none() || key.0.as_deref() != node)
-                }
-            };
+                });
             if !sent {
                 let held = Held {
                     group,
@@ -320,20 +319,30 @@ impl Fold {
         self.changed.extend(self.pages.keys().cloned());
         if fresh.is_none() {
             self.pages.clear();
-            self.released.clear();
             return Vec::new();
         }
-        let revealed: Vec<ChildKey> = old
+        let revealed: Vec<LauncherKey> = old
             .into_keys()
             .filter(|key| {
                 !self.held.contains_key(key)
                     && by_key.contains_key(key)
                     && fresh != Some(key.0.as_deref()).filter(|n| n.is_some())
             })
-            .map(child_key)
             .collect();
         self.released.extend(revealed.iter().cloned());
-        revealed
+        revealed.into_iter().map(child_key).collect()
+    }
+
+    /// The client drops the cards of one machine, or of all: none of them counts as sent any more.
+    pub(super) fn reset(&mut self, node: Option<&str>) {
+        self.released
+            .retain(|key| node.is_some() && key.0.as_deref() != node);
+    }
+
+    /// These cards went out on another path.
+    pub(super) fn note(&mut self, keys: &[ChildKey]) {
+        let keys = keys.iter().map(|(node, id)| key_of(node.as_deref(), id));
+        self.released.extend(keys);
     }
 
     fn drop_named(&mut self, mut named: Vec<LauncherKey>) {
@@ -417,7 +426,7 @@ impl Fold {
                 self.changed.insert(own);
             }
         }
-        self.released.push(child_key(key.clone()));
+        self.released.insert(key.clone());
         Some(held)
     }
 
@@ -541,6 +550,7 @@ impl Fold {
             group.total = group.total.saturating_sub(1);
         }
         self.snoozed.remove(&key);
+        self.released.remove(&key);
         let mut gone: Vec<LauncherKey> = self
             .held
             .iter()
@@ -553,7 +563,9 @@ impl Fold {
 
     /// Cards that go out on another path (a lookup or a search hit): the held cards they name.
     pub(super) fn sent(&mut self, node: Option<&str>, card: &ThreadCard) -> Vec<ChildKey> {
-        self.take(&key_of(node, &card.id));
+        let key = key_of(node, &card.id);
+        self.take(&key);
+        self.released.insert(key);
         let named = names(node, card, self.local_node.as_deref());
         self.take_named(named)
     }
@@ -614,6 +626,7 @@ impl Fold {
             }
         }
         named.retain(|(node, id)| !wanted.contains(&(node.clone(), id.0.clone())));
+        self.released.extend(wanted);
         let page = self.page(&group);
         self.changed.remove(&group);
         self.pages.insert(group, page.clone());
@@ -725,9 +738,7 @@ impl Fold {
             page.total_count = u32::MAX;
             self.changed.insert(group.clone());
         }
-        // A machine that started over can hold a card again that was sent before.
-        let gone = |(node, id): &&ChildKey| !self.is_held(node.as_deref(), id);
-        self.released.iter().filter(gone).cloned().collect()
+        self.released.iter().cloned().map(child_key).collect()
     }
 }
 

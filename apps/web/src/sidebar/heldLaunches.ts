@@ -3,7 +3,7 @@
 import type { ProjectCardPager, ProjectPageState } from "@goat2/client";
 import type { LaunchFold, LaunchFoldThread } from "@goat2/client/runtime/state/launchFold";
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
-import { useEffect } from "react";
+import { useSyncExternalStore } from "react";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 
@@ -54,10 +54,29 @@ export async function readHeldUnread(
 
 /** A launcher hidden from Projects leaves its launched threads there as rows of their own, so they must be loaded. */
 export function useFillHiddenLaunches(pager: ProjectCardPager | undefined, pages: readonly ProjectPageState[]) {
-  // ratchet-allow react-effect-hooks -- reads the next host page of a hidden launcher until none is held back
-  useEffect(() => {
-    for (const page of pages) {
-      if (page.remaining > 0 && !page.loading && !page.failed && page.parentThreadId !== undefined) void pager?.nextChildren(page.parentThreadId, page.nodeId);
-    }
-  }, [pager, pages]);
+  const keys = pages.map(heldRowKey).join("\n");
+  const subscribe = () => {
+    if (!pager || !keys) return () => {};
+    const wanted = new Set(keys.split("\n"));
+    const fill = () => {
+      for (const page of pager.getLaunchSnapshot()) {
+        if (page.remaining > 0 && !page.loading && !page.failed && page.parentThreadId !== undefined && wanted.has(heldRowKey(page))) void pager.nextChildren(page.parentThreadId, page.nodeId);
+      }
+    };
+    fill();
+    return pager.subscribe(fill);
+  };
+  useSyncExternalStore(subscribe, nothing, nothing);
+}
+
+const nothing = () => null;
+const NO_PAGES: readonly ProjectPageState[] = [];
+const noPages = () => NO_PAGES;
+const noSubscribe = () => () => {};
+
+/** How many quiet launched threads of this thread the host holds back, and the read of the next ones. */
+export function useHeldLaunches(pager: ProjectCardPager | undefined, launcher: { readonly id: string; readonly machine?: { readonly nodeId: string } | null | undefined }) {
+  const pages = useSyncExternalStore(pager?.subscribe ?? noSubscribe, pager?.getLaunchSnapshot ?? noPages, noPages);
+  const page = pages.find((p) => p.parentThreadId === launcher.id && p.nodeId === launcher.machine?.nodeId);
+  return { count: page?.remaining ?? 0, load: () => void pager?.nextChildren(launcher.id, launcher.machine?.nodeId) };
 }

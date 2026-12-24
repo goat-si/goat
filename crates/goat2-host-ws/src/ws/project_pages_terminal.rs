@@ -449,24 +449,25 @@ pub(super) fn send_terminal_cards(
     deferred: Vec<ThreadId>,
 ) {
     let cards: Vec<ThreadCard> = cards.into_iter().collect();
-    fold_feed::sent(host, tx, subs, &cards);
-    for card in cards {
-        for hidden in subs.values().filter_map(|s| s.hidden.as_ref()) {
-            if let Some(machine) = &card.machine {
-                hidden.remote_reveal(&machine.node_id, &card.id);
-            } else {
-                hidden.reveal(&card.id);
+    fold_feed::sent(host, tx, subs, &cards, || {
+        for card in &cards {
+            for hidden in subs.values().filter_map(|s| s.hidden.as_ref()) {
+                if let Some(machine) = &card.machine {
+                    hidden.remote_reveal(&machine.node_id, &card.id);
+                } else {
+                    hidden.reveal(&card.id);
+                }
             }
+            send(
+                tx,
+                HostFrame::CardChanged {
+                    sub_id: sub_id.to_owned(),
+                    card: Box::new(card.clone()),
+                },
+            );
         }
-        send(
-            tx,
-            HostFrame::CardChanged {
-                sub_id: sub_id.to_owned(),
-                card: Box::new(card),
-            },
-        );
-    }
-    ack(tx, sub_id, pages, None);
+        ack(tx, sub_id, pages, None);
+    });
     if !deferred.is_empty() {
         host.refresh_snapshot_cards(deferred);
     }

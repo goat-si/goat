@@ -358,8 +358,10 @@ impl World {
         let mut fold = std::mem::take(&mut self.fold);
         fold.project(&self.fleet(), None, 0);
         self.fold = fold;
-        self.client = self.truth.clone();
-        self.client.retain(|k, _| !self.fold.held.contains_key(k));
+        let sent = self.truth.iter();
+        let sent = sent.filter(|(k, _)| !self.fold.held.contains_key(*k));
+        self.client
+            .extend(sent.map(|(k, c)| (k.clone(), c.clone())));
         self.pages.clear();
         let pages = self.fold.all_pages(None);
         self.take_pages(pages);
@@ -422,11 +424,13 @@ impl World {
             6 => {
                 // One machine answers again: the client drops it and takes the new answer.
                 let node = NODES[1 + self.rng.next(2)];
+                self.fold.reset(node);
+                self.client.retain(|k, _| k.0.as_deref() != node);
+                self.pages.retain(|group, _| group.0.0.as_deref() != node);
+                self.reads_in_between();
                 let mut fold = std::mem::take(&mut self.fold);
                 let revealed = fold.project(&self.fleet(), Some(node), 0);
                 self.fold = fold;
-                self.client.retain(|k, _| k.0.as_deref() != node);
-                self.pages.retain(|group, _| group.0.0.as_deref() != node);
                 let fresh: Vec<ChildKey> = self
                     .truth
                     .keys()
@@ -435,8 +439,18 @@ impl World {
                     .collect();
                 self.receive(fresh);
                 self.receive(revealed);
+                // An answer for one machine replaces every page the client has of it.
+                self.pages.retain(|group, _| group.0.0.as_deref() != node);
                 let pages = self.fold.all_pages(node);
                 self.take_pages(pages);
+            }
+            8 if self.rng.chance(25) => {
+                // Everything starts over.
+                self.fold.reset(None);
+                self.client.clear();
+                self.pages.clear();
+                self.reads_in_between();
+                self.bootstrap();
             }
             _ => {
                 let key = self.pick();
@@ -452,6 +466,24 @@ impl World {
         }
         let pages = self.fold.updates();
         self.take_pages(pages);
+    }
+
+    /// Reads answered after a reset and before the cards are chosen again.
+    fn reads_in_between(&mut self) {
+        for _ in 0..self.rng.next(3) {
+            let mut groups: Vec<GroupKey> = self.fold.groups.keys().cloned().collect();
+            groups.sort_unstable();
+            if groups.is_empty() || self.rng.chance(50) {
+                let key = self.pick();
+                let card = self.truth[&key].clone();
+                let named = self.fold.sent(key.0.as_deref(), &card);
+                self.receive(named);
+                self.client.insert(key, card);
+            } else {
+                let group = groups[self.rng.next(groups.len())].clone();
+                self.read(group, false);
+            }
+        }
     }
 
     fn read(&mut self, group: GroupKey, unread_only: bool) {

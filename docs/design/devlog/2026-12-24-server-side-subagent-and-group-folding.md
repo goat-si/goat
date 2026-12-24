@@ -79,7 +79,10 @@ changes after restart recovery and the delta of another machine all go through t
 - Each change marks its group. One `card_page` with `update` follows within 100 ms, after any coalesced cards. Until then
   a released card can be counted twice.
 - After an overflow the feed sends again the cards it released and every page, because their `cardSeq` did not move.
-- A peer that syncs late, starts over or leaves is projected again over the cards still held.
+- A peer that syncs late, starts over or leaves is projected again over the cards still held. When an overflow drops
+  that projection before its `cards_caught_up`, the recovery resets the peer and projects it once more.
+- A `cards_reset` is queued under the lock of the held set, and so is every read. The feed remembers which cards went out
+  since the last reset, so a projection never holds a card the client just received.
 - A page is built and queued under the lock of the held set, so an older count never follows a newer one.
 
 ## Client
@@ -142,6 +145,17 @@ more capability, which both ignore. `goat2-client-core` parses the new optional 
 | P2 "Launched" counts a subagent's launches it cannot list | a subagent's launches are never held |
 | P2 the virtual list can keep an old count | launch pages are part of `extraData` |
 | P2 "Mark all as read" can leave nested threads | an unread read returns every held unread thread |
+
+## Final review (Opus 5.6, high) of `a1ea498d49`: PASS, 0 P0, 0 P1, 3 P2, 3 P3
+
+| Finding | Outcome |
+|---|---|
+| P2 a read during a new full answer loses a card the client still shows | it counts as part of that answer at any `cardSeq`. The new test failed before the fix |
+| P2 a read between a reset and the next projection is counted twice | resets and reads share the held set's lock, and released cards are not held again |
+| P2 an overflow during a late peer sync loses that projection | the peer is reset and projected again |
+| P3 a peer that arrived unseen before the first `cards_caught_up` is not projected | projected like a cold one |
+| P3 a large unread read counts against the send budget | it counts as one burst |
+| P3 missing tests | tests for the late sync and the unseen peer, and reads after a reset in the model test |
 
 ## Test plan (red first)
 

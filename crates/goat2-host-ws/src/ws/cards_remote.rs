@@ -12,6 +12,9 @@ pub(super) struct RemoteMachine {
     pub(super) delivered: u64,
     pub(super) omitted: u64,
     pub(super) synced: bool,
+    /// Its cards of a `foldDescendants` subscription were chosen anew since the last caught_up: when an
+    /// overflow drops them, the client's cursor for this machine does not cover the choice.
+    pub(super) unconfirmed: bool,
 }
 
 /// What a cards subscription with `includeRemote` holds for the remote machines (R-D S8; lane E's conditions
@@ -149,6 +152,7 @@ impl RemoteSide {
                     delivered: m.cursor.card_seq,
                     omitted: m.omitted,
                     synced: m.synced,
+                    unconfirmed: false,
                 },
             );
         }
@@ -182,7 +186,15 @@ impl RemoteSide {
                 }
             }
             if self.may_reset {
-                send_machine_reset(tx, sub_id, &machine, ResetReason::ThreadMissing, epoch);
+                let pages = pages.as_deref();
+                send_machine_reset(
+                    tx,
+                    sub_id,
+                    &machine,
+                    ResetReason::ThreadMissing,
+                    epoch,
+                    pages,
+                );
             } else {
                 self.left_early.push((machine, epoch));
             }
@@ -191,30 +203,34 @@ impl RemoteSide {
         if let Some(waiting) = self.waiting.as_mut() {
             waiting.clear();
         }
+        let folds = pages.as_ref().is_some_and(|pages| pages.hidden.folds());
         let previous = std::mem::take(&mut self.machines);
         for mut m in answer.machines {
             // A partial first sync cannot be resumed as a live delta: the rest
             // may be the entire peer history. Reproject that machine alone.
+            let peer = previous.get(&m.cursor.node_id);
             let cold = pages.is_some()
                 && after.is_some()
                 && m.reset.is_none()
-                && previous
-                    .get(&m.cursor.node_id)
-                    .is_some_and(|peer| !peer.synced);
+                && peer.is_some_and(|peer| !peer.synced || peer.unconfirmed);
             if cold && let Some(snapshot) = self.hub.answer_one(&m.cursor.node_id) {
                 m = snapshot;
-                if self.may_reset {
+                if self.may_reset || folds && peer.is_some_and(|peer| peer.delivered > 0) {
                     m.reset = Some(ResetReason::TooFarBehind);
                 }
             }
+            // A machine that starts over after the first caught_up is projected then, all of it.
+            let restarts = m.reset.is_some() && !self.may_reset && had_entry(&m.cursor.node_id);
             // The reset goes out before the machine is projected again: a page read answered in between
             // then reaches the client after it, and is not dropped with the machine's old cards.
             if let Some(reason) = m.reset.filter(|_| self.may_reset) {
-                send_machine_reset(tx, sub_id, &m.machine, reason, m.cursor.epoch.clone());
+                let epoch = m.cursor.epoch.clone();
+                send_machine_reset(tx, sub_id, &m.machine, reason, epoch, pages.as_deref());
             }
             let mut extra_children = Vec::new();
             if let Some(pages) = pages.as_mut()
-                && (after.is_none() || cold || m.reset.is_some() && self.may_reset)
+                && !(folds && restarts)
+                && (after.is_none() || cold || m.reset.is_some() && (self.may_reset || folds))
             {
                 if !m.synced && self.waiting.is_some() && m.reachable {
                     // The initial marker waits for this machine. Sending an
@@ -233,9 +249,8 @@ impl RemoteSide {
                     pages.remote(&m.cursor.node_id, &mut m.changes);
                 }
             }
-            // A machine whose reset waits for the first caught_up is projected again after it.
             if let Some(pages) = pages.as_ref()
-                && (m.reset.is_none() || self.may_reset)
+                && !restarts
             {
                 extra_children.extend(pages.keep_folded(&m.cursor.node_id, &mut m.changes));
             }
@@ -311,6 +326,7 @@ impl RemoteSide {
                     delivered: m.cursor.card_seq,
                     omitted: m.omitted,
                     synced: m.synced,
+                    unconfirmed: false,
                 },
             );
         }
@@ -357,6 +373,7 @@ impl RemoteSide {
                                 &machine,
                                 ResetReason::EpochChanged,
                                 generation.clone(),
+                                client.pages.as_ref(),
                             );
                         }
                         e.insert(RemoteMachine {
@@ -364,12 +381,18 @@ impl RemoteSide {
                             delivered: 0,
                             omitted: 0,
                             synced: false,
+                            unconfirmed: false,
                         })
                     }
                 };
                 // A cold peer may arrive one card at a time. Project its first
                 // complete snapshot once, through the same window as a warm hub.
-                if !m.synced && client.pages.is_some() {
+                let folds = client.pages.as_ref().is_some_and(|p| p.hidden.folds());
+                if !m.synced && synced && folds && !may_reset && m.delivered > 0 {
+                    // Part of it went out while it could not be reached, and no reset may go out yet.
+                    self.restart_after_first
+                        .insert(node.clone(), ResetReason::EpochChanged);
+                } else if !m.synced && client.pages.is_some() {
                     if !synced {
                         if new_to_client {
                             self.caught_up_soon();
@@ -391,6 +414,7 @@ impl RemoteSide {
                             &machine,
                             ResetReason::EpochChanged,
                             m.generation.clone(),
+                            client.pages.as_ref(),
                         );
                     }
                     let mut extra_children = Vec::new();
@@ -421,6 +445,7 @@ impl RemoteSide {
                         );
                     }
                     m.delivered = answer.cursor.card_seq;
+                    m.unconfirmed = folds;
                 } else {
                     let mut released: Vec<project_pages::ChildKey> = Vec::new();
                     for change in changes.iter() {
@@ -510,6 +535,7 @@ impl RemoteSide {
                             &machine,
                             ResetReason::ThreadMissing,
                             generation,
+                            client.pages.as_ref(),
                         );
                         self.caught_up_soon();
                     } else {
@@ -703,6 +729,9 @@ impl RemoteSide {
             }
         }
         client.cursor = Some(cursor);
+        for machine in self.machines.values_mut() {
+            machine.unconfirmed = false;
+        }
         if sends {
             client.whole_next = false;
         }
@@ -714,7 +743,15 @@ impl RemoteSide {
         for (machine, epoch) in left_early {
             if !self.machines.contains_key(&machine.node_id) {
                 client.machine_reset(tx, sub_id);
-                send_machine_reset(tx, sub_id, &machine, ResetReason::ThreadMissing, epoch);
+                let pages = client.pages.as_ref();
+                send_machine_reset(
+                    tx,
+                    sub_id,
+                    &machine,
+                    ResetReason::ThreadMissing,
+                    epoch,
+                    pages,
+                );
                 self.caught_up_soon();
             }
         }
@@ -727,7 +764,8 @@ impl RemoteSide {
                 continue;
             };
             client.machine_reset(tx, sub_id);
-            send_machine_reset(tx, sub_id, &m.machine, reason, m.cursor.epoch.clone());
+            let epoch = m.cursor.epoch.clone();
+            send_machine_reset(tx, sub_id, &m.machine, reason, epoch, client.pages.as_ref());
             let mut extra_children = Vec::new();
             if let Some(pages) = &mut client.pages {
                 if pages.cross_machine() {
@@ -762,6 +800,7 @@ impl RemoteSide {
                     delivered: m.cursor.card_seq,
                     omitted: m.omitted,
                     synced: m.synced,
+                    unconfirmed: client.pages.as_ref().is_some_and(|p| p.hidden.folds()),
                 },
             );
             self.caught_up_soon();
@@ -818,16 +857,20 @@ pub(super) fn send_machine_reset(
     machine: &MachineRef,
     reason: ResetReason,
     epoch: Epoch,
+    pages: Option<&project_pages::ProjectFeed>,
 ) {
-    send(
-        tx,
-        HostFrame::CardsReset {
-            machine: Some(machine.clone()),
-            sub_id: sub_id.to_owned(),
-            reason,
-            epoch,
-        },
-    );
+    let reset = HostFrame::CardsReset {
+        machine: Some(machine.clone()),
+        sub_id: sub_id.to_owned(),
+        reason,
+        epoch,
+    };
+    match pages {
+        Some(pages) => pages
+            .hidden
+            .reset(Some(&machine.node_id), || send(tx, reset)),
+        None => send(tx, reset),
+    }
 }
 
 /// Sends released or promoted hidden children across local and remote machines through `CardsClient`.
