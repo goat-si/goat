@@ -14,7 +14,11 @@ export const PIERRE_TREE_UNSAFE_CSS = `
   button[data-type='item'], button[data-type='item']::before { border-radius: var(--radius-md); }
   svg[data-icon-name='goat-tree-icon-loading'] { opacity: 0.6; }
   @media (prefers-reduced-motion: no-preference) {
-    svg[data-icon-name='goat-tree-icon-loading'] { animation: goat-tree-spin 0.9s steps(8) infinite; }
+    /* motion.css pauses it through the host element: its html selectors do not reach into this shadow root. */
+    svg[data-icon-name='goat-tree-icon-loading'] {
+      animation: goat-tree-spin 0.9s steps(8) infinite;
+      animation-play-state: var(--goat-tree-loading-state, running);
+    }
   }
   @keyframes goat-tree-spin { to { transform: rotate(360deg); } }
 `;

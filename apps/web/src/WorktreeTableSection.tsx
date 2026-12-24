@@ -222,8 +222,9 @@ function Inventory({ client, removalUnavailable, setRemovalUnavailable }: { clie
 
 function ConnectedInventory({ client }: { client: HostClient }) {
   const [removalUnavailable, setRemovalUnavailable] = useState(false);
-  const snapshot = useSyncExternalStore(client.subscribe, client.getSnapshot, client.getSnapshot);
-  return snapshot.connection === "open" ? <Inventory client={client} removalUnavailable={removalUnavailable} setRemovalUnavailable={setRemovalUnavailable} /> : null;
+  const readOpen = () => client.getSnapshot().connection === "open";
+  const open = useSyncExternalStore(client.subscribe, readOpen, readOpen);
+  return open ? <Inventory client={client} removalUnavailable={removalUnavailable} setRemovalUnavailable={setRemovalUnavailable} /> : null;
 }
 
 export function V1WorktreeTableSection() {

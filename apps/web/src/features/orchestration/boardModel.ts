@@ -8,6 +8,7 @@ export interface BoardClient {
   readonly watchThreadGroups: (cb: (feed: ThreadGroupsFeed) => void) => () => void;
   /** The client's state (its cards), read while a board is open. */
   readonly subscribe: (cb: () => void) => () => void;
+  readonly subscribeCards?: (cb: () => void) => () => void;
   readonly getSnapshot: () => { readonly state: { readonly cards: Readonly<Record<string, ThreadCard>> } };
   /** Loads members' cards the host held back (projectPages.ts); a host without pages sent them all. */
   readonly lookupProjectCards?: (keys: readonly string[]) => Promise<boolean>;

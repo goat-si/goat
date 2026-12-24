@@ -184,11 +184,6 @@
         "reason": "Pre-existing baseline (Object.values(cards) scan inside high-frequency sync callback (useHostSelector))"
       },
       {
-        "file": "apps/web/src/rightPanel/V1ThreadRightPanel.tsx",
-        "site": "apps/web/src/rightPanel/V1ThreadRightPanel.tsx#sync:useOptionalSideChatSummaries:useSyncExternalStore#1",
-        "reason": "Pre-existing baseline (Object.values(cards) scan inside high-frequency sync callback (useSyncExternalStore))"
-      },
-      {
         "file": "apps/web/src/sidebar/sidebarPartitionCache.ts",
         "site": "apps/web/src/sidebar/sidebarPartitionCache.ts#sync:<top>:delta:shellsDelta#1",
         "reason": "Pre-existing baseline (Object.values(cards) scan inside incremental delta function (shellsDelta))"
@@ -224,6 +219,151 @@
         "reason": "Pre-existing baseline (Object.values(cards) scan inside high-frequency sync callback (subscribe))"
       }
     ],
-    "uniffi-strong-self-listener": []
+    "uniffi-strong-self-listener": [],
+    "web-raw-interval": [
+      {
+        "file": "apps/web/src/appearance/AppearanceGuard.tsx",
+        "site": "apps/web/src/appearance/AppearanceGuard.tsx#interval:useNow>useEffect:setInterval#1",
+        "reason": "Countdown of an open appearance review, which must undo itself on time. Ends with the review."
+      },
+      {
+        "file": "apps/web/src/appearance/studio/trialBar.tsx",
+        "site": "apps/web/src/appearance/studio/trialBar.tsx#interval:startTrial:setInterval#1",
+        "reason": "Countdown of a theme trial, which must undo itself on time. Ends with the trial."
+      },
+      {
+        "file": "apps/web/src/auth/cloudAccountClient.ts",
+        "site": "apps/web/src/auth/cloudAccountClient.ts#interval:startLoginCompletionPolling:setInterval#1",
+        "reason": "Sign-in expiry. The approving browser is in front, so this page is hidden. Ends with the sign-in."
+      },
+      {
+        "file": "apps/web/src/auth/cloudAccountClient.ts",
+        "site": "apps/web/src/auth/cloudAccountClient.ts#interval:startLoginCompletionPolling:setInterval#2",
+        "reason": "Sign-in completion. The approving browser is in front, so this page is hidden. Ends with the sign-in."
+      },
+      {
+        "file": "apps/web/src/auth/cloudAccountClient.ts",
+        "site": "apps/web/src/auth/cloudAccountClient.ts#interval:startLoginCompletionPolling:setInterval#3",
+        "reason": "Sign-in status. The approving browser is in front, so this page is hidden. Ends with the sign-in."
+      },
+      {
+        "file": "apps/web/src/bot-home/connectStatus.ts",
+        "site": "apps/web/src/bot-home/connectStatus.ts#interval:channelsStatusStore>subscribe:setInterval#1",
+        "reason": "Existing poll of the bot home pages, owned by another change. Move to visibleInterval there."
+      },
+      {
+        "file": "apps/web/src/bot-home/connectStatus.ts",
+        "site": "apps/web/src/bot-home/connectStatus.ts#interval:slackStatusStore>subscribe:setInterval#1",
+        "reason": "Existing poll of the bot home pages, owned by another change. Move to visibleInterval there."
+      },
+      {
+        "file": "apps/web/src/cloud-agents/cloudSessions.ts",
+        "site": "apps/web/src/cloud-agents/cloudSessions.ts#interval:watchSessions:setInterval#1",
+        "reason": "Skips the read while hidden and has its own catch-up on show."
+      },
+      {
+        "file": "apps/web/src/device/stream.ts",
+        "site": "apps/web/src/device/stream.ts#interval:createDeviceStreamClient>readWebRtc>presentFrame:setInterval#1",
+        "reason": "Video stall watchdog of an open device stream. Skips its check while hidden."
+      },
+      {
+        "file": "apps/web/src/fleet/AddMachineDialog.tsx",
+        "site": "apps/web/src/fleet/AddMachineDialog.tsx#interval:AddMachineDialog>useEffect:setInterval#1",
+        "reason": "Renews the local network lease while the dialog is open. The person may be at the other computer."
+      },
+      {
+        "file": "apps/web/src/hooks/useLiveRefresh.ts",
+        "site": "apps/web/src/hooks/useLiveRefresh.ts#interval:useLiveRefresh>useEffect>syncTimer:setInterval#1",
+        "reason": "Stops while hidden through its own visibility check."
+      },
+      {
+        "file": "apps/web/src/host/demoMeshLoad.ts",
+        "site": "apps/web/src/host/demoMeshLoad.ts#interval:meshChurn:setInterval#1",
+        "reason": "Demo host load generator, never part of a real connection."
+      },
+      {
+        "file": "apps/web/src/host/demoPerfSubagents.ts",
+        "site": "apps/web/src/host/demoPerfSubagents.ts#interval:streamSwarm:setInterval#1",
+        "reason": "Demo host load generator, never part of a real connection."
+      },
+      {
+        "file": "apps/web/src/host/transport.ts",
+        "site": "apps/web/src/host/transport.ts#interval:WebSocketTransport>startHeartbeat:setInterval#1",
+        "reason": "Connection heartbeat. It has to run while hidden to notice a dead socket."
+      },
+      {
+        "file": "apps/web/src/hosted/hostedAuth.ts",
+        "site": "apps/web/src/hosted/hostedAuth.ts#interval:attachTempSessionLifecycle:setInterval#1",
+        "reason": "Ends an expired temporary session on time, on a hidden page too."
+      },
+      {
+        "file": "apps/web/src/hosted/hostedQrAuth.ts",
+        "site": "apps/web/src/hosted/hostedQrAuth.ts#interval:startHostedQrLogin:setInterval#1",
+        "reason": "Expiry of the QR sign-in, approved on another screen. Ends with the sign-in."
+      },
+      {
+        "file": "apps/web/src/hosted/hostedQrAuth.ts",
+        "site": "apps/web/src/hosted/hostedQrAuth.ts#interval:startHostedQrLogin:setInterval#2",
+        "reason": "Poll of the QR sign-in, approved on another screen. Ends with the sign-in."
+      },
+      {
+        "file": "apps/web/src/hosted/hostedVersion.ts",
+        "site": "apps/web/src/hosted/hostedVersion.ts#interval:startPollingIfActive:setInterval#1",
+        "reason": "Skips the read while hidden and checks on show at most once per its own minimum interval."
+      },
+      {
+        "file": "apps/web/src/lib/useProtectedSecret.ts",
+        "site": "apps/web/src/lib/useProtectedSecret.ts#interval:useProtectedSecret>useEffect:setInterval#1",
+        "reason": "Countdown of a revealed secret. Hiding the page conceals the secret, which ends it."
+      },
+      {
+        "file": "apps/web/src/notifications/clientPresence.ts",
+        "site": "apps/web/src/notifications/clientPresence.ts#interval:startClientPresence:setInterval#1",
+        "reason": "Presence heartbeat. Sends only while the page is focused and visible."
+      },
+      {
+        "file": "apps/web/src/settings/PermissionsPage.tsx",
+        "site": "apps/web/src/settings/PermissionsPage.tsx#interval:watchVisiblePermissions:setInterval#1",
+        "reason": "Skips the read while hidden or unfocused. Lives with the permissions page."
+      },
+      {
+        "file": "apps/web/src/terminal/ghostty/surfacePointer.ts",
+        "site": "apps/web/src/terminal/ghostty/surfacePointer.ts#interval:SurfacePointer>setSelectionAutoscroll:setInterval#1",
+        "reason": "Runs only during a pointer drag past the edge of the terminal."
+      },
+      {
+        "file": "apps/web/src/threads/useRemoteReadSync.ts",
+        "site": "apps/web/src/threads/useRemoteReadSync.ts#interval:useRemoteReadSync>useEffect:setInterval#1",
+        "reason": "Resends read marks another machine has not confirmed, which has to finish after the page is hidden."
+      },
+      {
+        "file": "apps/web/src/timeline/proofTimelineStore.ts",
+        "site": "apps/web/src/timeline/proofTimelineStore.ts#interval:createProofTimelineController>togglePlay:setInterval#1",
+        "reason": "Playback the person started. Ends with the last chapter or on pause."
+      },
+      {
+        "file": "apps/web/src/updates/RestartCoordinators.tsx",
+        "site": "apps/web/src/updates/RestartCoordinators.tsx#interval:RestartProgressOverlay>useEffect:setInterval#1",
+        "reason": "Elapsed time of a running app restart. Ends with the restart."
+      },
+      {
+        "file": "apps/web/src/voice/liveVoiceV2.ts",
+        "site": "apps/web/src/voice/liveVoiceV2.ts#interval:openLiveV2Session:setInterval#1",
+        "reason": "Ends a live call when live voice is switched off, on a hidden page too."
+      }
+    ],
+    "whole-snapshot-subscription": [],
+    "stream-frame-card-walk": [
+      {
+        "file": "apps/web/src/browser/agentCursorActionLabel.ts",
+        "site": "apps/web/src/browser/agentCursorActionLabel.ts#walk:useAgentCursorModelLabel:useSyncExternalStore#1",
+        "reason": "Reads the running thread's lines, so it follows the stream. The card lookup is the last fallback and walks only for a thread without a card."
+      },
+      {
+        "file": "apps/web/src/desktop/trayMenuFeed.ts",
+        "site": "apps/web/src/desktop/trayMenuFeed.ts#walk:startTrayMenuFeed:subscribe#1",
+        "reason": "The list it walks holds only the cards of threads open here (computerUseCandidates), not the card map."
+      }
+    ]
   }
 }

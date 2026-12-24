@@ -1,4 +1,5 @@
 import { isKnownTurnItem } from "@goat2/contracts-rs";
+import { visibleInterval } from "../lib/visibleInterval.ts";
 import type { HostClient } from "../host/client.ts";
 import type { AgentDetailData } from "./AgentDetail.tsx";
 import type { AgentEntry } from "./model.ts";
@@ -62,10 +63,10 @@ export async function loadNativeAgentDetail(
   ) {
     let inFlight = false;
     const stop = () => {
-      clearInterval(timer);
+      stopPolling();
       signal.removeEventListener("abort", stop);
     };
-    const timer = setInterval(() => {
+    const stopPolling = visibleInterval(() => {
       if (signal.aborted || inFlight) return;
       inFlight = true;
       void readNativeTurnItem(client, threadId, agent, unavailableReason)

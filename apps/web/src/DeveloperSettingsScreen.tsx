@@ -4,6 +4,7 @@
 // inside GOAT 1's SettingsPageContainer / SettingsSection / SettingsGroup visual system,
 // backed by live GOAT 2 client, store, build, and provider health data.
 import { useState, useSyncExternalStore } from "react";
+import { visibleInterval } from "./lib/visibleInterval.ts";
 import { CheckIcon, CopyIcon, DownloadIcon } from "./components/solar";
 import { StatsGrid } from "./components/settings/DiagnosticsStatsGrid";
 import { formatDuration } from "./components/settings/diagnosticsDuration";
@@ -105,13 +106,11 @@ function createElapsedClock() {
   return {
     mountedAt,
     read: () => elapsedMs,
-    subscribe: (onChange: () => void) => {
-      const timer = window.setInterval(() => {
+    subscribe: (onChange: () => void) =>
+      visibleInterval(() => {
         elapsedMs = Date.now() - mountedAt;
         onChange();
-      }, 5_000);
-      return () => window.clearInterval(timer);
-    },
+      }, 5_000),
   };
 }
 

@@ -5,6 +5,7 @@
 // (v1's patchesDeferred path, now for turns too: PRD diff.md section 5); the scopes are This turn (the default, following
 // the newest turn), a chosen turn, Thread, Uncommitted, Staged, Unstaged and Branch vs base;
 // full-file context loading reads blobs from the host's issued (from, to) commits via vcs_diff_file_contents.
+import { visibleTimeout } from "../lib/visibleInterval.ts";
 import { DiffFileCollapseToggle } from "./diffs/DiffFileCollapseToggle";
 import { useWordWrap } from "~/hooks/useWordWrap";
 import { DiffFileHeaderSuffix } from "./diffs/DiffFileHeaderSuffix";
@@ -349,8 +350,7 @@ export default function DiffPanel({
   const refreshWhileSealing = branchDiffPreview.refresh;
   useEffect(() => {
     if (!awaitingCheckpoint || activeRunId !== null || !visible) return;
-    const timer = setTimeout(refreshWhileSealing, 500);
-    return () => clearTimeout(timer);
+    return visibleTimeout(refreshWhileSealing, 500);
   }, [awaitingCheckpoint, activeRunId, visible, refreshWhileSealing, hostList]);
   const activeThreadRefreshKey = routeThreadRef
     ? routeThreadRef.environmentId + ":" + routeThreadRef.threadId

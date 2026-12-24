@@ -1,5 +1,6 @@
 // The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
 import "../i18n/groups/devices.ts";
+import { visibleInterval } from "../lib/visibleInterval.ts";
 import { HostErrorText } from "../i18n/HostErrorText";
 // Settings › Devices screen (lane goat2_device_settings_page). Ported from GOAT 1's Settings › Integrations › Devices
 // section, apps/web/src/components/settings/IntegrationsSettings.tsx:674-948 @ 916b5ccc1b2 (DeviceIntegrationSettings +
@@ -283,12 +284,10 @@ function RemoteDeviceSettingsControls({ client, machine, label, projectTitles }:
   useEffect(() => {
     mountedRef.current = true;
     void readState();
-    const timer = setInterval(() => {
-      if (typeof document === "undefined" || document.visibilityState === "visible") void readState();
-    }, REMOTE_DEVICE_POLL_MS);
+    const stopPolling = visibleInterval(() => void readState(), REMOTE_DEVICE_POLL_MS);
     return () => {
       mountedRef.current = false;
-      clearInterval(timer);
+      stopPolling();
     };
   }, [client, machine.nodeId]);
   const source: DeviceSettingsSource = {

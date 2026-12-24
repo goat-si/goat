@@ -10,6 +10,7 @@ import {
   analyzeSqliteGuards,
   analyzeSyncCallbackCardsScan,
   analyzeUniffiStrongListeners,
+  analyzeWebWakes,
   evaluatePerfGuards,
   isPerfGuardCandidateFile,
   formatPerfGuardReport,
@@ -399,6 +400,46 @@ describe("perf-guards: Guard 6 (uniffi-strong-self-listener)", () => {
   });
 });
 
+describe("perf-guards: web wakes (web-raw-interval, whole-snapshot-subscription, stream-frame-card-walk)", () => {
+  const guardsOf = (text: string, file = "apps/web/src/state/wake.tsx") => analyzeWebWakes(file, text).map((f) => f.guard);
+
+  test("flags every form of setInterval outside visibleInterval.ts, in production web files only", () => {
+    const text = "export const run = () => { setInterval(tick, 1); window.setInterval(tick, 1); visibleInterval(tick, 1); };";
+    assert.deepEqual(guardsOf(text), ["web-raw-interval", "web-raw-interval"]);
+    assert.deepEqual(guardsOf(text, "apps/web/src/lib/visibleInterval.ts"), []);
+    assert.deepEqual(guardsOf(text, "apps/web/src/state/wake.test.tsx"), []);
+    assert.deepEqual(guardsOf(text, "apps/desktop/src/wake.ts"), []);
+  });
+
+  test("flags a subscription whose value is the client snapshot, and no selected slice or other store", () => {
+    assert.deepEqual(guardsOf("const s = useSyncExternalStore(client.subscribe, client.getSnapshot);"), ["whole-snapshot-subscription"]);
+    assert.deepEqual(guardsOf("const s = useSyncExternalStore(sub, () => hostClient.getSnapshot());"), ["whole-snapshot-subscription"]);
+    assert.deepEqual(guardsOf("const s = useSyncExternalStore(sub, client ? client.getSnapshot : readNull);"), ["whole-snapshot-subscription"]);
+    assert.deepEqual(guardsOf("const s = useSyncExternalStore(client.subscribe, () => client.getSnapshot().connection);"), []);
+    assert.deepEqual(guardsOf("const s = useSyncExternalStore(webSessionsStore.subscribe, webSessionsStore.getSnapshot);"), []);
+  });
+
+  test("flags a card walk on the plain subscription through conditions, constants, useCallback and local helpers", () => {
+    const walks = [
+      "useHostSelector((s) => findThreadCard(s.state.cards, id)?.machine);",
+      "useOptionalHostSelector(client, (s) => machineForNode(s.state.cards, node), null);",
+      "useSyncExternalStore(client ? client.subscribe : none, () => findThreadCard(client.getSnapshot().state.cards, id));",
+      "const subscribe = client?.subscribe ?? none; const read = useCallback(() => keyMachine(cards, id), [id]); useSyncExternalStore(subscribe, read);",
+      "const subscribe = useCallback((cb) => client.subscribe(cb), [client]); useSyncExternalStore(subscribe, () => { for (const key in cards) use(key); });",
+      "const count = (cards) => { for (const key in cards) n += 1; return n; }; client.subscribe(() => count(client.getSnapshot().state.cards));",
+    ];
+    for (const walk of walks) assert.deepEqual(guardsOf("export function Row() { " + walk + " }"), ["stream-frame-card-walk"], walk);
+    const compliant = [
+      "useCardsSelector((s) => findThreadCard(s.state.cards, id)?.machine);",
+      "useSyncExternalStore(client ? cardsSubscribeOf(client) : none, () => findThreadCard(client.getSnapshot().state.cards, id));",
+      "useHostSelector((s) => s.state.cards[id]?.title);",
+      "client.subscribe(() => { for (const view of views) use(view); });",
+      "store.subscribe(() => findThreadCard(cards, id));",
+    ];
+    for (const fine of compliant) assert.deepEqual(guardsOf("export function Row() { " + fine + " }"), [], fine);
+  });
+});
+
 describe("perf-guards: the UniFFI guard reads the native bridges", () => {
   test("lists GoatPenCore and goat-pen-core sources, and no other native file", () => {
     const listed = listPerfGuardRepoFiles(repoRoot).filter((file) => file.startsWith("native/"));
@@ -518,6 +559,21 @@ describe("perf-guards: site-keyed shrink-only allowlist and CLI protection", () 
         id: "uniffi-strong-self-listener",
         file: "native/ios/Packages/GoatMobileKit/Sources/GoatPenCore/SyntheticBridge.swift",
         content: `class B { func s() throws { _ = try engine.subscribe(listener: self) } }`,
+      },
+      {
+        id: "web-raw-interval",
+        file: "apps/web/src/state/syntheticPoll.ts",
+        content: `export const poll = (tick: () => void) => setInterval(tick, 3000);`,
+      },
+      {
+        id: "whole-snapshot-subscription",
+        file: "apps/web/src/state/syntheticSnapshot.tsx",
+        content: `export const useAll = (client: HostClient) => useSyncExternalStore(client.subscribe, client.getSnapshot);`,
+      },
+      {
+        id: "stream-frame-card-walk",
+        file: "apps/web/src/state/syntheticWalk.tsx",
+        content: `export const useCard = (id: string) => useHostSelector((s) => findThreadCard(s.state.cards, id));`,
       },
     ];
 

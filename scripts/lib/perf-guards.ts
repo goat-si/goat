@@ -1,6 +1,6 @@
 // Shrink-only static regression guards for SQLite WAL hygiene, SQLite byte-length queries,
-// sort-comparator date parsing, high-frequency card scans, UniFFI listener retain cycles and
-// per-frame RPC reader racing.
+// sort-comparator date parsing, high-frequency card scans, UniFFI listener retain cycles, and web
+// work on a hidden page or on every streamed frame.
 //
 // Runs fast (~1 s warm across the repository) with pure AST/source scanning (no Rust build).
 // Wired into scripts/check-ratchets.ts via scripts/check-perf-guards.ts against
@@ -32,11 +32,13 @@ import {
   SORT_DATE_PARSE_PREFIXES,
   SYNC_CARDS_SCAN_PREFIXES,
 } from "./perf-guards-analyzers.ts";
+import { analyzeWebWakes, mayWakeWeb } from "./perf-guards-web-wakes.ts";
 export {
   analyzeSortComparatorDateParse,
   analyzeSqliteGuards,
   analyzeSyncCallbackCardsScan,
   analyzeUniffiStrongListeners,
+  analyzeWebWakes,
   maskSwiftOrKotlin,
 };
 
@@ -46,6 +48,9 @@ export const PERF_GUARD_IDS = [
   "sort-comparator-date-parse",
   "sync-callback-cards-scan",
   "uniffi-strong-self-listener",
+  "web-raw-interval",
+  "whole-snapshot-subscription",
+  "stream-frame-card-walk",
 ] as const;
 
 export type PerfGuardId = (typeof PERF_GUARD_IDS)[number];
@@ -61,6 +66,12 @@ export const PERF_GUARD_DESCRIPTIONS: Readonly<Record<PerfGuardId, string>> = {
     "Object.values(cards) scans inside high-frequency sync callbacks (subscribe, watchCards, useSyncExternalStore, useHostSelector, Atom.make, *Delta)",
   "uniffi-strong-self-listener":
     "Strong Swift/Kotlin UniFFI listener retain cycles (subscribe/subscribeActivity with direct self/this instead of a weak proxy) in the GoatPenCore and goat-pen-core bridges under native/",
+  "web-raw-interval":
+    "setInterval in apps/web outside lib/visibleInterval.ts, which runs on while the page is hidden",
+  "whole-snapshot-subscription":
+    "useSyncExternalStore over the whole client snapshot, which renders on every streamed frame",
+  "stream-frame-card-walk":
+    "Card lookups that walk the map (findThreadCard, keyMachine, machineForNode, for..in cards) in a subscription that wakes on every streamed frame",
 };
 
 export const PERF_GUARDS_ALLOWLIST_FILE = "scripts/perf-guards-allowlist.json";
@@ -137,7 +148,8 @@ export function analyzePerfGuardsInFile(
     SYNC_CARDS_SCAN_PREFIXES.some((p) => file.startsWith(p)) &&
     text.includes("Object.values") &&
     /cards/iu.test(text);
-  if (!maybeSqlite && !maybeSortDate && !maybeCardsScan) {
+  const maybeWebWake = mayWakeWeb(file, text);
+  if (!maybeSqlite && !maybeSortDate && !maybeCardsScan && !maybeWebWake) {
     return [];
   }
 
@@ -146,6 +158,7 @@ export function analyzePerfGuardsInFile(
   if (maybeSqlite) findings.push(...analyzeSqliteGuards(file, text, sf));
   if (maybeSortDate) findings.push(...analyzeSortComparatorDateParse(file, text, sf));
   if (maybeCardsScan) findings.push(...analyzeSyncCallbackCardsScan(file, text, sf));
+  if (maybeWebWake) findings.push(...analyzeWebWakes(file, text, sf));
   return findings;
 }
 

@@ -1,8 +1,6 @@
 // The agents surface of the thread right panel and the native subagent main view (split from ThreadMode.tsx).
 import { localizeHostError } from "../../i18n/hostErrors";
-import { effectiveThreadCwd } from "../../host/threadCwd.ts";
 import { useEffect, useRef, useState } from "react";
-import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { V1Boundary } from "../../surfaces.ts";
 import { useProviderEntries } from "../../providers/context.tsx";
 import { FENCED_TEXT } from "../../host/store.ts";
@@ -13,6 +11,7 @@ import { AgentsSurface } from "../../agents/AgentsSurface.tsx";
 import { createStopAgentsPort } from "../../agents/stopAgents.ts";
 import { AgentHistoryRecovery } from "../../agents/agentHistory.ts";
 import { AgentDetail, type LoadAgentDetail } from "../../agents/AgentDetail.tsx";
+import { loadChildThreadDetail } from "../../agents/loadChildThreadDetail.ts";
 import { loadNativeAgentDetail } from "../../agents/loadNativeDetail.ts";
 import type { AgentEntry } from "../../agents/model.ts";
 import { type HostClient } from "../../host/client.ts";
@@ -40,35 +39,7 @@ export function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevis
     }
     const child = agent.viewThreadId ?? agent.childThreadId;
     if (!child) return { kind: "unavailable", reason: "Activity is unavailable for this agent" };
-    return new Promise((resolve, reject) => {
-      let unsubscribe = () => {};
-      let settled = false;
-      const machine = client.getSnapshot().state.cards[child]?.machine;
-      const releaseMachine = machine ? client.holdMachineInterest(machine, "focus", { open: true }) : () => {};
-      const unwatch = client.watchThread(child);
-      const abort = () => { signal.removeEventListener("abort", abort); unsubscribe(); unwatch(); releaseMachine(); if (!settled) reject(new DOMException("Aborted", "AbortError")); };
-      signal.addEventListener("abort", abort, { once: true });
-      const update = () => {
-        const view = client.getSnapshot().state.threads[child];
-        if (view?.subscriptionError) {
-          signal.removeEventListener("abort", abort); unsubscribe(); unwatch(); releaseMachine();
-          if (settled) onUpdate?.({ kind: "error", message: view.subscriptionError });
-          else { settled = true; reject(new Error(view.subscriptionError)); }
-          return;
-        }
-        if (!view?.caughtUp) return;
-        const items = view.lines.slice(-256).flatMap((line) => line.type === "item.completed" && (!agent.runId || line.runId === agent.runId) && isKnownTurnItem(line.item) ? [line.item] : []);
-        const response = items.filter((item) => item.type === "assistant_message" && item.phase === "final_answer").at(-1);
-        const activity = items.filter((item) => item.type !== "assistant_message" && item.type !== "user_message").slice(-20).map((item) => item.title || item.type.replaceAll("_", " ")).join("\n") || null;
-        const childCard = client.getSnapshot().state.cards[child];
-        const childCwd = effectiveThreadCwd(childCard);
-        const folds = view.foldedTurns ? { foldedTurns: view.foldedTurns, foldPages: view.foldPages, onExpandFoldedTurn: (runId: string) => client.expandFoldedTurn(child, runId) } : {};
-        const data = { kind: "available" as const, activity, finalResponse: response && response.type === "assistant_message" ? response.text : null, thread: { lines: view.lines, streaming: view.streaming, running: view.running, streamKinds: view.streamKinds, ...(childCwd ? { cwd: childCwd } : {}), ...(childCard?.fenced ? { stopped: true } : {}), ...folds } };
-        if (settled) onUpdate?.(data); else { settled = true; resolve(data); }
-      };
-      unsubscribe = client.subscribe(update);
-      if (signal.aborted) abort(); else update();
-    });
+    return loadChildThreadDetail(client, child, agent, signal, onUpdate);
   };
   const sendAgentMessage = async (child: string, text: string) => {
     const card = client.getSnapshot().state.cards[child];

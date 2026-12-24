@@ -28,7 +28,7 @@ import {
   registerOpenFileInThreadHandler,
   startDesktopFileDrag,
 } from "../desktop/useDesktopBridges.ts";
-import { useClient, useHostSelector } from "../host/HostProvider.tsx";
+import { useCardsSelector, useClient } from "../host/HostProvider.tsx";
 import { findThreadCard } from "../host/threadIdentity.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { AppAtomRegistryProvider } from "../rpc/atomRegistry";
@@ -188,7 +188,7 @@ export function V1FilesSurface({
   const client = useClient();
   const remoteMachine = useRemoteThreadMachine(threadRef.threadId);
   const isRemote = remoteMachine !== null;
-  const threadWorkspace = useHostSelector(
+  const threadWorkspace = useCardsSelector(
     (s) => findThreadCard(s.state.cards, threadRef.threadId)?.workspace ?? null,
     Object.is,
   );

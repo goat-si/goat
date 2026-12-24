@@ -13,7 +13,7 @@ import { effectiveWritableThreadCwd } from "../host/threadCwd.ts";
 // no longer lists (useReconcilePanelTerminals).
 import type { ScopedThreadRef, ThreadId, ResolvedKeybindingsConfig } from "@goat2/contracts";
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
-import { useClient, useHostSelector } from "../host/HostProvider.tsx";
+import { useCardsSelector, useClient, useHostSelector } from "../host/HostProvider.tsx";
 import { useWindowListener } from "../hooks/useGlobalListener.ts";
 import type { TerminalSummary } from "../host/wire.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
@@ -91,7 +91,7 @@ export function PersistentThreadTerminalDrawer({
   const t = useWebT();
   const client = useClient();
   const connection = useHostSelector((snapshot) => snapshot.connection);
-  const threadCwd = useHostSelector((snapshot) => effectiveWritableThreadCwd(findThreadCard(snapshot.state.cards, threadId)).cwd);
+  const threadCwd = useCardsSelector((snapshot) => effectiveWritableThreadCwd(findThreadCard(snapshot.state.cards, threadId)).cwd);
   const cwd = launchContext?.cwd ?? threadCwd;
   const layout = useTerminalUiStateStore((state) => selectThreadTerminalUiState(state.terminalUiStateByThreadKey, threadRef));
   const visible = active && layout.terminalOpen;

@@ -14,7 +14,7 @@ import { findThreadCard } from "../host/threadIdentity";
 import { createPortal } from "react-dom";
 import { useState } from "react";
 import type { HostClient } from "../host/client.ts";
-import { useClient, useHostSelector } from "../host/HostProvider.tsx";
+import { useCardsSelector, useClient, useHostSelector } from "../host/HostProvider.tsx";
 import type { ConnectionState } from "../host/transport.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import { TerminalIcon } from "../components/solar";
@@ -104,8 +104,8 @@ export async function openThreadTuiInDrawer(
  * (default: the shown drawer in the document). */
 export function useThreadTuiHandoff(threadId: string, scope?: ParentNode | null) {
   const client = useClient();
-  const status = useHostSelector((snapshot) => findThreadCard(snapshot.state.cards, threadId)?.status);
-  const engineRef = useHostSelector((snapshot) => findThreadCard(snapshot.state.cards, threadId)?.engineRef ?? null);
+  const status = useCardsSelector((snapshot) => findThreadCard(snapshot.state.cards, threadId)?.status);
+  const engineRef = useCardsSelector((snapshot) => findThreadCard(snapshot.state.cards, threadId)?.engineRef ?? null);
   const connection = useHostSelector((snapshot) => snapshot.connection);
   const [pending, setPending] = useState(false);
   const blocker = tuiHandoffBlocker(status === undefined ? null : { status, engineRef }, connection);

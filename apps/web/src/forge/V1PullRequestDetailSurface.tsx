@@ -26,7 +26,7 @@ import { Button } from "../components/ui/button";
 import { ScrollArea } from "../components/ui/scroll-area";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { cn } from "../lib/utils";
-import { useOptionalHostClient, useOptionalHostSelector } from "../host/HostProvider.tsx";
+import { useOptionalCardsSelector, useOptionalHostClient } from "../host/HostProvider.tsx";
 import { findThreadCard, machineForNode, threadKeyParts } from "../host/threadIdentity.ts";
 import { useMainComposer } from "../threads/mainComposer.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
@@ -181,10 +181,10 @@ export function V1PullRequestDetailSurface({
   const refKey = pullRequestKey(reference);
   // Cards and capabilities are read through their stores: plain reads in render would be cached by the client's and the
   // port's identity once compiled, so a card that arrives later or a capability the host adds would never show.
-  const threadMachine = useOptionalHostSelector(client, (snapshot) => (threadId ? findThreadCard(snapshot.state.cards, threadId)?.machine : undefined), undefined);
+  const threadMachine = useOptionalCardsSelector(client, (snapshot) => (threadId ? findThreadCard(snapshot.state.cards, threadId)?.machine : undefined), undefined);
   const resolvedMachine = resolveScopeMachineNodeId(client, threadId && threadMachine ? { threadId, machine: threadMachine } : threadId);
   const machineNodeId = resolvedMachine.machineNodeId ?? null;
-  const nodeMachine = useOptionalHostSelector(client, (snapshot) => (machineNodeId ? machineForNode(snapshot.state.cards, machineNodeId) : undefined), undefined);
+  const nodeMachine = useOptionalCardsSelector(client, (snapshot) => (machineNodeId ? machineForNode(snapshot.state.cards, machineNodeId) : undefined), undefined);
   const machine = resolvedMachine.scopeObj?.machine ?? nodeMachine;
   const supportsViewedFiles = usePortSupport(port, (current) => current.supportsPrMethod?.("pull_request_viewed_files"));
   const supportsCapabilities = usePortSupport(port, (current) => current.supportsPrMethod?.("pull_request_capabilities"));

@@ -1,6 +1,7 @@
 // Local-UI HTTP client & external store for GOAT 2 Cloud Auth (`/api/account/*`, frozen contract #264).
 // Uses `resolveHostHttpConfig()` + Bearer `ui_token` (never handles or stores raw cloud JWTs in the browser)
 // and gracefully no-ops in fake/demo/unit-test environments unless a preview fixture or test override is active.
+import { visibleInterval } from "../lib/visibleInterval.ts";
 import { type SnapshotSource, useSelectedSnapshot } from "../lib/selectedSnapshot.ts";
 import { resolveHostHttpConfig, type FleetHostHttpConfig } from "../fleet/fleetControlClient.ts";
 import { confirmHostAccount, syncHostAccount } from "../host/hostIdentity.ts";
@@ -74,8 +75,8 @@ let hydratedForKey: string | null = null;
 let settledForKey: string | null = null;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let statusPollTimer: ReturnType<typeof setInterval> | null = null;
-let meshJoinPollTimer: ReturnType<typeof setInterval> | null = null;
-let meshJoinTickTimer: ReturnType<typeof setInterval> | null = null;
+let stopMeshJoinPoll: (() => void) | null = null;
+let stopMeshJoinTick: (() => void) | null = null;
 let tickTimer: ReturnType<typeof setInterval> | null = null;
 let penRetryTimer: ReturnType<typeof setTimeout> | null = null;
 let penRetryAttempts = 0;
@@ -121,14 +122,10 @@ function clearPenRetryTimer(): void {
 }
 
 function clearMeshJoinPollTimer(): void {
-  if (meshJoinPollTimer !== null) {
-    clearInterval(meshJoinPollTimer);
-    meshJoinPollTimer = null;
-  }
-  if (meshJoinTickTimer !== null) {
-    clearInterval(meshJoinTickTimer);
-    meshJoinTickTimer = null;
-  }
+  stopMeshJoinPoll?.();
+  stopMeshJoinPoll = null;
+  stopMeshJoinTick?.();
+  stopMeshJoinTick = null;
 }
 
 function syncMeshJoinPolling(meshJoin: CloudAccountMeshJoinInfo | null | undefined): void {
@@ -142,31 +139,30 @@ function syncMeshJoinPolling(meshJoin: CloudAccountMeshJoinInfo | null | undefin
     clearMeshJoinPollTimer();
     return;
   }
-  if (meshJoinPollTimer === null) {
-    meshJoinPollTimer = setInterval(() => {
+  if (stopMeshJoinPoll === null) {
+    // A hidden page asks nothing; onFocusOrVisible reads the account when it shows again.
+    stopMeshJoinPoll = visibleInterval(() => {
       if (!isActiveMeshJoinState(state.data?.meshJoin?.state)) {
         clearMeshJoinPollTimer();
         return;
       }
       void refreshCloudAccountStatus({ silent: true });
-    }, 2500);
+    }, 2500, { onShow: () => undefined });
   }
   const hasQrCountdown = meshJoin.state === "pending_approval" && typeof meshJoin.qrExpiresAt === "number";
-  if (hasQrCountdown && meshJoinTickTimer === null) {
-    meshJoinTickTimer = setInterval(() => {
+  if (hasQrCountdown && stopMeshJoinTick === null) {
+    stopMeshJoinTick = visibleInterval(() => {
       const mj = state.data?.meshJoin;
       if (mj?.state !== "pending_approval" || typeof mj.qrExpiresAt !== "number") {
-        if (meshJoinTickTimer !== null) {
-          clearInterval(meshJoinTickTimer);
-          meshJoinTickTimer = null;
-        }
+        stopMeshJoinTick?.();
+        stopMeshJoinTick = null;
         return;
       }
       emit({ ...state, nowMs: Date.now() });
     }, 1000);
-  } else if (!hasQrCountdown && meshJoinTickTimer !== null) {
-    clearInterval(meshJoinTickTimer);
-    meshJoinTickTimer = null;
+  } else if (!hasQrCountdown) {
+    stopMeshJoinTick?.();
+    stopMeshJoinTick = null;
   }
 }
 

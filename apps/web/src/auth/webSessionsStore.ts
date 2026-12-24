@@ -3,6 +3,7 @@
 // ZERO React useEffect hooks; uses useSyncExternalStore + WeakMap client subscription adapter.
 import { useSyncExternalStore } from "react";
 import type { TemporaryWebSessionAlert, TemporaryWebSessionRow } from "@goat2/contracts-rs";
+import { visibleInterval } from "../lib/visibleInterval.ts";
 import { resolveHostHttpConfig, type FleetHostHttpConfig } from "../fleet/fleetControlClient.ts";
 import type { HostClient } from "../host/client.ts";
 import { asNonEmptyString as asString, asRecord } from "~/lib/records.ts";
@@ -47,7 +48,7 @@ function makeInitialSnapshot(nowMs = Date.now()): WebSessionsSnapshot {
 
 let state: WebSessionsSnapshot = makeInitialSnapshot();
 const listeners = new Set<() => void>();
-let tickTimer: ReturnType<typeof setInterval> | null = null;
+let stopTick: (() => void) | null = null;
 let hydratedKey: string | null = null;
 let inFlight = false;
 let testConfigOverride: FleetHostHttpConfig | null | undefined;
@@ -76,20 +77,18 @@ function emit(next: WebSessionsSnapshot): void {
 
 function syncTickTimer(): void {
   const needsTick = listeners.size > 0 && state.sessions.length > 0;
-  if (needsTick && tickTimer === null) {
-    tickTimer = setInterval(() => {
+  if (needsTick && stopTick === null) {
+    stopTick = visibleInterval(() => {
       if (listeners.size === 0 || state.sessions.length === 0) {
-        if (tickTimer !== null) {
-          clearInterval(tickTimer);
-          tickTimer = null;
-        }
+        stopTick?.();
+        stopTick = null;
         return;
       }
       emit({ ...state, nowMs: Date.now() });
     }, 1000);
-  } else if (!needsTick && tickTimer !== null) {
-    clearInterval(tickTimer);
-    tickTimer = null;
+  } else if (!needsTick) {
+    stopTick?.();
+    stopTick = null;
   }
 }
 
@@ -407,10 +406,8 @@ export const webSessionsStore = {
     readonly config?: FleetHostHttpConfig | null;
     readonly fetchImpl?: FetchLike;
   }): void {
-    if (tickTimer !== null) {
-      clearInterval(tickTimer);
-      tickTimer = null;
-    }
+    stopTick?.();
+    stopTick = null;
     hydratedKey = null;
     inFlight = false;
     testConfigOverride = opts?.config;
