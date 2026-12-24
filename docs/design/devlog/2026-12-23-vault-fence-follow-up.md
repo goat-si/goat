@@ -169,9 +169,39 @@ Open:
   (macOS), and on Linux the name of a container service that leads to a folder the session needs, and many `wayland-*`
   names. On macOS a session is refused when a container service lies in a folder that holds its work folder, because the
   service would stay reachable.
-- [ ] **Claude on macOS runs without the fence and reads hooks from `~/.claude` and from `.claude` in the work folder.** A
+- [ ] **Decided on 2026-12-24, not built yet: with the setting on, Claude starts without the settings of the project.**
+  `--setting-sources user` stopped project hooks, MCP servers, commands, skills and `apiKeyHelper` in Claude Code 2.1.353.
+  The reason: Claude on macOS runs without the fence and reads hooks from `~/.claude` and from `.claude` in the work folder.** A
   fenced agent can write both, so it could make Claude run a command that reads the secrets. The home can be made read-only.
   The work folder needs a decision. This has to be settled before fenced and unfenced sessions run side by side.
 
-NOT RUN: the tests with the real fence on Linux after `797c599885`. The Linux build machine blocks user namespaces
-and the machines that allow them are offline.
+- [ ] **Providers without a fence.** Decided on 2026-12-24: while the setting is on, full-access sessions of every provider
+  except Codex (behind the fence) and Claude (without project settings) are refused with a reason, because a fenced agent could
+  leave settings or commands for them in the work folder. Running the others behind the fence comes in later PRs. Each needs
+  an answer to four questions: where its sign-in is, which home it uses, what it reads from the work folder, and a live test.
+  - [ ] Grok
+  - [ ] OpenCode
+  - [ ] Cursor
+  - [ ] Pi
+  - [ ] Muse, which GOAT starts with `--trust-workspace`
+  - [ ] fx
+  - [ ] Antigravity
+  - [ ] ACP agents from the registry and local ones
+  - [ ] Codex with its sign-in in the Keychain
+- [ ] **Sending a saved item to another machine without asking** (`allowCrossMachineAutoTransfer`, from #7193) stays off. The
+  machine that has the item cannot check whether the fence of the other one is up. This is not part of SV-6B.
+
+Linux with the real fence, live at `2e1fb73648` (kernel 6.12.115, x86_64, Landlock 6, user namespaces required): 187 tests of
+`goat2-sandbox` passed in 10 of 10 runs, both tests that start the real launcher passed, and so did `goat2-host-projects`
+(225) and `goat2-host-kit` (475). Measured there with sockets of our own:
+
+| What happens outside while a fenced program runs | Can it reach the socket? |
+|---|---|
+| A socket is made in a folder that was covered at the start | no |
+| tmux starts in its folder, which existed at the start | no |
+| A socket is made at a name that was free at the start, also when it is renamed later | yes |
+| A covered socket or folder is deleted and made again | yes |
+
+A fenced program there can also end other programs of the same user. Both are reasons why Linux never reports `Enforced`.
+
+NOT RUN: Linux on aarch64, kernels with Landlock below 6, real container and display services, and the packaged app.
