@@ -71,6 +71,8 @@
     <string name="b30_op_problem_vault">El nombre de la bóveda no es válido.</string>
     <string name="b30_op_problem_refused">El equipo no aceptó estos datos. Revisa la dirección de inicio de sesión y el nombre de la bóveda.</string>
     <string name="b30_op_problem_failed">No se pudo hacer el cambio. Inténtalo de nuevo.</string>
+    <string name="b30_picker_no_reasoning">%1$s no tiene niveles de razonamiento para elegir.</string>
+    <string name="b30_picker_choose_model">Elige un modelo para ajustar su razonamiento.</string>
     <string-array name="b30_picker_text">
         <item>Modelo y razonamiento</item>
         <item>Buscar modelos de {0}</item>
@@ -84,8 +86,6 @@
         <item>Volver al razonamiento</item>
         <item>Limpiar búsqueda de modelos</item>
         <item>Filtrar modelos</item>
-        <item>{0} no tiene niveles de razonamiento para elegir.</item>
-        <item>Elige un modelo para ajustar su razonamiento.</item>
         <item>Es posible que la ejecución {0} no haya llegado al motor. Reenvíala o descártala.</item>
     </string-array>
 </resources>

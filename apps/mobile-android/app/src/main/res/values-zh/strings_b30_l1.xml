@@ -71,6 +71,8 @@
     <string name="b30_op_problem_vault">保险库名称无效。</string>
     <string name="b30_op_problem_refused">电脑未接受此内容。请检查登录地址和保险库名称。</string>
     <string name="b30_op_problem_failed">更改失败。请重试。</string>
+    <string name="b30_picker_no_reasoning">%1$s 没有可选的推理级别。</string>
+    <string name="b30_picker_choose_model">选择模型以设置推理级别。</string>
     <string-array name="b30_picker_text">
         <item>模型与推理</item>
         <item>搜索 {0} 的模型</item>
@@ -84,8 +86,6 @@
         <item>返回推理设置</item>
         <item>清除模型搜索</item>
         <item>筛选模型</item>
-        <item>{0} 没有可选的推理级别。</item>
-        <item>选择模型以设置推理级别。</item>
         <item>运行 {0} 可能未送达引擎。请重新发送或丢弃。</item>
     </string-array>
 </resources>

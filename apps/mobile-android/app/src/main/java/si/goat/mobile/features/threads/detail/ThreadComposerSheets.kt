@@ -85,7 +85,6 @@ import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import si.goat.mobile.R
-import si.goat.mobile.designsystem.l10n.appCopy
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.threads.ComposerModelOption
@@ -111,6 +110,14 @@ internal fun formatNoReasoningCaption(rawLabel: String): String {
     } else {
         "Choose a model to set its reasoning."
     }
+}
+
+/** [ModelPickerState.noReasoningCaption] in the phone's language. The name of the model stays whole, whatever words are in it. */
+@Composable
+internal fun noReasoningText(picker: ModelPickerState, model: ComposerModelOption?): String {
+    // Without a chosen model the draft's label is only a placeholder.
+    val name = (model?.label ?: picker.draft.modelLabel.takeUnless { picker.draft.modelId.isBlank() }).orEmpty().trim()
+    return if (name.isEmpty()) stringResource(R.string.b30_picker_choose_model) else stringResource(R.string.b30_picker_no_reasoning, name)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -383,7 +390,7 @@ internal fun PickerEffortStage(
             )
             if (steps.isEmpty() && traits.isEmpty()) {
                 Text(
-                    text = appCopy()(picker.noReasoningCaption(model)),
+                    text = noReasoningText(picker, model),
                     fontSize = 12.sp,
                     lineHeight = 16.sp,
                     color = colors.foregroundMuted,

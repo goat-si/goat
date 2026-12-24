@@ -244,7 +244,7 @@ internal data class ModelPickerState(
     fun searchPlaceholder(models: List<ComposerModelOption>): String = when (val tab = activeTab(models)) {
         is ModelPickerProviderTab.Provider -> {
             // The search covers one account, so with several it names that account.
-            val account = activeAccount(models, tab.key).takeIf { tabAccounts(models, tab.key).size > 1 }
+            val account = activeAccount(models, tab.key).takeIf { it?.providerHasSiblings == true || tabAccounts(models, tab.key).size > 1 }
             "Search ${account?.provider ?: tab.name} models"
         }
         ModelPickerProviderTab.Favorites -> "Search all models"
@@ -425,13 +425,13 @@ internal data class ModelPickerState(
         )
 
         /**
-         * One tab per provider, in catalog first-seen order. A provider with several accounts goes by its own name; with one, by
-         * the name of that account.
+         * One tab per provider, in catalog first-seen order. A provider with several accounts goes by its own name, also while
+         * only one of them lists models; with one account, by the name of that account.
          */
         private fun providerTabs(models: List<ComposerModelOption>): List<ModelPickerProviderTab.Provider> =
             models.groupBy { it.providerTabKey }.map { (key, options) ->
                 val first = options.first()
-                val shared = options.any { it.providerInstanceKey != first.providerInstanceKey }
+                val shared = options.any { it.providerHasSiblings || it.providerInstanceKey != first.providerInstanceKey }
                 ModelPickerProviderTab.Provider(key, first.providerDriver?.takeIf { shared }?.let(::providerDriverLabel) ?: first.provider)
             }
 

@@ -71,6 +71,8 @@
     <string name="b30_op_problem_vault">O nome do cofre não é válido.</string>
     <string name="b30_op_problem_refused">O computador não aceitou estes dados. Confira o endereço de login e o nome do cofre.</string>
     <string name="b30_op_problem_failed">A alteração não funcionou. Tente novamente.</string>
+    <string name="b30_picker_no_reasoning">%1$s não tem níveis de raciocínio para escolher.</string>
+    <string name="b30_picker_choose_model">Escolha um modelo para definir o raciocínio.</string>
     <string-array name="b30_picker_text">
         <item>Modelo e raciocínio</item>
         <item>Pesquisar modelos de {0}</item>
@@ -84,8 +86,6 @@
         <item>Voltar ao raciocínio</item>
         <item>Limpar busca de modelos</item>
         <item>Filtrar modelos</item>
-        <item>{0} não tem níveis de raciocínio para escolher.</item>
-        <item>Escolha um modelo para definir o raciocínio.</item>
         <item>A execução {0} talvez não tenha chegado ao mecanismo. Reenvie ou descarte.</item>
     </string-array>
 </resources>

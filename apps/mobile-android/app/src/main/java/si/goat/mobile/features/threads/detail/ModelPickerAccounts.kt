@@ -101,11 +101,12 @@ internal fun ProviderAccountPill(name: String, content: Color, container: Color,
 }
 
 /** What tells the account apart from one with the same name: its masked address, and its plan or workspace. */
-private fun ComposerModelOption.accountDetails(): List<String> = listOfNotNull(providerMaskedEmail, providerAccountLabel).distinct()
+private fun ComposerModelOption.accountDetails(): List<String> = listOfNotNull(providerMaskedEmail, providerAccountLabel).distinct() - provider
 
 /**
  * Top of the Stage 2 card for a provider with several accounts: one line that says whose models are listed, and a menu to list
- * those of another account. Draws nothing for a provider with one account.
+ * those of another account. While the other accounts list no models there is nothing to switch to, so the line only names the
+ * account. Draws nothing for a provider with one account.
  */
 @Composable
 internal fun ModelPickerAccountMenu(
@@ -113,7 +114,8 @@ internal fun ModelPickerAccountMenu(
     active: ComposerModelOption,
     onSelectAccount: (ComposerModelOption) -> Unit,
 ) {
-    if (accounts.size < 2) return
+    val canSwitch = accounts.size > 1
+    if (!canSwitch && !active.providerHasSiblings) return
     val colors = GoatTheme.colors
     var expanded by remember { mutableStateOf(false) }
     Box(modifier = Modifier.fillMaxWidth()) {
@@ -123,7 +125,13 @@ internal fun ModelPickerAccountMenu(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = GoatTokens.MinTouchTarget)
-                .clickable(onClickLabel = stringResource(R.string.b30_account_change), role = Role.DropdownList) { expanded = true }
+                .then(
+                    if (canSwitch) {
+                        Modifier.clickable(onClickLabel = stringResource(R.string.b30_account_change), role = Role.DropdownList) { expanded = true }
+                    } else {
+                        Modifier
+                    },
+                )
                 .padding(start = 12.dp, end = 4.dp),
         ) {
             ProviderAccountGlyph(active, size = 16.dp, tint = colors.foreground)
@@ -138,8 +146,10 @@ internal fun ModelPickerAccountMenu(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            Box(modifier = Modifier.size(GoatTokens.MinTouchTarget), contentAlignment = Alignment.Center) {
-                Icon(Icons.Rounded.ExpandMore, contentDescription = null, tint = colors.foregroundTertiary, modifier = Modifier.size(18.dp))
+            if (canSwitch) {
+                Box(modifier = Modifier.size(GoatTokens.MinTouchTarget), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.ExpandMore, contentDescription = null, tint = colors.foregroundTertiary, modifier = Modifier.size(18.dp))
+                }
             }
         }
         PickerDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {

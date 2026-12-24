@@ -72,6 +72,8 @@
     <string name="b30_op_problem_vault">The vault name is not valid.</string>
     <string name="b30_op_problem_refused">The computer did not accept this. Check the sign-in address and the vault name.</string>
     <string name="b30_op_problem_failed">The change did not work. Try again.</string>
+    <string name="b30_picker_no_reasoning">%1$s has no reasoning levels to choose from.</string>
+    <string name="b30_picker_choose_model">Choose a model to set its reasoning.</string>
     <!-- English copy that the picker logic writes, and below it the same lines in this language (CopyTranslator). -->
     <string-array name="b30_picker_source" translatable="false">
         <item>Model &amp; reasoning</item>
@@ -86,8 +88,6 @@
         <item>Back to reasoning</item>
         <item>Clear model search</item>
         <item>Filter models</item>
-        <item>{0} has no reasoning levels to choose from.</item>
-        <item>Choose a model to set its reasoning.</item>
         <item>Run {0} may not have reached the engine. Resend or drop it.</item>
     </string-array>
     <string-array name="b30_picker_text">
@@ -103,8 +103,6 @@
         <item>Back to reasoning</item>
         <item>Clear model search</item>
         <item>Filter models</item>
-        <item>{0} has no reasoning levels to choose from.</item>
-        <item>Choose a model to set its reasoning.</item>
         <item>Run {0} may not have reached the engine. Resend or drop it.</item>
     </string-array>
 </resources>

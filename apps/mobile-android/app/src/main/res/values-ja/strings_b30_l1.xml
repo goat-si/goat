@@ -71,6 +71,8 @@
     <string name="b30_op_problem_vault">保管庫の名前が正しくありません。</string>
     <string name="b30_op_problem_refused">コンピューターがこの内容を受け付けませんでした。サインインアドレスと保管庫の名前を確認してください。</string>
     <string name="b30_op_problem_failed">変更できませんでした。もう一度お試しください。</string>
+    <string name="b30_picker_no_reasoning">%1$s には選択できる推論レベルがありません。</string>
+    <string name="b30_picker_choose_model">推論レベルを設定するには、モデルを選択してください。</string>
     <string-array name="b30_picker_text">
         <item>モデルと推論</item>
         <item>{0} のモデルを検索</item>
@@ -84,8 +86,6 @@
         <item>推論に戻る</item>
         <item>モデル検索をクリア</item>
         <item>モデルを絞り込む</item>
-        <item>{0} には選択できる推論レベルがありません。</item>
-        <item>推論レベルを設定するには、モデルを選択してください。</item>
         <item>実行 {0} がエンジンに届いていない可能性があります。再送信するか破棄してください。</item>
     </string-array>
 </resources>

@@ -71,6 +71,8 @@
     <string name="b30_op_problem_vault">Неверное название хранилища.</string>
     <string name="b30_op_problem_refused">Компьютер не принял эти данные. Проверьте адрес для входа и название хранилища.</string>
     <string name="b30_op_problem_failed">Не удалось внести изменение. Повторите попытку.</string>
+    <string name="b30_picker_no_reasoning">У %1$s нет уровней рассуждения для выбора.</string>
+    <string name="b30_picker_choose_model">Выберите модель, чтобы настроить её рассуждение.</string>
     <string-array name="b30_picker_text">
         <item>Модель и рассуждение</item>
         <item>Искать модели {0}</item>
@@ -84,8 +86,6 @@
         <item>Назад к рассуждению</item>
         <item>Очистить поиск моделей</item>
         <item>Фильтровать модели</item>
-        <item>У {0} нет уровней рассуждения для выбора.</item>
-        <item>Выберите модель, чтобы настроить её рассуждение.</item>
         <item>Запуск {0} мог не дойти до движка. Отправьте его снова или отбросьте.</item>
     </string-array>
 </resources>

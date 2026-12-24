@@ -71,6 +71,8 @@
     <string name="b30_op_problem_vault">Le nom du coffre n\'est pas valide.</string>
     <string name="b30_op_problem_refused">L\'ordinateur n\'a pas accepté ces informations. Vérifiez l\'adresse de connexion et le nom du coffre.</string>
     <string name="b30_op_problem_failed">La modification a échoué. Réessayez.</string>
+    <string name="b30_picker_no_reasoning">%1$s n\'a aucun niveau de raisonnement à choisir.</string>
+    <string name="b30_picker_choose_model">Choisissez un modèle pour régler son raisonnement.</string>
     <string-array name="b30_picker_text">
         <item>Modèle et raisonnement</item>
         <item>Rechercher les modèles de {0}</item>
@@ -84,8 +86,6 @@
         <item>Revenir au raisonnement</item>
         <item>Effacer la recherche de modèles</item>
         <item>Filtrer les modèles</item>
-        <item>{0} n\'a aucun niveau de raisonnement à choisir.</item>
-        <item>Choisissez un modèle pour régler son raisonnement.</item>
         <item>L\'exécution {0} n\'a peut-être pas atteint le moteur. Renvoyez-la ou abandonnez-la.</item>
     </string-array>
 </resources>

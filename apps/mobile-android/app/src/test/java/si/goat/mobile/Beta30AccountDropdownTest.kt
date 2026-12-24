@@ -81,12 +81,14 @@ class Beta30AccountDropdownTest {
             assertFalse("no row of account chips", has("Use account Antigravity") || has("Use account work"))
             assertEquals("one tab for the provider", 1, texts().count { it == "Antigravity" })
             assertTrue(texts().toString(), has("work · t•••@goat.si"))
+            assertTrue("the tab also says which account it lists", has("Antigravity, work"))
             assertTrue(has("GEMINI-ULTRA") && !has("GEMINI-FLASH"))
             click("work · t•••@goat.si")
             click("j•••@gmail.com")
             assertTrue(texts().toString(), has("Antigravity · j•••@gmail.com"))
             assertTrue("the list follows at once", has("GEMINI-FLASH") && !has("GEMINI-ULTRA"))
             assertFalse("the menu closed", has("t•••@goat.si"))
+            assertFalse("the tab follows", has("Antigravity, work"))
         }
     }
 
@@ -143,6 +145,33 @@ class Beta30AccountDropdownTest {
         val state = ModelPickerState.open(gone).openModelList()
         assertTrue(state.visibleModels(models).isNotEmpty())
         assertTrue("nothing is marked as chosen", state.visibleModels(models).none { ModelPickerState.rowMarking(it, gone).selectedFill })
+    }
+
+    @Test
+    fun theTabShowsTheColourOfTheAccountItLists() {
+        val models = catalog(main, work, claude)
+        val state = ModelPickerState.open(select(models.of("work"))).openModelList()
+        assertEquals("#FF8800", state.activeAccount(models, "antigravity")?.providerAccentColor)
+        assertEquals("the first account has no dot", null, state.selectAccount(models.of("antigravity")).activeAccount(models, "antigravity")?.providerAccentColor)
+    }
+
+    @Test
+    fun anAccountWhoseSiblingListsNoModelsIsNamedAndCannotBeSwitched() {
+        val models = catalog(provider("antigravity", "antigravity", "Antigravity", "jun@gmail.com"), work, claude)
+        stage(models, ModelPickerState.open(select(models.of("work"))).openModelList()) {
+            assertTrue("the provider keeps its tab", has("Antigravity, work"))
+            assertTrue(texts().toString(), has("work · t•••@goat.si") && has("Search work models"))
+            assertTrue("there is nothing to open", runCatching { click("work · t•••@goat.si") }.isFailure)
+        }
+    }
+
+    @Test
+    fun anAddressUsedAsANameIsMasked() {
+        val models = catalog(main, provider("second", "antigravity", "team@goat.si", "team@goat.si", null, "gemini-pro"))
+        stage(models, ModelPickerState.open(select(models.of("second"))).openModelList()) {
+            click("t•••@goat.si")
+            assertFalse(texts().toString(), texts().any { "team@goat.si" in it } || has("Search team@goat.si models") || has("Antigravity, team@goat.si"))
+        }
     }
 
     @Test

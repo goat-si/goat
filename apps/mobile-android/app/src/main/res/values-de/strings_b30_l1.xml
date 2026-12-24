@@ -71,6 +71,8 @@
     <string name="b30_op_problem_vault">Der Tresorname ist ungültig.</string>
     <string name="b30_op_problem_refused">Der Computer hat dies nicht akzeptiert. Prüfe die Anmeldeadresse und den Tresornamen.</string>
     <string name="b30_op_problem_failed">Die Änderung hat nicht geklappt. Versuche es erneut.</string>
+    <string name="b30_picker_no_reasoning">%1$s hat keine auswählbaren Denkstufen.</string>
+    <string name="b30_picker_choose_model">Wähle ein Modell, um den Denkaufwand festzulegen.</string>
     <string-array name="b30_picker_text">
         <item>Modell und Denkaufwand</item>
         <item>Modelle von {0} durchsuchen</item>
@@ -84,8 +86,6 @@
         <item>Zurück zum Denkaufwand</item>
         <item>Modellsuche leeren</item>
         <item>Modelle filtern</item>
-        <item>{0} hat keine auswählbaren Denkstufen.</item>
-        <item>Wähle ein Modell, um den Denkaufwand festzulegen.</item>
         <item>Lauf {0} hat die Engine möglicherweise nicht erreicht. Sende ihn erneut oder verwirf ihn.</item>
     </string-array>
 </resources>

@@ -48,6 +48,7 @@ import si.goat.mobile.features.threads.detail.ModelPickerState
 import si.goat.mobile.features.threads.detail.PickerModelStage
 import si.goat.mobile.features.threads.detail.ThreadPendingResendRequest
 import si.goat.mobile.features.threads.detail.ThreadUnconfirmedResendBanner
+import si.goat.mobile.features.threads.detail.noReasoningText
 import si.goat.mobile.features.threads.list.ThreadListV2Entry
 import si.goat.mobile.features.threads.list.ThreadListV2RowVariant
 import si.goat.mobile.features.threads.list.ThreadRowActionContext
@@ -162,6 +163,14 @@ class Beta30KoreanCopyTest {
             click("Archive")
             assertEquals(listOf("Archive", "Codex", "Archive"), texts())
         }
+    }
+
+    /** "Open {0}" is a phrase of the app, so a model of that name must not meet it. */
+    @Test
+    fun aModelCalledOpenKeepsItsName() {
+        val picker = ModelPickerState.open(ComposerSelection(modelId = "m", modelLabel = "Open Mixtral 8x22B"))
+        shown({ Text(noReasoningText(picker, null)) }) { assertEquals(listOf("Open Mixtral 8x22B에는 선택할 수 있는 추론 수준이 없어요."), texts()) }
+        shown({ Text(noReasoningText(ModelPickerState.open(ComposerSelection()), null)) }) { assertEquals(listOf("추론 수준을 정하려면 모델을 선택하세요."), texts()) }
     }
 
     @Test
