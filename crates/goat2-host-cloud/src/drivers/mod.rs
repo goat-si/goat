@@ -22,6 +22,7 @@ use goat2_host_ports::cloud::CloudAccounts;
 use serde::{Deserialize, Serialize};
 
 use crate::cloud::net::CloudHttp;
+use crate::cloud::record::SessionRecord;
 use crate::cloud::repos::Repository;
 use crate::cloud::sessions::SessionRow;
 
@@ -43,6 +44,8 @@ pub struct DriverCall<'a> {
     /// The whole request ends here. The dispatcher drops the call then.
     pub deadline: tokio::time::Instant,
     pub http: CloudHttp,
+    /// The session's row and turn. None for a read or a repository check.
+    pub record: Option<SessionRecord>,
     accounts: &'a dyn CloudAccounts,
     secrets: Mutex<Vec<String>>,
 }
@@ -62,6 +65,7 @@ impl<'a> DriverCall<'a> {
             wake,
             deadline,
             http: CloudHttp::new(provider, deadline),
+            record: None,
             accounts,
             secrets: Mutex::default(),
         }
@@ -83,6 +87,39 @@ impl<'a> DriverCall<'a> {
             .push(value.to_owned());
     }
 
+    /// The program and arguments of the account's agent.
+    pub async fn agent_command(&self) -> Result<goat2_engine_api::LaunchSpec, DriverError> {
+        let command = self.accounts.agent_command(&self.account_id).await;
+        command.map_err(DriverError::Refused)
+    }
+
+    /// Writes the provider's id of a session that is about to start. Call it before the message that starts work is sent: whatever
+    /// happens then, a person can read and stop the session.
+    pub async fn started(&self, session_id: &str) {
+        if let Some(record) = &self.record {
+            let update = SessionUpdate {
+                session_id: Some(session_id.to_owned()),
+                ..SessionUpdate::default()
+            };
+            record.settle(update).await;
+        }
+    }
+
+    /// Refuses once a person asked to end the session's work. Call it right before every message that makes the session work.
+    pub fn may_send(&self) -> Result<(), DriverError> {
+        match &self.record {
+            Some(record) if record.halted() => Err(DriverError::Refused(
+                "The session was stopped meanwhile, so nothing was sent.".into(),
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// What is left of the request.
+    pub fn left(&self) -> Duration {
+        (self.deadline).saturating_duration_since(tokio::time::Instant::now())
+    }
+
     pub(crate) fn kept_secrets(&self) -> Vec<String> {
         self.secrets
             .lock()
@@ -91,12 +128,22 @@ impl<'a> DriverCall<'a> {
     }
 }
 
+/// A variable of the account's launch environment that is not blank.
+pub(crate) fn variable(target: &ProviderTarget, name: &str) -> Option<String> {
+    let variables = &target.launch.as_ref()?.env;
+    (variables.iter())
+        .find(|(set, _)| goat2_engine_api::process::env_name_matches(set, name))
+        .map(|(_, value)| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
 /// Why a driver did not do what it was asked. Messages come from the provider and are redacted by the dispatcher.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DriverError {
     /// This GOAT version has no working driver for the provider.
     NotAvailable,
-    /// The provider refused, and nothing happened there.
+    /// The provider refused, and nothing happened there. A start that answers this, [Self::AccessRefused] or [Self::RateLimited] loses its
+    /// row, so use them only when it is certain that nothing runs.
     Refused(String),
     /// The account may not do this: signed out, no access to the repository, or no permission.
     AccessRefused(String),
@@ -146,6 +193,11 @@ pub trait CloudAgentDriver: Send + Sync + 'static {
     /// Which accounts are this provider's, and which credential its cloud takes.
     fn credential_rule(&self) -> CloudAccountRule;
 
+    /// A variable of the account that holds the credential of the provider's cloud. An account without it is never used.
+    fn credential_variable(&self) -> Option<&'static str> {
+        None
+    }
+
     /// What the provider offers. None: this GOAT version cannot start it, and no other method is called.
     fn capabilities(&self) -> Option<CloudAgentCapabilities> {
         None
@@ -190,7 +242,7 @@ pub trait CloudAgentDriver: Send + Sync + 'static {
 /// Every driver of this build.
 pub fn all() -> Vec<Arc<dyn CloudAgentDriver>> {
     vec![
-        Arc::new(devin::DevinCloud),
+        Arc::new(devin::DevinCloud::default()),
         Arc::new(grok::GrokCloud),
         Arc::new(codex::CodexCloud),
         Arc::new(claude::ClaudeCloud),

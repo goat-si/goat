@@ -209,6 +209,10 @@ pub fn model_price_and_context(model: &str) -> (Option<f64>, Option<u64>) {
 #[doc(hidden)]
 pub const ACP_REGISTRY: &str = "acpRegistry";
 
+/// The answer of [RegistryAgents::installed_command]: a program and its arguments, or why there is none.
+pub type InstalledCommand<'a> =
+    std::pin::Pin<Box<dyn Future<Output = Result<crate::engine::LaunchSpec, String>> + Send + 'a>>;
+
 /// Where `acpRegistry` instances get their factory, one per agent id (built in `engine::acp`).
 pub trait RegistryAgents: Send + Sync {
     fn factory(&self, agent_id: &str) -> Arc<dyn EngineFactory>;
@@ -244,6 +248,10 @@ pub trait RegistryAgents: Send + Sync {
             instance.acp_agent_id.as_deref().unwrap_or_default(),
             &instance.instance_id,
         );
+    }
+    /// The program and arguments the instance's agent starts with now, for a caller that runs the program itself. Installs nothing.
+    fn installed_command<'a>(&'a self, _instance: &'a ProviderInstance) -> InstalledCommand<'a> {
+        Box::pin(async { Err("This account has no program of its own.".to_owned()) })
     }
     /// Forget cached per-instance registry settings, setup, and quota state on delete.
     fn remove_instance(&self, instance: &ProviderInstance) {
@@ -763,6 +771,20 @@ impl Providers {
             return self.registry.get()?.factory_for_instance(instance);
         }
         self.factories.get(&instance.driver).cloned()
+    }
+
+    /// The program and arguments of an acpRegistry account, installed or set by a person. Installs nothing.
+    pub async fn agent_command(
+        &self,
+        instance_id: &str,
+    ) -> Result<crate::engine::LaunchSpec, String> {
+        let instance = self
+            .instance(instance_id)
+            .filter(|i| i.driver == ACP_REGISTRY);
+        match (self.registry.get(), instance) {
+            (Some(registry), Some(instance)) => registry.installed_command(&instance).await,
+            _ => Err("This account has no program of its own.".into()),
+        }
     }
 
     /// Let drivers that do not install themselves install with their vendor's installer

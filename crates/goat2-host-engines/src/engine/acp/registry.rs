@@ -589,6 +589,31 @@ impl crate::providers::RegistryAgents for RegistrySource {
         )
         .map(|engine| engine as Arc<dyn EngineFactory>)
     }
+    fn installed_command<'a>(
+        &'a self,
+        instance: &'a crate::providers::ProviderInstance,
+    ) -> crate::providers::InstalledCommand<'a> {
+        Box::pin(async move {
+            let settings = registry_agent_settings_from_config(
+                instance.acp_agent_id.as_deref(),
+                &instance.config,
+            );
+            let options = goat2_engine_acp::registry::catalog::ResolveOptions {
+                allow_install: false,
+                spawn_environment: None,
+            };
+            let source = &self.inner;
+            let resolved = (source.catalog)
+                .resolve(&settings, &source.data_dir, None, &options)
+                .await
+                .map_err(|error| error.to_operation_error().message)?;
+            Ok(crate::engine::LaunchSpec {
+                binary: Some(resolved.spawn.command.into()),
+                args: resolved.spawn.args,
+                env: BTreeMap::new(),
+            })
+        })
+    }
     fn sync_instance(&self, instance: &crate::providers::ProviderInstance) {
         self.sync_instance_settings(
             &instance.instance_id,

@@ -1,0 +1,319 @@
+//! The start of a Devin session. Everything is checked while the session is pending, and its id is stored before the message that makes it
+//! work.
+
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+use goat2_contracts::{CloudAgentLifecycle as Lifecycle, CloudAgentSpawnRequest};
+use serde_json::{Value, json};
+use tokio::time::Instant;
+
+use super::acp::{Acp, Failure};
+use super::{Fate, MARGIN, Options, PAUSE, say, set_limit, stop};
+use crate::cloud::record::SessionRecord;
+use crate::cloud::repos::Repository;
+use crate::drivers::{DriverCall, DriverError, SessionUpdate};
+
+/// The least time left when the message is sent.
+const START_TIME: Duration = Duration::from_secs(5);
+/// The same with a limit, which Devin takes only once the session works.
+const LIMITED_START_TIME: Duration = Duration::from_secs(10);
+/// For the limit, and for the stop when it fails. Goes on after the request.
+const LIMIT_TIME: Duration = Duration::from_secs(15);
+const STOP_TIME: Duration = Duration::from_secs(15);
+
+/// Options with a meaning of their own. Any other one can be a machine size.
+const NAMED: [&str; 5] = [
+    "org_id",
+    "repos",
+    "persona_slug",
+    "devin_version",
+    "platform",
+];
+
+pub(super) fn full_name(repo: &Repository) -> String {
+    format!("{}/{}", repo.owner(), repo.name())
+}
+
+/// A new session that costs nothing and is not listed before its first message.
+pub(super) async fn pending(
+    acp: &mut Acp,
+    until: Instant,
+) -> Result<(String, Options), DriverError> {
+    let params = json!({ "cwd": "/", "mcpServers": [] });
+    let session = acp.call("session/new", params, until).await;
+    let session = session.map_err(Failure::harmless)?;
+    let id = session["sessionId"].as_str().unwrap_or_default().to_owned();
+    if id.is_empty() {
+        return Err(DriverError::Refused("Devin named no session.".into()));
+    }
+    Ok((id, options(session)))
+}
+
+fn options(mut answer: Value) -> Options {
+    match answer["configOptions"].take() {
+        Value::Array(options) => Options(options),
+        _ => Options(Vec::new()),
+    }
+}
+
+async fn set(
+    acp: &mut Acp,
+    session: &str,
+    option: &str,
+    value: &str,
+    until: Instant,
+) -> Result<Options, DriverError> {
+    let params = json!({ "sessionId": session, "configId": option, "value": value });
+    let answer = acp.call("session/set_config_option", params, until).await;
+    answer.map(options).map_err(Failure::harmless)
+}
+
+/// Sets an option and makes sure that Devin took it.
+async fn choose(
+    acp: &mut Acp,
+    session: &str,
+    option: &str,
+    value: &str,
+    until: Instant,
+) -> Result<(), DriverError> {
+    let now = set(acp, session, option, value, until).await?;
+    if now.current(option).as_deref() == Some(value) {
+        return Ok(());
+    }
+    Err(DriverError::Refused(format!(
+        "Devin did not take {value}, so nothing was started."
+    )))
+}
+
+fn meta<'a>(value: &'a Value, name: &str) -> Option<&'a str> {
+    value["_meta"][format!("cognition.ai/{name}")].as_str()
+}
+
+fn values(option: &Value) -> impl Iterator<Item = &Value> {
+    option["options"].as_array().into_iter().flatten()
+}
+
+/// The variant of a model with the asked effort. Devin lists each as a model of one group.
+fn with_effort(
+    options: &Options,
+    model: Option<&str>,
+    effort: &str,
+) -> Result<String, DriverError> {
+    let current = options.current("devin_version");
+    let model = model.or(current.as_deref()).unwrap_or_default();
+    let models = || options.option("devin_version").into_iter().flat_map(values);
+    let group = models()
+        .find(|value| value["value"] == model)
+        .and_then(|value| meta(value, "group"));
+    let variants = || models().filter(|value| group.is_some() && meta(value, "group") == group);
+    let wanted = variants().find(|value| {
+        meta(value, "groupLabel").is_some_and(|label| label.eq_ignore_ascii_case(effort))
+    });
+    if let Some(value) = wanted.and_then(|value| value["value"].as_str()) {
+        return Ok(value.to_owned());
+    }
+    let offered: Vec<_> = variants()
+        .filter_map(|value| meta(value, "groupLabel"))
+        .collect();
+    Err(DriverError::Refused(if offered.is_empty() {
+        format!("Devin offers no effort levels for {model}, so nothing was started.")
+    } else {
+        format!(
+            "Devin offers {} for {model}, so nothing was started.",
+            offered.join(", ")
+        )
+    }))
+}
+
+/// The option and value of a machine size or GPU, by its value or name.
+fn machine<'a>(options: &'a Options, size: &str) -> Result<(&'a str, &'a str), DriverError> {
+    let sizes = || {
+        let machines = options
+            .0
+            .iter()
+            .filter(|option| option["id"].as_str().is_some_and(|id| !NAMED.contains(&id)));
+        machines.flat_map(|option| values(option).map(move |value| (option, value)))
+    };
+    let is = |text: &Value| {
+        text.as_str()
+            .is_some_and(|text| text.eq_ignore_ascii_case(size))
+    };
+    let found = sizes().find(|(_, value)| is(&value["value"]) || is(&value["name"]));
+    if let Some((option, value)) = found
+        && let (Some(option), Some(value)) = (option["id"].as_str(), value["value"].as_str())
+    {
+        return Ok((option, value));
+    }
+    let offered: Vec<_> = sizes()
+        .filter_map(|(_, value)| value["name"].as_str())
+        .collect();
+    Err(DriverError::Refused(if offered.is_empty() {
+        format!(
+            "Devin offers this account no machine sizes, so {size} cannot be used and nothing was started."
+        )
+    } else {
+        format!(
+            "Devin offers {}, so nothing was started.",
+            offered.join(", ")
+        )
+    }))
+}
+
+/// Devin has no option for a branch, so the message asks for it.
+fn message(input: &CloudAgentSpawnRequest, repos: &[Repository]) -> String {
+    let branch = |repo: &Repository| {
+        let branch = repo.branch.as_deref()?;
+        Some(format!(
+            "Start from branch {branch} of {}.\n",
+            full_name(repo)
+        ))
+    };
+    let mut text: String = repos.iter().filter_map(branch).collect();
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    text + &input.prompt
+}
+
+pub(super) async fn start(
+    call: &DriverCall<'_>,
+    mut acp: Acp,
+    input: &CloudAgentSpawnRequest,
+    repos: &[Repository],
+    limit: Option<u32>,
+) -> Result<SessionUpdate, DriverError> {
+    let until = call.deadline;
+    let (id, options) = pending(&mut acp, until).await?;
+    if !repos.is_empty() {
+        let names: Vec<String> = repos.iter().map(full_name).collect();
+        let now = set(&mut acp, &id, "repos", &names.join(","), until).await?;
+        let taken = now.current("repos").unwrap_or_default().to_lowercase();
+        let taken: BTreeSet<&str> = taken.split(',').map(str::trim).collect();
+        // Devin leaves out what it cannot reach and says nothing.
+        let missing: Vec<_> = (names.iter())
+            .filter(|name| !taken.contains(name.to_lowercase().as_str()))
+            .map(String::as_str)
+            .collect();
+        if !missing.is_empty() {
+            return Err(DriverError::AccessRefused(format!(
+                "Devin cannot reach {}, so nothing was started.",
+                missing.join(", ")
+            )));
+        }
+    }
+    let model = match &input.effort {
+        Some(effort) => Some(with_effort(&options, input.model.as_deref(), effort)?),
+        None => input.model.clone(),
+    };
+    if let Some(model) = &model {
+        choose(&mut acp, &id, "devin_version", model, until).await?;
+    }
+    if let Some(system) = &input.operating_system {
+        choose(&mut acp, &id, "platform", system, until).await?;
+    }
+    if let Some(size) = &input.vm_preset {
+        let (option, value) = machine(&options, size)?;
+        choose(&mut acp, &id, option, value, until).await?;
+    }
+    let needed = if limit.is_some() {
+        LIMITED_START_TIME
+    } else {
+        START_TIME
+    };
+    if call.left() < needed {
+        return Err(DriverError::Refused(
+            "Devin answered too slowly, so nothing was started. Try again.".into(),
+        ));
+    }
+    call.started(&id).await;
+    call.may_send()?;
+    let work = Work {
+        acp,
+        id,
+        text: message(input, repos),
+        limit,
+        until: until - MARGIN,
+        record: call.record.clone(),
+    };
+    // Goes on when the request ends, so a session never runs without the limit a person set.
+    let work = tokio::spawn(work.run());
+    (work.await).unwrap_or_else(|_| Err(DriverError::Unconfirmed("The start was cut off.".into())))
+}
+
+/// What happens from the first message on. Holds the session's turn until the limit is settled.
+struct Work {
+    acp: Acp,
+    id: String,
+    text: String,
+    limit: Option<u32>,
+    until: Instant,
+    record: Option<SessionRecord>,
+}
+
+impl Work {
+    fn halted(&self) -> bool {
+        self.record.as_ref().is_some_and(SessionRecord::halted)
+    }
+
+    async fn run(mut self) -> Result<SessionUpdate, DriverError> {
+        let fate = say(&mut self.acp, &self.id, &self.text, None, self.until).await;
+        let mut update = SessionUpdate {
+            session_id: Some(self.id.clone()),
+            ..SessionUpdate::default()
+        };
+        let taken = match fate {
+            Fate::Refused(message) => return Err(DriverError::Refused(message)),
+            Fate::Taken(now) => {
+                if let Some(now) = now {
+                    update = now.update();
+                }
+                true
+            }
+            Fate::Open => false,
+        };
+        if let Some(dollars) = self.limit {
+            self.settle_limit(dollars, &mut update).await;
+            // Also for a request that is over, or that ends as unknown.
+            if let Some(record) = &self.record {
+                record.settle(update.clone()).await;
+            }
+        }
+        if taken {
+            Ok(update)
+        } else {
+            Err(DriverError::Unconfirmed((update.message).unwrap_or_else(
+                || "Devin has not confirmed the start.".into(),
+            )))
+        }
+    }
+
+    /// Sets the limit, or ends the session when that fails.
+    async fn settle_limit(&mut self, dollars: u32, update: &mut SessionUpdate) {
+        let until = Instant::now() + LIMIT_TIME;
+        while !self.halted() {
+            match set_limit(&mut self.acp, &self.id, dollars, until).await {
+                Ok(()) => {
+                    update.max_cost_cents = Some(dollars * 100);
+                    return;
+                }
+                // Devin takes a limit a moment after the session exists.
+                Err(Failure::Said { .. }) if Instant::now() + PAUSE < until => {
+                    tokio::time::sleep(PAUSE).await;
+                }
+                Err(_) => break,
+            }
+        }
+        let halted = self.halted();
+        let ended = stop(&mut self.acp, &self.id, Instant::now() + STOP_TIME).await;
+        let text = match (&ended, halted) {
+            (Some(_), true) => "The session was stopped.",
+            (Some(_), false) => "Devin did not take the cost limit, so the session was stopped.",
+            (None, _) => {
+                "Devin did not take the cost limit, and the session may be running without one. Stop it here or on Devin's page."
+            }
+        };
+        update.lifecycle = Some(ended.map_or(Lifecycle::Unconfirmed, |now| now.lifecycle()));
+        update.message = Some(text.into());
+    }
+}
