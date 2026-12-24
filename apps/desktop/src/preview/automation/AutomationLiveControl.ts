@@ -15,6 +15,7 @@ import {
   type AutomationRefusal,
 } from "./AutomationPort.ts";
 import type { AutomationCdpSession, AutomationTabSource } from "./AutomationPorts.ts";
+import { GuestInputRefusedError } from "./AutomationHeldInput.ts";
 import { canonicalLoopbackOrigin } from "./egressGuard.ts";
 
 /**
@@ -40,6 +41,8 @@ export const EDITABLE_AT_POINT_SCRIPT = `(x, y) => {
 
 const PROBE_WORLD_NAME = "goat2-live-probe";
 const MAX_TEXT_CHARS = 10_000;
+/** Thrown right before an input goes out when the remote person no longer controls the tab: nothing was sent. */
+const CONTROL_LOST: Error = new Error("The remote person no longer controls this tab.");
 
 export type LiveViewInputEventPayload =
   | {
@@ -275,6 +278,24 @@ export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
     return { tab, state };
   };
 
+  /**
+   * Sends a key or text the way the agent's own keys go: straight to the page of a <webview> the desktop does not
+   * focus, because root CDP keys would reach the embedding window. `dispatchDirectInput` answers false when CDP is the
+   * right way. When it refuses, nothing may be sent through CDP instead.
+   */
+  const sendKeyInput = async (
+    tabId: string,
+    session: AutomationCdpSession,
+    method: "Input.dispatchKeyEvent" | "Input.insertText",
+    params: Record<string, unknown>,
+    admit?: () => void,
+  ): Promise<void> => {
+    admit?.();
+    if (ctx.tabs.dispatchDirectInput && (await ctx.tabs.dispatchDirectInput(tabId, method, params, admit))) return;
+    admit?.();
+    await session.send(method, params);
+  };
+
   /** Releases all held keys and mouse buttons on `session` (port of GOAT 1 `ServerBrowserViewerInput.ts:106-124`). */
   const releaseHeldInput = async (tabId: string, session: AutomationCdpSession | null): Promise<void> => {
     const held = heldByTab.get(tabId);
@@ -282,7 +303,8 @@ export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
     heldByTab.delete(tabId);
     if (!session) return;
     for (const { key, code } of held.pressedKeys.values()) {
-      await session.send("Input.dispatchKeyEvent", { type: "keyUp", key, code }).catch(() => undefined);
+      // The control that pressed them may be gone: a release always goes out.
+      await sendKeyInput(tabId, session, "Input.dispatchKeyEvent", { type: "keyUp", key, code }).catch(() => undefined);
     }
     for (const [button, point] of held.pressedButtons) {
       await session
@@ -399,7 +421,12 @@ export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
         if (!session) return refusal("unavailable", "Tab debugger session is unavailable.");
         if (session.devtoolsOpen?.()) return refusal("devtools_open", "DevTools holds this tab's debugger.");
         const held = heldFor(ref.tabId);
-        switch (event.type) {
+        // The session and the direct path answer later: the person at the desktop may have taken over meanwhile.
+        const admit = () => {
+          if (ctx.isDisposed() || ctx.agentTabs.get(ref.tabId) !== tab || tab.closed || tab.generation !== ref.generation ||
+            tab.remoteHumanTakeover !== true || tab.controller !== "human") throw CONTROL_LOST;
+        };
+        const dispatch = async (): Promise<HumanInputResult> => { switch (event.type) {
           case "mouse": {
             const type =
               event.action === "down"
@@ -418,6 +445,7 @@ export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
                 : undefined;
             let dispatched = false;
             try {
+              admit();
               await session.send("Input.dispatchMouseEvent", {
                 type,
                 x: event.x,
@@ -445,6 +473,7 @@ export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
             });
             let dispatched = false;
             try {
+              admit();
               await session.send("Input.dispatchMouseEvent", {
                 type: "mouseWheel",
                 x: event.x,
@@ -461,12 +490,12 @@ export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
           }
           case "key": {
             if (event.action === "up") {
-              await session.send("Input.dispatchKeyEvent", {
+              await sendKeyInput(ref.tabId, session, "Input.dispatchKeyEvent", {
                 type: "keyUp",
                 key: event.key,
                 code: event.code,
                 modifiers: event.modifiers,
-              });
+              }, admit);
               held.pressedKeys.delete(event.code || event.key);
               return {};
             }
@@ -478,7 +507,7 @@ export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
             });
             let dispatched = false;
             try {
-              await session.send("Input.dispatchKeyEvent", {
+              await sendKeyInput(ref.tabId, session, "Input.dispatchKeyEvent", {
                 type: event.text ? "keyDown" : "rawKeyDown",
                 key: event.key,
                 code: event.code,
@@ -491,7 +520,7 @@ export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
                     : event.key.length === 1
                       ? event.key.toUpperCase().charCodeAt(0)
                       : 0,
-              });
+              }, admit);
               dispatched = true;
             } finally {
               settleEcho?.(dispatched);
@@ -501,11 +530,21 @@ export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
           }
           case "text":
             if (event.text.length > 0) {
-              await session.send("Input.insertText", { text: event.text.slice(0, MAX_TEXT_CHARS) });
+              await sendKeyInput(ref.tabId, session, "Input.insertText", { text: event.text.slice(0, MAX_TEXT_CHARS) }, admit);
             }
             return {};
           case "probe":
             return { editable: await probeEditableIsolated(session, event.x, event.y) };
+        } };
+        try {
+          return await dispatch();
+        } catch (error) {
+          if (error === CONTROL_LOST) {
+            const now = resolveOwnedTab(ref);
+            return "kind" in now ? now : refusal("not_in_control", "Control of this tab was taken back. Nothing was sent.");
+          }
+          if (error instanceof GuestInputRefusedError) return refusal("unavailable", error.message);
+          throw error;
         }
       });
     },

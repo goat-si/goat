@@ -126,5 +126,29 @@ async fn evaluate_failures_are_named_on_a_real_page() {
     }
     let after = evaluate("document.title").await;
     assert_eq!(after["value"]["result"], "acted", "{after}");
+    // Where the page hides the frames, a parse error and a throw look alike: neither is called unsent.
+    for hide in [
+        "Error.stackTraceLimit = 0",
+        "delete Error.stackTraceLimit; Error.stackTraceLimit = 10; Error.prepareStackTrace = () => 'none'; 1",
+    ] {
+        evaluate(hide).await;
+        for expression in [
+            "const y = ;",
+            "document.title = 'again'; JSON.parse('{bad')",
+        ] {
+            let failed = evaluate(expression).await;
+            assert_eq!(failed["kind"], "unknown", "{hide}: {expression}: {failed}");
+        }
+    }
+    // The answer is the same while the console is on.
+    ok_parts(send(&port, json!({"op": "reload", "tabRef": tab})).await);
+    ok_parts(send(&port, json!({"op": "logs", "tabRef": tab})).await);
+    for (expression, kind) in [
+        ("const z = ;", "refused"),
+        ("JSON.parse('{bad')", "unknown"),
+    ] {
+        let failed = evaluate(expression).await;
+        assert_eq!(failed["kind"], kind, "{expression}: {failed}");
+    }
     port.shutdown().await;
 }

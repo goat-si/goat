@@ -98,7 +98,14 @@ pub(crate) fn launch_args(spec: &LaunchSpec, profile_dir: &Path) -> Vec<std::ffi
         "--remote-debugging-port=0".into(),
         "--remote-debugging-address=127.0.0.1".into(),
         user_data_dir,
-        "--headless".into(),
+        // The full browser without a window. Chrome before 128 ran its old headless mode for a bare
+        // --headless; chrome-headless-shell takes any value.
+        "--headless=new".into(),
+        // Several tabs share one invisible window, and only one of them counts as visible. The others
+        // must go on painting and running their timers, or a capture of them would wait or come out blank.
+        "--disable-renderer-backgrounding".into(),
+        "--disable-backgrounding-occluded-windows".into(),
+        "--disable-background-timer-throttling".into(),
         "--no-first-run".into(),
         "--no-default-browser-check".into(),
         // Playwright's default (as the retired Node helper's browser had it): no crash handler process, which

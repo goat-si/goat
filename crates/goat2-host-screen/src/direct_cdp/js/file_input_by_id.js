@@ -43,6 +43,8 @@
   if (tag === "INPUT") {
     var inputType = (el.getAttribute("type") || "text").toLowerCase();
     if (inputType === "file") {
+      // Chromium enumerates one directory for a webkitdirectory input and takes plain files for any other.
+      if (el.hasAttribute("webkitdirectory") !== (args.directory === true)) return "params_not_allowed";
       if (args.fileCount > 1 && !el.multiple) return "params_not_allowed";
       return el;
     }
