@@ -104,6 +104,8 @@ export interface RigCue {
   /** Gaze back to the state's pose, no tilt, no round eyes. */
   readonly home?: true;
   readonly play?: FaceMove;
+  /** Plays instead when the last move was a big one. */
+  readonly afterBig?: FaceMove;
 }
 
 /** A small gesture built from cues. Yaw and tilt are multiplied by a random side when mirror is true. */
