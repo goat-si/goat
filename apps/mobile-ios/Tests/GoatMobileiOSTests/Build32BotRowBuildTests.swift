@@ -23,7 +23,8 @@ final class Build32BotRowBuildTests: XCTestCase {
         let there = screen.look().mounted
         built = [:]
         _ = try await screen.drag(by: -120, times: 90)
-        let again = built.filter { there.contains($0.key) }, twice = built.filter { !there.contains($0.key) && $0.value > 1 }
+        func isThere(_ key: String) -> Bool { there.contains(String(key.drop { $0 != ":" }.dropFirst())) }
+        let again = built.filter { isThere($0.key) }, twice = built.filter { !isThere($0.key) && $0.value > 1 }
         print("B32 built new=\(built.count - again.count) again=\(again) twice=\(twice)")
         XCTAssertGreaterThan(built.count, 2, "tall rows came in")
         XCTAssertEqual(again, [:])
@@ -32,6 +33,11 @@ final class Build32BotRowBuildTests: XCTestCase {
 
     func testAReplyThatIsWrittenLeavesTheOthersAlone() async throws {
         let screen = try await show()
+        // One that was not delivered reads more of the chat than the others.
+        screen.model.apply(.insertRow(GoatBotChatRow(
+            id: "local-1", kind: .user, text: "Lost", createdAt: GoatBotFullFixtures.referenceDate.addingTimeInterval(80_000),
+            delivery: .failed(rejection: nil, reason: nil)
+        )))
         let first = Build30ThreadScreen.reply(600)
         screen.write(first, as: "live")
         try await screen.settle(0.6)
@@ -44,8 +50,8 @@ final class Build32BotRowBuildTests: XCTestCase {
             try await screen.settle(0.03)
         }
         print("B32 built while writing \(built)")
-        XCTAssertGreaterThan(built["live"] ?? 0, 10)
-        XCTAssertEqual(built.filter { $0.key != "live" }, [:])
+        XCTAssertGreaterThan(built["text:live"] ?? 0, 10)
+        XCTAssertEqual(built.filter { !$0.key.hasSuffix(":live") }, [:], "the row and the words in it")
     }
 
     /// The screen holds what the rows tell it, and must not hold itself through that.

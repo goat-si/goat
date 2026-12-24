@@ -245,11 +245,9 @@ final class GoatBotFeedScrollTracker {
         return keeper
     }()
     let rowActions = GoatBotFeedRowActions()
+    let rowContents = GoatBotFeedRowContents()
     var pastEnd = false
     var older = GoatBotOlderHistoryTrigger()
-
-    /// False once the screen is covered or closed: nothing lays out rows then.
-    var isOnScreen = true
 
     var tailPlacement: ChatFeedTailPlacement { tail.placement(contentFits: contentFits, pastEnd: pastEnd) }
 
@@ -281,6 +279,12 @@ final class GoatBotFeedScrollTracker {
         guard placeKeeper.isAttached, !contentFits, !next.isProgrammaticJumpSettling else { return next.isFollowingBottom }
         if followed { return !placeKeeper.readerWentUp || placeKeeper.isAtEnd }
         return placeKeeper.isAtEnd && (isReader || placeKeeper.readerCameBack)
+    }
+
+    /// Another screen covers the chat or takes its place. A scroll under way then ends without a word.
+    func leftScreen() {
+        anchor.userScrolling = false
+        anchor.isAnimatedScroll = false
     }
 
     func cancelDisclosureSettle() {

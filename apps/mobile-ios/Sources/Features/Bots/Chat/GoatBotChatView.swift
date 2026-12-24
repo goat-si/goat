@@ -398,7 +398,8 @@ public struct GoatBotChatView: View {
                 } else {
                     GoatBotFeedRowStack(
                         viewModel: viewModel, items: viewModel.chatListItems, chatID: chatID, width: contentWidth,
-                        keeper: scrollTracker.placeKeeper, places: scrollTracker.places, actions: scrollTracker.rowActions
+                        moment: GoatBotFeedMoment(viewModel.chatListItems[...], now: viewModel.currentDate, calendar: viewModel.clock.calendar),
+                        tracker: scrollTracker
                     )
                 }
                 if !showsEmptyChat, let trailingMark = viewModel.visibleTrailingActivityMark {

@@ -34,10 +34,12 @@ extension GoatBotChatView {
 
     /// A long reply folds once it is written. Not under somebody who is in the middle of it.
     func keepOpen(_ written: String?) {
-        guard let written, !scrollTracker.anchor.isFollowingBottom, scrollTracker.placeKeeper.topRow == written,
-              let row = viewModel.rows.last(where: { $0.id == written }), GoatBotBubbleCollapseRules.shouldCollapse(text: row.text, isStreaming: false)
+        guard let written, !scrollTracker.anchor.isFollowingBottom, scrollTracker.placeKeeper.topRow == written else { return }
+        // The row can already have the ID it was saved under.
+        let id = viewModel.savedReplyIDs[written] ?? written
+        guard let row = viewModel.rows.last(where: { $0.id == id }), GoatBotBubbleCollapseRules.shouldCollapse(text: row.text, isStreaming: false)
         else { return }
-        viewModel.isDetailOpen(written).wrappedValue = true
+        viewModel.isDetailOpen(id).wrappedValue = true
     }
 
     /// A row that returned because its send failed is not a new message.
@@ -97,18 +99,19 @@ extension GoatBotChatView {
 
     /// The rows tell this screen what happens in them, while it is shown.
     func connectRows() {
-        let actions = scrollTracker.rowActions
-        actions.onDividerFrameChange = { frame in
-            scrollTracker.lastDividerFrame = frame
-            viewModel.updateUnreadDividerViewport(
-                frame: frame,
-                viewportHeight: scrollTracker.viewportHeight,
-                isAtBottom: scrollTracker.anchor.isFollowingBottom,
-                contentFits: scrollTracker.contentFits
-            )
-        }
-        actions.onDisclosureToggle = { handleDisclosureToggle() }
-        actions.onReplyToggle = { handleDisclosureToggle(opensReply: $0) }
+        scrollTracker.rowActions.connect(
+            onDividerFrameChange: { frame in
+                scrollTracker.lastDividerFrame = frame
+                viewModel.updateUnreadDividerViewport(
+                    frame: frame,
+                    viewportHeight: scrollTracker.viewportHeight,
+                    isAtBottom: scrollTracker.anchor.isFollowingBottom,
+                    contentFits: scrollTracker.contentFits
+                )
+            },
+            onDisclosureToggle: { handleDisclosureToggle() },
+            onReplyToggle: { handleDisclosureToggle(opensReply: $0) }
+        )
     }
 
     func feedStack(width: CGFloat) -> some View {
@@ -144,10 +147,9 @@ struct GoatBotFeedInteractionModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onAppear {
-                tracker.isOnScreen = true
                 tracker.placeKeeper.settle()
             }
-            .onDisappear { tracker.isOnScreen = false }
+            .onDisappear { tracker.leftScreen() }
             .modifier(ChatKeyboardDismissModifier(scope: .anyInput) {
                 ChatComposerActivity(focusRequest: UInt64(viewModel.composerFocusRequestRevision), draft: viewModel.composerText)
             })

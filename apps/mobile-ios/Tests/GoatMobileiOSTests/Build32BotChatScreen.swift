@@ -62,6 +62,10 @@ final class Build32BotChatScreen {
         Build30StreamingFeedTests.all(ChatFeedTailMarkerView.self, in: screen.window).lazy.compactMap(\.enclosingFeed).first
     }
 
+    var keeper: GoatBotFeedOffsetKeeper? {
+        Build30StreamingFeedTests.all(GoatBotFeedLayoutProbeView.self, in: screen.window).first?.keeper
+    }
+
     var distanceFromEnd: CGFloat {
         guard let feed else { return .infinity }
         return feed.contentSize.height + feed.adjustedContentInset.bottom - feed.bounds.height - feed.contentOffset.y
@@ -101,10 +105,16 @@ final class Build32BotChatScreen {
 
     // MARK: The reader's finger
 
-    /// Moves the chat by `step` in each frame, as a finger does. Returns how far the rows moved more than that, for each frame.
-    func drag(by step: CGFloat, times: Int, until stop: () -> Bool = { false }) async throws -> [CGFloat] {
+    /// Moves the chat by `step` in each frame, as a finger does. Returns how far the rows moved more than that, for each frame. The keeper is
+    /// told of a `hand` as UIKit tells of a real one. Without one only the delegate says it, a moment later.
+    func drag(
+        by step: CGFloat, times: Int, hand: GoatBotFeedOffsetKeeper.Hand? = .finger, until stop: () -> Bool = { false }
+    ) async throws -> [CGFloat] {
         guard let feed else { return [] }
         var strays: [CGFloat] = []
+        let keeper = keeper
+        keeper?.handForTesting = hand
+        defer { keeper?.handForTesting = nil }
         feed.delegate?.scrollViewWillBeginDragging?(feed)
         for _ in 0..<times where !stop() {
             let before = look()
@@ -118,13 +128,16 @@ final class Build32BotChatScreen {
             // No row in common means that the chat went further than a whole screen.
             strays.append(shared.max { abs($0) < abs($1) } ?? feed.bounds.height)
         }
+        keeper?.handForTesting = nil
         feed.delegate?.scrollViewDidEndDragging?(feed, willDecelerate: false)
         return strays
     }
 
-    /// How far the row that `before` shows moved at most, in the frames since.
+    /// How far the message at the top of `before` moved at most, in the frames since. The day above it belongs to another one once older
+    /// messages are there.
     static func drift(of before: Frame, in frames: [Frame]) -> CGFloat {
-        frames.map { frame in before.rows.compactMap { row, top in frame.rows[row].map { abs($0 - top) } }.min() ?? 100_000 }.max() ?? 0
+        guard let top = before.rows.filter({ !$0.key.hasPrefix("day:") }).min(by: { $0.value < $1.value }) else { return .infinity }
+        return frames.map { frame in frame.rows[top.key].map { abs($0 - top.value) } ?? .infinity }.max() ?? .infinity
     }
 
     // MARK: The reply

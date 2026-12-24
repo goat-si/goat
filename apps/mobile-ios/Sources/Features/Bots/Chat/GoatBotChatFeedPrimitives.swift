@@ -99,6 +99,16 @@ struct GoatBotFeedMoment: Equatable {
             return proposal.proposalID
         }
     }
+
+    private init(today: Date, expiredProposalIDs: [String]) { (self.today, self.expiredProposalIDs) = (today, expiredProposalIDs) }
+
+    /// What one row shows of it.
+    func part(for item: GoatBotChatListItem) -> Self {
+        guard !expiredProposalIDs.isEmpty, case .row(let row, _) = item, case .proposal(let proposal) = row.kind else {
+            return Self(today: today, expiredProposalIDs: [])
+        }
+        return Self(today: today, expiredProposalIDs: expiredProposalIDs.filter { $0 == proposal.proposalID })
+    }
 }
 
 extension GoatBotFullViewModel {

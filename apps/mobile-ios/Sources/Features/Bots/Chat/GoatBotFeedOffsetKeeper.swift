@@ -104,12 +104,24 @@ final class GoatBotFeedOffsetKeeper {
     @ObservationIgnored private lazy var clock = GoatBotFeedFrameClock { [weak self] in self?.cover() ?? false }
 
     private var viewport: CGFloat {
-        guard let scroll else { return 852 }
+        // Before the first layout the screen is not known. Too few rows would leave a gap in the first frame.
+        guard let scroll else { return UIDevice.current.userInterfaceIdiom == .pad ? 1_366 : 852 }
         return max(320, scroll.bounds.height - scroll.adjustedContentInset.top - scroll.adjustedContentInset.bottom)
     }
 
+    #if DEBUG
+    /// UIKit says these only of a real finger.
+    enum Hand { case finger, fling }
+    @ObservationIgnored var handForTesting: Hand?
+    private var isTracking: Bool { handForTesting == .finger || scroll?.isTracking ?? false }
+    private var isDecelerating: Bool { handForTesting == .fling || scroll?.isDecelerating ?? false }
+    #else
+    private var isTracking: Bool { scroll?.isTracking ?? false }
+    private var isDecelerating: Bool { scroll?.isDecelerating ?? false }
+    #endif
+
     /// A finger, a fling or a bounce owns the offset.
-    private var readerMoves: Bool { scroll.map { $0.isTracking || $0.isDragging || $0.isDecelerating } ?? false }
+    private var readerMoves: Bool { isTracking || isDecelerating || scroll?.isDragging ?? false }
 
     /// The same, or the chat moved a moment ago by something else that is not the keeper, such as a page of VoiceOver.
     private var isInMotion: Bool { readerMoves || movedAt.map { $0.duration(to: .now) < .milliseconds(200) } ?? false }
@@ -171,10 +183,10 @@ final class GoatBotFeedOffsetKeeper {
         if let target, let frame = frames.first(where: { $0.rowID == target.rowID }) {
             self.target = nil
             move(to: offset(for: frame, target.edge))
-        } else if follows() {
-            settle()
-        } else {
-            holdRow(from: old)
+        } else if !scroll.isScrollAnimating {
+            // A page of VoiceOver or a scroll to the top ends where it is when anybody else sets the offset.
+            noteFit()
+            if follows() { settle() } else { holdRow(from: old) }
         }
         lastOffset = scroll.contentOffset.y
         lastHeight = scroll.contentSize.height
@@ -208,7 +220,8 @@ final class GoatBotFeedOffsetKeeper {
     /// A reader who stopped a little before the end reads the newest message too. When the composer or the keyboard takes room, that message
     /// goes up with it, as far as the room it takes.
     func settle() {
-        guard let scroll, scroll.window != nil, !readerMoves else { return }
+        noteFit()
+        guard let scroll, scroll.window != nil, !readerMoves, !scroll.isScrollAnimating else { return }
         let end = end, height = scroll.contentSize.height, offset = scroll.contentOffset.y
         defer { lastEnd = (end, height) }
         if follows() {
@@ -219,7 +232,12 @@ final class GoatBotFeedOffsetKeeper {
         } else if offset > end {
             move(to: end)
         }
-        if !isLayingOut { cover() }
+        if !isLayingOut { coverLater() }
+    }
+
+    /// A chat that shows all it has is at its end, wherever the reader went before it was that short.
+    private func noteFit() {
+        if let scroll, scroll.window != nil, end <= 0.5 - scroll.adjustedContentInset.top { readerWentUp = false }
     }
 
     /// The newest message, for a chat that opens, a send, and the way back to the end.
@@ -283,14 +301,14 @@ final class GoatBotFeedOffsetKeeper {
             if readerWentUp { readerCameBack = true }
             readerWentUp = false
             lowest = end
-        } else if offset < lastOffset, !scroll.isDecelerating || offset < lowest - 48 {
+        } else if offset < lastOffset, !isDecelerating || offset < lowest - 48 {
             // Without a finger the chat also comes back from a bounce, but never far above the end it had.
             readerWentUp = true
             readerCameBack = false
         }
         lowest = max(lowest, min(offset, end))
         lastOffset = offset
-        if scroll.isTracking { target = nil }
+        if isTracking { target = nil }
         cover()
     }
 

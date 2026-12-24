@@ -31,9 +31,9 @@ final class Build32BotScrollTests: XCTestCase {
     func testFlingsThroughTallRepliesNeverJump() async throws {
         let screen = try await show()
         var moved: [String] = [], rests: [String] = [], blanks = 0
-        func fling(_ step: CGFloat, _ name: String) async throws {
+        func fling(_ step: CGFloat, _ name: String, _ hand: GoatBotFeedOffsetKeeper.Hand?) async throws {
             screen.watch()
-            for (frame, stray) in try await screen.drag(by: step, times: 25).enumerated() where abs(stray) > 2 {
+            for (frame, stray) in try await screen.drag(by: step, times: 25, hand: hand).enumerated() where abs(stray) > 2 {
                 moved.append("\(name) frame \(frame): \(Int(stray))")
             }
             blanks += screen.stopWatching().count { $0.rows.isEmpty }
@@ -45,8 +45,8 @@ final class Build32BotScrollTests: XCTestCase {
             let drift = Build32BotChatScreen.drift(of: before, in: frames)
             if drift > 0.5 { rests.append("\(name): \(Int(drift))") }
         }
-        for round in 1...12 { try await fling(-150, "up \(round)") }
-        for round in 1...40 where screen.distanceFromEnd > 1 { try await fling(150, "down \(round)") }
+        for round in 1...12 { try await fling(-150, "up \(round)", [.finger, .fling, nil][round % 3]) }
+        for round in 1...40 where screen.distanceFromEnd > 1 { try await fling(150, "down \(round)", [.finger, .fling, nil][round % 3]) }
         print("B32 flings moved=\(moved.count) \(moved.prefix(6)) rests=\(rests.count) \(rests.prefix(6)) blanks=\(blanks) fromEnd=\(screen.distanceFromEnd)")
         XCTAssertEqual(moved.prefix(6), [], "rows moved by something else than the finger")
         XCTAssertEqual(rests.prefix(6), [], "the chat moved after the finger was gone")
@@ -205,6 +205,30 @@ final class Build32BotScrollTests: XCTestCase {
         XCTAssertLessThanOrEqual(drift, 0.5)
     }
 
+    /// The same, and the page brings the reply under another ID: at once, or after it ended here.
+    func testAReplySavedUnderAnotherIDStaysUnderItsReader() async throws {
+        for endsFirst in [false, true] {
+            let screen = try await show(12), text = Build30ThreadScreen.reply(9_000)
+            screen.write(text, as: "live")
+            try await screen.settle(0.4)
+            _ = try await screen.drag(by: -60, times: 30)
+            try await screen.settle(0.3)
+            let before = try XCTUnwrap(screen.look().rows["live"])
+            if endsFirst {
+                screen.model.apply(.finishRow(rowID: "live"))
+                try await screen.settle(0.2)
+            }
+            screen.model.replaceRows(screen.model.rows.map { row in
+                row.id == "live" ? GoatBotChatRow(id: "saved", kind: .bot, text: text, createdAt: row.createdAt) : row
+            })
+            try await screen.settle(0.4)
+            let after = try XCTUnwrap(screen.look().rows["saved"], "\(endsFirst): \(screen.look().rows)")
+            print("B32 saved ended=\(endsFirst) before=\(before) after=\(after)")
+            XCTAssertEqual(after, before, accuracy: 60, "Show less takes a line")
+            screen.close()
+        }
+    }
+
     // MARK: Older messages
 
     private func pagedChat(turns: Int) async throws -> (screen: Build32BotChatScreen, calls: Build31PagedCalls) {
@@ -227,7 +251,10 @@ final class Build32BotScrollTests: XCTestCase {
             for page in 1...2 {
                 _ = try await screen.drag(by: -60, times: 400) { feed.contentOffset.y <= 1 - feed.adjustedContentInset.top }
                 for _ in 0..<100 where await calls.waiting == 0 { try await screen.settle(0.05) }
-                if finger { feed.delegate?.scrollViewWillBeginDragging?(feed) }
+                if finger {
+                    screen.keeper?.handForTesting = .finger
+                    feed.delegate?.scrollViewWillBeginDragging?(feed)
+                }
                 try await screen.settle(0.2)
                 let before = screen.look(), count = screen.model.rows.count
                 screen.watch()
@@ -238,6 +265,7 @@ final class Build32BotScrollTests: XCTestCase {
                 print("B32 page \(page) finger=\(finger) rows=\(count)->\(screen.model.rows.count) drift=\(drift)")
                 XCTAssertGreaterThan(screen.model.rows.count, count)
                 XCTAssertLessThanOrEqual(drift, 0.5, "page \(page), finger \(finger)")
+                screen.keeper?.handForTesting = nil
                 if finger { feed.delegate?.scrollViewDidEndDragging?(feed, willDecelerate: false) }
                 try await screen.settle(0.5)
             }

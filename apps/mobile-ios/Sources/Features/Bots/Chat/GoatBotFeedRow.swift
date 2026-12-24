@@ -1,54 +1,106 @@
 import SwiftUI
 
-/// What the rows of a bot chat tell the screen. The rows hold this object and not closures, which are never equal: a row that did not
-/// change is left alone then when others come in around it.
+/// What the rows of a bot chat tell the screen. The rows hold this object and not closures, which are never equal: with those each row would
+/// be built again whenever others come in around it.
 @MainActor
 final class GoatBotFeedRowActions {
-    var onDividerFrameChange: (CGRect?) -> Void = { _ in }
-    var onDisclosureToggle: () -> Void = {}
+    private var onDividerFrameChange: ((CGRect?) -> Void)?
+    /// The divider can be laid out before the screen listens, and does not say it again.
+    private var dividerFrame: CGRect?
+    private(set) var onDisclosureToggle: () -> Void = {}
     /// Show more (true) or Show less on a long reply.
-    var onReplyToggle: (Bool) -> Void = { _ in }
-    /// The screen holds this object, and these hold the screen.
+    private(set) var onReplyToggle: (Bool) -> Void = { _ in }
+
+    func dividerMoved(to frame: CGRect?) {
+        dividerFrame = frame
+        onDividerFrameChange?(frame)
+    }
+
+    func connect(
+        onDividerFrameChange: @escaping (CGRect?) -> Void, onDisclosureToggle: @escaping () -> Void, onReplyToggle: @escaping (Bool) -> Void
+    ) {
+        self.onDividerFrameChange = onDividerFrameChange
+        self.onDisclosureToggle = onDisclosureToggle
+        self.onReplyToggle = onReplyToggle
+        if let dividerFrame { onDividerFrameChange(dividerFrame) }
+    }
+
+    /// The screen holds this object, and what it was given holds the screen.
     func disconnect() {
-        onDividerFrameChange = { _ in }
+        onDividerFrameChange = nil
         onDisclosureToggle = {}
         onReplyToggle = { _ in }
     }
 
     #if DEBUG
-    /// Tests count which rows are built again.
+    /// Tests count which rows are built again, and which words in them.
     static var onBuild: ((String) -> Void)?
     #endif
+
+    static func noteBuild(_ part: String, of rowID: String) {
+        #if DEBUG
+        onBuild?(part + ":" + rowID)
+        #endif
+    }
 }
 
-/// One row of the live chat. It is built again only when something it shows has changed.
-struct GoatBotFeedRow: View, Equatable {
+/// All a row of the live chat shows that nobody tells it of.
+///
+/// The row holds this one object. As long as nothing changed it gets the same object again, and SwiftUI leaves it alone. With the values in
+/// the row itself and `.equatable()` that was not certain: SwiftUI did not ask whether they are equal in the first chat an app opened, and each
+/// piece of a reply built every row on screen again.
+@MainActor
+final class GoatBotFeedRowContent: Identifiable {
     let viewModel: GoatBotFullViewModel
     let item: GoatBotChatListItem
     let width: CGFloat
     /// The clock of the chat tells nobody when it goes on.
     let moment: GoatBotFeedMoment
+    nonisolated let id: String
+
+    init(viewModel: GoatBotFullViewModel, item: GoatBotChatListItem, width: CGFloat, moment: GoatBotFeedMoment) {
+        (self.viewModel, self.item, self.width, self.moment, id) = (viewModel, item, width, moment, item.id)
+    }
+
+    func shows(_ item: GoatBotChatListItem, of viewModel: GoatBotFullViewModel, width: CGFloat, moment: GoatBotFeedMoment) -> Bool {
+        self.viewModel === viewModel && self.width == width && self.moment == moment && self.item == item
+    }
+}
+
+/// The contents of the rows that are laid out.
+@MainActor
+final class GoatBotFeedRowContents {
+    private var held: [String: GoatBotFeedRowContent] = [:]
+
+    func rows(
+        _ items: ArraySlice<GoatBotChatListItem>, of viewModel: GoatBotFullViewModel, width: CGFloat, moment: GoatBotFeedMoment
+    ) -> [GoatBotFeedRowContent] {
+        let rows = items.map { item in
+            let part = moment.part(for: item)
+            if let row = held[item.id], row.shows(item, of: viewModel, width: width, moment: part) { return row }
+            return GoatBotFeedRowContent(viewModel: viewModel, item: item, width: width, moment: part)
+        }
+        held = Dictionary(rows.map { ($0.id, $0) }) { first, _ in first }
+        return rows
+    }
+}
+
+struct GoatBotFeedRow: View {
+    let content: GoatBotFeedRowContent
     let actions: GoatBotFeedRowActions
     let places: ThreadFeedRowPlaces
 
-    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.viewModel === rhs.viewModel && lhs.actions === rhs.actions && lhs.places === rhs.places
-            && lhs.width == rhs.width && lhs.moment == rhs.moment && lhs.item == rhs.item
-    }
-
     var body: some View {
-        #if DEBUG
-        let _ = GoatBotFeedRowActions.onBuild?(item.id)
-        #endif
+        let _ = GoatBotFeedRowActions.noteBuild("row", of: content.id)
         GoatBotChatFeedItem(
-            viewModel: viewModel, item: item, width: width,
-            onDividerFrameChange: { [actions] in actions.onDividerFrameChange($0) },
+            viewModel: content.viewModel, item: content.item, width: content.width,
+            onDividerFrameChange: { [actions] in actions.dividerMoved(to: $0) },
             onDisclosureToggle: { [actions] in actions.onDisclosureToggle() },
             onReplyToggle: { [actions] in actions.onReplyToggle($0) }
         )
         // The keeper finds a row by its frame, so none may be empty.
         .frame(minHeight: 1)
-        .modifier(ThreadFeedRowMarker(rowID: item.id, places: places))
+        .modifier(ThreadFeedRowMarker(rowID: content.id, places: places))
     }
 }
 
@@ -58,21 +110,16 @@ struct GoatBotFeedRowStack: View {
     let items: [GoatBotChatListItem]
     let chatID: String
     let width: CGFloat
-    let keeper: GoatBotFeedOffsetKeeper
-    let places: ThreadFeedRowPlaces
-    let actions: GoatBotFeedRowActions
+    /// From the screen, which is built again when the person returns to it. Nobody tells this stack that a day began.
+    let moment: GoatBotFeedMoment
+    let tracker: GoatBotFeedScrollTracker
 
     var body: some View {
-        let layout = keeper.layout(items, chatID: chatID)
-        let now = viewModel.currentDate, calendar = viewModel.clock.calendar
+        let layout = tracker.placeKeeper.layout(items, chatID: chatID)
         VStack(alignment: .leading, spacing: 0) {
             Color.clear.frame(height: layout.above).accessibilityHidden(true)
-            ForEach(items[layout.range]) { item in
-                GoatBotFeedRow(
-                    viewModel: viewModel, item: item, width: width, moment: GoatBotFeedMoment([item], now: now, calendar: calendar),
-                    actions: actions, places: places
-                )
-                .equatable()
+            ForEach(tracker.rowContents.rows(items[layout.range], of: viewModel, width: width, moment: moment)) { content in
+                GoatBotFeedRow(content: content, actions: tracker.rowActions, places: tracker.places)
             }
             Color.clear.frame(height: layout.below).accessibilityHidden(true)
         }

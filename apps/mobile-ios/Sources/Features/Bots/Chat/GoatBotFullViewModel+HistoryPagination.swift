@@ -265,6 +265,7 @@ extension GoatBotFullViewModel {
         }
         let previous = rows
         let previousIndices = rowIndexByID
+        noteSavedReplies(from: previous, to: capped)
         rows = capped
         rowsRevision &+= 1
         rowIndexByID = Dictionary(capped.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { _, latest in latest })

@@ -183,6 +183,7 @@ struct GoatBotBotReplyView: View {
     }
 
     var body: some View {
+        let _ = GoatBotFeedRowActions.noteBuild("text", of: row.id)
         VStack(alignment: .leading, spacing: 5) {
             if row.isProactive && (position == .first || position == .single) {
                 HStack(spacing: 8) {
@@ -474,6 +475,7 @@ struct GoatBotUserBubbleView: View {
     }
 
     var body: some View {
+        let _ = GoatBotFeedRowActions.noteBuild("text", of: row.id)
         let colors = GoatBotPersonMessageColors(palette: palette)
         let userActions = Self.actions(for: row, viewModel: viewModel)
         VStack(alignment: .trailing, spacing: 4) {
@@ -558,7 +560,7 @@ struct GoatBotUserBubbleView: View {
                 if rejection == nil && !waiting {
                     captionButton(BotL10n.retry(effectiveLocale), disabled: !viewModel.chatCanCompose) { viewModel.retryTriggerAware(rowID: row.id) }
                 }
-                if viewModel.canEdit(rowID: row.id) {
+                if viewModel.canEdit(row) {
                     captionButton(BotL10n.edit(effectiveLocale)) { viewModel.editTriggerAware(rowID: row.id) }
                 }
                 captionButton(BotL10n.discard(effectiveLocale)) { viewModel.discardTriggerAware(rowID: row.id) }
