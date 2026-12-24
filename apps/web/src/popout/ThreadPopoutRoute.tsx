@@ -4,7 +4,7 @@
 // Terminal windows. None of the main workspace's app-wide effects run here (notifications, tray feed, deep
 // links, persisted workspace layout).
 import { usePendingProjectCard } from "../threads/usePendingProjectCard.ts";
-import { lazy, Suspense, useEffect } from "react";
+import { lazy, Suspense } from "react";
 import { WithProviders } from "../app/AppRoot.tsx";
 import { MinimizeIcon } from "../components/solar";
 import { threadPopoutsBridge } from "../desktop/threadPopouts.ts";
@@ -28,6 +28,9 @@ const SurfacePopoutViews = lazy(() =>
   import("./SurfacePopoutViews.tsx").then((m) => ({ default: m.SurfacePopoutViews })),
 );
 
+/** This window's right panel host and thread-link navigator, for as long as its page is drawn. */
+const attachPanelHost = (node: HTMLDivElement | null) => (node ? installPopoutPanelHost() : undefined);
+
 export interface ThreadPopoutRouteProps {
   /** Optional location override for isolated browser tests. */
   readonly locationOverride?: { readonly pathname: string; readonly search: string };
@@ -37,13 +40,11 @@ export function ThreadPopoutRoute({ locationOverride }: ThreadPopoutRouteProps =
   const pathname = locationOverride?.pathname ?? location.pathname;
   const search = locationOverride?.search ?? location.search;
   const target = parsePopoutLocation(pathname, search);
-  // ratchet-allow react-effect-hooks -- installs this window's right panel host and thread-link navigator
-  useEffect(() => installPopoutPanelHost(), []);
   return (
     <V1TooltipProvider delay={120} closeDelay={0} timeout={400}>
       <V1I18n>
         <div data-host-shell="">
-          <div data-host-app="">
+          <div data-host-app="" ref={attachPanelHost}>
             <WithProviders>
               <V1AppRootOverlay>
                 {target === null ? (

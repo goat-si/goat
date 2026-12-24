@@ -29,7 +29,7 @@ import {
 import type { SecretRequestDraft } from "@goat2/client/secret-request-drafts";
 import { isValidPendingKeyName } from "@goat2/client/secret-pending-keys";
 import { openUrlInPreview } from "../../browser/openFileInPreview.ts";
-import { ensureLocalApi } from "../../localApi.ts";
+import { openEnvironmentUrlExternally } from "../../browser/openEnvironmentUrl.ts";
 import { usePanelThreadRef } from "../../rightPanel/panelThreadContext.ts";
 import { usePreviewAvailable } from "../../browser/previewRuntime.ts";
 import {
@@ -379,7 +379,7 @@ function SecretRequestCardContent({
     const opened = await openUrlInPreview({ threadRef: panelRef, url: origin });
     if (opened._tag === "Failure") {
       try {
-        await ensureLocalApi().shell.openExternal(origin);
+        await openEnvironmentUrlExternally(environmentId, origin);
       } catch {
         toastManager.add({ type: "error", title: t("pullRequestPanel.openLinkFailedTitle") });
         return;
