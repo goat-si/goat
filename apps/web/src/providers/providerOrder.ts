@@ -30,6 +30,8 @@ export interface ProviderOrderState {
   readonly save: ((next: readonly string[]) => Promise<string | null>) | null;
   /** The account settings of a host that keeps them; null on an older host, where "order" decides and "enabled" pauses. */
   readonly accounts?: HostAccounts | null;
+  /** The machine's settings are here and it has said whether it keeps account settings, so its default account is known. */
+  readonly settled?: boolean;
 }
 
 export interface HostAccounts extends AccountPrefs {
@@ -100,7 +102,7 @@ export function useProviderOrder({ scoped, machine: other = null }: { scoped: bo
   const flag = useSyncExternalStore(client && typeof client.subscribe === "function" ? client.subscribe : never,
     () => (typeof client?.multiAccountSettings === "function" ? client.multiAccountSettings() : false));
   // The flag is unknown while the link is down; what the host said before stands until it says otherwise.
-  const [keepsAccounts, setKeepsAccounts] = useState(flag === true);
+  const [keepsAccounts, setKeepsAccounts] = useState(flag);
   if (flag !== null && flag !== keepsAccounts) setKeepsAccounts(flag);
   const sends = useRef<{ last: number; queue: Promise<unknown> }>({ last: 0, queue: Promise.resolve() });
   // This machine's link to its host: a local feed keeps its last frame while disconnected, so saving waits for it.
@@ -184,7 +186,7 @@ export function useProviderOrder({ scoped, machine: other = null }: { scoped: bo
       }
     : null;
 
-  return { order, save, accounts: shown ? { ...shown.prefs, policy: shown.policy, edit, savePolicy } : null };
+  return { order, save, settled: live !== null && keepsAccounts !== null, accounts: shown ? { ...shown.prefs, policy: shown.policy, edit, savePolicy } : null };
 }
 
 /** The accounts a picker shows: this machine's, or another machine's when it is known which. "setDefault" makes an account
