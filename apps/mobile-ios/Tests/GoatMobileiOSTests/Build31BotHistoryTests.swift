@@ -15,6 +15,13 @@ final class Build31BotHistoryTests: XCTestCase {
         for _ in 0..<pages where model.hasOlderHistory && model.olderHistoryError == nil { await model.loadOlderHistory() }
     }
 
+    /// The rest of the short first page is read by itself. A refresh during that read shares its answer.
+    private func waitForTheRestOfTheFirstPage(_ model: GoatBotFullViewModel, _ host: Build31BotHost) async throws {
+        // discipline-allow: test-fixed-sleep polls the condition with a deadline; it never reads a result after a fixed wait
+        for _ in 0..<1_000 where host.reads.count < 2 || model.rows.count < 12 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertGreaterThanOrEqual(model.rows.count, 12, "the first page is whole")
+    }
+
     private func texts(_ model: GoatBotFullViewModel) -> [String] { model.rows.map(\.text) }
 
     private func turns(_ numbers: ClosedRange<Int>) -> [String] { numbers.flatMap { ["Q\($0)", "A\($0) is done."] } }
@@ -53,6 +60,7 @@ final class Build31BotHistoryTests: XCTestCase {
         host.addTurns(1...45)
         let client = try await host.connect()
         let first = await open(client)
+        try await waitForTheRestOfTheFirstPage(first, host)
         // The phone keeps the lines of every page it read while the chat was open.
         for number in 46...60 {
             host.addTurns(number...number)
@@ -104,6 +112,7 @@ final class Build31BotHistoryTests: XCTestCase {
             let host = Build31BotHost()
             host.addTurns(1...12)
             let model = await open(try await host.connect())
+            try await waitForTheRestOfTheFirstPage(model, host)
             if readsBack { await readBack(model) }
             host.addTurns(13...50)
             await model.refreshCurrentChat()
@@ -113,6 +122,40 @@ final class Build31BotHistoryTests: XCTestCase {
             XCTAssertEqual(texts(model), turns(1...50), "read back before: \(readsBack)")
             model.cancelAllTasks()
         }
+    }
+
+    /// Two refreshes share one request, and its answer was taken before the newest messages were written. Nothing else asks again.
+    func testARefreshThatGetsAnOlderAnswerCatchesUpByItself() async throws {
+        let host = Build31BotHost()
+        host.addTurns(1...12)
+        let client = try await host.connect()
+        let model = await open(client)
+        try await waitForTheRestOfTheFirstPage(model, host)
+        let taken = expectation(description: "the page was taken"), mayAnswer = DispatchSemaphore(value: 0)
+        host.onNextPageTaken = {
+            taken.fulfill()
+            _ = mayAnswer.wait(timeout: .now() + 20)
+        }
+        let earlier = Task { await model.refreshCurrentChat() }
+        await fulfillment(of: [taken], timeout: 10)
+        let reads = host.reads.count
+        host.addTurns(13...50)
+        let later = Task { await model.refreshCurrentChat() }
+        func isShared() -> Bool { client.lock.withLock { client.inFlightReadRPCs.values.contains { !$0.waiters.isEmpty } } }
+        // discipline-allow: test-fixed-sleep polls the condition with a deadline; it never reads a result after a fixed wait
+        for _ in 0..<1_000 where !isShared() { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(isShared(), "the second refresh waits for the answer of the first")
+        XCTAssertEqual(host.reads.count, reads, "it sent no request of its own")
+        mayAnswer.signal()
+        await earlier.value
+        await later.value
+        // discipline-allow: test-fixed-sleep polls the condition with a deadline; it never reads a result after a fixed wait
+        for _ in 0..<1_000 where model.rows.last?.text != "A50 is done." { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertGreaterThan(host.reads.count, reads, "the chat read once more by itself")
+        assertUnbroken(model, upTo: 50)
+        await readBack(model)
+        XCTAssertEqual(texts(model), turns(1...50))
+        model.cancelAllTasks()
     }
 
     /// The messages from the first one on screen to the newest, without a hole the reader cannot see.
@@ -125,6 +168,7 @@ final class Build31BotHistoryTests: XCTestCase {
         let host = Build31BotHost()
         host.addTurns(1...12)
         let model = await open(try await host.connect())
+        try await waitForTheRestOfTheFirstPage(model, host)
         await readBack(model)
         host.addTurns(13...220)
         await model.refreshCurrentChat()

@@ -11,6 +11,7 @@ final class Build31BotHost: @unchecked Sendable {
     private let lock = NSLock()
     private var storedLines: [[String: Any]] = []
     private var storedCalls: [(method: String, params: [String: Any])] = []
+    private var storedPageTaken: (@Sendable () -> Void)?
     let bridge = FakeNativeClientBridge()
 
     var lines: [[String: Any]] {
@@ -18,6 +19,11 @@ final class Build31BotHost: @unchecked Sendable {
         set { lock.withLock { storedLines = newValue } }
     }
     var reads: [[String: Any]] { lock.withLock { storedCalls.filter { $0.method == "read_page" }.map(\.params) } }
+    /// Runs once, after the next page was taken from the log and before the phone gets it.
+    var onNextPageTaken: (@Sendable () -> Void)? {
+        get { lock.withLock { storedPageTaken } }
+        set { lock.withLock { storedPageTaken = newValue } }
+    }
     var refused: [String] { lock.withLock { storedCalls.filter { $0.method == "list_bots" && $0.params["machine"] == nil }.map(\.method) } }
 
     func sent(_ method: String) -> Bool { lock.withLock { storedCalls.contains { $0.method == method } } }
@@ -50,7 +56,10 @@ final class Build31BotHost: @unchecked Sendable {
     }
 
     func addTurns(_ numbers: ClosedRange<Int>, tools: Int = 10) {
-        for number in numbers { lines += Self.turn(number, from: lines.count + 1, tools: tools) }
+        // All at once, so no page is taken between two of them.
+        lock.withLock {
+            for number in numbers { storedLines += Self.turn(number, from: storedLines.count + 1, tools: tools) }
+        }
     }
 
     private func answer(_ method: String, _ paramsJSON: String) -> (ok: Bool, resultJSON: String?, error: String?) {
@@ -62,6 +71,11 @@ final class Build31BotHost: @unchecked Sendable {
         let limit = (params["limit"] as? NSNumber)?.intValue ?? 100
         let held = lines.filter { (LiveGoatCoreClientProjections.uint64Value($0["seq"]) ?? 0) < before }
         let page: [String: Any] = ["type": "page", "threadId": Self.chatID, "lines": Array(held.suffix(limit)), "hasMore": held.count > limit]
+        let taken = lock.withLock { () -> (@Sendable () -> Void)? in
+            defer { storedPageTaken = nil }
+            return storedPageTaken
+        }
+        taken?()
         return (true, LiveGoatCoreClientProjections.encodeJSON(page), nil)
     }
 

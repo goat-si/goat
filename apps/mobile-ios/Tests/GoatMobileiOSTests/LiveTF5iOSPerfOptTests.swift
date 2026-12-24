@@ -687,9 +687,13 @@ final class LiveTF5iOSPerfOptTests: XCTestCase {
         // With the SingleShotSignal race, `loadWorkspaceSnapshot()` MUST return while `list_bots` is still pending.
         let snapBeforeReply = try await client.loadWorkspaceSnapshot()
         XCTAssertTrue(snapBeforeReply.bots.isEmpty, "Initial snapshot returns promptly while slow list_bots is still in flight")
+        // On a busy Mac the snapshot can return before the background task has sent its request.
+        // discipline-allow: test-fixed-sleep polls the condition with a deadline; it never reads a result after a fixed wait
+        for _ in 0..<1_000 where !bridge.capturedRPCRequests.contains(where: { $0.method == "list_bots" }) { try await Task.sleep(for: .milliseconds(10)) }
         let listBotsReqs = bridge.capturedRPCRequests.filter { $0.method == "list_bots" }
         XCTAssertEqual(listBotsReqs.count, 1, "Background remote Pool Hub list_bots RPC must have been dispatched")
-        let pendingStillInFlight = client.lock.withLock { client.pendingRPCs[listBotsReqs[0].requestID] != nil }
+        let listBotsRequestID = try XCTUnwrap(listBotsReqs.first).requestID
+        let pendingStillInFlight = client.lock.withLock { client.pendingRPCs[listBotsRequestID] != nil }
         XCTAssertTrue(
             pendingStillInFlight,
             "loadWorkspaceSnapshot must return BEFORE the 3s list_bots RPC times out or completes"
@@ -702,7 +706,7 @@ final class LiveTF5iOSPerfOptTests: XCTestCase {
         workspaceNotified.handler = { [client] _ in client.lock.withLock { client.perfWorkspaceNotificationCount } > notifBefore }
         bridge.enqueueChangeBatch([.rpcResponseReceived(
             environmentID: envID,
-            requestID: listBotsReqs[0].requestID,
+            requestID: listBotsRequestID,
             ok: true,
             resultJSON: #"{"bots":[{"botId":"bot-wan","name":"WAN Bot","role":"main","purpose":"Remote"}]}"#,
             errorCode: nil,
