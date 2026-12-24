@@ -746,7 +746,7 @@ export declare const V1ThreadRightPanel: ComponentType<{
   /** Opens a store key a surface already resolved (a space's thread, spaceThreadKey) as it is; onOpenThread when absent. */
   readonly onOpenThreadKey?: ((threadKey: string) => void) | undefined;
   readonly agentsCount?: number | undefined;
-  readonly agentsSurface?: ((selectedAgentKey: string | undefined, selectionRevision: number | undefined) => ReactNode) | undefined;
+  readonly agentsSurface?: ((selectedAgentKey: string | undefined, selectionRevision: number | undefined, sourceThreadId: string | undefined) => ReactNode) | undefined;
   /** Cycle 06: the thread's Board tab page (visible false while the panel is closed or closing); absent: no Board offered. */
   readonly boardSurface?: ((visible: boolean) => ReactNode) | undefined;
   /** Cycle 06: the Board tab's needs-you count; id is the element the tab names in aria-describedby. */
@@ -767,7 +767,7 @@ export declare function useThreadRightPanel(threadId: string | null): {
   readonly toggle: () => void;
   readonly toggleMaximized: () => void;
   readonly close: () => void;
-  readonly openAgents: (selectedAgentKey?: string) => void;
+  readonly openAgents: (selectedAgentKey?: string, sourceThreadId?: string) => void;
 };
 /** ART-UX: opens an artifact's tab (that version, else the latest) in a thread's right panel (or the Artifacts page's
  * own panel, by its page key) and shows the panel. */

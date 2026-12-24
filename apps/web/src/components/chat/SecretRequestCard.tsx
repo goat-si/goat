@@ -30,6 +30,7 @@ import {
 import type { SecretRequestDraft } from "@goat2/client/secret-request-drafts";
 import { isValidPendingKeyName } from "@goat2/client/secret-pending-keys";
 import { openUrlInPreview } from "../../browser/openFileInPreview.ts";
+import { usePanelThreadRef } from "../../rightPanel/panelThreadContext.ts";
 import { usePreviewAvailable } from "../../browser/previewRuntime.ts";
 import {
   secretRequestDraftKey,
@@ -224,6 +225,7 @@ function SecretRequestCardContent({
   const saveNameId = useId();
   const privacyId = useId();
   const errorId = useId();
+  const panelRef = usePanelThreadRef(scopeThreadRef(environmentId, item.threadId));
 
   // ratchet-allow react-effect-hooks -- Clears sensitive DOM input values on unmount so credentials never linger in detached nodes.
   useEffect(() => {
@@ -362,7 +364,7 @@ function SecretRequestCardContent({
 
   const takeOver = async () => {
     if (origin === null) return;
-    await openUrlInPreview({ threadRef: scopeThreadRef(environmentId, item.threadId), url: origin });
+    await openUrlInPreview({ threadRef: panelRef, url: origin });
     setTakenOver(true);
   };
 
