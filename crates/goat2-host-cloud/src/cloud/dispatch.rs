@@ -41,6 +41,16 @@ const REQUEST_TIME: Duration = Duration::from_secs(20);
 const MAX_SIBLINGS: usize = 4;
 const PAGE: u32 = 50;
 
+/// How one account reaches its provider's cloud.
+#[derive(Default)]
+struct Way {
+    /// What it still lacks to be used at all.
+    lacks: Option<&'static str>,
+    can: Option<CloudAgentCapabilities>,
+    /// What to do in place of a step it cannot take.
+    instead: Option<&'static str>,
+}
+
 type Answer<T> = Result<T, CommandError>;
 type Driver = Arc<dyn CloudAgentDriver>;
 
@@ -296,41 +306,39 @@ impl CloudRuntimeDispatch {
         Ok((book, row))
     }
 
-    /// What the account lacks beyond the rule of its driver's accounts.
-    fn lacks(call: &CloudCall<'_>, driver: &Driver, account: &str) -> Option<&'static str> {
-        match call.accounts.target(account) {
-            Ok(target) => driver.missing(&target),
-            Err(_) => Some("cannot be used, because its program or folder is not set up."),
+    /// How this account reaches its provider's cloud.
+    fn way(call: &CloudCall<'_>, driver: &Driver, account: &str) -> Way {
+        let mut way = Way {
+            can: driver.capabilities(),
+            ..Way::default()
+        };
+        if !driver.asks_account() {
+            return way;
         }
-    }
-
-    /// What the provider offers this account, and what to do instead of a step it cannot take.
-    fn offers(
-        call: &CloudCall<'_>,
-        driver: &Driver,
-        account: &str,
-        can: CloudAgentCapabilities,
-    ) -> (CloudAgentCapabilities, Option<&'static str>) {
         match call.accounts.target(account) {
-            Ok(target) => (
-                driver.capabilities_of(&target).unwrap_or(can),
-                driver.instead(&target),
-            ),
-            Err(_) => (can, None),
+            Ok(target) => {
+                way.lacks = driver.missing(&target);
+                way.can = driver.capabilities_of(&target).or(way.can);
+                way.instead = driver.instead(&target);
+            }
+            Err(_) => {
+                way.lacks = Some("cannot be used, because its program or folder is not set up.")
+            }
         }
+        way
     }
 
     /// The account a start that names none gets.
     fn default_account(call: &CloudCall<'_>, driver: &Driver) -> Answer<String> {
         let rule = driver.credential_rule();
         let chosen = call.accounts.select(&rule).map_err(account_refused)?;
-        let Some(lacks) = Self::lacks(call, driver, &chosen) else {
+        let Some(lacks) = Self::way(call, driver, &chosen).lacks else {
             return Ok(chosen);
         };
         (call.accounts.accounts(&rule).into_iter())
             .filter(|row| row.takes_work())
             .map(|row| row.instance_id)
-            .find(|id| Self::lacks(call, driver, id).is_none())
+            .find(|id| Self::way(call, driver, id).lacks.is_none())
             .ok_or_else(|| credential_missing(&chosen, lacks))
     }
 
@@ -345,7 +353,7 @@ impl CloudRuntimeDispatch {
             call.accounts
                 .check(&rule, id.as_str())
                 .map_err(account_refused)?;
-            if let Some(lacks) = Self::lacks(call, driver, id.as_str()) {
+            if let Some(lacks) = Self::way(call, driver, id.as_str()).lacks {
                 return Err(credential_missing(id.as_str(), lacks));
             }
             return Ok(id.as_str().to_owned());
@@ -386,29 +394,26 @@ impl CloudRuntimeDispatch {
             let rule = driver.credential_rule();
             let capabilities = driver.capabilities();
             let accounts = call.accounts.accounts(&rule).into_iter();
-            let own = |account: &str| {
-                let can = capabilities.clone()?;
-                let (own, _) = Self::offers(call, driver, account, can.clone());
-                (own != can).then_some(own)
-            };
             CloudAgentProviderOverview {
                 provider_id: driver.provider().into(),
                 available: capabilities.is_some(),
                 accounts: accounts
-                    .map(|row| CloudAgentAccountAccess {
-                        state: match (
-                            row.has_credential
-                                && Self::lacks(call, driver, &row.instance_id).is_none(),
-                            row.takes_work(),
-                        ) {
-                            (false, _) => CloudAgentAccountState::CredentialMissing,
-                            (true, true) => CloudAgentAccountState::Ready,
-                            (true, false) => CloudAgentAccountState::Closed,
-                        },
-                        capabilities: own(&row.instance_id),
-                        provider_instance_id: ProviderInstanceId::new(row.instance_id),
-                        display_name: row.display_name,
-                        health: Some(row.health),
+                    .map(|row| {
+                        let way = Self::way(call, driver, &row.instance_id);
+                        CloudAgentAccountAccess {
+                            state: match (
+                                row.has_credential && way.lacks.is_none(),
+                                row.takes_work(),
+                            ) {
+                                (false, _) => CloudAgentAccountState::CredentialMissing,
+                                (true, true) => CloudAgentAccountState::Ready,
+                                (true, false) => CloudAgentAccountState::Closed,
+                            },
+                            capabilities: way.can.filter(|can| Some(can) != capabilities.as_ref()),
+                            provider_instance_id: ProviderInstanceId::new(row.instance_id),
+                            display_name: row.display_name,
+                            health: Some(row.health),
+                        }
                     })
                     .collect(),
                 selected_instance_id: (Self::default_account(call, driver).ok())
@@ -569,7 +574,7 @@ impl CloudRuntimeDispatch {
         let siblings: Vec<String> = (rows.into_iter())
             .filter(|row| row.takes_work() && row.instance_id != account)
             .map(|row| row.instance_id)
-            .filter(|id| Self::lacks(call, driver, id).is_none())
+            .filter(|id| Self::way(call, driver, id).lacks.is_none())
             .take(MAX_SIBLINGS)
             .collect();
         let checks = siblings.iter().map(|sibling| async move {
@@ -715,11 +720,15 @@ impl CloudRuntimeDispatch {
         let provider = Option::<CloudAgentProviderIdKnown>::from(known.state.provider_id.clone())
             .ok_or_else(not_available)?;
         let (driver, can) = self.driver(provider)?;
-        // Refused before its turn, so a step the provider does not know ends no other step.
+        // Refused before its turn, so a step the provider does not know ends no other step and waits for none.
         let holder = known.state.provider_instance_id.as_str().to_owned();
-        let (can, instead) = Self::offers(call, driver, &holder, can);
-        if let Some(refusal) = (control.filter(|c| ends_work(c)))
-            .and_then(|c| control_refusal(&can, instead, &known.state, c))
+        let way = Self::way(call, driver, &holder);
+        let (can, instead) = (way.can.unwrap_or(can), way.instead);
+        let at_once = |c: &&CloudAgentControl| {
+            ends_work(c) || matches!(c, CloudAgentControl::Send { .. }) && can.send == Some(false)
+        };
+        if let Some(refusal) =
+            (control.filter(at_once)).and_then(|c| control_refusal(&can, instead, &known.state, c))
         {
             return Err(refusal);
         }

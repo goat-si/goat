@@ -253,6 +253,10 @@ impl CloudAgentDriver for GrokCloud {
         }
     }
 
+    fn asks_account(&self) -> bool {
+        true
+    }
+
     fn missing(&self, target: &ProviderTarget) -> Option<&'static str> {
         if has_key(target) {
             None

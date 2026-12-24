@@ -193,6 +193,12 @@ pub trait CloudAgentDriver: Send + Sync + 'static {
     /// Which accounts are this provider's, and which credential its cloud takes.
     fn credential_rule(&self) -> CloudAccountRule;
 
+    /// Whether the next three answers depend on the account. Preparing an account's target can touch its folders, so it is done only
+    /// for a driver that says so.
+    fn asks_account(&self) -> bool {
+        false
+    }
+
     /// What an account that fits the rule still lacks for the provider's cloud, as the rest of a sentence that begins with the
     /// account, and what to do about it. Such an account is never used. Reads nothing but the target.
     fn missing(&self, _target: &ProviderTarget) -> Option<&'static str> {

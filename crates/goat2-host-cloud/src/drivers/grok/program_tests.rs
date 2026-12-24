@@ -25,8 +25,10 @@ case "$1 $2 $3" in
   "cloud send --help") . "$log/help" ;;
   "cloud send "*)
     printf '%s\n' "$@" > "$log/args"; env | cut -d= -f1 > "$log/env"; printf '%s' "$GROK_HOME" > "$log/home"
+    # The Git settings of this machine can hold a credential, and its addresses are not for a test.
+    export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
     { ls -A; echo --; git status --porcelain --untracked-files=all; echo --; git symbolic-ref HEAD; git rev-parse HEAD
-      git push --quiet origin HEAD:refs/heads/pushed 2>/dev/null && echo pushed; } > "$log/checkout" 2>&1
+      git remote get-url --push origin; git remote get-url origin; } > "$log/checkout" 2>&1
     . "$log/send" ;;
   "cloud get "*) printf '%s\n' "$GROK_HOME" >> "$log/get-homes"; . "$log/get" ;;
   "cloud transcript "*) . "$log/transcript" ;;
@@ -44,6 +46,8 @@ fn git(cwd: &Path, args: &[&str]) -> String {
         git.env_remove(name);
     }
     let done = git
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .args(["-c", "user.name=t", "-c", "user.email=t@example.test"])
         .args([
             "-c",
@@ -76,7 +80,7 @@ fn repository(dir: &Path) -> PathBuf {
     script(
         &wrapped,
         &format!(
-            "[ -e '{0}/log/slow-git' ] && exec sleep 600\nexec git -c 'url.file://{0}/.insteadOf=https://github.com/acme/' \"$@\"",
+            "[ -e '{0}/log/slow-git' ] && exec sleep 600\nexport GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1\nexec git -c 'url.file://{0}/.insteadOf=https://github.com/acme/' \"$@\"",
             dir.display()
         ),
     );
@@ -117,7 +121,10 @@ fn lab_with(change: impl FnOnce(&mut Program), time: Duration) -> Lab {
     let runtime = CloudRuntimeDispatch::with_drivers(kit.dir.path().into(), vec![Arc::new(driver)])
         .taking(time);
     let lab = Lab { kit, runtime };
-    lab.does("help", "echo 'Usage: grok cloud send [OPTIONS]'");
+    lab.does(
+        "help",
+        "echo 'Usage: grok.exe cloud send [OPTIONS]  --message <text>'",
+    );
     lab.does("send", &format!("echo '{{\"bcId\":\"{ID}\"}}'"));
     lab.agent(&json!({ "status": "CREATING" }));
     lab.does("transcript", "exit 1");
@@ -264,10 +271,16 @@ async fn a_start_runs_in_an_empty_clean_checkout_of_the_asked_branch() {
     assert_eq!(lab.kit.log("args"), args);
     let app = lab.kit.dir.path().join("app.git");
     let next = git(&app, &["rev-parse", "next"]);
-    // Only Git's own folder, nothing to push, the branch and its commit. The push of the script failed.
-    let checkout = format!(".git\n--\n--\nrefs/heads/next\n{next}\n");
-    assert_eq!(lab.kit.log("checkout"), checkout);
-    assert_eq!(git(&app, &["branch", "--list", "pushed"]), "");
+    // Only Git's own folder, nothing to push, the branch and its commit. A push leads to a folder that does not exist.
+    let checkout = lab.kit.log("checkout");
+    let lines: Vec<&str> = checkout.lines().collect();
+    let expected = [".git", "--", "--", "refs/heads/next", &next];
+    assert_eq!(lines[..5], expected);
+    assert!(
+        lines[5].ends_with("/none") && !Path::new(lines[5]).exists(),
+        "{checkout}"
+    );
+    assert_eq!(lines[6..], ["https://github.com/acme/app.git"]);
     // Its own slot, and no other way to sign in.
     assert_eq!(lab.kit.log("home"), lab.slot("grok-2"));
     assert_eq!(lab.kit.log("get-homes").trim(), lab.slot("grok-2"));
@@ -478,7 +491,12 @@ async fn a_read_brings_the_state_and_the_last_message_once() {
     // Nothing changed at Grok.
     assert_eq!(lab.read(&id).await.unwrap().message, Some(message));
     assert_eq!(lab.calls(), ["get"]);
-    // Another account's agent, or a lost sign-in, changes nothing.
+    // An answer about another agent, one this account does not list, or a lost sign-in changes nothing.
+    lab.agent(&json!({ "bcId": "bc-99999999", "status": "ERROR" }));
+    assert_eq!(
+        lab.read(&id).await.unwrap_err().reason,
+        "provider_unreachable"
+    );
     lab.does("get", "echo 'Cloud agent not found: x' >&2; exit 1");
     assert_eq!(lab.read(&id).await.unwrap_err().reason, "provider_refused");
     lab.does(
@@ -498,7 +516,10 @@ async fn a_transcript_that_stalls_does_not_hold_the_state() {
     let id = lab.spawn(json!({})).await.unwrap().id;
     lab.agent(&json!({ "status": "FINISHED", "updatedAtMs": 5 }));
     lab.does("transcript", "exec sleep 600");
+    let before = std::time::Instant::now();
     let read = lab.read(&id).await.unwrap();
+    // Half of the request would be 90 seconds.
+    assert!(before.elapsed() < SLOW);
     assert_eq!(read.lifecycle, Lifecycle::Sleeping);
     assert!(read.message.unwrap().contains("on the session's page"));
     // It is asked again only when the agent changed.
@@ -529,4 +550,27 @@ async fn a_message_or_a_stop_is_refused_with_what_to_do() {
         assert!(lab.calls().is_empty());
     }
     eventually("the program left", || lab.kit.log("paid").is_empty()).await;
+}
+
+#[tokio::test]
+async fn a_refused_message_waits_for_no_other_step() {
+    let lab = lab();
+    let waits = "touch \"$log/sent\"; while [ ! -e \"$log/go\" ]; do sleep 0.05; done";
+    lab.does("send", &format!("{waits}; echo '{{\"id\":\"{ID}\"}}'"));
+    let start = lab.spawn(json!({}));
+    let message = async {
+        lab.kit.noted("sent").await;
+        let id = lab.rows().await.remove(0).id;
+        let control = json!({ "kind": "send", "text": "hi", "allowWake": true });
+        let refused = lab.session(json!({ "kind": "control", "id": id, "control": control }));
+        let refused = refused.await.unwrap_err();
+        lab.kit.note("go");
+        refused
+    };
+    let (started, refused) = tokio::join!(start, message);
+    assert_eq!(
+        (refused.reason.as_str(), refused.retryable),
+        ("not_supported", false)
+    );
+    assert_eq!(started.unwrap().session_id.as_deref(), Some(ID));
 }

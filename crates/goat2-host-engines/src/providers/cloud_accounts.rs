@@ -1,7 +1,9 @@
 //! The accounts a provider's cloud agents may start on, and the data folder of an added Devin account.
 
 use goat2_contracts::{HostSettings, ProviderAccountHealth};
-use goat2_engine_acp::agents::grok_slots::{GrokAuthSlot, GrokSlotStore, scrub_and_pin_env_map};
+use goat2_engine_acp::agents::grok_slots::{
+    GROK_AUTH_PATH_ENV, GROK_HOME_ENV, GrokAuthSlot, GrokSlotStore, scrub_and_pin_env_map,
+};
 use goat2_engine_acp::registry::agents::{AgentKind, agent_kind};
 use goat2_engine_acp::registry::settings::Source;
 
@@ -231,6 +233,13 @@ impl Providers {
     /// slot. A target without `GROK_HOME` has no such sign-in, and nothing may take the terminal's in its place. Changes no
     /// folder: a slot that is signed in was prepared by its sign-in, and one that is a link is refused.
     fn pin_grok_sign_in(&self, instance: &ProviderInstance, target: &mut ProviderTarget) {
+        // Only the host names a slot. A stored value counts for nothing, in any spelling the system takes for the same name.
+        if let Some(launch) = &mut target.launch {
+            launch.env.retain(|name, _| {
+                let is = |own| goat2_engine_api::process::env_name_matches(name, own);
+                !is(GROK_HOME_ENV) && !is(GROK_AUTH_PATH_ENV)
+            });
+        }
         let config = crate::engine::acp::grok_slot_config(&instance.config);
         // The older subscription signs in to xAI, which runs no cloud agents.
         let slot = GrokAuthSlot::Unified;

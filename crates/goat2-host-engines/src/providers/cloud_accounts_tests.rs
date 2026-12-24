@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use goat2_contracts::{AccountClosedReason, ProviderEnvironmentPatch};
-use goat2_engine_acp::agents::grok_slots::{GROK_HOME_ENV, GrokAuthSlot, GrokSlotStore};
 use goat2_engine_api::{AccountErrorCode as Code, AccountSignal};
 use goat2_host_kit::settings::SettingsStore;
 use serde_json::json;
@@ -491,6 +490,18 @@ fn a_slot_the_program_found_signed_in_counts() {
     assert!(checked("a", "unified", "authenticated"));
     assert!(!checked("b", "legacy-sub", "authenticated"));
     assert!(!checked("c", "unified", "unauthenticated"));
+}
+
+/// A stored value from an edited file names no slot.
+#[test]
+fn a_stored_slot_counts_for_nothing() {
+    let f = fixture();
+    let mut out = instance("grok", "out");
+    out.environment = vec![GROK_HOME_ENV.to_owned()];
+    f.add(out, json!({"status": "unauthenticated"}));
+    let stored = BTreeMap::from([(GROK_HOME_ENV.to_owned(), "/somewhere".to_owned())]);
+    (f.providers.state.lock().unwrap().secrets).insert("out".to_owned(), stored);
+    assert_eq!(f.grok_env("out").get(GROK_HOME_ENV), None);
 }
 
 /// Without a program in its settings an account runs the one its last check ran.

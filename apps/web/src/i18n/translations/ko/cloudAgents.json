@@ -4,7 +4,7 @@
   "cloudAgents.account.limited": "한도에 도달했습니다. 그래도 시도할 수 있습니다.",
   "cloudAgents.account.limitedUntil": "{time}까지 한도에 도달한 상태입니다. 그래도 시도할 수 있습니다.",
   "cloudAgents.account.manage": "관리",
-  "cloudAgents.account.noGrokSignIn": "Grok Build에 로그인하거나 CURSOR_API_KEY 변수를 추가하세요.",
+  "cloudAgents.account.noGrokSignIn": "Private Inference를 끈 Grok Build 로그인 또는 CURSOR_API_KEY 변수가 필요합니다.",
   "cloudAgents.account.noKey": "API 키가 필요합니다.",
   "cloudAgents.account.ready": "사용 가능",
   "cloudAgents.advisory.antigravity": "Antigravity는 개인 Gemini API 키로 실행됩니다. 사용 요금은 Google이 해당 키로 청구합니다.",

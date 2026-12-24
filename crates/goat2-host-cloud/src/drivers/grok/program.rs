@@ -169,7 +169,9 @@ impl Program {
     ) -> Result<(), DriverError> {
         let help = self.run(target, &["cloud", "send", "--help"], limit, 64 * 1024);
         let help = help.await?;
-        if help.code == Some(0) && help.stdout.contains("grok cloud send") {
+        // The usage of exactly this command. The program's own name in it can differ, as grok.exe.
+        let shown = |text: &str| help.stdout.contains(text);
+        if help.code == Some(0) && shown("cloud send") && shown("--message") {
             return Ok(());
         }
         Err(DriverError::Refused(OLD.into()))

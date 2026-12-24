@@ -130,10 +130,10 @@ impl Checkout {
             }));
         }
         let git = folder.join(".git");
+        // A name no repository can hold, so nothing of it is written here.
+        let none = format!("/{}\n", uuid::Uuid::new_v4());
         std::fs::create_dir_all(git.join("info"))
-            .and_then(|()| {
-                std::fs::write(git.join("info").join("sparse-checkout"), "/.goat2-none\n")
-            })
+            .and_then(|()| std::fs::write(git.join("info").join("sparse-checkout"), none))
             .map_err(|_| cli::not_prepared())?;
         let run = |args: &[&str]| {
             let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
@@ -223,7 +223,8 @@ fn read(stdout: &str, stderr: &str, task: &str, over: bool) -> Word {
         let after = said.match_indices(PERHAPS);
         perhaps.extend(after.filter_map(|(at, _)| leading_id(&said[at + PERHAPS.len()..], over)));
         for doubt in ["may have started", "may have been created"] {
-            unsure |= said.contains(doubt) && !task.contains(doubt);
+            // One that is only the task repeated keeps a row too many, and none is lost.
+            unsure |= said.contains(doubt);
         }
     }
     let mut lines: Vec<&str> = stdout.split_inclusive('\n').collect();
@@ -252,10 +253,16 @@ fn read(stdout: &str, stderr: &str, task: &str, over: bool) -> Word {
     }
 }
 
-/// The program's own words that nothing was started. Words the task contains too may only be the task.
-fn nothing_started(said: &str, task: &str) -> Option<DriverError> {
+/// The program's own words that nothing was started, when they are the last it said: it can say that it is not signed in, renew its
+/// sign-in and go on. Words the task contains too may only be the task.
+fn nothing_started(stdout: &str, stderr: &str, task: &str) -> Option<DriverError> {
+    let last = |text: &'_ str| -> Option<String> {
+        let line = text.lines().rfind(|line| !line.trim().is_empty())?;
+        Some(line.to_owned())
+    };
+    let said = last(stderr).or_else(|| last(stdout))?;
     let has = |text: &str| said.contains(text) && !task.contains(text);
-    if let Some(known) = known_refusal(said).filter(|_| known_refusal(task).is_none()) {
+    if let Some(known) = known_refusal(&said).filter(|_| known_refusal(task).is_none()) {
         return Some(known);
     }
     let told = if has("push it first or pass --push")
@@ -377,10 +384,9 @@ impl Work {
             word(&talk, true)
         };
         let (stdout, stderr) = talk.text();
-        let all = format!("{stdout}\n{stderr}");
         let failed = talk.ended.is_some_and(|code| code != Some(0));
         let finish = async {
-            let outcome = self.judge(said, &all, failed).await;
+            let outcome = self.judge(said, (&stdout, &stderr), failed).await;
             // The outcome is written, so the session's next step may begin.
             self.record = None;
             let _ = tell.send(outcome);
@@ -392,7 +398,7 @@ impl Work {
     }
 
     /// Decides what happened and writes it into the row, for a request that is over too.
-    async fn judge(&self, word: Word, all: &str, failed: bool) -> Outcome {
+    async fn judge(&self, word: Word, (stdout, stderr): (&str, &str), failed: bool) -> Outcome {
         let doubt = matches!(word, Word::Perhaps(_));
         let (id, sure) = match word {
             Word::Started(id) => (Some(id), true),
@@ -400,7 +406,7 @@ impl Work {
             Word::None => (None, false),
         };
         let Some(id) = id else {
-            let nothing = nothing_started(all, &self.task).filter(|_| failed && !doubt);
+            let nothing = nothing_started(stdout, stderr, &self.task).filter(|_| failed && !doubt);
             let error = nothing.unwrap_or_else(|| {
                 DriverError::Unconfirmed("Grok did not say whether the agent started.".into())
             });
@@ -579,11 +585,15 @@ mod tests {
             ("Your account can't start a cloud agent on big-model", false),
             ("Cloud agents are off until your team turns them on", false),
         ] {
-            let error = nothing_started(said, "Fix it").expect(said);
+            let error = nothing_started("", said, "Fix it").expect(said);
             assert_eq!(matches!(error, DriverError::AccessRefused(_)), access);
-            assert_eq!(nothing_started(said, &format!("Explain: {said}")), None);
+            assert_eq!(nothing_started("", said, &format!("Explain: {said}")), None);
+            assert!(nothing_started(&format!("{said}\n\n"), "", "Fix it").is_some());
+            // It went on after these words.
+            let on = format!("{said}\nerror sending request\n");
+            assert_eq!(nothing_started("", &on, "Fix it"), None);
         }
-        assert_eq!(nothing_started("error sending request", "Fix it"), None);
+        assert_eq!(nothing_started("", "error sending request", "Fix it"), None);
     }
 
     #[test]

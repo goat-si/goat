@@ -194,6 +194,9 @@ impl CloudAgentDriver for Scripted {
             secret_setting: None,
         }
     }
+    fn asks_account(&self) -> bool {
+        self.variable.is_some()
+    }
     fn missing(&self, target: &ProviderTarget) -> Option<&'static str> {
         let name = self.variable?;
         let has = drivers::variable(target, name).is_some();
