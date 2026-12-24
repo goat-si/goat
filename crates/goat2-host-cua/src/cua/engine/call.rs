@@ -497,6 +497,7 @@ impl CuaAppEngine {
             AppMethod::LaunchApp => self.launch(inner, &ctx, &args).await,
             AppMethod::SelectText => self.select_text(inner, &ctx, &args).await,
             AppMethod::SelectOption => self.select_option(inner, &ctx, &args).await,
+            AppMethod::FindText => self.find_text(inner, &ctx, &args).await,
             AppMethod::FillSecret => self.fill_secret(inner, &ctx, &args).await,
             AppMethod::FillLogin => self.fill_login(inner, &ctx, &args).await,
             other => match input_tool(other) {
