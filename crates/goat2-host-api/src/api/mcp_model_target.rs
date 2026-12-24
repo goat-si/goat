@@ -246,7 +246,10 @@ pub(super) fn read_launch_model_selection<'de, D: Deserializer<'de>>(
         driver: Option<String>,
         #[serde(default)]
         model: Option<String>,
-        #[serde(default)]
+        #[serde(
+            default,
+            deserialize_with = "super::mcp_call_args::read_launch_options"
+        )]
         options: Option<Vec<ProviderOptionSelection>>,
     }
     let wire = Option::<Wire>::deserialize(d).map_err(|e| {

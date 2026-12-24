@@ -14,10 +14,9 @@ import { useWebT } from "../../i18n/index.ts";
 import { ArtifactKindIcon } from "../../artifacts/ArtifactIcons.tsx";
 import { ArtifactQuickActions } from "../../artifacts/ArtifactQuickActions.tsx";
 import { confirmWithDialogFallback } from "../../confirmDialog.ts";
-import { findArtifact } from "../../artifacts/artifactGroups.ts";
 import { internMachine, useArtifactMachineOffline } from "../../artifacts/artifactMachines.ts";
 import { openInArtifacts } from "../../artifacts/navigation.ts";
-import { useArtifactScopes } from "../../artifacts/useArtifacts.ts";
+import { useArtifactRecord } from "../../artifacts/useArtifacts.ts";
 import { useSavedArtifact } from "../../artifacts/savedArtifacts.ts";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
@@ -157,7 +156,7 @@ function TurnArtifactCard(props: {
 }
 
 /**
- * One artifact chip: the artifact's live record (title, kind, newest version) from the feed when it is known, what the
+ * One artifact chip: the artifact's live record (title, kind, newest version) when it is known, what the
  * turn named otherwise. Also drawn under a live visual or page the person saved as an artifact (SavedArtifactChip).
  */
 export function ArtifactChip(props: {
@@ -176,9 +175,8 @@ export function ArtifactChip(props: {
   const webT = useWebT();
   const client = useOptionalHostClient();
   const detailId = useId();
-  const feed = useArtifactScopes(client, [machine]);
+  const { record } = useArtifactRecord(client, machine, artifactId);
   const offline = useArtifactMachineOffline(machine);
-  const record = artifactId === null ? null : findArtifact(feed, machine, artifactId);
   const title = record?.title ?? props.title ?? webT("artifacts.chip.untitled");
   const kind = record?.kind ?? props.kind ?? null;
   const kindLabel = kind !== null && KINDS.has(kind) ? webT(("artifacts.kind." + kind) as "artifacts.kind.html") : webT("artifacts.kind.code");

@@ -197,6 +197,7 @@ mod tests {
                 },
                 engine_locator: None,
                 blob,
+                full_item: None,
             })),
         )
     }

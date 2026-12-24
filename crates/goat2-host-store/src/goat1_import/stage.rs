@@ -146,6 +146,7 @@ pub(super) fn stage_thread(
                 item,
                 engine_locator: None,
                 blob: None,
+                full_item: None,
             }));
             match store.append_at(&plan.id, vec![event], at) {
                 Ok(_) => counts.items += 1,

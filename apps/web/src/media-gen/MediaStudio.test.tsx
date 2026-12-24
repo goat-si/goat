@@ -144,6 +144,8 @@ describe("Media Studio page", () => {
     await act(async () => {
       (view.container.querySelector('[data-media-tile="ml_a"]') as HTMLElement).click();
     });
+    // The lightbox is its own chunk, loaded on the first hover, focus or open.
+    await act(async () => { await vi.dynamicImportSettled(); });
     const lightbox = document.querySelector("[data-media-lightbox]");
     expect(lightbox?.getAttribute("data-media-lightbox")).toBe("ml_a");
     expect(document.querySelector("[data-media-prompt]")?.textContent).toBe("prompt ml_a");
@@ -191,6 +193,9 @@ describe("Media Studio page", () => {
     expect(sent[0]?.body).toMatchObject({ prompt: "a fox in snow", model: "img-1", aspectRatio: "1:1" });
     expect(sent[0]?.body).not.toHaveProperty("threadId");
     expect(view.container.querySelectorAll("[data-media-pending]")).toHaveLength(2);
+    // The running cards are their own chunk; until it is here each job shows a same-shape placeholder.
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(view.container.querySelectorAll("[data-media-pending-placeholder]")).toHaveLength(0);
     await act(async () => {
       (view.container.querySelector('[data-media-pending] [data-media-action="cancel"]') as HTMLElement).click();
     });
@@ -530,6 +535,7 @@ describe("chat card and composer button", () => {
       await act(async () => {
         (view.container.querySelector('[data-media-tile="ml_a"]') as HTMLElement).click();
       });
+      await act(async () => { await vi.dynamicImportSettled(); });
       await act(async () => {
         window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
       });

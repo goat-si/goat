@@ -186,6 +186,7 @@ mod tests {
                         run_id: RunId::new("run"),
                         engine_locator: None,
                         blob: None,
+                        full_item: None,
                     })),
                 )
             })
@@ -227,6 +228,7 @@ mod tests {
                 run_id: run_id.clone(),
                 engine_locator: None,
                 blob: None,
+                full_item: None,
             })));
             push(LogEvent::BranchSwitched(Box::new(BranchSwitched {
                 active_head_run_id: None,

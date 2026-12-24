@@ -4,12 +4,12 @@ use std::path::PathBuf;
 
 use super::*;
 
-const DOCTOR_USAGE: &str =
-    "usage: goat2 doctor --reindex-threads | goat2 doctor --storage [--dry-run] [--days <n>]";
+const DOCTOR_USAGE: &str = "usage: goat2 doctor | goat2 doctor --reindex-threads | goat2 doctor --storage [--dry-run] [--days <n>]";
 const IMPORT_USAGE: &str = "usage: goat2 import goat1 [--from <dir>] [--dry-run]";
 
 pub(super) fn parse_doctor(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
     match args {
+        [] => Ok(CliCommand::Doctor(DoctorCommand::Check)),
         [flag] if flag == "--reindex-threads" => {
             Ok(CliCommand::Doctor(DoctorCommand::ReindexThreads))
         }

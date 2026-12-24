@@ -574,7 +574,7 @@
     "@types/mdast": "^4.0.4",
     "@types/node": "catalog:",
     "micromark-util-types": "catalog:",
-    "vite-plus": "1.4.0",
+    "vite-plus": "1.11.1",
     "typescript": "npm:@tsc-rs/typescript@0.8.0"
   }
 }

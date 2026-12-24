@@ -16,7 +16,7 @@ export const NEW_DIR = DEFAULT_DIR + ".update-new";
 export const TEMP = LOCALAPPDATA + "\\Temp";
 export const START = "C:\\Start";
 export const PHOTOS = "D:\\Photos";
-export const STAGE = ["GOAT 2 (Nightly).exe", "resources\\app.asar", "resources\\bin\\goat2-host.exe", "resources\\goat2-uninstall-close.ps1", "locales\\en-US.pak"];
+export const STAGE = ["GOAT 2 (Nightly).exe", "resources\\app.asar", "resources\\bin\\goat2-host.exe", "resources\\cli\\goat2.cmd", "resources\\goat2-uninstall-close.ps1", "locales\\en-US.pak"];
 export const OLD_FILES = ["GOAT 2 (Nightly).exe", "resources\\app.asar", "resources\\bin\\goat2-host.exe", "resources\\old-only.dll"];
 // #4262: files an earlier in-place install left in the helper folders; no uninstaller lists them.
 export const STALE_FILES = ["resources\\forge-helper\\node_modules\\old-dep\\index.js", "resources\\forge-helper\\stale.js"];
@@ -33,6 +33,8 @@ export interface Disk {
   shortcutTarget: string;
   shortcutWrites: number;
   electronShortcut: string;
+  /** The entries of the user PATH. */
+  userPath: string[];
   readonly uninstallers: WeakMap<Set<string>, UninstallerKind>;
   readonly texts: WeakMap<Set<string>, Map<string, string>>;
   readonly links: Map<string, string>;
@@ -78,7 +80,7 @@ export function script(arch: "x64" | "arm64" = "x64"): string {
     channel: "nightly",
     stageDir: "C:\\stage\\app",
     outputExePath: "C:\\out\\setup.exe",
-    uninstallInventory: { files: [...STAGE].sort((a, b) => a.localeCompare(b)), dirs: ["resources\\bin", "locales", "resources"] },
+    uninstallInventory: { files: [...STAGE].sort((a, b) => a.localeCompare(b)), dirs: ["resources\\bin", "resources\\cli", "locales", "resources"] },
   });
 }
 
@@ -95,7 +97,7 @@ export function words(line: string): string[] {
 }
 
 export function emptyDisk(): Disk {
-  return { folders: new Map(), registry: new Map(), registryKeys: new Map(), shortcut: false, shortcutTarget: "", shortcutWrites: 0, electronShortcut: "", uninstallers: new WeakMap(), texts: new WeakMap(), links: new Map(), tempFiles: new Set() };
+  return { folders: new Map(), registry: new Map(), registryKeys: new Map(), shortcut: false, shortcutTarget: "", shortcutWrites: 0, electronShortcut: "", userPath: ["C:\\Tools"], uninstallers: new WeakMap(), texts: new WeakMap(), links: new Map(), tempFiles: new Set() };
 }
 
 /** A path with any link in it replaced by the folder the link points to (what Windows opens). */
@@ -609,6 +611,18 @@ export function run(
           if (raw[0] === "goat2_shortcut_target" || raw[0] === "un.goat2_shortcut_target") {
             const link = vars.get("$R0") as string;
             setVar("$R1", link === START + "\\Electron.lnk" ? disk.electronShortcut : link === START + "\\" + APP + ".lnk" && disk.shortcut ? disk.shortcutTarget : "");
+            break;
+          }
+          // The user PATH, edited in Windows memory: windows-nsis-real.test.ts runs that, here only when and for what counts.
+          if (raw[0] === "goat2_path_add") {
+            const dir = vars.get("$R0") as string;
+            const before = [vars.get("$R1"), vars.get("$R2")];
+            const at = disk.userPath.findIndex((entry) => before.includes(entry));
+            if (!disk.userPath.includes(dir)) disk.userPath.splice(at < 0 ? disk.userPath.length : at, 0, dir);
+            break;
+          }
+          if (raw[0] === "un.goat2_path_remove") {
+            disk.userPath = disk.userPath.filter((entry) => entry !== vars.get("$R0"));
             break;
           }
           const code = exec(blockLines("Function " + raw[0], "FunctionEnd", arch));

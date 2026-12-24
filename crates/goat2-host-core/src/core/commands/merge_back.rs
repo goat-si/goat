@@ -618,7 +618,7 @@ pub(super) async fn merge_back(
                 ..Default::default()
             })
         }
-        Ok(Err(refusal)) if refusal.passing => {
+        Ok(Err(refusal)) if refusal.nothing_written() => {
             if receipt::release_admitting(&keys, admitting).await.is_err() {
                 return Err(unknown().into());
             }

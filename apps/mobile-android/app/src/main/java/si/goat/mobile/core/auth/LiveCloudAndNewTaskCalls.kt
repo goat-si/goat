@@ -1,6 +1,7 @@
 package si.goat.mobile.core.auth
 
 import kotlinx.coroutines.currentCoroutineContext
+import si.goat.mobile.core.copyWhileShared
 import si.goat.mobile.core.models.ScopedUsageWindow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.withLock
@@ -385,7 +386,7 @@ internal class LiveCloudAndNewTaskCalls(
         cloudAuth.requestApprovalKeyBinding(nodeId, body)
 
     override suspend fun loadPendingIncomingShares(ingestNative: Boolean): CoreValueResult<List<IncomingShareDraft>> =
-        CoreValueResult.Success(pendingShares.values.toList())
+        CoreValueResult.Success(pendingShares.values.copyWhileShared())
 
     override suspend fun consumeIncomingShare(id: String): CoreActionResult {
         pendingShares.remove(id)

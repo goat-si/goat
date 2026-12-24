@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import si.goat.mobile.core.copyWhileShared
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.devtools.CoreValueResult
@@ -135,7 +136,7 @@ internal class ThreadComposerTriggerCoordinator(
     fun collectContextRecordsForText(text: String): List<ComposerContextWireRecord> =
         ComposerContextWireCodec.collectReferencedContextRecords(
             text = text,
-            trackedRecords = trackedContextRecords.values.toList(),
+            trackedRecords = trackedContextRecords.values.copyWhileShared(),
         )
 
     fun clearTrackedContextRecords() {

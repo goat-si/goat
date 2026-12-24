@@ -54,6 +54,6 @@ describe("fenced threads", () => {
     const stopped = stoppedThread(d, "2026-12-01T00:00:09Z");
     expect(stopped.entries).toEqual([expect.objectContaining({ kind: "ask", answer: "not answered" })]);
     expect(stopped.openRequests).toEqual([]);
-    expect(FENCED_TEXT).toContain("stopped writing");
+    expect(FENCED_TEXT).toContain("could not save its log");
   });
 });

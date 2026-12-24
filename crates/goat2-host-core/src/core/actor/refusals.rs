@@ -98,12 +98,14 @@ pub(super) fn refuse(msg: Msg, gone: &dyn Fn() -> Refusal) {
     }
 }
 
-/// The refusal a fenced thread answers every write with (shown to the person as a command error).
+/// What a fenced thread says (shown to the person as a command error).
+pub(super) const FENCED: &str =
+    "this thread could not save its log; GOAT keeps trying, so send it again in a moment";
+
+/// The refusal a fenced thread answers every write with, before it did anything: the same command
+/// runs once the thread is back.
 pub(super) fn fenced_refusal() -> Refusal {
-    Refusal::new(
-        Reason::RestartRequired,
-        "this thread could not save its log; restart GOAT to continue",
-    )
+    Refusal::passing(Reason::RestartRequired, FENCED)
 }
 
 /// The refusal for a write the store refused before touching the log

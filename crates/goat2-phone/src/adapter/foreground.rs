@@ -18,6 +18,19 @@ use std::time::{Duration, Instant};
 /// `expectedForegroundBundle` on dispatch.
 pub(super) const FRESH_OBSERVATION_FAST_PATH_TTL: Duration = Duration::from_millis(1500);
 
+/// What the check of the live foreground app before an input has to cover.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct ForegroundCheck {
+    pub(super) require_fresh_secure_boxes: bool,
+    /// A single Home press may leave an app that cannot be read (see [super::home_escape]).
+    pub(super) allow_unlocked_home_escape: bool,
+    /// A Home press leaves whatever app is in front, so it may be another one than the caller last
+    /// saw. That app is screened like any other.
+    pub(super) leaves_app: bool,
+    /// Look at the phone even when a fresh observation would do.
+    pub(super) live_only: bool,
+}
+
 impl Goat2PhoneAdapter {
     pub(crate) async fn sidecar_capabilities_with_peer(
         &self,
@@ -142,8 +155,10 @@ impl Goat2PhoneAdapter {
             target,
             method,
             open_app_bundle,
-            require_fresh_secure_boxes,
-            false,
+            ForegroundCheck {
+                require_fresh_secure_boxes,
+                ..ForegroundCheck::default()
+            },
         )
         .await
     }
@@ -153,9 +168,14 @@ impl Goat2PhoneAdapter {
         target: &CommandTarget,
         method: &str,
         open_app_bundle: Option<&str>,
-        require_fresh_secure_boxes: bool,
-        allow_unlocked_home_escape: bool,
+        check: ForegroundCheck,
     ) -> Result<VerifiedSidecarForeground, CommandReceipt> {
+        let ForegroundCheck {
+            require_fresh_secure_boxes,
+            allow_unlocked_home_escape,
+            leaves_app,
+            live_only,
+        } = check;
         let device_id = &target.device_id;
         let refused = |code: &str, reason: &str| CommandReceipt {
             verdict: CommandVerdict::Refused,
@@ -164,6 +184,10 @@ impl Goat2PhoneAdapter {
             error_code: Some(code.to_owned()),
             nothing_sent: true,
             detail: json!({ "method": method, "reason": reason }),
+        };
+        let leaked = |leak: &crate::guards::SensitiveSurfaceLeak, detail: &Value| CommandReceipt {
+            detail: surface_reread::leak_detail(method, leak, detail),
+            ..refused(leak.code, leak.reason)
         };
         if let Some(bundle) = open_app_bundle {
             // The denylist matches bundle IDs, so a display name would pass it unseen.
@@ -217,7 +241,7 @@ impl Goat2PhoneAdapter {
         let can_use_fresh_bound_cache = caps.foreground_binding
             && (!require_fresh_secure_boxes || caps.atomic_swipe_secure_screening)
             && expected_peer.is_some();
-        if has_full_atomic_guards || can_use_fresh_bound_cache {
+        if !live_only && (has_full_atomic_guards || can_use_fresh_bound_cache) {
             let cached = self
                 .last_observed
                 .lock()
@@ -327,7 +351,7 @@ impl Goat2PhoneAdapter {
                         &self.sensitive_denylist,
                         &probe_raw,
                     ) {
-                        return Err(refused(leak.code, leak.reason));
+                        return Err(leaked(&leak, &probe_raw));
                     }
                     if crate::ios_diagnostics::reports_ddi_not_mounted(&probe_raw) {
                         // A denied app may be named only among all apps: remember it for a later
@@ -460,7 +484,7 @@ impl Goat2PhoneAdapter {
                             return Err(refused(&code, &reason));
                         }
                     }
-                    if !unlocked_home_escape && fg_changed {
+                    if !unlocked_home_escape && !leaves_app && fg_changed {
                         return Err(refused(
                             "foreground_changed",
                             "foreground app changed since last observation; re-observe before acting",
@@ -557,7 +581,7 @@ impl Goat2PhoneAdapter {
                     if reread_unattested
                         && !allow_unlocked_home_escape
                         && crate::input_budget::has_input_budget()
-                        && self.is_plain_unattested_frame(device_id, &r).await =>
+                        && self.is_rereadable_frame(device_id, &r).await =>
                 {
                     reread_unattested = false;
                     tokio::time::sleep(MUTATION_FG_TRANSITION_RETRY_DELAY).await;
@@ -696,7 +720,7 @@ impl Goat2PhoneAdapter {
             let bundles = LiveEvidence::from_payload(&fresh_obs.detail).bundles;
             self.remember_denied_bundle(device_id, method, &bundles)
                 .await;
-            return Err(refused(leak.code, leak.reason));
+            return Err(leaked(&leak, &fresh_obs.detail));
         }
         let mut fresh_guard = parse_cached_observation(&fresh_obs);
         fresh_guard.surface_screened = detail_has_attested_surface_metadata(&fresh_obs.detail);
@@ -780,7 +804,7 @@ impl Goat2PhoneAdapter {
             }
             return Err(refused(&code, &reason));
         }
-        if !unlocked_home_escape && fg_changed {
+        if !unlocked_home_escape && !leaves_app && fg_changed {
             return Err(refused(
                 "foreground_changed",
                 "foreground app changed since last observation; re-observe before acting",
