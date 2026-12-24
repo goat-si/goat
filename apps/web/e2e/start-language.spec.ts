@@ -16,26 +16,27 @@ const korean = new Set(Object.values(ko));
 /** English interface texts with a Korean form. Text with a placeholder never shows as written, and one word can be data. */
 const ENGLISH = Object.keys(en).filter((key) => /[가-힣]/.test(ko[key]!)).map((key) => en[key]!)
   .filter((text) => / /.test(text) && !text.includes("{") && !korean.has(text));
-const HOLD_MS = 700;
 /** A loaded machine draws the first page late; how long that takes is not what these tests are about. */
 const READY_MS = 20_000;
 /** The Korean catalogs: the dev server's modules and the build's chunks. */
 const KOREAN_FILES = /\/(?:src\/i18n\/(?:lifted-)?translations\/ko\.(?:ts|json)|assets\/ko-[\w-]+\.js)(?:\?|$)/;
 
-interface Seen { readonly wrong: string[]; readonly korean: boolean }
+interface Seen { readonly wrong: string[]; readonly korean: boolean; readonly drawer: boolean }
 
-async function startInKorean(page: Page): Promise<{ held: () => number }> {
+/** Opens the page with `open` while the Korean catalogs are held back, and lets them go once frames were drawn without them. */
+async function startInKorean(page: Page, open: () => Promise<unknown>): Promise<void> {
   let held = 0;
-  // discipline-allow: test-fixed-sleep the wait is the slow word file under test, not a guess at when something is ready
+  let release = () => {};
+  const released = new Promise<void>((resolve) => { release = resolve; });
   await page.route(KOREAN_FILES, async (route) => {
     held++;
-    await new Promise((done) => setTimeout(done, HOLD_MS));
+    await released;
     await route.continue();
   });
   await page.addInitScript(({ english, keys }) => {
     localStorage.setItem("goat2:v1-client-settings", JSON.stringify({ ...JSON.parse(localStorage.getItem("goat2:v1-client-settings") ?? "{}"), language: "ko" }));
     const wrong = new Set([...english, ...keys]);
-    const seen = { wrong: [] as string[], korean: false };
+    const seen = { wrong: [] as string[], korean: false, drawer: false };
     (window as unknown as { __seen: typeof seen }).__seen = seen;
     const read = (value: string | null | undefined) => {
       const text = value?.trim();
@@ -45,6 +46,7 @@ async function startInKorean(page: Page): Promise<{ held: () => number }> {
     };
     const scan = () => {
       if (!document.body) return;
+      if (document.querySelector("[data-thread-terminal-drawer]")) seen.drawer = true;
       const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
         if (!node.parentElement?.closest("script, style, code, pre")) read(node.textContent);
@@ -57,16 +59,23 @@ async function startInKorean(page: Page): Promise<{ held: () => number }> {
     requestAnimationFrame(frame);
     new MutationObserver(scan).observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
   }, { english: ENGLISH, keys: Object.keys(en) });
-  return { held: () => held };
+  await open();
+  await expect.poll(() => held, { message: "the page asked for the Korean catalogs", timeout: READY_MS }).toBeGreaterThan(0);
+  await drawFrames(page, 20);
+  release();
 }
+
+const drawFrames = (page: Page, count: number) => page.evaluate((frames) => new Promise<void>((done) => {
+  const next = (left: number) => { if (left === 0) done(); else requestAnimationFrame(() => next(left - 1)); };
+  next(frames);
+}), count);
 
 const seen = (page: Page) => page.evaluate(() => (window as unknown as { __seen: Seen }).__seen);
 
-async function expectOnlyKorean(page: Page, ready: () => Promise<void>, held: () => number) {
-  await ready();
+async function expectOnlyKorean(page: Page) {
   // The pages that load after the first frame are read too.
-  await page.waitForTimeout(1_500);
-  expect(held(), "the Korean catalogs were held back").toBeGreaterThan(0);
+  await page.waitForLoadState("networkidle");
+  await drawFrames(page, 2);
   const result = await seen(page);
   expect(result.wrong).toEqual([]);
   expect(result.korean).toBe(true);
@@ -79,21 +88,27 @@ for (const [name, scene, marker] of [
   ["Fleet", "fleet-unified", "[data-main-well]"],
 ] as const) {
   test(name + " opens in Korean without an English frame", async ({ page }) => {
-    const { held } = await startInKorean(page);
-    await page.goto("/?fake=" + scene);
-    await expectOnlyKorean(page, () => expect(page.locator(marker).first()).toBeVisible({ timeout: READY_MS }), held);
+    await startInKorean(page, () => page.goto("/?fake=" + scene, { waitUntil: "commit" }));
+    await expect(page.locator(marker).first()).toBeVisible({ timeout: READY_MS });
+    await expectOnlyKorean(page);
   });
 }
 
 test("a thread with its terminal drawer open starts in Korean without an English frame", async ({ page }) => {
   const drawer = page.locator("[data-thread-terminal-drawer]:visible");
-  await page.goto("/?fake=1NEM-1");
   // The header's button: the shortcut opens a Space pane in a wide window (mux/useMuxTerminals.tsx).
-  await page.getByRole("button", { name: en["threadView.toggleTerminal"]!, exact: true }).first().click({ timeout: READY_MS });
+  const toggle = page.locator("[data-terminal-drawer-toggle]").first();
+  await page.goto("/?fake=1NEM-1");
+  await toggle.click({ timeout: READY_MS });
   await expect(drawer).toHaveCount(1, { timeout: READY_MS });
-  const { held } = await startInKorean(page);
-  await page.reload();
-  await expectOnlyKorean(page, () => expect(drawer).toHaveCount(1, { timeout: READY_MS }), held);
+  await startInKorean(page, () => page.reload({ waitUntil: "commit" }));
+  // The demo host has no terminals after a reload, so the restored drawer draws and then closes. Opened again, its own
+  // words are read as well.
+  await expect.poll(async () => (await seen(page)).drawer, { message: "the restored drawer was drawn", timeout: READY_MS }).toBe(true);
+  await page.waitForLoadState("networkidle");
+  if (await drawer.count() === 0) await toggle.click();
+  await expect(drawer).toHaveCount(1);
+  await expectOnlyKorean(page);
 });
 
 /** The page's first interface text, and when it was there. */
