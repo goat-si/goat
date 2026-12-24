@@ -99,7 +99,34 @@ after an in-place update. The reviewer asked for one added sentence in D9 and no
 
 ## Final review
 Round 1 (Opus 5.6, high, 2026-12-24) of `1ac11444ea`: 0 P0, 1 P1, 4 P2, 6 P3. The P1: `goat2` read a Windows task as another
-program's, so every restart of a Windows service host was refused. Fixed in `14b11432ec` with all P2s.
+program's, so every restart of a Windows service host was refused. Fixed in `14b11432ec` with all P2s
+except the Windows half of D10b, which is documented.
+
+Round 2 of `14b11432ec`: passes, 0 P0, 0 P1, 0 P2, 3 P3. `0149e0c49d` reports a service that could not start the host and
+names the Windows limit in the README. That commit was not reviewed again.
 
 ## Verification
-RESULTS
+Observed on Linux x64 at `0149e0c49d` (the later commit changes this entry only).
+
+Failing first:
+- Installer tests on the base's production code: 3 of 3 failed. The first got the reported text and nothing else,
+  "codex: Codex's installer exited with code 1."
+- `goat2 host restart` tests with the command not wired, as on the base: 4 of 4 failed with `unknown_command`. The tests added
+  after review (service through the host program, recovery, closed terminal, npm and URL credentials) were not run
+  against the code before their fix.
+
+| Check | Result |
+|---|---|
+| `cargo test` goat2-host-engines, -service, -cli, -diagnostics | exit 0 (338, 822, 158 and 147 unit tests, 1 ignored, not from this change) |
+| `cargo test -p goat2-host` host_restart_cli, lifecycle_routes, stop_cli, server_host_json, control_cli, http_guard, serve_first, service_cli | exit 0 (37 tests) |
+| `cargo test -p goat2-host-core --lib lifecycle` | exit 0 (10 tests) |
+| `cargo clippy --all-targets -- -D warnings` on the six changed crates | exit 0 |
+| `cargo fmt --all -- --check` | exit 0 |
+| `pnpm check:ratchets` | exit 0, `host-core-src-lines` 87,973 of 88,000 |
+| `pnpm check:parity`, check-discipline, check-layers, check-testkit-links | exit 0 |
+
+NOT RUN: any build or test on macOS or Windows, so the `cfg` branches for them are only read.
+NOT RUN: the PowerShell installer scripts (their text is tested, no PowerShell on this machine).
+NOT RUN: a restart through a real launchd, systemd or Windows task service (a fake `goat2-host` stands in), and one with the
+real desktop app (a test plays its supervisor).
+NOT RUN: workspace-wide tests and clippy, and CI.
