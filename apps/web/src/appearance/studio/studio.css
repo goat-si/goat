@@ -62,6 +62,10 @@
   line-height: 1.5;
 }
 
+.theme-studio-percent {
+  text-align: end;
+}
+
 .theme-studio-quiet {
   border-radius: 4px;
   padding: 2px 4px;
