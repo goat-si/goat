@@ -54,6 +54,44 @@
     },
     {
       "providerId": "grokCloud",
+      "available": true,
+      "capabilities": {
+        "operatingSystems": [
+          "linux"
+        ],
+        "vmPresets": [],
+        "models": [],
+        "githubAccess": "provider_app",
+        "steer": true,
+        "sleep": false,
+        "keepAwake": false,
+        "spendingLimit": false,
+        "resourceSamples": false
+      },
+      "accounts": [
+        {
+          "providerInstanceId": "grok",
+          "state": "ready",
+          "capabilities": {
+            "operatingSystems": [
+              "linux"
+            ],
+            "vmPresets": [],
+            "models": [],
+            "githubAccess": "provider_app",
+            "steer": false,
+            "sleep": false,
+            "keepAwake": false,
+            "spendingLimit": false,
+            "resourceSamples": false,
+            "send": false,
+            "stop": false
+          }
+        }
+      ]
+    },
+    {
+      "providerId": "cursorCloud",
       "available": false,
       "accounts": []
     }

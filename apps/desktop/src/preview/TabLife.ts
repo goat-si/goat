@@ -967,6 +967,7 @@ export const createTabLife = (deps: {
     reserveIdleTabClose, beginIdleTabCleanup, requestIdleTabCloseCancel, finishIdleTabClose, cancelIdleTabClose, activeIdleCloseGuest,
     registerWebview, prepareWebview, navigate, requireWebContents,
     isClosing: (tabId: string): boolean => closingTabIds.has(tabId),
+    recordPageNotice: (webContentsId: number, message: string): void => jsDialogs.recordNotice(webContentsId, message),
     goBack: (tabId: string, deadlineAt?: number, held?: () => boolean) => withWebContents("goBack", tabId, (wc) => navigateHistoryAndWait(wc, "back", deadlineAt, deadlineClock), deadlineAt, held),
     goForward: (tabId: string, deadlineAt?: number, held?: () => boolean) => withWebContents("goForward", tabId, (wc) => navigateHistoryAndWait(wc, "forward", deadlineAt, deadlineClock), deadlineAt, held),
     refresh: (tabId: string) => withWebContents("refresh", tabId, (wc) => wc.reload()),

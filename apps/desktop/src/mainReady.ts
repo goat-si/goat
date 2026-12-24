@@ -39,9 +39,9 @@ export function logDesktopStartup(input: {
     log("host launcher missing from this app bundle: starting the host directly (headless browsers it starts may show this app's icon in the Dock on macOS 27)");
   }
   if (process.platform === "linux") {
-    void import("./app/linuxSandboxProbe.ts")
-      .then((m) => m.logLinuxStartupSandboxStatus(process.execPath, process.argv, process.env, log))
-      .catch(() => undefined);
+    void import("./app/chromiumSandboxRuntime.ts")
+      .then((m) => m.chromiumSandbox(log)?.start())
+      .catch((error: unknown) => log(`linux sandbox: state unknown: ${String(error)}`));
   }
   setDesktopAboutPanel(DISPLAY_NAME, versionLabel);
 }

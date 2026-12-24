@@ -7,7 +7,7 @@ import { usePendingProjectCard } from "../threads/usePendingProjectCard.ts";
 import { lazy, Suspense } from "react";
 import { WithProviders } from "../app/AppRoot.tsx";
 import { MinimizeIcon } from "../components/solar";
-import { threadPopoutRefOfKey, threadPopoutsBridge } from "../desktop/threadPopouts.ts";
+import { threadPopoutsBridge } from "../desktop/threadPopouts.ts";
 import type { DesktopThreadPopoutRef } from "../env.d.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
@@ -21,11 +21,15 @@ import { useThreadFindShortcut } from "../threads/threadFindShortcut.ts";
 import { ThreadColumn } from "../threads/ThreadMode.tsx";
 import { threadProjectLabel } from "../threads/threadProject.ts";
 import { PopoutWindowFrame, SurfacePopoutState } from "./SurfacePopoutChrome.tsx";
+import { installPopoutPanelHost, openThreadOutsidePopout } from "./popoutPanelHost.ts";
 import { parsePopoutLocation, type PopoutSurfaceKind } from "./threadPopoutLocation.ts";
 
 const SurfacePopoutViews = lazy(() =>
   import("./SurfacePopoutViews.tsx").then((m) => ({ default: m.SurfacePopoutViews })),
 );
+
+/** This window's right panel host and thread-link navigator, for as long as its page is drawn. */
+const attachPanelHost = (node: HTMLDivElement | null) => (node ? installPopoutPanelHost() : undefined);
 
 export interface ThreadPopoutRouteProps {
   /** Optional location override for isolated browser tests. */
@@ -40,7 +44,7 @@ export function ThreadPopoutRoute({ locationOverride }: ThreadPopoutRouteProps =
     <V1TooltipProvider delay={120} closeDelay={0} timeout={400}>
       <V1I18n>
         <div data-host-shell="">
-          <div data-host-app="">
+          <div data-host-app="" ref={attachPanelHost}>
             <WithProviders>
               <V1AppRootOverlay>
                 {target === null ? (
@@ -105,11 +109,10 @@ function ThreadPopout({ popout }: { readonly popout: DesktopThreadPopoutRef }) {
   const dock = bridge ? () => void bridge.dock(popout).catch(() => undefined) : null;
   // Another thread opened from this one (a fork it started, a link in its timeline, a child in a banner) opens in the
   // main window, resolved as the main window's thread view resolves it (ThreadMode openFromThread / openThreadKey).
-  const showKeyInMain = (openKey: string) => void bridge?.dock(threadPopoutRefOfKey(openKey)).catch(() => undefined);
   const showIdInMain = (id: string) => {
     const resolved = resolveThreadOpenKey(client.getSnapshot().state.cards, id, popout.machineId);
     if (resolved.ambiguous) shortcutActionToast("error", THREAD_LINK_AMBIGUOUS);
-    else showKeyInMain(resolved.key);
+    else openThreadOutsidePopout(resolved.key);
   };
   const status = card ? (STATUS_OF[card.status] ?? "idle") : null;
   return (
@@ -173,7 +176,7 @@ function ThreadPopout({ popout }: { readonly popout: DesktopThreadPopoutRef }) {
           card={card}
           cards={cards}
           onStarted={showIdInMain}
-          onOpenThreadKey={showKeyInMain}
+          onOpenThreadKey={openThreadOutsidePopout}
           {...(sideChatOf ? { sideChatOf } : {})}
         />
       ) : !caughtUp || lookup === "pending" ? (

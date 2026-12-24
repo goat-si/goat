@@ -279,6 +279,8 @@ interface PreviewIpcPorts {
   readonly sessions?: PreviewSessionsIpcPort | undefined;
   readonly downloads?: PreviewDownloadsIpcPort | undefined;
   readonly prompts?: PreviewPromptsIpcPort | undefined;
+  /** The person used GOAT's browser controls to open an address (agents navigate through the automation port). */
+  readonly onPersonNavigate?: (() => void) | undefined;
 }
 
 const handlers = (
@@ -344,7 +346,9 @@ const handlers = (
         const channel = Channels.PREVIEW_NAVIGATE_CHANNEL;
         const input = record(channel, payload);
         if (typeof input["url"] !== "string") throw new PreviewIpcPayloadError(channel, "url must be a string");
-        return manager.navigate(tabIdOf(channel, input), input["url"]);
+        const tabId = tabIdOf(channel, input);
+        ports.onPersonNavigate?.();
+        return manager.navigate(tabId, input["url"]);
       },
     ],
     tabMethod(Channels.PREVIEW_GO_BACK_CHANNEL, manager.goBack),
@@ -637,12 +641,14 @@ export const installPreviewIpc = (input: {
   readonly sessions?: PreviewSessionsIpcPort | undefined;
   readonly downloads?: PreviewDownloadsIpcPort | undefined;
   readonly prompts?: PreviewPromptsIpcPort | undefined;
+  readonly onPersonNavigate?: (() => void) | undefined;
   readonly log?: (line: string) => void;
 }): (() => void) => {
   const registered = handlers(input.manager, {
     sessions: input.sessions,
     downloads: input.downloads,
     prompts: input.prompts,
+    onPersonNavigate: input.onPersonNavigate,
   });
   for (const [channel, handle] of registered) {
     input.ipcMain.removeHandler(channel);

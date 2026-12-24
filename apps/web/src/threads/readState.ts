@@ -107,4 +107,9 @@ export class ReadVisits<P> {
     if (gen === st.gen) st.latestPending = false;
     return st.latestPending ? { restore: false, position: undefined } : { restore: true, position: st.baseline };
   }
+
+  /** Whether no later visit of the thread has begun since this one. */
+  isNewest(id: string, gen: number): boolean {
+    return this.state.get(id)?.gen === gen;
+  }
 }

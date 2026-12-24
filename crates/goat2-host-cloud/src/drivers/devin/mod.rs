@@ -284,6 +284,8 @@ impl CloudAgentDriver for DevinCloud {
             keep_awake: false,
             spending_limit: true,
             resource_samples: false,
+            send: None,
+            stop: None,
         })
     }
 
