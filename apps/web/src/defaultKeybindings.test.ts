@@ -98,7 +98,8 @@ describe("GOAT 2 default keybindings", () => {
     expect(core.size).toBeGreaterThanOrEqual(30);
     // #4246 added bot.previous, bot.next, thread.rename (41); keyboard shortcuts alignment adds settings.open and shortcuts.help (43);
     // Artifacts adds artifacts.open on mod+alt+l (44); the far-left rail's rail.jump.N on mod+alt+1..9 (45).
-    expect(core.size).toBe(45);
+    // #7001 adds sidebar.toggleSections on mod+alt+g (46).
+    expect(core.size).toBe(46);
   });
 
   it("binds no other default to the rail's mod+alt+1..9 or to macOS's screenshot chords outside the usage page", () => {
