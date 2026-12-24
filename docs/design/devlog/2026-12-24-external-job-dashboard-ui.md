@@ -31,8 +31,8 @@ Base `0c1534da02`. Read in code on 2026-12-24.
 
 ### Contract adapter
 
-`apps/web/src/external-jobs/` works on its own view model (`model.ts`) and a `JobPort` interface: job state, past pages, job
-detail, completed pages, mark all read, stop running. `jobContract.ts` maps Lane 3A's wire names to them. Two parts of the
+`apps/web/src/external-jobs/` works on its own view model (`model.ts`). `jobsStore.ts` holds the job state, the threads of each
+opened job and the past pages. `jobContract.ts` maps Lane 3A's wire names to them. Two parts of the
 contract live outside that file: `ThreadCard.externalJobId`, read through one function, and the frame routing for the job
 subscription in `packages/goat2-client/src/hostClient/`, which is in the entry bundle.
 
@@ -46,8 +46,8 @@ so presence, problem reports, voice, right panel reads and card lookup send noth
   thread action leave the job.
 - History places and the Settings return context carry it.
 - Its bytes in the entry are offset by removing repeated code in `uiState.ts`.
-- The right panel keeps its tabs under a job key. A new `threadless` prop on `V1ThreadRightPanel` turns off its thread reads,
-  the Agents tab and Ask.
+- The right panel keeps its tabs under a job key (`panelKeyOf`), also for the shortcuts and the panel host. `threadId` stays
+  `null` there, so its thread reads are off.
 
 ### Sidebar
 
@@ -55,7 +55,8 @@ so presence, problem reports, voice, right panel reads and card lookup send noth
    threads get a display launcher `{ kind: "launch", via: "thread_launch", environmentId: "goat2-local" }`. A thread whose own
    launcher is in the list, a pinned thread and a manually moved thread keep their place. Copies are cached per source card.
 2. Finished jobs. Once the job state is complete, a thread of a job that is not active stays out of the rows. It stays
-   while a search runs, while it is the open thread, and while it is pinned. This rule waits for Lane 3A's guarantee.
+   while a search runs, while it is the open thread, and while it is pinned, snoozed, in a section the person made, moved by
+   hand, at work or waiting for the person. Lane 3A guarantees that such a job is in the past or archived pages.
 3. One guard for commands. `ThreadSidebarCards` owns every sidebar callback, so it is the place where a job card id is
    turned into a job action (open, mark all read) or dropped. `canNestThread` refuses a job card as source and target, which
    covers dragging and the parent picker. The row menu for a job is its own short menu.
@@ -83,9 +84,9 @@ Order on the page, one flat column on the well:
    Stop asks first and names how many threads it stops. If some threads did not stop, the header says how many and offers
    to try again.
 2. Needs you: flat rows with the request text. The first row's answer dock is open. The others open on press, and only an
-   open dock subscribes to its thread. The dock is the only raised surface. Its core moves out of `WorkerAnswerDock` with
-   its own styles and a focus target, and the bot panel uses the same core.
-3. Running now: machine, latest status line and a way into the thread. A thread on an offline machine says so.
+   open dock subscribes to its thread. The dock is the only raised surface. It is the bot panel's `WorkerAnswerDock` as it is.
+   The open question stays open when a newer one arrives, and after an answer focus goes to the job's title.
+3. Running now: machine, latest status line and a way into the thread. The header counts threads on offline machines.
 4. Outputs: pull request and artifact chips. A pull request chip carries its source thread, and the panel tab reads that
    thread's folder and machine. An artifact tab needs only the artifact and its machine.
 5. Completed: 25 rows a page.
@@ -126,7 +127,40 @@ Tests come first and must fail before the change.
   for stop running. A needs-you thread is answered with the existing `resolve_request`.
 - 2026-12-24: baseline bundle on `0c1534da02`, observed with `node apps/web/scripts/check-entry-bundle.mjs` (exit 0).
   Entry JS 4,609,226 B raw and 1,379,748 B gzip. First-frame JS for threads 9,196,150 B raw and 2,905,096 B gzip.
-- NOT RUN: every check above on a changed tree. No product code exists yet.
+- 2026-12-24: built. The browser run found four faults that the unit tests had not: the dashboard was outside the style scope
+  and did not scroll, a failed card lookup was silent, the stop message covered the Stop button, and an answer sat in a card
+  inside a card. All four are fixed.
+- 2026-12-24: code review round 1 (independent Opus 5.6, high) found no P0 and three P1. The client believed it held every
+  thread while the host withheld job threads (`ProjectCardPager.partial`), a job that changed off screen stayed old, and a
+  change during a read was lost. Fixed, each with a test.
+- 2026-12-24: merged `goat2` at `7d4c0c8129`. Rows follow its new weights, radii and unread dot. Mark all read there is one
+  batched call, so `jobCallbacks.ts` splits job rows out of it. The panel host there learned about an open job.
+
+### Observed at `03b8d77135` (merge) unless named
+
+| Check | Result |
+|---|---|
+| Playwright `e2e/external-jobs.spec.ts` | 11 passed |
+| Unit tests in `src/external-jobs` at `0ada58b26b` | 34 passed |
+| Entry JS | 4,596,116 B raw and 1,379,270 B gzip |
+| Entry JS on `goat2` `7d4c0c8129` | 4,597,710 B raw and 1,379,343 B gzip |
+| First-frame JS for threads | 9,158,200 B raw and 2,908,332 B gzip, +29,771 B and +11,231 B, inside its budget |
+| Typecheck of web and client | pass |
+| `check:i18n`, `check:frontend`, `check:parity`, `check:regex-linear`, `lint:oxlint` | exit 0 |
+| `check-discipline`, `check-web-flat`, ratchets | no findings |
+
+The entry stays below its base because the pull request watch strings now load with the timeline (`i18n/groups/prWatch.ts`) and
+repeated code in the client was shortened.
+
+NOT RUN: a real host with external jobs. The browser tests use the demo host (`demo=external-jobs`), which follows the contract.
+NOT RUN: Desktop app build and a real screen reader.
+
+### Known limits
+
+- Jobs come from the connected host only. A job kept by another machine gets no row in this window.
+- A thread that runs and waits counts under "needs you" on this page. The stop dialog counts it as running, because Stop
+  reaches it.
+- Keys 1 to 9 do not pick an answer in the open question, as in the bot panel.
 
 ## Plan audit
 
@@ -144,10 +178,5 @@ Round 1, independent Opus 5.6 (high), 2026-12-24: no P0, five P1, nine P2, four 
 
 ## Open
 
-- Lane 3A's final names for the flag, the subscription, the past pages, the job detail and the two job commands.
-- Settled on the board (seq 403 and 405): `ThreadCard.externalJobId?: string` links a thread to its job, and
-  `ThreadCard.originClient?: OriginClient` is for display only. The id names a job of the host that served the card, also
-  for a thread on another machine.
-- Finished or unknown job. Past jobs arrive as a count, so an id missing from the active list can mean either. Asked
-  Lane 3A to guarantee that every served `externalJobId` is active or in the past pages, and that the first full snapshot
-  is marked. With both, a thread outside the active list stays out of the thread list. Until then it is a normal row.
+- The web merges together with Lane 3A's branch. The handwritten wire types in `jobContract.ts` are then replaced by the
+  generated ones.
