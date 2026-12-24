@@ -195,8 +195,11 @@ fn unescape(text: &str) -> String {
     while let Some(at) = rest.find('&') {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
-        let decoded = rest[..rest.len().min(12)]
-            .find(';')
+        // By bytes: the text after a short name may be cut inside a character.
+        let decoded = rest
+            .bytes()
+            .take(12)
+            .position(|b| b == b';')
             .and_then(|end| Some((entity(&rest[1..end])?, end + 1)));
         match decoded {
             Some((c, len)) => {
@@ -285,6 +288,19 @@ mod tests {
             events(&"x".repeat(MAX_RUN_BYTES + 10)),
             Err(ReadError::Limit(_))
         ));
+    }
+
+    #[test]
+    fn an_entity_before_wide_characters_is_replaced() {
+        for (xml, text) in [
+            ("R&amp;D 예산 보고서", "R&D 예산 보고서"),
+            ("Tom&apos;s café menu été", "Tom's café menu été"),
+            ("&예산보고서;", "&예산보고서;"),
+            ("a & 보", "a & 보"),
+            ("&", "&"),
+        ] {
+            assert_eq!(unescape(xml), text);
+        }
     }
 
     #[test]

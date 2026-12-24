@@ -42,7 +42,7 @@ pub(in crate::search) fn attached(attachments: &[ChatAttachment]) -> Vec<Documen
         .collect()
 }
 
-/// The documents a message's text names: `[label](path)`, `\`path\``, quoted, `@path` or bare.
+/// The documents a message's text names: `[label](path)`, ``path``, quoted, `@path` or bare.
 pub(in crate::search) fn named(text: &str) -> Vec<DocumentRef> {
     let mut found: Vec<DocumentRef> = Vec::new();
     for line in text.lines() {
@@ -92,7 +92,9 @@ fn next_extension(line: &str, mut from: usize) -> Option<(usize, DocumentFormat)
 /// The path that ends at byte `end` of `line`: from the opening mark when a closing one follows (such
 /// a path may hold spaces), else from the last space or opening mark before it.
 fn path_ending_at(line: &str, end: usize) -> Option<String> {
-    let before = &line[..end];
+    // No further back than the longest path: a long line can end many paths.
+    let floor = line.floor_char_boundary(end.saturating_sub(MAX_PATH_BYTES));
+    let before = &line[floor..end];
     let link = line[end..].starts_with(')');
     let open = match line[end..].chars().next() {
         Some(')') => before.rfind("](").map(|at| at + 2),
@@ -161,19 +163,33 @@ fn shown_name(path: &str) -> String {
 ///
 /// The real path of the file must lie inside the real path of `root`, so a link that leads out of
 /// the project is refused. The real path is then opened so that no link is followed on the way:
-/// one put there after the check is refused too. A thread that runs in the `home` folder, or in one
+/// one put there after the check is refused too. A path that by its own text leads elsewhere, such as
+/// a network path, is refused before the file system sees it. A thread that runs in the `home` folder, or in one
 /// that holds it, has no project: a message there could name any private file.
 pub(super) fn open_inside(root: &Path, named: &str, home: Option<&Path>) -> io::Result<File> {
     let refused = |why: &str| io::Error::new(io::ErrorKind::PermissionDenied, why.to_owned());
     if root.as_os_str().is_empty() || !root.is_absolute() {
         return Err(refused("the thread has no folder"));
     }
+    let written = root;
     let root = root.canonicalize()?;
     let home = home.and_then(|home| home.canonicalize().ok());
     if root.parent().is_none() || home.is_some_and(|home| home.starts_with(&root)) {
         return Err(refused("the thread's folder is no project folder"));
     }
-    let real = root.join(named).canonicalize()?;
+    let named = Path::new(named);
+    let relative = if named.is_absolute() {
+        named
+            .strip_prefix(written)
+            .or_else(|_| named.strip_prefix(&root))
+            .map_err(|_| refused("the path is outside the thread's folder"))?
+    } else {
+        named
+    };
+    if !stays_inside(relative) {
+        return Err(refused("the path leads out of the thread's folder"));
+    }
+    let real = root.join(relative).canonicalize()?;
     let inside: PathBuf = real
         .strip_prefix(&root)
         .map_err(|_| refused("the file is outside the thread's folder"))?
@@ -193,6 +209,25 @@ pub(super) fn open_inside(root: &Path, named: &str, home: Option<&Path>) -> io::
         return Err(refused("the file is too large"));
     }
     Ok(file)
+}
+
+/// Whether a relative path never climbs above its start. A path with a drive, a server or a root of its
+/// own does not start there at all.
+fn stays_inside(relative: &Path) -> bool {
+    let mut depth = 0usize;
+    relative.components().all(|part| match part {
+        Component::Normal(_) => {
+            depth += 1;
+            true
+        }
+        Component::CurDir => true,
+        Component::ParentDir => {
+            let inside = depth > 0;
+            depth = depth.saturating_sub(1);
+            inside
+        }
+        Component::RootDir | Component::Prefix(_) => false,
+    })
 }
 
 /// Opens each folder on the way from its parent's descriptor, following no link.
@@ -233,8 +268,8 @@ fn open_without_links(root: &Path, inside: &Path) -> io::Result<File> {
     Ok(at)
 }
 
-/// Opens the real path itself (a link in its last part is not followed), then checks that the path
-/// still is the real one.
+/// Opens the real path itself (a link in its last part is not followed), then checks that the opened
+/// file is the one at that path, so a folder swapped for a link meanwhile is refused.
 #[cfg(windows)]
 fn open_without_links(root: &Path, inside: &Path) -> io::Result<File> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
@@ -247,7 +282,7 @@ fn open_without_links(root: &Path, inside: &Path) -> io::Result<File> {
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(&path)?;
     if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-        || path.canonicalize()? != path
+        || opened_path(&file)? != path
     {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -255,6 +290,34 @@ fn open_without_links(root: &Path, inside: &Path) -> io::Result<File> {
         ));
     }
     Ok(file)
+}
+
+/// The real path of an open file, in the form `canonicalize` answers.
+#[cfg(windows)]
+fn opened_path(file: &File) -> io::Result<PathBuf> {
+    use std::os::windows::{ffi::OsStringExt, io::AsRawHandle};
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFinalPathNameByHandleW(
+            handle: *mut std::ffi::c_void,
+            path: *mut u16,
+            len: u32,
+            flags: u32,
+        ) -> u32;
+    }
+    let handle = file.as_raw_handle();
+    // SAFETY: the file handle is held throughout both calls; a null buffer asks for the length.
+    let needed = unsafe { GetFinalPathNameByHandleW(handle, std::ptr::null_mut(), 0, 0) };
+    if needed == 0 || needed > 32_768 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut buffer = vec![0u16; needed as usize];
+    // SAFETY: `buffer` holds the reported number of UTF-16 units.
+    let written = unsafe { GetFinalPathNameByHandleW(handle, buffer.as_mut_ptr(), needed, 0) };
+    if written == 0 || written >= needed {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(std::ffi::OsString::from_wide(&buffer[..written as usize]).into())
 }
 
 #[cfg(test)]
@@ -298,6 +361,35 @@ mod tests {
         assert!(open_inside(Path::new(""), "docs/a.pdf", None).is_err());
     }
 
+    #[test]
+    fn a_path_is_judged_by_its_text_first() {
+        for inside in ["a.pdf", "./docs/a.pdf", "docs/../a.pdf"] {
+            assert!(stays_inside(Path::new(inside)), "{inside}");
+        }
+        for outside in ["../a.pdf", "docs/../../root/a.pdf", "/etc/a.pdf"] {
+            assert!(!stays_inside(Path::new(outside)), "{outside}");
+        }
+        #[cfg(windows)]
+        for outside in [
+            r"\\server\share\a.pdf",
+            "//server/share/a.pdf",
+            r"\\?\C:\a.pdf",
+            r"C:a.pdf",
+            r"\a.pdf",
+        ] {
+            assert!(!stays_inside(Path::new(outside)), "{outside}");
+        }
+    }
+
+    #[test]
+    fn a_long_line_of_names_is_read_quickly() {
+        let line = "x.pdf)".repeat(200_000);
+        let started = std::time::Instant::now();
+        assert!(named(&line).len() <= MAX_NAMED);
+        // discipline-allow: test-wall-clock a bound far above linear time and far below quadratic
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+    }
+
     #[cfg(unix)]
     #[test]
     fn nothing_outside_the_folder_opens() {
@@ -315,7 +407,7 @@ mod tests {
         for bad in [
             "file.pdf",
             "folder/s.pdf",
-            "../project/file.pdf",
+            "../project/real.pdf",
             "../s.pdf",
         ] {
             assert!(open_inside(&root, bad, None).is_err(), "{bad}");

@@ -173,7 +173,7 @@ pub(super) fn simulate(items: &[Prepared]) -> (Vec<SimMessage>, Vec<Carried>) {
                 Op::Deliver { id, text } => match by_id.get(id) {
                     Some(&i) if !messages[i].indexed => {
                         let named = named(&messages[i].text);
-                        carry(&mut carried, id, "", "user", &item.at, &named, true);
+                        carry(&mut carried, id, "", "user", &messages[i].at, &named, true);
                         if is_message_text(&messages[i].text) {
                             messages[i].indexed = true;
                         } else {

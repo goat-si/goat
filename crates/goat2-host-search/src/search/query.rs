@@ -2,7 +2,7 @@
 
 use super::sqlite::ProgressHandlerGuard;
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use goat2_contracts::{ProjectId, ThreadId, ThreadSearchSource};
 use rusqlite::types::Value;
@@ -20,6 +20,8 @@ use super::{
 
 /// Pieces of documents one search reads. A piece holds up to 16,000 characters.
 const DOCUMENT_HIT_LIMIT: usize = 200;
+/// Most time the query over documents may take, inside the search's own limit.
+const DOCUMENT_QUERY_TIMEOUT: Duration = Duration::from_secs(1);
 /// The title with curly apostrophes straight, for matching (the shown title keeps them).
 const TITLE_STRAIGHT: &str = "replace(replace(t.title, '’', ''''), '‘', '''')";
 /// Maximum wall-clock time a single SQLite search query may hold `SearchIndex::read`.
@@ -89,7 +91,13 @@ impl SearchIndex {
         // Declared after `snapshot` so it drops (clearing the handler) BEFORE `snapshot` rolls back.
         let _deadline_guard = ProgressHandlerGuard::install(conn, timeout, progress_ops)?;
         let (mut found, message_rows_capped) = match rules::build_message_search(query, true) {
-            Some(messages) => word_matches(conn, query, req, &messages, &eligible)?,
+            Some(messages) => {
+                let budget = Budget {
+                    until: Instant::now() + timeout,
+                    progress_ops,
+                };
+                word_matches(conn, query, req, &messages, &eligible, &budget)?
+            }
             // v1 `matchThreads` (ThreadSearch.ts:703-771, 783): a query of at least two
             // characters with no word long enough for messages (two Latin letters such as
             // "CI") still finds titles holding it, ASCII case ignored. A message filter leaves
@@ -149,6 +157,19 @@ struct Found {
 /// takes its thread's last update on the same scale.
 type OrderKey = (i64, i64, String);
 
+#[cfg(test)]
+thread_local! {
+    /// The query over documents ends at once on this thread.
+    pub(super) static NO_TIME_FOR_DOCUMENTS: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+/// The time a search has left, for the query over documents.
+struct Budget {
+    until: Instant,
+    progress_ops: i32,
+}
+
 /// Message and title matches for a query with a long word (v1 `ThreadSearch.search` hit rules).
 fn word_matches(
     conn: &Connection,
@@ -156,6 +177,7 @@ fn word_matches(
     req: &SearchRequest,
     messages: &MessageSearch,
     eligible: &Eligibility,
+    budget: &Budget,
 ) -> SearchResult<Matches> {
     let titles = rules::build_message_search(query, false)
         .expect("a query with a long token also has one without the index");
@@ -172,11 +194,24 @@ fn word_matches(
     } else {
         title_hits(conn, &titles, eligible)?
     };
-    // Last, so documents use only the time messages and titles leave.
+    // Last and with a time limit of its own, so documents never cost a match found above. The limit
+    // ends with the query: what follows are lookups of single rows.
     let documents = if req.titles_only {
         Vec::new()
     } else {
-        match message_hits(conn, &DOCUMENTS, messages, eligible, req) {
+        let left = budget.until.saturating_duration_since(Instant::now());
+        let found = {
+            let (limit, ops) = (left.min(DOCUMENT_QUERY_TIMEOUT), budget.progress_ops);
+            #[cfg(test)]
+            let (limit, ops) = if NO_TIME_FOR_DOCUMENTS.get() {
+                (Duration::ZERO, 1)
+            } else {
+                (limit, ops)
+            };
+            let _limit = ProgressHandlerGuard::install(conn, limit, ops)?;
+            message_hits(conn, &DOCUMENTS, messages, eligible, req)
+        };
+        match found {
             Ok((documents, capped)) => {
                 message_rows_capped |= capped || documents.len() >= DOCUMENT_HIT_LIMIT;
                 documents

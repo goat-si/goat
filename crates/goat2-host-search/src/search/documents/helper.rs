@@ -66,8 +66,11 @@ pub(super) enum Outcome {
     },
     /// The file itself is the reason; reading it again would answer the same.
     Refused(String),
-    /// The process did not answer (killed at the deadline, out of memory, not started).
+    /// The process did not answer (killed at the deadline, out of memory).
     Failed(String),
+    /// Nothing was read, for a reason that is not the file: no process could start, a folder or disk
+    /// does not answer.
+    Unavailable(String),
     /// The host is stopping.
     Stopped,
 }
@@ -129,7 +132,7 @@ pub(super) fn read_document(
     drop(cmd);
     let mut child = match spawned {
         Ok(child) => Running(child),
-        Err(why) => return Outcome::Failed(format!("the worker did not start: {why}")),
+        Err(why) => return Outcome::Unavailable(format!("the worker did not start: {why}")),
     };
     #[cfg(unix)]
     if let Err(why) = goat2_engine_api::process::lower_spawned_priority(child.0.id(), WORKER_NICE) {
@@ -159,7 +162,7 @@ pub(super) fn read_document(
             _ => Ok(()),
         });
     if let Err(why) = threads {
-        return Outcome::Failed(format!("no thread for the worker's pipes: {why}"));
+        return Outcome::Unavailable(format!("no thread for the worker's pipes: {why}"));
     }
     // Leaving this function kills the worker, which ends both threads' pipes.
     loop {
@@ -263,6 +266,21 @@ mod tests {
             );
             assert!(matches!(outcome, Outcome::Failed(_)), "{script}");
         }
+    }
+
+    #[test]
+    fn a_worker_that_cannot_start_says_nothing_about_the_file() {
+        let outcome = read_document(
+            &WorkerCommand {
+                program: "/no/such/program".into(),
+                args: Vec::new(),
+            },
+            DocumentFormat::Pdf,
+            Input::Bytes(Vec::new()),
+            Duration::from_secs(20),
+            &|| false,
+        );
+        assert!(matches!(outcome, Outcome::Unavailable(_)));
     }
 
     #[cfg(unix)]

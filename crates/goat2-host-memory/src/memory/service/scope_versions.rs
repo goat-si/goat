@@ -108,6 +108,9 @@ impl CommittedScopeVersions {
 
     fn save(&mut self, root: &Path) -> Result<(), MemoryError> {
         self.format = FORMAT;
+        for scope in self.scopes.values_mut() {
+            scope.scope_version = scope.version();
+        }
         let path = resolve_no_symlinks(root, Path::new(REL_PATH))?;
         atomic_write_service_file(&path, &serde_json::to_vec(self)?)
     }
@@ -116,23 +119,20 @@ impl CommittedScopeVersions {
         self.scopes.get(scope)?.files.get(path)
     }
 
-    /// Records a file, or takes it out.
-    fn set(&mut self, scope: &str, path: &str, file: Option<CommittedFile>) {
-        let kept: usize = self.scopes.values().map(|s| s.files.len()).sum();
-        let entry = self.scopes.entry(scope.to_owned()).or_default();
-        match file {
-            Some(file) if kept < MAX_FILES || entry.files.contains_key(path) => {
-                entry.files.insert(path.to_owned(), file);
-            }
-            _ => {
-                entry.files.remove(path);
+    /// Records what each file of a chunk came to, or takes it out. [Self::save] computes the versions.
+    fn record(&mut self, files: Vec<(String, String, Option<CommittedFile>)>) {
+        let mut kept: usize = self.scopes.values().map(|s| s.files.len()).sum();
+        for (scope, path, file) in files {
+            let entry = self.scopes.entry(scope).or_default();
+            kept -= usize::from(entry.files.remove(&path).is_some());
+            if let Some(file) = file
+                && kept < MAX_FILES
+            {
+                entry.files.insert(path, file);
+                kept += 1;
             }
         }
-        if entry.files.is_empty() {
-            self.scopes.remove(scope);
-        } else {
-            entry.scope_version = entry.version();
-        }
+        self.scopes.retain(|_, scope| !scope.files.is_empty());
     }
 }
 
@@ -195,10 +195,12 @@ pub(super) fn apply_snapshot_chunk(
     saved.changed_files = saved
         .changed_files
         .saturating_add(u32::try_from(changed).unwrap_or(u32::MAX));
+    let mut files = Vec::with_capacity(left.len());
     for file in &left {
         let (scope, path) = keys_of(&file.path);
-        saved.set(&scope, &path, committed_file(&root, &database, file)?);
+        files.push((scope, path, committed_file(&root, &database, file)?));
     }
+    saved.record(files);
     let mut changed_files = 0;
     if is_final {
         saved.rebuild_owed = false;

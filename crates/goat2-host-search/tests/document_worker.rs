@@ -193,7 +193,9 @@ fn settle(f: &Fixture) {
         if left == 0 {
             return;
         }
+        // discipline-allow: test-wall-clock the bound of a poll
         assert!(Instant::now() < until, "{left} documents not read");
+        // discipline-allow: test-fixed-sleep a poll with a deadline
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -305,7 +307,9 @@ fn the_store_closes_while_a_worker_hangs() {
             {
                 break pid;
             }
+            // discipline-allow: test-wall-clock the bound of a poll
             assert!(Instant::now() < until, "the fake worker did not start");
+            // discipline-allow: test-fixed-sleep a poll with a deadline
             std::thread::sleep(Duration::from_millis(10));
         };
         let index = f.index.clone();

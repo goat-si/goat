@@ -13,7 +13,8 @@
 pub mod budget;
 pub mod builtin;
 mod catalog;
-#[cfg(test)]
+// Workspace roots are not watched on Windows, and these tests use one.
+#[cfg(all(test, unix))]
 mod catalog_tests;
 mod catalog_watch;
 pub mod cloud_agents;

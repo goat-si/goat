@@ -19,9 +19,9 @@ fn write(root: &Path, folder: &str, description: &str) {
 }
 
 /// Makes every file of a root look written a minute ago, so the catalog may keep it.
-#[cfg(unix)]
 fn wait_until_settled() {
     // The change time cannot be set, so the settle time has to pass.
+    // discipline-allow: test-fixed-sleep the kernel sets a file's change time, so it has to pass
     std::thread::sleep(Duration::from_millis(2100));
 }
 
@@ -72,7 +72,9 @@ impl Fixture {
     fn wait_told(&self, n: u64) {
         let until = Instant::now() + Duration::from_secs(20);
         while self.told() < n {
+            // discipline-allow: test-wall-clock the bound of a poll
             assert!(Instant::now() < until, "told {} of {n}", self.told());
+            // discipline-allow: test-fixed-sleep a poll with a deadline
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -83,10 +85,12 @@ impl Fixture {
         let until = Instant::now() + Duration::from_secs(20);
         loop {
             let before = wakeups();
+            // discipline-allow: test-fixed-sleep proving that nothing happens needs a time in which it could
             std::thread::sleep(Duration::from_millis(700));
             if wakeups() == before {
                 return before;
             }
+            // discipline-allow: test-wall-clock the bound of a poll
             assert!(Instant::now() < until, "the watcher never rests");
         }
     }
@@ -96,7 +100,6 @@ fn named(name: &str, description: &str) -> (String, Option<String>) {
     (name.to_owned(), Some(description.to_owned()))
 }
 
-#[cfg(unix)]
 #[test]
 fn an_unchanged_root_is_read_once() {
     let f = Fixture::new();
@@ -204,12 +207,12 @@ fn an_idle_watcher_takes_no_wakeups_and_ignores_other_files() {
     fs::read(f.root().join("one/SKILL.md")).unwrap();
     fs::write(f.root().join("one/notes.txt"), "x").unwrap();
     fs::write(f.project().join("README.md"), "x").unwrap();
+    // discipline-allow: test-fixed-sleep proving that nothing happens needs a time in which it could
     std::thread::sleep(Duration::from_secs(2));
     assert_eq!(f.skills.catalog.wakeups.load(Ordering::SeqCst), quiet);
     assert_eq!(f.skills.catalog.scans.load(Ordering::SeqCst), scans);
 }
 
-#[cfg(unix)]
 #[test]
 fn links_out_of_the_project_are_neither_listed_nor_watched() {
     use std::os::unix::fs::symlink;
@@ -223,6 +226,7 @@ fn links_out_of_the_project_are_neither_listed_nor_watched() {
     let quiet = f.wait_quiet();
     write(&outside, "secret", "changed");
     write(&outside, "another", "new");
+    // discipline-allow: test-fixed-sleep proving that nothing happens needs a time in which it could
     std::thread::sleep(Duration::from_secs(1));
     assert_eq!(f.skills.catalog.wakeups.load(Ordering::SeqCst), quiet);
     assert_eq!(f.told(), 0);
@@ -231,6 +235,18 @@ fn links_out_of_the_project_are_neither_listed_nor_watched() {
     fs::remove_dir_all(f.root().join("one")).unwrap();
     symlink(outside.join("another"), f.root().join("one")).unwrap();
     assert!(f.list().is_empty());
+}
+
+#[test]
+fn a_skill_that_is_a_link_deeper_into_its_root_is_followed() {
+    let f = Fixture::new();
+    write(&f.root().join(".store"), "real", "first");
+    std::os::unix::fs::symlink(f.root().join(".store/real"), f.root().join("linked")).unwrap();
+    assert_eq!(f.list(), [named("real", "first")]);
+    f.wait_quiet();
+    write(&f.root().join(".store"), "real", "edited");
+    f.wait_told(1);
+    assert_eq!(f.list(), [named("real", "edited")]);
 }
 
 #[test]
@@ -257,6 +273,7 @@ fn catalog_bench() {
         text.push_str(&"line of a longer skill body\n".repeat(400));
         fs::write(path, text).unwrap();
     }
+    // discipline-allow: test-fixed-sleep the kernel sets a file's change time, so it has to pass
     std::thread::sleep(Duration::from_millis(2100));
     let time = |skills: &dyn Fn() -> usize| {
         let mut took: Vec<Duration> = (0..30)

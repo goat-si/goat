@@ -395,6 +395,126 @@ fn a_file_that_never_answers_is_given_up() {
 }
 
 #[test]
+fn a_worker_that_cannot_start_puts_the_document_off_and_costs_no_attempt() {
+    let f = open();
+    let id = ThreadId::from("later");
+    f.store.create(&id, base_created("Quiet title")).unwrap();
+    let file = attachment(&f.store, &id, "a.pdf", b"a");
+    f.store
+        .append(
+            &id,
+            vec![accepted("in-1", "", vec![file]), delivered_input("in-1")],
+        )
+        .unwrap();
+    assert!(f.index.wait_indexed(std::time::Duration::from_secs(10)));
+    assert_eq!(f.index.step_without_worker(&f.store), (true, 0));
+    assert_eq!(f.index.document_states("later")[0].1, 1, "still to read");
+}
+
+#[test]
+fn a_file_named_in_a_queued_message_has_the_time_of_the_message() {
+    let f = open();
+    let id = ThreadId::from("time");
+    f.store.create(&id, base_created("Quiet title")).unwrap();
+    f.store
+        .append(&id, vec![accepted("in-1", "see notes.pdf", vec![])])
+        .unwrap();
+    let accepted_at = f
+        .store
+        .read_after(&id, 0)
+        .unwrap()
+        .last()
+        .unwrap()
+        .at
+        .clone();
+    f.store.append(&id, vec![delivered_input("in-1")]).unwrap();
+    assert!(f.index.wait_indexed(std::time::Duration::from_secs(10)));
+    let at = || -> String {
+        lock(&f.index.write)
+            .query_row("SELECT created_at FROM documents", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(at(), accepted_at);
+    f.index.rebuild(f.store.inner().as_ref()).unwrap();
+    assert_eq!(at(), accepted_at, "also from the log");
+}
+
+#[test]
+fn documents_of_a_thread_an_older_build_purged_are_removed() {
+    let f = open();
+    let id = ThreadId::from("purged");
+    f.store.create(&id, base_created("Quiet title")).unwrap();
+    f.store
+        .append(
+            &id,
+            vec![
+                accepted("in-1", "see notes.pdf", vec![]),
+                delivered_input("in-1"),
+            ],
+        )
+        .unwrap();
+    assert!(f.index.wait_indexed(std::time::Duration::from_secs(10)));
+    read_with(&f.index, "oldsecret");
+    f.index.catch_up(f.store.inner().as_ref()).unwrap();
+    assert_eq!(f.index.document_pieces(), 1, "a normal start keeps them");
+    // An older build gives the thread its new epoch and leaves the tables it does not know.
+    lock(&f.index.write)
+        .execute("UPDATE threads SET epoch = 'after-purge'", [])
+        .unwrap();
+    super::queue::remove_orphans(&lock(&f.index.write)).unwrap();
+    assert_eq!(f.index.document_pieces(), 0);
+}
+
+#[test]
+fn a_document_query_without_time_costs_no_message_match() {
+    let f = open();
+    let id = ThreadId::from("slow");
+    f.store.create(&id, base_created("Quiet title")).unwrap();
+    f.store
+        .append(
+            &id,
+            vec![
+                accepted("in-1", "the walrus note", vec![]),
+                delivered_input("in-1"),
+            ],
+        )
+        .unwrap();
+    assert!(f.index.wait_indexed(std::time::Duration::from_secs(10)));
+    {
+        let mut conn = lock(&f.index.write);
+        let tx = conn.transaction().unwrap();
+        for n in 0..3000 {
+            tx.execute(
+                "INSERT INTO document_text (rowid, document, thread_id, message_id, run_id, role,
+                   created_at, name, text) VALUES (?1, 1, 'slow', 'm', '', 'user',
+                   '2099-01-01T00:00:00Z', 'w.pdf', 'walrus')",
+                [i64::MAX - 5000 + n],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO document_search (rowid, text) VALUES (?1, 'walrus')",
+                [i64::MAX - 5000 + n],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    // Interrupted at its first step.
+    crate::search::query::NO_TIME_FOR_DOCUMENTS.set(true);
+    let found = f.index.search(&SearchRequest {
+        query: "walrus".into(),
+        limit: 50,
+        context: 1,
+        ..SearchRequest::default()
+    });
+    crate::search::query::NO_TIME_FOR_DOCUMENTS.set(false);
+    let found = found.unwrap();
+    assert!(found.truncated);
+    assert_eq!(found.matches[0].message_id.as_deref(), Some("in-1"));
+    assert!(found.matches[0].context.is_some());
+}
+
+#[test]
 fn documents_do_not_use_up_the_limits_of_messages() {
     let f = open();
     let old = ThreadId::from("old");
@@ -482,16 +602,20 @@ fn an_index_from_before_documents_queues_them_once() {
         )
         .unwrap();
     assert_eq!(marked, 1);
+    let left: i64 = lock(&index.write)
+        .query_row("SELECT count(*) FROM document_threads", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(left, 0);
 }
 
 #[test]
 fn a_wake_before_a_wait_is_not_lost_and_a_stop_ends_it() {
     let documents = Arc::new(Documents::default());
     documents.wake();
-    documents.wait(None);
+    documents.wait_for_work(None);
     let waiter = {
         let documents = documents.clone();
-        std::thread::spawn(move || documents.wait(None))
+        std::thread::spawn(move || documents.wait_for_work(None))
     };
     documents.stop();
     waiter.join().unwrap();

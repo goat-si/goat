@@ -7,6 +7,7 @@ impl Providers {
     /// Lists the host's skills again for every row that has them, the machine's and those of each
     /// folder a client looked at, and publishes the rows when one changed.
     pub async fn reload_host_skills(&self, host: &dyn ProvidersHost) {
+        let _one = self.host_skills_reload.lock().await;
         // (instance, driver, folder); no folder for the machine's own list.
         let wanted: Vec<(String, String, Option<String>)> = {
             let state = self.state.lock().unwrap_or_else(|p| p.into_inner());

@@ -539,6 +539,7 @@ fn write_row(
     old_meta_seq: Option<u64>,
 ) -> SearchResult<()> {
     let id = card.id.as_str();
+    documents::queue::set_epoch(conn, id, card.epoch.as_str())?;
     if old_meta_seq.is_some_and(|seq| seq > card.applied_seq) {
         conn.execute(
             "UPDATE threads SET indexed_seq = max(indexed_seq, ?2), missing_to = ?3
@@ -1614,24 +1615,26 @@ fn apply_ops(tx: &Transaction<'_>, thread: &str, at: &str, ops: &[Op]) -> Search
                 documents::queue::cancel(tx, thread, id)?;
             }
             Op::Deliver { id, text } => {
-                let row: Option<(i64, String, bool)> = tx
+                let row: Option<(i64, String, bool, String)> = tx
                     .query_row(
-                        "SELECT rowid, text, indexed FROM messages WHERE thread_id = ?1
+                        "SELECT rowid, text, indexed, created_at FROM messages WHERE thread_id = ?1
                            AND message_id = ?2 AND run_id = ''",
                         params![thread, id],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                     )
                     .optional()?;
                 documents::queue::deliver(tx, thread, id)?;
                 let named = match &row {
-                    Some((_, _, true)) => Vec::new(),
-                    Some((_, pending, false)) => named(pending),
+                    Some((_, _, true, _)) => Vec::new(),
+                    Some((_, pending, false, _)) => named(pending),
                     None => text.as_deref().map(named).unwrap_or_default(),
                 };
-                enqueue(tx, thread, id, "", "user", at, &named, true)?;
+                // With the time of its message, which is when the input was accepted.
+                let sent = row.as_ref().map_or(at, |(_, _, _, sent)| sent);
+                enqueue(tx, thread, id, "", "user", sent, &named, true)?;
                 match row {
-                    Some((_, _, true)) => {}
-                    Some((rowid, pending, false)) => {
+                    Some((_, _, true, _)) => {}
+                    Some((rowid, pending, false, _)) => {
                         if is_message_text(&pending) {
                             tx.execute(
                                 "INSERT INTO message_search (rowid, text) VALUES (?1, ?2)",

@@ -140,6 +140,7 @@ async fn the_same_snapshot_again_writes_no_file() {
     );
 
     // Built anew: a page without a stamp of its own gets the time of the build.
+    // discipline-allow: test-fixed-sleep the clock has to move on for a new stamp
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     let second = snapshot(&a).await;
     b.receive(&second).await;
@@ -260,6 +261,7 @@ async fn an_interrupted_snapshot_is_finished_by_the_next_one() {
             .modified()
     };
     let before = index().unwrap();
+    // discipline-allow: test-fixed-sleep the clock has to move on for a new stamp
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     b.receive_chunk(&chunk, true).await;
     assert!(b.read(REL_PATH).contains("\"rebuildOwed\":false"));
@@ -361,6 +363,7 @@ async fn a_page_without_a_stamp_keeps_taking_the_newer_one() {
     a.write("projects/plain.md", "# Plain\n");
     let b = Device::open("dev-b");
     b.receive(&snapshot(&a).await).await;
+    // discipline-allow: test-fixed-sleep the clock has to move on for a new stamp
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     let chunks = snapshot(&a).await;
     b.receive(&chunks).await;

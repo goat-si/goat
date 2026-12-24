@@ -105,10 +105,12 @@ struct Place {
     /// The root's real folder, and its name in its parent's real folder (another path when the root
     /// is a link).
     paths: Vec<PathBuf>,
+    /// Where its skill folders really are, when that is elsewhere inside the root.
+    folders: Vec<PathBuf>,
 }
 
 impl Place {
-    fn of(key: &RootKey) -> Self {
+    fn of(key: &RootKey, catalog: &Catalog) -> Self {
         let mut paths: Vec<PathBuf> = key.real().into_iter().collect();
         if let Some(parent) = parent_of(key)
             && let Some(name) = key.path.file_name()
@@ -118,22 +120,35 @@ impl Place {
                 paths.push(entry);
             }
         }
+        let folders = key.real().map_or_else(Vec::new, |root| {
+            let folders = catalog.folders(key);
+            folders
+                .iter()
+                .filter_map(|folder| real_inside(folder, &root))
+                .filter(|real| real.parent() != Some(root.as_path()))
+                .collect()
+        });
         Self {
             key: key.clone(),
             paths,
+            folders,
         }
     }
 
     /// Whether a change at `path` can change the skills of this root: the root itself, a folder in
     /// it, or a folder's SKILL.md.
     fn touched_by(&self, path: &Path) -> bool {
+        let skill_file = |rest: &Path| rest.as_os_str().is_empty() || rest == "SKILL.md";
         self.paths.iter().any(|root| {
             path.strip_prefix(root).is_ok_and(|rest| {
                 let mut parts = rest.components();
-                let (_, second, third) = (parts.next(), parts.next(), parts.next());
-                third.is_none() && second.is_none_or(|name| name.as_os_str() == "SKILL.md")
+                parts.next();
+                skill_file(parts.as_path())
             })
-        })
+        }) || self
+            .folders
+            .iter()
+            .any(|folder| path.strip_prefix(folder).is_ok_and(skill_file))
     }
 }
 
@@ -313,7 +328,8 @@ fn follow(
             }
         }
     }
-    *places.write().unwrap_or_else(|p| p.into_inner()) = keys.iter().map(Place::of).collect();
+    *places.write().unwrap_or_else(|p| p.into_inner()) =
+        keys.iter().map(|key| Place::of(key, catalog)).collect();
     let gone: Vec<PathBuf> = watched.difference(&wanted).cloned().collect();
     let new: Vec<PathBuf> = wanted.difference(watched).cloned().collect();
     if gone.is_empty() && new.is_empty() {
@@ -337,6 +353,10 @@ fn follow(
     }
     if let Err(why) = set.commit() {
         tracing::debug!(%why, "skill folders are not watched");
+        // Tried again at the next change of the set.
+        for path in added.drain(..) {
+            watched.remove(&path);
+        }
     }
     added
 }
