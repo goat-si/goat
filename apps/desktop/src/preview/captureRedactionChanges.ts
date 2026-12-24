@@ -80,7 +80,11 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
     for (const item of run) changed.texts.push({ ...item, index: changed.texts.length, groupId: group });
   };
   const noteField = (element: Element): void => {
-    if (!decided) { judged = false; return; }
+    if (!decided) {
+      // Main is deciding about the field as it was. No label makes one of these a field for secrets.
+      if (!valueIsNoted(element)) judged = false;
+      return;
+    }
     if (!shownElements.has(element)) return;
     const field = page.describeField(element, changed.fields.length);
     if (noteOnce(JSON.stringify({ ...field, index: 0 }))) changed.fields.push(field);

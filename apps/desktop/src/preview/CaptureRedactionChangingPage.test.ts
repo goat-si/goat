@@ -66,6 +66,7 @@ const PUBLIC: ReadonlyArray<Case> = [
   { name: "a button that counts down", html: "<input id=e type=submit name=go value='Join (3)'>", change: ["e.value = 'Join (2)'", "e.value = 'Join (1)'"] },
   { name: "a web component that is added", html: "<main id=m></main>", change: ["const c = document.createElement('div'); c.attachShadow({ mode: 'open' }).innerHTML = '<p>New</p>'; m.append(c)"] },
   { name: "a slider that moves while the capture is set up", html: "<input id=r type=range name=limit min=1 max=10 value=1><p id=t>1</p>", beforeDecision: "r.value = 4", change: ["r.value = 5; t.textContent = '5'"] },
+  { name: "the label of a slider that changes while the capture is set up", html: "<label>Agents <output id=o>1</output><input type=range name=limit min=1 max=10 value=1></label>", beforeDecision: "o.textContent = '4'", change: ["o.textContent = '5'"] },
   { name: "text that ticks after the page was read", html: "<p id=t>1</p>", beforeDecision: "t.textContent = '2'", change: ["t.textContent = '3'"] },
   { name: "a moving page with a harmless iframe", html: SPIN + "<iframe srcdoc='<p>map</p>'></iframe><div id=b>box</div>", change: ["b.style.marginLeft = '200px'", "b.style.marginLeft = '400px'"] },
 ];
