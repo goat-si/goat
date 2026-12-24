@@ -5,6 +5,7 @@
 // click-to-reveal file chips), live mid-turn mutation tracking so DiffPanel refreshes as edits land mid-turn, and
 // one-click checkpoint rollback + undo safety for ready turn checkpoints.
 import { ThreadId, type RunId } from "@goat2/contracts";
+import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { findThreadCard } from "../host/threadIdentity.ts";
 import { scopedThreadKey, scopeThreadRef } from "@goat2/client/scoped-refs";
 import { isTestChangedFile } from "./changedFileKind";
@@ -345,7 +346,7 @@ export function V1ChangesSurface({ threadId, cwd, panelCwd, visible }: { threadI
   const thread = useThread(threadId);
   const view = useThreadView(threadId);
   const card = useSyncExternalStore(
-    client.subscribe,
+    cardsSubscribeOf(client),
     () => findThreadCard(client.getSnapshot().state.cards, threadId),
   );
   const defaultSelection = resolveDefaultDiffSelection(card);

@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import type { GitStatusResult } from "@goat2/contracts-rs";
+import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import type { HostClient, WorkspaceFileScope } from "../host/client.ts";
 import { findThreadCard, threadKeyParts } from "../host/threadIdentity.ts";
 
@@ -61,12 +62,12 @@ const NO_HOST_SUBSCRIBE = () => () => {};
 /** The machine a thread's workspace is on, from the host snapshot: subscribed, so it follows the thread's card. */
 export function useScopeMachine(client: HostClient | null, threadId: string | null) {
   const scopeMachine = useSyncExternalStore(
-    client?.subscribe ?? NO_HOST_SUBSCRIBE,
+    client ? cardsSubscribeOf(client) : NO_HOST_SUBSCRIBE,
     () => client && threadId ? findThreadCard(client.getSnapshot().state.cards, threadId)?.machine : undefined,
     () => undefined,
   );
   const remoteNodeId = useSyncExternalStore(
-    client?.subscribe ?? NO_HOST_SUBSCRIBE,
+    client ? cardsSubscribeOf(client) : NO_HOST_SUBSCRIBE,
     () => resolveScopeMachineNodeId(client, threadId).machineNodeId,
     () => undefined,
   );

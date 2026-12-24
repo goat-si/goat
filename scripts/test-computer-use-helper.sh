@@ -24,6 +24,7 @@ checks=(
   "DisplayLayoutGuard.swift:DisplayLayoutGuardTests.swift"
   "AXWatchdog.swift:AXWatchdogTests.swift"
   "WindowTextFinder.swift:WindowTextFinderTests.swift"
+  "WindowPlacement.swift:WindowPlacementTests.swift"
 )
 failed=0
 for pair in "${checks[@]}"; do

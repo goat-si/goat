@@ -70,6 +70,14 @@ pub enum LiveUpdate {
 
 pub type LiveResult<T> = Result<T, LiveV2Code>;
 
+/// A person's answer to one approval request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LiveDecision {
+    Decline,
+    /// The digest of the payload that was on screen. The port refuses an approval that names none.
+    Approve(Option<LiveV2Id>),
+}
+
 /// Producers must stop on receiver drop. On revocation invalidate the binding,
 /// close the sender and discard queued data before forwarding any more events.
 pub struct LiveSubscription {
@@ -149,7 +157,7 @@ pub trait LiveActionPort: Send + Sync {
         scope: &LiveScope,
         event: &LiveV2Id,
         request: &LiveV2Id,
-        approve: bool,
+        decision: LiveDecision,
     ) -> LiveResult<LiveV2Work>;
     async fn cancel(
         &self,

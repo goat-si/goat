@@ -175,7 +175,7 @@ class Beta17BootPerfHapticsTest {
     // ---- B18-PERF-02: L1 Hot-Shell Cold-Start Snapshot ----
 
     @Test
-    fun b18_perf02_hotShellSnapshotCapsTop60RootCardsPrioritizesCompactsAndHandlesCorruption() {
+    fun b18_perf02_hotShellSnapshotCapsTop200RootCardsPrioritizesCompactsAndHandlesCorruption() {
         val nowMs = 1_770_000_500_000L
         val hosts = (0 until 35).map { idx ->
             HostConnectionSummary(
@@ -189,9 +189,9 @@ class Beta17BootPerfHapticsTest {
             )
         }
         val threads = buildList {
-            // 70 ordinary root threads
-            repeat(70) { i ->
-                add(sampleThread(id = "idle-$i", updatedEpochMs = nowMs - (100 - i) * 1_000L))
+            // 210 ordinary root threads
+            repeat(210) { i ->
+                add(sampleThread(id = "idle-$i", updatedEpochMs = nowMs - (300 - i) * 1_000L))
             }
             // 1 pinned (old timestamp, still must rank #1)
             add(sampleThread(id = "pinned-old", updatedEpochMs = nowMs - 999_000L, isPinned = true))

@@ -239,7 +239,10 @@ impl EngineFactory for CodexEngineFactory {
             .as_ref()
             .map(HomeLayout::launch_args)
             .unwrap_or_default();
-        args.extend(config_overrides(&options.extra_args));
+        args.extend(config_overrides(&crate::launch_control::config_form(
+            &options.extra_args,
+            Path::new(&engine.cwd),
+        )));
         args.extend(crate::runtime::terminal_overrides(
             engine.runtime_mode.clone(),
         ));
@@ -509,7 +512,10 @@ pub(crate) fn base_launch(
     if let Some(layout) = layout {
         launch.args.extend(layout.launch_args());
     }
-    launch.args.extend(options.extra_args.iter().cloned());
+    launch.args.extend(crate::launch_control::config_form(
+        &options.extra_args,
+        &cwd,
+    ));
     launch.cwd = Some(cwd);
     launch.kill_grace = options.kill_grace;
     // v1 codexAppServerEnvironment: the originator first, the supplied environment may override.

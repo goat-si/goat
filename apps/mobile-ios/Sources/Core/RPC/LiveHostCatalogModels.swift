@@ -143,6 +143,11 @@ struct LiveThreadCardFoldMetadata: Sendable, Equatable {
         from obj: [String: Any],
         catalog: LiveHostCatalogStore
     ) -> LiveThreadCardFoldMetadata {
+        parse(from: obj) { catalog.transportEnvironmentID(forLocalNodeID: $0) ?? $0 }
+    }
+
+    /// `environmentID` gives the name the phone uses for a machine.
+    static func parse(from obj: [String: Any], environmentID: (_ nodeID: String) -> String) -> LiveThreadCardFoldMetadata {
         let parentObj = obj["parent"] as? [String: Any]
         let parentThreadID = LiveHostCatalogStore.nonEmpty(parentObj?["threadId"])
 
@@ -151,7 +156,7 @@ struct LiveThreadCardFoldMetadata: Sendable, Equatable {
            let threadID = LiveHostCatalogStore.nonEmpty(launchedByObj["threadId"]) {
             let kind = LiveHostCatalogStore.nonEmpty(launchedByObj["kind"]) ?? "launch"
             let rawEnvID = LiveHostCatalogStore.nonEmpty(launchedByObj["environmentId"])
-            let resolvedEnvID = rawEnvID.map { catalog.transportEnvironmentID(forLocalNodeID: $0) ?? $0 }
+            let resolvedEnvID = rawEnvID.map(environmentID)
             let via = LiveHostCatalogStore.nonEmpty(launchedByObj["via"])
             let workKind = LiveHostCatalogStore.nonEmpty(launchedByObj["workKind"])
             launchOrigin = ThreadLaunchOrigin(

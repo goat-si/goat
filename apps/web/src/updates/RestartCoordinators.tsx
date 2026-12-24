@@ -14,10 +14,12 @@ import {
   AlertDialogPopup,
   AlertDialogTitle,
 } from "../components/ui/alert-dialog";
+import { visibleInterval } from "../lib/visibleInterval.ts";
 import { ChevronRightIcon } from "../components/solar";
 import { Button } from "../components/ui/button";
 import { BootBelow, BootStage } from "../shell/BootScreen.tsx";
 import { toastManager } from "../components/ui/toast";
+import { UpdateReadyBanner } from "./UpdateReadyBanner.tsx";
 
 const BANNER_CLICK_GUARD_MS = 500;
 const OVERLAY_ELAPSED_REVEAL_S = 5;
@@ -210,7 +212,7 @@ export function RestartProgressOverlay({
       setElapsedSeconds(Math.max(0, Math.floor((nowMs() - startedAtMs) / 1000)));
     };
     tick();
-    const timer = window.setInterval(tick, 1000);
+    const stopTicking = visibleInterval(tick, 1000);
     const onKeyDown = (event: KeyboardEvent) => {
       containTab(event);
       if (event.key === "Escape" && canCancel) {
@@ -220,7 +222,7 @@ export function RestartProgressOverlay({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => {
-      window.clearInterval(timer);
+      stopTicking();
       window.removeEventListener("keydown", onKeyDown);
     };
   }, [active, startedAtMs, canCancel, desktop, nowMs]);
@@ -395,7 +397,7 @@ export function UpdateRecoveryBanner({
         ? `failed:${state?.notAppliedVersion ?? state?.lastInstallFailure?.version ?? ""}`
         : null;
 
-  if (bannerKey === null || dismissedKey === bannerKey || state === null) return null;
+  if (bannerKey === null || dismissedKey === bannerKey || state === null) return <UpdateReadyBanner desktop={desktop} nowMs={nowMs} />;
 
   return (
     <UpdateRecoveryBannerContent

@@ -112,7 +112,7 @@ extension LiveGoatCoreClient {
                 lock.withLock { perfShellCardsQueryCount &+= 1 }
                 cards = (try? bridge.queryShellCards(environmentID: nil, limit: 200)) ?? []
             } else { cards = [] }
-            baseThreads = cards.map { LiveGoatCoreClientProjections.projectThreadSummary(from: $0, machineNameLookup: machineDisplayName(for:)) }
+            baseThreads = savedThreads(cards)
         }
         let threads = mergeHotShellRemainder(base: baseThreads, hotShell: hotShell, caughtUpEnvs: caughtUpEnvs)
         let inbox = frames.liveInboxItems()

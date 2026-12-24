@@ -74,6 +74,14 @@ export function buildUnifiedDockQueue(dock: Goat2DockRequests): ReadonlyArray<Do
   ];
 }
 
+/** One line that says what a request is about. */
+export function dockQueueSummary(entry: DockQueueEntry): string {
+  if (entry.kind === "approval") return entry.item.detail ?? entry.item.reason ?? "";
+  if (entry.kind === "permission") return entry.item.missingPermissions ?? entry.item.detail ?? "";
+  if (entry.kind === "resume") return entry.item.summary;
+  return entry.item.questions[0]?.question.split("\n")[0] ?? "";
+}
+
 export function openDefaultComputerUseSettings(
   missingPermissions?: string | null,
   onNavigateSettings?: () => void,
@@ -119,13 +127,13 @@ type Translate = (key: WebTranslationKey, vars?: Readonly<Record<string, string 
 const PAGER_BTN_CLASS =
   "inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40";
 
-const UTILITY_BTN_CLASS =
+export const UTILITY_BTN_CLASS =
   "inline-flex h-6 shrink-0 cursor-pointer items-center rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40";
 
 // Every request starts 10px below the line above it, alone or in the open list. Approval and Computer Use bodies bring no
 // space of their own, the other bodies do.
-const BARE_KINDS: ReadonlySet<DockQueueKind> = new Set(["permission", "resume", "approval"]);
-const QUESTION_KINDS: ReadonlySet<DockQueueKind> = new Set(["decision", "resend", "question", "request"]);
+export const BARE_KINDS: ReadonlySet<DockQueueKind> = new Set(["permission", "resume", "approval"]);
+export const QUESTION_KINDS: ReadonlySet<DockQueueKind> = new Set(["decision", "resend", "question", "request"]);
 
 /** The code cell under an approval brings its own space below, and a question brings 4px of the 10px below. */
 function expandedItemPadding(kind: DockQueueKind): string | undefined {
@@ -264,10 +272,12 @@ export interface DockDeferredCapProps {
   readonly count: number;
   readonly activeTypeLabel: string;
   readonly onReview: () => void;
+  /** Says that a request arrived while the dock was folded. */
+  readonly mark?: ReactNode;
   readonly t: Translate;
 }
 
-export function DockDeferredCap({ count, activeTypeLabel, onReview, t }: DockDeferredCapProps) {
+export function DockDeferredCap({ count, activeTypeLabel, onReview, mark, t }: DockDeferredCapProps) {
   const label =
     count > 1
       ? t("dock.defer.capMany", { count, type: activeTypeLabel })
@@ -278,11 +288,13 @@ export function DockDeferredCap({ count, activeTypeLabel, onReview, t }: DockDef
       className="flex h-8 w-full min-w-0 items-center justify-between gap-2 px-3 text-xs text-muted-foreground"
     >
       <span className="flex min-w-0 items-center gap-2 truncate">
-        <span
-          aria-hidden="true"
-          className="size-1.5 shrink-0 rounded-full"
-          style={{ backgroundColor: "var(--signal-needs)" }}
-        />
+        {mark ?? (
+          <span
+            aria-hidden="true"
+            className="size-1.5 shrink-0 rounded-full"
+            style={{ backgroundColor: "var(--signal-needs)" }}
+          />
+        )}
         <span className="truncate font-medium text-foreground/90">{label}</span>
       </span>
       <button

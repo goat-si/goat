@@ -365,6 +365,15 @@ pub struct LiveV2WorkLink {
     pub label: String,
 }
 
+/// The exact payload an approval of a job runs, and the digest a decision names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LiveV2Approval {
+    pub action: String,
+    pub text: String,
+    pub digest: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LiveV2Work {
@@ -381,6 +390,8 @@ pub struct LiveV2Work {
     pub links: Vec<LiveV2WorkLink>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<LiveV2Approval>,
     #[serde(default)]
     pub actions: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -438,6 +438,8 @@ fn cli_selftest_exits_zero_and_reports_all_hardening_checks() {
     assert_eq!(report["ok"], true, "{report}");
     assert_eq!(report["stackBytes"], 256 * 1024, "{report}");
     assert_eq!(report["syncCpuSliceMs"], 60, "{report}");
+    let isolated = if cfg!(windows) { "host_only" } else { "pass" };
+    assert_eq!(report["checks"]["isolation"], isolated, "{report}");
     assert_eq!(report["checks"]["stackOverflow"], "pass", "{report}");
     assert_eq!(report["checks"]["cpuSliceInterrupt"], "pass", "{report}");
     assert_eq!(

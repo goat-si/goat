@@ -33,6 +33,26 @@ pub fn established_reconnect_delay(random: f64) -> Duration {
     Duration::from_millis((min_ms + span_ms * r).round() as u64)
 }
 
+/// The longest wait before dialing a machine again whose links open but do not last.
+const SHORT_DROP_MAX: Duration = Duration::from_secs(15);
+
+/// The wait after a link that opened and then dropped, when `drops` links in a row did not last.
+/// The first waits like every dropped link; the next ones wait between half and all of 4, 8 and then
+/// [SHORT_DROP_MAX] seconds. The cap is low because such a machine is reachable and may work for a
+/// while each time.
+pub(crate) fn short_drop_delay(drops: u32, random: f64) -> Duration {
+    if drops <= 1 {
+        return established_reconnect_delay(random);
+    }
+    let ceiling = SHORT_DROP_MAX.min(RETRY_BASE * 2u32.pow(drops.min(5)));
+    let r = if random.is_nan() {
+        0.0
+    } else {
+        random.clamp(0.0, 1.0)
+    };
+    ceiling.mul_f64(0.5 + 0.5 * r)
+}
+
 /// v1 retryDelayMs for a remote host (loopbackHost.ts:66-85): failure n waits between half and all of
 /// min(5 min, 1 s x 2^(n+1)), placed by `random` (0..=1, clamped; NaN counts as 0). The first retry of a
 /// connection that was established waits 125-250 ms.

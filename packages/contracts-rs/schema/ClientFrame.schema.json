@@ -615,6 +615,28 @@
         }
       ]
     },
+    "AutomaticUpdateWindow": {
+      "description": "Minutes of the day in the machine's own local time. The end is not part of it, and one before\nthe start is on the next day.",
+      "properties": {
+        "endMinute": {
+          "format": "uint16",
+          "maximum": 1439,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "startMinute": {
+          "format": "uint16",
+          "maximum": 1439,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "startMinute",
+        "endMinute"
+      ],
+      "type": "object"
+    },
     "BackgroundOpacity": {
       "description": "`backgroundImage.opacity`: 0 to 1.",
       "format": "double",
@@ -11262,6 +11284,27 @@
       ],
       "type": "string"
     },
+    "ThreadCleanupTarget": {
+      "additionalProperties": false,
+      "description": "A thread to delete, as the preview showed it.",
+      "properties": {
+        "seq": {
+          "description": "The preview's [ThreadCleanupItem::seq]. A thread that changed since is kept.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "seq"
+      ],
+      "type": "object"
+    },
     "ThreadCursor": {
       "description": "Position in one thread's `goat.jsonl`.",
       "properties": {
@@ -11765,6 +11808,20 @@
           "required": [
             "type",
             "worktreePath"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A new managed worktree with the folder's `HEAD` and uncommitted changes, for threads that\nread or verify: what they write in their folder never reaches the source checkout.",
+          "properties": {
+            "type": {
+              "const": "snapshot",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
           ],
           "type": "object"
         }
@@ -13666,6 +13723,17 @@
         "automaticServerUpdates": {
           "description": "Sets [crate::HostSettings::automatic_server_updates]. Absent leaves it; null is invalid.\nA person's setting: this frame is the only way to change it.",
           "type": "boolean"
+        },
+        "automaticUpdateWindow": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AutomaticUpdateWindow"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Sets [crate::HostSettings::automatic_update_window]. Absent leaves it; null waits for idle again.\nA person's setting: this frame is the only way to change it."
         },
         "blockedBrowserHosts": {
           "description": "Replaces [crate::HostSettings::blocked_browser_hosts] (whole list). Absent leaves it; null or an\nentry that is not a host name refuses the update. A person's setting.",
@@ -22133,6 +22201,57 @@
         "clientRequestId",
         "threadId",
         "sourceNodeId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Lists what is below a thread, or deletes the finished threads named in `threads`; result is\nthreadCleanup. `threadId` itself is never deleted. Without `threads` nothing changes.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cursor": {
+          "$ref": "#/$defs/ThreadId",
+          "description": "The last answer's nextCursor. Only without `threads`."
+        },
+        "includeUnsaved": {
+          "description": "The person chose to delete threads whose folder holds unsaved work too.",
+          "type": "boolean"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "The threads' machine when they run on another one."
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "threads": {
+          "description": "Delete exactly these, 1 to 50, each only while it is as the preview showed it.",
+          "items": {
+            "$ref": "#/$defs/ThreadCleanupTarget"
+          },
+          "maxItems": 50,
+          "minItems": 1,
+          "type": "array"
+        },
+        "type": {
+          "const": "delete_finished_threads",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId"
       ],
       "type": "object"
     },

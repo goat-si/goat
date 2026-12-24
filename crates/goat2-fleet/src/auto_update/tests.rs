@@ -17,6 +17,7 @@ fn plan_round(
         role,
         home,
         children_busy: Some(0),
+        interrupt: false,
     };
     super::plan_round(switches, &context, candidates, memory, now_ms)
 }
@@ -299,6 +300,7 @@ fn a_home_restarts_opencodex_only_while_every_child_is_idle() {
         role: Some(Role::Home),
         home: None,
         children_busy,
+        interrupt: false,
     };
     for children_busy in [Some(2), None] {
         let plan = super::plan_round(ON, &home(children_busy), &rows, &memory, 0);
@@ -320,6 +322,7 @@ fn a_machine_with_opencodex_but_no_readable_role_still_updates_its_server() {
         role: None,
         home: None,
         children_busy: Some(0),
+        interrupt: false,
     };
     let unknown = super::plan_round(ON, &context, &rows, &Memory::default(), 0);
     // The server follows this machine's own switch whatever its OpenCodex role.
@@ -479,4 +482,100 @@ fn a_target_given_up_at_once_is_held_until_a_newer_release() {
         later,
     );
     assert_eq!(ids(&plan), ["local:cursor"]);
+}
+
+/// #7237: inside the update window its owner opted into, a machine that is never idle updates too.
+#[test]
+fn inside_the_update_window_running_work_no_longer_holds_updates() {
+    let rows = [
+        candidate("local:codex", ItemKind::ProviderCli, "0.172.0", "0.174.0"),
+        candidate("local:server", ItemKind::Server, "0.4.0", "0.5.0"),
+    ];
+    let memory = Memory::default();
+    let mut context = Context {
+        busy_threads: Some(3),
+        children_busy: Some(0),
+        ..Context::default()
+    };
+    let outside = super::plan_round(ON, &context, &rows, &memory, 0);
+    assert_eq!(outside.wait, Some(Wait::Busy { threads: 3 }));
+
+    context.interrupt = true;
+    let inside = super::plan_round(ON, &context, &rows, &memory, 0);
+    assert_eq!(inside.wait, None);
+    assert_eq!(ids(&inside), ["local:codex", "local:server"]);
+
+    // Activity that cannot be read is no permission to stop work nobody can name.
+    context.busy_threads = None;
+    let unknown = super::plan_round(ON, &context, &rows, &memory, 0);
+    assert_eq!(unknown.wait, Some(Wait::ActivityUnknown));
+    assert!(unknown.apply.is_empty());
+}
+
+/// A bad release must not stop work again and again. A failure that stopped nothing (an npm timeout) is retried.
+#[test]
+fn a_target_that_stopped_work_once_never_does_it_again() {
+    let rows = [
+        candidate("local:codex", ItemKind::ProviderCli, "0.172.0", "0.174.0"),
+        candidate("local:server", ItemKind::Server, "0.4.0", "0.5.0"),
+    ];
+    let mut memory = Memory::default();
+    memory.failures.insert(target_key(&rows[0]), 1);
+    memory.interrupted.insert(target_key(&rows[1]));
+    let mut context = Context {
+        busy_threads: Some(1),
+        children_busy: Some(0),
+        interrupt: true,
+        ..Context::default()
+    };
+    let plan = super::plan_round(ON, &context, &rows, &memory, 0);
+    assert_eq!(plan.wait, None);
+    assert_eq!(ids(&plan), ["local:codex"]);
+
+    let only_again = super::plan_round(ON, &context, &rows[1..], &memory, 0);
+    assert_eq!(only_again.wait, Some(Wait::Busy { threads: 1 }));
+    assert!(only_again.apply.is_empty());
+
+    context.busy_threads = Some(0);
+    let idle = super::plan_round(ON, &context, &rows[1..], &memory, 0);
+    assert_eq!(ids(&idle), ["local:server"]);
+}
+
+/// Restarting OpenCodex cuts off the threads that run through it, so it waits for them inside the window too.
+#[test]
+fn opencodex_waits_for_running_threads_inside_the_window() {
+    let rows = [
+        candidate(
+            "local:opencodex",
+            ItemKind::OpenCodex,
+            "2.100.12",
+            "2.100.14",
+        ),
+        candidate("local:server", ItemKind::Server, "0.4.0", "0.5.0"),
+    ];
+    let home = HomeView {
+        opencodex_version: Some("2.100.14".into()),
+        ..HomeView::default()
+    };
+    let memory = Memory::default();
+    for role in [Role::Home, Role::Child] {
+        let mut context = Context {
+            busy_threads: Some(3),
+            role: Some(role),
+            home: Some(&home),
+            children_busy: Some(0),
+            interrupt: true,
+        };
+        let both = super::plan_round(ON, &context, &rows, &memory, 0);
+        assert_eq!(ids(&both), ["local:server"]);
+        assert_eq!(both.held, [(rows[0].clone(), Held::WaitingForIdle)]);
+
+        let alone = super::plan_round(ON, &context, &rows[..1], &memory, 0);
+        assert_eq!(alone.wait, Some(Wait::Busy { threads: 3 }));
+        assert!(alone.apply.is_empty());
+
+        context.busy_threads = Some(0);
+        let idle = super::plan_round(ON, &context, &rows, &memory, 0);
+        assert_eq!(ids(&idle), ["local:opencodex", "local:server"]);
+    }
 }

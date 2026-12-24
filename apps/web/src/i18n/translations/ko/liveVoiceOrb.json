@@ -1,7 +1,9 @@
 {
   "liveVoiceOrb.approveElsewhere": "정확한 요청 내용을 아직 여기서 보여줄 수 없어요. 스레드를 열어 확인해 주세요.",
+  "liveVoiceOrb.approveQueue": "지금 하는 작업이 끝나면 보내요",
   "liveVoiceOrb.approveSend": "보내기",
   "liveVoiceOrb.approveSendTitle": "‘{thread}’에 보낼까요?",
+  "liveVoiceOrb.approveSteer": "지금 하는 작업에 바로 반영해요",
   "liveVoiceOrb.callAgain": "다시 통화",
   "liveVoiceOrb.cancelJob": "취소",
   "liveVoiceOrb.cardAccepted": "접수됨",

@@ -574,6 +574,12 @@ jobs:
       - name: Check and lint workspace targets (Clippy)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      # The computer use helper's own Swift checks: its rules, its settle and MCP fixtures, a whole compile and the scan
+      # for private system calls. They need no permissions and no window. Also after a Clippy failure.
+      - name: Test the computer use helper (Swift)
+        if: ${{ !cancelled() }}
+        run: bash scripts/test-computer-use-helper.sh
+
       - name: Run macOS unit tests
         if: ${{ !cancelled() }}
         run: |
@@ -1278,13 +1284,14 @@ jobs:
       # @goat2/client's and @goat2/motion's own suites (no other job runs them), then the Part 3 parity gate: the shared scenarios
       # (@goat2/client/testing/coreParity and embeddedScriptTokens) through the web's own folds, so a change to the client
       # core, the contracts or the web that splits them fails here (~5 s). motionCoreParity pins the @goat2/client/motion
-      # subset to @goat2/motion; the two motion tests are the MotionClock delta and grapheme-safe reveal proofs (PRD Part 5-02 §2.5).
+      # subset to @goat2/motion; the two motion tests are the MotionClock delta and grapheme-safe reveal proofs (PRD Part 5-02 §2.5). motionCss, visibleInterval
+      # and idleWork fail on work that goes on while the page is hidden or at rest, or on every streamed frame.
       - name: Test @goat2/client and web core parity
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
           pnpm --filter @goat2/client test
           pnpm --filter @goat2/motion test
-          pnpm --filter @goat2/web exec vitest run --project unit src/coreParity.test.ts src/timeline/embeddedScriptTokens.test.ts src/motion/motionCoreParity.test.ts src/motion/motionClockDeltas.test.ts src/motion/streamingWordRevealGraphemes.test.tsx
+          pnpm --filter @goat2/web exec vitest run --project unit src/coreParity.test.ts src/timeline/embeddedScriptTokens.test.ts src/motion/motionCoreParity.test.ts src/motion/motionClockDeltas.test.ts src/motion/streamingWordRevealGraphemes.test.tsx src/motion/motionCss.test.ts src/lib/visibleInterval.test.ts src/perf/idleWork.test.tsx
 
       # P14-4b: what the web app parses before its first frame. Builds apps/web and fails on a module the entry must not
       # hold (apps/web/entryIsolation.ts, with its import chain) or on entry and first-frame JS over the budgets in
@@ -2083,6 +2090,12 @@ jobs:
 
       - name: Check and lint workspace targets (Clippy)
         run: cargo clippy --workspace --all-targets --locked --keep-going -- -D warnings
+
+      # The computer use helper's own Swift checks: its rules, its settle and MCP fixtures, a whole compile and the scan
+      # for private system calls. They need no permissions and no window. Also after a Clippy failure.
+      - name: Test the computer use helper (Swift)
+        if: ${{ !cancelled() }}
+        run: bash scripts/test-computer-use-helper.sh
 
       - name: Run macOS unit tests
         if: ${{ !cancelled() }}

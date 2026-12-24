@@ -179,6 +179,7 @@ pub async fn open_peer_rpc(
         supports_remote_decisions: has(crate::peer::MESH_CAP_REMOTE_DECISIONS),
         supports_remote_diagnostics: has(crate::peer::MESH_CAP_REMOTE_DIAGNOSTICS),
         supports_remote_repo_bootstrap: has(crate::peer::MESH_CAP_REMOTE_REPO_BOOTSTRAP),
+        supports_workspace_snapshot: has(crate::peer::MESH_CAP_WORKSPACE_SNAPSHOT),
         supports_remote_list_client_request_id: has(
             crate::peer::MESH_CAP_REMOTE_LIST_CLIENT_REQUEST_ID,
         ),

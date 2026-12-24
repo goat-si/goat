@@ -997,6 +997,94 @@
       "output": "sha256 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 uuid 550e8400-e29b-41d4-a716-446655440000 b64 SGVsbG8gd29ybGQgdGhpcyBpcyBhIG5vcm1hbCBiYXNlNjQgc25pcHBldA=="
     },
     {
+      "input": "commit 14e02aa2709acf407392575350327f7038e75c1f on main",
+      "output": "commit 14e02aa2709acf407392575350327f7038e75c1f on main"
+    },
+    {
+      "input": "{\"path\":\"report.json\",\"sha256\":\"5fb145794ec41f86babdbf09253de7f53ac5502283109486d898af8f0406e4fc\"}",
+      "output": "{\"path\":\"report.json\",\"sha256\":\"5fb145794ec41f86babdbf09253de7f53ac5502283109486d898af8f0406e4fc\"}"
+    },
+    {
+      "input": "sha256:5FB145794EC41F86BABDBF09253DE7F53AC5502283109486D898AF8F0406E4FC",
+      "output": "sha256:5FB145794EC41F86BABDBF09253DE7F53AC5502283109486D898AF8F0406E4FC"
+    },
+    {
+      "input": "blobs/sha256-5fb145794ec41f86babdbf09253de7f53ac5502283109486d898af8f0406e4fc.json",
+      "output": "blobs/sha256-5fb145794ec41f86babdbf09253de7f53ac5502283109486d898af8f0406e4fc.json"
+    },
+    {
+      "input": "integrity 8db37e7adf9c7a34a0c909d9f07ed1003353a2144447944f30033090435509aae4a4ab049f3ed8bd140dda9c963432df and b0c51024aee512998459844268b53ce57ebf57c934858cd9ec88f209bf3fcd39599c011ee52d1d390a71291ff0234786e80c8319f982d4a41dc36cd7b77eb545",
+      "output": "integrity 8db37e7adf9c7a34a0c909d9f07ed1003353a2144447944f30033090435509aae4a4ab049f3ed8bd140dda9c963432df and b0c51024aee512998459844268b53ce57ebf57c934858cd9ec88f209bf3fcd39599c011ee52d1d390a71291ff0234786e80c8319f982d4a41dc36cd7b77eb545"
+    },
+    {
+      "input": "4111111111111111FFFFFFFFFFFFFFFFFFFFFFFF",
+      "output": "[REDACTED]FFFFFFFFFFFFFFFFFFFFFFFF"
+    },
+    {
+      "input": "ffffffffffffffffffffffff4111111111111111",
+      "output": "ffffffffffffffffffffffff[REDACTED]"
+    },
+    {
+      "input": "4761739001010119D22122011143804400000FFF",
+      "output": "[REDACTED]D22122011143804400000FFF"
+    },
+    {
+      "input": "4111111111111111FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+      "output": "[REDACTED]FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
+    },
+    {
+      "input": "ffffffffffffffffffffffffffffffffffffffffffffffff4111111111111111",
+      "output": "ffffffffffffffffffffffffffffffffffffffffffffffff[REDACTED]"
+    },
+    {
+      "input": "4761739001010119D22122011143804400000FFFFFFFFFFFFFFFFFFFFFFFFFFF",
+      "output": "[REDACTED]D22122011143804400000FFFFFFFFFFFFFFFFFFFFFFFFFFF"
+    },
+    {
+      "input": "4111111111111111FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+      "output": "[REDACTED]FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
+    },
+    {
+      "input": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff4111111111111111",
+      "output": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff[REDACTED]"
+    },
+    {
+      "input": "4761739001010119D22122011143804400000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+      "output": "[REDACTED]D22122011143804400000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
+    },
+    {
+      "input": "4111111111111111FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+      "output": "[REDACTED]FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
+    },
+    {
+      "input": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff4111111111111111",
+      "output": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff[REDACTED]"
+    },
+    {
+      "input": "4761739001010119D22122011143804400000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+      "output": "[REDACTED]D22122011143804400000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
+    },
+    {
+      "input": "ab4111111111111111ccccccccccccccccccccccccccccccccccccccccccccc",
+      "output": "ab[REDACTED]ccccccccccccccccccccccccccccccccccccccccccccc"
+    },
+    {
+      "input": "ab4111111111111111ccccccccccccccccccccccccccccccccccccccccccccccc",
+      "output": "ab[REDACTED]ccccccccccccccccccccccccccccccccccccccccccccccc"
+    },
+    {
+      "input": "aB4111111111111111cccccccccccccccccccccccccccccccccccccccccccccc",
+      "output": "aB[REDACTED]cccccccccccccccccccccccccccccccccccccccccccccc"
+    },
+    {
+      "input": "ag4111111111111111cccccccccccccccccccccccccccccccccccccccccccccc",
+      "output": "ag[REDACTED]cccccccccccccccccccccccccccccccccccccccccccccc"
+    },
+    {
+      "input": "ab 4111111111111111 ccccccccccccccccccccccccccccccccccccccccccccc",
+      "output": "ab [REDACTED] ccccccccccccccccccccccccccccccccccccccccccccc"
+    },
+    {
       "input": "curl -H 'x: bearer abcdefgh12345678'",
       "output": "curl -H 'x: bearer [REDACTED]'"
     },

@@ -7,6 +7,7 @@ import { cardProjectLabel } from "@goat2/contracts-rs";
 // - ThreadSidebarArchivedView: archived threads, read from the host in pages while the view is open (archivedThreads.ts),
 //   with title search, click-to-open & Unarchive
 import { useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { useRenderPhase } from "../lib/renderPhase.ts";
 import { unseenArchived, type FleetLiveHeadRow, type MachineThreadCounts, type ProjectCardPager, type ProjectPageState } from "@goat2/client";
 import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
@@ -702,7 +703,7 @@ export function ThreadSidebarArchivedView(props: ThreadSidebarArchivedViewProps)
   };
 
   const hostArchived = useSyncExternalStore(
-    hostClient ? hostClient.subscribe : NOOP_SUBSCRIBE,
+    hostClient ? cardsSubscribeOf(hostClient) : NOOP_SUBSCRIBE,
     readArchivedSnapshot,
     () => EMPTY_ARCHIVED_LIST,
   );

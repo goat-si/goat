@@ -219,3 +219,184 @@ async fn a_launch_into_a_project_is_refused_while_the_projects_cannot_be_read() 
     };
     assert_eq!(error.reason, "projects_unavailable", "{refused:?}");
 }
+
+fn git(cwd: &std::path::Path, args: &[&str]) -> String {
+    let out = goat2_host_testkit::git()
+        .args([
+            "-c",
+            "user.name=GOAT Test",
+            "-c",
+            "user.email=test@goat.invalid",
+        ])
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// A repository with an uncommitted change, and a running thread that works in it.
+async fn caller_in_dirty_repository(t: &T) -> (std::path::PathBuf, Caller) {
+    let root = t._dir.as_ref().unwrap().path().join("repo");
+    std::fs::create_dir_all(&root).unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    std::fs::write(
+        root.join("README.md"),
+        "base
+",
+    )
+    .unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-q", "-m", "init"]);
+    std::fs::write(
+        root.join("README.md"),
+        "in progress
+",
+    )
+    .unwrap();
+    let me = t
+        .host
+        .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
+            context_records: None,
+            interaction_mode: None,
+            attachments: None,
+            machine: None,
+            req_id: "r-snapshot-caller".into(),
+            client_request_id: "snapshot-caller".into(),
+            kind: ThreadKind::User,
+            title: Some("caller".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(selection()),
+            runtime_mode: None,
+            cwd: Some(root.display().to_string()),
+            text: Some("go".into()),
+            mode: None,
+            workspace_strategy: None,
+            project_id: None,
+        })
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    eventually("caller running", || running(t, &me)).await;
+    (root, caller(t, &me).await)
+}
+
+fn instructions(t: &T, id: &ThreadId) -> String {
+    let started: Vec<ThreadId> = t
+        .fake
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            FakeCall::Start { thread_id, .. } => Some(thread_id),
+            _ => None,
+        })
+        .collect();
+    let at = started.iter().position(|s| s == id).expect("started");
+    t.fake.start_instructions()[at]
+        .clone()
+        .and_then(|i| i.append_system_prompt)
+        .unwrap_or_default()
+}
+
+/// A read or verify thread launched with `snapshot` runs in its own copy of the caller's checkout,
+/// uncommitted changes included, and is told so; the caller's checkout stays as it was.
+#[tokio::test]
+async fn a_snapshot_launch_works_in_its_own_copy_of_the_callers_checkout() {
+    let t = setup(manual()).await;
+    let (root, me) = caller_in_dirty_repository(&t).await;
+    let status = git(&root, &["status", "--porcelain"]);
+    let mut args = launch("verify", Some(&root), None);
+    args.workspace_strategy =
+        Some(serde_json::from_value(serde_json::json!({"type": "snapshot"})).unwrap());
+    args.message = Some("Run the tests.".into());
+    let launched = t.host.mcp().thread_launch(&me, args).await;
+    let SurfaceResult::Ok { value, .. } = &launched else {
+        panic!("not launched: {launched:?}")
+    };
+    let id = ThreadId::new(value["threadId"].as_str().unwrap());
+    eventually("snapshot thread running", || running(&t, &id)).await;
+    let card = t.host.store().card(&id).unwrap();
+    let folder = std::path::PathBuf::from(card.resolved_cwd());
+    assert_ne!(folder, root);
+    assert_eq!(
+        std::fs::read_to_string(folder.join("README.md")).unwrap(),
+        "in progress
+"
+    );
+    std::fs::write(
+        folder.join("README.md"),
+        "child edit
+",
+    )
+    .unwrap();
+    std::fs::write(
+        folder.join("new"),
+        "child file
+",
+    )
+    .unwrap();
+    assert_eq!(git(&root, &["status", "--porcelain"]), status);
+    assert_eq!(
+        std::fs::read_to_string(root.join("README.md")).unwrap(),
+        "in progress
+"
+    );
+    let prompt = instructions(&t, &id);
+    assert!(prompt.contains("<workspace_snapshot>"), "{prompt}");
+    assert!(prompt.contains(&root.display().to_string()), "{prompt}");
+    assert!(!prompt.contains("<shared_workspace>"), "{prompt}");
+}
+
+/// A launch into the caller's own checkout still runs there with the caller's mode; its session is
+/// reminded that another thread works in the same files. The caller itself is not.
+#[tokio::test]
+async fn a_launch_into_the_callers_checkout_runs_there_with_a_reminder() {
+    let t = setup(manual()).await;
+    let (root, me) = caller_in_dirty_repository(&t).await;
+    let mut args = launch("shared", Some(&root), None);
+    args.message = Some("Look around.".into());
+    let launched = t.host.mcp().thread_launch(&me, args).await;
+    let SurfaceResult::Ok { value, .. } = &launched else {
+        panic!("not launched: {launched:?}")
+    };
+    let id = ThreadId::new(value["threadId"].as_str().unwrap());
+    eventually("shared thread running", || running(&t, &id)).await;
+    let card = t.host.store().card(&id).unwrap();
+    assert_eq!(card.resolved_cwd(), root.to_string_lossy());
+    assert_eq!(card.engine.runtime_mode.as_str(), "full-access");
+    assert!(instructions(&t, &id).contains("<shared_workspace>"));
+    assert!(!instructions(&t, &me.thread_id).contains("<shared_workspace>"));
+}
+
+#[tokio::test]
+async fn a_snapshot_launch_refuses_scratch_and_a_folder_without_a_repository() {
+    let t = setup(manual()).await;
+    let (root, me) = caller_in_dirty_repository(&t).await;
+    let plain = t._dir.as_ref().unwrap().path().join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    let before = t.host.store().cards().len();
+    for (cwd, scratch, reason) in [
+        (&root, Some(true), "invalid_params"),
+        (&plain, None, "target_required"),
+    ] {
+        let mut args = launch("refused", Some(cwd), None);
+        args.scratch = scratch;
+        args.workspace_strategy =
+            Some(serde_json::from_value(serde_json::json!({"type": "snapshot"})).unwrap());
+        let refused = t.host.mcp().thread_launch(&me, args).await;
+        let SurfaceResult::Error { error } = &refused else {
+            panic!("launched: {refused:?}")
+        };
+        assert_eq!(error.reason, reason, "{refused:?}");
+    }
+    assert_eq!(t.host.store().cards().len(), before);
+}

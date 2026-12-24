@@ -434,6 +434,8 @@ impl EntitlementKeyStore {
         tokio::spawn(async move {
             let mut tick =
                 tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
+            // After a stall (a hung disk, a suspended process) one check is enough.
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             tokio::pin!(stop);
             loop {
                 tokio::select! {

@@ -490,6 +490,11 @@ fn open_media_file(real: &Path) -> std::io::Result<Option<(std::fs::File, std::f
     if std::fs::canonicalize(real)? != real {
         return Ok(None);
     }
+    // The checks above name the path; this one asks the open file where it is.
+    #[cfg(windows)]
+    if !crate::files::search_stream::opened_at(&file, real) {
+        return Ok(None);
+    }
     let after = std::fs::symlink_metadata(real)?;
     if !after.is_file() || !same_file(&info, &after) {
         return Ok(None);
@@ -514,9 +519,11 @@ fn single_link(info: &std::fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
     info.nlink() == 1
 }
-#[cfg(not(unix))]
-fn single_link(_: &std::fs::Metadata) -> bool {
-    true
+/// Windows says it only of the open file; a file that does not say is refused.
+#[cfg(windows)]
+fn single_link(file: &std::fs::File) -> bool {
+    crate::files::search_stream::windows_handle_info(file)
+        .is_ok_and(|info| info.nNumberOfLinks == 1)
 }
 
 /// v1 HtmlRender.ts:498-553 readPageFile. internal is the host's data folder.
@@ -533,7 +540,9 @@ pub fn read_page_file(file_path: &str, internal: Option<&Path>) -> Result<String
     let local = resolve_local_page_path(file_path).ok_or_else(unreadable)?;
     // Check the resolved file, so a link named .html cannot reach another file.
     let real: PathBuf = std::fs::canonicalize(&local).map_err(|_| unreadable())?;
-    let real_text = real.to_string_lossy();
+    // Without the verbatim prefix canonicalize adds on Windows, which reads as a network path; a
+    // share stays one.
+    let real_text = crate::assets::agent_files::strip_verbatim(&real.to_string_lossy());
     if !has_html_extension(&real_text)
         || is_network_path(&real_text)
         || is_internal(&real, internal)
@@ -544,7 +553,11 @@ pub fn read_page_file(file_path: &str, internal: Option<&Path>) -> Result<String
         Ok(Some(opened)) => opened,
         Ok(None) | Err(_) => return Err(unreadable()),
     };
-    if !single_link(&info) {
+    #[cfg(unix)]
+    let single = single_link(&info);
+    #[cfg(windows)]
+    let single = single_link(&file);
+    if !single {
         return Err(unreadable());
     }
     let size = usize::try_from(info.len()).unwrap_or(usize::MAX);

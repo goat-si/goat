@@ -61,6 +61,7 @@ fn input(cwd: &Path, data: &Path, branch: &str) -> CreateWorktreeInput {
         gate_post_checkout_hook: false,
         reuse_existing_branch: false,
         adopt_existing_checkout: true,
+        link_project_directories: true,
         carry_snapshot: None,
         carry_snapshot_oid: None,
     }
@@ -2412,6 +2413,61 @@ mod removal_tests {
         host.shutdown().await;
     }
 
+    /// A snapshot workspace stays one through both restores: no `symlinkDirectories` link back into the
+    /// source, and still marked, so its next session is told to leave the source alone.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_restored_snapshot_workspace_stays_apart_from_its_source() {
+        use crate::worktree::restore::restore_thread_workspace;
+        use goat2_contracts::{ThreadId, WorkspaceRestoreMode};
+        use goat2_host_worktree::prepare::{is_snapshot, snapshot_note};
+
+        for (branch, mode, snapshot) in [
+            ("r/snap-in-place", WorkspaceRestoreMode::Restore, true),
+            ("r/snap-fresh", WorkspaceRestoreMode::Fresh, true),
+            // The setting is live here: an ordinary worktree gets its link back.
+            ("r/plain-in-place", WorkspaceRestoreMode::Restore, false),
+        ] {
+            let f = fixture().await;
+            std::fs::write(f.root.join(".gitignore"), "node_modules\n").unwrap();
+            std::fs::write(
+                f.root.join("goat.json"),
+                r#"{"symlinkDirectories":["node_modules"]}"#,
+            )
+            .unwrap();
+            sh(&f.root, &["add", "."]);
+            sh(&f.root, &["commit", "-q", "-m", "links"]);
+            std::fs::create_dir(f.root.join("node_modules")).unwrap();
+            let wt = worktree(&f, branch).await;
+            let tid = ThreadId::from(format!("thr_{}", branch.replace(['/', '-'], "_")));
+            let host = worktree_thread_host(&f, &wt, branch, &tid).await;
+            if snapshot {
+                let mut workspace = host.store().card(&tid).unwrap().workspace.unwrap();
+                workspace.note = Some(snapshot_note(&f.root));
+                host.append(
+                    &tid,
+                    vec![goat2_host_worktree::stored_launch::workspace_changed(
+                        workspace,
+                    )],
+                )
+                .unwrap();
+            }
+            clean_up(&f, &host, &wt, branch, tid.as_str()).await;
+            let restored = restore_thread_workspace(&host, &tid, mode)
+                .await
+                .expect("restore");
+            let folder = PathBuf::from(restored.worktree_path.0);
+            assert_eq!(
+                folder.join("node_modules").is_symlink(),
+                !snapshot,
+                "{branch}"
+            );
+            let workspace = host.store().card(&tid).unwrap().workspace.unwrap();
+            assert_eq!(is_snapshot(&workspace), snapshot, "{branch}");
+            host.shutdown().await;
+        }
+    }
+
     // #3666 R1 P1: the latest snapshot of the thread is one of an earlier worktree (the new one was
     // later deleted by hand without a snapshot); a second fresh start must not bring it back.
     #[tokio::test]
@@ -4155,6 +4211,61 @@ mod removal_tests {
             d.keep,
             "another GOAT app on this machine uses this worktree"
         );
+        host.shutdown().await;
+    }
+
+    // #7237: a deleted thread can be restored for 7 days, and a removal's snapshot has no ignored files. Its
+    // folder stays while it holds local files. Restored, expired or without local files, it goes as before.
+    #[tokio::test]
+    async fn the_folder_of_a_restorable_thread_keeps_its_local_files() {
+        use crate::worktree::cleanup_run::plan;
+        use goat2_contracts::{StorageCleanupSettings, WorktreeCleanupRules};
+
+        let f = fixture().await;
+        std::fs::write(f.root.join(".gitignore"), ".env\n").unwrap();
+        sh(&f.root, &["add", ".gitignore"]);
+        sh(&f.root, &["commit", "-q", "-m", "ignore"]);
+        let env = worktree(&f, "r/env").await;
+        std::fs::write(env.join(".env"), "A=1").unwrap();
+        let clean = worktree(&f, "r/clean").await;
+        let host = project_host(&f).await;
+        let mut rules = WorktreeCleanupRules::from(&StorageCleanupSettings::default());
+        rules.worktree_on_delete = true;
+        let now = chrono::Utc::now();
+        let later = now.timestamp_millis() + 2 * 60 * 60 * 1000;
+        let receipts = f.data.join("thread-delete-receipts.json");
+        let write = |restored_at: Option<&str>, days: i64| {
+            let of = |id: &str, folder: &Path| {
+                serde_json::json!({
+                    "receiptId": id, "threadId": id, "worktreePath": folder,
+                    "deletedAt": now.to_rfc3339(), "snapshotDir": "x", "restoredAt": restored_at,
+                    "expiresAt": (now + chrono::Duration::days(days)).to_rfc3339(),
+                })
+            };
+            let file =
+                serde_json::json!({"version": 1, "receipts": [of("a", &env), of("b", &clean)]});
+            std::fs::write(&receipts, file.to_string()).unwrap();
+        };
+
+        write(None, 7);
+        let held = plan(&host, &rules, later).await.unwrap();
+        let kept = decision_for(&held, &env);
+        assert_eq!(kept.remove, None);
+        assert_eq!(
+            kept.keep,
+            "its deleted thread can still be restored and it has local files git ignores"
+        );
+        assert!(decision_for(&held, &clean).remove.is_some(), "{held:?}");
+
+        for (restored, days) in [(Some("2026-01-01T00:00:00Z"), 7), (None, -1)] {
+            write(restored, days);
+            let free = plan(&host, &rules, later).await.unwrap();
+            assert!(decision_for(&free, &env).remove.is_some(), "{free:?}");
+        }
+
+        std::fs::write(&receipts, "not json").unwrap();
+        let unknown = plan(&host, &rules, later).await.unwrap();
+        assert_eq!(decision_for(&unknown, &env).remove, None);
         host.shutdown().await;
     }
 

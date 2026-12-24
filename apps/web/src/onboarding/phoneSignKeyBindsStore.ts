@@ -1,6 +1,7 @@
 // External store polling Desktop's LocalUiOnly `/api/account/phone/bind-sign-key/pending`
 // endpoint so online Desktop owners explicitly confirm pinning an existing paired phone's
 // dedicated biometric approval signing key (C4 T4 zero-TOFU guard). Zero useEffect hooks.
+import { visibleInterval } from "../lib/visibleInterval.ts";
 import { resolveHostHttpConfig, type FleetHostHttpConfig } from "../fleet/fleetControlClient.ts";
 import {
   answerPendingPhoneSignKeyBind,
@@ -14,7 +15,7 @@ const POLL_INTERVAL_MS = 3000;
 
 let requests: ReadonlyArray<PendingPhoneSignKeyBind> = EMPTY;
 const listeners = new Set<() => void>();
-let pollTimer: ReturnType<typeof setInterval> | null = null;
+let stopPolling: (() => void) | null = null;
 let inFlight = false;
 let testConfigOverride: FleetHostHttpConfig | null | undefined;
 let testFetchOverride: FetchLike | undefined;
@@ -58,17 +59,16 @@ export function formatSignPubFingerprint(signPub: string): string {
 export const phoneSignKeyBindsStore = {
   subscribe(listener: () => void): () => void {
     listeners.add(listener);
-    if (listeners.size === 1 && pollTimer === null && activeConfig() !== null) {
-      void pollOnce();
-      pollTimer = setInterval(() => {
-        void pollOnce();
-      }, POLL_INTERVAL_MS);
+    if (listeners.size === 1 && stopPolling === null && activeConfig() !== null) {
+      const poll = () => void pollOnce();
+      if (typeof document === "undefined" || document.visibilityState !== "hidden") poll();
+      stopPolling = visibleInterval(poll, POLL_INTERVAL_MS);
     }
     return () => {
       listeners.delete(listener);
-      if (listeners.size === 0 && pollTimer !== null) {
-        clearInterval(pollTimer);
-        pollTimer = null;
+      if (listeners.size === 0) {
+        stopPolling?.();
+        stopPolling = null;
       }
     };
   },
@@ -102,10 +102,8 @@ export const phoneSignKeyBindsStore = {
     readonly config?: FleetHostHttpConfig | null;
     readonly fetchImpl?: FetchLike;
   }): void {
-    if (pollTimer !== null) {
-      clearInterval(pollTimer);
-      pollTimer = null;
-    }
+    stopPolling?.();
+    stopPolling = null;
     inFlight = false;
     testConfigOverride = opts?.config;
     testFetchOverride = opts?.fetchImpl;
