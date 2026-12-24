@@ -38,7 +38,7 @@ One host keeps 100,000 artifacts and answers filtered, sorted and searched pages
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_artifacts_library_host` | Lane A | A1 to A4 | A1 `5d0cc0cbab`, A2 `6da3b532c5`, A3 `a0e3d06c08`, A4 `31f390a892` (2026-12-25) |
+| `goat2_artifacts_library_host` | Lane A | A1 to A4 | A1 `5d0cc0cbab`, A2 `6da3b532c5`, A3 `a0e3d06c08`, A4 `31f390a892`, review fixes `00828dd4f1` (2026-12-25) |
 
 ## Verification Proofs
 Observed on an Apple laptop under normal load, release build, 100,000 artifacts, after A4.
@@ -63,7 +63,13 @@ Observed on an Apple laptop under normal load, release build, 100,000 artifacts,
   4,771 steps, slowest step 95 ms.
 - Guards broken on purpose, one at a time: rule write, backfill version check, merge sign, merge stage, blob
   replacement, pin revision, cursor hash and both storage checks together. Each made a test fail.
-- NOT RUN: Linux and Windows, the full workspace suite, a store above 337 MB of metadata.
+- After the review fixes, with the base merged at `bd6059e164`: tests of the contracts, host ports, store, core, MCP dispatch,
+  MCP catalog, socket, peer and client core crates, and `artifacts_ws`, `remote_thread_view` and `host_json_contract` of the
+  host. One failure: `force_stop_answers_when_the_engine_never_stops` in the MCP dispatch crate answered `pending` in both
+  full runs and passed 5 of 5 alone. No file of it changed here. NOT RUN: that full run on the base.
+- Clippy with warnings denied, fmt, discipline, TypeScript typecheck and the client and contracts tests pass.
+- NOT RUN: Linux and Windows, the full workspace suite, a store above 337 MB of metadata, the timings above again after
+  the review fixes (no query or index changed).
 
 ## Open Gaps
 - The storage limit leaves the content index out: about twice the compressed size for Markdown, and in the review's
