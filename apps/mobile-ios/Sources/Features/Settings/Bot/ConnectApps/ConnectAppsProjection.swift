@@ -11,8 +11,8 @@ enum ConnectAppsState: String, CaseIterable, Sendable {
     case pendingApproval = "pending_approval"
     case needsReconsent = "needs_reconsent"
 
-    /// The person has something to do before a bot can use the app.
-    var needsAttention: Bool { [.needsSignIn, .failed, .pendingApproval, .needsReconsent].contains(self) }
+    /// The person has something to do before a bot can use the app. A sign-in is asked for by account (asksToSignIn).
+    var needsAttention: Bool { [.failed, .pendingApproval, .needsReconsent].contains(self) }
 }
 
 enum ConnectAppsTopic: String, CaseIterable, Sendable {
@@ -65,6 +65,11 @@ struct ConnectApp: Identifiable, Equatable, Sendable {
     let state: ConnectAppsState
     let action: ConnectAppsAction
     let note: ConnectAppsNote?
+    /// An account is signed out. The app can still be connected, because its other accounts work.
+    var needsReauth = false
+
+    /// Turning an app off ends the reminder.
+    var asksToSignIn: Bool { needsReauth && connector?.enabled == true }
 
     var isInstalled: Bool { connector != nil || (isChannel && hostState == .connected) }
 
@@ -139,7 +144,7 @@ struct ConnectAppsProjection: Equatable, Sendable {
             apps: apps,
             recommendedIDs: input.catalog.recommendedIDs.isEmpty ? localRecommended : input.catalog.recommendedIDs,
             connectedCount: apps.count { $0.hostState == .connected },
-            showsReauthDot: apps.contains { $0.hostState == .needsSignIn },
+            showsReauthDot: apps.contains(where: \.asksToSignIn),
             topics: ConnectAppsTopic.allCases.filter(present.contains)
         )
     }
@@ -165,10 +170,12 @@ struct ConnectAppsProjection: Equatable, Sendable {
         let reason = unavailable(entry) ?? (isClosed ? .notReleased : nil)
         if host.state == .connected, input.appsToConfirm.contains(connector.id) {
             // No answer counts while the computer cannot hold anyone to it. Signing out is still possible.
-            host = (.needsReconsent, isClosed ? .details : .confirmAI, .aiChanged)
+            host = Rule(.needsReconsent, isClosed ? .details : .confirmAI, .aiChanged)
         } else if host.state != .connected, let reason {
             // What already works keeps working. Everything else would end at a sign-in nobody can finish.
-            host = (.notConnected, .details, reason)
+            host = Rule(.notConnected, .details, reason)
+        } else if reason != nil {
+            host = Rule(.connected, .details)
         }
         var state = host.state
         var action = host.action
@@ -184,43 +191,55 @@ struct ConnectAppsProjection: Equatable, Sendable {
             topic: topic(entry?.topic, brandID: brandID), isFeatured: isFeatured(entry, in: input.catalog),
             isMacOnly: entry?.macOSOnly ?? false, isChannel: false, signInMode: mode,
             canChangeClient: ownsClient && host.action != .setUpClient, hostState: host.state, state: state,
-            action: action, note: host.note
+            action: action, note: host.note, needsReauth: host.needsReauth
         )
     }
 
     /// The row says elsewhere that an app needs a Mac.
     private static func shortName(_ name: String) -> String { name.hasSuffix(" (macOS)") ? String(name.dropLast(8)) : name }
 
-    private typealias Rule = (state: ConnectAppsState, action: ConnectAppsAction, note: ConnectAppsNote?)
+    private struct Rule {
+        let state: ConnectAppsState, action: ConnectAppsAction, note: ConnectAppsNote?, needsReauth: Bool
+        init(_ state: ConnectAppsState, _ action: ConnectAppsAction, _ note: ConnectAppsNote? = nil, needsReauth: Bool = false) {
+            self.state = state; self.action = action; self.note = note; self.needsReauth = needsReauth
+        }
+    }
 
     /// One rule after the other. The order matters: a failed check after a sign-in must not read as "sign in again", and
     /// an app the computer switched off after a denied or failed install cannot be switched on from here.
+    /// Signed-out accounts follow signedOutAccountRule in crates/goat2-client-core/tests/fixtures/connect_apps_projection.json.
     private static func hostRule(_ connector: SettingsBotConnector, mode: ConnectAppsSignInMode, hasApproval: Bool) -> Rule {
         let state = connector.onboardingState, health = connector.health
         let canSignIn = mode != .unavailable
+        let needsReauth = canSignIn && !connector.signedOutAccounts.isEmpty
+        let allSignedOut = canSignIn && connector.isEveryAccountSignedOut
+        let signedOut = connector.enabled ? Rule(.needsSignIn, .signInAgain, needsReauth: true) : Rule(.needsSignIn, .turnOn, .turnedOff, needsReauth: true)
         if state == "pending_approval" {
-            return hasApproval ? (.pendingApproval, .reviewApproval, nil) : (.pendingApproval, .details, .approvalExpired)
+            return hasApproval ? Rule(.pendingApproval, .reviewApproval) : Rule(.pendingApproval, .details, .approvalExpired)
         }
         if state == "needs_reconsent" || health == "needs_reconsent" {
-            return connector.surfaceHash == nil ? (.needsReconsent, .details, .finishOnComputer) : (.needsReconsent, .reviewAccess, nil)
+            // Allowing the tools cannot help while nobody is signed in.
+            if allSignedOut { return signedOut }
+            return connector.surfaceHash == nil ? Rule(.needsReconsent, .details, .finishOnComputer) : Rule(.needsReconsent, .reviewAccess)
         }
-        if state == "auth_in_progress" || state == "verifying" { return (.connecting, .details, nil) }
-        if state == "failed" { return (.failed, .details, .finishOnComputer) }
-        if state == "disabled" { return (.notConnected, .details, .finishOnComputer) }
-        if !connector.enabled { return (.notConnected, .turnOn, .turnedOff) }
+        if state == "auth_in_progress" || state == "verifying" { return Rule(.connecting, .details) }
+        if state == "failed" { return Rule(.failed, .details, .finishOnComputer) }
+        if state == "disabled" { return Rule(.notConnected, .details, .finishOnComputer) }
+        if allSignedOut { return signedOut }
+        if !connector.enabled { return Rule(.notConnected, .turnOn, .turnedOff, needsReauth: needsReauth) }
         if ["refused", "unreachable", "degraded", "stopped"].contains(health) {
-            return canSignIn ? (.failed, .retry, nil) : (.failed, .details, .finishOnComputer)
+            return canSignIn ? Rule(.failed, .retry, needsReauth: needsReauth) : Rule(.failed, .details, .finishOnComputer)
         }
-        let signInEnded = state == "expired" || connector.accounts.contains(where: \.needsSignIn)
-            || (health == "needs_auth" && !connector.accounts.isEmpty)
-        if signInEnded {
-            return canSignIn ? (.needsSignIn, .signInAgain, nil) : (.needsSignIn, .details, .finishOnComputer)
+        if state == "expired" || (health == "needs_auth" && !connector.accounts.isEmpty) {
+            return canSignIn ? signedOut : Rule(.needsSignIn, .details, .finishOnComputer)
         }
-        if state == "connected", health == "healthy" { return (.connected, .details, nil) }
+        if state == "connected", health == "healthy" {
+            return Rule(.connected, needsReauth ? .signInAgain : .details, needsReauth: needsReauth)
+        }
         switch mode {
-        case .oneTap: return (.notConnected, .connect, nil)
-        case .ownClient: return (.notConnected, .setUpClient, nil)
-        case .unavailable: return (.notConnected, .details, .finishOnComputer)
+        case .oneTap: return Rule(.notConnected, needsReauth ? .signInAgain : .connect, needsReauth: needsReauth)
+        case .ownClient: return Rule(.notConnected, .setUpClient, needsReauth: needsReauth)
+        case .unavailable: return Rule(.notConnected, .details, .finishOnComputer)
         }
     }
 
@@ -307,7 +326,7 @@ extension ConnectAppsProjection {
 
     /// Every app exactly once.
     var sections: [ConnectAppsSection] {
-        let attention = apps.filter { $0.hostState.needsAttention }
+        let attention = apps.filter { $0.hostState.needsAttention || $0.hostState == .needsSignIn && $0.connector?.enabled == true || $0.asksToSignIn }
         var placed = Set(attention.map(\.id))
         let recommended = recommendedIDs
             .compactMap { id in apps.first { $0.brandID == id && $0.hostState == .notConnected && !$0.isUnavailable && !placed.contains($0.id) } }

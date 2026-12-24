@@ -184,6 +184,7 @@ struct GoatBotTargetChipView: View {
     @Environment(\.locale) private var locale
     let target: GoatBotComposerTarget?
     let unknownHandle: String?
+    var isAmbiguousHandle = false
     var bot: GoatBotFullBot?
     var refusedCommandTarget: GoatBotComposerTarget?
     var loadAvatar: BotAvatarImageLoader?
@@ -226,7 +227,9 @@ struct GoatBotTargetChipView: View {
                     .overlay(Capsule().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth))
                 }
                 if let refusal = refusedCommandTarget.map({ CrossThreadCopy.commandRefused($0.name, copyLocale) })
-                    ?? unknownHandle.map({ BotL10n.noActiveBot(named: $0, copyLocale) }) {
+                    ?? unknownHandle.map({
+                        isAmbiguousHandle ? BotL10n.severalBots(named: $0, copyLocale) : BotL10n.noActiveBot(named: $0, copyLocale)
+                    }) {
                     Text(refusal)
                         .font(.caption)
                         .foregroundStyle(palette.danger.color)

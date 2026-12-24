@@ -95,7 +95,7 @@ fn attach_desktop(
             };
             let id: ScreenRelayRequestId = id;
             let outcome = match (&request, on_close) {
-                (ScreenTabRequest::Close { tab_ref }, OnClose::Close) => {
+                (ScreenTabRequest::Close { tab_ref, .. }, OnClose::Close) => {
                     open.lock()
                         .unwrap()
                         .retain(|t| t != tab_ref.tab_id.as_str());
@@ -232,7 +232,8 @@ async fn closing_a_browser_tab_closes_it_on_the_desktop_and_tells_every_client()
     assert_eq!(
         closes,
         [ScreenTabRequest::Close {
-            tab_ref: tab_ref("tab-a")
+            tab_ref: tab_ref("tab-a"),
+            by_person: Some(true),
         }]
     );
 

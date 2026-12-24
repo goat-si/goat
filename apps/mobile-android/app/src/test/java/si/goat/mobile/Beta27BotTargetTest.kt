@@ -60,6 +60,14 @@ class Beta27BotTargetTest {
     }
 
     @Test
+    fun aNameSeveralBotsHaveIsNotGuessed() {
+        val twins = bots + GoatBotTriggerBot("ops2", "Ops")
+        assertEquals(GoatBotTypedAddress.Ambiguous("@Ops에게"), typed("@Ops에게 배포", twins))
+        assertEquals("ops2" to "배포", botOf("@ops2 배포", twins))
+        assertEquals("night" to "배포", botOf("@Ops Night에게 배포", twins + GoatBotTriggerBot("night", "Ops Night")))
+    }
+
+    @Test
     fun writingToThisChatsOwnBotIsAnOrdinaryMessage() {
         assertEquals(GoatBotTypedAddress.None, typed("@셔플에게 안녕"))
     }

@@ -118,8 +118,7 @@ impl Actor {
         if super::ContextRecordGate::of(&self.host, &self.id).delivers(q)
             && !q.context_records.is_empty()
         {
-            let steer_hints =
-                crate::screen::ScreenBindingHints::from_context_records(&q.context_records);
+            let steer_hints = super::turn_prep::hints_of(q);
             if !steer_hints.is_empty() {
                 self.host.runtime_update(&self.id, |rt| {
                     if rt.active_run.as_ref() == Some(&run_id) {

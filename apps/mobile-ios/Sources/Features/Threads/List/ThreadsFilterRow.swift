@@ -52,7 +52,7 @@ struct ThreadsFilterRow: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Reset thread filters")
+                    .accessibilityLabel(GoatL10n.sourceText("Reset thread filters"))
                 }
             }
             .padding(.horizontal, 20)
@@ -79,13 +79,13 @@ struct ThreadsFilterRow: View {
                 WorkspaceChipLabel(label: label, isSelected: selectedProject != nil, trailingSymbol: "chevron.down")
             }
             .buttonStyle(WorkspaceChipStyle(isSelected: selectedProject != nil, isGlass: true))
-            .accessibilityLabel("Filter threads by project")
+            .accessibilityLabel(GoatL10n.sourceText("Filter threads by project"))
             // Shell hook (S1, P19Q-02): RN marks the project filter selected while a project filters (`ListFilterMenu.tsx:18`).
             .accessibilityAddTraits(selectedProject != nil ? .isSelected : [])
         } else {
             Menu {
-                Section("Filter threads by project") {
-                    Picker("Filter threads by project", selection: Binding(
+                Section(GoatL10n.sourceText("Filter threads by project")) {
+                    Picker(GoatL10n.sourceText("Filter threads by project"), selection: Binding(
                         get: { selectedProject },
                         set: { onSelectProject($0) }
                     )) {
@@ -99,7 +99,7 @@ struct ThreadsFilterRow: View {
                 WorkspaceChipLabel(label: label, isSelected: selectedProject != nil, trailingSymbol: "chevron.down")
             }
             .workspaceChipMenu(isSelected: selectedProject != nil, isGlass: true)
-            .accessibilityLabel("Filter threads by project")
+            .accessibilityLabel(GoatL10n.sourceText("Filter threads by project"))
             .accessibilityValue(label)
             .accessibilityAddTraits(selectedProject != nil ? .isSelected : [])
         }
@@ -125,7 +125,7 @@ struct ThreadsProjectPickerSheet: View {
         NavigationStack {
             Group {
                 if matches.isEmpty {
-                    ThreadsMessageView(title: "No matching projects", detail: "Try a different search term.")
+                    ThreadsMessageView(title: GoatL10n.sourceText("No matching projects"), detail: GoatL10n.sourceText("Try a different search term."))
                 } else {
                     List {
                         if query.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -142,11 +142,11 @@ struct ThreadsProjectPickerSheet: View {
                     .listStyle(.plain)
                 }
             }
-            .searchable(text: $query, prompt: "Search projects")
+            .searchable(text: $query, prompt: GoatL10n.sourceText("Search projects"))
             .toolbar {
                 ToolbarItem(placement: .principal) {
                     HStack(spacing: 8) {
-                        Text("Projects").font(.headline)
+                        Text(GoatL10n.sourceText("Projects")).font(.headline)
                         Text("\(projects.count)").font(.caption).foregroundStyle(palette.foregroundMuted.color)
                     }
                 }
@@ -220,7 +220,7 @@ struct ThreadsSearchField: View {
                         .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Clear search")
+                .accessibilityLabel(GoatL10n.sourceText("Clear search"))
             }
         }
         .padding(.leading, 16)

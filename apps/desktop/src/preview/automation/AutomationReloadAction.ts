@@ -31,7 +31,7 @@ export function createReloadActions(ctx: ActionContext): {
           if (relayDeadlinePassed(requestId, deadlineAt)) throw new DispatchExpiredError();
           let notSent = false;
           try {
-            await reloadTab(ref.tabId, ignoreCache, deadlineAt);
+            await reloadTab(ref.tabId, ignoreCache, deadlineAt, () => ctx.agentTabs.get(ref.tabId)?.generation === ref.generation);
           } catch (error) {
             // The deadline passed before the guest reloaded: the document is the same one.
             notSent = error instanceof DispatchExpiredError;

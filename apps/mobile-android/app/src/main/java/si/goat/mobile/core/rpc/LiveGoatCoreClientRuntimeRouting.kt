@@ -57,7 +57,6 @@ internal object LiveGoatCoreClientRuntimeRouting {
         targetEnvironmentId: String?,
         remoteMachineNodeId: String? = null,
         remoteMachineName: String? = null,
-        wireRemoteMachineNodeId: String? = null,
     ): Pair<String?, JSONObject?> {
         if (!remoteMachineNodeId.isNullOrBlank()) {
             // P1-1: If the canonical target machine has an attached direct socket, route directly
@@ -65,8 +64,7 @@ internal object LiveGoatCoreClientRuntimeRouting {
             if (rt.attachedSockets.containsKey(remoteMachineNodeId)) {
                 return remoteMachineNodeId to null
             }
-            val wireNodeId = wireRemoteMachineNodeId?.trim()?.takeIf { it.isNotEmpty() }
-                ?: rt.frames.remoteCardWireNodeId(remoteMachineNodeId)
+            val wireNodeId = rt.frames.remoteCardWireNodeId(remoteMachineNodeId)
                 ?: remoteMachineNodeId
             val transport = targetEnvironmentId?.takeIf { rt.attachedSockets.containsKey(it) }
                 ?: rt.frames.fleetState.allMachines()

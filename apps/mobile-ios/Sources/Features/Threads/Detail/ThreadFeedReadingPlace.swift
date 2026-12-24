@@ -29,18 +29,22 @@ struct ThreadFeedReadingPlace: Equatable {
 final class ThreadFeedRowPlaces {
     /// Rows the feed shows now. SwiftUI keeps the views of some rows that scrolled away, at their old position and not hidden.
     private var shown: [String: Int] = [:]
+    private var lazyShown: [String: Int] = [:]
 
     func isShown(_ rowID: String) -> Bool { shown[rowID] != nil }
 
-    var shownCount: Int { shown.count }
-
-    /// The last row left the screen, which may be the only sign of a blank feed.
+    /// The lazy stack let its last row go, which may be the only sign of a blank feed. The rows below the stack never go.
     var onEmpty: (@MainActor () -> Void)?
 
-    fileprivate func note(_ rowID: String, isShown: Bool) {
-        let count = (shown[rowID] ?? 0) + (isShown ? 1 : -1)
-        shown[rowID] = count > 0 ? count : nil
-        if !isShown, shown.isEmpty { onEmpty?() }
+    fileprivate func note(_ rowID: String, isLazy: Bool, isShown: Bool) {
+        func count(_ rows: inout [String: Int]) {
+            let count = (rows[rowID] ?? 0) + (isShown ? 1 : -1)
+            rows[rowID] = count > 0 ? count : nil
+        }
+        count(&shown)
+        guard isLazy else { return }
+        count(&lazyShown)
+        if !isShown, lazyShown.isEmpty { onEmpty?() }
     }
 
     #if canImport(UIKit)
@@ -93,6 +97,19 @@ final class ThreadFeedRowPlaces {
         return .topmost(of: markers.allObjects.compactMap { place(of: $0)?.place })
     }
 
+    /// How many rows reach into the visible area. Rows below the lazy stack are laid out wherever they are.
+    var shownCount: Int {
+        markers.allObjects.count { marker in
+            place(of: marker).map { $0.place.top + $0.place.height > 0 && $0.place.top < $0.place.viewport } ?? false
+        }
+    }
+
+    /// The row is laid out and ends more than a screen above the visible area.
+    func isFarAbove(_ rowID: String) -> Bool {
+        markers.allObjects.lazy.filter { $0.rowID == rowID }.compactMap { self.place(of: $0)?.place }.first
+            .map { $0.top + $0.height < -$0.viewport } ?? false
+    }
+
     /// Moves the feed by what `scrollTo` left over. Row heights off screen are estimates, so it does not land exactly.
     func correct(to wanted: ThreadFeedReadingPlace) {
         guard let (scroll, now) = markers.allObjects.lazy.filter({ $0.rowID == wanted.rowID }).compactMap({ self.place(of: $0) }).first,
@@ -103,6 +120,8 @@ final class ThreadFeedRowPlaces {
     static let canMeasure = false
     let viewport: CGFloat? = nil
     let description = ""
+    let shownCount = 0
+    func isFarAbove(_ rowID: String) -> Bool { false }
     func nudge() {}
     var current: ThreadFeedReadingPlace? { nil }
     func correct(to wanted: ThreadFeedReadingPlace) {}
@@ -112,13 +131,14 @@ final class ThreadFeedRowPlaces {
 /// Lies behind a row and is as large as it.
 struct ThreadFeedRowMarker: ViewModifier {
     let rowID: String
+    let isLazy: Bool
     let places: ThreadFeedRowPlaces
 
     func body(content: Content) -> some View {
         #if canImport(UIKit)
         content.background(ThreadFeedRowMarkerRepresentable(rowID: rowID, places: places).accessibilityHidden(true))
-            .onAppear { places.note(rowID, isShown: true) }
-            .onDisappear { places.note(rowID, isShown: false) }
+            .onAppear { places.note(rowID, isLazy: isLazy, isShown: true) }
+            .onDisappear { places.note(rowID, isLazy: isLazy, isShown: false) }
         #else
         content
         #endif

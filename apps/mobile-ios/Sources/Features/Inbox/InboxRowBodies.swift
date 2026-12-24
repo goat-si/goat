@@ -37,6 +37,8 @@ struct InboxRequestCard: View {
 
     private var copyLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
+    private func localized(_ english: GoatL10nSourceText) -> String { GoatL10n.sourceText(english, locale: copyLocale) }
+
     private var links: InboxMarkdownLinks { InboxMarkdownLinks(routes: routes, threadID: item.threadID, machineID: item.machineID) }
 
     @ViewBuilder
@@ -64,23 +66,23 @@ struct InboxRequestCard: View {
         VStack(alignment: .leading, spacing: 12) {
             // Focus shows parent and escalation lines above the card (InboxFocusView); rows show them inside.
             if presentation == .row, let parent = item.parentTitle, !parent.isEmpty {
-                Text("Asked by an agent in \(parent)")
+                Text(InboxRequestCopy.askedBy(parent, copyLocale))
                     .goatScaledFont(size: 12)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
             if presentation == .row, item.routedToParent {
-                Text("\(item.parentTitle ?? "Its parent agent") is handling this first. You can still answer.")
+                Text(InboxRequestCopy.handledFirst(by: item.parentTitle, copyLocale))
                     .goatScaledFont(size: 12)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
             if presentation == .row, let escalation = item.escalation {
-                Text("Handed to you by \(escalation.by): \(escalation.reason)")
+                Text(InboxRequestCopy.handedOver(by: escalation.by, reason: escalation.reason, copyLocale))
                     .goatScaledFont(size: 12)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
             if item.isPaused, inboxBodyShowsPausedLine(presentation: presentation) {
                 // RN "Checking this decision before you answer." (InboxTabScreen.tsx:983-987).
-                Text("Checking this decision before you answer.")
+                Text(InboxRequestCopy.checking(copyLocale))
                     .goatScaledFont(size: 14)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
@@ -92,7 +94,7 @@ struct InboxRequestCard: View {
             case .userInput:
                 if presentation == .decisions {
                     // RN DecisionsRouteScreen.tsx:365 wraps questions in "Fill in the pending answers".
-                    Text("Fill in the pending answers")
+                    Text(localized("Fill in the pending answers"))
                         .goatScaledFont(size: 18, weight: .bold)
                         .foregroundStyle(palette.foreground.color)
                 } else if presentation == .focus {
@@ -226,7 +228,7 @@ struct InboxRequestCard: View {
                 }
             }
             if presentation != .row, viewModel.inFlightItemIDs.contains(item.id) {
-                Text("Waiting for thread update…")
+                Text(InboxRequestCopy.waiting(copyLocale))
                     .goatScaledFont(size: 12)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
@@ -252,7 +254,7 @@ struct InboxRequestCard: View {
                         }
                         if question.allowsCustomAnswer {
                             InboxCustomAnswerField(
-                                placeholder: "Or type a custom answer",
+                                placeholder: localized("Or type a custom answer"),
                                 text: customBinding(question),
                                 isDisabled: questionControlsDisabled
                             )
@@ -272,7 +274,7 @@ struct InboxRequestCard: View {
                             if await viewModel.dismissQuestion(item: item, using: client, shown: access.requestID) { await onRefresh() }
                         }
                     } label: {
-                        Text(GoatL10n.sourceText("Dismiss without answering", ko: "답변하지 않고 닫기", locale: locale))
+                        Text(GoatL10n.sourceText("Dismiss without answering", ko: "답변하지 않고 닫기", locale: copyLocale))
                             .goatScaledFont(size: 14, weight: .medium)
                             .foregroundStyle(palette.foregroundMuted.color)
                             .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
@@ -322,7 +324,7 @@ struct InboxRequestCard: View {
                 Button {
                     viewModel.decisionOptionIDs[item.id] = option.id
                 } label: {
-                    Text(option.label + (decision?.recommendedOptionID == option.id ? " (recommended)" : ""))
+                    Text(decision?.recommendedOptionID == option.id ? localized("\(option.label) (recommended)") : option.label)
                         .goatScaledFont(size: 14, weight: .medium)
                         .foregroundStyle(isSelected ? palette.primaryForeground.color : palette.foreground.color)
                         .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
@@ -339,7 +341,7 @@ struct InboxRequestCard: View {
                     .foregroundStyle(palette.foregroundMuted.color)
             }
             InboxSubmitPill(
-                title: waitingTitle(idle: "Submit decision", busy: "Waiting for the decision to update…"),
+                title: waitingTitle(idle: localized("Submit decision"), busy: localized("Waiting for the decision to update…")),
                 isEnabled: selected != nil && item.canOperate && !item.isPaused && !viewModel.inFlightItemIDs.contains(item.id)
             ) {
                 Task {
@@ -367,7 +369,7 @@ struct InboxRequestCard: View {
         let secret = item.secret
         let secretDisabled = !item.canOperate || item.isPaused || viewModel.inFlightItemIDs.contains(item.id)
         return VStack(alignment: .leading, spacing: 12) {
-            Text(secret?.label ?? "Secret")
+            Text(secret?.label ?? localized("Secret"))
                 .goatScaledFont(size: 16, weight: .bold)
                 .foregroundStyle(palette.foreground.color)
             if let reason = secret?.reason, !reason.isEmpty {
@@ -398,7 +400,7 @@ struct InboxRequestCard: View {
                         }
                     }
                 } label: {
-                    Text("Decline")
+                    Text(localized("Decline"))
                         .goatScaledFont(size: 14, weight: .medium)
                         .foregroundStyle(palette.foreground.color)
                         .frame(minHeight: GoatTokens.Layout.minTouchTarget)
@@ -414,13 +416,7 @@ struct InboxRequestCard: View {
     private var handoffBody: some View {
         let handoff = item.handoff
         let handoffDisabled = !item.canOperate || item.isPaused || viewModel.inFlightItemIDs.contains(item.id)
-        let meta: String = {
-            switch handoff?.target {
-            case .desktop: return "Desktop · \(handoff?.stateLabel ?? "")"
-            case .browser: return "Browser · \(handoff?.stateLabel ?? "")"
-            default: return "\(handoff?.kindLabel ?? "Handoff") · \(handoff?.stateLabel ?? "")"
-            }
-        }()
+        let meta = handoff?.metaLabel(copyLocale) ?? ""
         return VStack(alignment: .leading, spacing: 12) {
             Text(handoff?.title ?? item.title)
                 .goatScaledFont(size: 16, weight: .bold)
@@ -455,20 +451,20 @@ struct InboxRequestCard: View {
             } else {
                 if handoff?.target == .desktop || handoff?.target == .browser {
                     Text(handoff?.target == .desktop
-                        ? "Finish this step on the computer running GOAT, then confirm below."
-                        : "Finish this step in the agent's browser tab, then confirm below.")
+                        ? localized("Finish this step on the computer running GOAT, then confirm below.")
+                        : localized("Finish this step in the agent's browser tab, then confirm below."))
                         .goatScaledFont(size: 12)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
                 InboxSubmitPill(
-                    title: waitingTitle(idle: "Review request", busy: "Opening…"),
+                    title: waitingTitle(idle: localized("Review request"), busy: localized("Opening…")),
                     isEnabled: !handoffDisabled
                 ) {
                     Task { _ = await viewModel.openHandoff(item: item, routes: routes, shown: access.requestID) }
                 }
             }
             // RN renders Decline and Cancel request as primary buttons too (HumanHandoffCard.tsx:429-446).
-            InboxSubmitPill(title: "Decline", isEnabled: !handoffDisabled) {
+            InboxSubmitPill(title: localized("Decline"), isEnabled: !handoffDisabled) {
                 Task {
                     if await viewModel.respondHandoff(item: item, response: .decline, routes: routes, shown: access.requestID) {
                         await onRefresh()
@@ -476,7 +472,7 @@ struct InboxRequestCard: View {
                 }
             }
             if handoff?.canCancel == true {
-                InboxSubmitPill(title: "Cancel request", isEnabled: !handoffDisabled) {
+                InboxSubmitPill(title: localized("Cancel request"), isEnabled: !handoffDisabled) {
                     Task {
                         if await viewModel.respondHandoff(item: item, response: .cancel, routes: routes, shown: access.requestID) {
                             await onRefresh()
@@ -498,7 +494,7 @@ struct InboxRequestCard: View {
         inboxQuestionControlsDisabled(item: item, inFlight: viewModel.inFlightItemIDs.contains(item.id))
     }
 
-    private func waitingTitle(idle: String, busy: String = "Waiting for thread update…") -> String {
+    private func waitingTitle(idle: String, busy: String) -> String {
         viewModel.inFlightItemIDs.contains(item.id) ? busy : idle
     }
 
@@ -549,6 +545,7 @@ struct InboxRequestCard: View {
 
 private struct FlowPills: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let options: [InboxApprovalOption]
     let disabled: Bool
     let isFocusCard: Bool
@@ -561,7 +558,7 @@ private struct FlowPills: View {
                 Button {
                     onSelect(option)
                 } label: {
-                    Text(option.label)
+                    Text(option.localizedLabel(GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                         .goatScaledFont(size: isFocusCard ? 14 : 13, weight: primary ? .semibold : .medium)
                         .foregroundStyle(primary ? palette.primaryForeground.color : palette.foreground.color)
                         .padding(.horizontal, isFocusCard ? 18 : 16)

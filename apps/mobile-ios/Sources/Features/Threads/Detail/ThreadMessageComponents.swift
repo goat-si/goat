@@ -346,10 +346,10 @@ public struct ThreadMessageCardView: View, Equatable {
                     .contextMenu {
                         messageContextMenuItems(role: .user, actionText: messageText)
                     }
-                    .accessibilityAction(named: "Copy") {
+                    .accessibilityAction(named: Text(localized("Copy"))) {
                         copyMessageText(messageText)
                     }
-                    .accessibilityAction(named: "Select text") {
+                    .accessibilityAction(named: Text(localized("Select text"))) {
                         let trimmed = messageText.trimmingCharacters(in: .whitespacesAndNewlines)
                         if !trimmed.isEmpty { selectedTextForSheet = messageText }
                     }
@@ -393,10 +393,10 @@ public struct ThreadMessageCardView: View, Equatable {
                     messageContextMenuItems(role: message.role, actionText: sanitizedBody)
                 }
             }
-            .accessibilityAction(named: "Copy") {
+            .accessibilityAction(named: Text(localized("Copy"))) {
                 if !message.isStreaming { copyMessageText(sanitizedBody) }
             }
-            .accessibilityAction(named: "Select text") {
+            .accessibilityAction(named: Text(localized("Select text"))) {
                 let trimmed = sanitizedBody.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !message.isStreaming, !trimmed.isEmpty { selectedTextForSheet = sanitizedBody }
             }
@@ -424,6 +424,10 @@ public struct ThreadMessageCardView: View, Equatable {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private func localized(_ english: GoatL10nSourceText) -> String {
+        GoatL10n.sourceText(english, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+    }
+
     @ViewBuilder
     private func messageContextMenuItems(role: ThreadMessageRole, actionText: String) -> some View {
         let editRunID = role == .user && branchHost?.canUseBranchControls == true
@@ -445,11 +449,11 @@ public struct ThreadMessageCardView: View, Equatable {
         ForEach(actions, id: \.self) { action in
             switch action {
             case .copy:
-                Button("Copy", systemImage: "doc.on.doc") { copyMessageText(actionText) }
+                Button(localized("Copy"), systemImage: "doc.on.doc") { copyMessageText(actionText) }
             case .selectText:
-                Button("Select text", systemImage: "character.cursor.ibeam") { selectedTextForSheet = actionText }
+                Button(localized("Select text"), systemImage: "character.cursor.ibeam") { selectedTextForSheet = actionText }
             case .share:
-                ShareLink("Share", item: actionText)
+                ShareLink(localized("Share"), item: actionText)
             case .quoteReply:
                 Button(
                     GoatBotBubbleAction.quoteReply.title(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
@@ -462,7 +466,7 @@ public struct ThreadMessageCardView: View, Equatable {
                 ThreadReadAloudMenuButton(messageID: message.id, threadID: branchHost?.threadID, text: actionText)
             case .copyPromptLink:
                 if let link = ThreadPromptLink.link(forMessage: actionText) {
-                    Button("Copy prompt link", systemImage: "link") { copyMessageText(link) }
+                    Button(localized("Copy prompt link"), systemImage: "link") { copyMessageText(link) }
                 }
             case .editMessage:
                 if let editRunID {
@@ -473,45 +477,45 @@ public struct ThreadMessageCardView: View, Equatable {
                 }
             case .fork:
                 if let forkAction {
-                    Button("Fork from this response", systemImage: "arrow.triangle.branch") {
+                    Button(localized("Fork from this response"), systemImage: "arrow.triangle.branch") {
                         haptics?.selectionTick()
                         forkAction()
                     }
                     .disabled(isForkBusy)
                 }
             case .read:
-                Button("Read", systemImage: "book") { isReadingFromContextMenu = true }
+                Button(localized("Read"), systemImage: "book") { isReadingFromContextMenu = true }
             case .editQueued:
                 if let editQueuedAction {
-                    Button("Edit pending message", systemImage: "pencil") {
+                    Button(localized("Edit pending message"), systemImage: "pencil") {
                         haptics?.selectionTick()
                         editQueuedAction()
                     }
                 }
             case .promoteQueued:
                 if let promoteQueuedAction {
-                    Button("Steer now", systemImage: "arrow.turn.left.up") {
+                    Button(localized("Steer now"), systemImage: "arrow.turn.left.up") {
                         haptics?.selectionTick()
                         promoteQueuedAction()
                     }
                 }
             case .moveQueuedUp:
                 if let moveQueuedUpAction {
-                    Button("Move up", systemImage: "chevron.up") {
+                    Button(localized("Move up"), systemImage: "chevron.up") {
                         haptics?.selectionTick()
                         moveQueuedUpAction()
                     }
                 }
             case .moveQueuedDown:
                 if let moveQueuedDownAction {
-                    Button("Move down", systemImage: "chevron.down") {
+                    Button(localized("Move down"), systemImage: "chevron.down") {
                         haptics?.selectionTick()
                         moveQueuedDownAction()
                     }
                 }
             case .cancelQueued:
                 if let cancelQueuedAction {
-                    Button("Cancel queued message", systemImage: "trash", role: .destructive) {
+                    Button(localized("Cancel queued message"), systemImage: "trash", role: .destructive) {
                         haptics?.selectionTick()
                         cancelQueuedAction()
                     }

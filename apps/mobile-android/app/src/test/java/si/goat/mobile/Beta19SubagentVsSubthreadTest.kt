@@ -58,7 +58,7 @@ import si.goat.mobile.features.threads.detail.ThreadFeedRow
 import si.goat.mobile.features.threads.detail.ThreadFeedSourceResolver
 import si.goat.mobile.features.threads.detail.TurnThreadCardStatus
 import si.goat.mobile.features.threads.detail.TurnThreadCardVia
-import si.goat.mobile.features.threads.detail.parseTurnThreadCardTargets
+import si.goat.mobile.features.threads.detail.CrossThreadCall
 import si.goat.mobile.features.threads.detail.resolveTurnThreadCardPresentation
 import si.goat.mobile.features.threads.formatLaunchGroupSummary
 import si.goat.mobile.features.threads.list.ThreadListV2Entry
@@ -499,7 +499,7 @@ class Beta19SubagentVsSubthreadTest {
             .put("targetMachine", JSONObject().put("nodeId", "peer-mac").put("name", "Mac Studio"))
             .put("targetProviderInstanceId", "codex")
             .put("targetModel", "gpt-6")
-        val tcTargets = parseTurnThreadCardTargets(threadCreatedObj, "thread_created")
+        val tcTargets = CrossThreadCall.read(threadCreatedObj, "thread_created", "r1")?.targets.orEmpty()
         assertEquals(1, tcTargets.size)
         assertEquals(ThreadChildKind.SUBTHREAD, tcTargets[0].childKind)
         assertEquals(TurnThreadCardVia.LAUNCH, tcTargets[0].via)
@@ -530,7 +530,7 @@ class Beta19SubagentVsSubthreadTest {
                             .put("peerNodeId", "peer-linux"),
                     ),
             )
-        val taskTargets = parseTurnThreadCardTargets(taskCreateObj, "dynamic_tool")
+        val taskTargets = CrossThreadCall.read(taskCreateObj, "dynamic_tool", "r1")?.targets.orEmpty()
         assertEquals(1, taskTargets.size)
         assertEquals(ThreadChildKind.SUBAGENT, taskTargets[0].childKind)
         assertEquals("Audit Contrast", taskTargets[0].title)

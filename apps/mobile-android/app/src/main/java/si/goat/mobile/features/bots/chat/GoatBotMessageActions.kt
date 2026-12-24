@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.FormatQuote
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.SelectAll
@@ -37,12 +38,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 
@@ -63,7 +66,13 @@ enum class GoatBotMessageActionKind(
     EDIT("Edit"),
     CANCEL_QUEUED("Cancel queued", destructive = true),
     DISCARD_FAILED("Delete", destructive = true),
+    REPORT("Report AI output"),
 }
+
+/** The name of the action in the phone's language, as far as it is translated. */
+@Composable
+internal fun GoatBotMessageActionKind.shownLabel(): String =
+    if (this == GoatBotMessageActionKind.REPORT) stringResource(R.string.b28_report_action) else label
 
 object GoatBotMessageActionsCopy {
     const val COPIED = "Message copied"
@@ -89,6 +98,7 @@ object GoatBotMessageActionsResolver {
             if (!isStreaming && canQuote) {
                 add(GoatBotMessageActionKind.QUOTE_REPLY)
             }
+            add(GoatBotMessageActionKind.REPORT)
         }
     }
 
@@ -211,7 +221,7 @@ internal fun GoatBotMessageActionSheet(
                         modifier = Modifier.size(20.dp),
                     )
                     Text(
-                        text = action.label,
+                        text = action.shownLabel(),
                         style = MaterialTheme.typography.bodyLarge,
                         color = tint,
                     )
@@ -304,4 +314,5 @@ private fun actionIcon(action: GoatBotMessageActionKind): ImageVector = when (ac
     GoatBotMessageActionKind.CANCEL_QUEUED,
     GoatBotMessageActionKind.DISCARD_FAILED,
     -> Icons.Outlined.DeleteOutline
+    GoatBotMessageActionKind.REPORT -> Icons.Outlined.Flag
 }

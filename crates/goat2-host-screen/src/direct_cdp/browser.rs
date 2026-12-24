@@ -13,6 +13,7 @@ use super::fetch_fence::BrowserFetchFence;
 use super::fetch_fence::FetchFenceState;
 use super::guard::LoopbackGrants;
 use super::lifecycle::{HeadlessChromiumLifecycle, TabLifecycleAdapter};
+use super::new_pages::CreateInFlight;
 use super::process::{BrowserProcess, LaunchError, LaunchSpec};
 use super::sensitive_redaction::SENSITIVE_TRACKER_SCRIPT;
 use super::socks::{EgressProxy, ProxyConfig};
@@ -342,8 +343,11 @@ impl Browser {
     pub(crate) async fn release_context(&self, context: &Arc<Context>, deadline: Instant) {
         let unused = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let unused = !state.tabs.values().any(|t| t.context.id == context.id);
+            let unused = !state.tabs.values().any(|t| t.context.id == context.id)
+                && !state.adopting.values().any(|(_, id)| *id == context.id)
+                && !state.new_pages.uses(&context.id);
             if unused {
+                state.new_pages.context_gone(&context.id);
                 state.contexts.remove(&context.id);
                 if state
                     .thread_contexts
@@ -365,27 +369,6 @@ impl Browser {
                 )
                 .await;
             self.downloads.forget(&context.id);
-        }
-    }
-
-    async fn claim_page(&self, target_id: &str, deadline: Instant) -> Result<String, OpenError> {
-        loop {
-            let notified = self.attached.notified();
-            if let Some(session) = self
-                .state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .pending_pages
-                .remove(target_id)
-            {
-                return Ok(session);
-            }
-            if self.is_closed() {
-                return Err(OpenError::Unavailable);
-            }
-            if tokio::time::timeout_at(deadline, notified).await.is_err() {
-                return Err(OpenError::Expired);
-            }
         }
     }
 
@@ -421,6 +404,7 @@ impl Browser {
     ) -> Result<String, OpenError> {
         self.touch_profile_heartbeat();
         let context = self.context_for(thread_key, incognito, deadline).await?;
+        let creating = CreateInFlight::start(self, &context.id);
         let created = create_target_with_window_fallback(
             self.transport.as_ref(),
             "about:blank",
@@ -428,16 +412,21 @@ impl Browser {
             deadline,
         )
         .await;
-        let target_id = match created
-            .ok()
-            .and_then(|v| v.get("targetId").and_then(Value::as_str).map(str::to_owned))
-        {
-            Some(id) => id,
-            None => {
-                self.release_context(&context, deadline).await;
-                return Err(OpenError::Unavailable);
-            }
+        let made = match &created {
+            Ok(reply) => reply
+                .get("targetId")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            Err(_) => None,
         };
+        let Some(target_id) = made else {
+            if let Err(error) = &created {
+                creating.failed(error);
+            }
+            self.release_context(&context, deadline).await;
+            return Err(OpenError::Unavailable);
+        };
+        creating.created(&target_id);
         match self
             .setup_tab(thread_key, &context, &target_id, deadline)
             .await
@@ -445,6 +434,11 @@ impl Browser {
             Ok(tab_id) => Ok(tab_id),
             Err(error) => {
                 let close_by = Instant::now() + std::time::Duration::from_secs(2);
+                self.state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .new_pages
+                    .forget(&target_id);
                 let _ = self
                     .call_session(
                         None,
@@ -481,6 +475,11 @@ impl Browser {
     /// Turns a paused page session into the agent tab `tab_id`: lazily arms browser-level Fetch,
     /// installs per-tab Fetch fallback, page domains, persistent sensitive-field tracker, headless
     /// virtual WebAuthn authenticator, viewport and media, registers the tab, and resumes it.
+    ///
+    /// A page a link opened without an opener has no renderer until it runs, so a call its renderer answers
+    /// would wait forever while it is paused. Such a page (`popup`) is registered once interception is on,
+    /// and the renderer's calls are sent in order with the resume last: they reach the renderer before the
+    /// page's own scripts run.
     #[allow(clippy::too_many_arguments)] // reason: one tab's identity, passed through once
     pub(crate) async fn setup_session(
         self: &Arc<Self>,
@@ -493,112 +492,182 @@ impl Browser {
         deadline: Instant,
     ) -> Result<String, OpenError> {
         BrowserFetchFence::arm_if_needed(self);
-        let session = session.to_owned();
         let call = |method: &'static str, params: Value| {
-            let session = session.clone();
-            async move {
-                self.call_session(Some(&session), method, params, deadline)
-                    .await
-            }
+            self.call_session(Some(session), method, params, deadline)
         };
         call(
             "Fetch.enable",
             json!({"patterns": [{"urlPattern": "*", "requestStage": "Request"}]}),
         )
         .await?;
-        call("Page.enable", json!({})).await?;
-        call("Page.setLifecycleEventsEnabled", json!({"enabled": true})).await?;
-        let _ = call(
-            "Page.addScriptToEvaluateOnNewDocument",
-            json!({"source": SENSITIVE_TRACKER_SCRIPT, "worldName": WORLD_NAME}),
-        )
-        .await;
         install_headless_virtual_authenticator(
             self.transport.as_ref(),
-            &CdpTarget::session(session.clone()),
+            &CdpTarget::session(session.to_owned()),
             deadline,
         )
         .await?;
-        call("Runtime.enable", json!({})).await?;
-        call("Network.enable", json!({})).await?;
-        call(
-            "Target.setAutoAttach",
-            json!({"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true}),
-        )
-        .await?;
-        call(
-            "Emulation.setDeviceMetricsOverride",
-            json!({"width": DEFAULT_VIEWPORT.0, "height": DEFAULT_VIEWPORT.1, "deviceScaleFactor": 1, "mobile": false}),
-        )
-        .await?;
-        call(
-            "Emulation.setEmulatedMedia",
-            super::ops_emulate::media_params(None),
-        )
-        .await?;
+        let entry = |main_frame_id: String, popup: Option<super::tab::PopupOf>| {
+            new_tab_entry(NewTab {
+                thread_key,
+                context,
+                target_id,
+                session,
+                tab_id: tab_id.clone(),
+                main_frame_id,
+                popup,
+            })
+        };
+        if popup.is_some() {
+            // A page's main frame has the id of its target.
+            self.register_tab(entry(target_id.to_owned(), popup));
+            let resumed = futures_util::future::join_all(
+                page_setup()
+                    .into_iter()
+                    .chain([("Runtime.runIfWaitingForDebugger", json!({}), true)])
+                    .map(|(method, params, required)| {
+                        let sent = call(method, params);
+                        async move {
+                            sent.await
+                                .map(drop)
+                                .or_else(|e| if required { Err(e) } else { Ok(()) })
+                        }
+                    }),
+            )
+            .await
+            .into_iter()
+            .collect::<Result<(), CdpError>>();
+            if let Err(error) = resumed {
+                // Without its tab the guard fails every request the page still makes.
+                self.state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .drop_tab(&tab_id);
+                return Err(error.into());
+            }
+            return Ok(tab_id);
+        }
+        for (method, params, required) in page_setup() {
+            let answered = call(method, params).await;
+            if required {
+                answered?;
+            }
+        }
         let tree = call("Page.getFrameTree", json!({})).await?;
         let main_frame_id = tree
             .pointer("/frameTree/frame/id")
             .and_then(Value::as_str)
             .ok_or(OpenError::Unavailable)?
             .to_owned();
-        {
-            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            state.frames.navigated(&main_frame_id, "about:blank", None);
-            state
-                .sessions
-                .insert(session.clone(), SessionRole::Tab(tab_id.clone()));
-            state.tabs.insert(
-                tab_id.clone(),
-                TabEntry {
-                    tab_id: tab_id.clone(),
-                    thread_key: thread_key.to_owned(),
-                    generation: 1,
-                    target_id: target_id.to_owned(),
-                    session_id: session.clone(),
-                    external_tab_id: None,
-                    agent_owned: true,
-                    lifecycle_state: TabLifecycleState::Attached,
-                    must_look_again: false,
-                    frame_sessions: HashMap::new(),
-                    main_frame_id,
-                    context: context.clone(),
-                    url: "about:blank".to_owned(),
-                    title: String::new(),
-                    loader_id: None,
-                    nav_phase: "idle",
-                    surface_generation: 1,
-                    doc_generation: 1,
-                    controller: Controller::Agent,
-                    live: Default::default(),
-                    logs: Default::default(),
-                    network: Default::default(),
-                    routes: Default::default(),
-                    downloads: Default::default(),
-                    uploads: Default::default(),
-                    popup,
-                    seen_secrets: Vec::new(),
-                    seen_overflow: false,
-                    sweep: (false, false),
-                    needs_fresh_observe: false,
-                    unknown_effect: false,
-                    kept: None,
-                    dialog: None,
-                    dialog_seq: 0,
-                    emulation: None,
-                    world: None,
-                    pierced_closed_nodes: Default::default(),
-                    oopif: Default::default(),
-                    pending_file_chooser: None,
-                    screenshot_scale: None,
-                    op_lock: Arc::new(tokio::sync::Mutex::new(())),
-                    paint_state: Default::default(),
-                    changed: Arc::new(Notify::new()),
-                    load_fired: true,
-                },
-            );
-        }
+        self.register_tab(entry(main_frame_id, None));
         call("Runtime.runIfWaitingForDebugger", json!({})).await?;
         Ok(tab_id)
+    }
+
+    /// Makes the tab known to the guard and to every later op.
+    fn register_tab(&self, entry: TabEntry) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.adopting.remove(&entry.target_id);
+        state
+            .frames
+            .navigated(&entry.main_frame_id, "about:blank", None);
+        state.sessions.insert(
+            entry.session_id.clone(),
+            SessionRole::Tab(entry.tab_id.clone()),
+        );
+        state.tabs.insert(entry.tab_id.clone(), entry);
+    }
+}
+
+/// The calls that prepare a page's session, in order, and whether the tab needs each to succeed.
+fn page_setup() -> Vec<(&'static str, Value, bool)> {
+    vec![
+        ("Page.enable", json!({}), true),
+        (
+            "Page.setLifecycleEventsEnabled",
+            json!({"enabled": true}),
+            true,
+        ),
+        (
+            "Page.addScriptToEvaluateOnNewDocument",
+            json!({"source": SENSITIVE_TRACKER_SCRIPT, "worldName": WORLD_NAME}),
+            false,
+        ),
+        ("Runtime.enable", json!({}), true),
+        ("Network.enable", json!({}), true),
+        (
+            "Target.setAutoAttach",
+            json!({"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true}),
+            true,
+        ),
+        (
+            "Emulation.setDeviceMetricsOverride",
+            json!({"width": DEFAULT_VIEWPORT.0, "height": DEFAULT_VIEWPORT.1, "deviceScaleFactor": 1, "mobile": false}),
+            true,
+        ),
+        (
+            "Emulation.setEmulatedMedia",
+            super::ops_emulate::media_params(None),
+            true,
+        ),
+    ]
+}
+
+/// A tab's identity when it is registered.
+struct NewTab<'a> {
+    thread_key: &'a str,
+    context: &'a Arc<Context>,
+    target_id: &'a str,
+    session: &'a str,
+    tab_id: String,
+    main_frame_id: String,
+    popup: Option<super::tab::PopupOf>,
+}
+
+fn new_tab_entry(new: NewTab<'_>) -> TabEntry {
+    TabEntry {
+        tab_id: new.tab_id,
+        thread_key: new.thread_key.to_owned(),
+        generation: 1,
+        target_id: new.target_id.to_owned(),
+        session_id: new.session.to_owned(),
+        external_tab_id: None,
+        agent_owned: true,
+        lifecycle_state: TabLifecycleState::Attached,
+        must_look_again: false,
+        frame_sessions: HashMap::new(),
+        main_frame_id: new.main_frame_id,
+        context: new.context.clone(),
+        url: "about:blank".to_owned(),
+        title: String::new(),
+        loader_id: None,
+        nav_phase: "idle",
+        surface_generation: 1,
+        doc_generation: 1,
+        controller: Controller::Agent,
+        live: Default::default(),
+        logs: Default::default(),
+        network: Default::default(),
+        routes: Default::default(),
+        downloads: Default::default(),
+        uploads: Default::default(),
+        popup: new.popup,
+        seen_secrets: Vec::new(),
+        seen_overflow: false,
+        sweep: (false, false),
+        needs_fresh_observe: false,
+        unknown_effect: false,
+        kept: None,
+        dialog: None,
+        dialog_seq: 0,
+        emulation: None,
+        world: None,
+        pierced_closed_nodes: Default::default(),
+        oopif: Default::default(),
+        pending_file_chooser: None,
+        screenshot_scale: None,
+        op_lock: Arc::new(tokio::sync::Mutex::new(())),
+        paint_state: Default::default(),
+        changed: Arc::new(Notify::new()),
+        load_fired: true,
     }
 }

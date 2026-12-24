@@ -35,7 +35,6 @@
     <string name="settings_cua_status_unavailable">Nicht verfügbar</string>
     <string name="settings_cua_status_unknown">Nicht geprüft</string>
     <!-- About -->
-    <string name="settings_about_beta_builds">Beta-Versionen ansehen</string>
     <!-- Project overview > details -->
     <string name="settings_project_loading">Projektdetails werden geladen…</string>
     <string name="settings_project_unavailable">Projektdetails konnten nicht von %1$s geladen werden.</string>

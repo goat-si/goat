@@ -1,14 +1,20 @@
-//! MCP router tests that open a whole `Host` (PART_HOT Wave 2 W2-mcp): they stay in the facade, which
-//! sees both the router (goat2-host-mcp) and core. The module keeps the name `tests` so test names
-//! do not change.
+//! MCP router integration test that opens a whole `Host` to verify unvalidated
+//! `screen.run` invocation tokens, stop state, missing active run, and stale process generation.
 
-use super::*;
-use crate::api::McpHost;
 use goat2_contracts::{RunId, ThreadId, ThreadKind};
+use goat2_host::{
+    api::McpHost,
+    core::{Host, HostOptions},
+    engine::fake::{FakeEngine, FakeScript},
+    mcp::router,
+    stall::StallRecorder,
+    store::LaneAStore,
+};
+use goat2_host_ports::mcp::outbound;
+use goat2_host_testkit as _;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-// Copies of the JSON-RPC helpers in goat2-host-mcp's `mcp/tests.rs`.
 async fn rpc(url: &str, token: &str, method: &str, params: Value) -> Value {
     let res = reqwest::Client::new()
         .post(url)
@@ -23,6 +29,7 @@ async fn rpc(url: &str, token: &str, method: &str, params: Value) -> Value {
     assert!(status.is_success(), "{status}: {text}");
     serde_json::from_str(&text).unwrap()
 }
+
 async fn call(url: &str, token: &str, name: &str, args: Value) -> Value {
     let r = rpc(
         url,
@@ -48,12 +55,6 @@ async fn call(url: &str, token: &str, name: &str, args: Value) -> Value {
 
 #[tokio::test]
 async fn real_host_unvalidated_token_does_not_record_a_cell_or_key() {
-    use crate::{
-        core::{Host, HostOptions},
-        engine::fake::{FakeEngine, FakeScript},
-        stall::StallRecorder,
-        store::LaneAStore,
-    };
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();
     let (store, _) = LaneAStore::open(path).unwrap();

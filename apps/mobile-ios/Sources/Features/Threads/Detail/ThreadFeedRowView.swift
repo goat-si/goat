@@ -621,9 +621,7 @@ public struct ThreadFeedRowView: View {
                 ? TurnThreadCardsExtractor.threadsReported(after: model.message.id, in: viewModel.feedDetail?.feed?.entries ?? []) : []
             let cards = TurnThreadCardsExtractor.withoutRepeats(held, in: context, reported: reported).map { card in
                 card.title?.isEmpty == false
-                    ? card : card.titled(
-                        TurnThreadCardsExtractor.listedTitle(of: card.threadID, in: liveThreads) ?? viewModel.feedThreadTitles.title(for: card)
-                    )
+                    ? card : card.titled(viewModel.title(of: card, listed: liveThreads))
             }
             if !cards.isEmpty {
                 // A roster that arrives after the feed draws the card again.

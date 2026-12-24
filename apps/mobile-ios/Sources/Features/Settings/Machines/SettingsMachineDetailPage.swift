@@ -273,7 +273,7 @@ public struct SettingsMachineDetailPage: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Circle()
-                            .fill((connection.statusText == "Connected" ? palette.statusOnline : palette.iconMuted).color)
+                            .fill((connection.isConnected ? palette.statusOnline : palette.iconMuted).color)
                             .frame(width: 8, height: 8)
                             .accessibilityHidden(true)
                         Image(systemName: connection.machineSymbol)

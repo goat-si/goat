@@ -556,9 +556,12 @@ public enum InteractiveNotificationActionCoordinator {
                 return .rejected("Missing requestId for approval action.")
             }
             let action: InboxDecisionAction = (actionIdentifier == approveActionIdentifier) ? .approve : .deny
-            return await runWithTimeout(seconds: clampedTimeout) {
+            return await runWithTimeout(seconds: clampedTimeout) { [payload] in
                 do {
-                    try await client.resolveDecision(decisionID: requestID, action: action)
+                    let decisionID = await InboxAnswerRef.decisionID(
+                        environmentID: payload.environmentID, threadID: payload.threadID, requestID: requestID, for: client
+                    )
+                    try await client.resolveDecision(decisionID: decisionID, action: action)
                     return .accepted
                 } catch {
                     // LiveGoatCoreClient.resolveDecision returns normally when it enqueues an offline approval;
@@ -579,7 +582,10 @@ public enum InteractiveNotificationActionCoordinator {
         return await runWithTimeout(seconds: clampedTimeout) { [payload] in
             do {
                 if let requestID = payload.requestID {
-                    try await client.answerDecision(decisionID: requestID, answer: cleanReply)
+                    let decisionID = await InboxAnswerRef.decisionID(
+                        environmentID: payload.environmentID, threadID: payload.threadID, requestID: requestID, for: client
+                    )
+                    try await client.answerDecision(decisionID: decisionID, answer: cleanReply)
                     return .accepted
                 }
                 guard let scopedThread = payload.scopedThreadID else {

@@ -340,6 +340,47 @@ fn bd_210_screen_tab_accepts_list_tabs_entry_and_rejects_unknown_keys() {
 }
 
 #[test]
+fn screen_tab_takes_an_entry_of_every_engine_by_its_tab_id() {
+    let mut engine = Engine::new(0).unwrap();
+    let limits = Limits::parse(&json!({}), CellMode::Screen).unwrap();
+    let entries = json!([
+        {"tabId": "desk", "url": "https://a.example/", "title": "A", "owner": "agent", "openedBy": "person",
+         "engine": "builtin", "backend": "desktop"},
+        {"tabId": "mine", "origin": "https://b.example", "title": "B", "owner": "unclaimed",
+         "engine": "builtin", "backend": "desktop"},
+        {"tabId": "chrome:p:7", "externalTabId": 7, "origin": "https://c.example", "isActive": true, "pinned": false,
+         "windowMinimized": false, "agentOwned": true, "engine": "chrome", "profile": "Work"},
+        {"tabId": "aside-1", "engine": "aside"}
+    ]);
+    let tab_ref = json!({"kind": "tab", "environmentId": "env", "runId": "r1", "turnId": "t1", "id": "x", "generation": 1});
+    let mut replies = json!({"t":"reply","cellId":"c-list","callId":1,"result":{"v":{"tabs":entries}}}).to_string();
+    for call in 2..=5 {
+        replies.push('\n');
+        replies.push_str(&json!({"t":"reply","cellId":"c-list","callId":call,"result":{"v":{"targetRef":tab_ref,"url":"https://a.example/","title":"A"}}}).to_string());
+    }
+    replies.push('\n');
+    let mut input = Input::from_bytes(replies.into_bytes());
+    let frame = json!({
+        "runId": "r1", "turnId": "t1", "cellId": "c-list",
+        "code": "const { tabs } = await screen.listTabs(); let bound = 0; for (const entry of tabs) if (await screen.tab(entry)) bound += 1; let withoutId = null; try { await screen.tab({ url: 'https://a.example/', engine: 'chrome' }); } catch (e) { withoutId = e.code; } return { bound, withoutId };",
+        "deadlineMs": now_ms() + 5000
+    });
+    let out = evaluate(
+        &mut engine,
+        &mut input,
+        &frame,
+        limits,
+        Instant::now() + Duration::from_secs(5),
+    );
+    assert_eq!(out["status"], "completed", "{out}");
+    assert_eq!(
+        out["value"],
+        json!({"bound": 4, "withoutId": "invalid_argument"}),
+        "{out}"
+    );
+}
+
+#[test]
 fn screen_phone_surface_is_frozen_updates_generation_and_rejects_copied_handles() {
     let mut engine = Engine::new(0).unwrap();
     let limits = Limits::parse(&json!({}), CellMode::Screen).unwrap();

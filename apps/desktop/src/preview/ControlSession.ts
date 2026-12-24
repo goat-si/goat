@@ -359,6 +359,13 @@ export const createControlSessions = (deps: {
     if (restore) await restoreControlSession(tabId, wc);
   };
 
+  /** Throttles and freezes a guest that is still hidden, once nothing keeps it awake any more. */
+  const settleHidden = (tabId: string, wc: Electron.WebContents): void => {
+    if (wc.isDestroyed() || lifecycle.get(wc.id)?.hidden !== true || mustStayAwake(tabId) || store.get().get(tabId)?.capturing === true) return;
+    try { wc.setBackgroundThrottling?.(true); } catch { /* guest was destroyed */ }
+    void setTabHidden(tabId, wc, true);
+  };
+
   const attachGuestLifecycle = (tabId: string, wc: Electron.WebContents, getMainWindow: () => Electron.BrowserWindow | undefined): (() => void) => {
     const win = getMainWindow();
     let disposed = false;
@@ -425,6 +432,7 @@ export const createControlSessions = (deps: {
     leaveBusyPage,
     openDevTools,
     setTabHidden,
+    settleHidden,
     attachGuestLifecycle,
     resumeIfFrozen,
     wake,

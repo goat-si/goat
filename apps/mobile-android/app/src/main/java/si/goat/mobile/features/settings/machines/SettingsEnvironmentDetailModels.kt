@@ -181,7 +181,6 @@ data class EnvironmentDetailData(
     val connected: Boolean = true,
     val enabled: Boolean = true,
     val isRelayManaged: Boolean = false,
-    val connectUnavailable: Boolean = false,
     val outdated: Boolean = false,
     val machineKind: String? = null,
     val localEnvironmentCount: Int = 1,

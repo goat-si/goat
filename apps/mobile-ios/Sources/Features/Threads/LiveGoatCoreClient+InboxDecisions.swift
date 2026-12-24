@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 /// Path 5 on `LiveGoatCoreClient`:
 /// Priority Inbox approvals & questions (`resolve_request` `outcome` + offline approval outbox + RFC3339 snooze).
@@ -41,8 +44,15 @@ extension LiveGoatCoreClient {
     }
 
     public func resolveDecision(decisionID: String, action: InboxDecisionAction) async throws {
-        let target = try resolveInboxRPCTarget(decisionID: decisionID)
-        let outcome = action.providerDecision.rawValue
+        let target = try await readyInboxRPCTarget(decisionID: decisionID)
+        var outcome = action.providerDecision.rawValue
+        if let kind = target.kind {
+            // The host takes no other outcome for this kind.
+            guard let taken = inboxActionCommand(kind: kind, action: action.coreAction)?.outcome else { throw InboxAnswerError(.Unsupported) }
+            outcome = taken
+        } else if action == .approveAlways {
+            throw InboxAnswerError(.Unsupported)
+        }
         var payload: [String: Any] = [
             "threadId": target.rawThreadID,
             "requestId": target.requestID,
@@ -79,7 +89,7 @@ extension LiveGoatCoreClient {
         guard !trimmed.isEmpty else {
             throw GoatCoreError.rpcFailure(message: "Enter an answer before submitting.")
         }
-        let target = try resolveInboxRPCTarget(decisionID: decisionID)
+        let target = try await readyInboxRPCTarget(decisionID: decisionID)
         let meta = target.meta
         let matchedOption = meta?.options.first(where: {
             $0.id.caseInsensitiveCompare(trimmed) == .orderedSame
@@ -116,7 +126,7 @@ extension LiveGoatCoreClient {
         guard !answers.isEmpty else {
             throw GoatCoreError.rpcFailure(message: "Enter an answer before submitting.")
         }
-        let target = try resolveInboxRPCTarget(decisionID: decisionID)
+        let target = try await readyInboxRPCTarget(decisionID: decisionID)
         var payload: [String: Any] = [
             "threadId": target.rawThreadID,
             "requestId": target.requestID,
@@ -184,7 +194,7 @@ extension LiveGoatCoreClient {
     }
 
     public func dismissDecisionQuestion(decisionID: String) async throws {
-        let target = try resolveInboxRPCTarget(decisionID: decisionID)
+        let target = try await readyInboxRPCTarget(decisionID: decisionID)
         var payload: [String: Any] = [
             "threadId": target.rawThreadID,
             "requestId": target.requestID,
