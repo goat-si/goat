@@ -4,6 +4,7 @@
   "cloudAgents.account.limited": "Ha llegado a su límite. Aun así, puedes probarla.",
   "cloudAgents.account.limitedUntil": "En su límite hasta {time}. Aun así, puedes probarla.",
   "cloudAgents.account.manage": "Gestionar",
+  "cloudAgents.account.noGrokSignIn": "Necesita una sesión de Grok Build sin Private Inference o una variable CURSOR_API_KEY.",
   "cloudAgents.account.noKey": "Necesita una clave de API.",
   "cloudAgents.account.ready": "Lista",
   "cloudAgents.advisory.antigravity": "Antigravity funciona con una clave personal de la API de Gemini. Google cobra el uso a esa clave.",

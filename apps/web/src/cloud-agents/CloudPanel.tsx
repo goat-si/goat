@@ -32,7 +32,7 @@ function AccountRow({ row, chosen }: { readonly row: CloudAccountRow; readonly c
   const mark = <span className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center"><ProviderGlyph driver={row.driver} size={16} /></span>;
   const until = row.until ? t("cloudAgents.account.limitedUntil", { time: shortTime(row.until) }) : t("cloudAgents.account.limited");
   const detail = {
-    ready: t("cloudAgents.account.ready"), limited: until, closed: row.why ?? t("cloudAgents.account.closed"), credential_missing: t("cloudAgents.account.noKey"),
+    ready: t("cloudAgents.account.ready"), limited: until, closed: row.why ?? t("cloudAgents.account.closed"), credential_missing: t(row.target.providerId === "grokCloud" ? "cloudAgents.account.noGrokSignIn" : "cloudAgents.account.noKey"),
   }[row.standing];
   const title = row.provider + " · " + row.account;
   const manage = () => openProviders({ instanceId: row.target.providerInstanceId, scopeMachine: row.target.machine?.nodeId ?? null });
@@ -44,7 +44,7 @@ function AccountRow({ row, chosen }: { readonly row: CloudAccountRow; readonly c
         {canOpenProviders() ? (
           <button type="button" data-cloud-account-manage="" onClick={manage}
             className="shrink-0 cursor-pointer rounded-xs text-foreground text-xs underline underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring">
-            {t(row.standing === "credential_missing" ? "cloudAgents.account.addKey" : "cloudAgents.account.manage")}
+            {t(row.standing === "credential_missing" && row.target.providerId !== "grokCloud" ? "cloudAgents.account.addKey" : "cloudAgents.account.manage")}
           </button>
         ) : null}
       </div>
