@@ -6,28 +6,31 @@ use std::path::Path;
 use std::sync::Arc;
 
 use goat2_contracts::{
-    ExternalJobActionFailure, ExternalJobActionResult, ExternalJobId, ExternalJobListState,
-    LogEvent, OriginClient, ProjectId, RuntimeMode, ThreadCard, ThreadChanged, ThreadId,
-    WorkspaceStrategy,
+    ExternalJobActionFailure, ExternalJobActionResult, ExternalJobId, LogEvent, OriginClient,
+    RuntimeMode, ThreadCard, ThreadChanged, ThreadId, WorkspaceStrategy,
 };
 use goat2_host_ports::core::mcp_ops::{card_json, outside_client_for_caller};
 use goat2_host_ports::external_jobs::origin::{
-    active_caller_headers, agent_hint, client_kind, client_label,
+    active_caller_headers, agent_hint, client_kind, client_label, shown,
 };
 use goat2_host_ports::external_jobs::views::{self, JobAction};
 use goat2_host_ports::external_jobs::{
     ExternalJobStore, JobError, JobRow, JobSelector, JobThread, NewJob, Placement,
 };
 use goat2_host_ports::mcp::remote_dispatch::checkout_identity;
+use goat2_host_ports::thread_actions::display_parent;
 use serde_json::{Value, json};
 
 use crate::McpSurface;
 use crate::api::{
-    Caller, ErrorCode, McpHost as _, SurfaceResult, ThreadInterruptArgs, ThreadLaunchArgs,
+    Caller, ErrorCode, JobCreateArgs, JobListArgs, JobReadArgs, JobStopRunningArgs, McpHost as _,
+    SurfaceResult, ThreadInterruptArgs, ThreadLaunchArgs,
 };
 use crate::auth::{ClientTokenGrant, SCOPE_ORCHESTRATION_READ};
 use crate::core::Host;
 
+/// Longest repository or branch name a job keeps (a Git ref name is at most 255 bytes).
+const WORK_NAME_MAX_CHARS: usize = 255;
 const PATHS: [&str; 4] = ["job.create", "job.list", "job.read", "job.stop_running"];
 
 pub(crate) fn handles(path: &str) -> bool {
@@ -165,9 +168,15 @@ pub(crate) async fn plan(
         .as_ref()
         .map(|store| origin_client(store, &client, args.agent.as_deref()));
     if let (Some(store), Some(origin), Some(explicit)) = (&store, &origin, &explicit) {
-        store.check(&origin.key, explicit).map_err(job_refusal)?;
+        let exists = |thread: &JobThread| views::thread_exists(host, thread);
+        store
+            .check_launch(&origin.key, explicit, &exists)
+            .map_err(job_refusal)?;
     }
     let (repo, branch) = work_identity(host, args, remote).await;
+    // Both are shown and make the job's key, so neither may carry a token or a line break.
+    let clean = |text: Option<String>| text.and_then(|t| shown(&t, WORK_NAME_MAX_CHARS));
+    let (repo, branch) = (clean(repo), clean(branch));
     let session = active_caller_headers()
         .and_then(|headers| headers.session)
         .map(JobSelector::Session)
@@ -251,11 +260,27 @@ async fn check_parent(
             ),
         ));
     }
-    if card.archived_at.is_some() || card.parent.is_some() || card.side_chat_of.is_some() {
-        return Err(refuse(
-            ErrorCode::PermissionDenied,
-            "not_allowed",
-            "Only active sidebar threads can be a parent.",
+    // The move's own walk over the ancestors, for a thread as it will be made: a new one beside the parent.
+    let new = ThreadCard {
+        id: ThreadId::new(crate::util::new_id("thr")),
+        ..card.clone()
+    };
+    let node = crate::api::WsHost::this_machine(host).map(|m| m.node_id);
+    let lookup = |id: &ThreadId| host.store().card(id);
+    if let Err(refused) = display_parent::decide(
+        &new,
+        Some(&card.id),
+        None,
+        Some(&ceiling),
+        node.as_deref(),
+        lookup,
+    ) {
+        let error = crate::api::command_error(refused.code, refused.message);
+        return Err(SurfaceResult::err(
+            error.code,
+            error.reason,
+            error.message,
+            error.retryable,
         ));
     }
     Ok((card.id, ceiling))
@@ -421,38 +446,6 @@ impl LaunchPlan {
     }
 }
 
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct CreateArgs {
-    title: String,
-    job_key: Option<String>,
-    project_id: Option<ProjectId>,
-    repo: Option<String>,
-    branch: Option<String>,
-    agent: Option<String>,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ListArgs {
-    state: Option<ExternalJobListState>,
-    cursor: Option<String>,
-    limit: Option<u32>,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ReadArgs {
-    job_id: ExternalJobId,
-    completed_cursor: Option<String>,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct StopArgs {
-    job_id: ExternalJobId,
-}
-
 fn decode<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, Box<SurfaceResult>> {
     serde_json::from_value(args).map_err(|e| {
         Box::new(refuse(
@@ -508,7 +501,7 @@ async fn create(
     caller: &Caller,
     args: Value,
 ) -> Result<SurfaceResult, Box<SurfaceResult>> {
-    let args: CreateArgs = decode(args)?;
+    let args: JobCreateArgs = decode(args)?;
     let (store, client, _) = own(surface, caller)?;
     let origin = origin_client(&store, &client, args.agent.as_deref());
     let new = NewJob {
@@ -532,7 +525,7 @@ async fn list(
     caller: &Caller,
     args: Value,
 ) -> Result<SurfaceResult, Box<SurfaceResult>> {
-    let args: ListArgs = decode(args)?;
+    let args: JobListArgs = decode(args)?;
     if args.state.as_ref().is_some_and(|state| !state.is_known()) {
         return Err(Box::new(refuse(
             ErrorCode::InvalidRequest,
@@ -560,7 +553,7 @@ async fn read(
     caller: &Caller,
     args: Value,
 ) -> Result<SurfaceResult, Box<SurfaceResult>> {
-    let args: ReadArgs = decode(args)?;
+    let args: JobReadArgs = decode(args)?;
     let (store, _, key) = own(surface, caller)?;
     store
         .job(&args.job_id, Some(&key))
@@ -594,7 +587,6 @@ async fn read(
         "completedThreads": threads(&detail.completed_threads),
         "completedNextCursor": detail.completed_next_cursor,
         "pullRequests": detail.pull_requests,
-        "artifacts": detail.artifacts,
     })))
 }
 
@@ -603,7 +595,7 @@ async fn stop_running(
     caller: &Caller,
     args: Value,
 ) -> Result<SurfaceResult, Box<SurfaceResult>> {
-    let args: StopArgs = decode(args)?;
+    let args: JobStopRunningArgs = decode(args)?;
     let (store, _, key) = own(surface, caller)?;
     store
         .job(&args.job_id, Some(&key))
@@ -625,7 +617,7 @@ async fn stop_running(
                     run_id: None,
                     reason: Some("Stopped with its external job.".to_owned()),
                     stop_cascade: false,
-                    client_request_id: crate::util::new_id("job-stop"),
+                    client_request_id: format!("{}:{}", args.client_request_id, card.id),
                 },
             )
             .await;
@@ -638,6 +630,8 @@ async fn stop_running(
             _ => result.affected += 1,
         }
     }
+    let unseen = views::unseen_threads(&surface.0, &store, &result.job_id);
+    result.failed.extend(unseen);
     answer(&result)
 }
 

@@ -308,8 +308,15 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             admitted,
         )
         .await;
-        if let (Some(plan), SurfaceResult::Ok { value, .. }) = (&job_plan, &mut result) {
-            plan.place_remote(host, value).describe(value);
+        if let SurfaceResult::Ok { value, .. } = &mut result {
+            // Jobs are this host's own: what the peer says of one is not passed on.
+            if let Some(answer) = value.as_object_mut() {
+                answer.remove("job");
+                answer.remove("parentRefused");
+            }
+            if let Some(plan) = &job_plan {
+                plan.place_remote(host, value).describe(value);
+            }
         }
         if let Some(sent) = &sent {
             sent.record(host, &result);

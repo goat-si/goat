@@ -132,6 +132,10 @@ fn registry_schema_fields_match_structs() {
                 full["examples"][0]["args"]["attachments"] = json!(["/work/shot.png"]);
                 full["examples"][0]["args"]["capabilities"] =
                     json!(goat2_contracts::BotSessionCapabilities::PERSONAL_CAPABILITIES);
+                // An outside client's grouping, absent for a GOAT thread.
+                for name in ["parentThreadId", "jobId", "jobKey", "sessionKey", "jobTitle", "agent"] {
+                    full["examples"][0]["args"][name] = json!("x");
+                }
                 fields::<api::ThreadLaunchArgs>(&full);
             }
             "task.create" => {
@@ -220,6 +224,16 @@ fn registry_schema_fields_match_structs() {
                 fields::<api::ThreadListArgs>(&full);
             }
             "thread.replies_inbox" => fields::<api::ThreadRepliesInboxArgs>(e),
+            "job.create" => fields::<api::JobCreateArgs>(e),
+            "job.list" => fields_of::<api::JobListArgs>(
+                e,
+                json!({"state": "past", "cursor": "c", "limit": 25}),
+            ),
+            "job.read" => fields_of::<api::JobReadArgs>(
+                e,
+                json!({"jobId": "job_1", "completedCursor": "c"}),
+            ),
+            "job.stop_running" => fields::<api::JobStopRunningArgs>(e),
             "mailbox.register" => fields::<api::MailboxRegisterArgs>(e),
             "mailbox.send" => fields_of::<api::MailboxSendArgs>(
                 e,

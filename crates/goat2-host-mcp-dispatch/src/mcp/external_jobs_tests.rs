@@ -23,6 +23,11 @@ async fn host() -> (Host, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("data");
     std::fs::create_dir_all(&path).unwrap();
+    host_in(dir).await
+}
+
+async fn host_in(dir: tempfile::TempDir) -> (Host, tempfile::TempDir) {
+    let path = dir.path().join("data");
     let opts = HostOptions {
         memory_sample: Duration::from_secs(3600),
         grant_wait: Duration::ZERO,
@@ -150,7 +155,12 @@ impl Client {
         self.try_launch(host, args).await.unwrap()
     }
 
+    /// One `job.*` call, with the key a write needs.
     async fn job(&self, host: &Host, path: &str, args: Value) -> Result<Value, (String, String)> {
+        let mut args = args;
+        if matches!(path, "job.create" | "job.stop_running") {
+            args["clientRequestId"] = json!(crate::util::new_id("req"));
+        }
         value(
             self.scoped(Box::pin(handle_host(host.mcp(), &self.caller, path, args)))
                 .await
@@ -487,7 +497,19 @@ async fn a_job_reads_its_work_and_pages_finished_threads_by_25() {
     assert_eq!(read["job"]["prCount"], 1, "one pull request on two threads");
     assert_eq!(read["job"]["artifactCount"], 1);
     assert_eq!(read["pullRequests"][0]["pullRequest"]["number"], 7);
-    assert_eq!(read["artifacts"][0]["title"], "Report");
+    // The records are the person's: this client's token cannot list artifacts either.
+    assert!(read.get("artifacts").is_none(), "{read}");
+    let made = views::artifact_index(&host).await;
+    let shown = views::detail(
+        &host,
+        &store(&host).unwrap(),
+        &made,
+        &ExternalJobId::new(running["job"]["jobId"].as_str().unwrap()),
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(shown.artifacts[0].title, "Report");
     assert_eq!(read["activeThreads"][0]["threadId"], running["threadId"]);
     let page = read["completedThreads"].as_array().unwrap().clone();
     assert_eq!(page.len(), 25);
@@ -497,7 +519,7 @@ async fn a_job_reads_its_work_and_pages_finished_threads_by_25() {
     let more = rest["completedThreads"].as_array().unwrap().clone();
     assert_eq!(more.len(), 2);
     assert_eq!(rest["completedNextCursor"], Value::Null);
-    for empty in ["activeThreads", "pullRequests", "artifacts"] {
+    for empty in ["activeThreads", "pullRequests"] {
         assert_eq!(rest[empty], json!([]), "{empty}");
     }
     let ids: std::collections::HashSet<String> = page
@@ -681,5 +703,90 @@ async fn a_job_whose_file_was_lost_comes_back_from_its_cards() {
     assert_eq!(fresh.recover(&cards, 2).unwrap(), 0);
     assert_eq!(fresh.job(&id, None).unwrap().title, "Lost");
     assert_eq!(fresh.threads(&id).len(), 1);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_store_that_does_not_open_stops_only_a_launch_that_names_a_job() {
+    let dir = tempfile::tempdir().unwrap();
+    // A folder where the file belongs: SQLite cannot open it.
+    std::fs::create_dir_all(dir.path().join("data/external_jobs.sqlite")).unwrap();
+    let (host, dir) = host_in(dir).await;
+    let cwd = folder(&dir, "w");
+    let agent = client(&host, "A");
+    let launched = agent.launch(&host, json!({"title": "T", "cwd": cwd})).await;
+    assert!(launched.get("job").is_none(), "{launched}");
+    let made = card(&host, &launched);
+    assert!(made.external_job_id.is_none() && made.origin_client.is_none());
+    let before = cards(&host);
+    let named = agent
+        .try_launch(&host, json!({"title": "T", "cwd": cwd, "jobKey": "k"}))
+        .await;
+    assert_eq!(reason(named), "not_available");
+    assert_eq!(cards(&host), before, "nothing was made");
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_parent_whose_own_line_is_on_another_machine_is_refused_before_the_thread_is_made() {
+    let (host, dir) = host().await;
+    let cwd = folder(&dir, "w");
+    let agent = client(&host, "A");
+    let parent = agent.launch(&host, json!({"title": "P", "cwd": cwd})).await;
+    let mut lineage =
+        goat2_host_ports::thread_actions::fallback_thread_created_from_card(&card(&host, &parent));
+    lineage.launched_by = Some(
+        serde_json::from_value(json!({"kind": "launch", "threadId": "thr_far",
+            "environmentId": "another-machine", "environmentLabel": null, "threadTitle": null}))
+        .unwrap(),
+    );
+    let far = ThreadId::new("thr_from_afar");
+    host.store().create(&far, lineage).unwrap();
+    let before = cards(&host);
+    let refused = agent
+        .try_launch(
+            &host,
+            json!({"title": "T", "cwd": cwd, "parentThreadId": far}),
+        )
+        .await;
+    assert_eq!(reason(refused), "thread_not_found");
+    assert_eq!(cards(&host), before, "nothing was made");
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_stop_names_the_threads_of_other_machines_it_cannot_see() {
+    let (host, _dir) = host().await;
+    let agent = client(&host, "A");
+    let made = agent
+        .job(&host, "job.create", json!({"title": "Plan", "jobKey": "k"}))
+        .await
+        .unwrap();
+    let store = store(&host).unwrap();
+    let origin = store.jobs(None)[0].origin.clone();
+    let placement = Placement {
+        selector: JobSelector::Key("k".into()),
+        job_title: None,
+        launch_title: "T".into(),
+        project_id: None,
+        repo: None,
+        branch: None,
+    };
+    let far = JobThread {
+        machine: Some("studio".into()),
+        thread_id: ThreadId::new("thr_far"),
+    };
+    store.bind(&origin, &placement, &far, 1, &|_| true).unwrap();
+    let stopped = agent
+        .job(
+            &host,
+            "job.stop_running",
+            json!({"jobId": made["job"]["jobId"]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stopped["affected"], 0);
+    assert_eq!(stopped["failed"][0]["threadId"], "thr_far", "{stopped}");
+    assert_eq!(stopped["failed"][0]["machine"]["nodeId"], "studio");
     host.shutdown().await;
 }

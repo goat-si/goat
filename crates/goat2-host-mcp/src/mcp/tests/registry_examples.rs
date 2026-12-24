@@ -103,6 +103,10 @@ fn registry_examples_decode() {
                 "thread.replies_inbox" => {
                     serde_json::from_value::<api::ThreadRepliesInboxArgs>(a).map(|_| ())
                 }
+                "job.create" => serde_json::from_value::<api::JobCreateArgs>(a).map(|_| ()),
+                "job.list" => serde_json::from_value::<api::JobListArgs>(a).map(|_| ()),
+                "job.read" => serde_json::from_value::<api::JobReadArgs>(a).map(|_| ()),
+                "job.stop_running" => serde_json::from_value::<api::JobStopRunningArgs>(a).map(|_| ()),
                 "mailbox.register" => {
                     serde_json::from_value::<api::MailboxRegisterArgs>(a).map(|_| ())
                 }

@@ -269,18 +269,19 @@ impl Known {
     fn refresh(&mut self, host: &dyn WsHost, store: &ExternalJobStore) -> Vec<ExternalJobId> {
         let rows = store.jobs(None);
         let mut changed = Vec::new();
-        for row in &rows {
-            let stale = self
-                .stale
-                .as_ref()
-                .is_none_or(|stale| stale.contains(&row.job_id));
-            if !stale {
-                continue;
-            }
-            let now = views::job(host, store, row, &self.artifacts);
-            if self.jobs.get(&row.job_id) != Some(&now) {
-                changed.push(row.job_id.clone());
-                self.jobs.insert(row.job_id.clone(), now);
+        let stale: Vec<_> = rows
+            .iter()
+            .filter(|row| {
+                self.stale
+                    .as_ref()
+                    .is_none_or(|stale| stale.contains(&row.job_id))
+            })
+            .cloned()
+            .collect();
+        for now in views::jobs(host, store, &stale, &self.artifacts) {
+            if self.jobs.get(&now.job_id) != Some(&now) {
+                changed.push(now.job_id.clone());
+                self.jobs.insert(now.job_id.clone(), now);
             }
         }
         if self.jobs.len() > rows.len() {

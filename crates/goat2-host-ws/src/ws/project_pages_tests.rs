@@ -1931,7 +1931,7 @@ async fn quiet_external_job_threads_leave_the_pages_of_a_client_that_asks() {
     // A hidden job thread that needs the person comes at once, under its job.
     let mut waiting = cards[1].clone();
     waiting.card_seq = 100;
-    waiting.pinned_at = Some("2026-12-24T00:00:00Z".into());
+    waiting.open_asks = 1;
     feed.apply(|p| (p.changed(waiting), ()));
     let shown = read(&mut ws).await;
     let card = &shown["card"];

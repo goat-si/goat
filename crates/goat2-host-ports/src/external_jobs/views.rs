@@ -97,18 +97,46 @@ fn failed(card: &ThreadCard) -> bool {
     card.status == ThreadStatus::Failed || card.latest_run_outcome == Some(LatestRunOutcome::Failed)
 }
 
+/// This host's cards of `threads`, from the card index: a feed and a list count threads whose logs nobody opened since
+/// the start, and must not fold them.
+fn local_cards<'a>(
+    host: &dyn WsHost,
+    threads: impl IntoIterator<Item = &'a JobThread>,
+) -> HashMap<ThreadId, ThreadCard> {
+    let ids: HashSet<&ThreadId> = threads
+        .into_iter()
+        .filter(|thread| thread.machine.is_none())
+        .map(|thread| &thread.thread_id)
+        .collect();
+    if ids.is_empty() {
+        return HashMap::new();
+    }
+    host.store()
+        .cards_where(&mut |card| ids.contains(&card.id))
+        .into_iter()
+        .map(|card| (card.id.clone(), card))
+        .collect()
+}
+
 /// The served cards of a job's threads, and how many run on another machine whose card is not held here. A thread
 /// deleted on this host is in neither.
 fn cards(host: &dyn WsHost, threads: &[JobThread]) -> (Vec<ThreadCard>, u32) {
-    let store = host.store();
+    served_cards(host, &local_cards(host, threads), threads)
+}
+
+fn served_cards(
+    host: &dyn WsHost,
+    local: &HashMap<ThreadId, ThreadCard>,
+    threads: &[JobThread],
+) -> (Vec<ThreadCard>, u32) {
     let hub = host.remote_cards();
     let mut unavailable = 0;
     let mut found = Vec::with_capacity(threads.len());
     for thread in threads {
         match &thread.machine {
             None => {
-                if let Some(card) = store.card(&thread.thread_id) {
-                    found.push(host.serve_snapshot_card(card).0);
+                if let Some(card) = local.get(&thread.thread_id) {
+                    found.push(host.serve_snapshot_card(card.clone()).0);
                 }
             }
             Some(node) => match hub.as_ref().and_then(|h| h.card(node, &thread.thread_id)) {
@@ -195,6 +223,24 @@ pub fn job(
     counted(row, &cards, unavailable, artifacts)
 }
 
+/// Several jobs with their counts now, from one read of the card index.
+pub fn jobs(
+    host: &dyn WsHost,
+    store: &ExternalJobStore,
+    rows: &[JobRow],
+    artifacts: &ArtifactIndex,
+) -> Vec<ExternalJob> {
+    let threads: Vec<Vec<JobThread>> = rows.iter().map(|row| store.threads(&row.job_id)).collect();
+    let local = local_cards(host, threads.iter().flatten());
+    rows.iter()
+        .zip(&threads)
+        .map(|(row, threads)| {
+            let (cards, unavailable) = served_cards(host, &local, threads);
+            counted(row, &cards, unavailable, artifacts)
+        })
+        .collect()
+}
+
 /// The list a job belongs in: work first, then whether the person archived it.
 pub fn list_state(job: &ExternalJob) -> ExternalJobListState {
     if job.active {
@@ -274,13 +320,11 @@ pub fn list(
         });
     }
     let after: Option<(i64, ExternalJobId)> = cursor.map(decode).transpose()?;
-    let rows: Vec<(JobRow, ExternalJob)> = store
-        .jobs(origin_key)
+    let rows = store.jobs(origin_key);
+    let served = jobs(host, store, &rows, artifacts);
+    let rows: Vec<(JobRow, ExternalJob)> = rows
         .into_iter()
-        .map(|row| {
-            let served = job(host, store, &row, artifacts);
-            (row, served)
-        })
+        .zip(served)
         .filter(|(_, served)| state.is_none_or(|state| list_state(served) == *state))
         .collect();
     let total = u32::try_from(rows.len()).unwrap_or(u32::MAX);
@@ -428,6 +472,49 @@ pub fn action_threads(
     found
 }
 
+/// The threads of a job that a stop cannot judge, as failures of it: they run on another machine and this host holds no
+/// card of them now, so whether they run is unknown.
+pub fn unseen_threads(
+    host: &dyn WsHost,
+    store: &ExternalJobStore,
+    id: &ExternalJobId,
+) -> Vec<ExternalJobActionFailure> {
+    let hub = host.remote_cards();
+    store
+        .threads(id)
+        .into_iter()
+        .filter_map(|thread| {
+            let node = thread.machine?;
+            if hub
+                .as_ref()
+                .is_some_and(|hub| hub.card(&node, &thread.thread_id).is_some())
+            {
+                return None;
+            }
+            let known = hub.as_ref().and_then(|hub| {
+                hub.thread_machines(&thread.thread_id)
+                    .into_iter()
+                    .find(|(machine, _)| machine.node_id == node)
+            });
+            let machine = known.map_or_else(
+                || MachineRef {
+                    node_id: node.clone(),
+                    name: node.clone(),
+                },
+                |(machine, _)| (*machine).clone(),
+            );
+            Some(ExternalJobActionFailure {
+                thread_id: thread.thread_id,
+                message: format!(
+                    "This host does not see the thread on {} now, so it was not stopped. Try again when that machine is connected.",
+                    machine.name
+                ),
+                machine: Some(machine),
+            })
+        })
+        .collect()
+}
+
 /// Each thread's own key, so a repeat of the job call repeats no thread's command.
 fn action_key(client_request_id: &str, node: &str, thread: &ThreadId) -> String {
     use sha2::Digest as _;
@@ -478,6 +565,9 @@ pub async fn act<'a>(
                 message: error.message,
             }),
         }
+    }
+    if action == JobAction::StopRunning {
+        result.failed.extend(unseen_threads(host, store, id));
     }
     Ok(result)
 }

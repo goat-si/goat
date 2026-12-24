@@ -99,10 +99,14 @@ with the existing `resolve_request` for that thread and machine. A job answers n
 clients only. A thread that passes one gets `invalid_params`. The answer gains `job?: {jobId, title, grouping}`, absent for a nested thread and when the store is
 unavailable, and `parentRefused?: string` (below).
 
-- `job.create {title, jobKey?, projectId?, repo?, branch?, agent?}` returns the job. The same `jobKey` returns the same job.
+- `job.create {title, clientRequestId, jobKey?, projectId?, repo?, branch?, agent?}` returns the job. The same `jobKey` returns the same job.
 - `job.list {state?, cursor?, limit?}`, `job.read {jobId, completedCursor?}`: the caller's own jobs only, with threads in
   the bounded shape `thread.list` uses.
-- `job.stop_running {jobId}`: each running thread through the same path as `thread.interrupt`.
+  The job's pull requests are listed; its artifacts are only counted, since a client token cannot list artifacts.
+- `job.stop_running {jobId, clientRequestId}`: each running thread through the same path as `thread.interrupt`. A thread on
+  another machine whose card this host does not hold is named in `failed`, here and in the app's stop.
+
+Both writes need `clientRequestId`, the catalog's rule for a new write: a repeat answers the first result.
 
 All four need an outside client. Reads need `orchestration:read`, writes `orchestration:operate`. They are found with
 `goat_describe` and are not in the resident tool list (`prompt-budget` does not move).
@@ -143,8 +147,9 @@ launch leaves no empty job. A thread that already has a job keeps it, so a retri
   `(job, machine, thread)` for remote threads and puts the two card fields on the relayed card where every remote card
   enters (`goat2-mesh` `MachineCards::changed`). What a peer sends in them is dropped there and in relayed thread frames,
   so a card's `externalJobId` always names a job of the host that served it, and a peer cannot place a thread in a job here.
-- **Limits.** 1000 jobs a token. At the limit empty jobs go first, then an explicit create answers `limit_reached` and an
-  automatic launch goes to the default job.
+- **Limits.** 1000 jobs a token. At the limit empty jobs go first, then `job.create` and a launch with a new `jobKey` answer
+  `limit_reached` before anything is made, and an automatic launch goes to the default job. A job with a thread on another
+  machine counts as in use, since only that machine knows whether the thread is gone.
 - A store that does not open never blocks a launch: the thread starts without a job and the host logs it. An explicit
   `jobId` or `jobKey` then answers `not_available` before anything is made.
 
@@ -183,3 +188,29 @@ zero host-core growth held.
 | P2 counts can disagree with the detail | `unavailableThreads`. |
 | P2 a Remote MCP label shows the grant id | The label is `Remote MCP`. |
 | P3 key encoding, title clamp, artifact scope, MCP card shape | HMAC, clamped at 120, this machine only, `card_json`. |
+
+## Code review
+
+Security and code review of `752f57f6d9`, Opus 5.6 at high effort: PASS, no P0 or P1, four P2 and four P3. All are fixed on this
+branch except one part of the first, which is the documented limit above.
+
+| Finding | Resolution |
+|---|---|
+| P2 a new `jobKey` at the job limit lost its job without a word | Refused before the thread is made; a thread already made goes to the default job. |
+| P2 a stop skipped threads of other machines whose card is not held | Named in `failed`. |
+| P2 `job.read` returned artifact records the token cannot list | Only `artifactCount`. |
+| P2 the feed and lists folded cold logs | Counted from the card index, in one read for all jobs. |
+| P3 a peer's own `job` value reached the caller | Removed from the peer's answer. |
+| P3 a bad ancestor line was found after creation | The move's own walk runs before creation too. |
+| P3 the repository of a remote launch was kept as sent | Cleaned and cut like every shown text. |
+| P3 missing tests, and a deferred transaction | Tests added; transactions are `IMMEDIATE`. |
+
+The full library run then found catalog rules the targeted tests did not: the size limits of a listed tool and of a full
+description, and the required key of a new write. `thread.launch` keeps one shared description for the six arguments, its guide
+is shorter with the same facts, and `job.create` explains the grouping.
+
+## Known failures that are not from this change (macOS)
+
+- `remote_launch_with_github_repo_bootstraps_bare_repo_without_project_registration` compares a `/private/var` path with a
+  `/var` one.
+- Seven `mcp::stdio_pool` tests use the GNU `\|` in a `sed` pattern, which the macOS `sed` does not know.

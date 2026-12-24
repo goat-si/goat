@@ -9,7 +9,7 @@ use goat2_contracts::{
     OriginClient, ProjectId, ThreadCard, ThreadId,
 };
 use hmac::{Hmac, Mac};
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use sha2::Sha256;
 
 use super::{db, origin::shown};
@@ -362,6 +362,25 @@ impl ExternalJobStore {
         lock(&self.state).bindings.get(thread).cloned()
     }
 
+    /// [Self::check] for a launch: also that a new key still has room for its job.
+    pub fn check_launch(
+        &self,
+        origin_key: &str,
+        selector: &JobSelector,
+        exists: &dyn Fn(&JobThread) -> bool,
+    ) -> Result<(), JobError> {
+        self.check(origin_key, selector)?;
+        let JobSelector::Key(key) = selector else {
+            return Ok(());
+        };
+        let state = lock(&self.state);
+        let known = state.keyed(origin_key, &ExternalJobGrouping::Explicit, key.trim());
+        if known.is_none() && state.room(origin_key, exists).is_none() {
+            return Err(JobError::full());
+        }
+        Ok(())
+    }
+
     /// Checks an explicit selector before anything is made.
     pub fn check(&self, origin_key: &str, selector: &JobSelector) -> Result<(), JobError> {
         match selector {
@@ -392,13 +411,8 @@ impl ExternalJobStore {
         if let Some(found) = state.keyed(&origin.key, &ExternalJobGrouping::Explicit, &job_key) {
             return Ok((found.clone(), false));
         }
-        let tx = db.transaction()?;
-        let dropped = make_room(&tx, &state, &origin.key, exists)?.ok_or_else(|| {
-            JobError::new(
-                "limit_reached",
-                format!("This client already has {JOBS_PER_ORIGIN_MAX} jobs with threads."),
-            )
-        })?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let dropped = make_room(&tx, &state, &origin.key, exists)?.ok_or_else(JobError::full)?;
         let row = JobRow {
             job_id,
             job_key,
@@ -441,7 +455,7 @@ impl ExternalJobStore {
         {
             return Ok(job.clone());
         }
-        let tx = db.transaction()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut dropped = Vec::new();
         let mut row = match state.select(&origin.key, placement, now_ms) {
             Some(row) => row,
@@ -449,19 +463,8 @@ impl ExternalJobStore {
                 let mut row = placement.new_row(origin, now_ms);
                 match make_room(&tx, &state, &origin.key, exists)? {
                     Some(empty) => dropped = empty,
-                    None if matches!(
-                        placement.selector,
-                        JobSelector::Key(_) | JobSelector::Id(_)
-                    ) =>
-                    {
-                        return Err(JobError::new(
-                            "limit_reached",
-                            format!(
-                                "This client already has {JOBS_PER_ORIGIN_MAX} jobs with threads."
-                            ),
-                        ));
-                    }
-                    // Automatic grouping falls back to the default job, which may pass the limit by itself.
+                    // The thread is made already, so it goes to the default job, which may pass the limit by itself.
+                    // A new key is refused before that ([Self::check_launch]).
                     None => {
                         let default = Placement {
                             selector: JobSelector::Default,
@@ -568,7 +571,7 @@ impl ExternalJobStore {
         if found.is_empty() {
             return Ok(0);
         }
-        let tx = db.transaction()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         for row in rows.values() {
             write_job(&tx, row)?;
         }
@@ -647,8 +650,8 @@ impl Placement {
             title: self.new_title(origin),
             origin: origin.clone(),
             project_id: self.project_id.clone().filter(|_| placed),
-            repo: self.repo.clone().filter(|_| placed),
-            branch: self.branch.clone().filter(|_| placed),
+            repo: self.repo.as_deref().filter(|_| placed).and_then(title),
+            branch: self.branch.as_deref().filter(|_| placed).and_then(title),
             created_ms: now_ms,
             updated_ms: now_ms,
             launched_ms: now_ms,
@@ -657,7 +660,43 @@ impl Placement {
     }
 }
 
+impl JobError {
+    fn full() -> Self {
+        Self::new(
+            "limit_reached",
+            format!("This client already has {JOBS_PER_ORIGIN_MAX} jobs with threads."),
+        )
+    }
+}
+
 impl State {
+    /// Below the limit: nothing to drop. At it: the client's jobs without a thread left, or None when every job still
+    /// has one. A job with threads is never dropped, since their cards name it.
+    fn room(
+        &self,
+        origin_key: &str,
+        exists: &dyn Fn(&JobThread) -> bool,
+    ) -> Option<Vec<ExternalJobId>> {
+        let own: Vec<&JobRow> = self
+            .jobs
+            .values()
+            .filter(|job| job.origin.key == origin_key)
+            .collect();
+        if own.len() < JOBS_PER_ORIGIN_MAX {
+            return Some(Vec::new());
+        }
+        let empty: Vec<ExternalJobId> = own
+            .into_iter()
+            .filter(|job| {
+                self.threads
+                    .get(&job.job_id)
+                    .is_none_or(|threads| !threads.iter().any(exists))
+            })
+            .map(|job| job.job_id.clone())
+            .collect();
+        (!empty.is_empty()).then_some(empty)
+    }
+
     fn add(&mut self, thread: JobThread, binding: Binding) {
         self.threads
             .entry(binding.job_id.clone())
@@ -718,36 +757,18 @@ fn new_job_id() -> ExternalJobId {
     ExternalJobId(crate::util::new_id("job"))
 }
 
-/// Below the limit: nothing to drop. At it: the client's jobs without a thread left are dropped, or None when every
-/// job still has one. A job with threads is never dropped, since their cards name it.
+/// [State::room], with the jobs it names dropped from the file.
 fn make_room(
     tx: &Transaction<'_>,
     state: &State,
     origin_key: &str,
     exists: &dyn Fn(&JobThread) -> bool,
 ) -> Result<Option<Vec<ExternalJobId>>, JobError> {
-    let own: Vec<&JobRow> = state
-        .jobs
-        .values()
-        .filter(|job| job.origin.key == origin_key)
-        .collect();
-    if own.len() < JOBS_PER_ORIGIN_MAX {
-        return Ok(Some(Vec::new()));
-    }
-    let empty: Vec<ExternalJobId> = own
-        .into_iter()
-        .filter(|job| {
-            state
-                .threads
-                .get(&job.job_id)
-                .is_none_or(|threads| !threads.iter().any(exists))
-        })
-        .map(|job| job.job_id.clone())
-        .collect();
-    for id in &empty {
+    let empty = state.room(origin_key, exists);
+    for id in empty.iter().flatten() {
         tx.execute("DELETE FROM jobs WHERE job_id = ?1", params![id.0])?;
     }
-    Ok((!empty.is_empty()).then_some(empty))
+    Ok(empty)
 }
 
 fn write_job(conn: &Connection, row: &JobRow) -> Result<(), JobError> {

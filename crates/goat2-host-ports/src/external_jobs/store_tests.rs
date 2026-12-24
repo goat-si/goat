@@ -283,6 +283,16 @@ fn at_the_limit_only_jobs_without_threads_go() {
         .bind(&who, &place(JobSelector::Branch), &thread("auto"), 2, &all)
         .unwrap();
     assert_eq!(general.grouping, ExternalJobGrouping::Default);
+    // A launch with a new key is refused before its thread is made, one with a known key is not. A thread that is made
+    // already still gets a job.
+    let key = |key: &str| JobSelector::Key(key.to_owned());
+    let refused = store.check_launch(&who.key, &key("one more"), &all);
+    assert_eq!(refused.unwrap_err().reason, "limit_reached");
+    assert!(store.check_launch(&who.key, &key(" k1 "), &all).is_ok());
+    let late = store
+        .bind(&who, &place(key("one more")), &thread("late"), 2, &all)
+        .unwrap();
+    assert_eq!(late.job_id, general.job_id);
     // Another client is not affected.
     let other = origin(&store, "tok_b", "B");
     assert!(store.create(&other, new("mine".into()), 2, &all).is_ok());

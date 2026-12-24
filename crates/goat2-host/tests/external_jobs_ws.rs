@@ -334,7 +334,7 @@ async fn a_read_only_client_makes_no_job_whatever_it_calls_itself() {
     let refused = client
         .call(
             "job.create",
-            json!({"title": "T", "agent": "Owner"}),
+            json!({"title": "T", "agent": "Owner", "clientRequestId": "c1"}),
             &claims,
         )
         .await;

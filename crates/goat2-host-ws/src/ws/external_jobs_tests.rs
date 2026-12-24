@@ -37,6 +37,79 @@ fn a_peers_job_fields_leave_every_relayed_thread_frame() {
 }
 
 #[test]
+fn a_phone_reads_jobs_with_the_read_scope_and_acts_with_the_operate_scope() {
+    let act = json!({"reqId": "r", "clientRequestId": "c", "jobId": "job_1"});
+    for (kind, scope, extra) in [
+        (
+            "subscribe_external_jobs",
+            "orchestration:read",
+            json!({"subId": "s"}),
+        ),
+        (
+            "external_job_list",
+            "orchestration:read",
+            json!({"reqId": "r", "state": "past"}),
+        ),
+        (
+            "external_job_detail",
+            "orchestration:read",
+            json!({"reqId": "r", "jobId": "job_1"}),
+        ),
+        (
+            "external_job_mark_read",
+            "orchestration:operate",
+            act.clone(),
+        ),
+        (
+            "external_job_stop_running",
+            "orchestration:operate",
+            act.clone(),
+        ),
+        ("external_job_archive", "orchestration:operate", {
+            let mut act = act.clone();
+            act["archived"] = json!(true);
+            act
+        }),
+    ] {
+        let mut frame = extra;
+        frame["type"] = json!(kind);
+        let frame: ClientFrame = serde_json::from_value(frame).unwrap();
+        assert_eq!(
+            crate::ws::phone::policy::phone_frame_policy(&frame),
+            crate::ws::phone::policy::PhoneFramePolicy::Scope(scope),
+            "{kind}"
+        );
+    }
+}
+
+#[test]
+fn labels_set_after_the_cards_came_reach_every_held_card() {
+    let machine: MachineRef = serde_json::from_value(json!({"nodeId": "m", "name": "M"})).unwrap();
+    let mut card: ThreadCard = serde_json::from_str(include_str!(
+        "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+    ))
+    .unwrap();
+    card.card_seq = 1;
+    card.external_job_id = Some(ExternalJobId::new("job_theirs"));
+    let id = card.id.clone();
+    let hub = RemoteCards::new(NonZeroUsize::new(10).unwrap());
+    let mut feed = hub.attach(machine).unwrap();
+    feed.apply(|p| {
+        let mut out = p.changed(card);
+        out.extend(p.caught_up(Epoch::new("remote-1"), 1));
+        (out, ())
+    });
+    assert_eq!(hub.card("m", &id).unwrap().external_job_id, None);
+    let ours = ExternalJobId::new("job_ours");
+    let label = ours.clone();
+    assert!(hub.set_card_labels(Arc::new(move |_, card| {
+        card.external_job_id = Some(label.clone());
+    })));
+    assert_eq!(hub.card("m", &id).unwrap().external_job_id, Some(ours));
+    assert!(!hub.set_card_labels(Arc::new(|_, _| ())), "set once");
+}
+
+#[test]
 fn a_card_that_came_before_its_job_is_labeled_and_sent_again() {
     let machine: MachineRef = serde_json::from_value(json!({"nodeId": "m", "name": "M"})).unwrap();
     let mut card: ThreadCard = serde_json::from_str(include_str!(
