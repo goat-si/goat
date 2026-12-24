@@ -29,8 +29,6 @@ import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoveToInbox
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -45,7 +43,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.core.models.HostScopedThreadId
@@ -73,7 +70,6 @@ import si.goat.mobile.designsystem.theme.GoatComposerStyle
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
-import si.goat.mobile.designsystem.theme.GoatTokens
 
 internal fun composerPlaceholder(
     state: ThreadUiState,
@@ -448,22 +444,12 @@ private fun ThreadComposerBarContent(
                 } else {
                     {
                         if (showModelTrigger) {
-                            if (expanded) {
-                                ComposerModelChip(
-                                    selection = slice.composerSelection,
-                                    model = selectedModel,
-                                    onClick = onOpenModelPicker,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                            } else {
-                                ComposerCompactModelTrigger(
-                                    selection = slice.composerSelection,
-                                    model = selectedModel,
-                                    enabled = slice.hasSnapshot && !slice.isSending,
-                                    onClick = onOpenModelPicker,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                            }
+                            ComposerCompactModelTrigger(
+                                selection = slice.composerSelection,
+                                model = selectedModel,
+                                enabled = slice.hasSnapshot && !slice.isSending,
+                                onClick = onOpenModelPicker,
+                            )
                         }
                         if (dictation != null) {
                             dictation(Modifier)
@@ -503,8 +489,9 @@ private fun ThreadComposerBarContent(
 }
 
 /**
- * Compact monochrome `[bolt?] [provider glyph] [infinity?] ⌄` model trigger shared across
- * single-row [GoatComposerCapsule] composers (ThreadDetail, BotChat, NewTaskDraft).
+ * Compact monochrome `[bolt?] [provider glyph] [infinity?] ⌄` model trigger of the three
+ * [GoatComposerCapsule] composers (ThreadDetail, BotChat, NewTaskDraft), with one line of text and with more. The glyph
+ * has the dot of an added account. TalkBack reads the model, the account and the effort.
  */
 @Composable
 internal fun ComposerCompactModelTrigger(
@@ -522,12 +509,13 @@ internal fun ComposerCompactModelTrigger(
     Row(
         modifier = modifier
             .height(GoatLayout.MinTouchTarget)
+            .widthIn(min = GoatLayout.MinTouchTarget)
             .clip(RoundedCornerShape(12.dp))
             .semantics(mergeDescendants = true) { contentDescription = description }
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally),
     ) {
         repeat(indicators.speedBolts) {
             Icon(
@@ -538,17 +526,6 @@ internal fun ComposerCompactModelTrigger(
             )
         }
         ProviderAccountGlyph(model, selection, size = 18.dp, tint = tint)
-        accountName?.let { name ->
-            Text(
-                text = name,
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.foregroundMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                // The capsule shares one row with the message field, so a long name gives way to it.
-                modifier = Modifier.weight(1f, fill = false).padding(start = 2.dp).widthIn(max = 64.dp),
-            )
-        }
         if (indicators.persistent) {
             Icon(
                 imageVector = Icons.Rounded.AllInclusive,
@@ -668,83 +645,4 @@ internal fun ComposerProviderMark(
         tint = ink,
         modifier = modifier,
     )
-}
-
-/**
- * Borderless composer model chip (INV-03, PHIL-04): one fused phrase
- * `[bolt] [provider mark] [model] [effort or infinity]` at a fixed 48dp height.
- */
-@Composable
-internal fun ComposerModelChip(
-    selection: ComposerSelection,
-    model: ComposerModelOption?,
-    onClick: () -> Unit,
-    /** In a composer rail, a weight without fill: a long name then shortens before the microphone beside it gives way. */
-    modifier: Modifier = Modifier,
-) {
-    val colors = GoatTheme.colors
-    val indicators = composerChipIndicators(selection, model)
-    val accountName = model?.accountIn(selection)?.accountNameIfShared()
-    val description = composerChipAccessibilityLabel(selection, indicators, accountName)
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = Color.Transparent,
-        contentColor = colors.foreground,
-        modifier = modifier
-            .height(GoatTokens.MinTouchTarget)
-            .semantics { contentDescription = description },
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            repeat(indicators.speedBolts) {
-                Icon(
-                    imageVector = Icons.Rounded.Bolt,
-                    contentDescription = null,
-                    tint = colors.foreground,
-                    modifier = Modifier.size(14.dp),
-                )
-            }
-            ProviderAccountGlyph(model, selection, size = 16.dp, tint = colors.foreground)
-            Text(
-                text = selection.modelLabel,
-                style = MaterialTheme.typography.labelLarge,
-                color = colors.foreground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false).widthIn(max = 168.dp),
-            )
-            accountName?.let {
-                // Measured before the model name, which then gets all the room a short account name leaves.
-                ProviderAccountPill(it, content = colors.foregroundMuted, container = colors.groupedCard, modifier = Modifier.widthIn(max = 80.dp))
-            }
-            if (indicators.persistent) {
-                Icon(
-                    imageVector = Icons.Rounded.AllInclusive,
-                    contentDescription = null,
-                    tint = colors.foregroundMuted,
-                    modifier = Modifier.size(16.dp),
-                )
-            }
-            indicators.effortLabel?.let { effort ->
-                Text(
-                    text = effort,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.foregroundMuted,
-                    maxLines = 1,
-                )
-            }
-            indicators.modeLabel?.let { mode ->
-                Text(
-                    text = mode,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.foregroundMuted,
-                    maxLines = 1,
-                )
-            }
-        }
-    }
 }

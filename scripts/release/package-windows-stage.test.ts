@@ -56,7 +56,7 @@ describe("packagePlatformRelease --windows-stage-dir", () => {
       // No Node runtime in the desktop app (no Node helper ships; the server zip keeps its own).
       assert.ok(!(await readdir(join(stageDir, "app", "resources"))).includes("node"), "the desktop app ships no Node runtime");
       assert.doesNotMatch(nsi, /resources\\node\\/u);
-      assert.match(nsi, /Delete "\$INSTDIR\\resources\\goat2-uninstall-close\.ps1"/u);
+      assert.match(nsi, /StrCpy \$R0 "\$INSTDIR\\resources\\goat2-uninstall-close\.ps1"\n {2}Call un\.goat2_delete/u);
 
       await assert.rejects(() => packagePlatformRelease(options, runner), /--windows-stage-dir must be empty or missing/u);
       await assert.rejects(

@@ -3,9 +3,11 @@
 // bottom of the window with the code its own screen shows; Allow admits it once its person confirmed the match too, Deny
 // ends its join (code_join_answer). Nothing shows on a host without host_status.codeJoin or with nobody waiting.
 import { useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import type { CodeJoinRequest } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client";
 import { useOptionalHostClient } from "../host/HostProvider";
+import { IN_SLOT, useApprovalSlot } from "./approvalSlot.ts";
 import { HomeAdmissionCard } from "./HomeAdmissionCard.tsx";
 
 const NO_REQUESTS: ReadonlyArray<CodeJoinRequest> = [];
@@ -36,6 +38,7 @@ export function CodeJoinDock() {
   const store = client ? waitingStore(client) : NONE;
   const requests = useSyncExternalStore(store.subscribe, store.get, store.get);
   // An answered request stays listed until its machine confirms or leaves; its card keeps the answer it got.
+  const slot = useApprovalSlot();
   const [answered, setAnswered] = useState<Readonly<Record<string, "allow" | "deny">>>({});
   const [absentIds, setAbsentIds] = useState<ReadonlySet<string>>(() => new Set());
   const answer = async (id: string, accept: boolean) => {
@@ -58,10 +61,10 @@ export function CodeJoinDock() {
   };
   const visibleRequests = requests.filter((request) => !absentIds.has(request.id));
   if (client === null || visibleRequests.length === 0) return null;
-  return (
+  const dock = (
     <div
       data-code-join-dock=""
-      style={{
+      style={slot !== null ? IN_SLOT : {
         position: "fixed",
         right: 16,
         bottom: 16,
@@ -85,4 +88,5 @@ export function CodeJoinDock() {
       ))}
     </div>
   );
+  return slot !== null ? createPortal(dock, slot) : dock;
 }

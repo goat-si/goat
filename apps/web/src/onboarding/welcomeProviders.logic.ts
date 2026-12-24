@@ -1,3 +1,5 @@
+import { isStartableProviderEntry } from "../providers/defaultSelection.ts";
+import { isNonReinstallableFailure, isProbeChecking } from "../providers/view.ts";
 import type { ServerProviderEntry } from "../providers/wire.ts";
 
 const PRIMARY_DRIVERS = ["claudeAgent", "codex", "antigravity"] as const;
@@ -30,11 +32,102 @@ export interface WelcomeProgressSummary {
   readonly primaryTotal: number;
 }
 
+/** The one next step for a provider. "manual": GOAT cannot do it, so the row shows the command or the guide. */
+export type WelcomeSetupStep =
+  | "checking"
+  | "turn_on"
+  | "install"
+  | "install_manual"
+  | "sign_in"
+  | "sign_in_manual"
+  /** Installed, but its check could not tell whether anyone is signed in. */
+  | "sign_in_check"
+  | "repair"
+  | "repair_manual"
+  /** Signed in, but the account needs something only its details page or the provider can solve. */
+  | "attention"
+  | "no_models"
+  /** The check did not find out. */
+  | "recheck"
+  | "ready"
+  /** Ready to use, but the provider does not say whether anyone is signed in: its first use tells. */
+  | "ready_unverified";
+
+/** Installers that refuse to run over a copy that is already there (install_recipes.rs, self_updating). */
+export const NO_REINSTALL: ReadonlySet<string> = new Set(["antigravity"]);
+
+/** Antigravity's probe emits no cli value; installed:false/error is its missing-runtime resolve result. */
+function isMissing(entry: ServerProviderEntry): boolean {
+  const p = entry.probe;
+  return p.cli === "missing" || (entry.driver === "antigravity" && !p.installed && p.status === "error" && p.cli == null);
+}
+
+/** The host's own rule (providers/mod.rs install_known): a row with none of these says "installed" without knowing it. */
+function installProven(entry: ServerProviderEntry): boolean {
+  const p = entry.probe;
+  return p.installed && (Boolean(p.version) || p.cli != null || Boolean(p.binaryPath) || p.models.length > 0);
+}
+
+/**
+ * Which step a provider needs next. undefined: the host's list does not name it. Only auth.status "authenticated" counts as
+ * a sign-in: the host derives loginState "signed_in" for every ready row, also when it could not tell (capability_manifest.rs).
+ */
+export function welcomeSetupStep(entry: ServerProviderEntry | undefined): WelcomeSetupStep {
+  if (!entry) return "recheck";
+  const p = entry.probe;
+  const install = entry.setup?.canInstall === true ? "install" : "install_manual";
+  const signIn = entry.setup?.canAuthenticate === true ? "sign_in" : "sign_in_manual";
+  // Off: its install state is unknown, unless the host switched a built-in off because it is not installed here (issue 4258).
+  if (!entry.enabled) return isMissing(entry) && !p.installed ? install : "turn_on";
+  if (isMissing(entry)) return install;
+  // On, but the row still is the one from before: the check has not run yet.
+  if (p.status === "disabled") return "recheck";
+  if (isProbeChecking(p)) return "checking";
+  // These need the details page: a link to accept, or another account or plan.
+  if (p.auth.action || p.auth.planRequired === true) return "attention";
+  // Before a failure: a provider that cannot start without a sign-in reports both.
+  if (p.installed && (p.auth.status === "unauthenticated" || p.auth.expired === true)) return signIn;
+  if (p.status === "error") {
+    if (!installProven(entry)) return "recheck";
+    if (isNonReinstallableFailure(p.message)) return "attention";
+    return entry.setup?.canInstall === true && !NO_REINSTALL.has(entry.driver) ? "repair" : "repair_manual";
+  }
+  if (!p.installed) return install;
+  if (p.status === "warning" && p.auth.status === "unknown") {
+    return installProven(entry) && entry.setup?.canAuthenticate === true ? "sign_in_check" : "recheck";
+  }
+  if (entry.accountHealth?.closedReason === "needs_reauth") return signIn;
+  if (!isStartableProviderEntry(entry)) return "attention";
+  if (p.models.length === 0) return "no_models";
+  return p.auth.status === "authenticated" ? "ready" : "ready_unverified";
+}
+
+/** A new thread can start on it now. */
+export function isWelcomeReady(entry: ServerProviderEntry | undefined): boolean {
+  const step = welcomeSetupStep(entry);
+  return step === "ready" || step === "ready_unverified";
+}
+
+/** How far along a provider is, to pick the account a named row shows. */
+const STEP_RANK: Readonly<Record<WelcomeSetupStep, number>> = {
+  ready: 9,
+  ready_unverified: 8,
+  no_models: 7,
+  sign_in: 6,
+  sign_in_manual: 6,
+  sign_in_check: 6,
+  attention: 5,
+  checking: 4,
+  repair: 3,
+  repair_manual: 3,
+  recheck: 2,
+  install: 1,
+  install_manual: 1,
+  turn_on: 0,
+};
+
 export function welcomeRows(entries: readonly ServerProviderEntry[]): WelcomeRow[] {
-  const rank = (entry: ServerProviderEntry) => {
-    const status = welcomeStatus(entry);
-    return status === "connected" ? 4 : status === "connect" ? 3 : entry.probe.installed && entry.probe.status !== "disabled" ? 2 : status === "install" ? 1 : 0;
-  };
+  const rank = (entry: ServerProviderEntry) => STEP_RANK[welcomeSetupStep(entry)];
   const rows: WelcomeRow[] = PRIMARY_DRIVERS.map((driver) => ({
     driver,
     entry: entries
@@ -45,24 +138,14 @@ export function welcomeRows(entries: readonly ServerProviderEntry[]): WelcomeRow
   return rows.concat(entries.filter((e) => e.probe.installed && !used.has(e.instanceId)).map((entry) => ({ driver: entry.driver, entry })));
 }
 
-export function welcomeStatus(entry: ServerProviderEntry | undefined): "checking" | "connected" | "connect" | "install" | "unknown" {
-  if (!entry) return "checking";
-  const p = entry.probe;
-  // Off: unknown, unless the host switched a built-in off because it is not installed here (issue 4258).
-  if (p.status === "disabled") return !p.installed && p.cli === "missing" ? "install" : "unknown";
-  // Antigravity's probe emits no cli value; installed:false/error is its missing-runtime resolve result.
-  const antigravityMissing = entry.driver === "antigravity" && !p.installed && p.status === "error" && p.cli == null;
-  if (p.cli === "missing" || antigravityMissing) return "install";
-  if (p.installed && p.auth.status === "unauthenticated") return "connect";
-  if (p.status === "error" || (p.status === "warning" && p.auth.status === "unknown")) return "unknown";
-  if (!p.installed) return "install";
-  if (p.auth.status === "authenticated") return "connected";
-  return "unknown";
-}
-
 /** Mirrors providers/view.ts: user-disabled placeholder rows emit installed:true without probing. */
 function isInstallKnown(entry: ServerProviderEntry): boolean {
   return entry.probe.status !== "disabled" || (!entry.probe.installed && entry.probe.cli === "missing");
+}
+
+function needsInstall(entry: ServerProviderEntry): boolean {
+  const step = welcomeSetupStep(entry);
+  return step === "install" || step === "install_manual";
 }
 
 function normalizeVersion(raw: string | null | undefined): string | null {
@@ -73,10 +156,10 @@ function normalizeVersion(raw: string | null | undefined): string | null {
 export function welcomeDetectionBadge(entry: ServerProviderEntry | undefined, available: boolean): WelcomeDetectionBadge {
   if (!available) return { kind: "checking", version: null };
   if (!entry) return { kind: "unknown", version: null };
-  if (isInstallKnown(entry) && entry.probe.installed && entry.probe.cli !== "missing") {
+  if (isInstallKnown(entry) && installProven(entry) && entry.probe.cli !== "missing") {
     return { kind: "installed", version: normalizeVersion(entry.probe.version) };
   }
-  if (welcomeStatus(entry) === "install") {
+  if (needsInstall(entry)) {
     return { kind: "not_installed", version: null };
   }
   return { kind: "unknown", version: null };
@@ -91,7 +174,7 @@ export function welcomeProgressSummary(rows: readonly WelcomeRow[], available: b
     const badge = welcomeDetectionBadge(row.entry, available);
     if (badge.kind === "installed") {
       installedCount += 1;
-      if (row.entry && welcomeStatus(row.entry) === "connected") connectedCount += 1;
+      if (row.entry && isWelcomeReady(row.entry)) connectedCount += 1;
     } else if (badge.kind === "not_installed") {
       missingCount += 1;
     }
@@ -121,7 +204,7 @@ export function welcomeInstallState(entry: ServerProviderEntry | undefined): Wel
     };
   }
   // Ignore stale failure state if the CLI is already installed (e.g., user installed manually and refreshed).
-  if (inst.phase === "failed" && !entry.probe.installed && welcomeStatus(entry) === "install") {
+  if (inst.phase === "failed" && !entry.probe.installed && needsInstall(entry)) {
     return { kind: "failed", message: inst.message ?? null };
   }
   return { kind: "idle" };

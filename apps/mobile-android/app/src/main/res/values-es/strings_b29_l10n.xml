@@ -437,7 +437,7 @@
         <item>En 1 día</item>
         <item>En 1 hora</item>
         <item>En 1 minuto</item>
-        <item>En GOAT Desktop, abre Ajustes › Equipos › Dispositivos que pueden conectarse › Vincular un dispositivo y escanea el código QR.</item>
+        <item>En GOAT Desktop, abre Ajustes › Equipos › Dispositivos que pueden conectarse › Emparejar un dispositivo y escanea el código QR.</item>
         <item>En {0} días</item>
         <item>En {0} horas</item>
         <item>En {0} minutos</item>
@@ -575,7 +575,7 @@
         <item>No hay uso registrado para {0}.</item>
         <item>Archivo no de texto</item>
         <item>Ningún proyecto de los entornos seleccionados tiene un repositorio Git compatible.</item>
-        <item>No es un código de emparejamiento de GOAT. Abre Configuración › Equipos › Dispositivos que pueden conectarse › Emparejar un dispositivo en GOAT Desktop.</item>
+        <item>No es un código de emparejamiento de GOAT. Abre Ajustes › Equipos › Dispositivos que pueden conectarse › Emparejar un dispositivo en GOAT Desktop.</item>
         <item>No se pudieron subir todos los adjuntos. Revísalos e inténtalo de nuevo.</item>
         <item>Sin conexión</item>
         <item>Ahora no</item>
@@ -767,7 +767,7 @@
         <item>Vistas guardadas de solicitudes de extracción</item>
         <item>No se pudieron leer las vistas guardadas.</item>
         <item>Escanear nuevo QR</item>
-        <item>Escanea el código de goat pair o abre Ajustes › Equipos › Dispositivos que pueden conectarse › Vincular un dispositivo en GOAT Desktop y escanea el QR.</item>
+        <item>Escanea el código de goat pair o abre Ajustes › Equipos › Dispositivos que pueden conectarse › Emparejar un dispositivo en GOAT Desktop y escanea el QR.</item>
         <item>Analizando registros de proveedores…</item>
         <item>Buscar autores</item>
         <item>Buscar autores…</item>
@@ -895,7 +895,7 @@
         <item>Este dispositivo no puede cambiar el control de código en este entorno.</item>
         <item>Esta noche</item>
         <item>Este enlace no tiene ningún prompt.</item>
-        <item>Este enlace no es de emparejamiento de GOAT. Abre Configuración › Equipos › Dispositivos que pueden conectarse › Emparejar un dispositivo en GOAT Desktop.</item>
+        <item>Este enlace no es de emparejamiento de GOAT. Abre Ajustes › Equipos › Dispositivos que pueden conectarse › Emparejar un dispositivo en GOAT Desktop.</item>
         <item>Este enlace indica un pull request que GOAT no puede leer.</item>
         <item>Este enlace indica un repositorio que GOAT no puede leer.</item>
         <item>Este equipo ya tiene el número máximo de teléfonos emparejados.</item>

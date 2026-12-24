@@ -444,6 +444,7 @@
   "desktop.updates.installFailedDescription": "Не удалось установить обновление{version}. {message}",
   "desktop.updates.installInstallerAction": "Установить и перезапустить…",
   "desktop.updates.lastInstallBlocked": "Обновление v{version} не установлено: {process} ещё работал из папки GOAT. Закройте его или завершите в диспетчере задач, затем установите обновление снова.",
+  "desktop.updates.lastInstallBusy": "Обновление v{version} не установлено: выполнялась или только что завершилась другая установка или удаление GOAT. Проверьте обновления ещё раз.",
   "desktop.updates.lastInstallCustomFolder": "Обновление v{version} не установлено: GOAT находится в пользовательской папке, которую обновление не может заменить: {folder}. Удалите GOAT и запустите новый установщик.",
   "desktop.updates.lastInstallFailed": "Обновление v{version} не установлено (код выхода установщика: {code}). Установленная версия не изменилась.",
   "desktop.updates.lastInstallHelperError": "Обновление v{version} не установлено: {detail}. Установленная версия не изменилась.",

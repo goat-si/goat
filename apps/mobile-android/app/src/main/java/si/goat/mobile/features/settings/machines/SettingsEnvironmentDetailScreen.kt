@@ -210,7 +210,7 @@ internal fun SettingsEnvironmentDetailContent(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GoatTheme.colors
     LaunchedEffect(viewModel) { if (!state.loaded && !state.loading) viewModel.load() }
-    LaunchedEffect(state.removed) { if (state.removed) actions.back() }
+    LaunchedEffect(state.removed) { if (state.removed) actions.machineRemoved() }
     // Asked on opening and again on every reconnect: a restarted machine may have changed its answer.
     val canAskReadiness = state.isConnected && state.detail?.canRead == true
     LaunchedEffect(computerUse, canAskReadiness) { if (canAskReadiness) computerUse?.load() }
