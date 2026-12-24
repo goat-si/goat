@@ -23,6 +23,8 @@ who scrolled up is taken back, and typing changes nothing but the draft.
 - **Fix.** `ThreadFeedWindow` lays out the rows near the screen in a plain stack. Above and below stand two spaces with the real heights of the other rows,
   or a guess for each that was never laid out. `ThreadFeedOffsetKeeper` is the only one that moves the feed. It runs in the layout pass,
   before anything is drawn: a feed that follows is put at its end, for everybody else the top row on screen stays where it is.
+- A streamed reply gets another row ID when it is saved, and the next reply can take its row before that. The keeper remembers for five seconds how far the reader was
+  in such a row, and goes there again when a new row of about that height arrives.
 - Once a reader has scrolled away, only their own return to the end, Latest or a send makes the feed follow again.
 - The feed now rests at its real end. Before, it stopped 16 pt short, because the scroll target was inside the padding.
 - **Why not a `UICollectionView`.** The environment of the rows, pull to refresh, keyboard dismissal and the find and history code hang on the SwiftUI scroll view.
@@ -37,11 +39,39 @@ who scrolled up is taken back, and typing changes nothing but the draft.
 
 ## Verification
 
-VERIFICATION_PLACEHOLDER
+Observed on 2026-12-24 at `70e56a50b0`, the last commit with app code. The screens are real ones in a window of the simulator, looked at in each display frame. The finger
+is simulated: the test moves the offset and tells the scroll view's delegate about the drag.
+
+| Check | Base `90432ec904` | `70e56a50b0` |
+|---|---|---|
+| Flings through replies of 9,000 letters, with a rest after each | 25 frames with a stray move, other rows on screen after the finger was gone, 1 blank frame, 16 pt back after each try at the end | 0, 0, 0, at the end |
+| Drag up a little and let go, nothing runs | 29 pt back | 0 pt |
+| Read further up while 12 tool calls and a reply arrive | moved 3 to 9 pt | 0 pt |
+| New line, 1 to 4 lines | end of the feed 9,700 to 9,900 pt away for a frame, then back | gap of 16.0 pt in each frame |
+| Type on one line | 0 pt | 0 pt |
+| 15 tool calls while a draft stands | 60 updates of the editor | 15, nothing written |
+| 18 letters of plain text | 18 rewrites of all attributes | 0 |
+
+- An earlier version of the finger, an animated scroll on iOS 26.0, showed more on the base: 166,326 pt short of the end, and the reader back at the end each time. With
+  the drag calls on iOS 27.3 that size was not seen again. Single drags up and down pass on the base there.
+- The composer looked the same in every picture on the base too, and Hangul in composition survived. These two tests are guards, not proof of a fix.
+- `swift build --build-tests -Xswiftc -warnings-as-errors`: no warnings.
+- `swift test`: 6,545 XCTest tests, 89 skipped, 0 failures, and 878 Swift Testing tests passed. Left out are the three link tests of `Build26NewTaskListInboxTests`.
+- iOS 27.3 simulator, without the Rust core, 218 classes of the feed, composer, keyboard and thread screen: 1,714 tests, 14 skipped. Three tests fail. Two fail the same way on the
+  base (`S8P11ColumnKeyboardIOSTests.testOpeningTheSlashMenuDoesNotMakeTheComposerTaller`, `S8P11ComposerSlotIOSTests.testTheShownSlotKeepsItsSlashMenuVisible`). The third is under Open.
+- `scripts/check-native-mobile-ratchets.ts`: 0 / 0 / 0 / 0. `scripts/check-discipline.ts` against the base: 0 findings.
+
+NOT RUN: a phone, a real finger with its fling and bounce, VoiceOver, rotation, split view, the real Hangul keyboard, the app paired with a host, screenshots for a pull request, the remaining simulator
+classes, an iOS build that links the Rust core, memory and time with 1,000 rows, CI, TestFlight.
 
 ## Review
 
-REVIEW_PLACEHOLDER
+Independent review by Claude Opus 5.6 at high effort, reading only. Two rounds, the most that is allowed.
+
+- Round 1 (`f6b135cada`): FAIL, 0 P0, 2 P1, 4 P2, 2 P3. P1: a turn that folds up could move its reader far away. P1: a reply that grew under a resting finger ended following. All are fixed in `89fbc20394`.
+- Round 2 (`89fbc20394`): FAIL, 0 P0, 1 P1, 1 P2, 1 P3. P1: a reader in the middle of a streamed reply lost their place when it was saved, because its row gets another ID. All three are fixed in `70e56a50b0`.
+- No reviewer has read `70e56a50b0`. The proof for its P1 is `testAReplyThatIsSavedKeepsItsReader`, which moves by about 3,600 and 4,000 pt at `89fbc20394` and by 0 pt after the fix, and the unit tests of the rule.
+- That fix also answered an open question of the review: SwiftUI cuts the offset by itself when the content gets shorter, before the rows are laid out.
 
 ## Open
 
