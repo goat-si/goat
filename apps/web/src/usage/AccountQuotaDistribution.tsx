@@ -229,7 +229,7 @@ function AccountCard({
                   time: checkedLabel,
                   machine: account.freshestMachineName,
                 })
-              : t("settings.memory.file.updated", { time: checkedLabel })}
+              : t("common.memoryFileUpdated", { time: checkedLabel })}
           </span>
         ) : null}
       </div>

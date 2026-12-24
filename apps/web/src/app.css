@@ -802,6 +802,8 @@ html[data-reduced-motion="true"] *::after {
   transition-duration: 0.001ms !important;
   scroll-behavior: auto !important;
 }
+/* The rule above does not reach into the file tree's shadow root (pierre-tree-theme.ts). */
+html[data-reduced-motion="true"] { --goat-tree-loading: none; }
 
 /* Desktop shell (hiddenInset): the top bar moves the window; controls stay clickable. */
 [data-desktop] [data-topbar],

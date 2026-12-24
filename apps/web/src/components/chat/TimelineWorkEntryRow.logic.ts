@@ -6,6 +6,8 @@ import { computerUseRun } from "@goat2/client/runtime/work-log/computerUse";
 import { notificationChildThreadId } from "@goat2/client/runtime/state/threadExecution";
 import { resolveWorkEntryToolPresentation } from "@goat2/client/runtime/work-log/presentation";
 import { formatDuration } from "@goat2/shared/orchestrationTiming";
+import { localizeDurationText } from "../../durationText.ts";
+import type { WebLocale } from "../../i18n/index.ts";
 import { isJavaScriptReplTool } from "@goat2/shared/toolActivity";
 import {
   workEntryDisplayIndicatesToolFailure,
@@ -289,8 +291,17 @@ export function remarkThoughtPreview(fallback: string) {
   };
 }
 
-export const THOUGHT_PREVIEW_PLUGINS: PluggableList = [[remarkThoughtPreview, "Thought"]];
-export const THINKING_PREVIEW_PLUGINS: PluggableList = [[remarkThoughtPreview, "Thinking"]];
+const thoughtPreviewPlugins = new Map<string, PluggableList>();
+
+/** The preview of a thought, reading fallback when it has no text. One list per word, so a row keeps its plugins. */
+export function thoughtPreviewPluginsFor(fallback: string): PluggableList {
+  let plugins = thoughtPreviewPlugins.get(fallback);
+  if (plugins === undefined) {
+    plugins = [[remarkThoughtPreview, fallback]];
+    thoughtPreviewPlugins.set(fallback, plugins);
+  }
+  return plugins;
+}
 
 /** Phase 10: omit sub-5s work-log duration noise (`3ms`, `1s`, `4.9s`). */
 export const WORK_LOG_MIN_DURATION_MS = 5_000;
@@ -312,12 +323,12 @@ function toEpochMs(value: unknown): number | null {
 }
 
 /** Format a work-log duration only when it is at least 5 seconds; otherwise omit noise. */
-export function formatWorkLogDuration(durationMs: number | null | undefined): string | null {
+export function formatWorkLogDuration(durationMs: number | null | undefined, locale?: WebLocale): string | null {
   if (durationMs === null || durationMs === undefined || !Number.isFinite(durationMs)) {
     return null;
   }
   if (durationMs < WORK_LOG_MIN_DURATION_MS) return null;
-  return formatDuration(durationMs);
+  return localizeDurationText(formatDuration(durationMs), locale);
 }
 
 /** Elapsed milliseconds of a completed work-log entry from its projected item timestamps. */

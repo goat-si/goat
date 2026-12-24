@@ -7,7 +7,7 @@ import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Dialog, DialogPopup, DialogHeader, DialogTitle, DialogDescription, DialogPanel, DialogFooter } from "../components/ui/dialog";
 import { Switch } from "../components/ui/switch";
-import { formatEnvironmentQueryError } from "../state/query";
+import { formatDeviceError } from "./deviceErrorText.ts";
 import { physicalIosRecoveryOf } from "../state/deviceRequestError";
 import { useAtomCommand } from "../state/use-atom-command";
 import { deviceEnvironment, readDevicePhysicalMeta, readProjectAgentAccess, type PhysicalIosDeviceInfo } from "../state/device";
@@ -22,7 +22,7 @@ const validAddress = (value: string) => {
 };
 
 function extractSafeError(cause: Cause.Cause<unknown>, fallback: string, secret?: string): string {
-  const raw = formatEnvironmentQueryError(cause).trim();
+  const raw = formatDeviceError(cause).trim();
   if (!raw) return fallback;
   const trimmedSecret = secret?.trim();
   if (trimmedSecret) {

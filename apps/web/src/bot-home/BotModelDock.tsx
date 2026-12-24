@@ -29,6 +29,9 @@ import type { BotRowData } from "../host/store.ts";
 import type { InputModeKnown } from "../host/wire.ts";
 import { useBotModelPolicySupported } from "../host/botModelPolicyCapability.ts";
 import { t, type WebLocale } from "../i18n/index.ts";
+import type { TimestampFormat } from "@goat2/contracts/settings";
+import { useClientSettings } from "../hooks/useSettings";
+import { uiDateTimeFormat } from "../uiDateTime.ts";
 import { localizeHostError } from "../i18n/hostErrors.ts";
 import { useProviderEntries } from "../providers/context.tsx";
 import { openProviders } from "../providers/navigation.ts";
@@ -42,11 +45,11 @@ import { FallbackChipGlyph, MachineChipGlyph, ModelChipGlyph, StatusAlertGlyph, 
 const OFFLINE_STATES = new Set(["offline", "goat_off", "switched_off"]);
 const NO_CAPTIONS: ReadonlyMap<string, ReactNode> = new Map();
 
-function formatChecked(iso: string | null | undefined, locale: WebLocale): string | null {
+function formatChecked(iso: string | null | undefined, locale: WebLocale, timestampFormat: TimestampFormat): string | null {
   if (!iso) return null;
   const at = new Date(iso);
   if (Number.isNaN(at.getTime())) return null;
-  return new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(at);
+  return uiDateTimeFormat({ month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }, locale, timestampFormat).format(at);
 }
 
 const providerName = (entries: ReadonlyArray<ServerProviderEntry> | null, instanceId: string): string =>
@@ -100,6 +103,7 @@ export function useBotModelDock(args: BotModelDockArgs): BotModelDockState {
   const needsMachineNames = [...facts.executions.values()].some((e) => e.machine.status === "confirmed" && e.machine.value !== machine?.nodeId);
   const fleet = useFleetLoad(machine !== null || needsMachineNames);
   const opening = useMachineOpenState(machine?.nodeId ?? null);
+  const timestampFormat = useClientSettings((s) => s.timestampFormat);
   const [pick, setPick] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -231,7 +235,7 @@ export function useBotModelDock(args: BotModelDockArgs): BotModelDockState {
     model: unavailable ? modelName(providers, unavailable.selection) : "",
     options: unavailable?.unsupportedOptions?.join(", ") ?? "",
     machine: machine?.name || null,
-    lastChecked: formatChecked(cause.kind === "machine_offline" ? cause.lastCheckedAt : unavailable?.checkedAt, locale),
+    lastChecked: formatChecked(cause.kind === "machine_offline" ? cause.lastCheckedAt : unavailable?.checkedAt, locale, timestampFormat),
   };
   const copy = switchedOff
     ? {

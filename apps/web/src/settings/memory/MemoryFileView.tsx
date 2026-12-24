@@ -504,7 +504,7 @@ export function MemoryFileView({
           )}
           <span style={{ ...text(12, FAINT), fontVariantNumeric: "tabular-nums" }}>
             {scopeLabel ? <>{scopeLabel} · </> : null}
-            {webT("settings.memory.file.updated", { time: updatedLabel })} ·{" "}
+            {webT("common.memoryFileUpdated", { time: updatedLabel })} ·{" "}
             {formatMemoryBytes(file.bytes)} ·{" "}
             {file.synced
               ? webT("settings.memory.file.synced")
@@ -515,7 +515,7 @@ export function MemoryFileView({
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", flex: "0 1 auto", minWidth: 0 }}>
           {canEdit ? <Button onClick={onEdit}>
             <EditIcon size={13} />
-            {webT("settings.memory.file.edit")}
+            {webT("common.memoryFileEdit")}
           </Button> : null}
           {onOpenEffectivePrompt ? (
             <button

@@ -152,7 +152,7 @@ function ModelPricesDialogBody({
                             variant="ghost-muted"
                             onClick={() => fillModel(model)}
                           >
-                            {t("settings.memory.file.edit")}
+                            {t("common.memoryFileEdit")}
                           </Button>
                           <Button
                             type="button"

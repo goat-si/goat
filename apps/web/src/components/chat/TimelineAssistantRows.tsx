@@ -53,6 +53,7 @@ import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./time
 import { MESSAGE_HEADING_LEVEL, MessageAuthorHeading } from "./TimelineRowParts";
 import { ChatMarkdownVisualScopeContext } from "./chatMarkdownVisualScope";
 import { SavedArtifactChip } from "./TurnArtifactCards";
+import "../../i18n/groups/threadView.ts";
 
 export function AssistantTimelineRow({
   row,
@@ -90,6 +91,7 @@ function SentMessageTimelineRow({ text }: { text: string }) {
 }
 
 function AssistantMessageTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
+  const t = useWebT();
   const ctx = use(TimelineRowCtx);
   // The timeline holds a streaming message's row while only its text grows.
   const liveText = useAssistantMessageText(
@@ -205,7 +207,7 @@ function AssistantMessageTimelineRow({ row }: { row: Extract<TimelineRow, { kind
               <div key={file.id} className="flex min-w-0 items-center gap-1">
                 <button
                   type="button"
-                  aria-label={`Preview ${file.name}`}
+                  aria-label={t("composer.preview", { label: file.name })}
                   onClick={() => ctx.onFileOpen(file)}
                   className="focus-visible:ring-ring/70 flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md py-1 text-left text-sm hover:underline focus-visible:ring-2 focus-visible:ring-inset focus-visible:outline-none"
                 >
@@ -217,7 +219,7 @@ function AssistantMessageTimelineRow({ row }: { row: Extract<TimelineRow, { kind
                   <Button
                     size="icon-xs"
                     variant="ghost-muted"
-                    aria-label={`Download ${file.name}`}
+                    aria-label={t("threadView.downloadNamed", { name: file.name })}
                     onClick={() => ctx.onFileDownload(file)}
                   >
                     <DownloadIcon className="size-3.5" />
@@ -255,6 +257,7 @@ function AssistantForkButton({
 }: {
   readonly projectedItem: NonNullable<Extract<TimelineRow, { kind: "message" }>["projectedItem"]>;
 }) {
+  const t = useWebT();
   const ctx = use(TimelineRowCtx);
   const [busy, setBusy] = useState(false);
   const support = useV2ItemSupport({
@@ -289,13 +292,13 @@ function AssistantForkButton({
                 anchor: { x: box.left, y: box.bottom },
               }).finally(() => setBusy(false));
             }}
-            aria-label="Fork from this response"
+            aria-label={t("timeline.fork.menuAria")}
           />
         }
       >
         {busy ? <Spinner size="xs" /> : <GitForkIcon className="size-3" />}
       </TooltipTrigger>
-      <TooltipPopup side="top">Fork from this response</TooltipPopup>
+      <TooltipPopup side="top">{t("timeline.fork.menuAria")}</TooltipPopup>
     </Tooltip>
   );
 }
@@ -401,6 +404,7 @@ function AssistantReplyButton({
   sourceThreadId: ThreadId;
   itemId: TurnItemId;
 }) {
+  const t = useWebT();
   const { threadRef } = use(TimelineRowCtx);
   const available = useReplyToResponseAvailable(threadRef?.environmentId ?? null);
   const inheritedFrom =
@@ -449,10 +453,10 @@ function AssistantReplyButton({
     toastManager.add(
       stackedThreadToast(
         outcome === "refused"
-          ? { type: "warning", title: "Answer the open question first, then reply." }
+          ? { type: "warning", title: t("threadView.answerQuestionFirst") }
           : {
               type: "warning",
-              title: "This thread's composer is not open, so the reply has nowhere to go.",
+              title: t("threadView.replyNoComposer"),
             },
       ),
     );
@@ -467,13 +471,13 @@ function AssistantReplyButton({
             size="xs"
             variant="ghost-muted"
             onClick={(event) => reply(event.currentTarget)}
-            aria-label="Reply to this response"
+            aria-label={t("threadView.replyToResponse")}
           />
         }
       >
         <ReplyIcon className="size-3" />
       </TooltipTrigger>
-      <TooltipPopup side="top">Reply to this response</TooltipPopup>
+      <TooltipPopup side="top">{t("threadView.replyToResponse")}</TooltipPopup>
     </Tooltip>
   );
 }

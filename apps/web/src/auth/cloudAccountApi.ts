@@ -10,6 +10,7 @@ import {
   type CloudLoginStartPayload,
   type CloudRedeemPayload,
 } from "./cloudAccountCodec.ts";
+import { webT } from "../i18n/index.ts";
 
 export type FetchLike = typeof fetch;
 
@@ -56,7 +57,7 @@ export async function fetchCloudAccountStatus(
     headers: authHeaders(config.token),
   });
   if (!res.ok) {
-    const details = await readErrorDetails(res, `account status failed (${res.status})`);
+    const details = await readErrorDetails(res, webT("appError.accountStatusFailed", { status: res.status }));
     throw new AccountHttpError(details.message, res.status, details.code);
   }
   const parsed = parseCloudAccountStatus(await res.json());
@@ -125,7 +126,7 @@ export async function startCloudAccountLogin(
     }),
   });
   if (!res.ok) {
-    throw new Error(await readErrorMessage(res, `sign-in start failed (${res.status})`));
+    throw new Error(await readErrorMessage(res, webT("appError.signInStartFailedStatus", { status: res.status })));
   }
   return parseLoginStart(await res.json(), provider);
 }
@@ -142,7 +143,7 @@ export async function redeemCloudLoginHandoff(
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
-    throw new Error(await readErrorMessage(res, `sign-in handoff failed (${res.status})`));
+    throw new Error(await readErrorMessage(res, webT("appError.signInHandoffFailed", { status: res.status })));
   }
   const raw: unknown = await res.json();
   return parseCloudAccountStatus(raw);
@@ -162,7 +163,7 @@ export async function completeCloudAccountLogin(
     ...(signal ? { signal } : {}),
   });
   if (!res.ok) {
-    const details = await readErrorDetails(res, `sign-in completion failed (${res.status})`);
+    const details = await readErrorDetails(res, webT("appError.signInCompletionFailed", { status: res.status }));
     throw new AccountHttpError(details.message, res.status, details.code);
   }
   const parsed = parseCloudAccountStatus(await res.json());
@@ -183,7 +184,7 @@ export async function redeemCloudInviteCode(
     body: JSON.stringify(loginUrl ? { code, loginUrl } : { code }),
   });
   if (!res.ok) {
-    throw new Error(await readErrorMessage(res, `invite redeem failed (${res.status})`));
+    throw new Error(await readErrorMessage(res, webT("appError.inviteRedeemFailed", { status: res.status })));
   }
   const rec = asRecord(await res.json());
   const earlyAccess = parseEarlyAccessInfo(rec?.earlyAccess ?? rec);
@@ -233,7 +234,7 @@ export async function refreshCloudAccountMeshJoinQr(
     body: "{}",
   });
   if (!res.ok) {
-    const details = await readErrorDetails(res, `QR refresh failed (${res.status})`);
+    const details = await readErrorDetails(res, webT("appError.qrRefreshFailedStatus", { status: res.status }));
     throw new AccountHttpError(details.message, res.status, details.code);
   }
   const rec = asRecord(await res.json());

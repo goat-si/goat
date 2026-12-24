@@ -313,9 +313,19 @@ const RunContextSelector = memo(function RunContextSelector({
   const triggerContent = (
     <>
       {icon}
-      <ComposerContextLabel displayMode={displayMode} collapseWhenCompact={false}>
-        {workspaceLabel}
-      </ComposerContextLabel>
+      {isPanel ? (
+        <ComposerContextLabel displayMode={displayMode} collapseWhenCompact={false}>
+          {workspaceLabel}
+        </ComposerContextLabel>
+      ) : (
+        // The strip cuts this label when it is short of room, so hovering it shows the whole text.
+        <Tooltip>
+          <TooltipTrigger render={<span className="inline-flex min-w-0" />}>
+            <ComposerContextLabel collapseWhenCompact={false}>{workspaceLabel}</ComposerContextLabel>
+          </TooltipTrigger>
+          <TooltipPopup side="top">{workspaceLabel}</TooltipPopup>
+        </Tooltip>
+      )}
       {/* Trailing in the panel, so every row label starts on the same edge. */}
       {isPanel && showEnvironmentIndicator ? workspaceIcon : null}
     </>

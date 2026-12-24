@@ -11,6 +11,7 @@ import type {
 import { sha256HexUtf8 } from "@goat2/client";
 import { useClient } from "../host/HostProvider.tsx";
 import { useWebT, webT } from "../i18n/index.ts";
+import { localizeHostError } from "../i18n/hostErrors.ts";
 import { useLatestRef } from "../lib/useLatest.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { XIcon } from "../components/solar/index.tsx";
@@ -64,7 +65,7 @@ export function ProactiveDraftModal({
       (err: unknown) => {
         if (!active) return;
         setPreparing(false);
-        fail(err instanceof Error ? err.message : webT("botHome.proactive.draftPrepareFailed"));
+        fail(err instanceof Error ? localizeHostError(err.message) : webT("botHome.proactive.draftPrepareFailed"));
       },
     );
     return () => {
@@ -155,7 +156,7 @@ export function ProactiveDraftModal({
       onClose();
     } catch (err: unknown) {
       setBusy(null);
-      setError(err instanceof Error ? err.message : tr("botHome.proactive.draftSendFailed"));
+      setError(err instanceof Error ? localizeHostError(err.message) : tr("botHome.proactive.draftSendFailed"));
       renewApproval();
     }
   };
@@ -178,7 +179,7 @@ export function ProactiveDraftModal({
       onClose();
     } catch (err: unknown) {
       setBusy(null);
-      setError(err instanceof Error ? err.message : tr("botHome.proactive.draftDiscardFailed"));
+      setError(err instanceof Error ? localizeHostError(err.message) : tr("botHome.proactive.draftDiscardFailed"));
     }
   };
 

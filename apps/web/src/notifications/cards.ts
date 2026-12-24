@@ -18,6 +18,7 @@ import { cardSnoozed } from "../host/cardSnooze.ts";
 import { isFailedStartHold } from "../host/cardSelectors.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { cardNeedsYouCount } from "../requests/needsYouCount.ts";
+import { webT, type WebTranslationKey } from "../i18n/index.ts";
 
 export { cardSnoozed };
 
@@ -165,14 +166,14 @@ export function notificationRoute(
 
 /** v1 thread notification titles (ThreadNotificationCoordinator.tsx:418-431). */
 export function threadNotificationTitle(kind: "input" | "completion", status: CardAttentionStatus | null): string {
-  if (kind === "completion") return "Thread completed";
+  if (kind === "completion") return webT("appError.notifyCompleted");
   return status === "approval"
-    ? "Approval needed"
+    ? webT("authGate.meshJoinStatusPending")
     : status === "limited"
-      ? "Usage limit reached"
+      ? webT("composer.usageLimitTitle")
       : status === "failed"
-        ? "Thread failed"
-        : "Input needed";
+        ? webT("appError.notifyFailed")
+        : webT("appError.notifyInput");
 }
 
 /** Thread notifications by default cover only what needs the person; results with needs_you_and_results (PRD
@@ -180,6 +181,25 @@ export function threadNotificationTitle(kind: "input" | "completion", status: Ca
 export function allowsThreadAlert(alerts: ThreadAlerts, kind: "input" | "completion", status: CardAttentionStatus | null): boolean {
   if (alerts === "needs_you_and_results") return true;
   return kind === "input" && (status === "approval" || status === "input");
+}
+
+/** One title for several results, each kind counted on its own: "3 threads finished, 1 failed, 2 hit a usage limit". */
+export function resultsNotificationTitle(finished: number, failed: number, limited: number): string {
+  const parts: string[] = [];
+  if (finished > 0) parts.push(webT(finished === 1 ? "appError.resultsFinishedOne" : "appError.resultsFinishedOther", { count: finished }));
+  if (failed > 0) {
+    parts.push(webT(parts.length > 0 ? "appError.resultsAlsoFailed" : failed === 1 ? "appError.resultsFailedOne" : "appError.resultsFailedOther", { count: failed }));
+  }
+  if (limited > 0) {
+    parts.push(webT(parts.length > 0 ? "appError.resultsAlsoLimited" : limited === 1 ? "appError.resultsLimitedOne" : "appError.resultsLimitedOther", { count: limited }));
+  }
+  return parts.join(", ");
+}
+
+/** The threads a results notification names: the first three, then how many more. */
+export function resultsNotificationBody(titles: readonly string[]): string {
+  const shown = titles.slice(0, 3).join(", ");
+  return titles.length > 3 ? webT("appError.titlesAndMore", { titles: shown, count: titles.length - 3 }) : shown;
 }
 
 /** v1 ChannelAttentionKind (packages/contracts/src/channelBotAttention.ts). */
@@ -205,12 +225,12 @@ export function botAttentionKind(
 export const allowsBotAlert = (mode: BotAlerts, kind: BotAttentionKind) =>
   mode === "needs_you_and_results" || (mode === "needs_you" && kind !== "failed" && kind !== "finished");
 
-const BOT_MESSAGES: Record<BotAttentionKind, string> = {
-  question: "has a question",
-  approval: "needs approval",
-  sign_in: "needs you to sign in",
-  failed: "couldn’t finish",
-  finished: "finished",
+const BOT_MESSAGES: Record<BotAttentionKind, WebTranslationKey> = {
+  question: "appError.botQuestion",
+  approval: "appError.botApproval",
+  sign_in: "appError.botSignIn",
+  failed: "appError.botFailed",
+  finished: "appError.botFinished",
 };
 /** v1 goatBotAttentionTitle (attention.ts:32-41). */
-export const botAttentionTitle = (botName: string, kind: BotAttentionKind) => botName + " " + BOT_MESSAGES[kind];
+export const botAttentionTitle = (botName: string, kind: BotAttentionKind) => webT(BOT_MESSAGES[kind], { name: botName });

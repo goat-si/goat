@@ -42,9 +42,9 @@ interface PlatformRowSpec {
 }
 
 const PLATFORMS: readonly PlatformRowSpec[] = [
-  { id: "slack", nameKey: "settings.channels.platform.slack", descriptionKey: "settings.channels.slackDescription" },
-  { id: "discord", nameKey: "settings.channels.platform.discord", descriptionKey: "settings.channels.discordDescription" },
-  { id: "telegram", nameKey: "settings.channels.platform.telegram", descriptionKey: "settings.channels.telegramDescription" },
+  { id: "slack", nameKey: "common.channelsPlatformSlack", descriptionKey: "settings.channels.slackDescription" },
+  { id: "discord", nameKey: "common.channelsPlatformDiscord", descriptionKey: "settings.channels.discordDescription" },
+  { id: "telegram", nameKey: "common.channelsPlatformTelegram", descriptionKey: "settings.channels.telegramDescription" },
 ];
 
 const NO_SUBSCRIBE = () => () => {};

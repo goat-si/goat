@@ -166,7 +166,7 @@ for (const theme of ["light", "dark"] as const) {
       await cancel();
       // A thread uses /demo/project/dirty: its copy still offers restore from the thread.
       await open("/demo/project/dirty");
-      expect(dialog()).toContain(webT("settings.storage.worktrees.confirmDescription", { path: "/demo/project/dirty" }));
+      expect(dialog()).toContain(webT("common.storageWorktreesConfirmDescription", { path: "/demo/project/dirty" }));
       await userEvent.click(page.getByRole("alertdialog").getByRole("button", { name: "Remove", exact: true }));
       await expect.element(page.getByRole("alertdialog").getByText("Remove anyway?")).toBeVisible();
       expect(dialog()).toContain(webT("settings.storage.worktrees.confirmDirtyCount", { count: 2 }));

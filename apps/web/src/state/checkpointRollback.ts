@@ -293,7 +293,7 @@ registerIdleReclaimer(({ reason }) => {
 });
 
 export function formatCheckpointTargetLabel(turn: number): string {
-  return turn === 0 ? "thread start" : `Turn ${turn}`;
+  return turn === 0 ? webT("appError.checkpointStart") : webT("rollback.dialog.targetTurn", { turn });
 }
 
 export interface CheckpointItemFilesSummary {

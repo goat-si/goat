@@ -8,6 +8,7 @@ import { useMediaCapabilities } from "./capabilitiesStore.ts";
 import { formatFriendlyMediaModelLabel, formatMediaRatioLabel } from "./displayFormat.ts";
 import { CheckSmallIcon, CopyPathIcon, DownloadIcon, EditPencilIcon, ReferenceIcon, RerollIcon, StarIcon, TrashIcon } from "./icons.tsx";
 import { HintButton } from "./HintButton.tsx";
+import { uiDateTimeFormat } from "../uiDateTime.ts";
 
 export interface MediaInspectorActions {
   readonly onToggleSaved: (item: MediaLibraryItem) => void;
@@ -37,7 +38,7 @@ export function MediaInspector({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const size = formatMediaDimensions(item.width, item.height);
   const duration = formatMediaDuration(item.durationMs);
-  const created = new Date(item.createdAtMs).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" });
+  const created = uiDateTimeFormat({ dateStyle: "medium", timeStyle: "short" }, locale).format(item.createdAtMs);
   const longPrompt = item.prompt.length > 280 || item.prompt.split("\n").length > 6;
 
   async function handleDownload() {

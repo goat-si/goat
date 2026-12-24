@@ -15,6 +15,7 @@ import {
 } from "../solarEntry.ts";
 import { HostedConnectionPill, HostedHostSwitcher } from "./HostedConnectionPill.tsx";
 import {
+  hostedTimeText,
   buildNativeAppDeepLink,
   decideHostedLiteApproval,
   selectHostedNode,
@@ -257,7 +258,7 @@ export function MobileLiteWorkspace({
                           style={{ fontSize: 13, fontWeight: 600, color: INK, cursor: "pointer", padding: 0, background: "none", border: 0, textAlign: "left" }}
                         >{thread.title}</button>
                         <span style={{ fontSize: 12, color: MUTED, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
-                          {thread.updatedLabel}
+                          {hostedTimeText(thread.updatedLabel, tr)}
                         </span>
                       </div>
                       <div style={{ fontSize: 12, color: MUTED, lineHeight: "17px" }}><SummaryPreview text={thread.preview} /></div>
@@ -523,7 +524,7 @@ export function MobileLiteWorkspace({
                           ? tr("hosted.mobileFleetPaused")
                           : host.online
                             ? tr("hosted.hostOnline")
-                            : tr("hosted.hostAsleepAgo", { time: host.lastSeenLabel })}
+                            : tr("hosted.hostAsleepAgo", { time: hostedTimeText(host.lastSeenLabel, tr) })}
                       </span>
                     </span>
                   </div>

@@ -7,6 +7,7 @@ import { webT } from "../../i18n/index.ts";
 import { BotIcon } from "../solar";
 import { ITEM_ICON_CLASS, type CommandPaletteActionItem } from "../CommandPalette.logic";
 import { currentPalettePort, usePalettePort, type PaletteBotEntry } from "../../palette/palettePort";
+import "../../i18n/groups/palette.ts";
 
 const NO_BOTS: ReadonlyArray<PaletteBotEntry> = [];
 
@@ -35,7 +36,7 @@ export function goatBotPaletteItems(
             main.name,
             ...(main.purpose ? [main.purpose] : []),
           ],
-          title: `Open ${main.name}`,
+          title: webT("palette.openBot", { name: main.name }),
           description: displayBotPurpose(main, webT) || webT("botSidebar.roleMain"),
           icon: createElement(BotIcon, { className: ITEM_ICON_CLASS }),
           run: async () => {
@@ -46,13 +47,13 @@ export function goatBotPaletteItems(
     : [];
   // #4246: step through the bots in the sidebar's order, with the bot.previous / bot.next shortcuts shown.
   if (bots.length > 1 && currentPalettePort()?.stepBot) {
-    for (const [direction, title, command] of [[-1, "Previous bot", "bot.previous"], [1, "Next bot", "bot.next"]] as const) {
+    for (const [direction, title, command] of [[-1, webT("palette.previousBot"), "bot.previous"], [1, webT("palette.nextBot"), "bot.next"]] as const) {
       actions.push({
         kind: "action",
         value: `action:goat-bot:${command}`,
         searchTerms: [title, "bot", "goat bot", direction < 0 ? "previous" : "next"],
         title,
-        description: "Open the bot beside this one",
+        description: webT("palette.stepBotDescription"),
         icon: createElement(BotIcon, { className: ITEM_ICON_CLASS }),
         shortcutCommand: command,
         run: async () => {
@@ -70,7 +71,7 @@ export function goatBotPaletteItems(
       value: `action:goat-bot:${bot.botId}`,
       searchTerms: [bot.name, "bot", "goat bot", ...(bot.purpose ? [bot.purpose] : [])],
       searchNameCount: 1,
-      title: `Open ${bot.name}`,
+      title: webT("palette.openBot", { name: bot.name }),
       description: displayBotPurpose(bot, webT) || webT("botSidebar.roleMember"),
       icon: createElement(BotIcon, { className: ITEM_ICON_CLASS }),
       run: async () => {

@@ -10,6 +10,7 @@ import { readComputerUseApps, revokeComputerUseApp } from "../host/computerUseAp
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import { threadKey } from "../host/threadIdentity.ts";
 import { useWebT, webT } from "../i18n/index.ts";
+import { HostErrorText } from "../i18n/HostErrorText.tsx";
 import { FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
 import { CARD_SURFACE } from "../cardSurface.ts";
 
@@ -354,7 +355,7 @@ export function ComputerUseAllowedAppsCard({
 
           {revokeError ? (
             <p role="alert" style={{ ...text(12, "var(--goat2-danger, #D83A3A)"), margin: 0 }}>
-              {revokeError}
+              <HostErrorText message={revokeError} />
             </p>
           ) : null}
         </>

@@ -1,6 +1,7 @@
 // Settings › Notifications › System notifications (N-3): what the OS allows for GOAT, read from the desktop app, and a
 // button to the OS notification settings. Shown only in a desktop app that answers; re-read when the window regains focus
 // (the person comes back from System Settings).
+import "./i18n/groups/settings.ts";
 import { useState, useSyncExternalStore } from "react";
 import { useWebT } from "./i18n/index.ts";
 import {

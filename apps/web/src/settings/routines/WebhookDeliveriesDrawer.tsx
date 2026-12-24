@@ -1,5 +1,6 @@
 import { useId, useRef, useState, type CSSProperties, type RefCallback } from "react";
 import type { WebLocale } from "../../i18n/index.ts";
+import { HostErrorText } from "../../i18n/HostErrorText.tsx";
 import { FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
 import { MONO_TEXT, SECONDARY_BUTTON, disabledStyle } from "../projects/styles.tsx";
 import {
@@ -11,6 +12,7 @@ import {
   ReplayIcon,
   RotateIcon,
 } from "./WebhookIcons.tsx";
+import { uiDateTimeFormat } from "../../uiDateTime.ts";
 
 export interface WebhookDeliveriesDrawerLabels {
   readonly title: string;
@@ -118,7 +120,7 @@ function formatDeliveryTimestamp(receivedAt: string, locale: WebLocale): string 
   const parsed = new Date(receivedAt);
   if (Number.isNaN(parsed.getTime())) return receivedAt;
   try {
-    return new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "medium" }).format(parsed);
+    return uiDateTimeFormat({ dateStyle: "medium", timeStyle: "medium" }, locale).format(parsed);
   } catch {
     return receivedAt;
   }
@@ -524,7 +526,7 @@ export function WebhookDeliveriesDrawer({
                         overflowWrap: "anywhere",
                       }}
                     >
-                      {feedback.message}
+                      <HostErrorText message={feedback.message} />
                     </div>
                   ) : null}
                 </li>

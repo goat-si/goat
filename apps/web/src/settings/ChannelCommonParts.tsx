@@ -27,6 +27,7 @@ import {
   BORDER, BORDER_STRONG, DANGER, DANGER_BORDER, MONO, SURFACE, SURFACE_MUTED,
   boxStyle, choicePillStyle, codeChipStyle, colGap, disclosureBtnStyle, inputStyle, rowBetween, rowCenter,
 } from "./slackSettingsStyles.ts";
+import { uiDateTimeFormat } from "../uiDateTime.ts";
 
 export const CHANNEL_STATUS_META: Readonly<Record<ChannelConnectionStatus, { readonly key: WebTranslationKey; readonly tone: PillTone }>> = {
   disabled: { key: "settings.channels.status.off", tone: "muted" },
@@ -197,7 +198,7 @@ export function ChannelOAuthPendingBanner({
 
   const handleCopy = async () => {
     const ok = await copySlackText(pending.authorizeUrl);
-    setCopyFeedback(t(ok ? "settings.channels.oauth.copiedLink" : "settings.channels.oauth.copyFailed"));
+    setCopyFeedback(t(ok ? "settings.channels.oauth.copiedLink" : "common.channelsOauthCopyFailed"));
   };
 
   const handle = pending.deepLinkBotHandle || "@trygoat_ai_bot";
@@ -363,7 +364,7 @@ const COPIED_MS = 2_000;
 function formatLinkCodeExpiry(expiresAt: string, locale: WebLocale): string {
   const date = new Date(expiresAt);
   if (Number.isNaN(date.getTime())) return expiresAt;
-  return new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(date);
+  return uiDateTimeFormat({ dateStyle: "medium", timeStyle: "short" }, locale).format(date);
 }
 
 /** The question asked before a disruptive action, with the way back first. */
@@ -469,7 +470,7 @@ export function ChannelLinkedUsersCard({
             ) : null}
           </div>
           {shownCopy?.ok === false ? (
-            <div role="alert" data-channel-link-copy-failed="" style={text(12, DANGER)}>{t("settings.channels.oauth.copyFailed")}</div>
+            <div role="alert" data-channel-link-copy-failed="" style={text(12, DANGER)}>{t("common.channelsOauthCopyFailed")}</div>
           ) : null}
           {discordLinkHintKey ? (
             <div data-discord-link-hint="" style={text(12, MUTED)}>

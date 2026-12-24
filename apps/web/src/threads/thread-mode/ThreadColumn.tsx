@@ -234,7 +234,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     const r = clientRequestId === undefined && card?.machine && REMOTE_FORWARDED_WRITES.has(body.type)
       ? await commandKeepingUncertainKey(client, body)
       : await client.command(body, clientRequestId);
-    if (!r.ok) setError(r.error?.message ?? "The host did not take this.");
+    if (!r.ok) setError(r.error?.message ?? webT("app.hostRefused"));
     return r;
   });
   const editCas = useQueueCasControl({
@@ -571,7 +571,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
       }
       else if (mounted.current) { replaceNextPlace(); onStarted(r.value.threadId); }
     } else if (!r.ok) {
-      if (mounted.current) setError(r.error?.message ?? "The host did not take this.");
+      if (mounted.current) setError(r.error?.message ?? webT("app.hostRefused"));
       composer.restoreAfterFailedSend(snapshot);
     }
   };

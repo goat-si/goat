@@ -1,4 +1,4 @@
-import { useWebLocale } from "~/timeline/webI18n";
+import { useWebLocale, useWebT } from "~/timeline/webI18n";
 import { TurnFoldLabel } from "./TurnFoldLabel";
 import { useDisclosureReveal } from "./useDisclosureReveal";
 import { keyExtractor, getItemType, timelineListStateFor } from "./timelineListItems";
@@ -147,6 +147,7 @@ import {
 import { useThreadFindPositionReader } from "./useThreadFindPositionReader";
 import { ThreadActivityAnnouncer } from "./ThreadActivityAnnouncer";
 import { useStableHandoffRuns, useIncrementalTimelineRows, useStableRows } from "./useTimelineRows";
+import "../../i18n/groups/threadView.ts";
 // A floating preview over the lower half of a narrow chat covers the timeline's last rows,
 // so the end must scroll them above it as it does for the composer.
 function resolveTimelineEndInset(composerInset: number, canvas: ReturnType<typeof useChatCanvas>) {
@@ -396,6 +397,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   openRequestIds = EMPTY_OPEN_REQUEST_IDS,
   answeredRequestIds = EMPTY_OPEN_REQUEST_IDS,
 }: MessagesTimelineProps) {
+  const t = useWebT();
   const webLocale = useWebLocale();
   const canvas = useChatCanvas();
   const contentInsetEndAdjustment = resolveTimelineEndInset(composerInsetEnd, canvas);
@@ -1310,10 +1312,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
       <div className="messages-timeline-row-frame">
         <div className="chat-content-lane pt-1 sm:pt-2">
           <TimelineSystemDivider
-            label="Subagent of"
+            label={t("threadView.subagentOf")}
             detail={parentThreadLink.title}
             icon={BotIcon}
-            actionLabel="Open parent thread"
+            actionLabel={t("timeline.openParentThread")}
             onAction={() => onOpenThread(parentThreadLink.threadId)}
           />
         </div>
@@ -1567,7 +1569,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
           className="flex h-full items-center justify-center ps-(--chat-lane-inset-start) pe-(--chat-lane-inset-end)"
           style={{ paddingBottom: emptyPlaceholderInset }}
         >
-          <p className="text-sm text-muted-foreground">Send a message to start the conversation.</p>
+          <p className="text-sm text-muted-foreground">{t("threadView.emptyThread")}</p>
         </div>
       </>
     );
@@ -1817,6 +1819,7 @@ function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-
   );
 }
 function AttemptFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "attempt-fold" }> }) {
+  const t = useWebT();
   const ctx = use(TimelineRowCtx);
   const { loading, error, toggle } = useDeferredWorkLoading(row, () =>
     ctx.onToggleAttemptFold(row.attemptId),
@@ -1838,10 +1841,10 @@ function AttemptFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "at
           <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
         )}
         <span className="text-xs font-medium text-foreground/80">
-          {row.label}
+          {t("threadView.supersededAttempt")}
           {error ? ` · ${error}` : ""}
         </span>
-        <span className="text-2xs text-muted-foreground">Cut off by a steer</span>
+        <span className="text-2xs text-muted-foreground">{t("threadView.cutOffBySteer")}</span>
       </button>
       {loading ? <WorkHistorySkeleton /> : null}
     </div>

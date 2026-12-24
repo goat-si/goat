@@ -16,6 +16,7 @@ import {
   type UnifiedDiffRow,
 } from "./memoryViewModel.ts";
 import { CARD_SURFACE } from "../../cardSurface.ts";
+import { uiDateTimeFormat } from "../../uiDateTime.ts";
 
 export type MemoryHistoryFilter = "all" | "dreaming" | "extraction" | "edit" | "revert";
 
@@ -125,7 +126,7 @@ function runKindLabelKey(kind: MemoryHistoryRunKind): WebTranslationKey {
   switch (kind) {
     case "dreaming": return "settings.memory.history.filterDreaming";
     case "extraction": return "settings.memory.history.filterExtraction";
-    case "edit": return "settings.memory.file.edit";
+    case "edit": return "common.memoryFileEdit";
     case "remove": return "settings.memory.file.remove";
     case "revert": return "settings.memory.history.revert";
   }
@@ -135,7 +136,7 @@ function runKindLabelKey(kind: MemoryHistoryRunKind): WebTranslationKey {
 function formatRunClockTime(iso: string, locale: WebLocale): string {
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return iso;
-  return new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit" }).format(ms);
+  return uiDateTimeFormat({ hour: "2-digit", minute: "2-digit" }, locale).format(ms);
 }
 
 function diffRowStyle(kind: UnifiedDiffRow["kind"]): CSSProperties {
@@ -360,7 +361,7 @@ export function MemoryHistoryTab({
           {onDismissRevertNotice ? (
             <button
               type="button"
-              aria-label={webT("settings.memory.prompt.close")}
+              aria-label={webT("common.memoryPromptClose")}
               data-memory-revert-notice-dismiss=""
               onClick={onDismissRevertNotice}
               style={{ all: "unset", boxSizing: "border-box", cursor: "pointer", display: "inline-flex", alignItems: "center", justifyContent: "center", width: 24, height: 24, borderRadius: "var(--radius-mark)", color: MUTED, flexShrink: 0 }}
@@ -414,7 +415,7 @@ export function MemoryHistoryTab({
                   const canRevert = run.revertible && run.revertedBy === undefined;
                   const fileCountLabel = run.files.length === 1
                     ? webT("settings.memory.history.filesOne")
-                    : webT("settings.memory.history.filesOther", { count: run.files.length });
+                    : webT("common.memoryHistoryFilesOther", { count: run.files.length });
                   const actorDetail = run.actor.trim().length > 0 && run.actor !== run.deviceId
                     ? `${run.deviceId} (${run.actor})`
                     : run.deviceId;

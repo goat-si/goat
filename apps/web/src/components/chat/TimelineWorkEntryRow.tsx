@@ -1,7 +1,9 @@
 import { CardPreview } from "../../CardPreview.tsx";
 import "./TimelineWorkLog.css";
 import { workEntryCommandDisplayParts } from "../../timeline/messages-timeline/workEntryLabels";
-import { useWebT } from "../../i18n/index";
+import { useWebLocale, useWebT, type WebLocale } from "../../i18n/index";
+import { localizeWorkLabel } from "../../i18n/workLabels.ts";
+import { computerUseSummaryLabel } from "../../timeline/computerUseText.ts";
 import { ToolRowDecorationsContext } from "../../timeline/toolRowDecorations";
 import { screenRunPresentation } from "../../timeline/screenCellRow";
 import { ScreenRunInlineSummary, ScreenRunRowIcon } from "./ScreenRunInline";
@@ -104,10 +106,10 @@ import {
   workEntryRawCommand,
   buildToolCallExpandedBody,
   workEntryIconName,
-  THINKING_PREVIEW_PLUGINS,
-  THOUGHT_PREVIEW_PLUGINS,
+  thoughtPreviewPluginsFor,
   sliceThoughtPreviewSource,
 } from "./TimelineWorkEntryRow.logic";
+import "../../i18n/groups/threadView.ts";
 
 export function useThreadReadTarget(entry: TimelineWorkEntry, environmentId: EnvironmentId) {
   const rawThreadId = threadReadTargetId(entry);
@@ -117,9 +119,16 @@ export function useThreadReadTarget(entry: TimelineWorkEntry, environmentId: Env
   return threadId && title ? { threadId, title } : null;
 }
 
-export function threadReadLabel(label: string, target: ReturnType<typeof useThreadReadTarget>) {
-  const prefix = target && threadReadLabelPrefix(label);
-  return prefix ? { ...target, prefix, text: `${prefix} “${target.title}”` } : null;
+/** label is the shared English label: threadReadLabelPrefix reads it before it is translated. */
+export function threadReadLabel(
+  label: string,
+  target: ReturnType<typeof useThreadReadTarget>,
+  locale: WebLocale,
+) {
+  const english = target && threadReadLabelPrefix(label);
+  if (!english) return null;
+  const prefix = localizeWorkLabel(english, locale);
+  return { ...target, prefix, text: `${prefix} “${target.title}”` };
 }
 
 export function ThreadReadLabel({
@@ -255,9 +264,10 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
   const decoration = use(ToolRowDecorationsContext).get(workEntry.projectedItem?.item.id ?? "");
   const screenMeta = decoration?.screenRun;
   const tr = useWebT();
+  const locale = useWebLocale();
   const audit = decoration?.autoReview;
   const auditLabel = audit ? tr(`timeline.autoReview.${audit}`) : null;
-  const screenPresentation = screenMeta ? screenRunPresentation(screenMeta) : undefined;
+  const screenPresentation = screenMeta ? screenRunPresentation(screenMeta, locale) : undefined;
   const { threadRef, onImageExpand, timestampFormat } = ctx;
   const { retryableWorkspacePreparationRunIds, onRetryWorkspacePreparation } = ctx;
   const threadTarget = useThreadReadTarget(workEntry, ctx.activeThreadEnvironmentId);
@@ -304,8 +314,10 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       ? `${formatUpcomingTimestamp(resetAt, timestampFormat, undefined, timeZone)} (${timeZone})`
       : null;
     const label = warning
-      ? `Usage limit reached.${resetTime ? ` Retry after ${resetTime}.` : ""}`
-      : workEntry.label;
+      ? resetTime
+        ? tr("threadView.usageLimitRetry", { time: resetTime })
+        : tr("threadView.usageLimit")
+      : localizeWorkLabel(workEntry.label, locale);
     const retryRunId =
       failureItem.runId !== null &&
       retryableWorkspacePreparationRunIds.has(failureItem.runId) &&
@@ -340,13 +352,13 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       >
         {!warning ? (
           <p className="ms-7 whitespace-pre-wrap break-words py-1 text-sm leading-relaxed text-foreground/80">
-            <CardPreview text={failureItem.failure.message} />
+            <CardPreview text={localizeWorkLabel(failureItem.failure.message, locale)} />
           </p>
         ) : null}
         {failureItem.failure.log ? (
           <details className="ms-7 pb-1 text-xs text-muted-foreground">
             <summary className="w-fit cursor-pointer rounded-sm -outline-offset-2 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
-              Show log
+              {tr("threadPr.showLog")}
             </summary>
             <pre className="mt-1 max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-muted/40 p-2 font-mono text-xs">
               {failureItem.failure.log}
@@ -363,7 +375,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
               onClick={() => onRetryWorkspacePreparation(retryRunId)}
             >
               <RotateCcwIcon aria-hidden />
-              Retry
+              {tr("status.action.retry")}
             </Button>
           </div>
         ) : null}
@@ -408,18 +420,22 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       ? workEntryCommandDisplayParts(workEntry, workspaceRoot)
       : null;
   const commandDirectory = commandParts?.directory ?? null;
+  const sharedLabel =
+    displayLabel ??
+    // Like Codex: verb and file name; the tooltip keeps every full path.
+    (workEntry.projectedItem?.item.type === "file_change"
+      ? fileChangeRowLabel(workEntry.projectedItem.item)
+      : workEntryDisplayLabel(workEntry, workspaceRoot));
   const previewText =
     isReasoning && expanded
       ? workEntry.toolLifecycleStatus === "inProgress"
-        ? "Thinking"
-        : "Thought"
+        ? tr("botHome.liveThinking")
+        : tr("ux.runtime.summary.thought.one")
       : questionHeading ||
-        (screenPresentation?.title ?? computerUse?.summary ??
-          displayLabel ??
-          // Like Codex: verb and file name; the tooltip keeps every full path.
-          (workEntry.projectedItem?.item.type === "file_change"
-            ? fileChangeRowLabel(workEntry.projectedItem.item)
-            : (commandParts?.text ?? workEntryDisplayLabel(workEntry, workspaceRoot))));
+        (screenPresentation?.title ??
+          (computerUse?.summary ? computerUseSummaryLabel(computerUse, locale) : null) ??
+          commandParts?.text ??
+          localizeWorkLabel(sharedLabel, locale));
   const answerPreview =
     workEntry.questionAnswer && hasQuestionAnswer(workEntry.questionAnswer)
       ? getQuestionAnswerPreview(workEntry.questionAnswer)
@@ -537,8 +553,8 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       : isReasoning || workLogEntryIsToolLike(workEntry)
         ? "text-secondary-label"
         : "text-foreground/80";
-  const threadLabel = isReasoning ? null : threadReadLabel(previewText, threadTarget);
-  const rowDuration = screenMeta ? null : formatWorkLogDuration(workEntryDurationMs(workEntry));
+  const threadLabel = isReasoning ? null : threadReadLabel(sharedLabel, threadTarget, locale);
+  const rowDuration = screenMeta ? null : formatWorkLogDuration(workEntryDurationMs(workEntry), locale);
   const labelClassName = cn(
     commandDirectory || auditLabel || answerPreview || lineCounts || toolSummary ? "min-w-0" : "min-w-0 flex-1",
     "truncate",
@@ -557,7 +573,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
     .filter(Boolean)
     .join(": ");
   const accessibleDisplayText = showFailedIndicator
-    ? `${accessiblePreview}, tool call failed`
+    ? tr("threadView.toolCallFailedAfter", { label: accessiblePreview })
     : accessiblePreview;
   const rowToggleProps = canExpandProjectedItem
     ? {
@@ -590,8 +606,8 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
           aria-label={
             showFailedIndicator
               ? computerUseApp === null
-                ? "Tool call failed"
-                : `${computerUseApp}: tool call failed`
+                ? tr("threadView.toolCallFailed")
+                : tr("threadView.toolCallFailedIn", { app: computerUseApp })
               : (computerUseApp ?? undefined)
           }
         >
@@ -637,8 +653,8 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
                     parseRawHtml={false}
                     extraRemarkPlugins={
                       workEntry.toolLifecycleStatus === "inProgress"
-                        ? THINKING_PREVIEW_PLUGINS
-                        : THOUGHT_PREVIEW_PLUGINS
+                        ? thoughtPreviewPluginsFor(tr("botHome.liveThinking"))
+                        : thoughtPreviewPluginsFor(tr("ux.runtime.summary.thought.one"))
                     }
                   />
                 ) : threadLabel ? (
@@ -705,26 +721,26 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
             <button
               type="button"
               className="shrink-0 rounded-sm text-sm text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-              aria-label={`Open ${createdThread.title ?? "created thread"}`}
+              aria-label={tr("chat.openNamed", { title: createdThread.title ?? tr("threadView.createdThread") })}
               onClick={(event) => {
                 event.stopPropagation();
                 ctx.onOpenThread(createdThread.targetThreadId);
               }}
               onKeyDown={stopRowToggle}
             >
-              Open chat
+              {tr("chat.openChat")}
             </button>
           ) : null}
           {notifiedSubagentThreadId ? (
             <InlineButton
-              aria-label="Open subagent thread"
+              aria-label={tr("threadView.openSubagentThread")}
               onClick={(event) => {
                 event.stopPropagation();
                 ctx.onOpenThread(notifiedSubagentThreadId);
               }}
               onKeyDown={stopRowToggle}
             >
-              Open subagent
+              {tr("threadView.openSubagent")}
             </InlineButton>
           ) : null}
           {fileChangeDiff !== null && ctx.onOpenTurnDiff ? (
@@ -739,7 +755,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
               }}
               onKeyDown={stopRowToggle}
             >
-              Open diff
+              {tr("changedFiles.openDiff")}
             </InlineButton>
           ) : null}
           {showFailedIndicator &&

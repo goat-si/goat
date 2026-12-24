@@ -55,7 +55,7 @@ export function ProactiveStatusHeader({
       <span role="status" style={{ color: "var(--fg-primary)", fontWeight: 600 }}>{stateLabel}</span>
       {nextAtMs !== undefined ? (
         <span data-proactive-next-briefing="">
-          {tr("settings.bot.proactive.statusNext", { time: formatProactiveDateTime(nextAtMs) })}
+          {tr("settings.bot.proactive.statusNext", { time: formatProactiveDateTime(nextAtMs, locale) })}
         </span>
       ) : null}
       {status ? (

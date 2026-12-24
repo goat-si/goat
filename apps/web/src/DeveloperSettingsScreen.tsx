@@ -3,10 +3,12 @@
 // apps/web/src/components/settings/{DiagnosticsStatsGrid,diagnosticsDuration} (@916b5ccc1b2)
 // inside GOAT 1's SettingsPageContainer / SettingsSection / SettingsGroup visual system,
 // backed by live GOAT 2 client, store, build, and provider health data.
+import "./i18n/groups/settings.ts";
 import { useState, useSyncExternalStore } from "react";
 import { CheckIcon, CopyIcon, DownloadIcon } from "./components/solar";
 import { StatsGrid } from "./components/settings/DiagnosticsStatsGrid";
 import { formatDuration } from "./components/settings/diagnosticsDuration";
+import { localizeDurationText } from "./durationText.ts";
 import { providerClients } from "./components/settings/providerDriverMeta";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./components/settings/settingsLayout";
 import { Button } from "./components/ui/button";
@@ -274,7 +276,7 @@ export function DeveloperSettingsScreen({ data, onSnapshotCopied }: DeveloperSet
             />
             <StatCell
               label={webT("settings.developer.viewUptime")}
-              value={formatDuration(data.sessionUptimeMs ?? elapsedMs)}
+              value={localizeDurationText(formatDuration(data.sessionUptimeMs ?? elapsedMs), locale)}
               hint={
                 data.fromCache
                   ? webT("settings.developer.showingCachedCards")
@@ -355,13 +357,13 @@ export function DeveloperSettingsScreen({ data, onSnapshotCopied }: DeveloperSet
         <SettingsSection id="developer-build" title={webT("settings.developer.buildTitle")}>
           <StatsGrid>
             <StatCell
-              label={webT("settings.developer.commit")}
+              label={webT("common.developerCommit")}
               value={commitShort ?? "—"}
               hint={data.build?.commit ? data.build.commit.slice(0, 12) : webT("settings.developer.noBuildStamp")}
               testId="stat-build-commit"
             />
             <StatCell
-              label={webT("settings.developer.branch")}
+              label={webT("common.developerBranch")}
               value={data.build?.branch ?? "—"}
               hint={data.build ? webT("settings.developer.hostBuildBranch") : webT("settings.developer.webPrototype")}
               testId="stat-build-branch"
@@ -462,7 +464,7 @@ export function DeveloperSettingsScreen({ data, onSnapshotCopied }: DeveloperSet
                     <th className="whitespace-nowrap px-3 py-2.5 text-right font-medium">{webT("settings.developer.ready")}</th>
                     <th className="whitespace-nowrap px-3 py-2.5 text-right font-medium">{webT("settings.developer.needsSignIn")}</th>
                     <th className="whitespace-nowrap px-3 py-2.5 text-right font-medium">{webT("settings.developer.table.warning")}</th>
-                    <th className="whitespace-nowrap px-3 py-2.5 text-right font-medium">{webT("settings.developer.table.error")}</th>
+                    <th className="whitespace-nowrap px-3 py-2.5 text-right font-medium">{webT("common.developerTableError")}</th>
                     <th className="whitespace-nowrap px-3 py-2.5 text-right font-medium">{webT("settings.developer.disabled")}</th>
                     <th className="whitespace-nowrap px-4 py-2.5 text-right font-medium">{webT("settings.developer.table.total")}</th>
                   </tr>

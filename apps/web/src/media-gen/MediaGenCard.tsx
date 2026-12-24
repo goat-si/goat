@@ -23,6 +23,7 @@ import {
   SavePathIcon,
 } from "./icons.tsx";
 import { HintButton } from "./HintButton.tsx";
+import { localizeFixedMessage } from "../settings/fixedMessages.ts";
 
 export interface MediaGenCardProps {
   readonly threadId: string;
@@ -99,7 +100,7 @@ export function MediaGenCard({ threadId, data, mediaSrc, mediaSlot, onOpenViewer
         typeof err === "object" && err !== null && "message" in err && typeof err.message === "string"
           ? err.message
           : null;
-      setSaveError(sanitizeMediaErrorMessage(rawMessage, t("mediaGen.card.failed"), t));
+      setSaveError(localizeFixedMessage(sanitizeMediaErrorMessage(rawMessage, t("mediaGen.card.failed"), t)));
     }
     setSaving(false);
   }

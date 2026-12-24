@@ -22,6 +22,7 @@ import {
 } from "../host/computerUsePermissionRequest.ts";
 import type { PermissionPromptOutcome } from "@goat2/client";
 import { useWebT, webT, type WebTranslationKey } from "../i18n/index.ts";
+import { HostErrorText } from "../i18n/HostErrorText.tsx";
 import { Chevron, FAINT, INK, LINE, MUTED, Toggle, text } from "../providers/ui.tsx";
 import { syncHostAgentCursorSettings } from "../surfaces.ts";
 import { ComputerUseAllowedAppsCard } from "./ComputerUseAllowedAppsCard.tsx";
@@ -622,7 +623,7 @@ export function ComputerUseSettingsMain({
           ) : null}
           {toggleError ? (
             <p role="alert" style={{ ...text(12, "var(--goat2-danger, #D83A3A)"), margin: 0 }}>
-              {toggleError}
+              <HostErrorText message={toggleError} />
             </p>
           ) : null}
         </section>
@@ -909,7 +910,7 @@ export function ComputerUseSettingsMain({
           ) : null}
           {revealError ? (
             <p role="alert" style={{ ...text(12, "var(--goat2-danger, #D83A3A)"), margin: 0 }}>
-              {revealError}
+              <HostErrorText message={revealError} />
             </p>
           ) : null}
         </section>

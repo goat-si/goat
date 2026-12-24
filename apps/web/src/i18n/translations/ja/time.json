@@ -1,3 +1,15 @@
 {
-  "time.yesterday": "昨日"
+  "time.ago": "{duration}前",
+  "time.expired": "期限切れ",
+  "time.expiresIn": "{time}後に期限切れ",
+  "time.expiresInAMoment": "まもなく期限切れ",
+  "time.justNow": "たった今",
+  "time.tomorrowAt": "明日 {time}",
+  "time.unit.d": "{count}日",
+  "time.unit.h": "{count}時間",
+  "time.unit.m": "{count}分",
+  "time.unit.ms": "{count} ms",
+  "time.unit.s": "{count}秒",
+  "time.yesterday": "昨日",
+  "time.yesterdayAt": "昨日 {time}"
 }

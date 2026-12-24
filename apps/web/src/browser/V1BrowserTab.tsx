@@ -1,5 +1,5 @@
 import { useLatestRef, useStableCallback } from "../lib/useLatest";
-import { useWebT } from "../i18n/index";
+import { useWebT, webT } from "../i18n/index";
 // GOAT 2 right-panel Browser tab body.
 // Renders navigation and address bar chrome (with trailing menu and Ask button), mounts the
 // browser surface slot with DOM overlays above the <webview> (live <AgentCursor /> and Cmd+F
@@ -79,6 +79,7 @@ import {
 import { useLocalMachineName } from "./localMachineName";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { RemoteBrowserLiveView, useHostBrowserThread, useRemoteBrowserThread } from "./RemoteBrowserLiveView";
+import "../i18n/groups/drawerView.ts";
 
 /** The page Ask hands to the thread's composer. */
 export interface Goat2BrowserAskPage {
@@ -629,7 +630,7 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
                     (res) => {
                       if (res && typeof res === "object" && "ok" in res && res.ok === false) {
                         const err = (res as { error?: { message?: string; reason?: string; code?: string }; message?: string; code?: string });
-                        reportError(err.error?.message ?? err.error?.reason ?? err.error?.code ?? err.message ?? err.code ?? "Failed to hand back browser control.");
+                        reportError(err.error?.message ?? err.error?.reason ?? err.error?.code ?? err.message ?? err.code ?? webT("drawerView.handBackBrowserFailed"));
                       }
                     },
                     reportError,

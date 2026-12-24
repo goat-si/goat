@@ -3,7 +3,7 @@
 // zero FAINT on readable copy, zero chromatic button fills, zero gradients/shadows/accent bars).
 import { useState, type CSSProperties, type FormEvent } from "react";
 import { confirmDialog } from "../surfaces.ts";
-import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
+import { useWebLocale, useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { formatFleetErrorMessage } from "./fleetErrorFormat.ts";
 import "../motion/microMotion.css";
 import { isHostedBrowserOrigin, useHostedWorkspaceStore } from "../hosted/hostedRuntime.ts";
@@ -231,6 +231,7 @@ export function RemoteMcpConnectBand({
 }: RemoteMcpConnectBandProps) {
   const imeForm = useImeSafeFormProps();
   const tr = useWebT();
+  const locale = useWebLocale();
   const live = useRemoteMcpStatus();
   const hostedActive = useHostedWorkspaceStore((snapshot) => snapshot.active);
   const effectiveRemoteSession = isRemoteSession ?? (isHostedBrowserOrigin() || hostedActive);
@@ -623,7 +624,7 @@ export function RemoteMcpConnectBand({
 
             {formError ? (
               <div role="alert" data-remote-mcp-form-error="" style={ALERT_FLAT}>
-                {formError}
+                {formatFleetErrorMessage(formError, locale)}
               </div>
             ) : null}
           </form>

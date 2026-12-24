@@ -50,6 +50,18 @@ import {
   type FleetLayoutMachine,
   type FleetPoint,
 } from "@goat2/client/fleet-layout";
+import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
+
+/** The states GOAT 2 added (fleet/fleetAdapter.ts), which GOAT 1's catalog lacks. */
+const GOAT2_CONNECTION_LABEL_KEYS: Readonly<Record<string, WebTranslationKey>> = {
+  "Last known": "fleet.status.lastKnown",
+  "Switched off": "fleet.status.switchedOff",
+};
+
+export function connectionLabel(label: string, gt: (source: string) => string, t: ReturnType<typeof useWebT>): string {
+  const key = GOAT2_CONNECTION_LABEL_KEYS[label];
+  return key === undefined ? gt(label) : t(key);
+}
 
 /** Animated particles are capped; further running work still shows in the counts. */
 const MAX_PARTICLES = 24;
@@ -462,6 +474,7 @@ export const FleetGraph = memo(function FleetGraph(props: {
   readonly fillHeight?: boolean;
 }) {
   const gt = useGT();
+  const t = useWebT();
   const {
     snapshot,
     connections,
@@ -578,7 +591,7 @@ export const FleetGraph = memo(function FleetGraph(props: {
     const statusLine =
       connection.state === "unknown"
         ? null
-        : (isSlow ? gt("Still connecting") : gt(connection.label)) +
+        : (isSlow ? gt("Still connecting") : connectionLabel(connection.label, gt, t)) +
           (connection.reason === null
             ? ""
             : ": " +
@@ -1008,6 +1021,7 @@ function MachineNode(props: {
   readonly handlers: NodeHandlers;
 }) {
   const gt = useGT();
+  const t = useWebT();
   const {
     at,
     machine,
@@ -1039,7 +1053,7 @@ function MachineNode(props: {
     connection.state === "unknown"
       ? []
       : [
-          (props.slow ? gt("Still connecting") : gt(connection.label)) +
+          (props.slow ? gt("Still connecting") : connectionLabel(connection.label, gt, t)) +
             (connection.reason === null
               ? ""
               : ": " +

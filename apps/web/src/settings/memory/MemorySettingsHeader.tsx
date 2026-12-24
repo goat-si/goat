@@ -3,6 +3,7 @@ import { localizeHostError } from "../../i18n/hostErrors";
 // and a Back control returns.
 import type { MemoryStatusFeed, MemoryStatusSnapshot } from "../../host/memory.ts";
 import { useWebT } from "../../i18n/index.ts";
+import { HostErrorText } from "../../i18n/HostErrorText.tsx";
 import { INK, MUTED, Toggle, text } from "../../providers/ui.tsx";
 import { Button } from "../../components/ui/button.tsx";
 import { SettingsSubpageBackButton } from "../SettingsPageShell.tsx";
@@ -217,7 +218,7 @@ export function MemorySettingsHeader({
         >
           <div style={text(14, INK, 600)}>{webT("settings.memory.unavailable")}</div>
           {feed.message && feed.message !== "Memory is not available on this host yet." ? (
-            <p style={{ ...text(12, MUTED), margin: 0 }}>{feed.message}</p>
+            <p style={{ ...text(12, MUTED), margin: 0 }}><HostErrorText message={feed.message} /></p>
           ) : null}
         </section>
       ) : null}

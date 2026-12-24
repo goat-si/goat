@@ -85,6 +85,7 @@ import {
   UpdateRecoveryBanner as UpdateRecoveryBannerComp,
   showUpdateAppliedToast as showUpdateAppliedToastFn,
 } from "./updates/RestartCoordinators.tsx";
+import { webT } from "./i18n/index.ts";
 export { Alert as V1Alert, AlertDescription as V1AlertDescription } from "./components/ui/alert.tsx";
 
 export const appendArtifactRevisionDraft: typeof Api.appendArtifactRevisionDraft = (threadId, text) => {
@@ -98,8 +99,8 @@ export const copyThreadReferenceMarkdown: typeof Api.copyThreadReferenceMarkdown
     kind: "thread",
     value: threadLinkMarkdown(safeCard),
     clipboardTarget: "thread",
-    successTitle: "Thread copied",
-    failureTitle: "Failed to copy thread",
+    successTitle: webT("sidebar.copied.thread"),
+    failureTitle: webT("sidebar.copied.threadFailed"),
   });
 };
 export const hasFavoriteEditorBridge: typeof Api.hasFavoriteEditorBridge = hasFavoriteEditorBridgeFn;

@@ -3,12 +3,13 @@ import { useWebLocale, useWebT } from "../../i18n/index.ts";
 import { INK, MUTED, text } from "../../providers/ui.tsx";
 import { SettingsSkeleton } from "../SettingsPageShell.tsx";
 import { CARD_SURFACE } from "../../cardSurface.ts";
+import { uiDateTimeFormat } from "../../uiDateTime.ts";
 
 export function MemoryDreamReviewCard({ review }: { readonly review: MemoryDreamReviewState }) {
   const webT = useWebT();
   const locale = useWebLocale();
   const proposalTime = review.proposal
-    ? new Date(review.proposal.at).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" })
+    ? uiDateTimeFormat({ dateStyle: "medium", timeStyle: "short" }, locale).format(new Date(review.proposal.at))
     : null;
   if (review.loading && !review.proposal) {
     return <SettingsSkeleton compact rows={2} label={webT("settings.memory.dreamReview.loading")} />;

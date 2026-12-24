@@ -24,6 +24,8 @@ import {
 } from "./settings/ThemePreviewCircles";
 
 import { APPEARANCE_OPTIONS, notifyThemeSaveFailure } from "../commandPaletteAppearance";
+import "../i18n/groups/palette.ts";
+import { useWebT } from "../i18n/index.ts";
 
 export { APPEARANCE_OPTIONS, notifyThemeSaveFailure };
 
@@ -46,6 +48,7 @@ function useThemeCards() {
 }
 
 export function useCommandPaletteThemeItems() {
+  const t = useWebT();
   const {
     theme,
     themeHalves,
@@ -63,25 +66,25 @@ export function useCommandPaletteThemeItems() {
         kind: "submenu",
         value: "action:change-theme",
         searchTerms: ["change theme", "appearance", "colors", "palette"],
-        title: "Change theme",
+        title: t("palette.changeTheme"),
         icon: <PaletteIcon className={ITEM_ICON_CLASS} />,
         addonIcon: <PaletteIcon className={ADDON_ICON_CLASS} />,
         shortcutCommand: "theme.select",
         groups: [
           {
             value: "themes",
-            label: "Change theme",
+            label: t("palette.changeTheme"),
             items: themeCards.map(({ id, label, previews }) => ({
               kind: "action",
               value: id === null ? "theme:standard" : `theme:palette:${id}`,
               title: label,
-              description: previews.length === 1 ? `For ${previews[0]!.mode} mode` : undefined,
+              description: previews.length === 1 ? t(previews[0]!.mode === "light" ? "palette.themeForLight" : "palette.themeForDark") : undefined,
               searchTerms: [label, "theme", "appearance"],
               icon: <PaletteIcon className={ITEM_ICON_CLASS} />,
               titleTrailingContent: (
                 <span className="flex shrink-0 items-center gap-2">
                   {(themeHalves?.[resolvedTheme] ?? getThemeDefinition(theme)?.id ?? null) === id ? (
-                    <span className="text-xs text-secondary-label">Current</span>
+                    <span className="text-xs text-secondary-label">{t("palette.current")}</span>
                   ) : null}
                   <span className="flex items-center gap-1" aria-hidden>
                     {previews.map((preview) => (
@@ -112,23 +115,23 @@ export function useCommandPaletteThemeItems() {
     kind: "submenu",
     value: "action:change-appearance",
     searchTerms: ["change appearance", "light", "dark", "system", "mode", "toggle"],
-    title: "Change appearance",
+    title: t("palette.changeAppearance"),
     icon: <MonitorIcon className={ITEM_ICON_CLASS} />,
     addonIcon: <MonitorIcon className={ADDON_ICON_CLASS} />,
     shortcutCommand: "appearance.cycle",
     groups: [
       {
         value: "appearance",
-        label: "Change appearance",
-        items: APPEARANCE_OPTIONS.map(({ mode, label, icon: Icon }) => ({
+        label: t("palette.changeAppearance"),
+        items: APPEARANCE_OPTIONS.map(({ mode, labelKey, icon: Icon }) => ({
           kind: "action",
           value: `appearance:${mode}`,
-          title: label,
-          searchTerms: [label, "appearance", "mode"],
+          title: t(labelKey),
+          searchTerms: [mode, "appearance", "mode"],
           icon: <Icon className={ITEM_ICON_CLASS} />,
           titleTrailingContent:
             appearanceMode === mode ? (
-              <span className="text-xs text-secondary-label">Current</span>
+              <span className="text-xs text-secondary-label">{t("palette.current")}</span>
             ) : undefined,
           run: async () => {
             if (!setAppearanceMode(mode)) notifyThemeSaveFailure();
@@ -143,11 +146,11 @@ export function useCommandPaletteThemeItems() {
         kind: "action",
         value: "action:change-style",
         searchTerms: ["change style", "liquid glass", "transparent", "translucent", "frosted"],
-        title: "Toggle Liquid Glass",
+        title: t("palette.toggleLiquidGlass"),
         description:
           appearancePreset === "liquid-glass"
-            ? "Switch to Default style"
-            : "Switch to Liquid Glass style",
+            ? t("palette.toDefaultStyle")
+            : t("palette.toLiquidGlass"),
         icon: <PaletteIcon className={ITEM_ICON_CLASS} />,
         run: async () => {
           await updateClientSettings({
@@ -161,7 +164,7 @@ export function useCommandPaletteThemeItems() {
     kind: "action",
     value: "action:theme-editor",
     searchTerms: ["theme", "appearance", "colors", "palette", "customize"],
-    title: "Toggle theme editor",
+    title: t("palette.toggleThemeEditor"),
     icon: <PaletteIcon className={ITEM_ICON_CLASS} />,
     shortcutCommand: "themeEditor.toggle",
     run: async () => {

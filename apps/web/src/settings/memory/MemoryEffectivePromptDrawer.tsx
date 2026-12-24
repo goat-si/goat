@@ -6,6 +6,7 @@ import { Chevron, FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
 import { AlertTriangleIcon, EyeIcon, XIcon } from "./memoryIcons.tsx";
 import { attachModalFocusTrap } from "./memoryPageHelpers.ts";
 import "./memoryStyles.css";
+import "../../i18n/groups/providerSetup.ts";
 
 export interface MemoryEffectivePromptDrawerBot {
   readonly botId: string;
@@ -47,6 +48,7 @@ function promptReason(reason: string | undefined): string | undefined {
   if (reason === "excluded_shared_memory") return webT("settings.memory.prompt.excludedByBot");
   if (reason === "Not loaded or empty") return webT("settings.memory.prompt.notLoadedOrEmpty");
   if (reason === "Excluded by bot shared memory isolation") return webT("settings.memory.prompt.excludedByBot");
+  if (reason === "Filing guide only (never injected on normal turns)") return webT("providerSetup.promptFilingGuide");
   return reason;
 }
 
@@ -167,7 +169,7 @@ export function MemoryEffectivePromptDrawer({
           <button
             type="button"
             className="memory-icon-btn"
-            aria-label={webT("settings.memory.prompt.close")}
+            aria-label={webT("common.memoryPromptClose")}
             data-memory-prompt-close=""
             onClick={onClose}
             style={{
@@ -358,7 +360,7 @@ export function MemoryEffectivePromptDrawer({
                               whiteSpace: "nowrap",
                             }}
                           >
-                            {webT("settings.memory.prompt.excluded")}
+                            {webT("common.memoryPromptExcluded")}
                           </span>
                         )}
                       </div>

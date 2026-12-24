@@ -1,4 +1,5 @@
 // Pure state, focus-trap, and prompt-fallback helpers for Settings > Memory.
+import "../../i18n/groups/settings.ts";
 import {
   memoryEffectivePrompt,
   memoryReadFile,

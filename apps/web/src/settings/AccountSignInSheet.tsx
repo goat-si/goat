@@ -11,6 +11,7 @@ import {
   disabledStyle,
 } from "./projects/styles.tsx";
 import { openSafeExternalUrl, sanitizeExternalUrl } from "./safeExternalUrl.ts";
+import { uiDateTimeFormat } from "../uiDateTime.ts";
 
 export { openSafeExternalUrl, sanitizeExternalUrl };
 
@@ -89,7 +90,7 @@ export function formatExpiryDisplay(expiresAt: string, locale: WebLocale): strin
   const parsed = Date.parse(expiresAt);
   if (!Number.isFinite(parsed)) return expiresAt;
   try {
-    return new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }).format(new Date(parsed));
+    return uiDateTimeFormat({ hour: "numeric", minute: "2-digit" }, locale).format(new Date(parsed));
   } catch {
     return expiresAt;
   }
@@ -174,7 +175,7 @@ export function AccountSignInSheet({
               <span style={INLINE_BUTTON_CONTENT}>
                 {isCopied ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
                 <span>
-                  {isCopied ? webT("settings.account.copiedAction") : webT("settings.account.copyCodeAction")}
+                  {isCopied ? webT("common.accountCopiedAction") : webT("common.accountCopyCodeAction")}
                 </span>
               </span>
             </button>
@@ -228,7 +229,7 @@ export function AccountSignInSheet({
               onClick={() => void onCancel()}
               style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}
             >
-              {webT("settings.account.cancelSignInAction")}
+              {webT("common.accountCancelSignInAction")}
             </button>
           ) : null}
         </div>
@@ -259,7 +260,7 @@ export function AccountSignInSheet({
               onClick={() => void onCancel()}
               style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}
             >
-              {webT("settings.account.cancelSignInAction")}
+              {webT("common.accountCancelSignInAction")}
             </button>
           ) : null}
         </div>

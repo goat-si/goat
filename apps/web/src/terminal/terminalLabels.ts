@@ -2,6 +2,8 @@
 // packages/shared/src/terminalLabels.ts (getTerminalLabel, resolveTerminalSessionLabel), kept local so the seam
 // does not reach into the lifted v1 packages. TerminalLabelSource matches Pick<TerminalSummary, "label"> in @goat2/contracts.
 
+import type { useWebT } from "../i18n/index.ts";
+
 export type TerminalLabelSource = { readonly label: string };
 
 function terminalNumber(terminalId: string): string | undefined {
@@ -17,6 +19,13 @@ export function getTerminalLabel(terminalId: string): string {
   }
 
   return terminalId;
+}
+
+/** A label as the interface shows it: the default "Terminal 2" in the interface language, any other name as it is. */
+export function terminalDisplayLabel(label: string, t: ReturnType<typeof useWebT>): string {
+  if (label === "Terminal") return t("mux.pane.terminal");
+  const number = /^Terminal (\d+)$/.exec(label)?.[1];
+  return number ? t("rightPanel.terminalNumber", { number }) : label;
 }
 
 export function resolveTerminalSessionLabel(

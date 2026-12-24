@@ -2,6 +2,7 @@ import { isKnownTurnItem } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import type { AgentDetailData } from "./AgentDetail.tsx";
 import type { AgentEntry } from "./model.ts";
+import { webT } from "../i18n/index.ts";
 
 export const NATIVE_AGENT_POLL_MS = 2000;
 const ACTIVE_NATIVE_ITEM_STATUSES = new Set(["pending", "running", "waiting"]);
@@ -23,7 +24,7 @@ async function readNativeTurnItem(
     if (result.error?.reason === "not_available") {
       return { data: { kind: "unavailable", reason: unavailableReason }, stillActive: false };
     }
-    throw new Error(result.error?.message ?? "Could not read agent activity");
+    throw new Error(result.error?.message ?? webT("appError.agentActivityFailed"));
   }
   const item = result.value?.turnItem;
   if (!item || !isKnownTurnItem(item) || item.type !== "subagent") {

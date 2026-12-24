@@ -274,7 +274,7 @@ export function ChangesFilterToolbar({
               onClick={() => resetFilter(threadId)}
               className="inline-flex h-6 items-center rounded-md px-1.5 text-muted-foreground hover:bg-muted/60 hover:text-foreground"
             >
-              {t("settings.memory.search.clear")}
+              {t("common.memorySearchClear")}
             </button>
           </div>
         ) : null}

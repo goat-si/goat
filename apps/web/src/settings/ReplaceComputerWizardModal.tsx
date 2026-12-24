@@ -41,7 +41,7 @@ function Guide({ wizard, view, onSignOut }: ReplaceComputerWizardModalProps) {
   return (
     <RecoveryDialog
       name="replace-computer"
-      title={webT("settings.account.recovery.replaceAction")}
+      title={webT("common.accountRecoveryReplaceAction")}
       onClose={wizard.close}
       footer={
         <button type="button" className="goat2-modal-btn" data-replace-wizard-done="" onClick={wizard.close}>
@@ -77,7 +77,7 @@ function Guide({ wizard, view, onSignOut }: ReplaceComputerWizardModalProps) {
           <p style={DIALOG_NOTE}>{guide.canSignOut && target !== null ? webT("settings.account.recovery.guideSignOutReady", { machine: nameOf(target) }) : webT("settings.account.recovery.guideSignOutWait")}</p>
           {guide.canSignOut && onSignOut !== undefined ? (
             <button type="button" className="goat2-modal-btn" data-variant="danger" data-guide-sign-out="" onClick={onSignOut} style={{ alignSelf: "flex-start" }}>
-              {webT("settings.account.signOutAction")}
+              {webT("common.accountSignOutAction")}
             </button>
           ) : null}
         </Step>

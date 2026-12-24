@@ -14,6 +14,8 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { cn } from "~/lib/utils";
 import { modelPickerModelKey } from "./modelPickerKeys";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
+import "../../i18n/groups/composerView.ts";
+import { useWebT } from "../../i18n/index.ts";
 
 export const ModelListRow = memo(function ModelListRow(props: {
   index: number;
@@ -39,6 +41,7 @@ export const ModelListRow = memo(function ModelListRow(props: {
   disabledReason?: string | null;
   onToggleFavorite: (instanceId: ProviderInstanceId, slug: string) => void;
 }) {
+  const t = useWebT();
   const model = {
     slug: props.slug,
     name: props.name,
@@ -72,14 +75,14 @@ export const ModelListRow = memo(function ModelListRow(props: {
           {props.showNewBadge ? (
             <span
               className="shrink-0 rounded-md bg-(--surface-bevel-outer) px-1.5 py-px text-xs font-medium leading-4 text-(--fg-muted)"
-              aria-label="New model"
+              aria-label={t("composerView.newModel")}
             >
-              New
+              {t("composerView.newBadge")}
             </span>
           ) : null}
           {props.unavailable ? (
             <Badge variant="outline" size="sm">
-              Unavailable
+              {t("providers.state.unavailable")}
             </Badge>
           ) : null}
         </div>
@@ -117,7 +120,7 @@ export const ModelListRow = memo(function ModelListRow(props: {
                   event.stopPropagation();
                 }}
                 disabled={Boolean(props.disabledReason)}
-                aria-label={props.isFavorite ? "Remove from favorites" : "Add to favorites"}
+                aria-label={props.isFavorite ? t("composerView.favoriteRemove") : t("composerView.favoriteAdd")}
               >
                 <StarIcon
                   className={cn(
@@ -131,7 +134,7 @@ export const ModelListRow = memo(function ModelListRow(props: {
             }
           />
           <TooltipPopup side="top" align="center">
-            {props.isFavorite ? "Remove from favorites" : "Add to favorites"}
+            {props.isFavorite ? t("composerView.favoriteRemove") : t("composerView.favoriteAdd")}
           </TooltipPopup>
         </Tooltip>
         {/* Last, and always reserved, so stars and the check keep fixed columns. */}

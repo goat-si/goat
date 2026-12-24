@@ -53,6 +53,8 @@ import {
 import { useComposerMenuProps } from "./composerEventScope";
 import { getDisplayModelName, getTriggerDisplayModelName } from "./providerIconUtils";
 import { useComposerMenuState } from "./useComposerMenuState";
+import "../../i18n/groups/composerView.ts";
+import { useWebT, webT, type WebTranslationKey } from "../../i18n/index.ts";
 
 type ProviderOptions = ReadonlyArray<ProviderOptionSelection>;
 
@@ -67,34 +69,38 @@ export function readPromptUltrathink(prompt: string): PromptUltrathink {
   return isClaudeUltrathinkPrompt(prompt.replace(/^Ultrathink:\s*/i, "")) ? "body" : "prefix";
 }
 
-const SAVED_OPTION_LABELS: Readonly<Record<string, string>> = {
-  agent: "Agent",
-  effort: "Effort",
-  reasoningEffort: "Reasoning effort",
-  variant: "Reasoning",
+type WebT = ReturnType<typeof useWebT>;
+
+const SAVED_OPTION_LABEL_KEYS: Readonly<Record<string, WebTranslationKey>> = {
+  agent: "agents.fallbackName",
+  effort: "providers.modelChip.effort",
+  reasoningEffort: "modelChip.effort.reasoning",
+  variant: "composerView.reasoning",
 };
 
-function savedOptionLabel(id: string): string {
+function savedOptionLabel(id: string, t: WebT): string {
+  const key = SAVED_OPTION_LABEL_KEYS[id];
+  if (key !== undefined) return t(key);
   return (
-    SAVED_OPTION_LABELS[id] ??
     id.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/^./, (character) => character.toUpperCase())
   );
 }
 
 function buildUnavailableModelOptionDescriptors(
   selections: ProviderOptions | null | undefined,
+  t: WebT,
 ): ReadonlyArray<ProviderOptionDescriptor> {
   return (selections ?? []).map((selection) =>
     typeof selection.value === "boolean"
       ? {
           id: selection.id,
-          label: savedOptionLabel(selection.id),
+          label: savedOptionLabel(selection.id, t),
           type: "boolean" as const,
           currentValue: selection.value,
         }
       : {
           id: selection.id,
-          label: savedOptionLabel(selection.id),
+          label: savedOptionLabel(selection.id, t),
           type: "select" as const,
           options: [{ id: selection.value, label: selection.value }],
           currentValue: selection.value,
@@ -116,9 +122,10 @@ type TraitsPersistence =
     };
 
 function DefaultBadge() {
+  const t = useWebT();
   return (
     <Badge variant="outline" size="sm" className="min-w-0">
-      Default
+      {t("sidebar.organize.group.defaultTag")}
     </Badge>
   );
 }
@@ -131,6 +138,7 @@ function getSelectedTraits(
   modelOptions: ProviderOptions | null | undefined,
   allowPromptInjectedEffort: boolean,
   planModeEnabled: boolean,
+  t: WebT,
 ) {
   const caps = getProviderModelCapabilities(models, model, provider, planModeEnabled);
   const modelIsUnavailable = keepsUnavailableModelOptions(provider, model, models);
@@ -139,6 +147,7 @@ function getSelectedTraits(
         planModeEnabled
           ? modelOptions
           : modelOptions?.filter((option) => option.id !== "agent" || option.value !== "plan"),
+        t,
       )
     : getProviderOptionDescriptors({
         caps,
@@ -207,6 +216,7 @@ function getTraitsSectionVisibility(input: {
   modelOptions: ProviderOptions | null | undefined;
   allowPromptInjectedEffort?: boolean;
   planModeEnabled: boolean;
+  t?: WebT;
 }) {
   const selected = getSelectedTraits(
     input.provider,
@@ -216,6 +226,7 @@ function getTraitsSectionVisibility(input: {
     input.modelOptions,
     input.allowPromptInjectedEffort ?? true,
     input.planModeEnabled,
+    input.t ?? webT,
   );
 
   const showEffort = selected.primarySelectDescriptor !== null;
@@ -265,6 +276,7 @@ export function getReasoningTraitStep(input: {
     input.modelOptions,
     true,
     input.planModeEnabled,
+    webT,
   );
   if (selected.modelIsUnavailable || selected.ultrathinkInBodyText) return null;
   const descriptor = selected.selectDescriptors.find((entry) => isReasoningSelect(entry));
@@ -339,6 +351,7 @@ function useTraitsController({
 }: Omit<TraitsMenuContentProps, "triggerClassName" | "isComposerOwned" | "onOpenModelPicker"> & {
   persistence: TraitsPersistence;
 }) {
+  const t = useWebT();
   const modelSelection =
     instanceId && model ? { instanceId, model, options: modelOptions ?? [] } : null;
   const setProviderModelOptions = useComposerDraftStore((store) => store.setProviderModelOptions);
@@ -366,6 +379,7 @@ function useTraitsController({
     modelOptions,
     allowPromptInjectedEffort,
     planModeEnabled,
+    t,
   });
   const { descriptors, primarySelectDescriptor, ultrathinkPromptControlled, ultrathinkInBodyText } =
     visibility;
@@ -420,6 +434,7 @@ export const TraitsMenuContent = memo(function TraitsMenuContentImpl({
   onOpenModelPicker: _onOpenModelPicker,
   ...persistence
 }: TraitsMenuContentProps & TraitsPersistence) {
+  const t = useWebT();
   const {
     descriptors,
     selectDescriptors,
@@ -489,8 +504,7 @@ export const TraitsMenuContent = memo(function TraitsMenuContentImpl({
               </div>
               {isSelectLocked(descriptor) ? (
                 <div className="px-2 pb-1.5 text-muted-foreground/80 text-xs">
-                  Your prompt contains &quot;ultrathink&quot; in the text. Remove it to change this
-                  option.
+                  {t("composerView.ultrathinkLocked")}
                 </div>
               ) : null}
               <MenuRadioGroup
@@ -542,7 +556,7 @@ export const TraitsMenuContent = memo(function TraitsMenuContentImpl({
                 {(["on", "off"] as const).map((value) => (
                   <MenuRadioItem key={value} value={value} hideIndicator closeOnClick>
                     <span className="flex w-full min-w-0 items-center justify-between gap-3">
-                      <span>{value === "on" ? "On" : "Off"}</span>
+                      <span>{value === "on" ? t("modelChip.on") : t("modelChip.off")}</span>
                     </span>
                   </MenuRadioItem>
                 ))}
@@ -579,6 +593,7 @@ export const TraitsPicker = memo(function TraitsPicker({
     hidden?: boolean;
     disabled?: boolean;
   }) {
+  const t = useWebT();
   const composerFloatingLayerProps = useComposerMenuProps();
   const [isMenuOpen, setIsMenuOpen] = useComposerMenuState(hidden || disabled);
   const { descriptors, primarySelectDescriptor, ultrathinkPromptControlled } =
@@ -590,6 +605,7 @@ export const TraitsPicker = memo(function TraitsPicker({
       modelOptions,
       allowPromptInjectedEffort,
       planModeEnabled,
+      t,
     });
   if (
     !shouldRenderTraitsControls({
@@ -733,6 +749,7 @@ function ComposerTraitsPicker({
   triggerClassName?: string;
   onOpenModelPicker?: () => void;
 }) {
+  const t = useWebT();
   const composerFloatingLayerProps = useComposerMenuProps();
   const [open, setOpen] = useComposerMenuState(hidden || disabled);
   const activeSegmentRef = useRef<HTMLButtonElement>(null);
@@ -784,7 +801,7 @@ function ComposerTraitsPicker({
         render={
           <ComposerControl
             disabled={disabled}
-            aria-label={`Reasoning: ${triggerLabel}`}
+            aria-label={t("composerView.reasoningAria", { effort: triggerLabel })}
             data-composer-shortcut="composer.effort"
             data-chat-composer-traits-trigger="true"
             size={size}
@@ -811,7 +828,7 @@ function ComposerTraitsPicker({
           <div className="flex min-w-0 flex-col gap-0.5">
             <div className="flex items-baseline justify-between gap-2">
               <span className="text-xs font-medium text-(--fg-muted)">
-                {reasoningDescriptor?.label ?? "Reasoning"}
+                {reasoningDescriptor?.label ?? t("composerView.reasoning")}
               </span>
               <div className="text-[13px] font-semibold leading-5 text-(--fg-primary)" aria-live="polite">
                 {heading}
@@ -822,7 +839,7 @@ function ComposerTraitsPicker({
                 <button
                   type="button"
                   className="flex max-w-full cursor-pointer items-center gap-0.5 self-start rounded-md text-xs text-(--fg-muted) outline-none hover:text-(--fg-primary) focus-visible:ring-2 focus-visible:ring-ring"
-                  aria-label={`Change model, current ${fullModelLabel}`}
+                  aria-label={t("composerView.changeModelAria", { model: fullModelLabel })}
                   onClick={() => {
                     setOpen(false);
                     onOpenModelPicker();
@@ -898,8 +915,7 @@ function ComposerTraitsPicker({
           ) : null}
           {reasoningLocked ? (
             <div className="text-pretty text-xs leading-[1.4] text-(--fg-muted)">
-              Your prompt contains &quot;ultrathink&quot; in the text. Remove it to change{" "}
-              {reasoningDescriptor?.label.toLowerCase()}.
+              {t("composerView.ultrathinkLockedNamed", { option: reasoningDescriptor?.label.toLowerCase() ?? "" })}
             </div>
           ) : null}
           {controller.modelIsUnavailable

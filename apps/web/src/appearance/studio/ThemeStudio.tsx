@@ -37,6 +37,7 @@ import {
   type StudioProblem,
 } from "./studioModel.ts";
 import { startTrial } from "./trialBar.tsx";
+import { localizeFixedMessage } from "../../settings/fixedMessages.ts";
 
 const ThemeSearchSection = lazy(() => import("../../components/settings/ThemeSearchSection").then((m) => ({ default: m.ThemeSearchSection })));
 
@@ -486,7 +487,7 @@ function JsonTab(props: { readonly theme: ImportedThemePalette; readonly webT: T
   const apply = async (reading: ReturnType<typeof importThemeJson>, mine: number, imported: boolean) => {
     const answer = await reading;
     if (mine !== request.current) return;
-    if (!answer.ok) return setError(answer.detail);
+    if (!answer.ok) return setError(localizeFixedMessage(answer.detail));
     setError(null);
     // The draft keeps its identity: this edits a theme, whatever the text calls itself.
     const { id: _id, ...read } = answer.theme;

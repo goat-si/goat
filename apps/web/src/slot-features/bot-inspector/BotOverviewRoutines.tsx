@@ -8,6 +8,7 @@ import { visibleInterval } from "../../lib/visibleInterval.ts";
 import { useEffect, useId, useState } from "react";
 import { useHostSelector, useOptionalHostClient, useOptionalHostNow } from "../../host/HostProvider.tsx";
 import { useWebLocale } from "../../i18n/index.ts";
+import { HostErrorText } from "../../i18n/HostErrorText.tsx";
 import { shortTime } from "../../lib/format.ts";
 import * as P from "../../paper/parts.tsx";
 import { createHostRoutinesStore } from "../../settings/routines/hostAdapter.ts";
@@ -361,7 +362,7 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
         <div data-routines-error="" role="alert" className="bh-group-empty">
           <span style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
             <span style={{ color: INK }}>{copy.routinesError}</span>
-            {load.message ? <span data-routines-error-reason="" style={{ overflowWrap: "anywhere" }}>{load.message}</span> : null}
+            {load.message ? <span data-routines-error-reason="" style={{ overflowWrap: "anywhere" }}><HostErrorText message={load.message} /></span> : null}
           </span>
           <button type="button" className="bh-button" data-variant="outline" data-routines-retry="" onClick={() => setReloadNonce((n) => n + 1)}>
             {copy.routinesRetry}

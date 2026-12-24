@@ -89,7 +89,7 @@ export async function fanOutRemoteMemorySettings(
         return {
           ok: false as const,
           label: remote.name,
-          message: res.error?.message || translate("settings.memory.scoped.hostDidNotSave"),
+          message: res.error?.message || translate("common.memoryScopedHostDidNotSave"),
         };
       } catch (error) {
         return {

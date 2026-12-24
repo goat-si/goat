@@ -12,6 +12,7 @@ import type {
 import { computeProactiveSnoozeUntilMs, type ProactiveSnoozePreset } from "@goat2/client";
 import { useClient, useHostContext, useHostSelector } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";
+import { localizeHostError } from "../i18n/hostErrors.ts";
 import { ProactiveControlRow } from "./ProactiveControls.tsx";
 import {
   proactiveSourceLabelKey,
@@ -116,7 +117,7 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
       const res = await runProactiveAction(client, { action: "mark_briefing_read", briefingId: briefing.id });
       if (!res.ok) setError(res.errorMessage ?? tr("botHome.proactive.actionFailed"));
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : tr("botHome.proactive.actionFailed"));
+      setError(err instanceof Error ? localizeHostError(err.message) : tr("botHome.proactive.actionFailed"));
     }
   };
 
@@ -139,7 +140,7 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
       setOpenedBriefing(null);
     } catch (err: unknown) {
       setBusyKey(null);
-      setError(err instanceof Error ? err.message : tr("botHome.proactive.actionFailed"));
+      setError(err instanceof Error ? localizeHostError(err.message) : tr("botHome.proactive.actionFailed"));
     }
   };
 
@@ -163,7 +164,7 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
       setHiddenCauses((prev) => new Set(prev).add(item.causeKey));
     } catch (err: unknown) {
       setBusyKey(null);
-      setError(err instanceof Error ? err.message : tr("botHome.proactive.actionFailed"));
+      setError(err instanceof Error ? localizeHostError(err.message) : tr("botHome.proactive.actionFailed"));
     }
   };
 
@@ -192,7 +193,7 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
       });
     } catch (err: unknown) {
       setBusyKey(null);
-      setError(err instanceof Error ? err.message : tr("botHome.proactive.actionFailed"));
+      setError(err instanceof Error ? localizeHostError(err.message) : tr("botHome.proactive.actionFailed"));
     }
   };
 
@@ -224,7 +225,7 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
       setActiveDraft(found);
     } catch (err: unknown) {
       setBusyKey(null);
-      setError(err instanceof Error ? err.message : tr("botHome.proactive.actionFailed"));
+      setError(err instanceof Error ? localizeHostError(err.message) : tr("botHome.proactive.actionFailed"));
     }
   };
 

@@ -6,6 +6,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import type { MachineIdentity } from "@goat2/contracts-rs";
 import { useWebT } from "../i18n/index.ts";
+import { HostErrorText } from "../i18n/HostErrorText.tsx";
 import { TriangleAlertIcon } from "../solarEntry.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
@@ -222,7 +223,7 @@ export function OnboardingIdentity({ identity, mode, onSave, onCancel, embedded 
           <p data-identity-tailscale={identity.tailscale} style={hintStyle}>{tailscaleLine}</p>
         </div> : null}
 
-        {error !== null ? <p role="alert" style={errorStyle}>{error}</p> : null}
+        {error !== null ? <p role="alert" style={errorStyle}><HostErrorText message={error} /></p> : null}
 
         <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
           {onCancel ? (

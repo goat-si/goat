@@ -1,6 +1,5 @@
 import "../i18n/groups/providers.ts";
 import { useLatestRef } from "../lib/useLatest";
-import { localizeHostError } from "../i18n/hostErrors";
 // GOAT 2 seam: Right panel `Pull Request` detail tab (`surface.kind === "pull-request"`).
 // Bound 1:1 to `@goat2/contracts-rs` `pull_request_get` and live `subscribe_pull_request` /
 // `pull_request_changed`. Renders Summary, Timeline, and Code tabs.
@@ -57,6 +56,7 @@ import { useMachinePrWorktree } from "./useMachinePrWorktree.ts";
 import { useViewedFiles } from "./useViewedFiles.ts";
 import type { PrActionMethod } from "./forgePrActionsPort.ts";
 import type { ForgePort } from "./forgePort.ts";
+import { localizeForgeError } from "./localizeForgeError.ts";
 import { actionPolicy, PrActionMenu, PrApproveWorkflows, PrAutoMergeStatus, PrChangeBase, PrDeleteConfirmation, PrDescriptionEditor, PrMergeBox, PrRerunFailedChecks, PrRerunAllChecks, PrMergeQueue } from "./V1PullRequestActions.tsx";
 import { V1PullRequestDescriptionReactions } from "./V1PullRequestDescriptionReactions.tsx";
 // Lazy: the Code tab pulls in the diff worker pool (a Vite ?worker import), which must not load with the panel.
@@ -511,7 +511,7 @@ export function V1PullRequestDetailSurface({
         <div className="min-w-0 space-y-4 p-3 text-sm">
           {error ? (
             <div className="flex flex-col items-center gap-2 py-6 text-center">
-              <p className="text-destructive text-xs">{localizeHostError(error)}</p>
+              <p className="text-destructive text-xs">{localizeForgeError(error)}</p>
               <Button size="xs" variant="outline" onClick={() => setRefreshTick((tick) => tick + 1)}>
                 {webT("status.action.retry")}
               </Button>

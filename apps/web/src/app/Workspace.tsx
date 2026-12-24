@@ -690,12 +690,12 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       cloneProject={async (input) => {
         const result = await client.cloneProject(input);
         const started = result.value?.projectCloneStarted;
-        return result.ok && started ? { ok: true, ...started } : { ok: false, ...(result.error?.reason ? { reason: result.error.reason } : {}), error: result.error?.message ?? "Clone did not start." };
+        return result.ok && started ? { ok: true, ...started } : { ok: false, ...(result.error?.reason ? { reason: result.error.reason } : {}), error: result.error?.message ?? webT("appError.cloneNotStarted") };
       }}
       cancelProjectClone={async (cloneId) => {
         const result = await client.cancelProjectClone(cloneId);
         const action = result.value?.projectCloneAction;
-        return result.ok && action ? { ok: true, applied: action.applied } : { ok: false, error: result.error?.message ?? "Clone cancellation failed." };
+        return result.ok && action ? { ok: true, applied: action.applied } : { ok: false, error: result.error?.message ?? webT("appError.cloneCancelFailed") };
       }}
       openProjectFolder={(workspaceRoot, options, machine) => openPaletteProject(client, workspaceRoot, options, machine)}
       cards={() => shortcutStateRef.current().cards}

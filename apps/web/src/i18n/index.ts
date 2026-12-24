@@ -8,6 +8,7 @@ import { useSyncExternalStore } from "react";
 import coreCatalog from "./coreCatalog.ts";
 import type en from "./translations/en.ts";
 import { machineVars, namesMachine } from "./machine.ts";
+import { provideUiText } from "../lib/uiText.ts";
 
 export type WebLocale = "en" | "de" | "es" | "fr" | "ja" | "ko" | "pt-BR" | "ru" | "zh";
 export const DEFAULT_WEB_LOCALE: WebLocale = "en";
@@ -107,8 +108,9 @@ function ensureWebLocale(locale: WebLocale): Promise<void> {
   let load = pendingLoads.get(locale);
   const loader = loaders[locale as LoadedLocale];
   if (!load && loader) {
-    load = loader().then(
-      (module) => {
+    // The readers of finished English come with the first language that needs them (englishReaders.ts).
+    load = Promise.all([loader(), import("./otherLanguages.ts")]).then(
+      ([module]) => {
         pendingLoads.delete(locale);
         failedAttempts.delete(locale);
         catalogs[locale] = module.default as WebCatalog;
@@ -234,6 +236,11 @@ export function t(
   // Strings that name the machine ("this {machineNoun}") get its noun for this language and platform (machine.ts).
   const withMachine = namesMachine(template) ? { ...machineVars(catalog ? activeLocale : "en"), ...vars } : vars;
   return formatWebMessage(template, withMachine);
+}
+
+provideUiText({ text: (key, vars, locale) => t(key, vars, locale as WebLocale | undefined), locale: getWebLocale, subscribe: subscribeWebLocale });
+declare module "../lib/uiText.ts" {
+  interface UiTextKeys { readonly key: WebTranslationKey }
 }
 
 /** Alias for files that already use a local `t` identifier (e.g. typography style helpers). */

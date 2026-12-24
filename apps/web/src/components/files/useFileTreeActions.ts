@@ -8,6 +8,8 @@ import { useAtomQueryRunner } from "~/state/use-atom-query-runner";
 
 import { copyFileContents, copyFileNames } from "./fileContentsCopy";
 import { getProjectFileQueryAtom } from "./projectFilesQueryState";
+import "../../i18n/groups/fileView.ts";
+import { webT } from "../../i18n/index.ts";
 
 /** Reveal and copy actions for tree rows, shared by the row menu and the shortcuts. */
 export function useFileTreeActions(input: {
@@ -27,7 +29,7 @@ export function useFileTreeActions(input: {
   const copyContents = async (rows: readonly string[]) => {
     const [row] = rows;
     if (rows.length !== 1 || row === undefined || input.entryKind(row) !== "file") {
-      toastManager.add({ type: "error", title: "Select one file to copy its contents" });
+      toastManager.add({ type: "error", title: webT("fileView.copy.selectOne") });
       return;
     }
     const path = input.panelPath(row);
@@ -44,7 +46,7 @@ export function useFileTreeActions(input: {
     const [row] = rows;
     if (row === undefined) return;
     if (input.fileContextMenu.capabilities.revealLabel === undefined) {
-      toastManager.add({ type: "error", title: "Reveal is not available on this environment" });
+      toastManager.add({ type: "error", title: webT("fileView.copy.revealUnavailable") });
       return;
     }
     await input.fileContextMenu.activate("reveal-in-folder", {

@@ -109,6 +109,7 @@ import { useReviewFilePatches } from "./diffs/useReviewFilePatches";
 import { DiffFileLoadingBoundary } from "./diffs/DiffFileLoadingBoundary";
 // GOAT 2 (diff hunk actions): per-hunk Stage / Unstage / Revert in an edited file's sticky header.
 import { HunkActionsMenu } from "../changes/HunkActionsMenu";
+import "../i18n/groups/threadView.ts";
 // GOAT 2: the header row's tools and the overflow menu of a narrow panel.
 import { DiffPanelToolbar, useDiffToolbarLayout } from "../changes/DiffPanelToolbar";
 
@@ -299,18 +300,18 @@ export default function DiffPanel({
       : GIT_REVIEW_SCOPES.pr.title;
   const selectedScopeLabel =
     diffSelection.kind === "tool-call"
-      ? "Edit"
+      ? t("threadView.scopeEdit")
       : hostScope === "thread"
-        ? "Thread"
+        ? t("threadView.scopeThread")
         : hostScope === "branch"
-          ? "Branch vs base"
+          ? t("threadView.scopeBranch")
           : hostScope === "pr"
             ? pullRequestScopeLabel
             : selectedRunId === null
           ? GIT_REVIEW_SCOPES[selectedGitScope].title
           : followsLatest || awaitingCheckpoint || selectedTurn?.runId === latestTurn?.runId
-            ? "This turn"
-            : "Turn " + String(selectedCheckpointTurnCount ?? "?");
+            ? t("threadView.scopeTurn")
+            : t("threadView.turnNumber", { turn: selectedCheckpointTurnCount ?? "?" });
   const reviewSectionId = selectedTurn
     ? "turn:" + selectedTurn.runId
     : hostScope === "thread"
@@ -320,11 +321,19 @@ export default function DiffPanel({
     ? routeThreadRef.environmentId + ":" + routeThreadRef.threadId + ":" + reviewSectionId
     : null;
   const codeViewMountKey = collapseScopeKey ?? reviewSectionId;
+  // Sent to the agent with a review comment, so it is English in every interface language.
   const reviewSectionTitle = selectedTurn
     ? "Turn " + String(selectedCheckpointTurnCount ?? "?")
     : hostScope === "thread"
       ? "Thread"
-      : (edit && "Edit") || GIT_REVIEW_SCOPES[selectedGitScope].title;
+      : (edit && "Edit") || GIT_REVIEW_SCOPES[selectedGitScope].agentTitle;
+  const shownSectionTitle = selectedTurn
+    ? t("threadView.turnNumber", { turn: selectedCheckpointTurnCount ?? "?" })
+    : hostScope === "thread"
+      ? t("threadView.scopeThread")
+      : edit
+        ? t("threadView.scopeEdit")
+        : GIT_REVIEW_SCOPES[selectedGitScope].title;
   const canRefreshGitDiff = isGitRepo && isGitSelection && activeThread != null && activeCwd != null;
   const branchDiffPreview = useEnvironmentQuery(
     branchDiffPreviewInput && activeThread
@@ -350,7 +359,7 @@ export default function DiffPanel({
 
   const selectedGitSource = branchDiffPreview.data?.sources[0];
   const comparisonHeadRef = selectedGitSource?.headRef ?? "HEAD";
-  const comparisonBaseRef = selectedGitSource?.baseRef ?? selectedBaseRef ?? "Automatic";
+  const comparisonBaseRef = selectedGitSource?.baseRef ?? selectedBaseRef ?? t("threadView.automatic");
   const refreshPreviewQuery = branchDiffPreview.refresh;
   const refreshDiffFromUserAction = refreshPreviewQuery;
 
@@ -766,7 +775,7 @@ export default function DiffPanel({
           <DropdownMenuTrigger
             render={<Button size="xs" variant="secondary" />}
             className="max-w-full"
-            aria-label={`Diff scope: ${selectedScopeLabel}`}
+            aria-label={t("threadView.diffScope", { scope: selectedScopeLabel })}
             data-workspace-focus-default
           >
             <span className="truncate">{selectedScopeLabel}</span>
@@ -776,22 +785,22 @@ export default function DiffPanel({
             <DropdownMenuRadioGroup value={selectedScopeValue} onValueChange={selectScopeValue}>
               {/* GOAT 2 scopes. */}
               <DropdownMenuRadioItem value="latest" closeOnClick>
-                <span>This turn</span>
+                <span>{t("threadView.scopeTurn")}</span>
               </DropdownMenuRadioItem>
               <DropdownMenuRadioItem value="thread" closeOnClick>
-                <span>Thread</span>
+                <span>{t("threadView.scopeThread")}</span>
               </DropdownMenuRadioItem>
               <DropdownMenuRadioItem value="uncommitted" closeOnClick>
-                <span>Uncommitted</span>
+                <span>{t("appError.scopeUncommitted")}</span>
               </DropdownMenuRadioItem>
               <DropdownMenuRadioItem value="staged" closeOnClick>
-                <span>Staged</span>
+                <span>{t("appError.scopeStaged")}</span>
               </DropdownMenuRadioItem>
               <DropdownMenuRadioItem value="unstaged" closeOnClick>
-                <span>Unstaged</span>
+                <span>{t("appError.scopeUnstaged")}</span>
               </DropdownMenuRadioItem>
               <DropdownMenuRadioItem value="branch" closeOnClick>
-                <span>Branch vs base</span>
+                <span>{t("threadView.scopeBranch")}</span>
               </DropdownMenuRadioItem>
               {/* GOAT 2 (C-3b): the linked pull request's commits (host DiffScope::Pr). */}
               <DropdownMenuRadioItem
@@ -802,7 +811,7 @@ export default function DiffPanel({
                 {linkedPullRequestNumbers.length === 0 ? (
                   <span className="flex flex-col">
                     <span>{GIT_REVIEW_SCOPES.pr.title}</span>
-                    <span className="text-xs text-muted-foreground">No linked pull request</span>
+                    <span className="text-xs text-muted-foreground">{t("threadView.scopeNoPr")}</span>
                   </span>
                 ) : (
                   <span>{pullRequestScopeLabel}</span>
@@ -810,7 +819,7 @@ export default function DiffPanel({
               </DropdownMenuRadioItem>
             </DropdownMenuRadioGroup>
             <DropdownMenuSub>
-              <DropdownMenuSubTrigger>Turn</DropdownMenuSubTrigger>
+              <DropdownMenuSubTrigger>{t("threadView.scopeTurnMenu")}</DropdownMenuSubTrigger>
               <DropdownMenuSubContent>
                 <DropdownMenuRadioGroup value={selectedTurnValue} onValueChange={selectScopeValue}>
                   {orderedTurnDiffSummaries.map((summary) => {
@@ -822,7 +831,7 @@ export default function DiffPanel({
                         closeOnClick
                       >
                         <span className="flex items-center gap-2">
-                          <span>Turn {turnCount}</span>
+                          <span>{t("threadView.turnNumber", { turn: turnCount })}</span>
                           <span className="ml-auto text-xs tabular-nums text-muted-foreground">
                             {formatShortTimestamp(summary.completedAt, settings.timestampFormat)}
                           </span>
@@ -838,7 +847,7 @@ export default function DiffPanel({
         {canSelectBranchBase && (
           <div
             className="flex min-w-0 max-w-full items-center gap-2 overflow-hidden text-xs text-muted-foreground"
-            aria-label={`Comparing ${comparisonHeadRef} against ${comparisonBaseRef}`}
+            aria-label={t("threadView.comparing", { head: comparisonHeadRef, base: comparisonBaseRef })}
           >
             {toolbarLayout.comparisonHead ? (
               <Tooltip>
@@ -871,7 +880,7 @@ export default function DiffPanel({
               <ComboboxTrigger
                 render={<Button variant="ghost-muted" size="xs" />}
                 className="min-w-9 max-w-48 shrink"
-                aria-label={`Change comparison target. Currently ${comparisonBaseRef}`}
+                aria-label={t("threadView.changeTarget", { base: comparisonBaseRef })}
               >
                 <span className="min-w-0 truncate">{comparisonBaseRef}</span>
                 <ChevronDownIcon className="size-3.5 shrink-0 opacity-70" />
@@ -881,24 +890,24 @@ export default function DiffPanel({
                 className="w-72 min-w-0 max-w-[calc(100vw-1rem)] overflow-hidden"
               >
                 <ComboboxSearchInput
-                  placeholder="Search refs..."
+                  placeholder={t("threadView.searchRefs")}
                   value={baseRefQuery}
                   onChange={(event) => setBaseRefQuery(event.target.value)}
                 />
                 <div className="grid shrink-0 grid-cols-[1rem_minmax(0,1fr)] items-center gap-2 border-b border-border/70 ps-3 pe-6.5 pt-2 pb-1.5 font-medium text-3xs text-muted-foreground uppercase tracking-wide">
                   <span aria-hidden="true" />
                   <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_2rem] items-center">
-                    <span>Branch</span>
-                    <span className="text-right">Remote</span>
+                    <span>{t("threadView.refBranch")}</span>
+                    <span className="text-right">{t("threadView.refRemote")}</span>
                   </div>
                 </div>
-                <ComboboxEmpty>No matching refs.</ComboboxEmpty>
+                <ComboboxEmpty>{t("threadView.noRefs")}</ComboboxEmpty>
                 <ComboboxList className="min-w-0 overflow-x-hidden" scrollAreaClassName="max-h-64">
                   <ComboboxItem
                     className="w-full min-w-0 grid-cols-[1rem_minmax(0,1fr)]"
                     value={AUTOMATIC_BASE_REF}
                   >
-                    <span className="block min-w-0 truncate">Automatic</span>
+                    <span className="block min-w-0 truncate">{t("threadView.automatic")}</span>
                   </ComboboxItem>
                   {baseRefChoices.map((choice) => {
                     const item = valueForBaseRefChoice(choice);
@@ -919,7 +928,7 @@ export default function DiffPanel({
                               onPointerDown={(event) => event.stopPropagation()}
                             >
                               <Switch
-                                aria-label={`Use remote version of ${choice.label}`}
+                                aria-label={t("threadView.useRemoteRef", { name: choice.label })}
                                 checked={useRemote}
                                 className="[--thumb-size:--spacing(3)]"
                                 onCheckedChange={(checked) => {
@@ -937,13 +946,13 @@ export default function DiffPanel({
                                   <span className="flex justify-end text-muted-foreground">
                                     <CheckIcon
                                       role="img"
-                                      aria-label="Remote only"
+                                      aria-label={t("threadView.remoteOnly")}
                                       className="size-3"
                                     />
                                   </span>
                                 }
                               />
-                              <TooltipPopup side="top">Remote only</TooltipPopup>
+                              <TooltipPopup side="top">{t("threadView.remoteOnly")}</TooltipPopup>
                             </Tooltip>
                           ) : null}
                         </div>
@@ -959,7 +968,7 @@ export default function DiffPanel({
         {hostScope === "pr" && isGitRepo && selectedGitSource?.headRef && selectedGitSource.baseRef ? (
           <div
             className="flex min-w-0 max-w-full items-center gap-2 overflow-hidden text-xs text-muted-foreground"
-            aria-label={`Comparing ${selectedGitSource.headRef} against ${selectedGitSource.baseRef}`}
+            aria-label={t("threadView.comparing", { head: selectedGitSource.headRef, base: selectedGitSource.baseRef })}
           >
             {toolbarLayout.comparisonHead ? (
               <span className="flex min-w-[min(4.375rem,calc(100%-5rem))] shrink-[999] items-center gap-2 overflow-hidden">
@@ -1260,7 +1269,7 @@ export default function DiffPanel({
                 <DiffFileTree
                   open={fileTreeOpen}
                   className="w-[min(178px,40%)] min-w-40 shrink-0 border-l-[0.5px] border-border/60"
-                  ariaLabel={`${reviewSectionTitle} files`}
+                  ariaLabel={t("threadView.sectionFiles", { section: shownSectionTitle })}
                   entries={fileTreeEntries}
                   selectedPath={selectedFilePath ?? revealFileRequest?.filePath ?? null}
                   revealRequestId={

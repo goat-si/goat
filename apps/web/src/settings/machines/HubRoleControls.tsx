@@ -65,7 +65,7 @@ export function hubDisabledReasonText(reason: HubDisabledReason | null, webT: We
     case "control_plane_failed":
       return webT("settings.machines.hub.disabledControlPlaneFailed");
     case "reconnecting":
-      return webT("settings.machines.status.reconnecting");
+      return webT("common.machinesStatusReconnecting");
     case "host_controls_unavailable":
       return webT("settings.machines.hub.disabledControlsUnavailable");
     case "already_hub":

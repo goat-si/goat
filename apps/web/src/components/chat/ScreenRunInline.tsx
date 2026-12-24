@@ -4,7 +4,9 @@
 import type { ScreenRunMeta } from "@goat2/contracts-rs";
 import { Fragment, use, useState } from "react";
 import { SurfaceUseIcon } from "../icons/SurfaceUseIcons.tsx";
-import { useWebT } from "../../i18n/index.ts";
+import { localizeDurationText } from "../../durationText.ts";
+import { useWebLocale, useWebT } from "../../i18n/index.ts";
+import { screenOutcomeLabel, screenSubjectLabel } from "../../timeline/screenCellRow.ts";
 import { NativeAppIcon } from "./TimelineToolActivityIcon";
 import { TimelineRowCtx } from "./timelineRowContext";
 import {
@@ -141,6 +143,7 @@ export function ScreenRunInlineSummary({
   readonly fallbackTitle?: string | undefined;
 }) {
   const t = useWebT();
+  const locale = useWebLocale();
   const activity = deriveSurfaceActivity(screenRun);
   const running = screenRun.status === "running";
   const rawTitle = screenRun.title?.trim();
@@ -158,7 +161,7 @@ export function ScreenRunInlineSummary({
     typeof screenRun.durationMs === "number" &&
     Number.isFinite(screenRun.durationMs) &&
     screenRun.durationMs >= 0
-      ? formatScreenRunDuration(screenRun.durationMs)
+      ? localizeDurationText(formatScreenRunDuration(screenRun.durationMs), locale)
       : undefined;
 
   const errorCode = screenRun.errorCode?.trim() || undefined;
@@ -203,7 +206,7 @@ export function ScreenRunInlineSummary({
                 {...(chip.bundleId ? { "data-screen-target-bundle-id": chip.bundleId } : {})}
                 className="min-w-0 truncate font-medium text-secondary-label"
               >
-                {chip.targetLabel}
+                {screenSubjectLabel(chip.targetLabel, locale)}
               </span>
             </Fragment>
           ))}
@@ -299,7 +302,7 @@ export function ScreenRunInlineSummary({
           data-screen-outcome={nonConfirmedOutcome}
           className="shrink-0 rounded-sm bg-muted px-1.5 text-xs text-muted-foreground"
         >
-          {nonConfirmedOutcome}
+          {screenOutcomeLabel(nonConfirmedOutcome, locale)}
         </span>
       ) : null}
     </span>

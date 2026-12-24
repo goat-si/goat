@@ -53,7 +53,7 @@ function voterPlanReasonText(reason: VoterPlanDisabledReason | null, webT: WebTr
     case "control_plane_failed":
       return webT("settings.machines.hub.disabledControlPlaneFailed");
     case "reconnecting":
-      return webT("settings.machines.status.reconnecting");
+      return webT("common.machinesStatusReconnecting");
     case "control_plane_disabled":
       return webT("settings.machines.hub.disabledControlPlane");
     case "host_controls_unavailable":
@@ -300,8 +300,8 @@ export function HubVoterSection({
                       : switchedOff || entry.machine.status.state === "goat_off"
                         ? webT("settings.machines.status.switchedOff")
                         : isOnline
-                          ? webT("settings.machines.status.online")
-                          : webT("settings.machines.status.offline")}
+                          ? webT("common.machinesStatusOnline")
+                          : webT("common.machinesStatusOffline")}
                     {disabledNote !== null ? ` · ${disabledNote}` : ""}
                   </div>
                 </div>
@@ -504,8 +504,8 @@ export function HubVoterSection({
                         : switchedOff || entry.machine.status.state === "goat_off"
                           ? webT("settings.machines.status.switchedOff")
                           : isOnline
-                            ? webT("settings.machines.status.online")
-                            : webT("settings.machines.status.offline")}
+                            ? webT("common.machinesStatusOnline")
+                            : webT("common.machinesStatusOffline")}
                     </div>
                   </div>
                 </div>

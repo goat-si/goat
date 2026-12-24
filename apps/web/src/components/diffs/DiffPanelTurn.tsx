@@ -10,6 +10,8 @@ import {
 import { useQuietThreadVisibleTurnItems } from "../../state/entities";
 import { useTurnItemDetail } from "../../state/queries";
 import { resolveDiffPanelTurn } from "../DiffPanel.logic";
+import "../../i18n/groups/fileView.ts";
+import { useWebT } from "../../i18n/index.ts";
 
 const emptyStateClassName =
   "flex flex-1 items-center justify-center px-5 text-center text-xs text-secondary-label";
@@ -77,11 +79,12 @@ export function useDiffPanelTurn<T extends { readonly runId: RunId }>(input: {
 }
 
 export function DiffPanelAwaitingCheckpoint({ runActive }: { readonly runActive: boolean }) {
+  const t = useWebT();
   return (
     <div className={emptyStateClassName}>
       {runActive
-        ? "This turn's changes appear here when it finishes."
-        : "No checkpoint for this turn yet."}
+        ? t("fileView.diff.turnRunning")
+        : t("fileView.diff.noCheckpoint")}
     </div>
   );
 }
