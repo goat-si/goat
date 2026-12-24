@@ -1245,6 +1245,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         cross_machine_launch_pages: false,
         descendant_pages: false,
         fleet_thread_pages: false,
+        archived_pages: false,
         remote_assets: false,
         remote_artifacts: false,
         thread_groups: false,

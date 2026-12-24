@@ -241,9 +241,8 @@ remoteMergeAndReceipts?: boolean,
  */
 softDeleteReceipts?: boolean,
 /**
- * This host routes machine-targeted settings and provider frames (`subscribe_settings`,
- * `subscribe_providers`, `update_settings`, `set_provider_instance`,
- * `delete_provider_instance`, `refresh_providers`) to the named Pen peer. Omitted when
+ * Routes `subscribe_settings`, `subscribe_providers`, `update_settings`, `set_provider_instance`,
+ * `delete_provider_instance` and `refresh_providers` with a `machine` to that Pen peer. Omitted when
  * false (older hosts drop unknown `machine` fields and would apply writes locally).
  */
 remoteSettings?: boolean,
@@ -403,13 +402,11 @@ decisionFreeText?: boolean,
  */
 push?: boolean,
 /**
- * Pages quiet launched threads per launcher ([crate::LAUNCH_PAGES_CAPABILITY]: `launchChildren`,
- * `projectPage.children`, `card_page.pages[].parentThreadId`). Omitted when false.
+ * [crate::LAUNCH_PAGES_CAPABILITY]: `projectPage.initial.launchChildren`. Omitted when false.
  */
 launchPages?: boolean,
 /**
- * The same across this and linked machines ([crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]:
- * `projectPage.initial.crossMachineLaunchChildren`). Omitted when false.
+ * [crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]: `crossMachineLaunchChildren`. Omitted when false.
  */
 crossMachineLaunchPages?: boolean,
 /**
@@ -417,10 +414,13 @@ crossMachineLaunchPages?: boolean,
  */
 descendantPages?: boolean,
 /**
- * This host serves cursor-paged all-threads / per-machine listing across the fleet
- * (capability [crate::FLEET_THREAD_PAGES_CAPABILITY]: `projectPage.list`). Omitted when false.
+ * [crate::FLEET_THREAD_PAGES_CAPABILITY]: `projectPage.list`. Omitted when false.
  */
 fleetThreadPages?: boolean,
+/**
+ * [crate::ARCHIVED_PAGES_CAPABILITY]: `projectPage.archived`. Omitted when false.
+ */
+archivedPages?: boolean,
 /**
  * This host serves images, files and pages of a thread on another machine
  * (`create_asset_url` / `workspace_asset_url` with `machine`): that machine mints the URL and

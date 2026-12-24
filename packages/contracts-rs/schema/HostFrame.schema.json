@@ -24339,8 +24339,12 @@
     },
     "ProjectCardPage": {
       "additionalProperties": false,
-      "description": "Coverage for ordinary project roots on one machine, or for the quiet threads one thread\nlaunched (`parentThreadId`). A null cursor marks the end.",
+      "description": "Coverage for ordinary project roots on one machine, or for the quiet threads one thread\nlaunched (`parentThreadId`), or for archived threads (`archived`). A null cursor marks the end,\nexcept on the archived count of a first answer, whose pages start without one.",
       "properties": {
+        "archived": {
+          "description": "This page counts archived threads ([ARCHIVED_PAGES_CAPABILITY]). Omitted when false.",
+          "type": "boolean"
+        },
         "before": {
           "type": [
             "string",
@@ -44193,6 +44197,10 @@
           "description": "This host keeps this machine's appearance settings (`read_appearance`, `update_appearance`,\n`appearance_updated`). Sent to local UI connections only; omitted when false.",
           "type": "boolean"
         },
+        "archivedPages": {
+          "description": "[crate::ARCHIVED_PAGES_CAPABILITY]: `projectPage.archived`. Omitted when false.",
+          "type": "boolean"
+        },
         "artifacts": {
           "description": "This host's durable artifact store is open (capability [crate::ARTIFACTS_CAPABILITY],\nGOAT Artifacts P1-B): it serves `subscribe_artifacts` and the `artifact.*` agent tools.\nOmitted when false, which is also what a host before this field sends.",
           "type": "boolean"
@@ -44305,7 +44313,7 @@
           "type": "boolean"
         },
         "crossMachineLaunchPages": {
-          "description": "The same across this and linked machines ([crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]:\n`projectPage.initial.crossMachineLaunchChildren`). Omitted when false.",
+          "description": "[crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]: `crossMachineLaunchChildren`. Omitted when false.",
           "type": "boolean"
         },
         "decisionFreeText": {
@@ -44332,7 +44340,7 @@
           "type": "boolean"
         },
         "fleetThreadPages": {
-          "description": "This host serves cursor-paged all-threads / per-machine listing across the fleet\n(capability [crate::FLEET_THREAD_PAGES_CAPABILITY]: `projectPage.list`). Omitted when false.",
+          "description": "[crate::FLEET_THREAD_PAGES_CAPABILITY]: `projectPage.list`. Omitted when false.",
           "type": "boolean"
         },
         "fleetUsage": {
@@ -44379,7 +44387,7 @@
           "description": "Connections on this network (docs/design/pen-lan-off.md). Omitted by a host that does not drive Pen's\nswitch, as a host before this field sends; the UI shows the switch only when present."
         },
         "launchPages": {
-          "description": "Pages quiet launched threads per launcher ([crate::LAUNCH_PAGES_CAPABILITY]: `launchChildren`,\n`projectPage.children`, `card_page.pages[].parentThreadId`). Omitted when false.",
+          "description": "[crate::LAUNCH_PAGES_CAPABILITY]: `projectPage.initial.launchChildren`. Omitted when false.",
           "type": "boolean"
         },
         "machineCheck": {
@@ -44555,7 +44563,7 @@
           "type": "boolean"
         },
         "remoteSettings": {
-          "description": "This host routes machine-targeted settings and provider frames (`subscribe_settings`,\n`subscribe_providers`, `update_settings`, `set_provider_instance`,\n`delete_provider_instance`, `refresh_providers`) to the named Pen peer. Omitted when\nfalse (older hosts drop unknown `machine` fields and would apply writes locally).",
+          "description": "Routes `subscribe_settings`, `subscribe_providers`, `update_settings`, `set_provider_instance`,\n`delete_provider_instance` and `refresh_providers` with a `machine` to that Pen peer. Omitted when\nfalse (older hosts drop unknown `machine` fields and would apply writes locally).",
           "type": "boolean"
         },
         "remoteSideChatFork": {
