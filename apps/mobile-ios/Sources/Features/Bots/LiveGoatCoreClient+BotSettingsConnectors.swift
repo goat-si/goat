@@ -457,11 +457,11 @@ extension LiveGoatCoreClient: SettingsConnectorDetailsServing {
         return result
     }
 
-    /// The apps the computer can connect. Every field but `id` may be missing: older computers send no topic, no
-    /// recommendation and no install permission, and a missing permission means no.
     /// GitHub is signed in to under Source Control, so it is no app to connect. An older computer still lists it.
     private static func isSourceControl(_ platform: String?) -> Bool { platform?.lowercased() == "github" }
 
+    /// The apps the computer can connect. Every field but `id` may be missing: older computers send no topic, no
+    /// recommendation and no install permission, and a missing permission means no.
     static func parseConnectorCatalog(_ snapshot: [String: Any], botsAreKnown: Bool = true) -> SettingsConnectorCatalog {
         typealias Store = LiveGoatCoreClientBotSettingsStore
         let entries = (snapshot["catalog"] as? [Any] ?? []).compactMap { item -> SettingsConnectorCatalogEntry? in
