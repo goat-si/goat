@@ -127,6 +127,12 @@ fn handle_host_boxed<'a>(
         "environment.read" => Some(Box::pin(super::environment::handle_read(
             host, caller, args,
         ))),
+        p if goat2_host_ports::mcp::cloud::handles(p) => {
+            let owned = p.to_owned();
+            Some(Box::pin(async move {
+                cloud::handle(host, caller, &owned, args).await
+            }))
+        }
         p if board::handles(p) => {
             let owned = p.to_owned();
             Some(Box::pin(async move {
@@ -188,6 +194,7 @@ struct ExtraWritePolicy {
 
 mod write_policy;
 pub(crate) use write_policy::*;
+mod cloud;
 
 // ------------------------------------------------------------------ Shared Helpers
 
@@ -466,3 +473,6 @@ mod pr_create_tests;
 
 #[cfg(test)]
 mod ssh_approval_tests;
+
+#[cfg(test)]
+mod cloud_tests;
