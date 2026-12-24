@@ -26,7 +26,7 @@ const GENERATED_FILE = /(?:^|\/)(?:generated\/|[^/]+\.gen\.[cm]?tsx?$|solar\.gen
 /**
  * Frozen shrink-only allowlist for generated Paper board reference slices that no screen mounts. Any new finding in these
  * files or any other `paper/parts/` file fails the ratchet. `2R-1.tsx` draws the rail and the bot rows, so it has no entry:
- * its numbers keep the 12px floor like every other text.
+ * its numbers keep the 12px floor like every other text, and so does its unmounted board reference PinnedTile.
  */
 export const RECESSED_PRECISION_PAPER_ALLOWLIST: Readonly<
   Record<string, { readonly maxFindings: number; readonly reason: string }>
