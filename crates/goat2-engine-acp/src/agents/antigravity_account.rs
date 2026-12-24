@@ -720,6 +720,11 @@ impl AntigravityAccounts {
             .map_or(0, |p| p.account_generation)
     }
 
+    /// The profiles of every account this factory has seen.
+    pub(super) fn known_profiles(&self) -> Vec<PathBuf> {
+        locked(&self.profiles).keys().cloned().collect()
+    }
+
     /// Record account identity observed from `agy login --status`.
     /// Returns `true` when the active account changed (e.g. external `agy logout && agy login`
     /// switched emails, or transitioned from `SignedOut` back to signed-in), so callers can

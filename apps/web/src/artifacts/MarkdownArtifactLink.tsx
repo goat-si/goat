@@ -3,17 +3,16 @@
 // panel around the message, or where this window has none in that thread elsewhere (rightPanel/openPanelTab.ts). The link only names the artifact: what it shows
 // comes from the host's artifact reads, so an id that is gone stays a plain chip whose viewer says so.
 import { use } from "react";
-import type { MachineRef } from "@goat2/contracts-rs";
+import type { ArtifactRecord, MachineRef } from "@goat2/contracts-rs";
 import type { ScopedThreadRef } from "@goat2/contracts";
 import { formatArtifactLink, type ArtifactLink } from "@goat2/shared/artifactLinks";
 import { ArtifactKindIcon } from "./ArtifactIcons.tsx";
 import { useArtifactsFeed } from "./api.ts";
 import { findArtifact } from "./artifactGroups.ts";
 import { internMachine } from "./artifactMachines.ts";
-import { useArtifactScopes } from "./useArtifacts.ts";
+import { useArtifactRecord } from "./useArtifacts.ts";
 import { findLocalFleetMachine } from "../fleet/localMachine.ts";
 import { useFleetFeed } from "../fleet/useFleetFeed.ts";
-import type { ArtifactsFeed } from "../host/artifacts.ts";
 import type { HostClient } from "../host/client.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";
@@ -44,28 +43,27 @@ function MachineArtifactLink(props: MarkdownArtifactLinkProps & { readonly clien
   const listed = snapshot?.machines.find((m) => m.status.machine.nodeId === props.host)?.status.machine;
   const machine = props.host === local ? null : internMachine({ nodeId: props.host, name: listed?.name ?? props.host });
   const feed = useArtifactsFeed(props.client);
-  return machine === null ? <HeldArtifactLinkChip {...props} machines={[null]} /> : <ArtifactLinkChip {...props} feed={feed} machines={[machine]} />;
+  return machine === null ? <ReadArtifactLinkChip {...props} first={null} /> : <ArtifactLinkChip {...props} machine={machine} record={findArtifact(feed, machine, props.link.artifactId)} />;
 }
 
 /** A link without a machine: the one the message's thread runs on, then this one. */
 function UnscopedArtifactLink(props: MarkdownArtifactLinkProps & { readonly client: HostClient }) {
   const machine = useThreadMachine(props.client, props.threadRef ? String(props.threadRef.threadId) : null);
-  return <HeldArtifactLinkChip {...props} machines={machine === null ? [null] : [machine, null]} />;
+  return <ReadArtifactLinkChip {...props} first={machine} />;
 }
 
-type Machines = readonly [MachineRef | null, ...(MachineRef | null)[]];
-
-function HeldArtifactLinkChip(props: MarkdownArtifactLinkProps & { readonly client: HostClient; readonly machines: Machines }) {
-  return <ArtifactLinkChip {...props} feed={useArtifactScopes(props.client, props.machines)} />;
+/** Reads the artifact by itself on the first machine and on this one, and shows the first machine's where both have it. */
+function ReadArtifactLinkChip(props: MarkdownArtifactLinkProps & { readonly client: HostClient; readonly first: MachineRef | null }) {
+  const { client, first, link } = props;
+  const there = useArtifactRecord(client, first, link.artifactId).record;
+  const here = useArtifactRecord(client, null, first === null ? null : link.artifactId).record;
+  return there === null && here !== null ? <ArtifactLinkChip {...props} machine={null} record={here} /> : <ArtifactLinkChip {...props} machine={first} record={there} />;
 }
 
-function ArtifactLinkChip(props: MarkdownArtifactLinkProps & { readonly feed: ArtifactsFeed; readonly machines: Machines }) {
-  const { link, machines, feed } = props;
+function ArtifactLinkChip(props: MarkdownArtifactLinkProps & { readonly machine: MachineRef | null; readonly record: ArtifactRecord | null }) {
+  const { link, machine, record } = props;
   const t = useWebT();
   const panel = use(PanelThreadContext) ?? (props.threadRef ? String(props.threadRef.threadId) : null);
-  const held = machines.find((m) => findArtifact(feed, m, link.artifactId) !== null);
-  const machine = held === undefined ? machines[0] : held;
-  const record = findArtifact(feed, machine, link.artifactId);
   const title = record?.title.trim() || props.label.trim() || t("artifacts.chip.untitled");
   const kind = record?.kind ?? null;
   const kindLabel = kind === null ? null : t(("artifacts.kind." + (KINDS.has(kind) ? kind : "code")) as "artifacts.kind.html");
