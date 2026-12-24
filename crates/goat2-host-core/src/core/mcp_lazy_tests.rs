@@ -263,7 +263,7 @@ fn a_server_behind_the_fence_answers_and_reads_no_other_sessions_folder() {
 
     let until = Instant::now() + Duration::from_secs(10);
     while events_of("sv6b-real-fenced").is_empty() && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(20)); // discipline-allow: test-fixed-sleep bounded poll interval inside a deadline loop
     }
     assert_eq!(
         events_of("sv6b-real-fenced"),
