@@ -436,6 +436,7 @@ private fun ThreadComposerBarContent(
                                     selection = slice.composerSelection,
                                     model = selectedModel,
                                     onClick = onOpenModelPicker,
+                                    modifier = Modifier.weight(1f, fill = false),
                                 )
                             } else {
                                 ComposerCompactModelTrigger(
@@ -443,6 +444,7 @@ private fun ThreadComposerBarContent(
                                     model = selectedModel,
                                     enabled = slice.hasSnapshot && !slice.isSending,
                                     onClick = onOpenModelPicker,
+                                    modifier = Modifier.weight(1f, fill = false),
                                 )
                             }
                         }
@@ -527,7 +529,7 @@ internal fun ComposerCompactModelTrigger(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 // The capsule shares one row with the message field, so a long name gives way to it.
-                modifier = Modifier.padding(start = 2.dp).widthIn(max = 64.dp),
+                modifier = Modifier.weight(1f, fill = false).padding(start = 2.dp).widthIn(max = 64.dp),
             )
         }
         if (indicators.persistent) {
@@ -660,6 +662,8 @@ internal fun ComposerModelChip(
     selection: ComposerSelection,
     model: ComposerModelOption?,
     onClick: () -> Unit,
+    /** In a composer rail, a weight without fill: a long name then shortens before the microphone beside it gives way. */
+    modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
     val indicators = composerChipIndicators(selection, model)
@@ -670,7 +674,7 @@ internal fun ComposerModelChip(
         shape = RoundedCornerShape(12.dp),
         color = Color.Transparent,
         contentColor = colors.foreground,
-        modifier = Modifier
+        modifier = modifier
             .height(GoatTokens.MinTouchTarget)
             .semantics { contentDescription = description },
     ) {
@@ -694,9 +698,11 @@ internal fun ComposerModelChip(
                 color = colors.foreground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 168.dp),
+                modifier = Modifier.weight(1f, fill = false).widthIn(max = 168.dp),
             )
-            accountName?.let { ProviderAccountPill(it, content = colors.foregroundMuted, container = colors.groupedCard) }
+            accountName?.let {
+                ProviderAccountPill(it, content = colors.foregroundMuted, container = colors.groupedCard, modifier = Modifier.weight(1f, fill = false))
+            }
             if (indicators.persistent) {
                 Icon(
                     imageVector = Icons.Rounded.AllInclusive,

@@ -107,6 +107,10 @@ class ProviderAuthController(
         _uiState.update { it.copy(envErrorById = it.envErrorById + (environmentId to message)) }
     }
 
+    internal fun clearAccountError(environmentId: String, instanceId: String) {
+        _uiState.update { it.copy(errorByKey = it.errorByKey - accountKey(environmentId, instanceId)) }
+    }
+
     /** Runs a change of one account with its row busy; when it succeeds, what was typed or revealed for the account is dropped. */
     internal fun runAccountChange(environmentId: String, instanceId: String, change: suspend () -> CoreValueResult<Unit>) {
         val key = accountKey(environmentId, instanceId)

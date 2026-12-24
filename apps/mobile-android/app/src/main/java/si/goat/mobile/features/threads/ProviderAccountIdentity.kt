@@ -105,7 +105,15 @@ private fun automaticAccents(driver: String, accounts: List<ProviderAccountSeed>
  * The account to name for [selection]. [ComposerModelOption.resolve] may answer with the same model of a sibling account
  * when the chosen one does not list it; that sibling's name and colour must not be shown as the chosen account's.
  */
-internal fun ComposerModelOption.accountIn(selection: ComposerSelection): ComposerModelOption? {
-    val chosen = selection.providerInstanceId?.trim().orEmpty()
-    return takeIf { chosen.isEmpty() || chosen == providerInstanceId }
+internal fun ComposerModelOption.accountIn(selection: ComposerSelection): ComposerModelOption? = accountFor(selection.providerInstanceId)
+
+/** As [accountIn], for an account id. An older computer names a provider that has one account by its name. */
+internal fun ComposerModelOption.accountFor(instanceId: String?): ComposerModelOption? {
+    val chosen = instanceId?.trim().orEmpty()
+    return takeIf { chosen.isEmpty() || chosen == providerInstanceId || (!providerHasSiblings && provider.equals(chosen, ignoreCase = true)) }
 }
+
+/** Any model of the account in [selection], for what does not depend on the model: its name and its driver. */
+internal fun List<ComposerModelOption>.accountOf(selection: ComposerSelection): ComposerModelOption? =
+    firstOrNull { it.providerInstanceId != null && it.providerInstanceId == selection.providerInstanceId?.trim() }
+        ?: ComposerModelOption.resolve(this, selection.modelId, selection.providerInstanceId)?.accountIn(selection)

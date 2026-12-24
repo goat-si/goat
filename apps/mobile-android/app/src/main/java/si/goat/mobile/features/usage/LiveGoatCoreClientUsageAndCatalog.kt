@@ -117,7 +117,7 @@ internal class LiveGoatCoreClientUsageAndCatalog(
                         isDefault = rawModel.optBoolean("isDefault", false), isLegacy = rawModel.optBoolean("isLegacy", false),
                         subtitle = rawModel.optNonNullString("subProvider").trim().ifEmpty { null }, isUnavailable = block != null,
                         defaultEffort = desc.defaultEffortLabel(), details = ComposerModelDetails(desc.traits(), block),
-                        providerDriver = driver, providerAccentColor = look.accent, providerAccountLabel = accountLabel,
+                        providerDriver = driver, providerAccountLabel = accountLabel,
                         providerMaskedEmail = maskedEmail, providerHasSiblings = look.hasSiblings,
                     ))
                 }
@@ -132,9 +132,11 @@ internal class LiveGoatCoreClientUsageAndCatalog(
             if (limitGroups.none { it.id == "$targetEnv:$instId" }) limitGroups.add(parseLimitGroup(targetEnv, kind, kind.label, instId, usageObj, nowMs))
         }
         synchronized(lock) {
+            // The colours are read under the lock, so one picked while the frame was parsed is not lost.
+            val coloured = withAccents(modelOptions, seeds)
             for (env in if (wireTargetEnv != targetEnv) listOf(targetEnv, wireTargetEnv) else listOf(targetEnv)) {
                 instanceByEnvAndModel[env] = instanceMap; instancesByEnvAndModel[env] = instancesMap
-                descriptorsByEnv[env] = descriptorMap; modelsByEnv[env] = modelOptions
+                descriptorsByEnv[env] = descriptorMap; modelsByEnv[env] = coloured
                 accountSeedsByEnv[env] = seeds
             }
             configuredWidgetProvidersByEnv[targetEnv] = configuredProviders
@@ -157,14 +159,17 @@ internal class LiveGoatCoreClientUsageAndCatalog(
         accounts.seeds.map { seed -> seed.copy(pickedAccent = accounts.pickEnvironmentId?.let { accentPreferences.get(it, seed.instanceId) }) },
     )
 
+    private fun withAccents(models: List<ComposerModelOption>, accounts: AccountSeeds): List<ComposerModelOption> {
+        val looks = accountLooks(accounts)
+        return models.map { option -> looks[option.providerInstanceId]?.let { option.copy(providerAccentColor = it.accent) } ?: option }
+    }
+
     /** Colours the models of [environmentId] again after a pick on this phone; answers the environments whose lists changed. */
     fun recolorAccounts(environmentId: String): Set<String> {
         providerAccountsStore.recolor(environmentId)
         val changed = synchronized(lock) {
             accountSeedsByEnv.filterValues { it.pickEnvironmentId == environmentId }.mapNotNull { (env, accounts) ->
-                val looks = accountLooks(accounts)
-                val before = modelsByEnv[env] ?: return@mapNotNull null
-                modelsByEnv[env] = before.map { option -> looks[option.providerInstanceId]?.let { option.copy(providerAccentColor = it.accent) } ?: option }
+                modelsByEnv[env] = withAccents(modelsByEnv[env] ?: return@mapNotNull null, accounts)
                 env
             }.toSet()
         }

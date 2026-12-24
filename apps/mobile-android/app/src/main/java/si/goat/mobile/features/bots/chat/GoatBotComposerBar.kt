@@ -458,6 +458,7 @@ private fun GoatBotComposerBarContent(
                                 selection = activeSelection,
                                 model = modelOption,
                                 onClick = { if (hasModelPicker && canSend) viewModel.openModelPicker() },
+                                modifier = Modifier.weight(1f, fill = false),
                             )
                         } else {
                             ComposerCompactModelTrigger(
@@ -465,6 +466,7 @@ private fun GoatBotComposerBarContent(
                                 model = modelOption,
                                 enabled = hasModelPicker && canSend,
                                 onClick = viewModel::openModelPicker,
+                                modifier = Modifier.weight(1f, fill = false),
                             )
                         }
                     }

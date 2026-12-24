@@ -999,12 +999,15 @@ enum class GoatProviderKind(val displayName: String) {
         }
 
         /**
-         * The mark of one provider instance. A known [driver] decides alone, so a Codex account named "work" is Codex; only
-         * without one do the instance id, the name and the model count, in that order.
+         * The mark of one provider instance. A [driver] with a mark decides alone, so a Codex account named "work" is Codex.
+         * Without one the instance id, the name and the model count, in that order. A registry agent can be any program, so
+         * its id and name may say which ("Gemini CLI"); its model does not.
          */
         fun resolveInstance(driver: String?, instanceId: String?, label: String? = null, modelId: String? = null): GoatProviderKind {
-            if (!driver.isNullOrBlank()) return resolveSingle(driver)
-            return sequenceOf(instanceId, label, modelId).map(::resolveSingle).firstOrNull { it != GENERIC } ?: GENERIC
+            val own = resolveSingle(driver)
+            if (own != GENERIC && own != ACP) return own
+            val hints = if (own == ACP) sequenceOf(instanceId, label) else sequenceOf(instanceId, label, modelId)
+            return hints.map(::resolveSingle).firstOrNull { it != GENERIC && it != ACP } ?: own
         }
 
         private fun resolveSingle(raw: String?): GoatProviderKind {

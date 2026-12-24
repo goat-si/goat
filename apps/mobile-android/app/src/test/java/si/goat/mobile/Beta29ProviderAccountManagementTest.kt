@@ -162,6 +162,35 @@ class Beta29ProviderAccountManagementTest {
     }
 
     @Test
+    fun aSecondAddBeforeTheFirstIsListedGetsItsOwnId() = runTest {
+        val host = Host(this)
+        host.accounts.openAdd("env-1", "Mac", "codex")
+        assertNull("no list yet, so no free id is known", host.accounts.uiState.value.editor)
+        host.list(entry("codex", "codex"))
+        runCurrent()
+        for (name in listOf("Work", "Lab")) {
+            host.accounts.openAdd("env-1", "Mac", "codex")
+            host.accounts.changeName(name)
+            host.accounts.save()
+            runCurrent()
+        }
+        assertEquals(listOf("codex-2" to "Work", "codex-3" to "Lab"), host.sent("set_provider_instance").map { it.getString("instanceId") to it.getString("displayName") })
+    }
+
+    @Test
+    fun aNewAccountDoesNotInheritTheColourOfARemovedOneWithItsId() = runTest {
+        val host = Host(this)
+        host.client.pickAccent("env-1", "codex-2", PROVIDER_ACCOUNT_COLORS[5])
+        host.list(entry("codex", "codex"))
+        runCurrent()
+        host.accounts.openAdd("env-1", "Mac", "codex")
+        host.accounts.changeName("Work")
+        host.accounts.save()
+        runCurrent()
+        assertNull(host.client.pickedAccent("env-1", "codex-2"))
+    }
+
+    @Test
     fun anAccountThatIsNeverListedLeavesAMessageInsteadOfWaitingForever() = runTest {
         val host = Host(this)
         host.list(entry("grok", "grok"))

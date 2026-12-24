@@ -34,8 +34,8 @@ internal val ProviderAccountRecord.isAccountRemovable: Boolean
     get() = isAccountEditable && !isDefaultProviderInstance(driver, instanceId)
 
 /** `codex-2`, `codex-3`, …: the first free one. Case is ignored, as the computer refuses ids that differ only in case. */
-internal fun nextProviderInstanceId(records: List<ProviderAccountRecord>, driver: String): String {
-    val taken = records.mapTo(HashSet()) { it.instanceId.lowercase(Locale.US) }
+internal fun nextProviderInstanceId(records: List<ProviderAccountRecord>, driver: String, requested: Set<String> = emptySet()): String {
+    val taken = (records.map { it.instanceId } + requested).mapTo(HashSet()) { it.lowercase(Locale.US) }
     return generateSequence(2) { it + 1 }.map { "$driver-$it" }.first { it.lowercase(Locale.US) !in taken }
 }
 
@@ -71,12 +71,15 @@ class ProviderAccountsController internal constructor(
     private val _uiState = MutableStateFlow(ProviderAccountsUiState())
     val uiState: StateFlow<ProviderAccountsUiState> = _uiState.asStateFlow()
 
+    /** Ids asked for, per computer, until they are listed: the next account must not get one, or it would rename the first. */
+    private val requestedIds = HashMap<String, MutableSet<String>>()
+
     private fun records(environmentId: String) = client.environments.value[environmentId]?.providers.orEmpty()
 
     private fun manageable(environmentId: String) = client.environments.value[environmentId]?.canManageProviders == true
 
     fun openAdd(environmentId: String, environmentLabel: String, driver: String) {
-        if (driver !in SEPARATE_ACCOUNT_DRIVERS || !manageable(environmentId)) return
+        if (driver !in SEPARATE_ACCOUNT_DRIVERS || !manageable(environmentId) || records(environmentId).none { it.driver == driver }) return
         _uiState.update { it.copy(editor = ProviderAccountEditor(environmentId, environmentLabel, driver)) }
     }
 
@@ -125,14 +128,21 @@ class ProviderAccountsController internal constructor(
     private suspend fun add(editor: ProviderAccountEditor, name: String) {
         val environmentId = editor.environmentId
         val listed = records(environmentId)
+        // Without the list, a free id cannot be told from one in use.
+        if (listed.none { it.driver == editor.driver }) return fail(LiveProviderAuthClient.MSG_PROVIDER_UNAVAILABLE)
+        val requested = requestedIds.getOrPut(environmentId) { HashSet() }
+        requested.removeAll { id -> listed.any { it.instanceId.equals(id, ignoreCase = true) } }
         val id = editor.asked?.takeIf { asked -> listed.none { it.instanceId.equals(asked.instanceId, true) } || adopted(environmentId, asked) != null }?.instanceId
-            ?: nextProviderInstanceId(listed, editor.driver)
+            ?: nextProviderInstanceId(listed, editor.driver, requested)
+        requested += id
         val write = ProviderInstanceWrite(id, editor.driver, enabled = true, displayName = name)
         _uiState.update { it.copy(editor = it.editor?.copy(asked = write)) }
         val result = client.setProviderInstance(environmentId, write)
         // The answer can be lost after the computer took the account; then it is on the list.
         if (result is CoreValueResult.Failure && adopted(environmentId, write) == null) return fail(result.message)
-        editor.accent?.let { client.pickAccent(environmentId, id, it) }
+        // Also without a colour: an account that had this id before may have left one, or an error on its row.
+        client.pickAccent(environmentId, id, editor.accent)
+        auth.clearAccountError(environmentId, id)
         _uiState.update { it.copy(editor = null) }
         val ready = withTimeoutOrNull(SIGN_IN_WAIT_MS) {
             client.environments.mapNotNull { environments ->

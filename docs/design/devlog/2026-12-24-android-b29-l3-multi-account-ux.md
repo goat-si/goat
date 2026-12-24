@@ -30,11 +30,17 @@ The origin thread decided on 2026-12-24 to leave the host policy alone. Everythi
 - **Automatic colours** start at a hash of the id and take the next free one of eight, so accounts of a driver differ up to eight extra accounts.
 - **A sibling's name is never borrowed.** `ComposerModelOption.resolve` can answer with the same model of another account. `accountIn` then shows no
   account name or dot.
+- **A bot keeps its account.** Changing only the effort could save a bot to `codex-2` when `codex` no longer listed its model. A chosen account is now
+  replaced only when the one account with the model belongs to another provider, which is a stale id after a switch.
 - **Adding.** The id stays with the dialog, so a retry after a lost answer writes the same account. An id that somebody else took is left alone. Then the
   app waits up to 15 seconds for the account to be listed and starts its sign-in.
 - **Cancelling the sign-in keeps the new account.** The desktop app deletes it. On the phone it stays in the list with its own Remove.
 - **Editing** sends the current on/off state, because the computer replaces it. A new colour alone sends nothing.
 - **Addresses** are masked when the frame is read, also inside account labels. The reveal in Settings stays.
+
+## Not covered
+- The thread list and the agents sheet draw the mark from the account id alone. A thread on an account named "work" still shows the generic mark
+  there. Thread cards do not carry the driver, so this needs the driver passed to those rows.
 
 ## Text that needs translation
 String resources belong to AND-B29-L2, so these show in English until they are added. The first eight also need an entry in the Settings text catalog.
@@ -49,13 +55,16 @@ String resources belong to AND-B29-L2, so these show in English until they are a
 - `Use account %1$s` (screen reader label, `ModelPickerAccounts.kt`)
 
 ## Checks
-- `:app:testPreviewDebugUnitTest` on JDK 17: tests 5073 skipped 20 failures 0 errors 0.
-- `Beta29MultiAccountTest` (14) and `Beta29ProviderAccountManagementTest` (12). With six behaviours broken on purpose (driver first, borrowed account,
-  tab key, on/off state, first account, capability) 9 of the 26 failed.
+- `:app:testPreviewDebugUnitTest` on JDK 17: tests 5077 skipped 20 failures 0 errors 0.
+- `Beta29MultiAccountTest` (16) and `Beta29ProviderAccountManagementTest` (14). Before the review fixes, with six behaviours broken on purpose (driver first, borrowed account,
+  tab key, on/off state, first account, capability) 9 of the 26 tests at that point failed.
 - Headless renders of the picker, composers and Settings in Light and Dark were looked at. They showed a white ring on the selected chip, now fixed.
-- `node scripts/check-native-mobile-ratchets.ts --android` and `node scripts/check-discipline.ts`: see the review section.
+- `node scripts/check-native-mobile-ratchets.ts --android` and `node scripts/check-discipline.ts` on the commit: 0 findings.
 - NOT RUN: a phone or emulator, a real paired computer, TalkBack, the dev and production variants.
 - NOT RUN: add, edit and remove against a real computer. None accepts these frames from a phone. They ran against a fake bridge.
 
 ## Review
 Plan audit (two rounds): four High findings on stale colours, a borrowed account, the on/off state and repeated adds, all settled before the build.
+
+Code review round 1 (Opus 5.6, high): no P0, one P1, three P2, four P3. All are fixed with tests except one half of a P3: a picked colour is
+cleared when an account is added or removed on this phone, not when an id is missing from a list, because one short list would then lose the colour.

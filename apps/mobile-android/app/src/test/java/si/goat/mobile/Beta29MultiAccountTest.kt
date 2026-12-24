@@ -2,11 +2,19 @@ package si.goat.mobile
 
 import android.app.Application
 import android.content.Context
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
@@ -23,15 +31,23 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.designsystem.components.GoatComposerCapsule
 import si.goat.mobile.designsystem.components.GoatProviderKind
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.bots.BotTargetRoute
+import si.goat.mobile.features.bots.LiveGoatBotModelSelection
+import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.PROVIDER_ACCOUNT_COLORS
 import si.goat.mobile.features.threads.accountIn
+import si.goat.mobile.features.threads.accountOf
+import si.goat.mobile.features.threads.detail.ThreadUiState
+import si.goat.mobile.features.threads.detail.unavailableModel
 import si.goat.mobile.features.threads.maskProviderEmail
 import si.goat.mobile.features.threads.normalizeProviderAccent
 import si.goat.mobile.features.threads.providerInstanceDisplayName
@@ -163,7 +179,12 @@ class Beta29MultiAccountTest {
         val frames = live.runtime.frames
         val before = frames.usageAndCatalog.availableModels("env-1").of("codex-2").providerAccentColor
         assertNotNull(before)
+        val scoped = HostScopedThreadId.format("env-1", "thr-1")
+        val thread = live.observeThread(scoped)
+        fun shown() = thread.value!!.availableModels.first { it.providerInstanceId == "codex-2" }.providerAccentColor
+        assertEquals(before, shown())
         frames.pickProviderAccent("env-1", "codex-2", "#123456")
+        assertEquals("#123456", shown())
         assertEquals("#123456", frames.usageAndCatalog.availableModels("env-1").of("codex-2").providerAccentColor)
         assertEquals("#123456", frames.usageAndCatalog.providerAccountsStore.entries("env-1")!!.first { it.instanceId == "codex-2" }.accentColor)
         frames.pickProviderAccent("env-1", "codex-2", null)
@@ -176,6 +197,9 @@ class Beta29MultiAccountTest {
     fun theDriverDecidesTheGlyph() {
         assertEquals(GoatProviderKind.CODEX, GoatProviderKind.resolveInstance("codex", "work", "work"))
         assertEquals(GoatProviderKind.CLAUDE, GoatProviderKind.resolveInstance("claudeAgent", "codex-like", "My Codex", "gpt-6"))
+        assertEquals("a registry agent is named by its name", GoatProviderKind.GEMINI, GoatProviderKind.resolveInstance("acpRegistry", "acpRegistry_1", "Gemini CLI"))
+        assertEquals("but not by its model", GoatProviderKind.ACP, GoatProviderKind.resolveInstance("acpRegistry", "acpRegistry_kiro", "Kiro", "gpt-6"))
+        assertEquals("a driver this app does not know", GoatProviderKind.CLAUDE, GoatProviderKind.resolveInstance("newDriver", "work", "Claude work"))
         assertEquals("without a driver the instance id counts", GoatProviderKind.GROK, GoatProviderKind.resolveInstance(null, "grok-2", "work"))
         assertEquals("then the name", GoatProviderKind.CLAUDE, GoatProviderKind.resolveInstance(null, "work", "Claude work"))
         assertEquals("then the model", GoatProviderKind.CODEX, GoatProviderKind.resolveInstance(null, "work", "work", "gpt-6.3-astra"))
@@ -213,6 +237,59 @@ class Beta29MultiAccountTest {
         assertNull(lent.accountIn(selection))
         assertEquals("codex", (ModelPickerState.open(selection).openModelList().activeTab(models) as ModelPickerProviderTab.Provider).key)
         assertNotNull(lent.accountIn(select(lent)))
+        assertEquals("the chosen account's own name", "Codex", models.accountOf(selection)?.provider)
+        val gone = models.filterNot { it.providerInstanceId == "codex" }.map { it.copy(isUnavailable = true) }
+        assertNull("nor when it lists nothing at all", gone.accountOf(selection))
+        assertNull("the sibling is signed out, the chosen account is not", unavailableModel(ThreadUiState(availableModels = gone, composerSelection = selection)))
+    }
+
+    @Test
+    fun aBotModelChangeIsNeverSavedToAnotherAccount() = runTest {
+        val bridge = FakeNativeClientBridge()
+        val live = LiveGoatCoreClient(penChannel = PenChannel.RELEASE, bridge = bridge, ioDispatcher = UnconfinedTestDispatcher(testScheduler), alertContext = context)
+        val list = frame(provider("codex", "codex", "Codex", models = listOf("gpt-6-luna")), provider("codex-2", "codex", "Work"))
+        bridge.emitInboundFrame("env-1", "sock-1", """{"type":"phone_hello","environmentId":"env-1","label":"Mac","hello":{"capabilities":[]}}""")
+        bridge.emitInboundFrame("env-1", "sock-1", list.toString())
+        runCurrent()
+        val models = live.runtime.frames.usageAndCatalog.availableModels("env-1")
+        suspend fun change(account: String) = LiveGoatBotModelSelection.performSelectModel(
+            selection = ComposerSelection(modelId = "gpt-6.3-astra", modelLabel = "Astra", effort = "High", providerInstanceId = account),
+            route = BotTargetRoute("env-1", targetNodeId = null, isRemoteHub = false, expectedPoolOwner = null, hostStatus = null),
+            profile = null, botKey = "bot-1", rawTid = "thr-1", isPrimarySessionThread = false, available = models, runtime = live.runtime,
+            generationCounter = AtomicLong(), freshCid = { "c" }, onCacheRemoteProfile = {}, onSetOverride = {}, onClearOverrideIfGeneration = {},
+            onSetDeferred = {}, pendingOverride = null, relayedModeRefusal = { "" }, buildResult = { error("not needed") },
+        )
+        val refused = change("codex")
+        assertTrue(refused.toString(), refused is M4CResult.Failure)
+        assertTrue("nothing goes out for the sibling", bridge.sentRpcs.none { it.method == "change_thread" })
+        runCatching { change("codex-2") }
+        assertEquals("codex-2", JSONObject(bridge.sentRpcs.single { it.method == "change_thread" }.paramsJson).getJSONObject("modelSelection").getString("instanceId"))
+    }
+
+    @Test
+    fun aLongAccountNameLeavesRoomForTheMicrophone() {
+        val models = catalog(provider("codex", "codex", "Codex"), provider("codex-2", "codex", "A very long account name for the research team", models = listOf("gpt-6.3-astra-with-a-long-name")))
+        val long = models.of("codex-2")
+        for (expanded in listOf(true, false)) {
+            var microphone = 0
+            var density = 1f
+            val screen = Beta25TestScreen {
+                GoatNativeTheme {
+                    density = LocalDensity.current.density
+                    Box(Modifier.width(320.dp)) {
+                        GoatComposerCapsule(
+                            leading = { Box(Modifier.size(48.dp)) }, field = {}, action = { Box(Modifier.size(48.dp)) }, expanded = expanded,
+                            rail = {
+                                val chip = Modifier.weight(1f, fill = false)
+                                if (expanded) ComposerModelChip(select(long).copy(effort = "Extra High"), long, {}, chip) else ComposerCompactModelTrigger(select(long), long, true, {}, chip)
+                                Box(Modifier.size(48.dp).onGloballyPositioned { microphone = it.size.width })
+                            },
+                        )
+                    }
+                }
+            }
+            try { assertEquals("expanded=$expanded", 48, Math.round(microphone / density)) } finally { screen.close() }
+        }
     }
 
     // ---- Layer 3: what the screens show ----

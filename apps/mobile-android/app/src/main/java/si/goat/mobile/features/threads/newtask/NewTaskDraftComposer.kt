@@ -394,6 +394,7 @@ internal fun NewTaskDraftComposerBar(
                                     selection = selection,
                                     model = model,
                                     onClick = { if (!submitting) onOpenModelPicker() },
+                                    modifier = Modifier.weight(1f, fill = false),
                                 )
                             } else {
                                 ComposerCompactModelTrigger(
@@ -401,6 +402,7 @@ internal fun NewTaskDraftComposerBar(
                                     model = model,
                                     enabled = !submitting,
                                     onClick = onOpenModelPicker,
+                                    modifier = Modifier.weight(1f, fill = false),
                                 )
                             }
                         }
