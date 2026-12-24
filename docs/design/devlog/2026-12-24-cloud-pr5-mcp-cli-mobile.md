@@ -72,6 +72,8 @@ The generator also rewrites its marked regions in the Antigravity, Claude and Pi
 11. **Native apps.** A Cloud agents page in Settings lists sessions and opens one with its actions. The entry shows only for a connected machine that sends
     `cloudAgents: true`. Actions that cost money ask first. Swift and Kotlin hold only layout, words and transport. The JVM stand-in of Android is held to the
     same golden file as Rust.
+    As built: the stand-in answers nothing, so a build without the Rust library offers no cloud agents. The page tests of both platforms take the core's
+    answers from the golden file instead.
 12. **Not in this change.** A tool to message a session, runs started elsewhere, completion webhooks, starting a session from a phone, and any web file.
 
 ## Tests
@@ -121,8 +123,35 @@ where they differ.
 | P2-12 long lists | The tool returns 20 sessions by default and shortens messages in a list |
 | P2-13 panics | `catch_unwind` around each call, answered as an error envelope |
 
-More tests from the audit: each refusal followed by a retry with the same key, answers of every kind instead of one fixed answer, and each offered
-action accepted by the real `CloudRuntimeDispatch` with a scripted driver.
+More tests from the audit: each refusal followed by a retry with the same key, and answers of every kind instead of one fixed answer. No test connects the
+offered actions of the shared core to the real `CloudRuntimeDispatch`. The host checks every action again, so a difference shows as a refusal.
+
+## Code review
+
+Round 1 (independent, `claude-opus-5-6`, `395c683f25`): NEAR-PASS, no P0, one P1, three P2, four P3. All accepted and fixed.
+
+| Finding | Resolution |
+|---|---|
+| P1 after an unknown outcome a phone sends the same id forever, and the host only repeats "unknown" | The shared core tells refused, unknown and lost apart. See round 2 for the final rule |
+| P2 a refusal before the id is looked up released the id of an unanswered try | The core lists the refusals that say a step did not happen, and takes the outcome of the earlier try. A code it does not know is never one of them |
+| P2 iOS could read a typed limit without the old one | The limit comes from the prompt the person agreed to |
+| P2 unanswered steps were lost when a page closed, and Android showed old sessions | Unanswered steps are kept per computer for the life of the app. The page loads each time it opens and after a reconnect |
+| P3 the iOS row did not follow the machine's status | It observes the flag |
+| P3 the approval card could cut off the cost limit | Cost limit and machine size come first. Repositories show as host and path |
+| P3 "Show more" counted a session twice | Both platforms count the merged list |
+| P3 this file was out of date | Corrected |
+
+Round 2 (same reviewer, `684f15d590`): NEAR-PASS, nothing blocking, two P2, three P3. All fixed in the next commits, which no further round reviewed.
+
+| Finding | Resolution |
+|---|---|
+| P2 a held id could show an old success as a new one | After a held step succeeds, the phone refreshes the session and shows that |
+| P2 the card did not name a repository given as an SSH address | It uses the runtime's own reader of addresses |
+| P3 iOS kept an open page as it was after an ordinary reconnect | It loads again |
+| P3 one settling rule for every step | A step that can cost money keeps its id until a good refresh at least 45 seconds after it was sent. A stop, a sleep and the end of keep-awake take a new id after a recorded unknown outcome, because doing them twice costs nothing |
+| P3 an agent's value could look like a cost limit on the card | Only letters, digits and the marks of ids and addresses stay |
+
+Known limit: unanswered steps live in memory. After the app restarts, a second wake of the same session can be sent while the first still takes effect.
 
 ## Verification proofs
 
