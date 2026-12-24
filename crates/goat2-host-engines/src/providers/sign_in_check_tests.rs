@@ -1153,3 +1153,7 @@ async fn a_sign_out_during_a_check_wins() {
     assert_eq!(f.flow("work").flow_id, next.flow_id);
     assert_eq!(f.logouts(), ["work"], "signed out once");
 }
+
+#[cfg(unix)]
+#[path = "install_admission_tests.rs"]
+mod install_admission;
