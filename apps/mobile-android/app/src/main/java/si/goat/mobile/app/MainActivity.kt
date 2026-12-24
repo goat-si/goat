@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
@@ -51,6 +53,8 @@ import si.goat.mobile.core.storage.BiometricAuthorizationResult
 import si.goat.mobile.core.i18n.AndroidSettingsAppLocaleStore
 import si.goat.mobile.designsystem.theme.applySystemBarAppearance
 import si.goat.mobile.features.notes.NotesOutboxWorkerEffect
+import si.goat.mobile.features.settings.appearance.AgentThemeReviewHost
+import si.goat.mobile.features.settings.bot.ConnectorOAuthReturns
 import si.goat.mobile.features.settings.pages.ComputerThemedApp
 import si.goat.mobile.features.usage.widget.attachAgentActivityWidgetCoordinator
 import si.goat.mobile.features.usage.widget.attachSubscriptionUsageWidgetCoordinator
@@ -61,6 +65,7 @@ import si.goat.mobile.navigation.GoatDeepLink
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatShellViewModel
+import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.open
 import si.goat.mobile.features.inbox.InboxBiometricAuthorizer
@@ -118,6 +123,7 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
+        si.goat.mobile.features.secrets.SecretIntakeHosts.attach()
         VoiceAudioPermissionHost.setApplicationContext(applicationContext)
         voicePermissionHostHandle = VoiceAudioPermissionHost.registerActivityRequester {
             requestRecordAudioPermission()
@@ -158,7 +164,7 @@ class MainActivity : FragmentActivity() {
         // RN opens the launch link once per process (App.tsx:231-257, getInitialURL), not again on recreation.
         if (!shell.launchLinkTaken) {
             shell.launchLinkTaken = true
-            deliverLink(intent)
+            if (!isRepeatedShare(intent, restored = savedInstanceState != null)) deliverLink(intent)
         }
         setContent {
             if (demoClient == null) si.goat.mobile.core.push.RequestPairedPhonePermission(client)
@@ -184,8 +190,10 @@ class MainActivity : FragmentActivity() {
                             biometricAuthorizer = biometricAuthorizer,
                             navigation = shell.navigation,
                         )
+                        // Asks about a look an agent just applied, on whatever screen is open.
+                        AgentThemeReviewHost(client, Modifier.align(Alignment.TopCenter))
                         // One live call for the whole app, above the navigation host, so leaving a thread keeps it.
-                        LiveVoiceCallHost()
+                        LiveVoiceCallHost(onOpenThread = ::openThreadFromCall)
                     }
                 }
             }
@@ -357,6 +365,7 @@ class MainActivity : FragmentActivity() {
             ?: return
         if (action != Intent.ACTION_VIEW && action != Intent.ACTION_MAIN && action != null) return
         val normalized = resolveIncomingDeepLinkUrl(rawUrl) ?: return
+        if (ConnectorOAuthReturns.offer(normalized)) return
         if (MobileOAuthContract.isOAuthCallbackUrl(normalized)) {
             val oauthClient = activeCoreClient as? OAuthCallbackClient ?: return
             lifecycleScope.launch { oauthClient.handleOAuthCallback(normalized) }
@@ -365,10 +374,24 @@ class MainActivity : FragmentActivity() {
         shell.navigation.deliverLink(normalized)
     }
 
+    /** A live call's own computer names the thread, whichever machine the lists show. */
+    private fun openThreadFromCall(environmentId: String, threadId: String): Boolean =
+        navigator.selectDetail(GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef(environmentId, threadId))))
+
     internal fun applyDeepLinkToShell(link: GoatDeepLink): Boolean = navigator.open(link)
 
-    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: android.content.res.Configuration) {
+    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
         super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
+        applyOrientation()
+    }
+
+    /**
+     * The manifest keeps this activity through rotation, folding, resizing, dark mode and text size, as RN does, so typed
+     * text stays. Compose reads the new configuration itself. Only a new smallest width can change the orientation rule.
+     */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyLegacyLocaleDefault(this)
         applyOrientation()
     }
 
@@ -380,6 +403,12 @@ class MainActivity : FragmentActivity() {
     companion object {
         private const val REQUEST_CODE_RECORD_AUDIO: Int = 0x60A7
 
+        /** An activity Android restores, or opens from Recents, still has the share it was started with. That share is on disk. */
+        internal fun isRepeatedShare(intent: Intent?, restored: Boolean): Boolean {
+            if (intent?.action != Intent.ACTION_SEND && intent?.action != Intent.ACTION_SEND_MULTIPLE) return false
+            return restored || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        }
+
         /**
          * Applies the stored per-app locale below Android 13 (`S10-07`). On API 33+,
          * `LocaleManager` handles per-app locales at the OS level and [base] is returned unchanged.
@@ -388,18 +417,27 @@ class MainActivity : FragmentActivity() {
             base: Context,
             sdkInt: Int = Build.VERSION.SDK_INT,
         ): Context {
-            if (sdkInt >= Build.VERSION_CODES.TIRAMISU) return base
+            val locale = applyLegacyLocaleDefault(base, sdkInt) ?: return base
+            // Only the language: a copy of the whole configuration would keep the size, dark mode and text size of now.
+            val config = Configuration()
+            config.fontScale = 0f // Unset. The default is 1, which would override the person's text size.
+            config.setLocale(locale)
+            return base.createConfigurationContext(config)
+        }
+
+        /**
+         * Makes the stored language the default of dates and numbers below Android 13, and returns it. Android puts the
+         * phone's language back with every configuration change, so the app and the activity both call this again then.
+         */
+        internal fun applyLegacyLocaleDefault(base: Context, sdkInt: Int = Build.VERSION.SDK_INT): Locale? {
+            if (sdkInt >= Build.VERSION_CODES.TIRAMISU) return null
             val storedCode = runCatching {
                 base.getSharedPreferences(AndroidSettingsAppLocaleStore.PREFS_NAME, Context.MODE_PRIVATE)
                     .getString(AndroidSettingsAppLocaleStore.KEY_LOCALE, null)
                     ?.trim()
                     ?.takeIf { it.isNotEmpty() && !it.equals("system", ignoreCase = true) }
-            }.getOrNull() ?: return base
-            val locale = Locale.forLanguageTag(storedCode)
-            Locale.setDefault(locale)
-            val config = Configuration(base.resources.configuration)
-            config.setLocale(locale)
-            return base.createConfigurationContext(config)
+            }.getOrNull() ?: return null
+            return Locale.forLanguageTag(storedCode).also(Locale::setDefault)
         }
 
         internal fun createInboxBiometricAuthorizer(

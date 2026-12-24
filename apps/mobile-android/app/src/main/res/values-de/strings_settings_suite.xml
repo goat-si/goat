@@ -59,7 +59,7 @@
     <string name="settings_suite_route_source_control">Versionskontrolle</string>
     <string name="settings_suite_route_agent_behavior">Agentenverhalten</string>
     <string name="settings_suite_route_maintenance">Wartung</string>
-    <string name="settings_suite_route_about">Über GOAT 2</string>
+    <string name="settings_suite_route_about">Über GOAT2</string>
     <string name="settings_suite_route_client_storage">Speicher auf diesem Gerät</string>
     <string name="settings_suite_route_open_source_licenses">Open-Source-Lizenzen</string>
     <string name="settings_suite_route_legal">Rechtliches</string>
@@ -86,7 +86,7 @@
     <string name="settings_suite_account_unbinding_mesh">Mesh wird getrennt…</string>
     <string name="settings_suite_account_delete_subtitle">Löscht Ihr GOAT-Cloud-Konto, den Relay-Zugriff und alle Bindungen dauerhaft.</string>
     <string name="settings_suite_account_no_machine_title">Kein gekoppelter Rechner verbunden</string>
-    <string name="settings_suite_account_no_machine_detail">Koppeln Sie zuerst einen GOAT-2-Computer, um Ihr Konto anzuzeigen, die Mesh-Bindung zu verwalten oder Ihr Konto zu löschen.</string>
+    <string name="settings_suite_account_no_machine_detail">Koppeln Sie zuerst einen GOAT-2-Computer, um Ihr Konto anzuzeigen oder die Mesh-Bindung zu verwalten. Ihr Konto können Sie auch ohne Computer löschen.</string>
     <string name="settings_suite_account_pair_machine">Gerät koppeln</string>
     <string name="settings_suite_account_checking">Kontostatus wird geprüft…</string>
     <string name="settings_suite_account_load_error">Kontostatus konnte nicht geladen werden.</string>

@@ -57,6 +57,9 @@ struct PairingScanCard: View {
     @Environment(\.locale) private var locale
     @Bindable var viewModel: PairingViewModel
     let onOpenSettings: () -> Void
+    /// Where the card is, without the paste button below it.
+    var onPlace: (PairingGuideFace.Place) -> Void = { _ in }
+    @Environment(\.dynamicTypeSize) private var textSize
     @State private var torchOn = false
 
     private static let reticleSize: CGFloat = 148
@@ -68,8 +71,8 @@ struct PairingScanCard: View {
             if !viewModel.cameraAvailable {
                 noticeCard(
                     symbol: "qrcode.viewfinder",
-                    title: "Camera unavailable on this device",
-                    message: "Paste a pairing link copied from GOAT Desktop, or enter it manually below.",
+                    title: localized("Camera unavailable on this device"),
+                    message: localized("Paste a pairing link copied from GOAT Desktop, or enter it manually below."),
                     showsOpenSettings: false,
                     pastePrimary: true
                 )
@@ -77,10 +80,10 @@ struct PairingScanCard: View {
                 let restricted = viewModel.cameraPermission == .restricted
                 noticeCard(
                     symbol: "exclamationmark.circle",
-                    title: restricted ? "Camera access is restricted" : "Camera access is turned off",
+                    title: restricted ? localized("Camera access is restricted") : localized("Camera access is turned off"),
                     message: restricted
-                        ? "Camera access is restricted by device policy. Paste a pairing link copied from GOAT Desktop instead."
-                        : "Enable camera access in Settings to scan QR codes, or paste a pairing link instead.",
+                        ? localized("Camera access is restricted by device policy. Paste a pairing link copied from GOAT Desktop instead.")
+                        : localized("Enable camera access in Settings to scan QR codes, or paste a pairing link instead."),
                     showsOpenSettings: !restricted,
                     pastePrimary: restricted
                 )
@@ -88,6 +91,8 @@ struct PairingScanCard: View {
                 VStack(alignment: .leading, spacing: 12) {
                     if viewModel.isCameraActive {
                         liveCamera
+                            // Where the card is without the camera, so a scan that starts or ends changes nothing above it.
+                            .background(alignment: .top) { tapToScan.fixedSize(horizontal: false, vertical: true).hidden() }
                     } else {
                         tapToScan
                         pasteButton(tone: .secondary)
@@ -105,9 +110,11 @@ struct PairingScanCard: View {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
+    private func localized(_ english: GoatL10nSourceText) -> String { GoatL10n.sourceText(english, locale: effectiveLocale) }
+
     private var pasteTitle: String {
         viewModel.pastingClipboard
-            ? "Reading clipboard…"
+            ? localized("Reading clipboard…")
             : GoatL10n.string(.pairingPasteLink, locale: effectiveLocale)
     }
 
@@ -150,13 +157,14 @@ struct PairingScanCard: View {
                     )
                 }
                 pasteButton(tone: pastePrimary ? .primary : .secondary)
-                PairingPillButton(title: "Enter link manually", systemImage: "keyboard", isDisabled: viewModel.actionsDisabled) {
+                PairingPillButton(title: localized("Enter link manually"), systemImage: "keyboard", isDisabled: viewModel.actionsDisabled) {
                     viewModel.enterManual()
                 }
             }
         }
         .modifier(PairingCardBackground())
         .accessibilityElement(children: .contain)
+        .modifier(PairingCardPlace(text: textSize, onChange: onPlace))
     }
 
     private var tapToScan: some View {
@@ -168,7 +176,7 @@ struct PairingScanCard: View {
                     Image(systemName: "qrcode.viewfinder")
                         .font(.system(size: 44, weight: .light))
                         .foregroundStyle(palette.iconMuted.color)
-                    Text("Tap to scan")
+                    Text(localized("Tap to scan"))
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(palette.foreground.color.opacity(0.8))
                 }
@@ -189,8 +197,9 @@ struct PairingScanCard: View {
         }
         .buttonStyle(.plain)
         .disabled(viewModel.actionsDisabled)
+        .modifier(PairingCardPlace(text: textSize, onChange: onPlace))
         .accessibilityLabel(GoatL10n.string(.adaptiveScanQrCode, locale: effectiveLocale))
-        .accessibilityHint("Opens the camera to scan a pairing QR code from GOAT Desktop.")
+        .accessibilityHint(localized("Opens the camera to scan a pairing QR code from GOAT Desktop."))
     }
 
     private var liveCamera: some View {
@@ -205,16 +214,16 @@ struct PairingScanCard: View {
                     .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
                     .frame(width: Self.reticleSize, height: Self.reticleSize)
                     .padding(.top, Self.reticleTop)
-                Text("Point camera at the QR code on GOAT Desktop")
+                Text(localized("Point camera at the QR code on GOAT Desktop"))
                     .font(.subheadline)
                     .foregroundStyle(palette.foreground.color)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 16)
                 Spacer(minLength: 0)
                 PairingFlowLayout(spacing: 8, alignment: .center) {
-                    PairingPillButton(title: "Cancel scan", systemImage: "xmark") { viewModel.cancelScan() }
+                    PairingPillButton(title: localized("Cancel scan"), systemImage: "xmark") { viewModel.cancelScan() }
                     PairingPillButton(
-                        title: torchOn ? "Turn off flashlight" : "Turn on flashlight",
+                        title: torchOn ? localized("Turn off flashlight") : localized("Turn on flashlight"),
                         systemImage: torchOn ? "flashlight.off.fill" : "flashlight.on.fill"
                     ) { torchOn.toggle() }
                     pasteButton(tone: .secondary)
@@ -230,6 +239,19 @@ struct PairingScanCard: View {
             RoundedRectangle(cornerRadius: 26, style: .continuous)
                 .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
         )
+    }
+}
+
+/// Tells a new place or text size of a card, always as a pair of one layout.
+private struct PairingCardPlace: ViewModifier {
+    let text: DynamicTypeSize
+    let onChange: (PairingGuideFace.Place) -> Void
+
+    func body(content: Content) -> some View {
+        content.onGeometryChange(for: PairingGuideFace.Place.self) { [text] in
+            let frame = $0.frame(in: .named(AddEnvironmentContent.ways))
+            return .init(end: frame.maxY, width: frame.width, text: text)
+        } action: { onChange($0) }
     }
 }
 

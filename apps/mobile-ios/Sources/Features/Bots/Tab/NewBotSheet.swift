@@ -10,10 +10,11 @@ struct NewBotSheet: View {
     let onSubmit: () -> Void
 
     var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    if let unavailable = model.unavailableReason, !model.busy {
+                    if let unavailable = model.localizedUnavailableReason(locale: effectiveLocale), !model.busy {
                         Text(unavailable)
                             .font(.system(size: 13))
                             .foregroundStyle(palette.foregroundMuted.color)
@@ -26,14 +27,14 @@ struct NewBotSheet: View {
                             .foregroundStyle(palette.danger.color)
                             .accessibilityAddTraits(.isStaticText)
                     }
-                    Text("The bot gets its own conversation.")
+                    Text(BotL10n.botOwnConversation(effectiveLocale))
                         .font(.system(size: 15))
                         .foregroundStyle(palette.foregroundMuted.color)
                     machineRow
-                    Text("Name")
+                    Text(BotL10n.botName(effectiveLocale))
                         .font(.system(size: 15))
                         .foregroundStyle(palette.foreground.color)
-                    TextField("Name", text: nameBinding)
+                    TextField(BotL10n.botName(effectiveLocale), text: nameBinding)
                         .textFieldStyle(.plain)
                         .font(.system(size: 16))
                         .padding(12)
@@ -43,33 +44,34 @@ struct NewBotSheet: View {
                         .onChange(of: nameFocused) { _, focused in
                             if !focused { model.noteNameBlur() }
                         }
-                        .accessibilityLabel("Name")
-                        .accessibilityHint(model.nameMissing ? "The bot needs a name." : "")
+                        .accessibilityLabel(BotL10n.botName(effectiveLocale))
+                        .accessibilityHint(model.nameMissing ? BotL10n.botNeedsName(effectiveLocale) : "")
                     if model.nameMissing {
-                        Text("The bot needs a name.")
+                        Text(BotL10n.botNeedsName(effectiveLocale))
                             .font(.system(size: 13))
                             .foregroundStyle(palette.foregroundMuted.color)
                     }
                     avatar
+                    NewBotModelRow(model: model, locale: effectiveLocale)
                     Button {
                         model.moreOpen.toggle()
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: model.moreOpen ? "chevron.down" : "chevron.right")
                                 .font(.system(size: 12, weight: .semibold))
-                            Text("More")
+                            Text(BotL10n.moreOptions(effectiveLocale))
                                 .font(.system(size: 15))
                         }
                         .foregroundStyle(palette.foregroundMuted.color)
                         .frame(minHeight: 44)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("More")
+                    .accessibilityLabel(BotL10n.moreOptions(effectiveLocale))
                     if model.moreOpen {
-                        Text("Purpose")
+                        Text(BotL10n.purpose(effectiveLocale))
                             .font(.system(size: 15))
                             .foregroundStyle(palette.foreground.color)
-                        TextField("What should this bot help with?", text: purposeBinding, axis: .vertical)
+                        TextField(BotL10n.purposePrompt(effectiveLocale), text: purposeBinding, axis: .vertical)
                             .lineLimit(4...8)
                             .textFieldStyle(.plain)
                             .font(.system(size: 16))
@@ -77,20 +79,17 @@ struct NewBotSheet: View {
                             .frame(minHeight: 120, alignment: .topLeading)
                             .background(palette.groupedCard.color, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                             .disabled(model.busy)
-                            .accessibilityLabel("Purpose")
+                            .accessibilityLabel(BotL10n.purpose(effectiveLocale))
                     }
                 }
                 .padding(20)
             }
             .background(palette.sheet.color)
-            .navigationTitle(
-                GoatL10n.string(.botsNew, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-            )
+            .navigationTitle(GoatL10n.string(.botsNew, locale: effectiveLocale))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
                 ToolbarItem(placement: .cancellationAction) {
                     Button(GoatL10n.string(.actionCancel, locale: effectiveLocale), action: onCancel)
                         .disabled(model.busy)
@@ -104,15 +103,16 @@ struct NewBotSheet: View {
                         .accessibilityAddTraits(.isHeader)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(model.createLabel, action: onSubmit)
+                    Button(model.localizedCreateLabel(locale: effectiveLocale), action: onSubmit)
                         .disabled(!model.canSubmit)
-                        .accessibilityValue(model.unavailableReason ?? "")
+                        .accessibilityValue(model.localizedUnavailableReason(locale: effectiveLocale) ?? "")
                         .tint(palette.foreground.color)
                 }
             }
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
+        .task(id: model.machineID) { await model.loadModels() }
     }
 
     private var nameBinding: Binding<String> {
@@ -132,8 +132,7 @@ struct NewBotSheet: View {
     @ViewBuilder
     private var machineRow: some View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
-        let isKorean = GoatSupportedLocale.resolve(from: effectiveLocale) == .ko
-        if let notice = model.localizedHubBlockNotice(locale: effectiveLocale) ?? model.noTargetNotice {
+        if let notice = model.localizedNoTargetNotice(locale: effectiveLocale) {
             VStack(alignment: .leading, spacing: 8) {
                 Text(notice)
                     .font(.system(size: 14))
@@ -143,25 +142,25 @@ struct NewBotSheet: View {
                     Button {
                         model.choosingMachine.toggle()
                     } label: {
-                        Text(isKorean ? "컴퓨터 선택" : "Choose machine")
+                        Text(BotL10n.chooseMachine(effectiveLocale))
                             .font(.system(size: 15, weight: .medium))
                             .foregroundStyle(palette.foreground.color)
                             .frame(minHeight: 44, alignment: .leading)
                     }
                     .buttonStyle(.plain)
                     if model.choosingMachine {
-                        machineChoiceList(isKorean: isKorean)
+                        machineChoiceList(locale: effectiveLocale)
                     }
                 }
             }
         } else {
             HStack(spacing: 8) {
-                Text(isKorean ? "실행 위치" : "Runs on")
+                Text(BotL10n.runsOn(effectiveLocale))
                     .font(.system(size: 15))
                     .foregroundStyle(palette.foregroundMuted.color)
                 Spacer(minLength: 8)
                 if model.isHubTarget {
-                    Text(isKorean ? "허브" : "Hub")
+                    Text(BotL10n.hub(effectiveLocale))
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(palette.foregroundMuted.color)
                         .padding(.horizontal, 8)
@@ -184,13 +183,13 @@ struct NewBotSheet: View {
                 .frame(minHeight: 48)
             }
             if model.choosingMachine {
-                machineChoiceList(isKorean: isKorean)
+                machineChoiceList(locale: effectiveLocale)
             }
         }
     }
 
     @ViewBuilder
-    private func machineChoiceList(isKorean: Bool) -> some View {
+    private func machineChoiceList(locale: Locale) -> some View {
         ForEach(model.onlineMachines) { machine in
             Button {
                 model.selectMachine(machine)
@@ -200,7 +199,7 @@ struct NewBotSheet: View {
                         .font(.system(size: 15, weight: machine.id == model.machineID ? .semibold : .regular))
                         .foregroundStyle(palette.foreground.color)
                     if machine.isHub {
-                        Text(isKorean ? "허브" : "Hub")
+                        Text(BotL10n.hub(locale))
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(palette.foregroundMuted.color)
                             .padding(.horizontal, 7)
@@ -218,13 +217,32 @@ struct NewBotSheet: View {
     }
 
     private var avatar: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        return VStack(spacing: 8) {
+            if let path = model.imagePath, let look = model.look {
+                let machineID = model.machineID
+                BotPicture(path: path, size: 80) { try await look.loadPicture(machineID, $0) }
+            } else {
+                // It works while a picture is made, so no spinner is needed beside it.
+                BotDrawnFace(
+                    drawing: .preset(model.preset, colorHex: model.colorHex), size: 80, seed: model.preset.id,
+                    request: .init(state: model.isPreparingPicture ? .working : .idle, place: .sheet), isTouchable: true
+                )
+                // VoiceOver says what the working face shows.
+                .accessibilityRepresentation { if model.isPreparingPicture { ProgressView() } }
+            }
+            NewBotPictureActions(model: model, locale: effectiveLocale)
+            if model.imagePath == nil { faceChoices(effectiveLocale) }
+        }
+    }
+
+    private func faceChoices(_ effectiveLocale: Locale) -> some View {
         VStack(spacing: 8) {
-            BotPresetFace(preset: model.preset, colorHex: model.colorHex, size: 80)
             // RN Shuffle is plain foreground text (MobileBotProfileSheet.tsx:393-401), not a tinted link.
             Button {
                 model.shuffle(seed: UUID().uuidString)
             } label: {
-                Text("Shuffle")
+                Text(BotL10n.shuffle(effectiveLocale))
                     .foregroundStyle(palette.foreground.color)
                     .frame(minHeight: 44)
                     .padding(.horizontal, 12)
@@ -237,8 +255,9 @@ struct NewBotSheet: View {
                     Button {
                         model.selectShape(index)
                     } label: {
-                        BotPresetFace(preset: preset, colorHex: model.colorHex, size: 40)
+                        BotDrawnFace(drawing: .preset(preset, colorHex: model.colorHex), size: 40)
                             .frame(width: 48, height: 48)
+                            .contentShape(Rectangle())
                             .overlay(
                                 Circle().strokeBorder(
                                     index == model.shapeIndex ? palette.foreground.color : Color.clear,
@@ -248,42 +267,10 @@ struct NewBotSheet: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(model.busy)
-                    .accessibilityLabel(preset.accessibilityLabel)
+                    .accessibilityLabel(BotL10n.faceShape(preset.id, fallback: preset.accessibilityLabel, effectiveLocale))
                 }
             }
+            NewBotColorRow(model: model, locale: effectiveLocale)
         }
-    }
-}
-
-struct BotPresetFace: View {
-    @Environment(\.goatPalette) private var palette
-    let preset: BotFacePreset
-    let colorHex: String
-    let size: CGFloat
-    var eyeColor: Color? = nil
-
-    var body: some View {
-        let rgb = BotFacePresets.rgb(hex: colorHex)
-        let scale = size / 40
-        ZStack(alignment: .topLeading) {
-            BotFaceShape(svg: preset.body)
-                .fill(Color(red: rgb.red, green: rgb.green, blue: rgb.blue))
-                .frame(width: size, height: size)
-            eye(x: preset.leftEyeX, y: preset.leftEyeY, scale: scale)
-            eye(x: preset.rightEyeX, y: preset.rightEyeY, scale: scale)
-        }
-        .frame(width: size, height: size, alignment: .topLeading)
-        .accessibilityHidden(true)
-    }
-
-    private func eye(x: Double, y: Double, scale: CGFloat) -> some View {
-        let width = 3.2 * scale
-        let height = 6.6 * scale
-        let centerX = (x + 1.6) * scale
-        let centerY = (y + 3.3) * scale
-        return Capsule()
-            .fill(eyeColor ?? palette.screen.color)
-            .frame(width: width, height: height)
-            .offset(x: centerX - width / 2, y: centerY - height / 2)
     }
 }

@@ -112,6 +112,7 @@ internal object LiveGoatCoreClientCardsPolicy {
             updatedRelativeLabel = LiveGoatCoreClientProjections.formatRelativeTime(nextUpdated, nowMs),
             activeRunStartedAtMs = if (nextRunning) existing.activeRunStartedAtMs ?: eventTsMs else null,
             workingDurationLabel = if (nextRunning) existing.workingDurationLabel else null,
+            face = if (runningOverride == true) existing.face?.started() else existing.face,
         )
     }
 
@@ -152,19 +153,7 @@ internal object LiveGoatCoreClientCardsPolicy {
         current: si.goat.mobile.features.threads.ThreadDetailSnapshot?,
         nowMs: Long,
     ): si.goat.mobile.features.threads.ThreadDetailSnapshot? {
-        if (current == null) return null
-        val hasOpenBoundary = current.runBoundaries.any { it.finishedAtEpochMs == null }
-        val hasStreamingItem = current.items.any { it.isStreaming || it.id.startsWith("stream-") }
-        if (!current.isStreaming && !hasOpenBoundary && !hasStreamingItem) return current
-        return current.copy(
-            isStreaming = false,
-            runBoundaries = current.runBoundaries.map { b ->
-                if (b.finishedAtEpochMs == null) b.copy(finishedAtEpochMs = nowMs) else b
-            },
-            items = current.items
-                .filterNot { it.id.startsWith("stream-") }
-                .map { if (it.isStreaming) it.copy(isStreaming = false) else it },
-        )
+        return current?.let { ThreadRunState.ended(it) { nowMs } }
     }
 
     fun dedupCardsAndMetadata(

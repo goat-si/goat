@@ -8,11 +8,13 @@ import si.goat.mobile.core.media.LiveAttachmentUpload
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
+import si.goat.mobile.features.threads.attach.COMPOSER_MAX_FILE_BYTES
+import si.goat.mobile.features.threads.detail.DurableAttachmentCopies
 import si.goat.mobile.features.usage.LiveGoatCoreClientUsageAndCatalog
 import java.io.File
 
 /**
- * Offline attachment queuing, path rebasing, and lazy reconnect upload helper for Android outbox
+ * Keeps the files of a saved message on this phone and uploads them when the outbox sends it,
  * parity with iOS `LiveGoatCoreClient+PendingOutbox.swift:153-185` (`S2-P0-1`).
  */
 internal object OutboxAttachmentUploadHelper {
@@ -26,14 +28,15 @@ internal object OutboxAttachmentUploadHelper {
 
     /**
      * Separates already-uploaded wire attachments from local picker attachments (`uriString != null`)
-     * so offline sends can persist into the Rust outbox and upload lazily once the host reconnects.
+     * so offline sends can persist into the Rust outbox and upload lazily once the host reconnects. A file another app
+     * lent is copied first: its address ends with this process.
      */
-    fun encodeOfflineAttachments(
+    suspend fun encodeOfflineAttachments(
         attachments: List<ComposerAttachment>,
     ): CoreValueResult<EncodedOfflineAttachments> {
         val uploaded = JSONArray()
         val pending = JSONArray()
-        for (att in attachments) {
+        for (att in DurableAttachmentCopies.forOutbox(attachments)) {
             val uri = att.uriString?.trim()?.takeIf { it.isNotEmpty() }
             if (uri != null) {
                 val parsedUri = runCatching { Uri.parse(uri) }.getOrNull()
@@ -45,6 +48,10 @@ internal object OutboxAttachmentUploadHelper {
                 val mime = att.mimeType?.trim().orEmpty()
                 if (name.isEmpty() || mime.isEmpty()) {
                     return CoreValueResult.Failure("Attachment is missing name or MIME type.")
+                }
+                // Trying again cannot help a file that no computer takes, so its message stays in the composer.
+                if ((att.sizeBytes ?: 0L) > COMPOSER_MAX_FILE_BYTES) {
+                    return CoreValueResult.Failure("\"$name\" is larger than 50 MB.")
                 }
                 pending.put(
                     JSONObject()
@@ -65,6 +72,14 @@ internal object OutboxAttachmentUploadHelper {
             }
         }
         return CoreValueResult.Success(EncodedOfflineAttachments(uploaded, pending))
+    }
+
+    /** The saved message has files that the computer does not have yet. */
+    fun hasPendingFiles(payloadJson: String): Boolean {
+        val parsed = runCatching { JSONObject(payloadJson) }.getOrNull() ?: return false
+        if (parsed.optString("rpcMethod", LiveGoatCoreClient.METHOD_SEND_INPUT) != LiveGoatCoreClient.METHOD_SEND_INPUT) return false
+        val files = parsed.optJSONArray(KEY_PENDING_ATTACHMENTS) ?: parsed.optJSONObject("params")?.optJSONArray(KEY_PENDING_ATTACHMENTS)
+        return files != null && files.length() > 0
     }
 
     /** Parses pending local attachments persisted inside an offline outbox payload. */
@@ -153,6 +168,10 @@ internal object OutboxAttachmentUploadHelper {
                 }
             }
         }
+        // A file is bound to the thread it goes up with, so one for another bot goes up without a thread (GoatBotTriggerEngine.kt).
+        val records = baseParams.optJSONArray("contextRecords")
+        val isRouted = records != null && (0 until records.length()).any { records.optJSONObject(it)?.optString("kind") == "bot" }
+        val uploadThreadId = if (isRouted) "" else rawThreadId
         for (att in pendingList) {
             if (!isSocketStillAttached()) {
                 return CoreValueResult.Failure("Host disconnected during attachment upload.", isUnavailable = true)
@@ -162,7 +181,7 @@ internal object OutboxAttachmentUploadHelper {
             val wire = try {
                 factory(socketId).upload(
                     environmentId = transportEnvId,
-                    threadId = rawThreadId,
+                    threadId = uploadThreadId,
                     attachment = effectiveAtt,
                     remoteMachine = remoteMachine,
                 )
@@ -189,49 +208,6 @@ internal object OutboxAttachmentUploadHelper {
             put("attachments", mergedAttachments)
         }
         return CoreValueResult.Success(readyParams)
-    }
-
-    /** Uploads attachments synchronously when the target socket is currently attached. */
-    suspend fun uploadOnlineAttachments(
-        attachments: List<ComposerAttachment>,
-        logicalEnvId: String,
-        transportEnvId: String,
-        rawThreadId: String,
-        socketId: String,
-        remoteMachine: Pair<String, String>?,
-        isSocketStillAttached: () -> Boolean,
-        uploader: ((String) -> LiveAttachmentUpload)?,
-        onAttachmentBoundToLogicalEnv: ((String, String, String, String) -> Unit)?,
-    ): CoreValueResult<JSONArray> {
-        val arr = JSONArray()
-        for (attachment in attachments) {
-            val wire = if (attachment.uriString != null) {
-                try {
-                    checkNotNull(uploader)(socketId).upload(
-                        environmentId = transportEnvId,
-                        threadId = rawThreadId,
-                        attachment = attachment,
-                        remoteMachine = remoteMachine,
-                    )
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    return CoreValueResult.Failure("Attachment upload failed. Try again.")
-                }
-            } else {
-                LiveGoatCoreClientUsageAndCatalog.encodeAttachmentWire(attachment)
-                    ?: return CoreValueResult.Failure("Attachment is missing uploaded metadata.")
-            }
-            if (!isSocketStillAttached()) {
-                return CoreValueResult.Failure("Computer changed during upload. Try again.", isUnavailable = true)
-            }
-            val uploadedId = wire.optString("id", "").trim()
-            if (uploadedId.isNotEmpty()) {
-                onAttachmentBoundToLogicalEnv?.invoke(logicalEnvId, transportEnvId, rawThreadId, uploadedId)
-            }
-            arr.put(wire)
-        }
-        return CoreValueResult.Success(arr)
     }
 
     /** Hydrates offline `pendingAttachments` onto projected [si.goat.mobile.features.threads.OutboxMessageItem]s. */

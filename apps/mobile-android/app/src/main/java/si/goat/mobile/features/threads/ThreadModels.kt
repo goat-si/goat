@@ -1,7 +1,7 @@
 package si.goat.mobile.features.threads
 
 import si.goat.mobile.core.media.TurnArtifactTarget
-import si.goat.mobile.features.threads.detail.TurnThreadCardTarget
+import si.goat.mobile.features.threads.detail.CrossThreadCall
 
 /**
  * Presentation-only models for the 120Hz thread detail feed, inline cards, composer, and outbox.
@@ -159,9 +159,22 @@ data class ComposerModelOption(
     val isUnavailable: Boolean = false,
     val subtitle: String? = null,
     val defaultEffort: String? = null,
+    val details: ComposerModelDetails = ComposerModelDetails(),
+    /** What runs this account ("codex"), whatever the account is called. It decides the provider mark. */
+    val providerDriver: String? = null,
+    /** `#rrggbb` of the account's dot, null for none ([providerAccountLooks]). */
+    val providerAccentColor: String? = null,
+    /** The plan or workspace the computer reports for the account, with addresses masked. */
+    val providerAccountLabel: String? = null,
+    val providerMaskedEmail: String? = null,
+    /** True when another enabled account has the same driver, so the account has to be named. */
+    val providerHasSiblings: Boolean = false,
 ) {
     /** Stable composite key distinguishing shared slugs like `"default"` across providers. */
     val selectionKey: String get() = "${providerInstanceId.orEmpty()}::$id"
+
+    /** One account. [provider] is only its name, which two accounts can share. */
+    val providerInstanceKey: String get() = providerInstanceId?.trim()?.ifEmpty { null } ?: provider
 
     companion object {
         /**
@@ -248,12 +261,36 @@ data class OutboxMessageItem(
     val createdRelativeLabel: String = "now",
     val intent: ThreadFeedInputIntent = ThreadFeedInputIntent.NORMAL,
     val isCreation: Boolean = false,
+    /** Queued by a child, a board or a routine. It shows as [delivery]'s card and never as something the person wrote. */
+    val isInternalDelivery: Boolean = false,
+    val delivery: ThreadFeedItem? = null,
+    /** The id this phone sent the message with; the computer logs it with the message it accepted. */
+    val clientRequestId: String? = null,
+    /** The other bot a bot-chat message was written to; it is not a message to the chat it waits in. */
+    val routedBotId: String? = null,
+    val routedBotName: String? = null,
 )
 
 data class ThreadRunBoundary(
     val runId: String,
     val startedAtEpochMs: Long? = null,
     val finishedAtEpochMs: Long? = null,
+    /** The log has not said when it ended. The phone only heard that nothing runs any more, or that another turn began. */
+    val isEndGuessed: Boolean = false,
+)
+
+/**
+ * What a `user.notified` line reports on, as newer computers write it beside the text (`UserNotified.work`). An older
+ * computer sends only the text.
+ */
+data class ThreadNotifiedWork(
+    /** `child` for a worker of the bot, `schedule` for a scheduled task. */
+    val kind: String,
+    val title: String,
+    val state: String,
+    val threadId: String? = null,
+    val runId: String? = null,
+    val taskId: String? = null,
 )
 
 data class ThreadFeedItem(
@@ -283,7 +320,17 @@ data class ThreadFeedItem(
     val isInternalDelivery: Boolean = false,
     val deliverySenderLabel: String? = null,
     val deliverySenderThreadId: String? = null,
-    val threadCardTargets: List<TurnThreadCardTarget> = emptyList(),
+    /** The sender the computer itself logged. [deliverySenderThreadId] can come from the message's words, which prove nothing. */
+    val recordedSenderThreadId: String? = null,
+    val crossThreadCall: CrossThreadCall? = null,
+    /** How a user message reached the agent; a steer splits its turn's work and shows the Steer badge. */
+    val intent: ThreadFeedInputIntent = ThreadFeedInputIntent.NORMAL,
+    /** The agent was stopped in the middle of this item. */
+    val wasInterrupted: Boolean = false,
+    /** Who wrote a `user.notified` line: `session`, `fallback`, `fixed`, `watchdog` or `proactive`. Null for every other item. */
+    val source: String? = null,
+    /** The finished work this notification is about, when the computer names it. */
+    val work: ThreadNotifiedWork? = null,
 ) {
     /** Stable composite key for 120Hz LazyColumn reuse without ID collisions across item kinds. */
     val compositeKey: String get() = "${kind.wireName}:$id"
@@ -308,6 +355,8 @@ data class ThreadDetailSnapshot(
     val pendingResends: List<si.goat.mobile.features.threads.detail.ThreadPendingResendRequest> = emptyList(),
     val canOperateThread: Boolean = true,
     val hasMoreHistory: Boolean = false,
+    /** The first line of the log that is loaded. A page without a message moves only this. Null when it is not known. */
+    val oldestSeq: Long? = null,
     /**
      * RN ThreadRouteScreen `localWorkspaceAvailable`: a remote thread, or a cloud thread whose state shows the local
      * workspace. Git controls need it (ThreadHeader.tsx:171-177). The live client fills it; demo threads are local.
@@ -319,4 +368,9 @@ data class ThreadDetailSnapshot(
     val hasLoadedHistory: Boolean = true,
     /** Non-null when `read_page` failed while uncached (distinct from offline). */
     val loadError: String? = null,
+    /** What the thread showed when its computer began the log anew. It stays until the new log says something. */
+    val outdated: ThreadOutdatedRows? = null,
 )
+
+/** The rows and turns of a log that is gone. */
+data class ThreadOutdatedRows(val itemIds: Set<String>, val runIds: Set<String>)

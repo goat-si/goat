@@ -16,8 +16,10 @@
 //! that interface.
 //!
 //! [indexes] holds the incremental child-card and follower indexes ([CardIndexes]), a port of the
-//! child-card indexes in `packages/client-runtime/src/goat2/threadRegistry.ts` kept equal by shared
+//! child-card indexes of the phone's former TypeScript runtime, held to its behaviour by
 //! golden vectors (`tests/fixtures/card-indexes.json`).
+//!
+//! [thread_window] holds the rules for opening a thread: joining a saved page with the host's, and how much to ask for.
 //!
 //! [projection] turns both, plus the caller's structural row list, into revisioned row batches for the native thread
 //! feed (`apps/mobile/modules/goat-thread-feed`): [RowProjector], one per scope.
@@ -35,6 +37,7 @@ pub mod diagnostics;
 pub mod domains;
 pub mod feed_projection;
 pub mod fleet_projector;
+pub mod inbox_requests;
 pub mod indexes;
 pub mod ingest;
 pub mod internal_delivery;
@@ -52,6 +55,7 @@ pub mod steer_order;
 pub mod stream;
 pub mod supervisor;
 pub mod thread_control;
+pub mod thread_window;
 pub mod usage_omitted;
 pub mod workspace;
 

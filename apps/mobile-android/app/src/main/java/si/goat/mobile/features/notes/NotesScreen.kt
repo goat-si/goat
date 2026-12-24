@@ -68,12 +68,16 @@ import si.goat.mobile.designsystem.theme.GoatTokens
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun NotesDestination(coreClient: GoatCoreClient) {
+fun NotesDestination(
+    coreClient: GoatCoreClient,
+    /** The computers to list, or every paired one when null. */
+    computers: Set<String>? = null,
+) {
     val navigator = LocalGoatNavigator.current
     val context = LocalContext.current
     val colors = GoatTheme.colors
     val workspace by coreClient.workspace.collectAsStateWithLifecycle()
-    val environments = workspace.hosts
+    val environments = if (computers == null) workspace.hosts else workspace.hosts.filter { it.id in computers }
     var indexState by rememberSaveable(stateSaver = NotesIndexSavedStateSaver) {
         mutableStateOf(NotesIndexSavedState())
     }
@@ -141,7 +145,7 @@ fun NotesDestination(coreClient: GoatCoreClient) {
                     EnvironmentNotesSection(
                         coreClient = coreClient,
                         environmentId = activeEnvId,
-                        hostOnline = selectedEnvironment.isOnline && !workspace.isOffline,
+                        hostOnline = selectedEnvironment.isOnline,
                         path = activePath,
                         onPathChange = { nextPath ->
                             indexState = indexState.copy(
@@ -221,6 +225,20 @@ private fun EnvironmentNotesSection(
                 feed = null
                 feedError = feedResult.message
             }
+        }
+    }
+
+    // A delivered draft leaves the outbox before the list knows its note, so the list is read again.
+    val waitingPaths = remember(outbox, environmentId) { outbox.filter { it.environmentId == environmentId }.mapTo(HashSet()) { it.path } }
+    var seenWaiting by remember(environmentId) { mutableStateOf<Set<String>>(emptySet()) }
+    LaunchedEffect(waitingPaths) {
+        val delivered = seenWaiting - waitingPaths
+        seenWaiting = waitingPaths
+        if (delivered.isEmpty()) return@LaunchedEffect
+        val read = coreClient.loadNotesFeed(environmentId)
+        if (read is CoreValueResult.Success) {
+            feed = read.value
+            feedError = null
         }
     }
 

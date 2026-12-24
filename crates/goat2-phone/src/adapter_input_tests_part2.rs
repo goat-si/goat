@@ -62,6 +62,39 @@ async fn live_transport_taints_single_event() {
 }
 
 #[tokio::test]
+async fn live_busy_taints_unless_the_sidecar_proves_nothing_was_dispatched() {
+    for (dispatched, tainted) in [(Some(false), false), (Some(true), true), (None, true)] {
+        let srv = spawn_fake_sidecar(
+            FakeCaps {
+                fg_binding: true,
+                dispatch_security_guard: true,
+                background_observe: true,
+                ..Default::default()
+            },
+            true,
+        );
+        let adapter = Goat2PhoneAdapter::with_sidecar_socket(&srv.sock);
+        adapter.observe(CommandTarget::with_epoch(DEVICE, 7)).await;
+        srv.state.live_input_busy.store(true, Ordering::SeqCst);
+        *srv.state.live_input_busy_dispatched.lock().unwrap() = dispatched;
+        let err = adapter
+            .send_live_input(DEVICE, 7, crate::LiveInputEvent::Text { text: "a".into() })
+            .await
+            .unwrap_err();
+        assert_eq!(
+            matches!(err, PhoneError::Busy { .. }),
+            !tainted,
+            "{dispatched:?}: {err:?}"
+        );
+        assert_eq!(
+            adapter.is_tainted(DEVICE).await.unwrap(),
+            tainted,
+            "{dispatched:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn live_transport_taints_first_chunk() {
     check_live_transport_taint("x".repeat(crate::chunked_typing::MAX_UTF16_CHUNK_UNITS + 1)).await;
 }

@@ -403,3 +403,24 @@ fn end_to_end_signed_manifest_to_streaming_patch_application() {
     assert_eq!(outcome.target_sha256, sha256_bytes(&target));
     assert_eq!(fs::read(&out_path).unwrap(), target);
 }
+
+/// A manifest the release tooling signed (TypeScript, both keys) passes the host's own checks.
+#[test]
+fn a_manifest_signed_by_the_release_tooling_verifies_here() {
+    let goldens: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../goat2-host-kit/src/delta_ota/testdata/g2dt-interop.json"
+    ))
+    .unwrap();
+    let text = |key: &str| goldens[key].as_str().unwrap();
+    let mut manifest: SignedDeltaManifest = serde_json::from_str(text("manifest")).unwrap();
+    let keys = [text("ed25519PublicKeyPem").as_bytes().to_vec()];
+    let trust = pq::Trust {
+        key: Some(pq::parse_public_key_pem(text("mldsa65PublicKeyPem").as_bytes()).unwrap()),
+        policy: pq::Policy::Require,
+    };
+    let origin = Url::parse(&manifest.deltas[0].url).unwrap();
+    verify_signed_delta_manifest(&manifest, &keys, &trust, &origin).unwrap();
+    manifest.serial = Some(1);
+    let error = verify_signed_delta_manifest(&manifest, &keys, &trust, &origin).unwrap_err();
+    assert!(matches!(error, DeltaError::SignatureInvalid(_)), "{error}");
+}

@@ -51,6 +51,8 @@ fn schema_file<T: JsonSchema>(files: &mut Files, name: &str) {
 /// One schema file per root in [ROOTS].
 pub fn render_json_schemas() -> Files {
     let mut files = Files::new();
+    schema_file::<CloudAgentRequest>(&mut files, "CloudAgentRequest");
+    schema_file::<CloudAgentResult>(&mut files, "CloudAgentResult");
     schema_file::<BotProfile>(&mut files, "BotProfile");
     schema_file::<BotProposal>(&mut files, "BotProposal");
     schema_file::<CardFile>(&mut files, "CardFile");
@@ -153,6 +155,11 @@ pub fn render_json_schemas() -> Files {
     schema_file::<FleetAgentWork>(&mut files, "FleetAgentWork");
     schema_file::<FleetMachine>(&mut files, "FleetMachine");
     schema_file::<FleetSnapshot>(&mut files, "FleetSnapshot");
+    schema_file::<HostAgentLoad>(&mut files, "HostAgentLoad");
+    schema_file::<HostOffloadDecision>(&mut files, "HostOffloadDecision");
+    schema_file::<HostOffloadRecommendation>(&mut files, "HostOffloadRecommendation");
+    schema_file::<ThreadOffloadPhase>(&mut files, "ThreadOffloadPhase");
+    schema_file::<ThreadOffloadResult>(&mut files, "ThreadOffloadResult");
     schema_file::<FleetRelayUsage>(&mut files, "FleetRelayUsage");
     schema_file::<FleetAlert>(&mut files, "FleetAlert");
     schema_file::<FleetSummary>(&mut files, "FleetSummary");
@@ -271,6 +278,28 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ScreenRunRequest>(&mut files, "ScreenRunRequest");
     schema_file::<ScreenRunResult>(&mut files, "ScreenRunResult");
     schema_file::<SecretRequest>(&mut files, "SecretRequest");
+    schema_file::<SecretEnvelopeMeta>(&mut files, "SecretEnvelopeMeta");
+    schema_file::<SecretIntakeOffer>(&mut files, "SecretIntakeOffer");
+    schema_file::<SealedSecretEnvelope>(&mut files, "SealedSecretEnvelope");
+    schema_file::<SecretReceiptOutcome>(&mut files, "SecretReceiptOutcome");
+    schema_file::<SecretReceipt>(&mut files, "SecretReceipt");
+    schema_file::<SecretRouteTrustKind>(&mut files, "SecretRouteTrustKind");
+    schema_file::<SecretRouteTrust>(&mut files, "SecretRouteTrust");
+    schema_file::<VaultSkipReason>(&mut files, "VaultSkipReason");
+    schema_file::<VaultChoiceSummary>(&mut files, "VaultChoiceSummary");
+    schema_file::<SecretIntakeReply>(&mut files, "SecretIntakeReply");
+    schema_file::<RemoteVaultItemKind>(&mut files, "RemoteVaultItemKind");
+    schema_file::<RemoteVaultItem>(&mut files, "RemoteVaultItem");
+    schema_file::<RemoteVaultReply>(&mut files, "RemoteVaultReply");
+    schema_file::<RemoteVaultAction>(&mut files, "RemoteVaultAction");
+    schema_file::<MachineCheckRequest>(&mut files, "MachineCheckRequest");
+    schema_file::<MachineCheckReply>(&mut files, "MachineCheckReply");
+    schema_file::<OnePasswordAccount>(&mut files, "OnePasswordAccount");
+    schema_file::<SecretProviderTestResult>(&mut files, "SecretProviderTestResult");
+    schema_file::<SecretProviderUseKind>(&mut files, "SecretProviderUseKind");
+    schema_file::<SecretProviderUse>(&mut files, "SecretProviderUse");
+    schema_file::<SecretProvidersRequest>(&mut files, "SecretProvidersRequest");
+    schema_file::<SecretProvidersReply>(&mut files, "SecretProvidersReply");
     schema_file::<SecretRequestAnswerInput>(&mut files, "SecretRequestAnswerInput");
     schema_file::<SecretRequestFailureReason>(&mut files, "SecretRequestFailureReason");
     schema_file::<McpAppRequestErrorReason>(&mut files, "McpAppRequestErrorReason");
@@ -463,6 +492,10 @@ pub fn render_json_schemas() -> Files {
     schema_file::<BotConnectorBindings>(&mut files, "BotConnectorBindings");
     schema_file::<StandingGrantRecord>(&mut files, "StandingGrantRecord");
     schema_file::<StarterCatalogEntry>(&mut files, "StarterCatalogEntry");
+    schema_file::<GoogleDisconnectPreview>(&mut files, "GoogleDisconnectPreview");
+    schema_file::<GoogleDisconnectPreviewRequest>(&mut files, "GoogleDisconnectPreviewRequest");
+    schema_file::<GoogleDisconnectPurgeRequest>(&mut files, "GoogleDisconnectPurgeRequest");
+    schema_file::<GoogleDisconnectResult>(&mut files, "GoogleDisconnectResult");
     schema_file::<ConnectorFailureHint>(&mut files, "ConnectorFailureHint");
     schema_file::<ConnectorApprovalPreview>(&mut files, "ConnectorApprovalPreview");
     schema_file::<ConnectorsSnapshot>(&mut files, "ConnectorsSnapshot");

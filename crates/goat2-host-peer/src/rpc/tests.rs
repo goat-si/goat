@@ -1,5 +1,32 @@
 //! Peer RPC wire and behavior tests.
 use super::*;
+use crate::rpc::body::envelope_device;
+
+/// An older machine refuses the whole frame for a field it does not know; any other refusal stays its own.
+#[test]
+fn only_a_bad_frame_reads_as_an_outdated_machine() {
+    let machine = |name: &str| goat2_contracts::MachineRef {
+        node_id: "node-b".into(),
+        name: name.into(),
+    };
+    let refused = |reason: &str| PeerRpcError {
+        code: ErrorCode::InvalidRequest,
+        reason: reason.into(),
+        message: "unknown field".into(),
+        retryable: false,
+    };
+    let named =
+        |name| outdated_if_bad_frame(&refused("bad_frame"), &machine(name), "detach its threads");
+    let error = named("box-b").unwrap();
+    assert_eq!(error.reason, "remote_outdated");
+    assert_eq!(
+        error.message,
+        "Update GOAT 2 on box-b to detach its threads"
+    );
+    assert!(named(" ").unwrap().message.contains("node-b"));
+    let other = refused("invalid_params");
+    assert!(outdated_if_bad_frame(&other, &machine("box-b"), "detach its threads").is_none());
+}
 
 /// C4: `brainFence` rides on the request envelope only when set (an older peer decodes it with
 /// `deny_unknown_fields`, so it is sent only to a peer advertising
@@ -454,6 +481,7 @@ fn ui_thread_commands_are_accepted_for_this_host_s_own_thread_only() {
         json!({"type":"pin_thread", "reqId":"r", "clientRequestId":"c", "threadId":"t"}),
         json!({"type":"set_thread_parent", "reqId":"r", "clientRequestId":"c", "threadId":"t", "parentThreadId":"p"}),
         json!({"type":"set_thread_parent", "reqId":"r", "clientRequestId":"c", "threadId":"t", "parentThreadId":null}),
+        json!({"type":"set_thread_parent", "reqId":"r", "clientRequestId":"c", "threadId":"t", "parentThreadId":null, "detach":true}),
         json!({"type":"get_turn_item", "reqId":"r", "clientRequestId":"c", "threadId":"t", "itemId":"it"}),
         json!({"type":"revert_checkpoint", "reqId":"r", "clientRequestId":"c", "threadId":"t", "turn": 1, "restoreFiles": true}),
         // ui_thread_control.more_commands/1.
@@ -692,15 +720,15 @@ fn remote_send_input_round_trips_all_serializable_fields_and_rejects_unknown_fie
             }]),
             workspace_strategy: Some(WorkspaceStrategy::Root { branch: None }),
             context_records: Some(vec![
-                ComposerContextRecord::Thread {
-                    mention_id: "m_thread".into(),
-                    thread_id: "thr_other".into(),
-                    title: Some("Other thread".into()),
-                    machine: Some(MachineRef {
+                ComposerContextRecord::thread(
+                    "m_thread",
+                    "thr_other",
+                    Some("Other thread"),
+                    Some(MachineRef {
                         node_id: "mbp-hub".into(),
                         name: "jun's MacBook Pro".into(),
                     }),
-                },
+                ),
                 ComposerContextRecord::Tab {
                     mention_id: "m_tab".into(),
                     tab_id: "tab_1".into(),
@@ -742,6 +770,7 @@ fn remote_send_input_round_trips_all_serializable_fields_and_rejects_unknown_fie
             PeerRpcBody::UiThreadControl {
                 frame,
                 from_phone: false,
+                device: None,
             },
         );
         let wire = serde_json::to_value(&request).expect("serialize PeerRpcRequest");
@@ -884,4 +913,53 @@ fn opencodex_child_link_is_closed_and_never_prints_its_key() {
         crate::peer::MESH_CAP_OPENCODEX_CHILD_LINK,
         "opencodex.child_link/1"
     );
+}
+
+#[test]
+fn a_sealed_frame_names_its_device_and_no_other_frame_does() {
+    let device = json!({"id":"phone", "signPub":"k".repeat(43), "proxiedHop":0});
+    let open = json!({"type":"open_secret_intake", "reqId":"r", "clientRequestId":"c", "threadId":"t",
+            "requestId":"q"});
+    let stop = json!({"type":"stop_thread", "reqId":"r", "clientRequestId":"c", "threadId":"t"});
+    let check = |frame: &serde_json::Value, device: Option<&serde_json::Value>| {
+        let mut body = json!({"op":"ui_thread_control", "frame": frame});
+        if let Some(device) = device {
+            body["device"] = device.clone();
+        }
+        let request: PeerRpcRequest =
+            serde_json::from_value(json!({"reqId":"r", "body": body})).unwrap();
+        let written = serde_json::to_value(&request).unwrap();
+        assert_eq!(written["body"].get("device").is_some(), device.is_some());
+        let PeerRpcBody::UiThreadControl { frame, device, .. } = &request.body else {
+            panic!("another operation")
+        };
+        envelope_device(frame, device.as_deref()).map(|d| d.map(|d| d.id.clone()))
+    };
+    assert_eq!(check(&open, Some(&device)), Ok(Some("phone".to_owned())));
+    assert!(check(&open, None).is_err());
+    assert_eq!(check(&stop, None), Ok(None));
+    assert!(check(&stop, Some(&device)).is_err());
+    for (field, value) in [
+        ("id", String::new()),
+        ("id", "a".repeat(65)),
+        ("id", "a b".to_owned()),
+        ("signPub", "k".repeat(44)),
+    ] {
+        let mut bad = device.clone();
+        bad[field] = json!(value);
+        assert!(check(&open, Some(&bad)).is_err(), "{field}");
+    }
+
+    for (field, value) in [
+        ("machine", json!({"nodeId":"x", "name":"x"})),
+        ("proxiedHop", json!(0)),
+    ] {
+        let mut frame = open.clone();
+        frame[field] = value;
+        let body = json!({"op":"ui_thread_control", "frame": frame, "device": device});
+        assert!(
+            serde_json::from_value::<PeerRpcRequest>(json!({"reqId":"r", "body": body})).is_err(),
+            "{field}"
+        );
+    }
 }

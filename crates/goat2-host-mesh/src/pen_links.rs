@@ -66,6 +66,7 @@ mod mux;
 mod mux_conn;
 mod peer_streams;
 mod peers;
+mod probe_wait;
 mod reconcile;
 mod relay;
 mod relay_uplink;
@@ -238,20 +239,20 @@ impl ActiveClientStreams {
             counter.count.load(Ordering::Relaxed) > 0
         })));
         if self.count.load(Ordering::Relaxed) > 0 {
-            links.notify_observer_change();
+            links.observer_arrived();
         }
     }
 
     pub fn track(self: &Arc<Self>, inner: PeerIo) -> PeerIo {
         self.count.fetch_add(1, Ordering::Relaxed);
-        self.notify();
+        self.notify(PenLinks::observer_arrived);
         Box::pin(TrackedClientIo {
             inner,
             tracker: Arc::clone(self),
         })
     }
 
-    fn notify(&self) {
+    fn notify(&self, change: fn(&PenLinks)) {
         if let Some(links) = self
             .links
             .lock()
@@ -259,7 +260,7 @@ impl ActiveClientStreams {
             .as_ref()
             .and_then(Weak::upgrade)
         {
-            links.notify_observer_change();
+            change(&links);
         }
     }
 }
@@ -288,7 +289,7 @@ struct TrackedClientIo {
 impl Drop for TrackedClientIo {
     fn drop(&mut self) {
         self.tracker.count.fetch_sub(1, Ordering::Relaxed);
-        self.tracker.notify();
+        self.tracker.notify(PenLinks::notify_observer_change);
     }
 }
 
@@ -500,6 +501,10 @@ pub struct PenLinks {
     unlinked_probe_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pending_rechecks: Mutex<HashMap<String, String>>,
     active_rechecks: Mutex<HashMap<String, u64>>,
+    /// How long unlinked machines that answer no probe wait for the next one. Locked after `members`.
+    probe_waits: Mutex<probe_wait::ProbeWaits>,
+    /// Observers that attached so far; a new one ends the probe waits.
+    observer_arrivals: AtomicU64,
     probe_wake: Arc<tokio::sync::Notify>,
     /// Serializes link lifecycle transitions (`sync`, `reconcile_links`, `evict_idle_links`,
     /// `forget`, `trust`, `stop`) so `has_link` checks, `wanted_tx` updates, detaches, and
@@ -686,6 +691,8 @@ impl PenLinks {
             unlinked_probe_task: Mutex::new(None),
             pending_rechecks: Mutex::new(HashMap::new()),
             active_rechecks: Mutex::new(HashMap::new()),
+            probe_waits: Mutex::default(),
+            observer_arrivals: AtomicU64::new(0),
             probe_wake: Arc::new(tokio::sync::Notify::new()),
             work_wake: Arc::new(tokio::sync::Notify::new()),
             observer_tx: watch::channel(0u64).0,
@@ -781,7 +788,7 @@ impl PenLinks {
             .unwrap_or_else(|p| p.into_inner())
             .push(check);
         if active {
-            self.notify_observer_change();
+            self.observer_arrived();
         }
     }
 
@@ -789,7 +796,7 @@ impl PenLinks {
     /// Client-Gated Star wakes immediately and returns to idle when the last observer drops.
     pub fn acquire_observer(self: &Arc<Self>) -> PenObserverGuard {
         self.observer_count.fetch_add(1, Ordering::Relaxed);
-        self.notify_observer_change();
+        self.observer_arrived();
         PenObserverGuard {
             links: Arc::downgrade(self),
             count: Arc::clone(&self.observer_count),
@@ -800,6 +807,12 @@ impl PenLinks {
     /// or detaches.
     pub fn notify_observer_change(&self) {
         self.observer_tx.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// [Self::notify_observer_change] for a client that attached: it sees every machine probed afresh.
+    fn observer_arrived(&self) {
+        self.observer_arrivals.fetch_add(1, Ordering::Relaxed);
+        self.notify_observer_change();
     }
 
     fn has_active_client_predicate(&self) -> bool {

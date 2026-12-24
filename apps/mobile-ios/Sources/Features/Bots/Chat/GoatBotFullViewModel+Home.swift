@@ -12,7 +12,8 @@ extension GoatBotFullViewModel {
             uniquingKeysWith: { first, _ in first }
         )
         let onlineIDs = Set(snapshot.machines.filter { $0.status.countsAsOnline }.map(\.id))
-        let mainEntry = BotRosterEntry.entries(from: snapshot.bots).first(where: { $0.kind == .main })
+        // The live list puts the home computer first too. The Bots tab sorts main bots by name instead.
+        let mainBot = snapshot.bots.first { $0.isMain == true } ?? BotRosterLayout(snapshot.bots).mainBot
         let seededBots: [GoatBotFullBot] = snapshot.bots.compactMap { item in
             guard let threadID = item.activeThreadID?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !threadID.isEmpty else { return nil }
@@ -25,7 +26,7 @@ extension GoatBotFullViewModel {
                 canonicalBotID = HostScopedThreadID.format(environmentID: trimmedMachineID, threadID: item.id)
             }
             let machineName = machineNames[trimmedMachineID] ?? trimmedMachineID
-            let isMainBot = mainEntry?.matches(item) ?? (item.id == "bot-main" || item.id == "goat")
+            let isMainBot = item.id == mainBot?.id && item.machineID == mainBot?.machineID
             return GoatBotFullBot(
                 id: canonicalBotID,
                 name: item.name,
@@ -40,13 +41,7 @@ extension GoatBotFullViewModel {
             )
         }
         guard !seededBots.isEmpty else { return }
-        let target: GoatBotFullBot? = requestedBotID.map { id in
-            seededBots.first { isRequested($0, id: id) }
-        } ?? requestedMachineID.flatMap { machineID in
-            seededBots.first { $0.machineID == machineID && $0.isMain }
-                ?? seededBots.first { $0.machineID == machineID }
-        } ?? seededBots.first(where: \.isMain) ?? seededBots.first
-        guard let target else { return }
+        guard let target = selectTargetBot(from: seededBots) else { return }
         bots = seededBots
         bot = target
         chats = target.chats
@@ -58,6 +53,7 @@ extension GoatBotFullViewModel {
     public func cancelAllTasks() {
         needsResumeRefresh = true
         streamEpoch += 1
+        recovery.reset()
         startTask?.cancel()
         loadTask?.cancel()
         streamTask?.cancel()
@@ -81,10 +77,13 @@ extension GoatBotFullViewModel {
     /// Starts observing `.goatLiveWorkspaceDidChange` while the requested bot is still syncing (or
     /// temporarily absent on a live client), auto-retrying `listBots()` as `settings` / `host_status` /
     /// `bot_changed` arrive and bounding any cold-boot wait with a retryable failure state.
-    func armSyncRecovery(boundedWait: Bool) {
+    ///
+    /// `changes` was opened before the first list was read, so an update that arrived since then retries at once.
+    func armSyncRecovery(boundedWait: Bool, changes: GoatBotWorkspaceChanges) {
         if syncObserverTask == nil {
             syncObserverTask = Task { [weak self] in
-                for await _ in NotificationCenter.default.notifications(named: .goatLiveWorkspaceDidChange) {
+                defer { withExtendedLifetime(changes) {} }
+                for await _ in changes.stream {
                     guard let self, !Task.isCancelled else { return }
                     await self.retryRosterResolutionFromSyncEvent()
                     if self.bot != nil {
@@ -177,93 +176,44 @@ extension GoatBotFullViewModel {
         await loadChat(generation: captured)
     }
 
-    // MARK: - Proactive briefing
-
-    public func dismissBriefing() async {
-        guard let briefing, let bot, !briefingBusy else { return }
-        await briefingAction {
-            try await self.service.dismissBriefing(botID: bot.id, briefingID: briefing.id)
-        } onSuccess: {
-            self.briefing = nil
+    /// Retries after a failed first load or a banner. With no bot open the first bot list failed, so the retry lists
+    /// the bots again (RN Try again re-runs the roster or ensure step, GoatBotRouteScreen.tsx:266-283,
+    /// GoatBotScreen.tsx:1113); reloading a chat there would wait for a bot that never arrives.
+    public func retry() {
+        banner = nil
+        // The person asked, so a failure is news again.
+        recovery.reset()
+        guard bot != nil else {
+            clearSyncRecovery()
+            startTask?.cancel()
+            loadTask?.cancel()
+            // Keep `.loading` visible across `refreshWorkspace()` so the feed shows a spinner
+            // instead of a blank screen and never sticks at `.idle` if cancelled mid-refresh.
+            loadPhase = .loading
+            let refreshWorkspace = onRetryWorkspaceRefresh
+            startTask = Task { [weak self] in
+                if let refreshWorkspace {
+                    await refreshWorkspace()
+                }
+                guard let self else { return }
+                guard !Task.isCancelled else {
+                    if self.bot == nil && self.rows.isEmpty && self.loadPhase == .loading {
+                        self.loadPhase = .failed(GoatBotChatCopy.rosterSyncing)
+                    }
+                    return
+                }
+                await self.start(allowAlreadyLoading: true)
+            }
+            return
         }
-    }
-
-    public func toggleWhy(_ causeKey: String) {
-        if expandedWhyKeys.contains(causeKey) {
-            expandedWhyKeys.remove(causeKey)
-        } else {
-            expandedWhyKeys.insert(causeKey)
-        }
-    }
-
-    public func toggleSnooze(_ causeKey: String) {
-        snoozeOpenKey = snoozeOpenKey == causeKey ? nil : causeKey
-    }
-
-    public func snooze(_ item: GoatBotBriefingItem, for duration: GoatBotSnoozeDuration) async {
-        guard let briefing, let bot, !briefingBusy else { return }
-        await briefingAction {
-            try await self.service.snoozeBriefingItem(
-                botID: bot.id,
-                briefingID: briefing.id,
-                causeKey: item.causeKey,
-                duration: duration
-            )
-        } onSuccess: {
-            self.snoozeOpenKey = nil
-            self.removeBriefingItem(item.causeKey)
-        }
-    }
-
-    public func mute(_ item: GoatBotBriefingItem) async {
-        guard let briefing, let bot, !briefingBusy else { return }
-        await briefingAction {
-            try await self.service.muteBriefingItem(botID: bot.id, briefingID: briefing.id, causeKey: item.causeKey)
-        } onSuccess: {
-            self.removeBriefingItem(item.causeKey)
-        }
-    }
-
-    public func openBriefingThread(_ item: GoatBotBriefingItem) {
-        guard let threadID = item.threadID else { return }
-        navigation.openThread(threadID)
-    }
-
-    public func openBriefingPR(_ item: GoatBotBriefingItem) {
-        guard let url = item.externalURL else { return }
-        navigation.openURL(url)
-    }
-
-    func removeBriefingItem(_ causeKey: String) {
-        guard let current = briefing else { return }
-        let items = current.items.filter { $0.causeKey != causeKey }
-        briefing = items.isEmpty ? nil : GoatBotBriefing(
-            id: current.id,
-            kind: current.kind,
-            title: current.title,
-            summary: current.summary,
-            items: items,
-            trigger: current.trigger,
-            sourcesScanned: current.sourcesScanned,
-            incompleteSources: current.incompleteSources
-        )
-    }
-
-    func briefingAction(_ work: @escaping @MainActor () async throws -> Void, onSuccess: @MainActor () -> Void) async {
-        briefingBusy = true
-        briefingError = nil
         let captured = generation
-        do {
-            try await work()
-            guard captured == generation else { return }
-            briefingBusy = false
-            onSuccess()
-        } catch {
-            guard captured == generation else { return }
-            briefingBusy = false
-            if !(error is CancellationError) { briefingError = Self.message(for: error) }
-        }
+        streamTask?.cancel()
+        loadTask?.cancel()
+        if rows.isEmpty { loadPhase = .loading }
+        loadTask = Task { [weak self] in await self?.loadChat(generation: captured) }
     }
+
+    public func dismissBanner() { banner = nil }
 
     // MARK: - Home: routines and channels
 
@@ -449,11 +399,12 @@ extension GoatBotFullViewModel {
     }
 
     /// Synchronizes Bot Home work threads, paired machines summary, and live background active-work
-    /// threads from `workspace.snapshot`. `includesHomeWork` is false while Bot Home is closed: its work list covers
-    /// every thread of the bot's machine and nothing else reads it.
+    /// threads from `workspace.snapshot`. `includesHomeWork` is false while Bot Home is closed, since nothing else
+    /// reads its work list.
     public func syncWorkspaceContext(from snapshot: WorkspaceSnapshot?, includesHomeWork: Bool = true) {
         guard let snapshot else {
             if !homeWorkThreads.isEmpty { homeWorkThreads = [] }
+            if !homeNestedThreads.isEmpty { homeNestedThreads = [] }
             if !homeWorkItems.isEmpty { homeWorkItems = [] }
             if !homeMachines.isEmpty { homeMachines = [] }
             if !workspaceActiveWork.isEmpty { workspaceActiveWork = [] }
@@ -473,9 +424,8 @@ extension GoatBotFullViewModel {
             homeMachines = snapshot.machines
         }
 
-        let botEnvID = bot?.machineID ?? requestedMachineID
         let rawChatIDs: Set<String> = Set(
-            ([chatID].compactMap { $0 } + chats.map(\.id))
+            ([chatID].compactMap { $0 } + (chats + closedChats).map(\.id))
                 .map { HostScopedThreadID.rawThreadID(from: $0) }
                 .filter { !$0.isEmpty }
         )
@@ -498,17 +448,13 @@ extension GoatBotFullViewModel {
         let botLaunchedChildren = launchedByChats(sorted, rawChatIDs: rawChatIDs)
         setRunningActiveWork(botLaunchedChildren.filter { $0.status == .working || $0.runState == .running })
 
-        // Bot Home Work list: prioritize threads launched by this bot, then recent threads on the bot's machine.
-        var workList: [ThreadSummary] = botLaunchedChildren
-        var seen = Set(workList.map(\.id))
-        let sameHost = sorted.filter { thread in
-            guard seen.insert(thread.id).inserted else { return false }
-            let rawID = HostScopedThreadID.rawThreadID(from: thread.id)
-            if rawChatIDs.contains(rawID) { return false }
-            if let botEnvID, !botEnvID.isEmpty { return thread.machineID == botEnvID }
-            return true
-        }
-        workList.append(contentsOf: sameHost)
+        // Only threads one of the bot's chats started; a side chat is a conversation, not work (botWorkCards,
+        // botChannelMethods.ts:119-136). Workers those threads started count for the status line alone.
+        let workList = botLaunchedChildren.filter { $0.sideChatOfThreadID == nil }
+        let listed = Set(workList.map(\.id))
+        let lineage = GoatBotThreadLineage(nonArchived)
+        let nested = sorted.filter { !listed.contains($0.id) && $0.sideChatOfThreadID == nil && lineage.isStarted($0, by: rawChatIDs) }
+        if homeNestedThreads != nested { homeNestedThreads = nested }
         let childrenByParentID: [String: [ThreadSummary]] = Dictionary(grouping: nonArchived.filter {
             $0.parentThreadID != nil || $0.launchOrigin?.threadID != nil
         }) { thread in
@@ -520,14 +466,14 @@ extension GoatBotFullViewModel {
             let activity: [GoatBotHomeWorkItem.ActivityEntry] = children.map { child in
                 GoatBotHomeWorkItem.ActivityEntry(
                     id: child.id,
-                    text: child.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? child.id : child.title,
+                    text: BotL10n.threadTitle(child.title, GoatL10n.activeLocale),
                     actorLabel: child.machineName.isEmpty ? "Bot" : child.machineName,
                     at: child.updatedAt
                 )
             }
             return GoatBotHomeWorkItem(
                 thread: thread,
-                summary: thread.previewText,
+                summary: InlineMarkScanner.strip(thread.previewText),
                 isSnoozed: false,
                 childThreads: children,
                 activityEntries: activity
@@ -553,7 +499,9 @@ extension GoatBotFullViewModel {
             return left != right ? left > right : lhs.offset < rhs.offset
         }
         let running = newestFirst.map { _, thread in
-            GoatBotActiveWorkItem(id: thread.id, title: thread.title, threadID: thread.id, machineID: thread.machineID)
+            GoatBotActiveWorkItem(
+                id: thread.id, title: BotL10n.threadTitle(thread.title, GoatL10n.activeLocale), threadID: thread.id, machineID: thread.machineID
+            )
         }
         if workspaceActiveWork != running {
             workspaceActiveWork = running

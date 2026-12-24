@@ -86,6 +86,15 @@ pub(crate) async fn fork_thread(host: &Host, request: ForkRequest) -> Result<Thr
         worktree,
         requested,
     } = request;
+    // Held until the fork exists: a disconnect waits for it and then finds the new thread.
+    let _change = host.purge_changes().await;
+    if host.purge_fences(&source_id) {
+        return Err(command_error(
+            Reason::NotAllowed,
+            "This conversation is being cleared after a disconnect. Try again in a moment.",
+        )
+        .into());
+    }
     let target_id = ThreadId::new(format!("thr_fork_{}", &hash(request_id.as_bytes())[..24]));
     let mut arguments = serde_json::json!({
         "domain": "fork_thread",
@@ -211,6 +220,20 @@ pub(crate) async fn fork_thread(host: &Host, request: ForkRequest) -> Result<Thr
             .fork_admission
             .as_ref()
             .expect("validated saved admission");
+        // The source was cleared after a disconnect since: the saved fork still names what went.
+        let moved = admission
+            .created
+            .forked_from
+            .as_ref()
+            .and_then(|fork| fork.epoch.as_ref())
+            .is_some_and(|epoch| host.inner.store.thread_epoch(&source_id).as_ref() != Some(epoch));
+        if moved {
+            return Err(command_error(
+                Reason::NotAvailable,
+                "the source conversation changed; fork it again",
+            )
+            .into());
+        }
         let created = host
             .create(&target_id, admission.created.clone())
             .map_err(|_| command_error(Reason::Internal, "cannot restore fork card"))?;

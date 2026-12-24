@@ -14,9 +14,9 @@ public enum ThreadsSnoozeDurationUnit: String, CaseIterable, Hashable, Sendable 
 
     public var label: String {
         switch self {
-        case .minutes: "Minutes"
-        case .hours: "Hours"
-        case .days: "Days"
+        case .minutes: GoatL10n.sourceText("Minutes")
+        case .hours: GoatL10n.sourceText("Hours")
+        case .days: GoatL10n.sourceText("Days")
         }
     }
 
@@ -31,17 +31,17 @@ public enum ThreadsSnoozeDurationUnit: String, CaseIterable, Hashable, Sendable 
 
 /// Copy and defaults from the RN iOS custom snooze sheet. Strings that sheet does not show are not included.
 public enum ThreadsCustomSnoozeCopy {
-    public static let title = "Custom snooze"
-    public static let cancelAccessibilityLabel = "Cancel custom snooze"
-    public static let confirmAccessibilityLabel = "Snooze"
-    public static let modeAccessibilityLabel = "Snooze mode"
-    public static let dateModeLabel = "Date and time"
-    public static let durationModeLabel = "Duration"
-    public static let untilAccessibilityLabel = "Snooze until"
-    public static let amountAccessibilityLabel = "Duration amount"
-    public static let unitAccessibilityLabel = "Duration unit"
-    public static let futureDateMessage = "Choose a date and time in the future."
-    public static let positiveDurationMessage = "Enter a positive duration."
+    public static var title: String { GoatL10n.sourceText("Custom snooze") }
+    public static var cancelAccessibilityLabel: String { GoatL10n.sourceText("Cancel custom snooze") }
+    public static var confirmAccessibilityLabel: String { GoatL10n.sourceText("Snooze") }
+    public static var modeAccessibilityLabel: String { GoatL10n.sourceText("Snooze mode") }
+    public static var dateModeLabel: String { GoatL10n.sourceText("Date and time") }
+    public static var durationModeLabel: String { GoatL10n.sourceText("Duration") }
+    public static var untilAccessibilityLabel: String { GoatL10n.sourceText("Snooze until") }
+    public static var amountAccessibilityLabel: String { GoatL10n.sourceText("Duration amount") }
+    public static var unitAccessibilityLabel: String { GoatL10n.sourceText("Duration unit") }
+    public static var futureDateMessage: String { GoatL10n.sourceText("Choose a date and time in the future.") }
+    public static var positiveDurationMessage: String { GoatL10n.sourceText("Enter a positive duration.") }
     public static let defaultMode = ThreadsCustomSnoozeMode.date
     public static let defaultDurationAmount = 2
     public static let defaultDurationUnit = ThreadsSnoozeDurationUnit.hours
@@ -138,19 +138,19 @@ public func decideCustomSnooze(
 }
 
 /// RN snoozeWakeLabel. Counts absolute clock minutes. The calendar is the injected clock context and does not change the label.
-public func snoozeWakeLabel(until: String, now: String, calendar: Calendar) -> String {
-    guard let wake = parseSnoozeInstant(until), let current = parseSnoozeInstant(now) else { return "now" }
-    return snoozeWakeLabel(until: wake, now: current, calendar: calendar)
+public func snoozeWakeLabel(until: String, now: String, calendar: Calendar, locale: Locale? = nil) -> String {
+    guard let wake = parseSnoozeInstant(until), let current = parseSnoozeInstant(now) else { return GoatL10n.sourceText("now", locale: locale) }
+    return snoozeWakeLabel(until: wake, now: current, calendar: calendar, locale: locale)
 }
 
-public func snoozeWakeLabel(until wake: Date, now: Date, calendar _: Calendar) -> String {
+public func snoozeWakeLabel(until wake: Date, now: Date, calendar _: Calendar, locale: Locale? = nil) -> String {
     guard let wakeMs = epochMilliseconds(wake), let nowMs = epochMilliseconds(now), wakeMs > nowMs else {
-        return "now"
+        return GoatL10n.sourceText("now", locale: locale)
     }
     let minutes = max(Int64(1), flooredMinute(wakeMs) - flooredMinute(nowMs))
-    if minutes < 60 { return "\(minutes)m" }
-    if minutes < 24 * 60 { return "\((minutes + 59) / 60)h" }
-    return "\((minutes + 24 * 60 - 1) / (24 * 60))d"
+    if minutes < 60 { return GoatL10n.sourceText("\(minutes)m", locale: locale) }
+    if minutes < 24 * 60 { return GoatL10n.sourceText("\((minutes + 59) / 60)h", locale: locale) }
+    return GoatL10n.sourceText("\((minutes + 24 * 60 - 1) / (24 * 60))d", locale: locale)
 }
 
 private func resolveSnoozeDuration(amount: String, unit: ThreadsSnoozeDurationUnit, now: Date) -> Date? {

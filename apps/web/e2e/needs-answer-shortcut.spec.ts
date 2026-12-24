@@ -32,7 +32,7 @@ test("cycles between a bot question and a split thread approval without answerin
   await expect(main).toBeVisible();
   await page.getByRole("button", { name: "Split thread" }).click();
   await page.getByRole("dialog", { name: "Split thread" })
-    .getByRole("button", { name: "Fix flaky auth redirect test", exact: true }).click();
+    .getByRole("option", { name: "Fix flaky auth redirect test", exact: true }).click();
   const split = page.locator("[data-split-thread-pane] [data-chat-composer-top-drawer]");
   await expect(split).toBeVisible();
   await main.getByRole("button", { name: "Dismiss question without answering", exact: true }).focus();

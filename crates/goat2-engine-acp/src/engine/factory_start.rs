@@ -1,6 +1,14 @@
 //! `AcpEngineFactory` session start: launch, handshake gate and the session wiring.
 
+use std::sync::{MutexGuard, PoisonError};
+
 use super::*;
+
+/// Locks a value of the starting session that is only ever replaced or taken as a whole (why the
+/// agent ended, the shutdown signal), so a panic elsewhere never leaves half of one.
+fn locked<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
+    value.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 #[derive(serde::Deserialize)]
 struct PromptRpcResponseProbe {
@@ -227,17 +235,30 @@ impl AcpEngineFactory {
                 .then(|| flavor.client_terminals())
                 .flatten()
                 .map(|options| {
-                    crate::client_terminals::ClientTerminals::new(
+                    let terminals = crate::client_terminals::ClientTerminals::new(
                         options,
                         spec.engine.cwd.clone(),
                         crate::client_terminals::TerminalEnvironment {
-                            set: agent_env.set.clone(),
+                            set: terminal_variables(&agent_env.set),
                             removed: agent_env.removed.clone(),
                             removed_prefixes: agent_env.removed_prefixes.clone(),
                         },
-                    )
+                    );
+                    match self.tool_output_sink.clone() {
+                        Some(sink) => terminals.with_output_files(
+                            spec.thread_id.clone(),
+                            sink,
+                            Arc::clone(&tool_redaction),
+                        ),
+                        None => terminals,
+                    }
                 });
-        let skill_read_roots = collect_skill_read_roots(&spec.skills);
+        let mut skill_read_roots = collect_skill_read_roots(&spec.skills);
+        if let Some(threads) = self.threads_dir.as_ref().filter(|_| !self.text_generation) {
+            // Resolved at each read, so the folder may come later.
+            let thread = threads.join(spec.thread_id.as_str());
+            skill_read_roots.push(goat2_engine_api::output_cap::spill_dir(&thread));
+        }
         let shared = Arc::new(Shared {
             flavor: Arc::clone(&flavor),
             provider_instance_key: spec.engine.provider_instance_id.to_string(),
@@ -493,8 +514,7 @@ impl AcpEngineFactory {
                                 if error.kind() == std::io::ErrorKind::InvalidData
                                     && let Some(shared) = weak.upgrade()
                                 {
-                                    *shared.transport_failure.lock().expect("failure") =
-                                        Some(error.to_string());
+                                    *locked(&shared.transport_failure) = Some(error.to_string());
                                 }
                                 return Some((Err(error), reader));
                             }
@@ -529,8 +549,7 @@ impl AcpEngineFactory {
                             }
                             StdoutLine::Fail(message) => {
                                 if let Some(shared) = weak.upgrade() {
-                                    *shared.transport_failure.lock().expect("failure") =
-                                        Some(message.clone());
+                                    *locked(&shared.transport_failure) = Some(message.clone());
                                 }
                                 return Some((Err(std::io::Error::other(message)), reader));
                             }
@@ -543,7 +562,7 @@ impl AcpEngineFactory {
 
         let (conn_tx, conn_rx) = oneshot::channel::<Conn>();
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
-        *shared.shutdown_tx.lock().expect("shutdown") = Some(shutdown_tx);
+        *locked(&shared.shutdown_tx) = Some(shutdown_tx);
         let notif_shared = Arc::downgrade(&shared);
         let req_shared = Arc::downgrade(&shared);
         // Raw builder (no version guard): GOAT offers ACP v2 as GOAT 1 did and speaks whichever
@@ -601,7 +620,7 @@ impl AcpEngineFactory {
                     None => String::new(),
                 };
                 // Kept for a handshake that fails because of this exit (sanitized already).
-                *shared.last_stderr.lock().expect("stderr") = stderr.clone();
+                *locked(&shared.last_stderr) = stderr.clone();
                 let exit_summary = if let Some(mut child) = shared.child.lock().await.take() {
                     Some(child.shutdown().await)
                 } else {
@@ -611,7 +630,7 @@ impl AcpEngineFactory {
                     .as_ref()
                     .and_then(|summary| summary.status)
                     .map(|status| status.to_string());
-                *shared.last_exit.lock().expect("exit") = exit_label.clone();
+                *locked(&shared.last_exit) = exit_label.clone();
                 let reason = match (result, exit_label) {
                     (Ok(()), Some(status)) => format!("the agent exited ({status})"),
                     (Ok(()), None) => "the agent closed its connection".to_owned(),
@@ -672,8 +691,8 @@ impl AcpEngineFactory {
             Ok(conn) => conn,
             Err(_) => {
                 shared.stop("start failed".into()).await;
-                let exit_status = shared.last_exit.lock().expect("exit").clone();
-                let tail = shared.last_stderr.lock().expect("stderr").clone();
+                let exit_status = locked(&shared.last_exit).clone();
+                let tail = locked(&shared.last_stderr).clone();
                 let detail = match exit_status {
                     Some(status) => {
                         format!("agent exited before initialize completed ({status})")
@@ -720,3 +739,28 @@ impl AcpEngineFactory {
 #[cfg(all(test, unix))]
 #[path = "startup_path_tests.rs"]
 mod startup_path_tests;
+
+/// The agent's variables for the commands it runs in GOAT's terminals. Only Devin uses them. XDG_DATA_HOME names the folder of the Devin
+/// account's sign-in, and every program that follows it would keep its own data there. Commands keep the person's own value.
+fn terminal_variables(agent: &[(String, String)]) -> Vec<(String, String)> {
+    let own = |name: &str| goat2_engine_api::process::env_name_matches(name, "XDG_DATA_HOME");
+    (agent.iter())
+        .filter(|(name, _)| !own(name))
+        .cloned()
+        .collect()
+}
+
+#[cfg(test)]
+mod terminal_variable_tests {
+    use super::terminal_variables;
+
+    #[test]
+    fn a_command_does_not_get_the_folder_of_the_accounts_sign_in() {
+        let pair = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+        let agent = [
+            pair("XDG_DATA_HOME", "/accounts/devin-b/data"),
+            pair("PATH", "/bin"),
+        ];
+        assert_eq!(terminal_variables(&agent), [pair("PATH", "/bin")]);
+    }
+}

@@ -17,7 +17,9 @@ use super::flights::{
 use super::seams::LoginErr;
 use super::status::{AccountMeshJoinStatus, count, join_status};
 use crate::account::Account;
-use crate::account::client::{AccountIdentity, Sentinel, Start, Token};
+use crate::account::client::{
+    AccountIdentity, INTENT_FLEET_RESET, INTENT_LOGIN, Sentinel, Start, Token, valid_intent,
+};
 use crate::account::local::{LocalAccountState, entitlement_allows_relay};
 use goat2_pen_proto::control::answers::AccountStatus;
 
@@ -127,7 +129,7 @@ impl Account {
     }
 
     /// `resolveLoginURL` then `validPushGatewayURL`, with Go's errors.
-    fn login_url_for(&self, over: &str, saved: &str) -> Result<String, LoginErr> {
+    pub(crate) fn login_url_for(&self, over: &str, saved: &str) -> Result<String, LoginErr> {
         let u = self.joiner.seams.resolve_login_url(self, over, saved);
         if u.is_empty() {
             return Err(LoginErr::Other(NO_SERVICE_YET.into()));
@@ -146,6 +148,27 @@ impl Account {
         login_url: &str,
         wait: bool,
     ) -> Result<AccountLoginResult, LoginErr> {
+        self.account_login_for(ctx, provider, login_url, INTENT_LOGIN, wait)
+            .await
+    }
+
+    /// `accountLogin` for a sign-in with `intent` ([`INTENT_FLEET_RESET`] is finished by
+    /// [`Account::fleet_reset_complete`] only).
+    pub async fn account_login_for(
+        &self,
+        ctx: &Cancel,
+        provider: &str,
+        login_url: &str,
+        intent: &str,
+        wait: bool,
+    ) -> Result<AccountLoginResult, LoginErr> {
+        let reset = intent == INTENT_FLEET_RESET;
+        if !valid_intent(intent) || (wait && reset) {
+            return Err(LoginErr::Other(format!(
+                "unsupported sign-in intent {}",
+                go_quote(intent.as_bytes())
+            )));
+        }
         if self.is_account_deleting() {
             return Err(LoginErr::account_deleting());
         }
@@ -177,7 +200,7 @@ impl Account {
             ctx,
             self.joiner
                 .seams
-                .start_with_provider(self, &login_url, &name, &provider),
+                .start_with_intent(self, &login_url, &name, &provider, intent),
         )
         .await?;
         st.device_code = st.device_code.trim().into();
@@ -186,8 +209,9 @@ impl Account {
             life = LOGIN_START_DEFAULT_LIFE_MS;
         }
         let now = self.now_ms();
-        if let Err(e) = self.joiner.flights.note_start(
+        if let Err(e) = self.joiner.flights.note_start_for(
             &st.device_code,
+            reset,
             fence,
             now + life + LOGIN_START_GRACE_MS,
             now,
@@ -223,6 +247,7 @@ impl Account {
             interval: st.interval,
             expires_in: st.expires_in,
             expires_at,
+            intent: if reset { intent.into() } else { String::new() },
             account: self.status_view()?,
             ..AccountLoginResult::default()
         })
@@ -266,6 +291,19 @@ impl Account {
             return Err(LoginErr::Other(
                 "deviceCode is required to complete device login".into(),
             ));
+        }
+        if self
+            .joiner
+            .flights
+            .started_reset(&login_start_key(&st.device_code))
+            == Some(true)
+        {
+            // Refused before the code is asked for: asking redeems it.
+            return Err(LoginErr::Coded {
+                code: super::fleet_reset::BLOCKED,
+                msg: "this sign-in was started to reset the account's fleet and cannot sign in"
+                    .into(),
+            });
         }
         if st.interval < 1 {
             st.interval = 2;
@@ -381,6 +419,8 @@ impl Account {
         if let Err(e) = done {
             return (res, true, Some(e));
         }
+        self.clear_fleet_displaced();
+        self.remove_fleet_reset_pending();
         seams.poke_entitlement_refresh(self);
         let joined = tok
             .mesh
@@ -470,14 +510,10 @@ impl Account {
         login_url: &str,
         account_id: &str,
     ) -> Option<Zeroizing<Vec<u8>>> {
-        let r = under(
-            ctx,
-            self.joiner
-                .seams
-                .refresh_entitlement(self, login_url, account_id),
-        )
-        .await
-        .ok()?;
+        let r = self
+            .refresh_account_entitlement(ctx, login_url, account_id)
+            .await
+            .ok()?;
         trimmed(&r.entitlement)
     }
 

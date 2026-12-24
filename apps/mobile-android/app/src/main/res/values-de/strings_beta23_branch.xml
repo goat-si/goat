@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b23_branch_edit">Nachricht bearbeiten</string>
+    <string name="b23_branch_switch">Zweig wechseln</string>
+    <string name="b23_branch_fork">Abzweigen</string>
+    <string name="b23_branch_fork_first">Bei der ersten Nachricht nicht verfügbar</string>
+    <string name="b23_branch_fork_not_loaded">Lade die früheren Nachrichten, um hier abzuzweigen</string>
+    <string name="b23_branch_fork_failed">Unterhaltung konnte nicht abgezweigt werden</string>
+    <string name="b23_branch_placeholder">Nachricht bearbeiten…</string>
+    <string name="b23_branch_previous">Vorheriger Zweig</string>
+    <string name="b23_branch_next">Nächster Zweig</string>
+    <string name="b23_branch_position">Zweig %1$d von %2$d</string>
+    <string name="b23_branch_rewound">Zu einem früheren Punkt zurückgespult. Sende eine Nachricht für einen neuen Zweig.</string>
+    <string name="b23_branch_not_loaded">Der gewählte Zweig liegt weiter zurück und ist nicht geladen. Diese Nachrichten gehören zu einem anderen Zweig.</string>
+    <string name="b23_branch_return">Zurück</string>
+    <string name="b23_branch_notice">Hier beginnt ein neuer Zweig. Der aktuelle bleibt erhalten. Dateien und externe Aktionen (git push, Pull Requests, E-Mails, externe API-Aufrufe) werden nicht rückgängig gemacht.</string>
+    <string name="b23_branch_notice_files">Hier beginnt ein neuer Zweig. Der aktuelle bleibt erhalten. Externe Aktionen (git push, Pull Requests, E-Mails, externe API-Aufrufe) werden nicht rückgängig gemacht.</string>
+    <string name="b23_branch_resend">Erneut senden</string>
+    <string name="b23_branch_restore_and_resend">Dateien wiederherstellen und erneut senden</string>
+    <string name="b23_branch_sending">Spule zurück…</string>
+    <string name="b23_branch_cancel">Abbrechen</string>
+    <string name="b23_branch_turn_running">Stoppe die aktuelle Runde, bevor du erneut sendest.</string>
+    <string name="b23_branch_unavailable">Dieser Computer kann die Unterhaltung gerade nicht verzweigen. Dein Text bleibt hier.</string>
+    <string name="b23_branch_restore_files">Auch geänderte Dateien auf diesen Stand zurücksetzen</string>
+    <string name="b23_branch_plan_loading">Vorschau der Dateiänderungen wird vorbereitet…</string>
+    <string name="b23_branch_plan_none">Keine Dateien ändern sich: Der Arbeitsbereich entspricht bereits diesem Checkpoint.</string>
+    <string name="b23_branch_plan_summary">%1$d neu · %2$d geändert · %3$d entfernt</string>
+    <string name="b23_branch_plan_overwrites">Außerhalb von GOAT bearbeitete Dateien, die überschrieben werden: %1$d</string>
+    <string name="b23_branch_plan_renewed">Dateien haben sich seit der Vorschau geändert. Das ist der neue Plan.</string>
+    <string name="b23_branch_plan_refused">Die Dateien können nicht wiederhergestellt werden: %1$s Du kannst trotzdem ohne sie erneut senden.</string>
+    <string name="b23_branch_plan_failed">Vorschau konnte nicht erstellt werden.</string>
+    <string name="b23_branch_rewind_failed">Unterhaltung konnte nicht zurückgespult werden</string>
+    <string name="b23_branch_switch_failed">Zweig konnte nicht gewechselt werden</string>
+    <string name="b23_branch_already_replaced">Diese Nachricht hat schon eine neuere Version und kann hier nicht erneut gesendet werden. Kopiere deinen Text oder schließe dies.</string>
+</resources>

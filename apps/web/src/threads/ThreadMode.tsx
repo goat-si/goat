@@ -1,6 +1,7 @@
 import { beginNewThreadDraft } from "../newThreadDraft.ts";
 import { usePendingProjectCard } from "./usePendingProjectCard.ts";
 import { useLatestRef } from "../lib/useLatest.ts";
+import { useWindowListener } from "../hooks/useGlobalListener.ts";
 import { localizeHostError } from "../i18n/hostErrors";
 import { effectiveThreadCwd, effectiveWritableThreadCwd } from "../host/threadCwd.ts";
 import { forgetInferredThreadKey, isInferredThreadKey, markInferredThreadKey } from "./inferredThreadKeys.ts";
@@ -17,7 +18,7 @@ import { ThreadFrame } from "./ThreadFrame.tsx";
 import { RAIL_WIDTH, SharedTitlebarControls, useTitlebarLeftLayout } from "../shell/TopBar.tsx";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import { keyMachine, resolveLauncherOwnerKey, resolveThreadOpenKey, THREAD_LINK_AMBIGUOUS, threadKey, threadKeyNodeId, threadKeyParts } from "../host/threadIdentity.ts";
-import { confirmDialog, getThreadConfirmations, isConfirmDialogActive, openCommandPalette, SidebarResizeHandle, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, V1Boundary, V1ThreadRightPanel, V1ThreadTerminal } from "../surfaces.ts";
+import { confirmDialog, getThreadConfirmations, isConfirmDialogActive, openCommandPalette, SidebarResizeHandle, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, V1Boundary, V1ThreadRightPanel, V1ThreadTerminal, shortcutActionToast, pushSidebarUndo, notifyDeleteReceiptsChanged, showThreadDeletedUndoToast } from "../surfaces.ts";
 import { NewThreadCanvas, NewThreadDetailsToggle, prepareThreadShells, SidebarOrganizeProvider, sideChat, ThreadHeaderBreadcrumb, ThreadSidebarHeader, V1AgentsDetailsSection, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadDetailsPopover } from "../surfaces.threads.ts";
 import type { ComposerContextRecord } from "@goat2/contracts-rs";
 import { useProviderEntries } from "../providers/context.tsx";
@@ -36,9 +37,9 @@ import type { UiState } from "../ui-state/uiState.ts";
 import { replaceNextThreadRedirect } from "../ui-state/history.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { useNeedsYouCount } from "../requests/inboxCountFeed.ts";
-import { ReadVisits, excerptKey, type ReadPosition } from "./readState.ts";
+import { markThreadsRead } from "./markThreadsRead.ts";
+import { ReadVisits, type ReadPosition } from "./readState.ts";
 import {
-  clearThreadManualUnread,
   getManualUnreadThreadIds,
   isThreadManuallyUnread,
   markThreadUnread,
@@ -52,15 +53,13 @@ import { useWebLocale, webT } from "../i18n/index.ts";
 import { AgentHistoryRecovery } from "../agents/agentHistory.ts";
 import { agentName as agentTitleName } from "../agents/agentTitle.ts";
 import type { AgentEntry } from "../agents/model.ts";
-import { shortcutActionToast } from "../surfaces.ts";
-import { pushSidebarUndo } from "../surfaces.ts";
-import { notifyDeleteReceiptsChanged, showThreadDeletedUndoToast } from "../surfaces.ts";
 import { EMPTY_CARDS } from "./thread-mode/constants.ts";
 import { RemoteThreadPending } from "./thread-mode/remotePending.tsx";
 import { ThreadNotFound } from "./thread-mode/threadNotFound.tsx";
 import { forgetLinkedThreadKey, isLinkedThreadKey } from "./linkedThreadKeys.ts";
 import { LazyAgentsPanel, LazyNativeAgentView } from "./thread-mode/agentsPanelLazy.tsx";
 import { projectNamesOf, ThreadSidebarCards } from "./thread-mode/sidebarCards.tsx";
+import { PanelThreadContext } from "../rightPanel/panelThreadContext.ts";
 import { ThreadColumn } from "./thread-mode/ThreadColumn.tsx";
 import { useThreadMux } from "./thread-mode/useThreadMux.tsx";
 import { PopOutThreadButton } from "../desktop/PopOutThreadButton.tsx";
@@ -96,8 +95,6 @@ function ThreadProviderIcon({ card, size, opacity }: { card: ThreadCard; size: n
 // Read visits outlive thread mode: a read still in flight when the view unmounts settles against the same generations as
 // reads made after it comes back (readState.ts ReadVisits).
 const visits = new ReadVisits<ReadPosition>();
-/** Refusal reasons meaning the host does not serve mark_read at all (lane C: unavailable/not_available; the demo host). */
-const HOST_WITHOUT_READ_STATE = new Set(["not_available", "fake_host_unsupported"]);
 
 const MAIN_COMPOSER_SELECTORS = [
   '[data-chat-column] [data-chat-composer-area] [data-goat2-composer-editor="true"]',
@@ -170,64 +167,27 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const client = useClient();
   const boardCapable = useBoardCapability(client, Boolean(selected?.machine));
   const [sidebarError, setSidebarError] = useState<string | null>(null);
-  // Reading a thread (readState.ts): this client's read position, and the host's (mark_read). A host without read state
-  // refuses as unavailable / not_available and the local position stands; any other refusal restores the last confirmed position (only
-  // the newest visit's refusal does, ReadVisits) and returns false, so v1's markPriorityRead brings the row back.
+  // Reading threads (markThreadsRead.ts): this client's read positions and the host's (mark_read), in one update however
+  // many threads are read. A host without read state refuses as unavailable / not_available and the local position stands;
+  // any other refusal restores the last confirmed position (only the newest visit's refusal does, ReadVisits) and names
+  // the thread as failed, so v1's markPriorityRead brings its row back.
   const uiRef = useLatestRef(ui);
-  const setPosition = (id: string, position: ReadPosition | undefined) =>
-    setUi((s) => {
-      const readPositions = { ...s.readPositions };
-      if (position === undefined) delete readPositions[id]; else readPositions[id] = position;
-      return { readPositions };
-    });
   const markUnread = (id: string) => {
     if (!id) return;
     markThreadUnread(id);
-    setPosition(id, undefined);
+    setUi((s) => {
+      const readPositions = { ...s.readPositions };
+      delete readPositions[id];
+      return { readPositions };
+    });
   };
   const markUnreadRef = useLatestRef(markUnread);
-  useEffect(() => {
-    const onFind = (event: Event) => setUi({ threadId: (event as CustomEvent<string>).detail });
-    const onMarkUnread = (event: Event) => markUnreadRef.current((event as CustomEvent<string>).detail);
-    window.addEventListener("goat2-open-find-thread", onFind);
-    window.addEventListener("goat2-mark-thread-unread", onMarkUnread);
-    return () => {
-      window.removeEventListener("goat2-open-find-thread", onFind);
-      window.removeEventListener("goat2-mark-thread-unread", onMarkUnread);
-    };
-  }, [setUi]);
+  useWindowListener("goat2-open-find-thread", (event) => setUi({ threadId: (event as CustomEvent<string>).detail }));
+  useWindowListener("goat2-mark-thread-unread", (event) => markUnreadRef.current((event as CustomEvent<string>).detail));
   // Cmd+F / Ctrl+F: find in the open thread, keyed like its timeline (a remote thread's key carries its machine).
   useThreadFindShortcut(selectedKey);
-  const markRead = async (id: string): Promise<boolean> => {
-    const wasManuallyUnread = isThreadManuallyUnread(id);
-    clearThreadManualUnread(id);
-    const card = client.getSnapshot().state.cards[id];
-    // No card: a local id is nothing to mark; a remote key whose card is gone (machine offline) is not a confirmed read.
-    if (!card) return threadKeyParts(id) === null;
-    const position: ReadPosition = { seq: card.appliedSeq, excerpt: excerptKey(card.latestAnswerExcerpt) };
-    if (card.machine) {
-      // A remote thread's read mark goes to the machine that owns it, so every client of the person sees it. It reads
-      // as read here at once; the remote read pass below sends it (and again later if that machine cannot take it now).
-      setPosition(id, position);
-      if (uiRef.current.firstSeenAnswers?.[id] !== undefined)
-        setUi((s) => { const firstSeenAnswers = { ...s.firstSeenAnswers }; delete firstSeenAnswers[id]; return { firstSeenAnswers }; });
-      return true;
-    }
-    const gen = visits.begin(id, uiRef.current.readPositions?.[id]);
-    setPosition(id, position);
-    const r = await client.command({ type: "mark_read", threadId: id, seq: card.appliedSeq });
-    if (r.ok && !uiRef.current.hostReadState) setUi({ hostReadState: true });
-    // Only the host saying it does not serve read state lets the local position stand; offline (the client's
-    // not_connected) and any other failure is a failed read, so the previous position comes back.
-    const confirmed = r.ok || (r.error?.code === "unavailable" && HOST_WITHOUT_READ_STATE.has(r.error.reason));
-    const next = visits.settle(id, gen, confirmed, position);
-    if (next.restore) setPosition(id, next.position);
-    if (!confirmed && wasManuallyUnread) markThreadUnread(id);
-    // A confirmed read keeps a position for this thread from now on (ReadVisits), so its first-seen answer is not needed.
-    if (confirmed && uiRef.current.firstSeenAnswers?.[id] !== undefined)
-      setUi((s) => { const firstSeenAnswers = { ...s.firstSeenAnswers }; delete firstSeenAnswers[id]; return { firstSeenAnswers }; });
-    return confirmed;
-  };
+  const markRead = (ids: readonly string[]) =>
+    markThreadsRead({ client, visits, readPositions: uiRef.current.readPositions, setUi }, ids);
   // The open thread is read whichever way it was opened (sidebar, link, history, worker panel): marked when it opens
   // (again once its card arrives) and when the person leaves it, so what arrived while it was open is read too.
   // If the person explicitly marked the open thread unread, leaving it keeps that manual unread mark intact.
@@ -251,9 +211,9 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   useEffect(() => {
     const id = ui.threadId;
     if (!id) return;
-    void markReadRef.current(id);
+    void markReadRef.current([id]);
     return () => {
-      if (!isThreadManuallyUnread(id)) void markReadRef.current(id);
+      if (!isThreadManuallyUnread(id)) void markReadRef.current([id]);
     };
   }, [ui.threadId, selectedLoaded]);
   const parentColumn = useRef<HTMLDivElement>(null);
@@ -287,18 +247,19 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
     forgetInferredThreadKey(key);
     open(key);
   };
-  const openAgent = (agent: AgentEntry) => {
+  // sideThreadId: the side chat whose agents the panel lists; its native agent opens in that thread.
+  const openAgent = (agent: AgentEntry, sideThreadId?: string) => {
     if (agent.origin === "app_owned" && agent.childThreadId) setUi({ threadId: agent.viewThreadId ?? agent.childThreadId, nativeAgent: null });
     else if (agent.origin === "provider_native") {
       const scroll = parentColumn.current?.querySelector<HTMLElement>(".messages-timeline-scroll");
-      if (scroll) {
+      if (scroll && sideThreadId === undefined) {
         parentScroll.current = {
           threadId: agent.parentThreadId,
           offset: scroll.scrollTop,
           atEnd: scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight <= 40,
         };
       }
-      setUi({ nativeAgent: { parentThreadId: agent.parentThreadId, key: agent.key } });
+      setUi({ ...(sideThreadId === undefined ? {} : { threadId: sideThreadId }), nativeAgent: { parentThreadId: agent.parentThreadId, key: agent.key } });
     }
   };
   // Side chats (P3-T, PRD part3/side-chat.md; v1 ChatView.tsx:919-928, 3236-3242): a main thread's side chats are tabs
@@ -311,41 +272,37 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const sideChatShortcutLabel = sideChat.useSideChatShortcutLabel();
   const sideChatsRef = useLatestRef(sideChats);
   const sideChatAvailableRef = useLatestRef(sideChatAvailable);
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      // The TipTap composer's ProseMirror view prevents the default of every Escape typed in it (prosemirror-view
-      // captureKeyDown), so a prevented Escape from inside an editor still reaches shift+Esc.
-      const editorEscape = event.key === "Escape" && event.target instanceof Element && event.target.closest(".ProseMirror") !== null;
-      if ((event.defaultPrevented && !editorEscape) || event.repeat || isImeComposingEvent(event)) return;
-      const key = sideChat.sideChatKey(event);
-      if (key === null) return;
-      const chats = sideChatsRef.current;
-      if (key === "focus-main") {
-        // PRD part3/side-chat.md section 6 (shift+Esc): from anywhere in a side chat tab back to the main composer.
-        const at = document.activeElement;
-        const main = queryMainComposerInput();
-        if (!(at instanceof Element) || !at.closest("[data-side-chat-surface]") || !main) return;
-        event.preventDefault();
-        main.focus();
-        return;
-      }
-      if (key === "close") {
-        // v1 rightPanel.close (mod+W) on a side chat tab. On any other tab mod+W does nothing yet: the merged P3-W frame
-        // binds no rightPanel.close, and the desktop menu leaves Cmd+W to the renderer.
-        const id = chats.activeSideChat();
-        if (id === null) return;
-        event.preventDefault();
-        chats.closeSideChats([id]);
-        return;
-      }
-      if (!sideChatAvailableRef.current) return;
+  useWindowListener("keydown", (event) => {
+    // The TipTap composer's ProseMirror view prevents the default of every Escape typed in it (prosemirror-view
+    // captureKeyDown), so a prevented Escape from inside an editor still reaches shift+Esc.
+    const editorEscape = event.key === "Escape" && event.target instanceof Element && event.target.closest(".ProseMirror") !== null;
+    if ((event.defaultPrevented && !editorEscape) || event.repeat || isImeComposingEvent(event)) return;
+    const key = sideChat.sideChatKey(event);
+    if (key === null) return;
+    const chats = sideChatsRef.current;
+    if (key === "focus-main") {
+      // PRD part3/side-chat.md section 6 (shift+Esc): from anywhere in a side chat tab back to the main composer.
+      const at = document.activeElement;
+      const main = queryMainComposerInput();
+      if (!(at instanceof Element) || !at.closest("[data-side-chat-surface]") || !main) return;
       event.preventDefault();
-      if (key === "toggle") chats.toggleSideChat();
-      else chats.newSideChat({ focus: true });
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
+      main.focus();
+      return;
+    }
+    if (key === "close") {
+      // v1 rightPanel.close (mod+W) on a side chat tab. On any other tab mod+W does nothing yet: the merged P3-W frame
+      // binds no rightPanel.close, and the desktop menu leaves Cmd+W to the renderer.
+      const id = chats.activeSideChat();
+      if (id === null) return;
+      event.preventDefault();
+      chats.closeSideChats([id]);
+      return;
+    }
+    if (!sideChatAvailableRef.current) return;
+    event.preventDefault();
+    if (key === "toggle") chats.toggleSideChat();
+    else chats.newSideChat({ focus: true });
+  });
   const providers = useProviderEntries();
   const hostProjects = useHostProjects();
   const peerProjects = useHostProjects(selected?.machine, { enabled: Boolean(selected?.machine && selected.projectId) });
@@ -607,7 +564,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             if (sidebarOverlay) onDismissOverlay?.();
           }}
           onError={setSidebarError}
-          onMarkRead={markRead} />
+          onMarkThreadsRead={markRead} />
         </SidebarOrganizeProvider>
       </V1Boundary>
       {mux.terminalsDock}
@@ -655,9 +612,9 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             boardBadge: (id: string) => <Suspense fallback={null}><LazyBoard part="count" placement="tab" id={id} client={client} threadId={selected.id} machine={selected.machine} /></Suspense>,
             boardChip: <Suspense fallback={null}><LazyBoard part="count" placement="chip" client={client} threadId={selected.id} machine={selected.machine} onOpen={() => openThreadBoard(ui.threadId)} /></Suspense>,
           } : {})}
-          agentsSurface={ui.threadId === null ? undefined : (key, revision) => {
-            const threadId = ui.threadId;
-            return threadId === null ? null : <Suspense fallback={null}><LazyAgentsPanel key={threadId} threadId={threadId} client={client} selectedAgentKey={key} selectionRevision={revision} onOpenThread={openFromThread} onOpenAgent={openAgent} /></Suspense>;
+          agentsSurface={ui.threadId === null ? undefined : (key, revision, sourceThreadId) => {
+            const threadId = sourceThreadId ?? ui.threadId;
+            return threadId === null ? null : <Suspense fallback={null}><LazyAgentsPanel key={threadId} threadId={threadId} client={client} selectedAgentKey={key} selectionRevision={revision} onOpenThread={openFromThread} onOpenAgent={(agent) => openAgent(agent, sourceThreadId)} /></Suspense>;
           }}
           onAsk={threadComposer ? (page) => threadComposer.insert(askText(page)) : undefined}
           // A side chat tab's page (P3-T; v1 ChatView.tsx:3236-3242): nothing when the thread offers no side chat.
@@ -754,7 +711,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             }, notice: sideChats.notice === null ? null : { text: sideChats.notice, dismiss: sideChats.dismissNotice } } : {})} />
           </V1StartedThreadCanvas>)}
         </div>
-        {nativePlace && <div style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column" }}>{nativeAgent ? <LazyNativeAgentView key={nativeAgent.key} initial={nativeAgent} client={client} providers={providers ?? []} onParent={() => setUi({ nativeAgent: null })} /> : <div role="status">{nativeHistoryError ? localizeHostError(nativeHistoryError, modeLocale) : webT(panelAgents.complete ? "thread.agentActivityUnavailable" : "thread.agentActivityLoading", undefined, modeLocale)}</div>}</div>}
+        {nativePlace && <div style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column" }}>{nativeAgent ? <PanelThreadContext value={ui.threadId}><LazyNativeAgentView key={nativeAgent.key} initial={nativeAgent} client={client} providers={providers ?? []} onParent={() => setUi({ nativeAgent: null })} /></PanelThreadContext> : <div role="status">{nativeHistoryError ? localizeHostError(nativeHistoryError, modeLocale) : webT(panelAgents.complete ? "thread.agentActivityUnavailable" : "thread.agentActivityLoading", undefined, modeLocale)}</div>}</div>}
         <V1ThreadTerminal threadId={drawerThread} cwd={effectiveWritableThreadCwd(selected).cwd} composerArea={composerArea} />
       </div>} />
     </V1StartedThreadDetailsProvider>

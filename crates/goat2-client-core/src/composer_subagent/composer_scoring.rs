@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/shared/searchRanking.ts
 //! Composer search scoring: Unicode folding, Hangul choseong, exact, prefix, boundary, acronym and fuzzy matches over a
 //! primary text, its aliases and any number of weighted fields, plus the ranking on top of it.
 //!
@@ -51,7 +52,7 @@ fn is_hangul_choseong_query(token: &str) -> bool {
 }
 
 /// Composes decomposed Hangul, the part of Unicode NFC that file names from macOS need.
-fn compose_hangul(raw: &str) -> String {
+pub(super) fn compose_hangul(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
         let code = ch as u32;

@@ -65,6 +65,8 @@ fn fleet_machine(
             },
             folders_not_responding: Vec::new(),
             availability,
+            top_agents: Vec::new(),
+            offload_plan: None,
         }),
         cached: None,
         work: None,
@@ -81,6 +83,22 @@ fn set_fleet(host: &Host, machines: Vec<FleetMachine>) {
         control_plane: None,
         home: None,
     });
+}
+
+/// These machines answer, the others are switched off, and the Hub may move to any of them but its
+/// owner.
+pub(in crate::bot::auto_hub) fn set_fleet_online(host: &Host, online: &[&str], owner: &str) {
+    let machines = online
+        .iter()
+        .map(|id| fleet_machine(id, MachineState::Online, None))
+        .collect();
+    set_fleet(host, machines);
+    let targets: Vec<_> = online.iter().filter(|id| **id != owner).collect();
+    let mut fleet = host.bot_services().auto_hub.test_fleet.lock().unwrap();
+    fleet.as_mut().unwrap().control_plane = serde_json::from_value(serde_json::json!({
+        "state": "healthy", "voterNodeIds": [], "switchableNodeIds": targets,
+    }))
+    .unwrap();
 }
 
 async fn wait_caught_up(owner: &Host, peers: &[&str]) {

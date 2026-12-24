@@ -15,7 +15,8 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { applyElectronFuses } from "../../apps/desktop/scripts/set-electron-fuses.ts";
 import {
   ELECTRON_FUSE_SENTINEL,
@@ -31,6 +32,7 @@ import {
   readWindowsAsarIntegrity,
   writeWindowsAsarIntegrity,
 } from "../../apps/desktop/scripts/windows-asar-integrity.ts";
+import { stampWindowsExeIdentity } from "../../apps/desktop/scripts/windows-exe-identity.ts";
 import { asarIntegrityFromInfoPlist, verifyAsarBundleIntegrity, verifyHelperRuntimes } from "../verify-electron-fuses.ts";
 import { auditElectronFuses, fuseAuditSummary, type FuseAuditPlatform } from "./audit-electron-fuses.ts";
 import type { CommandRunner, CrossPlatform } from "./release-types.ts";
@@ -246,7 +248,7 @@ export function withElectronFuseWire(binary: Buffer, platform: CrossPlatform, wi
   return out;
 }
 
-/** Test fixture: a desktop app folder as packaging leaves it, with a real resources/app.asar and the exe fused unless fused is false. */
+/** Test fixture: a desktop app folder as packaging leaves it, with a real resources/app.asar, a Windows exe carrying its own name, and the exe fused unless fused is false. */
 export async function stageDesktopAppFixture(appDir: string, platform: CrossPlatform, exeName: string, binary: Buffer, fused = true): Promise<void> {
   const src = await mkdtemp(join(tmpdir(), "goat2-desktop-asar-src-"));
   try {
@@ -257,5 +259,9 @@ export async function stageDesktopAppFixture(appDir: string, platform: CrossPlat
     await rm(src, { recursive: true, force: true });
   }
   await writeFile(join(appDir, exeName), withElectronFuseWire(binary, platform));
+  if (platform === "windows") {
+    const iconPath = fileURLToPath(new URL("../../assets/goat2/goat2-windows.ico", import.meta.url));
+    await stampWindowsExeIdentity(join(appDir, exeName), { displayName: basename(exeName, ".exe"), version: "0.0.0", iconPath });
+  }
   if (fused) await fuseDesktopExecutable(platform, appDir, join(appDir, exeName));
 }

@@ -3,7 +3,7 @@ import XCTest
 
 final class Wave12CCloudAccountTests: XCTestCase {
     func testCloudAccountHeaderFollowsAccountPresence() {
-        XCTAssertEqual(cloudAccountHeaderTitle(.signedOut), "Connect with Google")
+        XCTAssertEqual(cloudAccountHeaderTitle(.signedOut), "Sign in")
         var signed = CloudAccountSnapshot(status: .signedIn, roomState: .paused, email: "", accountId: "acct-1")
         XCTAssertEqual(cloudAccountHeaderTitle(signed), "GOAT Account")
         XCTAssertEqual(cloudAccountSubtitle(.signedOut), "Find your signed-in machines automatically")

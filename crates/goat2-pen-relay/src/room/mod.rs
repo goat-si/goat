@@ -15,6 +15,7 @@ mod policy_ops;
 mod sock;
 mod state;
 mod tunnel_host;
+mod webhook;
 
 pub use sock::{Sock, SockId};
 pub use state::{

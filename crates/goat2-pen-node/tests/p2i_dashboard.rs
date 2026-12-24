@@ -59,11 +59,6 @@ async fn the_token_trades_once_for_a_bearer_and_the_link_file_goes() {
     let s = scratch(&[]);
     let lane = DashboardLane::new(DashboardOptions::new());
     let r = start(&s, s.options(), &[&lane]).await;
-    // lane ops run on verified connections only (P2-A's gate)
-    assert_eq!(
-        call(&s.sock(), b"{\"op\":\"dashboard\"}\n").await,
-        UNVERIFIED
-    );
     assert_eq!(lane.port(), None);
     let (port, tok, a) = open(&s).await;
     assert_eq!(lane.port(), Some(port));

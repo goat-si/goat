@@ -80,7 +80,7 @@ public struct StreamingMessageTailView: View {
         // The first snapshot can already contain valid JSON inside an unfinished fence.
         if usesLiveTail || !fallbackText.isEmpty {
             let rawText = usesLiveTail ? streamingTail.text : fallbackText
-            let sanitized = ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(rawText)
+            let sanitized = ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(rawText, streaming: isStreaming)
             let blocks: [MarkdownBlock] = (usesLiveTail && sanitized == rawText)
                 ? streamingTail.renderedBlocks
                 : MarkdownBlockParser.parseCached(sanitized)
@@ -88,7 +88,9 @@ public struct StreamingMessageTailView: View {
                 ? streamingTail.isInsideOpenFence
                 : ThreadRichFenceRoute.endsInsideOpenFence(sanitized)
             if !sanitized.isEmpty {
-                ThreadMarkdownRendererView(blocks: blocks, trailingFenceOpen: isStreaming && open)
+                let shown = isStreaming ? blocks.holdingBackMarks(in: sanitized) : blocks
+                ThreadMarkdownRendererView(blocks: shown, trailingFenceOpen: isStreaming && open)
+                    .environment(\.threadMarkdownIsTransient, isStreaming)
             }
         }
     }
@@ -99,6 +101,8 @@ public enum ThreadMessageContextAction: String, Sendable, Equatable, Hashable, C
     case copy
     case selectText
     case share
+    case quoteReply
+    case readAloud
     case copyPromptLink
     case editMessage
     case fork
@@ -117,6 +121,8 @@ public enum ThreadMessageContextMenuSpec {
         text: String,
         hasFork: Bool,
         canRead: Bool,
+        canQuote: Bool = false,
+        canReadAloud: Bool = false,
         hasEditMessage: Bool = false,
         hasEditQueued: Bool = false,
         hasPromoteQueued: Bool = false,
@@ -130,6 +136,8 @@ public enum ThreadMessageContextMenuSpec {
             result.append(.copy)
             result.append(.selectText)
             result.append(.share)
+            if canQuote { result.append(.quoteReply) }
+            if canReadAloud, role == .assistant { result.append(.readAloud) }
         }
         if role == .user {
             if hasText, ThreadPromptLink.link(forMessage: text) != nil {
@@ -190,6 +198,8 @@ public struct ThreadMessageCardView: View, Equatable {
     public let onToggleFoldedRow: (() -> Void)?
     /// Optional scheduled task title override; nil falls back to `RustSettingsSuiteStore` cache and 1st prompt line.
     public let scheduledTaskTitle: String?
+    /// The bot that wrote an agent's message, when the host recorded it.
+    let senderBot: CrossThreadBot?
     private let hasRetryQueued: Bool
     private let hasToggleFoldedRow: Bool
 
@@ -206,6 +216,7 @@ public struct ThreadMessageCardView: View, Equatable {
             && lhs.isFoldedRowExpanded == rhs.isFoldedRowExpanded
             && lhs.hasToggleFoldedRow == rhs.hasToggleFoldedRow
             && lhs.scheduledTaskTitle == rhs.scheduledTaskTitle
+            && lhs.senderBot == rhs.senderBot
     }
 
     public init(
@@ -220,7 +231,8 @@ public struct ThreadMessageCardView: View, Equatable {
         onRetryQueued: ((String) -> Void)? = nil,
         isFoldedRowExpanded: Bool = false,
         onToggleFoldedRow: (() -> Void)? = nil,
-        scheduledTaskTitle: String? = nil
+        scheduledTaskTitle: String? = nil,
+        senderBot: CrossThreadBot? = nil
     ) {
         self.message = message
         self.streamingTail = streamingTail
@@ -234,6 +246,7 @@ public struct ThreadMessageCardView: View, Equatable {
         self.isFoldedRowExpanded = isFoldedRowExpanded
         self.onToggleFoldedRow = onToggleFoldedRow
         self.scheduledTaskTitle = scheduledTaskTitle
+        self.senderBot = senderBot
         self.hasRetryQueued = (onRetryQueued != nil)
         self.hasToggleFoldedRow = (onToggleFoldedRow != nil)
     }
@@ -264,7 +277,8 @@ public struct ThreadMessageCardView: View, Equatable {
         switch ThreadMessageClassificationCache.shared.classify(
             message: message,
             locale: effectiveLocale,
-            taskTitle: resolvedScheduledTaskTitle
+            taskTitle: resolvedScheduledTaskTitle,
+            senderBot: senderBot
         ) {
         case .remoteReports(let remoteReports):
             ThreadRemoteReportsCardView(parsed: remoteReports)
@@ -298,24 +312,28 @@ public struct ThreadMessageCardView: View, Equatable {
         case .standard(let sanitizedBody):
             switch ThreadMessageSurfaceTier.tier(for: message.role) {
             case .l2UserBubble:
-                userBubbleBody(displayBody: sanitizedBody)
+                userBubbleBody(displayBody: ThreadUserMessageText.display(sanitizedBody), messageText: ThreadUserMessageText.plain(message.body))
             case .l1FlatCanvas:
                 flatCanvasBody(sanitizedBody: sanitizedBody)
             }
         }
     }
 
-    private func userBubbleBody(displayBody: String) -> some View {
+    private func userBubbleBody(displayBody: String, messageText: String) -> some View {
         VStack(alignment: .trailing, spacing: 2) {
             UserBubbleShrinkWrapLayout(
                 maxWidthFraction: ThreadRNFeedStyle.userBubbleMaxWidthFraction,
                 fallbackMaxWidth: ThreadRNFeedStyle.userBubbleFallbackMaxWidth
             ) {
-                messageBodyContent(displayBody: displayBody, isMutedProse: false, insideBorderedSurface: true)
+                VStack(alignment: .leading, spacing: 0) {
+                    messageBodyContent(displayBody: displayBody, isMutedProse: false, insideBorderedSurface: true)
+                    SentSecretChipsView(message: message)
+                }
                     .threadMessageAttachments(
                         message.attachments,
                         threadRef: activeThreadRef,
-                        inlineAttachmentIDs: message.inlineAttachmentIDs
+                        inlineAttachmentIDs: message.inlineAttachmentIDs,
+                        isOnPhone: message.localTime?.isOnPhone == true
                     )
                     .padding(.horizontal, ThreadRNFeedStyle.userBubbleHorizontalPadding)
                     .padding(.vertical, ThreadRNFeedStyle.userBubbleVerticalPadding)
@@ -327,14 +345,14 @@ public struct ThreadMessageCardView: View, Equatable {
                         )
                     )
                     .contextMenu {
-                        messageContextMenuItems(role: .user, actionText: message.body)
+                        messageContextMenuItems(role: .user, actionText: messageText)
                     }
-                    .accessibilityAction(named: "Copy") {
-                        copyMessageText(message.body)
+                    .accessibilityAction(named: Text(localized("Copy"))) {
+                        copyMessageText(messageText)
                     }
-                    .accessibilityAction(named: "Select text") {
-                        let trimmed = message.body.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !trimmed.isEmpty { selectedTextForSheet = message.body }
+                    .accessibilityAction(named: Text(localized("Select text"))) {
+                        let trimmed = messageText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty { selectedTextForSheet = InlineMarkScanner.strip(messageText) }
                     }
             }
             .sheet(isPresented: Binding(get: { selectedTextForSheet != nil }, set: { if !$0 { selectedTextForSheet = nil } })) {
@@ -344,9 +362,11 @@ public struct ThreadMessageCardView: View, Equatable {
             HStack(spacing: 0) {
                 ThreadMessageFooterView(
                     alignment: .trailing,
-                    copyText: message.body,
-                    timestampLabel: ThreadMessageTimestamp.label(for: message)
+                    copyText: messageText,
+                    timestampLabel: ThreadMessageTimestamp.label(for: message),
+                    steer: message.steer
                 )
+                ThreadMessageForkButton(message: message)
                 ThreadMessageEditButton(messageID: message.id, text: message.body)
             }
             ThreadMessageBranchSwitcher(messageID: message.id)
@@ -374,20 +394,24 @@ public struct ThreadMessageCardView: View, Equatable {
                     messageContextMenuItems(role: message.role, actionText: sanitizedBody)
                 }
             }
-            .accessibilityAction(named: "Copy") {
+            .accessibilityAction(named: Text(localized("Copy"))) {
                 if !message.isStreaming { copyMessageText(sanitizedBody) }
             }
-            .accessibilityAction(named: "Select text") {
+            .accessibilityAction(named: Text(localized("Select text"))) {
                 let trimmed = sanitizedBody.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !message.isStreaming, !trimmed.isEmpty { selectedTextForSheet = sanitizedBody }
+                if !message.isStreaming, !trimmed.isEmpty { selectedTextForSheet = InlineMarkScanner.strip(sanitizedBody) }
             }
             .sheet(isPresented: Binding(get: { selectedTextForSheet != nil }, set: { if !$0 { selectedTextForSheet = nil } })) {
                 GoatBotSelectTextSheet(text: selectedTextForSheet ?? "") { selectedTextForSheet = nil }
             }
             .threadResponseReader(isPresented: $isReadingFromContextMenu, text: sanitizedBody)
 
+            ThreadReadAloudStatus(messageID: message.id)
+
             // Pending approvals and questions sit above the composer (ThreadPendingRequestsView), as in RN.
             // Tool calls and the diff preview render as work-log rows before the reply (ThreadFeedPresenter).
+            if message.steer == .cutOff { ThreadSteerBadgeView(steer: .cutOff) }
+            SecretReceiptRow(card: message.secretRequest, environmentID: activeThreadRef?.environmentId)
             if !message.isStreaming, showsAssistantMeta {
                 ThreadMessageFooterView(
                     alignment: .leading,
@@ -401,8 +425,13 @@ public struct ThreadMessageCardView: View, Equatable {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private func localized(_ english: GoatL10nSourceText) -> String {
+        GoatL10n.sourceText(english, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+    }
+
     @ViewBuilder
-    private func messageContextMenuItems(role: ThreadMessageRole, actionText: String) -> some View {
+    private func messageContextMenuItems(role: ThreadMessageRole, actionText source: String) -> some View {
+        let actionText = InlineMarkScanner.strip(source)
         let editRunID = role == .user && branchHost?.canUseBranchControls == true
             ? branchHost?.branchEditRunID(forMessageID: message.id) : nil
         let actions = ThreadMessageContextMenuSpec.actions(
@@ -410,6 +439,8 @@ public struct ThreadMessageCardView: View, Equatable {
             text: actionText,
             hasFork: forkAction != nil,
             canRead: canReadResponse,
+            canQuote: branchHost != nil && editQueuedAction == nil && cancelQueuedAction == nil,
+            canReadAloud: true,
             hasEditMessage: editRunID != nil,
             hasEditQueued: editQueuedAction != nil,
             hasPromoteQueued: promoteQueuedAction != nil,
@@ -420,63 +451,73 @@ public struct ThreadMessageCardView: View, Equatable {
         ForEach(actions, id: \.self) { action in
             switch action {
             case .copy:
-                Button("Copy", systemImage: "doc.on.doc") { copyMessageText(actionText) }
+                Button(localized("Copy"), systemImage: "doc.on.doc") { copyMessageText(actionText) }
             case .selectText:
-                Button("Select text", systemImage: "character.cursor.ibeam") { selectedTextForSheet = actionText }
+                Button(localized("Select text"), systemImage: "character.cursor.ibeam") { selectedTextForSheet = actionText }
             case .share:
-                ShareLink("Share", item: actionText)
+                ShareLink(localized("Share"), item: actionText)
+            case .quoteReply:
+                Button(
+                    GoatBotBubbleAction.quoteReply.title(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
+                    systemImage: "quote.bubble"
+                ) {
+                    haptics?.selectionTick()
+                    branchHost?.quoteReply(actionText)
+                }
+            case .readAloud:
+                ThreadReadAloudMenuButton(messageID: message.id, threadID: branchHost?.threadID, text: actionText)
             case .copyPromptLink:
-                if let link = ThreadPromptLink.link(forMessage: actionText) {
-                    Button("Copy prompt link", systemImage: "link") { copyMessageText(link) }
+                if let link = ThreadPromptLink.link(forMessage: source) {
+                    Button(localized("Copy prompt link"), systemImage: "link") { copyMessageText(link) }
                 }
             case .editMessage:
                 if let editRunID {
                     Button(ThreadBranchL10n.edit(GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), systemImage: "pencil") {
                         haptics?.selectionTick()
-                        branchHost?.beginRewindEdit(targetRunID: editRunID, originalText: actionText)
+                        branchHost?.beginRewindEdit(targetRunID: editRunID, originalText: message.body)
                     }
                 }
             case .fork:
                 if let forkAction {
-                    Button("Fork from this response", systemImage: "arrow.triangle.branch") {
+                    Button(localized("Fork from this response"), systemImage: "arrow.triangle.branch") {
                         haptics?.selectionTick()
                         forkAction()
                     }
                     .disabled(isForkBusy)
                 }
             case .read:
-                Button("Read", systemImage: "book") { isReadingFromContextMenu = true }
+                Button(localized("Read"), systemImage: "book") { isReadingFromContextMenu = true }
             case .editQueued:
                 if let editQueuedAction {
-                    Button("Edit pending message", systemImage: "pencil") {
+                    Button(localized("Edit pending message"), systemImage: "pencil") {
                         haptics?.selectionTick()
                         editQueuedAction()
                     }
                 }
             case .promoteQueued:
                 if let promoteQueuedAction {
-                    Button("Steer now", systemImage: "arrow.turn.left.up") {
+                    Button(localized("Steer now"), systemImage: "arrow.turn.left.up") {
                         haptics?.selectionTick()
                         promoteQueuedAction()
                     }
                 }
             case .moveQueuedUp:
                 if let moveQueuedUpAction {
-                    Button("Move up", systemImage: "chevron.up") {
+                    Button(localized("Move up"), systemImage: "chevron.up") {
                         haptics?.selectionTick()
                         moveQueuedUpAction()
                     }
                 }
             case .moveQueuedDown:
                 if let moveQueuedDownAction {
-                    Button("Move down", systemImage: "chevron.down") {
+                    Button(localized("Move down"), systemImage: "chevron.down") {
                         haptics?.selectionTick()
                         moveQueuedDownAction()
                     }
                 }
             case .cancelQueued:
                 if let cancelQueuedAction {
-                    Button("Cancel queued message", systemImage: "trash", role: .destructive) {
+                    Button(localized("Cancel queued message"), systemImage: "trash", role: .destructive) {
                         haptics?.selectionTick()
                         cancelQueuedAction()
                     }
@@ -512,7 +553,7 @@ public struct ThreadMessageCardView: View, Equatable {
                     isStreaming: message.isStreaming
                 )
             } else if message.isStreaming, message.role == .assistant {
-                ThreadMarkdownRendererView(blocks: MarkdownBlockParser.parseCached(displayBody),
+                ThreadMarkdownRendererView(blocks: MarkdownBlockParser.parseCached(InlineMarkScanner.live(displayBody)),
                                            trailingFenceOpen: ThreadRichFenceRoute.endsInsideOpenFence(displayBody))
             } else if !displayBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 ThreadMarkdownRendererView(
@@ -527,14 +568,17 @@ public struct ThreadMessageCardView: View, Equatable {
             \.threadMessageImageGroup,
             (message.isStreaming || !displayBody.contains("![")) ? [] : ThreadMarkdownImage.all(in: displayBody)
         )
-        // GenUI cards in replies only, never in user bubbles (RN UserMessageContent.tsx:167,198). A thread reply wires only
-        // open_file (AssistantMarkdownBlocks.tsx:260), so send, submit and command buttons render disabled here.
-        .environment(\.genUiHost, Self.genUiHost(role: message.role, openFile: openFeedFile))
+        // GenUI cards in replies only, never in user bubbles (RN UserMessageContent.tsx:167,198). Their buttons send, submit
+        // and fill the composer, as on the web (GenUiCardHost.tsx:41-60).
+        .environment(\.genUiHost, Self.genUiHost(role: message.role, openFile: openFeedFile, thread: branchHost))
     }
 
-    /// The GenUI host for a message body: replies get cards that can open thread files; everything else keeps fences.
-    static func genUiHost(role: ThreadMessageRole, openFile: (@MainActor @Sendable (String, Int?) -> Void)?) -> GenUiHostActions? {
-        role == .assistant ? GenUiHostActions(openFile: openFile) : nil
+    /// The GenUI host for a message body: replies get cards that act on their thread, and everything else keeps fences.
+    static func genUiHost(
+        role: ThreadMessageRole, openFile: (@MainActor @Sendable (String, Int?) -> Void)?, thread: ThreadDetailViewModel? = nil
+    ) -> GenUiHostActions? {
+        guard role == .assistant else { return nil }
+        return thread?.genUiActions(openFile: openFile) ?? GenUiHostActions(openFile: openFile)
     }
 
     public nonisolated static func primaryActionColors(

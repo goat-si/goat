@@ -476,6 +476,10 @@ impl EngineSession for CodexSession {
             None
         }
     }
+    /// Off Unix too: [Self::process_group_id] names no group there.
+    fn root_process_id(&self) -> Option<u32> {
+        Some(self.pgid).filter(|pid| *pid > 0)
+    }
 
     /// Reports `Stale` once a `codex_hooks` update advances the shared config-home generation so
     /// idle Codex sessions recycle cleanly and busy turns recycle before their next turn.
@@ -559,7 +563,8 @@ pub(super) async fn read_usage(
                 &Value::Null,
             )
             .await
-            .ok();
+            .ok()
+            .map(Box::new);
         let _ = internal.send(Internal::UsageRead { generation, read });
     });
     // One poll runs each call up to its wait for the answer: the request is written by then.

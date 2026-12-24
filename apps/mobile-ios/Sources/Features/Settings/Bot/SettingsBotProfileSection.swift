@@ -22,6 +22,8 @@ struct SettingsBotProfileHost: View {
 // RN: SettingsGoatBotRouteScreen.tsx:369-410; MobileBotProfile.tsx.
 struct SettingsBotProfileSection: View {
     @Bindable var model: SettingsBotProfileModel
+    @Environment(\.locale) private var locale
+    private var copyLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
     @State private var editing = false
     @State private var name = ""
     @State private var editBaseline: SettingsBotProfile?
@@ -85,12 +87,6 @@ struct SettingsBotProfileSection: View {
                                 Text("Off by default: follows through end-to-end. On: pauses once to ask before sending, posting, purchasing, deleting, or submitting.").font(.footnote)
                                 TextField("Purpose", text: $purpose, axis: .vertical)
                                     .onChange(of: purpose) { _, value in if value.count > 4000 { purpose = String(value.prefix(4000)) } }
-                                if snapshot.supportsTools {
-                                    Section("Tools") {
-                                        Text("MCP servers · \(original.tools?.mcpServers.summary ?? "All")")
-                                        Text("Skills · \(original.tools?.skills.summary ?? "All")")
-                                    }
-                                }
                                 if snapshot.supportsInstructions {
                                     TextField("Instructions", text: $instructions, axis: .vertical)
                                         .onChange(of: instructions) { _, value in if value.count > 16_384 { instructions = String(value.prefix(16_384)) } }
@@ -103,7 +99,8 @@ struct SettingsBotProfileSection: View {
                                 if let path = avatarPath ?? (clearAvatarImage ? nil : original.avatarImageURL) {
                                     SettingsBotAvatarPreview(model: model, path: path, size: 80, crop: crop)
                                 } else {
-                                    SettingsBotFace(avatar: avatar, color: color, size: 80)
+                                    // The row cuts what leaves it, and the face jumps.
+                                    SettingsBotFace(avatar: avatar, color: color, size: 80, isPreview: true).padding(.vertical, 12)
                                 }
                                 if (original.avatarImageURL != nil && !clearAvatarImage) || avatarPath != nil {
                                     Picker("Image crop", selection: $crop) {
@@ -132,9 +129,11 @@ struct SettingsBotProfileSection: View {
                                     get: { avatarPath }, set: { value in avatarPath = value; if value != nil { clearAvatarImage = false } }
                                 ))
                                 if snapshot.supportsColor {
-                                    Picker("Color", selection: $color) {
+                                    Picker("Color", selection: Binding(
+                                        get: { color.map(SettingsBotColorOption.selection) }, set: { color = $0 }
+                                    )) {
                                         Text("Neutral").tag(Optional<String>.none)
-                                        if let color, !SettingsBotColorOption.all.contains(where: { $0.value == color }) {
+                                        if let color, SettingsBotColorOption.preset(for: color) == nil {
                                             Text("Custom").tag(Optional(color))
                                         }
                                         ForEach(SettingsBotColorOption.all, id: \.value) { option in
@@ -159,7 +158,7 @@ struct SettingsBotProfileSection: View {
                                                 let instructionsChanged = snapshot.supportsInstructions && instructions != (original.instructions ?? "")
                                                 let avatarChanged = avatar != originalAvatar
                                                 let cropChanged = crop != (original.avatarCrop ?? "circle")
-                                                let colorChanged = color?.lowercased() != originalColor?.lowercased()
+                                                let colorChanged = !SettingsBotColorOption.isSame(color, originalColor)
                                                 let nextImage = avatarPath ?? (clearAvatarImage ? nil : original.avatarImageURL)
                                                 let imageChanged = nextImage != original.avatarImageURL
                                                 let changed = nameChanged || colorChanged || purposeChanged || runtimeChanged || confirmChanged || instructionsChanged || avatarChanged || cropChanged || imageChanged

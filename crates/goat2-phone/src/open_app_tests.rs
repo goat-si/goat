@@ -183,3 +183,89 @@ async fn open_app_transport_error_stays_unknown_without_an_unlocked_answer() {
     assert!(next_input_refused_tainted(&adapter).await);
     server.abort();
 }
+
+/// A display name matches no protected-app entry, so it must never reach the sidecar, which
+/// might resolve it to the protected app.
+#[tokio::test]
+async fn open_app_refuses_anything_but_a_bundle_id_before_the_sidecar() {
+    let (adapter, server, methods, _dir) = spawn(FakeState {
+        open_fails: false,
+        foreground: BUNDLE,
+        locked: Some(false),
+    });
+    adapter.guard_toggles().set_block_sensitive_apps(true);
+    let open = |name: &str| PhoneCommand::OpenApp {
+        bundle_id: name.to_owned(),
+    };
+    for name in [
+        "Passwords",
+        "1Password 8",
+        "Google Authenticator",
+        "비밀번호",
+        "com.1password.android/.MainActivity",
+        " com.example.notes",
+        "com.example.*",
+        "",
+    ] {
+        let r = adapter.act(target(), open(name)).await;
+        assert_eq!(r.verdict, CommandVerdict::Refused, "{name:?}: {r:?}");
+        assert_eq!(r.effect, ActionEffect::NotSent, "{name:?}");
+        assert!(r.nothing_sent, "{name:?}");
+        assert_eq!(
+            r.error_code.as_deref(),
+            Some("invalid_argument"),
+            "{name:?}"
+        );
+        let batch = adapter
+            .act_batch(
+                target(),
+                crate::BatchActionRequest::new(vec![open(BUNDLE), open(name)]),
+            )
+            .await;
+        assert_eq!(batch.final_verdict, CommandVerdict::Refused, "{name:?}");
+        assert_eq!(batch.completed_steps, 0, "{name:?}");
+    }
+    // The bundle ID of a protected app is still refused by the denylist.
+    let denied = adapter.act(target(), open("com.1password.android")).await;
+    assert_eq!(denied.error_code.as_deref(), Some("hard_denied_app"));
+    assert!(
+        !methods
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|m| m.starts_with("act") || m.starts_with("batch")),
+        "nothing may reach the sidecar: {:?}",
+        methods.lock().unwrap()
+    );
+    let ok = adapter.act(target(), open(BUNDLE)).await;
+    assert_eq!(ok.verdict, CommandVerdict::Confirmed, "{ok:?}");
+    server.abort();
+}
+
+/// The in-process engine applies the same rule as the sidecar path.
+#[tokio::test]
+async fn the_in_process_engine_refuses_a_display_name_too() {
+    let (adapter, driver) = Goat2PhoneAdapter::with_mock_default();
+    driver.set_locked(false);
+    let device = adapter.default_device_id().await.unwrap();
+    let lease = adapter.claim_control(&device, "op").await.unwrap();
+    for command in [
+        PhoneCommand::OpenApp {
+            bundle_id: "1Password 8".to_owned(),
+        },
+        PhoneCommand::OpenUrl {
+            url: "https://example.com/docs".to_owned(),
+            target_bundle_id: Some("1Password 8".to_owned()),
+        },
+    ] {
+        let r = adapter
+            .act(
+                CommandTarget::with_epoch(&device, lease.control_epoch),
+                command,
+            )
+            .await;
+        assert_eq!(r.verdict, CommandVerdict::Refused, "{r:?}");
+        assert_eq!(r.error_code.as_deref(), Some("invalid_argument"), "{r:?}");
+        assert!(r.nothing_sent);
+    }
+}

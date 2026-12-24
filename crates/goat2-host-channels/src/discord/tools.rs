@@ -12,6 +12,8 @@ mod args;
 mod reads;
 #[path = "tool_transport.rs"]
 mod transport;
+#[path = "tool_watch.rs"]
+mod watch;
 use args::decimal;
 use transport::{Session, Transport};
 type ToolResult<T> = Result<T, DiscordToolError>;

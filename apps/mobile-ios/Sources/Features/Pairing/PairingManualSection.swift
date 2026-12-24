@@ -1,14 +1,13 @@
 import SwiftUI
 
-/// "Advanced": Pen link, then Address and Code, collapsed by default (RN PairingManualSection.tsx:77-182).
+/// "Advanced": the Pen link field, collapsed by default. RN also has Address and Code there. They only fit a GOAT 1 hub.
 struct PairingManualSection: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     @Bindable var viewModel: PairingViewModel
 
-    private var effectiveLocale: Locale {
-        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
-    }
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+    private func localized(_ english: GoatL10nSourceText) -> String { GoatL10n.sourceText(english, locale: effectiveLocale) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -16,7 +15,7 @@ struct PairingManualSection: View {
                 viewModel.toggleAdvanced()
             } label: {
                 HStack {
-                    Text("Advanced")
+                    Text(localized("Advanced"))
                         .font(.callout)
                         .foregroundStyle(palette.foreground.color)
                     Spacer()
@@ -30,7 +29,7 @@ struct PairingManualSection: View {
                 .contentShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
             }
             .buttonStyle(.plain)
-            .accessibilityValue(viewModel.advancedExpanded ? "Expanded" : "Collapsed")
+            .accessibilityValue(viewModel.advancedExpanded ? localized("Expanded") : localized("Collapsed"))
 
             if viewModel.advancedExpanded {
                 expanded
@@ -40,59 +39,22 @@ struct PairingManualSection: View {
 
     private var expanded: some View {
         VStack(alignment: .leading, spacing: 12) {
-            caption("Or paste a Pen pairing link", medium: true)
-            fieldGroup(hasError: false) {
+            caption(GoatL10n.string(.pairingPasteLink, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), medium: true)
+            fieldGroup {
                 PairingInputRow(
-                    label: "Pen link",
+                    label: localized("Pen link"),
                     placeholder: "goat2://pair?pen=…",
                     text: Binding(get: { viewModel.penLinkInput }, set: { viewModel.penLinkChanged($0) }),
                     isURL: true,
-                    onSubmit: { Task { await viewModel.submitPenLink() } }
+                    onSubmit: { Task { await viewModel.submitPenLink() } },
+                    onTyping: { viewModel.setTyping($0, in: .link) }
                 )
             }
-            PairingPillButton(title: "Pair with link", tone: .primary, isDisabled: viewModel.penLinkSubmitDisabled) {
+            PairingPillButton(title: localized("Pair with link"), tone: .primary, isDisabled: viewModel.penLinkSubmitDisabled) {
                 Task { await viewModel.submitPenLink() }
             }
             .padding(.horizontal, 4)
-            caption("Paste a goat2://pair?pen=… link from GOAT Desktop to verify a 6-digit code without using the camera.")
-
-            caption("Enter address manually", medium: true)
-                .padding(.top, 12)
-            fieldGroup(hasError: viewModel.pairingConnectionError != nil) {
-                PairingInputRow(
-                    label: "Address",
-                    placeholder: "192.168.1.100:3773",
-                    text: Binding(get: { viewModel.hostInput }, set: { viewModel.hostChanged($0) }),
-                    isURL: true,
-                    onSubmit: nil
-                )
-                Rectangle()
-                    .fill(palette.border.color)
-                    .frame(height: GoatTokens.Layout.hairlineWidth)
-                    .padding(.leading, 16)
-                PairingInputRow(
-                    label: "Code",
-                    placeholder: GoatL10n.string(.pairingCodeLabel, locale: effectiveLocale),
-                    text: Binding(get: { viewModel.codeInput }, set: { viewModel.codeChanged($0) }),
-                    isURL: false,
-                    onSubmit: {
-                        guard !viewModel.hubSubmitDisabled else { return }
-                        Task { await viewModel.submitHub() }
-                    }
-                )
-            }
-            PairingPillButton(
-                title: viewModel.isSubmitting
-                    ? GoatL10n.string(.machinesConnecting, locale: effectiveLocale)
-                    : GoatL10n.string(.actionConnect, locale: effectiveLocale),
-                tone: .primary,
-                isDisabled: viewModel.hubSubmitDisabled
-            ) {
-                Task { await viewModel.submitHub() }
-            }
-            .padding(.horizontal, 4)
-            caption("For machines on your local network or tailnet. The machine keeps its own provider credentials.")
-            caption("Address and code pair a GOAT 1 hub. A GOAT 2 computer pairs with its QR code or pairing link.")
+            caption(localized("Paste a goat2://pair?pen=… link from GOAT Desktop to verify a 6-digit code without using the camera."))
         }
     }
 
@@ -104,13 +66,22 @@ struct PairingManualSection: View {
             .padding(.horizontal, 16)
     }
 
-    private func fieldGroup<Content: View>(hasError: Bool, @ViewBuilder content: () -> Content) -> some View {
+    private func fieldGroup<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         VStack(spacing: 0, content: content)
             .background(RoundedRectangle(cornerRadius: 26, style: .continuous).fill(RNWorkspaceSurfaces.cardAlt(for: palette)))
-            .overlay(
-                RoundedRectangle(cornerRadius: 26, style: .continuous)
-                    .strokeBorder(hasError ? palette.danger.color : Color.clear, lineWidth: GoatTokens.Layout.borderWidth)
-            )
+    }
+}
+
+/// Says whether a field has the cursor.
+struct PairingTypingField: ViewModifier {
+    let onChange: (Bool) -> Void
+    @FocusState private var isFocused: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .focused($isFocused)
+            .onChange(of: isFocused) { _, focused in onChange(focused) }
+            .onDisappear { onChange(false) }
     }
 }
 
@@ -123,6 +94,7 @@ struct PairingInputRow: View {
     @Binding var text: String
     let isURL: Bool
     let onSubmit: (() -> Void)?
+    var onTyping: (Bool) -> Void = { _ in }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -131,6 +103,7 @@ struct PairingInputRow: View {
                 .foregroundStyle(palette.foregroundMuted.color)
                 .accessibilityHidden(true)
             TextField(placeholder, text: $text)
+                .modifier(PairingTypingField(onChange: onTyping))
                 .font(.body)
                 .foregroundStyle(palette.foreground.color)
                 .autocorrectionDisabled()

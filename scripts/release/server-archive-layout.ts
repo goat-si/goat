@@ -11,7 +11,7 @@ export const GOAT2_PEN_BINARY = "goat2-pen";
 /**
  * The Rust Pen 2 node (Phase 4a-2, docs/design/devlog/2026-12-19-pen-rust-phase4a-2-packaging.md): built by
  * scripts/release/build-pen-rust.sh with the release version stamped and shipped beside goat2-pen in every bundle.
- * goat2-host runs it only when GOAT_PEN_IMPL=rust or the Labs switch selects Rust; Go goat2-pen stays the default.
+ * goat2-host runs it by default (Phase 4b); Go goat2-pen is the opt-out and the automatic fallback.
  */
 export const GOAT2_PEN_RUST_BINARY = "goat2-pen-rust";
 /** Both Pen 2 nodes a release bundle ships beside goat2-host, Go first. */
@@ -20,6 +20,13 @@ export function serverPenRelPath(platform: ReleasePlatform): string { return pla
 export function serverPenRustRelPath(platform: ReleasePlatform): string { return platform === "windows" ? `${GOAT2_PEN_RUST_BINARY}.exe` : GOAT2_PEN_RUST_BINARY; }
 /** Both Pen 2 nodes as file names for `platform` ([GOAT2_PEN_BINARIES]). */
 export function serverPenRelPaths(platform: ReleasePlatform): readonly string[] { return [serverPenRelPath(platform), serverPenRustRelPath(platform)]; }
+
+/**
+ * The sandbox launcher (crates/goat2-sandbox) that starts agents behind the Vault fence. goat2-host looks for it in its
+ * own folder. Linux and macOS only: Windows has no such fence and ships no launcher.
+ */
+export const GOAT2_SANDBOX_BINARY = "goat2-sandbox-exec";
+export function serverSandboxRelPaths(platform: ReleasePlatform): readonly string[] { return platform === "windows" ? [] : [GOAT2_SANDBOX_BINARY]; }
 
 /**
  * Platforms whose desktop and server archives bundle the pinned cua-driver files beside goat2-host.

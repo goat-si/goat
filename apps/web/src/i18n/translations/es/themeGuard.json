@@ -1,0 +1,16 @@
+{
+  "themeGuard.css.dismiss": "Cerrar el aviso del CSS del tema",
+  "themeGuard.css.invalid": "El CSS de este tema no es compatible, así que solo se aplican sus colores.",
+  "themeGuard.css.resource": "El CSS de un tema no puede cargar imágenes, así que solo se aplican los colores de este tema.",
+  "themeGuard.exitSafe": "Salir del modo seguro",
+  "themeGuard.keep": "Mantener",
+  "themeGuard.layoutChange": "El cambio de diseño",
+  "themeGuard.resetDefault": "Restablecer valores predeterminados",
+  "themeGuard.reviewDetail": "{name} se revierte en {seconds} s si no lo mantienes.",
+  "themeGuard.reviewTitle": "¿Mantener este aspecto?",
+  "themeGuard.safeCrashLoop": "GOAT no terminó de iniciarse tres veces con un aspecto personalizado, así que se inició con el aspecto predeterminado.",
+  "themeGuard.safeRequested": "Los temas y diseños personalizados están desactivados en esta sesión.",
+  "themeGuard.safeTitle": "Apariencia segura",
+  "themeGuard.savePreset": "Guardar preajuste",
+  "themeGuard.undo": "Deshacer"
+}

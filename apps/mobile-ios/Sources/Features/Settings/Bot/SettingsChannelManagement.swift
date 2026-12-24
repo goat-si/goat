@@ -3,12 +3,21 @@ import SwiftUI
 // RN: MobileBotChannelsByobParts.tsx:80-241, 250-449.
 struct SettingsChannelBindings: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var model: SettingsBotChannelsModel
     let connection: SettingsBotChannelConnection
     @State private var open = false
     @State private var scope = ""
+    @State private var scopeLabel: String?
     @State private var bot = ""
+    @State private var botLabel: String?
     @State private var validation: String?
+    @State private var showChannelPicker = false
+    @State private var showBotPicker = false
+    @State private var channelOptions: [SettingsBotChannelScopeOption] = []
+    @State private var botOptions: [SettingsBotChannelBotOption] = []
+    @State private var channelLoadState: SettingsChannelRoutingLoadState = .idle
+    @State private var botLoadState: SettingsChannelRoutingLoadState = .idle
 
     init(model: SettingsBotChannelsModel, connection: SettingsBotChannelConnection) {
         self.model = model
@@ -16,13 +25,7 @@ struct SettingsChannelBindings: View {
         _open = State(initialValue: !connection.bindings.isEmpty)
     }
 
-    private var scopePlaceholder: String {
-        switch connection.platform {
-        case .slack: "C0123456789"
-        case .telegram: "-1001234567890"
-        case .discord: "123456789012345678"
-        }
-    }
+    private var t: SettingsChannelsL10n { SettingsChannelsL10n(locale) }
 
     var body: some View {
         let busy = model.isBusy(platform: connection.platform, connectionID: connection.id)
@@ -32,11 +35,11 @@ struct SettingsChannelBindings: View {
                 open.toggle()
             } label: {
                 HStack {
-                    Text("Bot bindings (\(connection.bindings.count))")
+                    Text(t("Bot bindings (\(connection.bindings.count))"))
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(palette.foreground.color)
                     Spacer(minLength: 8)
-                    Text(open ? "Hide" : "Manage")
+                    Text(t(open ? "Hide" : "Manage"))
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
@@ -47,7 +50,7 @@ struct SettingsChannelBindings: View {
 
             if open {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Route specific channels or chats to a dedicated GOAT bot.")
+                    Text(t("Route specific channels or chats to a dedicated GOAT bot."))
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .fixedSize(horizontal: false, vertical: true)
@@ -55,30 +58,54 @@ struct SettingsChannelBindings: View {
                     ForEach(connection.bindings, id: \.scopeID) { binding in
                         HStack(alignment: .center, spacing: 8) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(binding.scopeID)
+                                Text(binding.label.map { "\($0) · \(binding.scopeID)" } ?? binding.scopeID)
                                     .font(.caption.weight(.medium))
                                     .foregroundStyle(palette.foreground.color)
-                                Text(binding.botID)
+                                Text(botOptions.first(where: { $0.id == binding.botID })?.name ?? binding.botID)
                                     .font(.caption)
                                     .foregroundStyle(palette.foregroundMuted.color)
+                                if botOptions.contains(where: { $0.id == binding.botID }) {
+                                    Text(binding.botID)
+                                        .font(.caption.monospaced())
+                                        .foregroundStyle(palette.foregroundMuted.color)
+                                }
                             }
                             Spacer(minLength: 8)
                             Button {
                                 save(connection.bindings.filter { $0.scopeID != binding.scopeID })
                             } label: {
-                                SettingsOutlinedPillLabel(title: "Remove", compact: true)
+                                SettingsOutlinedPillLabel(title: t("Remove"), compact: true)
                             }
                             .disabled(busy)
                         }
                     }
 
-                    TextField(scopePlaceholder, text: $scope)
-                        .settingsBorderedInput(useScreenBackground: false)
-                    TextField("Bot ID (e.g. main)", text: $bot)
-                        .settingsBorderedInput(useScreenBackground: false)
+                    Button {
+                        showChannelPicker = true
+                        loadChannelOptions()
+                    } label: {
+                        SettingsOutlinedPillLabel(
+                            title: scope.isEmpty ? SettingsChannelRoutingL10n.channelPickerTitle(locale) : (scopeLabel ?? scope),
+                            compact: false
+                        )
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .accessibilityLabel(SettingsChannelRoutingL10n.channelPickerTitle(locale))
+
+                    Button {
+                        showBotPicker = true
+                        loadBotOptions()
+                    } label: {
+                        SettingsOutlinedPillLabel(
+                            title: bot.isEmpty ? SettingsChannelRoutingL10n.botPickerTitle(locale) : (botLabel ?? bot),
+                            compact: false
+                        )
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .accessibilityLabel(SettingsChannelRoutingL10n.botPickerTitle(locale))
 
                     if let validation {
-                        Text(validation)
+                        Text(t(validation))
                             .font(.caption)
                             .foregroundStyle(palette.danger.color)
                     }
@@ -96,12 +123,14 @@ struct SettingsChannelBindings: View {
                             validation = "That channel or chat already has a bot binding."
                             return
                         }
-                        save(connection.bindings + [.init(scopeID: scopeID, botID: botID)])
+                        save(connection.bindings + [.init(scopeID: scopeID, botID: botID, label: scopeLabel)])
                         scope = ""
+                        scopeLabel = nil
                         bot = ""
+                        botLabel = nil
                         validation = nil
                     } label: {
-                        SettingsPrimaryPillLabel(title: saving ? "Saving..." : "Add binding", compact: true)
+                        SettingsPrimaryPillLabel(title: t(saving ? "Saving..." : "Add binding"), compact: true)
                     }
                     .disabled(busy)
                     .opacity(busy ? 0.55 : 1)
@@ -116,6 +145,72 @@ struct SettingsChannelBindings: View {
             }
         }
         .disabled(busy)
+        // Saved bindings name their bot, not only its ID.
+        .task(id: open) { if open, !connection.bindings.isEmpty, botLoadState == .idle { loadBotOptions() } }
+        .sheet(isPresented: $showChannelPicker) {
+            SettingsChannelRoutingPickerSheet(
+                kind: .channel,
+                channels: channelOptions,
+                state: channelLoadState,
+                initialID: scope,
+                retry: loadChannelOptions,
+                onSelect: { id, name in
+                    scope = normalizedScopeID(id)
+                    scopeLabel = name
+                    showChannelPicker = false
+                },
+                onTypedID: { id in
+                    scope = normalizedScopeID(id)
+                    scopeLabel = nil
+                }
+            )
+        }
+        .sheet(isPresented: $showBotPicker) {
+            SettingsChannelRoutingPickerSheet(
+                kind: .bot,
+                bots: botOptions,
+                state: botLoadState,
+                initialID: bot,
+                retry: loadBotOptions,
+                onSelect: { id, name in
+                    bot = id
+                    botLabel = name
+                    showBotPicker = false
+                },
+                onTypedID: { id in
+                    bot = id
+                    botLabel = nil
+                }
+            )
+        }
+    }
+
+    private func normalizedScopeID(_ value: String) -> String {
+        SettingsChannelRoutingSelection.typedID(value, platform: connection.platform) ?? ""
+    }
+
+    private func loadChannelOptions() {
+        channelLoadState = .loading
+        Task {
+            do {
+                channelOptions = try await model.loadChannelScopes(platform: connection.platform, connectionID: connection.id)
+                channelLoadState = .loaded
+            } catch {
+                channelLoadState = .failed
+            }
+        }
+    }
+
+    private func loadBotOptions() {
+        botLoadState = .loading
+        Task {
+            do {
+                botOptions = try await model.loadBotOptions()
+                botLoadState = .loaded
+            } catch {
+                botLoadState = .failed
+            }
+        }
     }
 
     private func save(_ bindings: [SettingsBotChannelBinding]) {
@@ -125,6 +220,7 @@ struct SettingsChannelBindings: View {
 
 struct SettingsChannelCustomBot: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var model: SettingsBotChannelsModel
     let platform: SettingsBotChannelPlatform
     let connections: [SettingsBotChannelConnection]
@@ -147,6 +243,8 @@ struct SettingsChannelCustomBot: View {
         }
     }
 
+    private var t: SettingsChannelsL10n { SettingsChannelsL10n(locale) }
+
     var body: some View {
         let configuring = model.isConfiguring(platform)
         VStack(alignment: .leading, spacing: 10) {
@@ -154,11 +252,11 @@ struct SettingsChannelCustomBot: View {
                 open.toggle()
             } label: {
                 HStack(alignment: .center, spacing: 8) {
-                    Text(customBots.isEmpty ? "Add custom bot (BYOB)" : "Custom BYOB bots (\(customBots.count))")
+                    Text(t(customBots.isEmpty ? "Add custom bot (BYOB)" : "Custom BYOB bots (\(customBots.count))"))
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(palette.foreground.color)
                     Spacer(minLength: 8)
-                    Text(open ? "Hide" : "Configure")
+                    Text(t(open ? "Hide" : "Configure"))
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
@@ -170,21 +268,21 @@ struct SettingsChannelCustomBot: View {
             if open {
                 VStack(alignment: .leading, spacing: 10) {
                     if platform == .telegram {
-                        Text("Supports @BotFather tokens and Telegram Bot API 9.6 Managed Bots (getManagedBotToken).")
+                        Text(t("Supports @BotFather tokens and Telegram Bot API 9.6 Managed Bots (getManagedBotToken)."))
                             .font(.caption)
                             .foregroundStyle(palette.foregroundMuted.color)
                             .fixedSize(horizontal: false, vertical: true)
                     }
 
                     if !customBots.isEmpty {
-                        Text(editingID == nil ? "Adding another custom bot" : "Updating existing BYOB bot")
+                        Text(t(editingID == nil ? "Adding another custom bot" : "Updating existing BYOB bot"))
                             .font(.caption)
                             .foregroundStyle(palette.foregroundMuted.color)
                         SettingsWrapFlowLayout(spacing: 8, lineSpacing: 8) {
                             Button {
                                 editingID = nil
                             } label: {
-                                SettingsOutlinedPillLabel(title: "Add another bot", selected: editingID == nil, compact: true)
+                                SettingsOutlinedPillLabel(title: t("Add another bot"), selected: editingID == nil, compact: true)
                             }
                             .buttonStyle(.plain)
 
@@ -201,18 +299,18 @@ struct SettingsChannelCustomBot: View {
 
                     // RN Slack BYOB field order: App token (xapp-) FIRST, Bot token (xoxb-) SECOND, Signing secret THIRD.
                     if platform == .slack {
-                        SecureField("xapp-1-...", text: $appToken)
+                        SecureField(t("xapp-1-..."), text: $appToken)
                             .settingsBorderedInput()
                     }
                     SecureField(botTokenPlaceholder, text: $botToken)
                         .settingsBorderedInput()
                     if platform == .slack {
-                        SecureField("Signing secret (optional)", text: $signingSecret)
+                        SecureField(t("Signing secret (optional)"), text: $signingSecret)
                             .settingsBorderedInput()
                     }
 
                     if let validation {
-                        Text(validation)
+                        Text(t(validation))
                             .font(.caption)
                             .foregroundStyle(palette.danger.color)
                     }
@@ -247,7 +345,7 @@ struct SettingsChannelCustomBot: View {
                         }
                     } label: {
                         SettingsPrimaryPillLabel(
-                            title: SettingsChannelPresentation.customBotSaveLabel(editing: editingID != nil, saving: configuring),
+                            title: t(SettingsChannelPresentation.customBotSaveLabel(editing: editingID != nil, saving: configuring)),
                             compact: true
                         )
                     }

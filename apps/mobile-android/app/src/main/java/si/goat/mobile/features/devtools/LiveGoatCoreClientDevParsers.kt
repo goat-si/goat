@@ -1,6 +1,7 @@
 package si.goat.mobile.features.devtools
 
 import org.json.JSONObject
+import si.goat.mobile.features.devtools.files.WorkspaceFileText
 
 /**
  * Pure JSON parsers for M4-A developer surface HostFrame payloads (Diff, Files, Terminal, PRs).
@@ -241,7 +242,26 @@ internal object LiveGoatCoreClientDevParsers {
         val content: String,
     )
 
+    /** Equal lines at both ends are matched first, so the bound below counts only the part that changed. */
     private fun computeLineDiffOps(oldLines: List<String>, newLines: List<String>): List<RawDiffOp> {
+        val shorter = minOf(oldLines.size, newLines.size)
+        var head = 0
+        while (head < shorter && oldLines[head] == newLines[head]) head++
+        var tail = 0
+        while (tail < shorter - head && oldLines[oldLines.lastIndex - tail] == newLines[newLines.lastIndex - tail]) tail++
+        val out = ArrayList<RawDiffOp>(oldLines.size + newLines.size - head - tail)
+        for (i in 0 until head) out.add(RawDiffOp(DiffLineKind.CONTEXT, i + 1, i + 1, oldLines[i]))
+        computeChangedLineOps(oldLines.subList(head, oldLines.size - tail), newLines.subList(head, newLines.size - tail)).forEach {
+            out.add(it.copy(oldLine = it.oldLine?.plus(head), newLine = it.newLine?.plus(head)))
+        }
+        for (i in tail downTo 1) {
+            val oldIndex = oldLines.size - i
+            out.add(RawDiffOp(DiffLineKind.CONTEXT, oldIndex + 1, newLines.size - i + 1, oldLines[oldIndex]))
+        }
+        return out
+    }
+
+    private fun computeChangedLineOps(oldLines: List<String>, newLines: List<String>): List<RawDiffOp> {
         val m = oldLines.size
         val n = newLines.size
         // Keep O(m*n) LCS bounded for very large files by falling back to whole-hunk replace above 250_000 cells.
@@ -521,6 +541,16 @@ internal object LiveGoatCoreClientDevParsers {
             },
             syntaxHint = inferSyntaxHint(resolvedPath),
         )
+    }
+
+    /** All the text of a `workspace_read_file` answer; null for a binary file or an answer without contents. */
+    fun parseFileText(rawJson: String): WorkspaceFileText? {
+        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null
+        val file = root.optJSONObject("workspaceFile") ?: root
+        val key = listOf("contents", "content").firstOrNull { file.has(it) && !file.isNull(it) } ?: return null
+        val text = file.optString(key)
+        val more = file.optBoolean("truncated", false) || file.optBoolean("hasMore", false)
+        return if (file.optBoolean("isBinary", false) || text.isEmpty()) null else WorkspaceFileText(text, more)
     }
 
     fun parseFileSearchMatches(rawJson: String): List<FileSearchMatchItem> {

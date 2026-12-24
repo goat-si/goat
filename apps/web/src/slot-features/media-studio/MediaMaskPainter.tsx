@@ -157,7 +157,7 @@ export function MediaMaskPainter({
         ) : null}
       </div>
       <div className="ms-mask-bar">
-        <div className="ms-seg" role="radiogroup" aria-label={t("mediaGen.mask.brush")}>
+        <div className="goat2-segmented" data-fill="" role="radiogroup" aria-label={t("mediaGen.mask.brush")}>
           {BRUSHES.map((entry) => (
             <button
               key={entry.size}
@@ -165,7 +165,7 @@ export function MediaMaskPainter({
               role="radio"
               aria-checked={brush === entry.size}
               aria-label={t(entry.labelKey)}
-              className="ms-seg-btn ms-mask-brush-btn"
+              className="goat2-segment"
               onClick={() => setBrush(entry.size)}
             >
               <span className="ms-mask-dot" data-size={entry.dot} aria-hidden="true" />

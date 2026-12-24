@@ -8,13 +8,16 @@ import java.util.Locale
  * `apps/mobile/src/features/settings/lib/legal-document-url.ts:1-60`.
  */
 object LegalDocumentUrl {
-    const val DEFAULT_MARKETING_SITE_URL = "https://goat-si.github.io/goat"
+    const val DEFAULT_MARKETING_SITE_URL = "https://trygoat.ai"
 
     val MARKETING_SITE_URL: URI = resolveMarketingSiteUrl(null)
-    val PRIVACY_POLICY_URL: String = marketingSiteDocumentUrl("privacy-policy")
-    val SECURITY_POLICY_URL: String = marketingSiteDocumentUrl("security-policy")
-    val TERMS_OF_SERVICE_URL: String = marketingSiteDocumentUrl("terms-of-service")
-    val LEGAL_URL: String = marketingSiteDocumentUrl("legal")
+    val PRIVACY_POLICY_URL: String = marketingSiteDocumentUrl("privacy-policy/")
+    val SECURITY_POLICY_URL: String = marketingSiteDocumentUrl("security-policy/")
+    val TERMS_OF_SERVICE_URL: String = marketingSiteDocumentUrl("terms-of-service/")
+    val LEGAL_URL: String = marketingSiteDocumentUrl("legal/")
+
+    /** How to delete an account, also for a person who has no computer paired. Opens in the browser. */
+    val ACCOUNT_DELETION_URL: String = marketingSiteDocumentUrl("account/delete/")
 
     val ALLOWED_LEGAL_DOCUMENT_URLS: List<String> = listOf(
         LEGAL_URL,

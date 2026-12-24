@@ -29,6 +29,21 @@ class ThreadBoardViewModel(
     )
     val uiState: StateFlow<ThreadBoardUiState> = _uiState.asStateFlow()
 
+    private val _planEditor = MutableStateFlow<ThreadBoardPlanEditor?>(null)
+
+    /** The open plan editor. It lives here so that a rotation keeps what was typed. */
+    val planEditor: StateFlow<ThreadBoardPlanEditor?> = _planEditor.asStateFlow()
+
+    fun openPlanEditor() {
+        val state = _uiState.value
+        if (!state.isReady || !state.writable || _planEditor.value != null) return
+        _planEditor.value = ThreadBoardPlanEditor(state.boardId, client, viewModelScope, newRequestId).also { it.load() }
+    }
+
+    fun closePlanEditor() {
+        _planEditor.value = null
+    }
+
     /** RN MobileBoardHost.tsx:99-102: loading state keeps an open sheet showing a spinner. */
     fun applyLoading() {
         _uiState.update { it.copy(loadState = ThreadBoardLoadState.Loading) }
@@ -421,7 +436,8 @@ class ThreadBoardViewModel(
 
     /**
      * Add outcome (MobileBoardOverview.tsx:35-52): the whole plan at the revision the person saw plus the new outcome.
-     * A stale revision is a conflict the person resolves by reloading; any other refusal or a thrown call is a failure.
+     * On a stale revision the outcome is added once more to the plan that won. When that is refused too the person
+     * reloads; any other refusal or a thrown call is a failure.
      */
     fun addOutcome() {
         val snapshot = _uiState.value
@@ -430,7 +446,14 @@ class ThreadBoardViewModel(
         _uiState.update { it.copy(planSaving = true) }
         viewModelScope.launch {
             val result = try {
-                client.updatePlan(snapshot.boardId, input)
+                val first = client.updatePlan(snapshot.boardId, input)
+                val latest = if (first is BoardWriteResult.Refused && first.code == BOARD_PLAN_CONFLICT_CODE) {
+                    client.readPlan(snapshot.boardId)
+                } else {
+                    null
+                }
+                if (latest == null) first
+                else client.updatePlan(snapshot.boardId, boardPlanWithOutcome(latest, input.outcomes.last().id, snapshot.outcomeDraft))
             } catch (cancelled: CancellationException) {
                 _uiState.update { it.copy(planSaving = false) }
                 throw cancelled

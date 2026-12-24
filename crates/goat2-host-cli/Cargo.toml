@@ -30,6 +30,7 @@ goat2-host-gateway.workspace = true
 goat2-host-kit.workspace = true
 goat2-host-peer.workspace = true
 goat2-host-ports.workspace = true
+goat2-host-screen.workspace = true
 goat2-host-secrets.workspace = true
 goat2-host-service.workspace = true
 goat2-host-store.workspace = true
@@ -48,6 +49,9 @@ uuid.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_Console"] }
 
 [dev-dependencies]
 axum.workspace = true

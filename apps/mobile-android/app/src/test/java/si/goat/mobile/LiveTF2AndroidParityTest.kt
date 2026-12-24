@@ -17,6 +17,7 @@ import androidx.lifecycle.LifecycleOwner
 import java.io.ByteArrayInputStream
 import java.io.File
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -260,7 +261,11 @@ class LiveTF2AndroidParityTest {
         assertEquals(2, live.workspace.value.bots.size)
 
         // Calling refreshWorkspace on the same socket must NOT wipe live bots to emptyList().
-        live.refreshWorkspace()
+        val refresh = async { live.refreshWorkspace() }
+        runCurrent()
+        val question = JSONObject(bridge.sentRawTextFrames.last { "subscribe_host_status" in it.second }.second)
+        bridge.emitInboundFrame("env-mbp", sock, """{"type":"host_status","subId":"${question.getString("subId")}"}""")
+        assertEquals(CoreActionResult.Accepted, refresh.await())
         runCurrent()
         assertEquals(2, live.workspace.value.bots.size)
         assertEquals(BotRosterPhase.READY, live.botRoster.value.phase)
@@ -364,9 +369,11 @@ class LiveTF2AndroidParityTest {
             selection = ComposerSelection(),
             attachments = listOf(localPickerPhoto),
         )
-        runCurrent()
-
-        assertEquals(CoreActionResult.Accepted, result)
+        assertFalse("The message is saved: $result", result is CoreActionResult.Rejected)
+        // The file is read on a real thread. Waiting here keeps the test's clock still, so no request times out meanwhile.
+        val end = System.nanoTime() + 20_000_000_000L
+        // discipline-allow: test-fixed-sleep polls until the message is sent, 20 s at most
+        while (bridge.outbox.isNotEmpty() && System.nanoTime() < end) { Thread.sleep(5); runCurrent() }
         val uploadRpc = bridge.sentRpcs.lastOrNull { it.method == "create_attachment_upload_url" }
         assertNotNull("Expected create_attachment_upload_url routed via hub env-mbp", uploadRpc)
         // Closed wire frame `closed_create_attachment_upload_url` forbids `machine` and omits remote `threadId` (unbound draft on hub).
@@ -657,7 +664,10 @@ class LiveTF2AndroidParityTest {
         connectEnv(bridge, "env-mbp", 1L)
         val requestedBefores = mutableListOf<Long>()
         bridge.rpcResponder = { req ->
-            if (req.method == "read_page") {
+            // Beta .24 fills in 70 older lines by itself. When that fails, scrolling up must still load them.
+            if (req.method == "read_page" && JSONObject(req.paramsJson).getInt("limit") == 70) {
+                false to "busy"
+            } else if (req.method == "read_page") {
                 val before = JSONObject(req.paramsJson).getLong("before")
                 requestedBefores += before
                 if (requestedBefores.size == 1) {

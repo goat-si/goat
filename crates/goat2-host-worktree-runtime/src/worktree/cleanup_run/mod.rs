@@ -35,7 +35,8 @@ use futures_util::{StreamExt, stream};
 use super::cleanup_fs::{expire_trash, folder_ages};
 use super::git::Git;
 use super::inventory::{
-    InventoryContext, WorktreeFacts, contains_project, host_context, scan_with, threads_within,
+    InventoryContext, ThreadPaths, WorktreeFacts, contains_project, host_context, scan_with,
+    threads_within,
 };
 use super::removal::{RemovalInput, remove};
 use super::storage::{Begin, FollowUp, RunOutcome, WhenActive};
@@ -93,7 +94,10 @@ impl Progress {
     }
 
     fn update(&self, change: impl FnOnce(&mut StorageCleanupRun)) {
-        let mut s = self.state.lock().expect("cleanup progress");
+        let mut s = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         change(&mut s.run);
         s.dirty = true;
         self.publish(&mut s, false);
@@ -101,7 +105,10 @@ impl Progress {
 
     /// Publishes a pending change (the ticker), or now whatever the interval (`force`).
     fn flush(&self, force: bool) {
-        let mut s = self.state.lock().expect("cleanup progress");
+        let mut s = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.publish(&mut s, force);
     }
 
@@ -133,7 +140,10 @@ impl Progress {
         report: Option<&StorageCleanupReport>,
         error: Option<&str>,
     ) -> StorageCleanupRun {
-        let mut s = self.state.lock().expect("cleanup progress");
+        let mut s = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         s.ended = true;
         s.run.state = StorageCleanupRunState::Finished;
         s.run.finished_at = Some(iso(now_ms()));
@@ -600,14 +610,19 @@ async fn run_pass_inner(
                 entries.push(entry(StorageCleanupOutcome::Kept, d.keep.clone()));
                 continue;
             };
-            // What it holds on disk now: what removing it frees (P5-07; null when not measured).
-            let size = disk_usage::measure_for_report(d.facts.entry.path.clone()).await;
+            let only_planned = gated.holds(&d.facts.entry.path);
+            // What it holds on disk: what removing it frees (P5-07; null when not measured).
+            let size = if only_planned {
+                disk_usage::measure_for_preview(d.facts.entry.path.clone()).await
+            } else {
+                disk_usage::measure_for_report(d.facts.entry.path.clone()).await
+            };
             let sized = |mut e: StorageCleanupReportEntry| {
                 e.bytes = size.map(|u| u.bytes);
                 e.files = size.map(|u| u.files);
                 e
             };
-            if gated.holds(&d.facts.entry.path) {
+            if only_planned {
                 progress.checked(&StorageCleanupOutcome::Kept);
                 let mut e = sized(entry(
                     StorageCleanupOutcome::Kept,

@@ -562,17 +562,21 @@ final class Build22NotesP0AndParityTests: XCTestCase {
         let bench = Bench()
         try bench.draft("Phone text")
         let note = bench.detail(editing: true)
+        let key = NoteDeliveryKey(environmentID: Self.env, path: Self.path)
+        XCTAssertTrue(bench.coordinator.tryAcquire(key), "The conflict screen holds the note while it sends")
         let sent = try bench.outbox.markInFlight(environmentID: Self.env, path: Self.path)
         note.body = "Phone text plus typing"
-        let saved = await note.save()
-        XCTAssertFalse(saved)
+        let save = Task { await note.save() }
+        _ = await waitUntilPolled("the typing is stored") { bench.row()?.body == "Phone text plus typing" }
         XCTAssertTrue(bench.hub.writes.isEmpty)
-        XCTAssertEqual(bench.row()?.body, "Phone text plus typing")
         // Its own acknowledgement then leaves the newer text waiting on the new revision.
         let remaining = try bench.outbox.settleDelivery(of: sent, savedRevision: "hub-9")
         XCTAssertEqual(remaining?.body, "Phone text plus typing")
         XCTAssertEqual(remaining?.baseRevision, "hub-9")
         XCTAssertEqual(remaining?.inFlight, false)
+        bench.coordinator.release(key)
+        let saved = await save.value
+        XCTAssertTrue(saved, "The save continues once the conflict screen is done")
     }
 
     func testAnEmptyNewNoteIsSentOnlyWhenAskedAndNeverHidesTheHubsNote() async throws {

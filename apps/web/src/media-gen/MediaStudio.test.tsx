@@ -204,7 +204,7 @@ describe("Media Studio page", () => {
     const view = await mountNode(createElement(MediaStudioMode, { top: null, rail: null, wrapSidebar: (c: React.ReactNode) => c, layout: STAGE_LAYOUT, openSettings: () => undefined }));
     await settle();
     const empty = view.container.querySelector("[data-media-empty]");
-    expect(empty?.querySelector(".ms-empty-title")?.textContent).toBe("Your creations show up here");
+    expect(empty?.querySelector('[data-slot="empty-title"]')?.textContent).toBe("Your creations show up here");
     const starters = empty?.querySelectorAll("[data-media-starter]") ?? [];
     expect(starters).toHaveLength(3);
     await act(async () => {

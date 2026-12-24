@@ -25,3 +25,20 @@ it("moves the source card once, refuses cycles and records an explicit top-level
     client.close();
   }
 });
+
+it("detaches a launched thread from its launcher once", async () => {
+  const { fake, client } = setup();
+  try {
+    await vi.waitFor(() => expect(client.getSnapshot().connection).toBe("open"));
+    const thread = fake.world.threads["t-auth"]!;
+    thread.card = { ...thread.card, launchedBy: { kind: "launch", threadId: "t-billing", environmentId: null, via: "thread_launch" } as never, organizedParentThreadId: "t-billing" };
+    const detach = () => client.command({ type: "set_thread_parent", threadId: thread.card.id, parentThreadId: null, detach: true });
+    expect((await detach()).ok).toBe(true);
+    expect(thread.card.launchedBy).toBeUndefined();
+    expect(thread.card.organizedParentThreadId).toBeUndefined();
+    expect(thread.lines.at(-1)).toMatchObject({ type: "thread.changed", launchedBy: null });
+    expect((await detach()).ok).toBe(false);
+  } finally {
+    client.close();
+  }
+});

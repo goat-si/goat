@@ -77,7 +77,7 @@ const hubProfile = (patch: Partial<BotProfile> = {}): BotProfile => ({
 } as BotProfile);
 
 /** A secondary whose Pool main answers on the Hub: the real reader and BotChat, the Hub's model list answered. */
-async function openHubBot(options: { readonly card?: Partial<ThreadCard>; readonly catalog?: "ok" | "offline" } = {}) {
+async function openHubBot(options: { readonly card?: Partial<ThreadCard>; readonly catalog?: "ok" | "offline"; readonly hub?: ReturnType<typeof hubCatalog> } = {}) {
   teardown.push(installTimelineDomShims());
   const card = makeBotCard(THREAD, { botId: "goat", machine: HUB, engine: { providerInstanceId: "codex", modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" }, runtimeMode: "full-access", cwd: "/repo" }, ...options.card });
   const { transport, client } = connectedClient(card);
@@ -96,7 +96,7 @@ async function openHubBot(options: { readonly card?: Partial<ThreadCard>; readon
   const options_ = sentOf(transport, "get_machine_new_thread_options");
   expect(options_).toEqual([expect.objectContaining({ machine: expect.objectContaining({ nodeId: HUB.nodeId }) })]);
   if (options.catalog === "offline") refuse(transport, options_[0]!.reqId, "remote_unreachable", "Hub Mac is offline or unreachable");
-  else reply(transport, options_[0]!.reqId, { machineNewThreadOptions: { providers: hubCatalog(), projects: [], worktreeProjectIds: [] } });
+  else reply(transport, options_[0]!.reqId, { machineNewThreadOptions: { providers: options.hub ?? hubCatalog(), projects: [], worktreeProjectIds: [] } });
   await flush();
   return { transport, client, host: mounted.host };
 }
@@ -113,6 +113,16 @@ function pickRow(name: string, tab: string) {
 
 beforeAll(() => DeferredModelPicker.preload()); // The picker panel is its own chunk: loaded first, as the idle preload does.
 describe("BotChat model picker for the Hub's bot on another machine", () => {
+  it("offers the auto-compact window of the Hub's Claude account, never of this machine's entry with the same id", async () => {
+    const claude = { ...hubCatalog()[0]!, instanceId: "work", driver: "claudeAgent" };
+    const { host } = await openHubBot({
+      card: { engine: { providerInstanceId: "work", modelSelection: { instanceId: "work", model: "claude-opus-5-6" }, runtimeMode: "full-access", cwd: "/repo" } as ThreadCard["engine"] },
+      hub: [claude],
+    });
+    act(() => host.querySelector<HTMLButtonElement>("[data-context-usage-btn]")!.click());
+    expect(document.querySelector("[data-context-auto-compact]")).not.toBeNull();
+  });
+
   it("lists the Hub's models, changes the bot there with update_bot naming the Hub, and reads the Hub roster again", async () => {
     const { transport, host } = await openHubBot();
     const chip = trigger(host);

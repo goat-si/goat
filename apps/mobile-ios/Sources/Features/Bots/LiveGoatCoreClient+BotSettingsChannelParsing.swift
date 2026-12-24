@@ -3,6 +3,49 @@ import Foundation
 /// Pure wire-frame parsers and OAuth/deep-link URL validators for `LiveGoatCoreClient`'s
 /// Bot Channels (`bot_channel` + legacy `slack_channel`) bindings.
 extension LiveGoatCoreClient {
+    static func listScopesRequest(
+        platform: SettingsBotChannelPlatform,
+        connectionID: String
+    ) -> [String: Any] {
+        [
+            "op": "list_scopes",
+            "platform": platform.rawValue,
+            "connectionId": connectionID,
+        ]
+    }
+
+    static func parseBotChannelScopes(_ response: [String: Any]) throws -> [SettingsBotChannelScopeOption] {
+        guard (response["kind"] as? String) == "scopes" else {
+            throw GoatCoreError.rpcFailure(message: "Unexpected bot_channel scopes response.")
+        }
+        return (response["scopes"] as? [[String: Any]] ?? []).compactMap { raw in
+            guard let id = LiveGoatCoreClientBotSettingsStore.nonEmpty(raw["id"]),
+                  let name = LiveGoatCoreClientBotSettingsStore.nonEmpty(raw["name"]) else {
+                return nil
+            }
+            return SettingsBotChannelScopeOption(
+                id: id,
+                name: name,
+                isPrivate: (raw["isPrivate"] as? Bool) ?? false,
+                isMember: (raw["isMember"] as? Bool) ?? false,
+                kind: LiveGoatCoreClientBotSettingsStore.nonEmpty(raw["kind"])
+            )
+        }
+    }
+
+    static func updateRoutingRequest(
+        platform: SettingsBotChannelPlatform,
+        connectionID: String,
+        bindings: [SettingsBotChannelBinding]
+    ) -> [String: Any] {
+        [
+            "op": "update_routing",
+            "platform": platform.rawValue,
+            "connectionId": connectionID,
+            "botBindings": bindings.map(bindingWire),
+        ]
+    }
+
     public func performBotChannelOperation(
         _ operation: SettingsBotChannelOperation
     ) async throws -> SettingsBotChannelOperationResult {
@@ -75,17 +118,34 @@ extension LiveGoatCoreClient {
             return try Self.parseBotChannelOpResult(res, fallbackMessage: "Channel settings saved.")
 
         case let .updateRouting(platform, connectionID, bindings):
-            let wireBindings: [[String: Any]] = bindings.map { ["scopeId": $0.scopeID, "botId": $0.botID] }
+            let res = try await callBotChannelRPC(
+                environmentID: connectedEnv,
+                request: Self.updateRoutingRequest(platform: platform, connectionID: connectionID, bindings: bindings)
+            )
+            return try Self.parseBotChannelOpResult(res, fallbackMessage: "Channel routing saved.")
+
+        case let .setScope(platform, connectionID, scope):
             let res = try await callBotChannelRPC(
                 environmentID: connectedEnv,
                 request: [
                     "op": "update_routing",
                     "platform": platform.rawValue,
                     "connectionId": connectionID,
-                    "botBindings": wireBindings,
+                    "channelScope": scope.isListed ? "listed" : "all",
+                    "allowedScopeIds": scope.channelIDs,
                 ]
             )
-            return try Self.parseBotChannelOpResult(res, fallbackMessage: "Channel routing saved.")
+            return try Self.parseBotChannelOpResult(res, fallbackMessage: "Channel settings saved.")
+
+        case let .setToolOptIns(connectionID, teamID, expected, toolOptIns):
+            _ = try await callLegacySlackRPC(
+                environmentID: connectedEnv,
+                request: [
+                    "op": "set_tool_opt_ins", "connectionId": connectionID, "teamId": teamID,
+                    "expectedToolOptIns": Self.toolOptInsWire(expected), "toolOptIns": Self.toolOptInsWire(toolOptIns),
+                ]
+            )
+            return .message("Agent tools saved.")
 
         case let .testPing(platform, connectionID):
             let res = try await callBotChannelRPC(
@@ -122,8 +182,7 @@ extension LiveGoatCoreClient {
 
         case let .legacyTestPing(connectionID):
             let res = try await callLegacySlackRPC(environmentID: connectedEnv, request: ["op": "test_ping", "connectionId": connectionID])
-            let msg = LiveGoatCoreClientBotSettingsStore.nonEmpty((res["ping"] as? [String: Any])?["message"]) ?? "Connection check completed."
-            return .message(msg)
+            return Self.parsePing(res, fallbackMessage: "Connection check completed.")
 
         case let .legacyReconnect(connectionID):
             _ = try await callLegacySlackRPC(environmentID: connectedEnv, request: ["op": "reconnect", "connectionId": connectionID])
@@ -151,16 +210,44 @@ extension LiveGoatCoreClient {
                 request: [
                     "op": "set_tool_opt_ins",
                     "connectionId": connectionID,
-                    "toolOptIns": [
-                        "members": toolOptIns.members,
-                        "history": toolOptIns.history,
-                        "historyChannelIds": toolOptIns.historyChannelIDs,
-                        "search": toolOptIns.search,
-                    ],
+                    "toolOptIns": Self.toolOptInsWire(toolOptIns),
                 ]
             )
             return .message("Agent tools saved.")
         }
+    }
+
+    static func bindingWire(_ binding: SettingsBotChannelBinding) -> [String: Any] {
+        var wire: [String: Any] = ["scopeId": binding.scopeID, "botId": binding.botID]
+        if let label = binding.label { wire["label"] = label }
+        return wire
+    }
+
+    static func toolOptInsWire(_ options: SettingsSlackToolOptIns) -> [String: Any] {
+        [
+            "members": options.members, "history": options.history,
+            "historyChannelIds": options.historyChannelIDs, "search": options.search,
+        ]
+    }
+
+    private static func parseToolOptIns(_ obj: [String: Any]) -> SettingsSlackToolOptIns {
+        SettingsSlackToolOptIns(
+            members: (obj["members"] as? Bool) ?? false,
+            history: (obj["history"] as? Bool) ?? false,
+            search: (obj["search"] as? Bool) ?? false,
+            historyChannelIDs: LiveGoatCoreClientBotSettingsStore.stringArray(obj["historyChannelIds"])
+        )
+    }
+
+    /// A ping can come back refused: ok says so, and only an answered one reads as a success (buildPingFeedback,
+    /// MobileBotChannelsParts.tsx).
+    private static func parsePing(_ res: [String: Any], fallbackMessage: String) -> SettingsBotChannelOperationResult {
+        let ping = res["ping"] as? [String: Any]
+        let message = LiveGoatCoreClientBotSettingsStore.nonEmpty(ping?["message"])
+        let connection = (res["connection"] as? [String: Any]).flatMap { parseBotChannelConnection($0, linkedUsersRaw: nil) }
+        let isAnswered = (ping?["ok"] as? Bool) ?? true
+        if isAnswered, connection == nil { return .message(message ?? fallbackMessage) }
+        return .ping(ok: isAnswered, message: isAnswered ? message ?? fallbackMessage : message, connection: connection)
     }
 
     func callBotChannelRPC(environmentID: String, request: [String: Any]) async throws -> [String: Any] {
@@ -203,8 +290,7 @@ extension LiveGoatCoreClient {
             }
             return .message(fallbackMessage)
         case "ping":
-            let msg = LiveGoatCoreClientBotSettingsStore.nonEmpty((res["ping"] as? [String: Any])?["message"]) ?? fallbackMessage
-            return .message(msg)
+            return parsePing(res, fallbackMessage: fallbackMessage)
         case "link_code":
             guard let linkObj = res["linkCode"] as? [String: Any],
                   let code = LiveGoatCoreClientBotSettingsStore.nonEmpty(linkObj["code"]),
@@ -282,10 +368,10 @@ extension LiveGoatCoreClient {
                   let botID = LiveGoatCoreClientBotSettingsStore.nonEmpty(b["botId"]) else {
                 return nil
             }
-            return SettingsBotChannelBinding(scopeID: scopeID, botID: botID)
+            return SettingsBotChannelBinding(scopeID: scopeID, botID: botID, label: LiveGoatCoreClientBotSettingsStore.nonEmpty(b["label"]))
         }
         let attachCap = obj["attachmentCapability"] as? [String: Any]
-        return SettingsBotChannelConnection(
+        var connection = SettingsBotChannelConnection(
             id: id,
             platform: platform,
             name: name,
@@ -303,6 +389,14 @@ extension LiveGoatCoreClient {
             bindings: bindings,
             scopeReport: parseScopeReport(obj["scopeReport"] as? [String: Any])
         )
+        connection.channelScope = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["channelScope"]).map {
+            SettingsBotChannelScope(
+                isListed: $0 == "listed", channelIDs: LiveGoatCoreClientBotSettingsStore.stringArray(obj["allowedScopeIds"])
+            )
+        }
+        connection.toolOptIns = (obj["slackToolOptIns"] as? [String: Any]).map(parseToolOptIns)
+        connection.hasUserToken = obj["hasUserToken"] as? Bool
+        return connection
     }
 
     static func parseLegacySlackConfig(
@@ -318,13 +412,7 @@ extension LiveGoatCoreClient {
                 goatAccountID: LiveGoatCoreClientBotSettingsStore.nonEmpty(user["goatAccountId"]) ?? ""
             )
         }
-        let optObj = obj["toolOptIns"] as? [String: Any] ?? [:]
-        let optIns = SettingsSlackToolOptIns(
-            members: (optObj["members"] as? Bool) ?? false,
-            history: (optObj["history"] as? Bool) ?? false,
-            search: (optObj["search"] as? Bool) ?? false,
-            historyChannelIDs: LiveGoatCoreClientBotSettingsStore.stringArray(optObj["historyChannelIds"])
-        )
+        let optIns = parseToolOptIns(obj["toolOptIns"] as? [String: Any] ?? [:])
         return SettingsLegacySlackConfiguration(
             connectionID: connID,
             hasAppToken: (obj["hasAppToken"] as? Bool) ?? false,

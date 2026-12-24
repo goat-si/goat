@@ -1,0 +1,7 @@
+{
+  "providers.repair.cantStart": "{name} を起動できません。",
+  "providers.repair.cantStartReason": "{name} を起動できません：{reason}",
+  "providers.repair.reinstallManual": "この{machineMid}に {name} を再インストールしてから、もう一度確認してください。",
+  "providers.repair.reinstallNote": "再インストールしても、設定とアカウントはそのまま残ります。所要時間は約 1 分です。",
+  "providers.repair.showFailure": "失敗の内容を表示"
+}

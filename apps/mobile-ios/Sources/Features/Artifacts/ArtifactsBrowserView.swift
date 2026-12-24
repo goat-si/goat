@@ -61,10 +61,10 @@ public struct ArtifactsBrowserView: View {
     private var content: some View {
         switch model.listState {
         case .loading:
-            LibraryLoadingCard(label: "Loading artifacts...")
+            LibraryLoadingCard(label: GoatL10n.sourceText("Loading artifacts..."))
                 .accessibilityIdentifier("artifacts-loading")
         case .error where !connected && connecting:
-            LibraryLoadingCard(label: "Waiting for connection…")
+            LibraryLoadingCard(label: GoatL10n.sourceText("Waiting for connection…"))
                 .accessibilityIdentifier("artifacts-waiting")
         case .error(let message):
             let copy = model.errorCopy(message: message, connected: connected)
@@ -72,7 +72,7 @@ public struct ArtifactsBrowserView: View {
                 if connected, model.canLoad {
                     LibraryCapsuleButton(
                         GoatL10n.string(.actionRetry, locale: effectiveLocale),
-                        accessibilityLabel: "Retry loading artifacts",
+                        accessibilityLabel: GoatL10n.sourceText("Retry loading artifacts"),
                         isPrimary: true
                     ) {
                         Task { await model.loadList(connected: connected) }
@@ -89,7 +89,8 @@ public struct ArtifactsBrowserView: View {
         let groups = model.groups(query: searchQuery)
         return VStack(alignment: .leading, spacing: 12) {
             ArtifactSourceBadge(source: source)
-            LibraryFlowLayout(spacing: 8) {
+            // The 44 pt touch areas already hold the rows of 34 pt chips apart.
+            LibraryFlowLayout(spacing: WorkspaceChipMetrics.spacing, lineSpacing: 0) {
                 ForEach(ArtifactsModel.kindFilters, id: \.value) { filter in
                     let isSelected = model.kind == filter.value
                     let filterTitle = filter.value == "all"
@@ -98,22 +99,9 @@ public struct ArtifactsBrowserView: View {
                     Button {
                         model.kind = filter.value
                     } label: {
-                        // RN `ArtifactsBrowser.tsx:890-896` (Screenshot 8): rounded-full capsule pills (px-3 py-2, 14pt).
-                        Text(filterTitle)
-                            .font(.system(size: 14, weight: .regular))
-                            .foregroundStyle(isSelected ? palette.primaryForeground.color : palette.foreground.color)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(isSelected ? palette.primary.color : palette.card.color, in: Capsule())
-                            .overlay(
-                                Capsule().strokeBorder(
-                                    isSelected ? Color.clear : palette.border.color,
-                                    lineWidth: GoatTokens.Layout.borderWidth
-                                )
-                            )
-                            .contentShape(Capsule())
+                        WorkspaceChipLabel(label: filterTitle, isSelected: isSelected)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(WorkspaceChipStyle(isSelected: isSelected, isGlass: true))
                     .accessibilityIdentifier("artifact-filter-\(filter.value)")
                     .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
@@ -121,7 +109,7 @@ public struct ArtifactsBrowserView: View {
             if let groups, groups.isEmpty {
                 LibraryMessageCard(
                     title: model.emptyTitle(query: searchQuery),
-                    message: "Pages, diagrams and reports your agents save on \(model.machineLabel) show up here.",
+                    message: GoatL10n.sourceText("Pages, diagrams and reports your agents save on \(model.machineLabel) show up here."),
                     spacing: 8
                 )
                 .accessibilityIdentifier("artifacts-empty")
@@ -130,7 +118,7 @@ public struct ArtifactsBrowserView: View {
                 group(title: GoatL10n.string(.threadsPinned, locale: effectiveLocale), records: groups.pinned, source: source)
             }
             if let groups, !groups.recent.isEmpty {
-                group(title: "Recent", records: groups.recent, source: source)
+                group(title: GoatL10n.sourceText("Recent"), records: groups.recent, source: source)
             }
         }
     }
@@ -168,7 +156,7 @@ struct ArtifactRowView: View {
             if let onOpen {
                 Button(action: onOpen) { rowContent(disclosure: true) }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Open \(record.title)")
+                    .accessibilityLabel(GoatL10n.sourceText("Open \(record.title)"))
             } else {
                 rowContent(disclosure: false)
                     .accessibilityElement(children: .combine)
@@ -183,7 +171,7 @@ struct ArtifactRowView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("More options")
+                .accessibilityLabel(GoatL10n.sourceText("More options"))
             }
         }
         .librarySurface(palette, radius: 16)
@@ -258,10 +246,12 @@ struct ArtifactSourceBadge: View {
 /// Wrapping row for chips (RN `flex-row flex-wrap gap-2`).
 struct LibraryFlowLayout: Layout {
     var spacing: CGFloat = 8
+    /// Between rows. Nil uses the same as between items.
+    var lineSpacing: CGFloat?
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let rows = arrange(width: proposal.width ?? .infinity, subviews: subviews)
-        let height = rows.map(\.height).reduce(0, +) + spacing * CGFloat(max(rows.count - 1, 0))
+        let height = rows.map(\.height).reduce(0, +) + (lineSpacing ?? spacing) * CGFloat(max(rows.count - 1, 0))
         let width = rows.map(\.width).max() ?? 0
         return CGSize(width: proposal.width ?? width, height: height)
     }
@@ -276,7 +266,7 @@ struct LibraryFlowLayout: Layout {
                 subviews[index].place(at: CGPoint(x: x, y: yOffset), proposal: ProposedViewSize(size))
                 x += size.width + spacing
             }
-            y += row.height + spacing
+            y += row.height + (lineSpacing ?? spacing)
         }
     }
 

@@ -1,11 +1,13 @@
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
+import { trimOldest } from "../lib/boundedMap.ts";
+import { registerIdleReclaimer } from "../lib/idleMemoryReclaim.ts";
 // Seam (lane F, wp8 / thread sidebar; wired to GOAT 2 Forge): replaces v1 apps/web/src/state/pullRequests.ts @916b5cc.
 // Bridges linkedPullRequestDetailAtom, useSharedPullRequestSummary, and pullRequestEnvironment.detail to live HostClient / ForgePort
 // (`pull_request_get` and `subscribe_pull_request`) with clean degradation when forge is unavailable or disconnected.
 // C-3b: open reads also follow the host's pull request refresh epochs (`subscribe_pull_request_refreshes`, HostClient
 // watchPullRequestRefreshes): each moved revision reads them again, as v1 client-runtime prMethods.ts hostRefreshes did.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
+import { sourceControlClients } from "@goat2/client/runtime/sourceControlClients";
 import {
   ProjectId,
   SourceControlProviderKind,
@@ -297,12 +299,15 @@ interface ObservationEntry {
 }
 
 const observations = new Map<string, ObservationEntry>();
+/** Pull requests whose last answer stays after nothing shows them; each holds the whole description and its checks. */
+export const MAX_KEPT_OBSERVATIONS = 64;
 
 function getOrCreateObservation(key: string): ObservationEntry {
   let entry = observations.get(key);
   if (entry === undefined) {
     entry = { summary: null, detail: null, listeners: new Set() };
     observations.set(key, entry);
+    trimOldest(observations, { max: MAX_KEPT_OBSERVATIONS, inUse: (_key, held) => held.listeners.size > 0 });
   }
   return entry;
 }
@@ -407,9 +412,67 @@ interface PortWatchEntry {
 }
 
 const portWatches = new WeakMap<ForgePort, Map<string, PortWatchEntry>>();
-const portSubscribeCache = new WeakMap<ForgePort, Map<string, SubscribeFn>>();
-const cacheOnlySubscribeCache = new Map<string, SubscribeFn>();
+interface CachedSubscriber {
+  readonly subscribe: SubscribeFn;
+  /** Components subscribed through it now: a new function would make them subscribe again, and read the host again. */
+  live: number;
+  /** When a render last asked for it with nobody subscribed; null once a component subscribed. */
+  awaited: number | null;
+}
+/** A component subscribes right after its render commits. One that has not by now was given up. */
+const AWAITED_SUBSCRIBER_MS = 10_000;
+const subscriberInUse = ({ live, awaited }: CachedSubscriber): boolean =>
+  live > 0 || (awaited !== null && Date.now() - awaited < AWAITED_SUBSCRIBER_MS);
+type SubscriberCache = Map<string, CachedSubscriber>;
+/** Subscribers kept per cache; one a component uses is kept past it. */
+export const MAX_CACHED_PULL_REQUEST_SUBSCRIBERS = 256;
+const portSubscribeCache = new WeakMap<ForgePort, SubscriberCache>();
+const cacheOnlySubscribeCache: SubscriberCache = new Map();
+/** Every subscriber cache, for the reclaim pass. Weak, so a closed client's port still goes with its cache. */
+const subscriberCaches = new Set<WeakRef<SubscriberCache>>([new WeakRef(cacheOnlySubscribeCache)]);
 const noopSubscribe: SubscribeFn = () => () => {};
+
+registerIdleReclaimer(({ reason }) => {
+  if (reason !== "memory-watchdog" && reason !== "window-hidden" && globalThis.document?.visibilityState !== "hidden") return;
+  for (const ref of subscriberCaches) {
+    const cache = ref.deref();
+    if (cache === undefined) subscriberCaches.delete(ref);
+    else for (const [key, entry] of cache) if (!subscriberInUse(entry)) cache.delete(key);
+  }
+});
+
+/** The one subscribe function of key, so a render hands useSyncExternalStore the same one again. */
+function cachedSubscriber(cache: SubscriberCache, key: string, subscribe: SubscribeFn): SubscribeFn {
+  const known = cache.get(key);
+  if (known !== undefined) {
+    if (known.live === 0) known.awaited = Date.now();
+    // Newest last.
+    cache.delete(key);
+    cache.set(key, known);
+    return known.subscribe;
+  }
+  const entry: CachedSubscriber = {
+    live: 0,
+    awaited: Date.now(),
+    subscribe: (listener) => {
+      const stop = subscribe(listener);
+      entry.live += 1;
+      entry.awaited = null;
+      let stopped = false;
+      return () => {
+        if (stopped) return;
+        stopped = true;
+        entry.live -= 1;
+        stop();
+      };
+    },
+  };
+  cache.set(key, entry);
+  if (cache.size > MAX_CACHED_PULL_REQUEST_SUBSCRIBERS) {
+    trimOldest(cache, { max: MAX_CACHED_PULL_REQUEST_SUBSCRIBERS, inUse: (_key, held) => subscriberInUse(held) });
+  }
+  return entry.subscribe;
+}
 
 function retainPortWatch(
   port: ForgePort,
@@ -497,30 +560,23 @@ function stablePullRequestSubscriber(
   };
   const key = pullRequestKey(ref);
   if (!enabled || cwd === null) {
-    const existing = cacheOnlySubscribeCache.get(key);
-    if (existing !== undefined) return existing;
-    const sub: SubscribeFn = (listener) => subscribeObservation(key, listener);
-    cacheOnlySubscribeCache.set(key, sub);
-    return sub;
+    return cachedSubscriber(cacheOnlySubscribeCache, key, (listener) => subscribeObservation(key, listener));
   }
   const cacheKey = `${cwd}\u0000${key}\u0000${normalized.projectId}`;
   let byKey = portSubscribeCache.get(port);
   if (byKey === undefined) {
     byKey = new Map();
     portSubscribeCache.set(port, byKey);
+    subscriberCaches.add(new WeakRef(byKey));
   }
-  const existing = byKey.get(cacheKey);
-  if (existing !== undefined) return existing;
-  const sub: SubscribeFn = (listener) => {
+  return cachedSubscriber(byKey, cacheKey, (listener) => {
     const stopObs = subscribeObservation(key, listener);
     const stopWatch = retainPortWatch(port, cwd, ref, normalized.projectId, client);
     return () => {
       stopWatch();
       stopObs();
     };
-  };
-  byKey.set(cacheKey, sub);
-  return sub;
+  });
 }
 
 export function useSharedPullRequestSummary(

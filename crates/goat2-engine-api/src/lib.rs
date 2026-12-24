@@ -17,9 +17,11 @@ pub mod conpty;
 pub mod fs_gate;
 pub mod headless_auth;
 pub mod home;
+pub mod image_tokens;
 pub mod install_lock;
 pub mod loopback_callback;
 pub mod node_inspector;
+pub mod output_cap;
 pub mod owned_groups;
 #[cfg(windows)]
 pub mod owner_acl;
@@ -46,6 +48,9 @@ pub mod windows_process;
 pub mod windows_shim;
 
 pub use goat2_contracts::{RESERVED_MCP_SERVER_NAME, is_reserved_mcp_server_name};
+/// The folder beside an agent's sessions with one empty file for each session GOAT made for a single
+/// answer. The storage cleanup removes those sessions without looking for a thread that names them.
+pub const ONE_OFF_SESSIONS_DIR: &str = "goat-one-off";
 pub use process::{DEFAULT_STDERR_TAIL_BYTES, GroupGuard, StderrTail, append_char_tail};
 pub use time::{
     normalize_rfc3339, now_ms, now_rfc3339, parse_rfc3339_ms, rfc3339_after, rfc3339_ms,
@@ -67,6 +72,9 @@ use tokio::sync::mpsc;
 #[path = "lib/session_spec.rs"]
 mod session_spec;
 pub use session_spec::*;
+#[path = "lib/account_signal.rs"]
+mod account_signal;
+pub use account_signal::*;
 #[path = "lib/events.rs"]
 mod events;
 pub use events::*;
@@ -79,6 +87,9 @@ pub use factory::*;
 #[path = "lib/session.rs"]
 mod session;
 pub use session::*;
+#[path = "lib/session_removal.rs"]
+mod session_removal;
+pub use session_removal::*;
 
 #[cfg(test)]
 mod launch_spec_tests {

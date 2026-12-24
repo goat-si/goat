@@ -1,6 +1,10 @@
 use super::*;
 use crate::push::phone_alerts::{PhoneAlert, PhoneAlertHub};
-use crate::push::sign::{SeedSigner, notify_message, notify_message_v2};
+use crate::push::send::retry_after;
+use crate::push::sign::{
+    NotifyOptions, NotifyRouting, PushSigner, SeedSigner, node_id, notify_message,
+    notify_message_v2,
+};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use goat2_host_kit::presence::FixedProbe;
 use tokio::{
@@ -143,6 +147,7 @@ fn setup(url: String, gate: Arc<dyn OutputGate>, idle: Option<Duration>) -> Door
             base_url: url,
             account_override: None,
             suppress_window: Duration::from_secs(60),
+            seal_v1_enabled: true,
         },
         Arc::new(Credentials),
         gate,
@@ -755,6 +760,7 @@ async fn the_preview_reaches_the_phone_socket_and_never_the_push_relay() {
                 base_url: url,
                 account_override: None,
                 suppress_window: Duration::from_secs(60),
+                seal_v1_enabled: true,
             },
             creds: Arc::new(Credentials),
         }),
@@ -809,6 +815,7 @@ async fn hide_previews_redacts_sensitive_body_while_preserving_thread_routing_an
                     base_url: url.clone(),
                     account_override: None,
                     suppress_window: Duration::from_secs(60),
+                    seal_v1_enabled: true,
                 },
                 creds: Arc::new(Credentials),
             }),
@@ -946,6 +953,7 @@ async fn with_a_relay_the_phone_feed_gets_the_alert_when_the_host_admits_it_not_
                 base_url: url,
                 account_override: None,
                 suppress_window: Duration::from_secs(60),
+                seal_v1_enabled: true,
             },
             creds: Arc::new(Credentials),
         }),
@@ -988,6 +996,7 @@ fn with_relay(url: String, creds: Arc<dyn CredentialSource>, hub: &PhoneAlertHub
                 base_url: url,
                 account_override: None,
                 suppress_window: Duration::from_secs(60),
+                seal_v1_enabled: true,
             },
             creds,
         }),
@@ -1021,6 +1030,7 @@ async fn changed_scope_stops_retry_and_phone_fallback() {
                 base_url: url,
                 account_override: None,
                 suppress_window: Duration::from_secs(60),
+                seal_v1_enabled: true,
             },
             creds: Arc::new(Credentials),
         }),
@@ -1106,3 +1116,6 @@ async fn an_ask_answered_while_its_push_is_in_flight_never_falls_back() {
     );
     task.abort();
 }
+
+#[path = "send_tests.rs"]
+mod sealed_push;

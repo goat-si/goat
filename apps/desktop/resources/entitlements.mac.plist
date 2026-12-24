@@ -6,9 +6,19 @@
     <true/>
     <!-- The hardened runtime denies the microphone, with no prompt, unless the app
          claims it. Voice input needs it; commands run by terminals and coding agents
-         share GOAT's grant. GOAT deliberately does not claim the camera, unsigned
-         executable memory, or disable-library-validation. -->
+         share GOAT's grant. GOAT deliberately does not claim unsigned executable
+         memory or disable-library-validation. -->
     <key>com.apple.security.device.audio-input</key>
+    <true/>
+    <!-- macOS treats the screen of an iPhone or iPad on USB (iOS and iPadOS 17 to 26) as a
+         camera. The capture tool GOAT's host starts is charged to this app. Only the main
+         executable claims it: every other signed file is refused by verify-electron-fuses.ts. -->
+    <key>com.apple.security.device.camera</key>
+    <true/>
+    <!-- With the hardened runtime, macOS refuses Apple Events from commands that terminals and coding agents run,
+         without asking the person, unless the app responsible for them claims this. With it macOS asks once per
+         target app. Main executable only, like the camera. -->
+    <key>com.apple.security.automation.apple-events</key>
     <true/>
   </dict>
 </plist>

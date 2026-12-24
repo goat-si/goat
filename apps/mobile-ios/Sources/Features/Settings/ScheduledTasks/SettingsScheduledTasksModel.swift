@@ -24,10 +24,10 @@ public struct SettingsScheduledTaskPendingDelete: Equatable {
     private let confirmationID = UUID()
     public let target: SettingsScheduledTasksTarget
     public let task: GoatScheduledTask
-    public var title: String { "Delete task?" }
+    public var title: String { GoatL10n.sourceText("Delete task?") }
     public var message: String { task.title }
-    public var confirmLabel: String { "Delete" }
-    public var cancelLabel: String { "Cancel" }
+    public var confirmLabel: String { GoatL10n.sourceText("Delete") }
+    public var cancelLabel: String { GoatL10n.sourceText("Cancel") }
 }
 
 public struct SettingsScheduledTaskAlertError: Equatable {
@@ -478,12 +478,21 @@ public final class SettingsScheduledTasksModel {
         canManage(target)
     }
 
+    /// A routine an app event starts is set up on the computer. Here it can only pause or resume.
+    public func canEdit(_ target: SettingsScheduledTasksTarget, _ task: GoatScheduledTask) -> Bool {
+        task.appEvent == nil && canEditRow(target)
+    }
+
+    public func canDelete(_ target: SettingsScheduledTasksTarget, _ task: GoatScheduledTask) -> Bool {
+        task.appEvent == nil && canDeleteRow(target)
+    }
+
     /// RN EnvironmentTasks:1281-1285 vs OperationalRoutinesSection footer.
     public func sectionFooter(_ target: SettingsScheduledTasksTarget) -> String? {
         if isCrudMode(target) {
-            return canWrite(target) ? nil : "Settings write permission is required on this device."
+            return canWrite(target) ? nil : GoatL10n.sourceText("Settings write permission is required on this device.")
         }
-        return "Create, edit, or delete routines on desktop."
+        return GoatL10n.sourceText("Create, edit, or delete routines on desktop.")
     }
 
     private func key(_ target: SettingsScheduledTasksTarget, _ task: GoatScheduledTask) -> String {
@@ -512,7 +521,9 @@ public final class SettingsScheduledTasksModel {
                 id: target.id,
                 label: target.label,
                 projects: result.projects,
-                timeZone: result.timeZone
+                timeZone: result.timeZone,
+                bots: result.bots,
+                conversations: result.conversations
             )
         }
     }
@@ -529,7 +540,9 @@ public final class SettingsScheduledTasksModel {
                 timeZone: result.timeZone,
                 mobileRoutineCrud: result.mobileRoutineCrud,
                 canWrite: result.canWrite,
-                availableEnvironments: eligibleEditorEnvironments()
+                availableEnvironments: eligibleEditorEnvironments(),
+                bots: result.bots,
+                conversations: result.conversations
             ),
             onDidMutate: { [weak self] envID in await self?.refreshEnvironment(id: envID) }
         )
@@ -537,7 +550,7 @@ public final class SettingsScheduledTasksModel {
     }
 
     public func startEditTask(target: SettingsScheduledTasksTarget, task: GoatScheduledTask) {
-        guard canEditRow(target), case let .loaded(result) = states[target.id] else { return }
+        guard canEdit(target, task), case let .loaded(result) = states[target.id] else { return }
         editorStore?.start(
             SettingsScheduledTaskEditorSession(
                 environmentID: target.id,
@@ -547,7 +560,9 @@ public final class SettingsScheduledTasksModel {
                 timeZone: result.timeZone,
                 mobileRoutineCrud: result.mobileRoutineCrud,
                 canWrite: result.canWrite,
-                availableEnvironments: eligibleEditorEnvironments()
+                availableEnvironments: eligibleEditorEnvironments(),
+                bots: result.bots,
+                conversations: result.conversations
             ),
             onDidMutate: { [weak self] envID in await self?.refreshEnvironment(id: envID) }
         )
@@ -555,7 +570,7 @@ public final class SettingsScheduledTasksModel {
     }
 
     public func requestDelete(target: SettingsScheduledTasksTarget, task: GoatScheduledTask) {
-        guard canDeleteRow(target), !isDeleting(target, task), visibleTasks(target).contains(task) else { return }
+        guard canDelete(target, task), !isDeleting(target, task), visibleTasks(target).contains(task) else { return }
         pendingDelete = SettingsScheduledTaskPendingDelete(target: target, task: task)
     }
 
@@ -576,7 +591,7 @@ public final class SettingsScheduledTasksModel {
         let target = displayed.target
         let task = displayed.task
         let id = key(target, task)
-        guard canDeleteRow(target), let generation = refreshGenerations[target.id],
+        guard canDelete(target, task), let generation = refreshGenerations[target.id],
               deleting.insert(id).inserted else { return nil }
         return Task {
             defer { deleting.remove(id) }
@@ -595,7 +610,7 @@ public final class SettingsScheduledTasksModel {
             }
         } catch {
             alertError = SettingsScheduledTaskAlertError(
-                title: "Could not delete task",
+                title: GoatL10n.sourceText("Could not delete task"),
                 message: error.localizedDescription
             )
         }
@@ -613,11 +628,11 @@ public final class SettingsScheduledTasksModel {
         } catch {
             if isCrudMode(target) {
                 alertError = SettingsScheduledTaskAlertError(
-                    title: "Could not update task",
+                    title: GoatL10n.sourceText("Could not update task"),
                     message: error.localizedDescription
                 )
             } else {
-                let prefix = enabled ? "Could not resume routine" : "Could not pause routine"
+                let prefix = enabled ? GoatL10n.sourceText("Could not resume routine") : GoatL10n.sourceText("Could not pause routine")
                 actionErrors[id] = "\(prefix): \(error.localizedDescription)"
             }
         }
@@ -626,7 +641,7 @@ public final class SettingsScheduledTasksModel {
     public func runNow(target: SettingsScheduledTasksTarget, task: GoatScheduledTask) async {
         let id = key(target, task)
         guard isCurrent(target), case let .loaded(result) = states[target.id], result.canRunNow, !running.contains(id),
-              task.schedule != .webhook else { return }
+              task.canStartNow else { return }
         running.insert(id)
         actionErrors[id] = nil
         defer { running.remove(id) }
@@ -636,12 +651,17 @@ public final class SettingsScheduledTasksModel {
         } catch {
             if isCrudMode(target) {
                 alertError = SettingsScheduledTaskAlertError(
-                    title: "Could not run task",
+                    title: GoatL10n.sourceText("Could not run task"),
                     message: error.localizedDescription
                 )
             } else {
-                actionErrors[id] = "Could not start routine: \(error.localizedDescription)"
+                actionErrors[id] = GoatL10n.sourceText("Could not start routine: \(error.localizedDescription)")
             }
         }
+    }
+
+    /// The thread of the routine's last run, on the computer that ran it.
+    public func lastRunThread(target: SettingsScheduledTasksTarget, task: GoatScheduledTask) -> GoatThreadRef? {
+        task.lastRun?.threadID.map { GoatThreadRef(environmentId: target.id, threadId: $0) }
     }
 }

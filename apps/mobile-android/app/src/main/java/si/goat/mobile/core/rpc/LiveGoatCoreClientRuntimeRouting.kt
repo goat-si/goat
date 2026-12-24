@@ -17,6 +17,11 @@ import si.goat.mobile.core.models.NewTaskEnvironment
 import si.goat.mobile.core.models.NewTaskFleetMachine
 import si.goat.mobile.core.models.NewTaskFleetStatus
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
+import si.goat.mobile.features.threads.detail.ThreadReplayGapFiller
+import si.goat.mobile.features.threads.detail.ThreadLinkClock
+import si.goat.mobile.features.threads.detail.ThreadLoadProblem
+import si.goat.mobile.features.threads.detail.ThreadOpenStore
+import si.goat.mobile.features.threads.newtask.newTaskHostPhase
 
 /**
  * Cohesive fleet routing, card pagination, thread LRU/subscription/presence, and foreground zombie
@@ -52,7 +57,6 @@ internal object LiveGoatCoreClientRuntimeRouting {
         targetEnvironmentId: String?,
         remoteMachineNodeId: String? = null,
         remoteMachineName: String? = null,
-        wireRemoteMachineNodeId: String? = null,
     ): Pair<String?, JSONObject?> {
         if (!remoteMachineNodeId.isNullOrBlank()) {
             // P1-1: If the canonical target machine has an attached direct socket, route directly
@@ -60,8 +64,7 @@ internal object LiveGoatCoreClientRuntimeRouting {
             if (rt.attachedSockets.containsKey(remoteMachineNodeId)) {
                 return remoteMachineNodeId to null
             }
-            val wireNodeId = wireRemoteMachineNodeId?.trim()?.takeIf { it.isNotEmpty() }
-                ?: rt.frames.remoteCardWireNodeId(remoteMachineNodeId)
+            val wireNodeId = rt.frames.remoteCardWireNodeId(remoteMachineNodeId)
                 ?: remoteMachineNodeId
             val transport = targetEnvironmentId?.takeIf { rt.attachedSockets.containsKey(it) }
                 ?: rt.frames.fleetState.allMachines()
@@ -100,29 +103,50 @@ internal object LiveGoatCoreClientRuntimeRouting {
     ) {
         if (!rt.wasBackgrounded) return
         rt.wasBackgrounded = false
-        val snapshot = rt.attachedSockets.entries.toList()
-        if (snapshot.isEmpty()) return
-        for ((envId, attached) in snapshot) {
-            val baselineInboundMs = rt.lastInboundFrameMsByEnv[envId] ?: 0L
-            val probeSeq = rt.zombieProbeCounter.getAndIncrement()
-            val probeSubId = "probe-$envId-$probeSeq"
-            val probeFrame = JSONObject()
-                .put("type", LiveGoatCoreClient.TOPIC_SUBSCRIBE_HOST_STATUS)
-                .put("subId", probeSubId)
-            if (!rt.sendFireAndForgetFrame(envId, probeFrame)) {
-                teardownZombieSocket(rt, envId, attached, "zombie_probe_send_failed")
-                continue
+        probeConnectedSockets(rt, probeTimeoutMs)
+    }
+
+    /** A question that waits for an answer. [isWantedAgain]: the network changed meanwhile, so its answer proves nothing about the new one. */
+    internal class SocketProbe(val baselineInboundMs: Long) { var isWantedAgain = false }
+
+    /** Asks every connected computer for an answer, and replaces the connection of one that stays silent. */
+    fun probeConnectedSockets(rt: LiveGoatCoreClientRuntime, probeTimeoutMs: Long) {
+        for ((envId, attached) in rt.attachedSockets.entries.toList()) probeSocket(rt, envId, attached, probeTimeoutMs)
+    }
+
+    private fun probeSocket(rt: LiveGoatCoreClientRuntime, envId: String, attached: LiveGoatCoreClientRuntime.AttachedSocket, probeTimeoutMs: Long) {
+        val lastInboundMs = rt.lastInboundFrameMsByEnv[envId] ?: 0L
+        val probe = SocketProbe(lastInboundMs)
+        synchronized(rt.probingSockets) {
+            // One question at a time, unless the last one is answered already.
+            val open = rt.probingSockets[attached.socketId]
+            if (open != null && lastInboundMs <= open.baselineInboundMs) {
+                open.isWantedAgain = true
+                return
             }
-            rt.scope.launch {
-                delay(probeTimeoutMs)
-                if (rt.attachedSockets[envId] != attached) return@launch
-                val latestInbound = rt.lastInboundFrameMsByEnv[envId] ?: 0L
-                if (latestInbound <= baselineInboundMs) {
-                    GoatCoreLog.w("Foreground zombie socket detected env=$envId socket=${attached.socketId}; recycling")
-                    teardownZombieSocket(rt, envId, attached, "zombie_probe_timeout")
-                } else {
-                    rt.unsubscribeOnHost(envId, probeSubId)
-                }
+            rt.probingSockets[attached.socketId] = probe
+        }
+        fun close() = synchronized(rt.probingSockets) {
+            if (rt.probingSockets[attached.socketId] === probe) rt.probingSockets.remove(attached.socketId)
+            probe.isWantedAgain
+        }
+        val probeSubId = "probe-$envId-${rt.zombieProbeCounter.getAndIncrement()}"
+        val probeFrame = JSONObject().put("type", LiveGoatCoreClient.TOPIC_SUBSCRIBE_HOST_STATUS).put("subId", probeSubId)
+        if (!rt.sendFireAndForgetFrame(envId, probeFrame)) {
+            close()
+            teardownZombieSocket(rt, envId, attached, "zombie_probe_send_failed")
+            return
+        }
+        rt.scope.launch {
+            var isWantedAgain = false
+            try { delay(probeTimeoutMs) } finally { isWantedAgain = close() }
+            if (rt.attachedSockets[envId] != attached) return@launch
+            if ((rt.lastInboundFrameMsByEnv[envId] ?: 0L) <= probe.baselineInboundMs) {
+                GoatCoreLog.w("Foreground zombie socket detected env=$envId socket=${attached.socketId}; recycling")
+                teardownZombieSocket(rt, envId, attached, "zombie_probe_timeout")
+            } else {
+                rt.unsubscribeOnHost(envId, probeSubId)
+                if (isWantedAgain) probeSocket(rt, envId, attached, probeTimeoutMs)
             }
         }
     }
@@ -382,6 +406,8 @@ internal object LiveGoatCoreClientRuntimeRouting {
             if (rt.threadFlows.remove(scopedId, flow)) {
                 currentSize -= 1
                 rt.streamingDeltaFlows.remove(scopedId)
+                rt.screenThreads.remove(scopedId)
+                rt.withoutInherited.remove(scopedId)
                 rt.latestSeqByThread.remove(scopedId)
                 rt.oldestLoadedSeqByThread.remove(scopedId)
                 rt.outboxSync.evictThread(scopedId)
@@ -410,8 +436,8 @@ internal object LiveGoatCoreClientRuntimeRouting {
     ) {
         if (scoped.environmentId.isEmpty() || scoped.threadId.isEmpty()) return
         touchThreadFlow(rt, scoped.compositeId)
-        val (transportEnv, machineRef) = resolveTransportAndMachine(rt, scoped.environmentId)
-        val targetEnv = transportEnv
+        val loader = rt.outboxSync.openLoader.also { it.attach(rt) }
+        val targetEnv = resolveTransportAndMachine(rt, scoped.environmentId).first
         if (targetEnv == null || !rt.attachedSockets.containsKey(targetEnv) || !rt.isConnected(scoped.environmentId)) {
             val snap = rt.threadFlows[scoped.compositeId]?.value
             if (snap == null || (!snap.hasLoadedHistory && snap.items.isEmpty())) {
@@ -419,11 +445,38 @@ internal object LiveGoatCoreClientRuntimeRouting {
             }
             return
         }
+        rt.frames.threadFrames.onReplayGap = { threadId, gap -> rt.scope.launch { ThreadReplayGapFiller.fill(rt, threadId, gap) } }
+        val isSubscribed = scoped.compositeId in rt.subscribedThreads
+        val needsPage = loader.needsPage(scoped.compositeId)
+        // A thread the phone knows goes on from its last line at once. The page only checks it, beside the live lines.
+        val goesOn = !isSubscribed && rt.threadFlows[scoped.compositeId]?.value?.hasLoadedHistory == true && rt.frames.threadCursorFor(scoped.compositeId) != null
+        if (goesOn) subscribeThread(rt, scoped)
+        // Whoever only wants to subscribe again still gets the page of a thread on screen that never got one.
+        val loadsPage = loadInitialPage || (needsPage && rt.screenThreads[scoped.compositeId] == true)
+        when {
+            loadsPage && (needsPage || !isSubscribed) -> loader.open(rt, scoped) { subscribeThread(rt, scoped) }
+            !isSubscribed -> subscribeThread(rt, scoped)
+        }
+    }
+
+    private fun subscribeThread(rt: LiveGoatCoreClientRuntime, scoped: HostScopedThreadId) {
+        // The connection can have changed while the first page was on its way.
+        val (targetEnv, machineRef) = resolveTransportAndMachine(rt, scoped.environmentId)
+        if (targetEnv == null || !rt.attachedSockets.containsKey(targetEnv) || !rt.isConnected(scoped.environmentId)) return
         if (rt.subscribedThreads.add(scoped.compositeId)) {
             val savedCursor = rt.frames.threadCursorFor(scoped.compositeId)
+            rt.frames.coverage.subscribes(scoped.compositeId, hasCursor = savedCursor != null)
             val params = JSONObject().apply {
                 put("threadId", scoped.threadId)
                 machineRef?.let { put("machine", it) }
+                // The phone's window: up to three turns and 128 KiB, in batches, not the desktop's ten turns and 1 MiB line by line.
+                put("compactWindow", true)
+                put("acceptBatches", true)
+                // The registered parameters are sent again with a newer cursor after every reconnect, so the flag is
+                // always here. A host reads it only together with a cursor (goat2-host-ws `ws/replay.rs:637-665`).
+                put("allowReplayGap", true)
+                // A fork starts with the conversation it was made from. The host leaves it out unless asked.
+                put("includeInherited", scoped.compositeId !in rt.withoutInherited)
             }
             val subId = rt.subscribeOnHostWithSubId(
                 scopeId = "thread:${scoped.compositeId}",
@@ -434,14 +487,8 @@ internal object LiveGoatCoreClientRuntimeRouting {
             )
             if (subId != null) {
                 rt.threadSubIdsByScopedId[scoped.compositeId] = targetEnv to subId
-                if (loadInitialPage) rt.scope.launch { rt.outboxSync.loadThreadPage(scoped.compositeId) }
             } else {
                 rt.subscribedThreads.remove(scoped.compositeId)
-            }
-        } else if (loadInitialPage) {
-            val snap = rt.threadFlows[scoped.compositeId]?.value
-            if (snap == null || !snap.hasLoadedHistory || snap.loadError != null) {
-                rt.scope.launch { rt.outboxSync.loadThreadPage(scoped.compositeId) }
             }
         }
     }
@@ -452,15 +499,16 @@ internal object LiveGoatCoreClientRuntimeRouting {
     }
 
     private fun unsubscribeThreadScoped(rt: LiveGoatCoreClientRuntime, scopedId: String) {
+        rt.outboxSync.openLoader.leave(scopedId)
         rt.subscribedThreads.remove(scopedId)
         val subEntry = rt.threadSubIdsByScopedId.remove(scopedId) ?: return
         rt.rpcCoordinator.removeScope(subEntry.first, "thread:$scopedId")
         rt.unsubscribeOnHost(subEntry.first, subEntry.second)
     }
 
+    /** The thread on screen stays known while the app is away. The presence frame leaves it out until then. */
     fun reportVisibility(rt: LiveGoatCoreClientRuntime, value: Boolean) {
         rt.visible = value
-        if (!value) rt.activeThreadIdsByEnv.clear()
         rt.attachedSockets.values.forEach { reportPresence(rt, it) }
     }
 
@@ -468,31 +516,62 @@ internal object LiveGoatCoreClientRuntimeRouting {
         if (environmentId.isBlank() || rawThreadId.isBlank()) return
         val prev = rt.activeThreadIdsByEnv.put(environmentId, rawThreadId)
         if (prev != rawThreadId) rt.attachedSockets[environmentId]?.let { reportPresence(rt, it) }
+        // A page above this thread may have closed. The app's gate hands out one flow for each thread, so observing it again
+        // does not reach this client.
+        subscribeAgainForScreen(rt, HostScopedThreadId(environmentId, rawThreadId))
     }
 
+    private fun subscribeAgainForScreen(rt: LiveGoatCoreClientRuntime, scoped: HostScopedThreadId) {
+        val loadsPage = rt.screenThreads[scoped.compositeId] ?: return
+        if (scoped.compositeId in rt.subscribedThreads || !rt.threadFlows.containsKey(scoped.compositeId)) return
+        ensureThreadSubscribed(rt, scoped, loadInitialPage = loadsPage)
+    }
+
+    fun enterThread(rt: LiveGoatCoreClientRuntime, environmentId: String, rawThreadId: String, screen: Any) {
+        if (environmentId.isBlank() || rawThreadId.isBlank()) return
+        rt.threadScreens.compute(HostScopedThreadId.format(environmentId, rawThreadId)) { _, screens -> screens.orEmpty() + screen }
+        setActiveThreadPresence(rt, environmentId, rawThreadId)
+    }
+
+    /** False while another screen still shows the thread: a page that slides out leaves after the next one came. */
+    fun leaveThread(rt: LiveGoatCoreClientRuntime, environmentId: String, rawThreadId: String, screen: Any): Boolean {
+        if (environmentId.isBlank() || rawThreadId.isBlank()) return false
+        rt.threadScreens.computeIfPresent(HostScopedThreadId.format(environmentId, rawThreadId)) { _, screens -> (screens - screen).ifEmpty { null } }
+        return clearActiveThreadPresence(rt, environmentId, rawThreadId)
+    }
+
+    fun resubscribeThread(rt: LiveGoatCoreClientRuntime, environmentId: String, rawThreadId: String) {
+        unsubscribeThread(rt, environmentId, rawThreadId)
+        setActiveThreadPresence(rt, environmentId, rawThreadId)
+    }
+
+    /** Without a thread, everything on screen counts as left. False when a screen still shows the named thread. */
     fun clearActiveThreadPresence(
         rt: LiveGoatCoreClientRuntime,
         environmentId: String? = null,
         rawThreadId: String? = null,
-    ) {
+    ): Boolean {
         if (environmentId == null) {
-            if (rt.activeThreadIdsByEnv.isEmpty()) return
+            rt.threadScreens.clear()
+            if (rt.activeThreadIdsByEnv.isEmpty()) return true
             val cleared = rt.activeThreadIdsByEnv.entries.map { it.key to it.value }
             rt.activeThreadIdsByEnv.clear()
             rt.attachedSockets.values.forEach { reportPresence(rt, it) }
             for ((env, tid) in cleared) unsubscribeThread(rt, env, tid)
             evictIdleThreadFlowsIfNeeded(rt)
-            return
+            return true
         }
         if (rawThreadId == null) {
             val clearedThreadId = rt.activeThreadIdsByEnv.remove(environmentId)
             if (clearedThreadId != null) {
+                rt.threadScreens.remove(HostScopedThreadId.format(environmentId, clearedThreadId))
                 rt.attachedSockets[environmentId]?.let { reportPresence(rt, it) }
                 unsubscribeThread(rt, environmentId, clearedThreadId)
                 evictIdleThreadFlowsIfNeeded(rt)
             }
-            return
+            return true
         }
+        if (!rt.threadScreens[HostScopedThreadId.format(environmentId, rawThreadId)].isNullOrEmpty()) return false
         if (rt.activeThreadIdsByEnv.remove(environmentId, rawThreadId)) {
             rt.attachedSockets[environmentId]?.let { reportPresence(rt, it) }
         }
@@ -500,6 +579,7 @@ internal object LiveGoatCoreClientRuntimeRouting {
             unsubscribeThread(rt, environmentId, rawThreadId)
             evictIdleThreadFlowsIfNeeded(rt)
         }
+        return true
     }
 
     fun reportPresenceForAll(rt: LiveGoatCoreClientRuntime) {
@@ -524,6 +604,8 @@ internal object LiveGoatCoreClientRuntimeRouting {
         }
     }
 
+    private fun nodeIds(id: String, vararg others: String?): Set<String> = others.filterNotNull().filterTo(LinkedHashSet()) { it.isNotBlank() && it != id }
+
     fun rebuildHostList(rt: LiveGoatCoreClientRuntime) {
         val activeId = rt.activeEnvironmentId
         val localHosts = rt.allHostsProvider()
@@ -547,13 +629,14 @@ internal object LiveGoatCoreClientRuntimeRouting {
                     isOnline = online,
                     authExpired = rt.reconnect.isRevoked(host.environmentId),
                     activeThreadCount = localFleet?.activeThreadCount ?: 0,
+                    nodeIds = nodeIds(host.environmentId, host.nodeId, localFleet?.nodeId, localFleet?.penNodeId),
                 ),
             )
             newTaskEnvs.add(
                 NewTaskEnvironment(
                     environmentId = host.environmentId,
                     label = host.label,
-                    phase = if (online) NewTaskConnectionPhase.CONNECTED else NewTaskConnectionPhase.OFFLINE,
+                    phase = newTaskHostPhase(rt, host),
                     statusText = host.direct.firstOrNull() ?: host.relays.firstOrNull().orEmpty(),
                 ),
             )
@@ -571,6 +654,7 @@ internal object LiveGoatCoreClientRuntimeRouting {
                     isActive = peer.nodeId == activeId,
                     isOnline = peer.isOnline,
                     activeThreadCount = peer.activeThreadCount,
+                    nodeIds = nodeIds(peer.nodeId, peer.penNodeId),
                 ),
             )
             newTaskEnvs.add(
@@ -603,9 +687,11 @@ internal object LiveGoatCoreClientRuntimeRouting {
                     isActive = envId == activeId,
                     isOnline = true,
                     activeThreadCount = localFleet?.activeThreadCount ?: 0,
+                    nodeIds = nodeIds(envId, localFleet?.nodeId, localFleet?.penNodeId),
                 ),
             )
         }
+        ThreadLinkClock.note(summaries, rt.clockMs())
         rt.workspaceFlow.update { current -> if (current.hosts == summaries) current else current.copy(hosts = summaries) }
         val projects = rt.frames.allNewTaskProjects()
         rt.newTaskCatalogFlow.value = NewTaskCatalog(
@@ -621,17 +707,22 @@ internal object LiveGoatCoreClientRuntimeRouting {
             val parsed = HostScopedThreadId.parse(scopedKey, rt.activeEnvironmentId.orEmpty())
             val env = parsed.environmentId
             val online = env.isNotEmpty() && rt.isConnected(env)
+            val wasOffline = flow.value?.isOffline == true
             flow.update { cur -> if (cur == null || cur.isOffline == !online) cur else cur.copy(isOffline = !online) }
-            val snap = flow.value
+            // This runs with every change of the fleet. A load that failed over a working connection waits for Retry, a new
+            // connection or the next opening, or a slow link would be asked for the same page again and again.
+            val problem = ThreadOpenStore.get(scopedKey)?.problem
+            val mayLoad = wasOffline || problem == null || problem == ThreadLoadProblem.CONNECTION_LOST
             val isObservedOrActive = flow.subscriptionCount.value > 0 ||
                 (env.isNotEmpty() && rt.activeThreadIdsByEnv[env] == parsed.threadId)
             val (transportEnv, _) = resolveTransportAndMachine(rt, env)
             val socketReady = transportEnv != null &&
                 rt.connectedSocketIdsByEnv[transportEnv] == rt.attachedSockets[transportEnv]?.socketId
-            if (online && socketReady && isObservedOrActive &&
-                (snap == null || !snap.hasLoadedHistory || snap.loadError != null)
-            ) {
+            if (online && socketReady && isObservedOrActive && mayLoad && rt.outboxSync.needsPage(scopedKey)) {
                 ensureThreadSubscribed(rt, parsed, loadInitialPage = true)
+            } else if (online && socketReady && rt.activeThreadIdsByEnv[env] == parsed.threadId) {
+                // Its computer was offline when the person came back to the thread.
+                subscribeAgainForScreen(rt, parsed)
             }
         }
     }

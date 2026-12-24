@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b22_attachment_open_a11y">打开 %1$s</string>
+    <string name="b22_draft_file_unavailable">此文件已不在这部手机上。</string>
+    <string name="b22_draft_not_open">此任务正在发送，无法再添加内容。</string>
+    <string name="b22_plan_edit">编辑计划</string>
+    <string name="b22_plan_goal_title">目标标题</string>
+    <string name="b22_plan_goal_line">完成时的样子</string>
+    <string name="b22_plan_outcome">成果</string>
+    <string name="b22_plan_remove_outcome">移除成果 %1$s</string>
+    <string name="b22_plan_cancel">取消</string>
+    <string name="b22_plan_save">保存</string>
+    <string name="b22_plan_saving">正在保存…</string>
+    <string name="b22_plan_loading">正在加载计划</string>
+    <string name="b22_plan_unreadable">无法读取看板计划。请重试。</string>
+    <string name="b22_plan_conflict">计划已更改。请在保存前检查。</string>
+    <string name="b22_plan_save_failed">无法保存计划。你的更改仍在。</string>
+    <string name="b22_plan_goal_incomplete">请同时填写目标标题和完成时的样子。</string>
+    <string name="b22_plan_goal_title_long">目标标题不能超过 %1$d 个字符。</string>
+    <string name="b22_plan_goal_line_long">完成描述不能超过 %1$d 个字符。</string>
+    <string name="b22_plan_outcome_empty">请填写每项成果的内容，或将其移除。</string>
+    <string name="b22_plan_outcome_long">每项成果不能超过 %1$d 个字符。</string>
+    <string name="b22_plan_outcomes_full">一个计划最多包含 %1$d 项成果。</string>
+    <string name="b22_plan_changed_elsewhere">已在别处改为“%1$s”。</string>
+    <string name="b22_plan_removed_elsewhere">已在别处移除。</string>
+    <string name="b22_plan_removed_here_changed_elsewhere">你移除了此项，但它在别处被更改。</string>
+    <string name="b22_plan_discard_title">放弃更改？</string>
+    <string name="b22_plan_discard_body">计划将保持原样。</string>
+    <string name="b22_plan_discard">放弃</string>
+    <string name="b22_plan_keep_editing">继续编辑</string>
+    <string name="b22_diff_more_below">显示上方更改之后的 %1$d 行</string>
+    <string name="b22_diff_more_above">显示下方更改之前的 %1$d 行</string>
+    <string name="b22_files_actions">文件操作</string>
+    <string name="b22_files_word_wrap">自动换行</string>
+    <string name="b22_files_copy_path">复制路径</string>
+    <string name="b22_files_copy_contents">复制内容</string>
+    <string name="b22_files_copy_shown">复制已加载部分</string>
+    <string name="b22_files_rendered_part">仅显示此文件的第一部分。</string>
+    <string name="b22_git_hook_running">正在运行 %1$s</string>
+    <string name="b22_git_hook_failed">%1$s 失败，代码 %2$d</string>
+    <string name="b22_git_phase_commit">正在提交</string>
+    <string name="b22_git_phase_push">正在推送</string>
+    <string name="b22_git_phase_pr">正在创建拉取请求</string>
+    <string name="b22_git_worktrees">工作树</string>
+    <string name="b22_git_worktrees_desc">这台机器上的所有工作树</string>
+    <string name="b22_git_worktrees_relayed_desc">此会话的工作树</string>
+    <string name="b22_worktrees_search">搜索路径和分支</string>
+    <string name="b22_worktree_manual">手动</string>
+    <string name="b22_worktree_missing">缺失</string>
+    <string name="b22_worktree_busy">使用中</string>
+    <plurals name="b22_diff_show_unchanged">
+        <item quantity="other">显示 %1$d 行未更改的内容</item>
+    </plurals>
+</resources>

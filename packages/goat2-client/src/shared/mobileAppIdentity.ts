@@ -53,12 +53,3 @@ export const APP_SCHEMES = [
  * so the production scheme reaches development and preview builds too.
  */
 export const PRODUCTION_SCHEME = MOBILE_APP_IDENTITY.production.scheme;
-
-/** Apple Developer team that signs GOAT builds unless GOAT_IOS_TEAM_ID overrides it. */
-export const DEFAULT_IOS_TEAM_ID = "U9ATA49N28";
-
-/** True for a URL that is only a scheme (`goat2://`, `goat2-dev:///`), which wakes the app without a route. */
-export function isSchemeOnlyUrl(url: string): boolean {
-  const match = /^([a-z][a-z0-9+.-]*):\/*$/i.exec(url);
-  return match !== null && (APP_SCHEMES as ReadonlyArray<string>).includes((match[1] ?? "").toLowerCase());
-}

@@ -106,7 +106,8 @@ public final class UsageRustBridge: @unchecked Sendable {
         untilDay: String,
         nowEpochMs: Int64,
         hubEnabled: Bool,
-        fallbackLimits: [UsageLimitAccount]
+        fallbackLimits: [UsageLimitAccount],
+        supportsResetCredits: Bool
     ) -> UsageEnvironmentRecord? {
         guard let envelope = try? handle.recordEnvironmentUsageJson(
             environmentId: environmentID,
@@ -126,7 +127,8 @@ public final class UsageRustBridge: @unchecked Sendable {
         let mergedLimits = LiveGoatCoreClient.hydrateResetCreditContext(
             LiveGoatCoreClient.mergeUsageLimits(primary: inlineLimits, fallback: fallbackLimits),
             environmentID: environmentID,
-            connected: true
+            connected: true,
+            supportsResetCredits: supportsResetCredits
         )
         let totals = UsageTotals(
             totalTokens: Int(clamping: d.totals.totalTokens),
@@ -629,7 +631,8 @@ extension LiveGoatCoreClient {
             environmentID: envID, label: label, rawLedgerJSON: raw,
             sinceDay: window.sinceDay, untilDay: window.untilDay,
             nowEpochMs: Int64(Date().timeIntervalSince1970 * 1000),
-            hubEnabled: hubEnabled, fallbackLimits: providerLimits
+            hubEnabled: hubEnabled, fallbackLimits: providerLimits,
+            supportsResetCredits: supportsResetCredits(environmentID: envID)
         ) {
             return rustRecord
         }
@@ -649,7 +652,8 @@ extension LiveGoatCoreClient {
         let limits = Self.hydrateResetCreditContext(
             Self.mergeUsageLimits(primary: inlineLimits, fallback: providerLimits),
             environmentID: envID,
-            connected: true
+            connected: true,
+            supportsResetCredits: supportsResetCredits(environmentID: envID)
         )
         return UsageEnvironmentRecord(
             id: envID, label: label, enabled: true, connected: true, hubEnabled: hubEnabled,

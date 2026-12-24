@@ -3,10 +3,6 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./pairingCode": {
-      "types": "./src/pairingCode.ts",
-      "import": "./src/pairingCode.ts"
-    },
     "./assistantReplyText": {
       "types": "./src/assistantReplyText.ts",
       "import": "./src/assistantReplyText.ts"
@@ -138,10 +134,6 @@
     "./toolActivity": {
       "types": "./src/toolActivity.ts",
       "import": "./src/toolActivity.ts"
-    },
-    "./commandOutput": {
-      "types": "./src/commandOutput.ts",
-      "import": "./src/commandOutput.ts"
     },
     "./terminalOutput": {
       "types": "./src/terminalOutput.ts",
@@ -432,10 +424,6 @@
       "types": "./src/goatMcpToolPresentation.ts",
       "import": "./src/goatMcpToolPresentation.ts"
     },
-    "./turnThreadTargets": {
-      "types": "./src/turnThreadTargets.ts",
-      "import": "./src/turnThreadTargets.ts"
-    },
     "./Array": {
       "types": "./src/Array.ts",
       "import": "./src/Array.ts"
@@ -443,10 +431,6 @@
     "./orchestrationV2PendingBackgroundWork": {
       "types": "./src/orchestrationV2PendingBackgroundWork.ts",
       "import": "./src/orchestrationV2PendingBackgroundWork.ts"
-    },
-    "./orchestrationV2ManualContinuation": {
-      "types": "./src/orchestrationV2ManualContinuation.ts",
-      "import": "./src/orchestrationV2ManualContinuation.ts"
     },
     "./hostClassification": {
       "types": "./src/hostClassification.ts",
@@ -463,6 +447,14 @@
     "./codexFileCitations": {
       "types": "./src/codexFileCitations.ts",
       "import": "./src/codexFileCitations.ts"
+    },
+    "./themeCssHooks": {
+      "types": "./src/themeCssHooks.ts",
+      "import": "./src/themeCssHooks.ts"
+    },
+    "./inlineMarks": {
+      "types": "./src/inlineMarks.ts",
+      "import": "./src/inlineMarks.ts"
     },
     "./codexMarkdownDirectives": {
       "types": "./src/codexMarkdownDirectives.ts",
@@ -539,10 +531,6 @@
     "./cloneUrl": {
       "types": "./src/cloneUrl.ts",
       "import": "./src/cloneUrl.ts"
-    },
-    "./threadLaunchState": {
-      "types": "./src/threadLaunchState.ts",
-      "import": "./src/threadLaunchState.ts"
     }
   },
   "scripts": {

@@ -370,7 +370,6 @@ pub(super) async fn locked_admission<'a>(
                     host,
                     key: &key,
                     answered: Some(answered),
-                    issue_write: false,
                     persist_unknown_on_drop: false,
                     unknown_on_drop: false,
                 };
@@ -509,7 +508,6 @@ pub(super) async fn locked_admission<'a>(
                         host,
                         key: &key,
                         answered: Some(answered),
-                        issue_write: false,
                         persist_unknown_on_drop: false,
                         unknown_on_drop: true,
                     };
@@ -525,7 +523,6 @@ pub(super) async fn locked_admission<'a>(
                             host,
                             key: &key,
                             answered: Some(answered),
-                            issue_write: false,
                             persist_unknown_on_drop: false,
                             unknown_on_drop: true,
                         };
@@ -722,7 +719,7 @@ pub(super) async fn locked_admission<'a>(
     }
     let remote_control = is_remote_control(host, &frame);
     let unlocked = remote_control
-        || runs_off_the_command_lock(&frame)
+        || goat2_host_ports::core::command_lock::runs_off_the_command_lock(&frame)
         || bot_writes::waits_for_actor(host, &frame)
         || crate::bot::commands::roster::publishes(host, &frame);
     let (guard, answered) = if alongside {
@@ -757,14 +754,11 @@ pub(super) async fn locked_admission<'a>(
         Box::pin(async move {
             let _change_fence = change_fence;
             // Answered even when this caller goes away mid-run, so a waiting repeat never hangs.
-            let issue_mutation =
-                matches!(&frame, Command::IssueWrite { input, .. } if input.is_mutation());
-            let forge_write = crate::core::command_receipts::is_pr_write(&frame);
+            let forge_write = crate::core::command_receipts::is_unknown_on_drop(&frame);
             let finish = FinishInFlight {
                 host,
                 key: &key,
                 answered,
-                issue_write: issue_mutation,
                 persist_unknown_on_drop: forge_write
                     || matches!(frame, Command::CleanWorktreeBuildArtifacts { .. }),
                 unknown_on_drop: remote_control

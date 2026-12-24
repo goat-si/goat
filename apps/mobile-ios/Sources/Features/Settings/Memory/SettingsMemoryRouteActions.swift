@@ -13,10 +13,10 @@ public struct SettingsMemoryRouteAction: Identifiable, Equatable, Sendable {
     public static func offline(environmentID: String?, canOpen: (SettingsRouteName) -> Bool) -> [SettingsMemoryRouteAction] {
         var result: [SettingsMemoryRouteAction] = []
         if let environmentID, canOpen(.settingsEnvironmentDetail) {
-            result.append(.init(title: "Open environment connection", request: .init(.settingsEnvironmentDetail, params: ["environmentId": environmentID])))
+            result.append(.init(title: GoatL10n.sourceText("Open environment connection"), request: .init(.settingsEnvironmentDetail, params: ["environmentId": environmentID])))
         }
         if canOpen(.settingsEnvironments) {
-            result.append(.init(title: "Saved environments", request: .init(.settingsEnvironments)))
+            result.append(.init(title: GoatL10n.sourceText("Saved environments"), request: .init(.settingsEnvironments)))
         }
         return result
     }

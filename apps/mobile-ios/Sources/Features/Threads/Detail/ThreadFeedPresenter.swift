@@ -58,6 +58,8 @@ public struct ThreadWorkToggleModel: Identifiable, Sendable, Equatable {
     public let thought: String?
     public var checkpoint: ThreadFeedCheckpoint?
     public var continuesWorkLog: Bool
+    /// The reasoning item `thought` comes from while the agent still writes it. The row follows its text.
+    var liveThoughtItemID: String? = nil
 }
 
 public struct ThreadRunFoldModel: Identifiable, Sendable, Equatable {
@@ -91,7 +93,8 @@ public struct ThreadFeedMessageRow: Identifiable, Sendable, Equatable {
     /// UTF-16 units in a run that did not fail.
     public var canReadResponse: Bool = false
 
-    public var id: String { message.id }
+    /// A message sent from this screen keeps the row it got then, whatever ID the host gives it.
+    public var id: String { message.item.sentRowID ?? message.id }
 }
 
 public enum ThreadFeedRow: Identifiable, Sendable, Equatable {
@@ -113,6 +116,16 @@ public enum ThreadFeedRow: Identifiable, Sendable, Equatable {
         case .subagents(let row): return row.id
         case .thinking(let id, _): return id
         case .item(let item): return item.id
+        }
+    }
+
+    /// The turn's live tail. The "Thinking" row shows only without one.
+    var isLiveActivity: Bool {
+        switch self {
+        case .thinking: true
+        case .workToggle(let model): model.shimmers
+        case .workLog(let model): !model.isGroupDetail && model.rows.contains(where: \.isLive)
+        default: false
         }
     }
 
@@ -153,6 +166,11 @@ public struct ThreadFeedDisclosure: Sendable, Equatable {
 /// Pure port of RN `deriveThreadFeedPresentation` (`apps/mobile/src/lib/threadActivity.ts:1121-1773`).
 public enum ThreadFeedPresenter {
     public static let liveActivityRowID = "live-activity-row"
+
+    /// The last row already says the context is being compacted.
+    private static func isCompacting(_ entry: ThreadFeedGroupedEntry?) -> Bool {
+        entry?.group?.activities.contains { $0.kind == .compaction && $0.lifecycle == .inProgress } ?? false
+    }
 
     /// The rows for the host's feed; queued outbox messages are set aside by `rows(for:disclosure:timingKnown:)`.
     static func presentedRows(
@@ -277,7 +295,8 @@ public enum ThreadFeedPresenter {
         }()
         let hasActiveOpenRun = activeRunID != nil || (source.runlessWorkActive && latestRun == nil)
         if hasActiveOpenRun, isWorking, source.activeWorkStartedAt != nil, latestRun?.turnEnded != true, !replyIsStreaming,
-           !result.contains(where: { $0.id == liveActivityRowID }) {
+           !Self.isCompacting(sourceFeed.last),
+           !result.contains(where: \.isLiveActivity) {
             let waitingOn = activeRunID.map { runningSubagentsAtRunTail(sourceFeed, runID: $0) } ?? 0
             let label = waitingOn == 0
                 ? "Thinking"
@@ -362,9 +381,13 @@ public enum ThreadFeedPresenter {
         }
         guard !visible.isEmpty else { return }
         var run: [ThreadFeedActivity] = []
+        var parts: [String: Int] = [:]
         func flush(trailing: Bool) {
             guard let first = run.first else { return }
-            let groupID = "work-group:\(anchorByActivity[first.id] ?? first.id)"
+            var groupID = "work-group:\(anchorByActivity[first.id] ?? first.id)"
+            // A notice inside a group splits it. Each part is a group with a row of its own.
+            parts[groupID, default: 0] += 1
+            if let part = parts[groupID], part > 1 { groupID += "#\(part)" }
             appendToolGroupRows(
                 &result,
                 sourceGroup: group,
@@ -421,10 +444,10 @@ public enum ThreadFeedPresenter {
         let single: ThreadFeedActivity? = activities.count == 1 ? latest : nil
         let liveThinking = live && !expanded
             && activities.contains { $0.kind == .reasoning && $0.isStreaming }
-        let thoughtSource = (live && !expanded)
-            ? activities.last { $0.kind == .reasoning && !($0.detail ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }?.detail
+        let thoughtActivity = (live && !expanded)
+            ? activities.last { $0.kind == .reasoning && !($0.detail ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             : nil
-        let thought = thoughtSource.map { ThreadWorkLogText.compact(ThreadWorkLogText.liveThoughtLine($0)) } ?? ""
+        let thought = thoughtActivity?.detail.map(ThreadWorkLogText.liveThought) ?? ""
 
         let summary: String
         if live {
@@ -440,7 +463,8 @@ public enum ThreadFeedPresenter {
         } else {
             summary = ThreadWorkGroupSummarizer.summary(for: activities).summary
         }
-        let rowID = shimmer ? liveActivityRowID : "\(live ? "work-live" : "work-toggle"):\(groupID)"
+        // The same row from the first call of a group to its summary, whatever it shows meanwhile.
+        let rowID = "row:\(groupID)"
 
         if let single, single.kind != .reasoning {
             result.append(.workLog(ThreadWorkLogRowsModel(
@@ -475,7 +499,8 @@ public enum ThreadFeedPresenter {
             shimmers: shimmer,
             thought: thought.isEmpty ? nil : thought,
             checkpoint: nil,
-            continuesWorkLog: false
+            continuesWorkLog: false,
+            liveThoughtItemID: thoughtActivity?.liveReasoningItemID
         )))
         guard expanded else { return }
         result.append(.workLog(ThreadWorkLogRowsModel(

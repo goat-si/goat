@@ -1,6 +1,7 @@
 //! P3-D: `relay serve` refuses a bad command line exactly as Go's `goat2-pen relay serve` does (exit code, stdout,
 //! stderr with the flag package's usage), and `-h` prints the same usage. Both binaries run with a scratch `HOME`
-//! and a cleared environment; neither gets far enough to listen.
+//! and a cleared environment; neither gets far enough to listen. The webhook listener is only in the Rust relay (#6402), so
+//! its flags are taken out of the Rust usage before the comparison, and nothing else is.
 #![cfg(unix)]
 
 use std::path::{Path, PathBuf};
@@ -57,6 +58,45 @@ fn run(bin: &Path, home: &Path, args: &[&str]) -> (Option<i32>, String, String) 
         String::from_utf8_lossy(&out.stdout).into_owned(),
         String::from_utf8_lossy(&out.stderr).into_owned(),
     )
+}
+
+/// The flags only the Rust relay has, in the usage's order.
+const RUST_ONLY_FLAGS: [&str; 6] = [
+    "webhook-cert",
+    "webhook-host",
+    "webhook-key",
+    "webhook-listen",
+    "webhook-state",
+    "webhook-store-deadline-ms",
+];
+
+/// Takes the entries of [RUST_ONLY_FLAGS] (the flag's line and its indented description) out of a printed usage. A usage
+/// lists all of them or, when none was printed, none: any other Rust-only flag stays in and fails the comparison.
+fn without_rust_only_flags(
+    (code, out, err): (Option<i32>, String, String),
+) -> (Option<i32>, String, String) {
+    let mut taken = Vec::new();
+    let mut skipping = false;
+    let mut kept = String::new();
+    for line in err.split_inclusive('\n') {
+        if let Some(entry) = line.strip_prefix("  -") {
+            let name = entry.split_whitespace().next().unwrap_or_default();
+            skipping = RUST_ONLY_FLAGS.contains(&name);
+            if skipping {
+                taken.push(name.to_owned());
+            }
+        } else if !line.starts_with("    ") {
+            skipping = false;
+        }
+        if !skipping {
+            kept.push_str(line);
+        }
+    }
+    assert!(
+        taken.is_empty() || taken == RUST_ONLY_FLAGS,
+        "the usage lists {taken:?} of the Rust-only flags"
+    );
+    (code, out, kept)
 }
 
 #[test]
@@ -303,7 +343,7 @@ fn p3d_bad_relay_serve_command_lines_match_go() {
     let mut diffs = Vec::new();
     for args in &all {
         let g = json_reason(run(go(), home.path(), args));
-        let r = json_reason(run(rust(), home.path(), args));
+        let r = without_rust_only_flags(json_reason(run(rust(), home.path(), args)));
         if g != r {
             diffs.push(format!("{args:?}\n  go:   {g:?}\n  rust: {r:?}"));
         }

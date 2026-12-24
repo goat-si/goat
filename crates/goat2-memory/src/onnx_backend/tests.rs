@@ -649,3 +649,82 @@ fn ort_backend_refuses_symlinked_model_artifact() {
     assert!(matches!(err, MemoryError::SymlinkRefused { .. }));
     assert!(!backend.is_loaded());
 }
+
+#[test]
+fn embedding_uses_one_thread_unless_the_override_asks_for_more() {
+    assert_eq!(embed_threads(None, 16), 1);
+    assert_eq!(embed_threads(Some("2"), 16), 2);
+    assert_eq!(embed_threads(Some(" 4 "), 16), 4);
+    // Never more than the machine has, and nonsense keeps the default.
+    assert_eq!(embed_threads(Some("64"), 8), 8);
+    for bad in ["", "0", "-2", "many"] {
+        assert_eq!(embed_threads(Some(bad), 16), 1, "{bad:?}");
+    }
+    assert_eq!(embed_threads(None, 0), 1);
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const THREAD_PROBE_ENV: &str = "GOAT2_TEST_EMBED_THREAD_PROBE";
+
+/// Child process of the next test: loads a session and prints how many threads the process has. In the
+/// normal test run it does nothing.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn thread_probe_process() {
+    if std::env::var_os(THREAD_PROBE_ENV).is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (model, tokenizer) = (
+        dir.path().join("model.onnx"),
+        dir.path().join("tokenizer.json"),
+    );
+    fs::write(&model, build_test_onnx_3d_model()).unwrap();
+    fs::write(&tokenizer, minimal_wordlevel_tokenizer_json()).unwrap();
+    let backend = OrtBekkoInferenceBackend::new();
+    backend.load(&model, &tokenizer).unwrap();
+    backend.embed_batch(&["hello".to_owned()]).unwrap();
+    #[cfg(target_os = "linux")]
+    let threads = fs::read_dir("/proc/self/task").unwrap().count();
+    #[cfg(target_os = "macos")]
+    let threads = {
+        let out = std::process::Command::new("ps")
+            .args(["-M", "-p", &std::process::id().to_string()])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).lines().count() - 1
+    };
+    println!("probe-threads={threads}");
+}
+
+/// The cap reaches ONNX Runtime: the default session adds no pool thread, and an override of 2 adds one.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn the_thread_cap_reaches_the_onnx_session() {
+    let threads_with = |value: Option<&str>| -> usize {
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args([
+            "onnx_backend::tests::thread_probe_process",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(THREAD_PROBE_ENV, "1")
+        .env_remove(EMBED_THREADS_ENV);
+        if let Some(value) = value {
+            cmd.env(EMBED_THREADS_ENV, value);
+        }
+        let out = cmd.output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        text.split("probe-threads=")
+            .nth(1)
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_else(|| panic!("no thread count from the probe: {text}"))
+    };
+    let default = threads_with(None);
+    assert_eq!(threads_with(Some("1")), default);
+    if std::thread::available_parallelism().map_or(1, usize::from) >= 2 {
+        assert_eq!(threads_with(Some("2")), default + 1);
+    }
+}

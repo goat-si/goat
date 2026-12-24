@@ -228,7 +228,7 @@ async function mountSidebar(input: {
         onRegenerateTitle: () => {},
         onDelete: () => {},
         onError: () => {},
-        onMarkRead: async () => true,
+        onMarkThreadsRead: async () => new Set<string>(),
         providers: [],
         projects,
       }),

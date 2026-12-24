@@ -66,6 +66,7 @@ fn default_webhook_config(webhook_id: &str) -> WebhookIngressConfig {
         max_payload_bytes: 65_536,
         rate_limit_per_minute: 10,
         held: false,
+        url_secret_required: false,
     }
 }
 
@@ -92,6 +93,7 @@ fn make_signed_webhook_request(
         body: body.to_vec(),
         delivery_id: delivery_id.map(str::to_owned),
         source_ip: None,
+        refuse_undeclared_url_secret: false,
     }
 }
 
@@ -669,6 +671,7 @@ fn webhook_valid_deliveries_hex_base64_timestamp_and_raw_modes() {
             body: body.to_vec(),
             delivery_id: Some("dlv-hex-1".to_owned()),
             source_ip: None,
+            refuse_undeclared_url_secret: false,
         })
         .expect("verify hex");
     assert_eq!(decision.verdict, WebhookIngressVerdict::Accepted);
@@ -686,6 +689,7 @@ fn webhook_valid_deliveries_hex_base64_timestamp_and_raw_modes() {
         max_payload_bytes: 4096,
         rate_limit_per_minute: 10,
         held: false,
+        url_secret_required: false,
     };
     gateway
         .register_endpoint(
@@ -705,6 +709,7 @@ fn webhook_valid_deliveries_hex_base64_timestamp_and_raw_modes() {
             body: body.to_vec(),
             delivery_id: Some("dlv-b64-1".to_owned()),
             source_ip: None,
+            refuse_undeclared_url_secret: false,
         })
         .expect("verify b64");
     assert_eq!(b64_decision.verdict, WebhookIngressVerdict::Accepted);
@@ -735,6 +740,7 @@ fn webhook_hold_rejects_post_hmac_without_leaking_hold_state_to_unauthenticated_
         body: b"garbage".to_vec(),
         delivery_id: Some("dlv-hold-bad".to_owned()),
         source_ip: None,
+        refuse_undeclared_url_secret: false,
     };
     let d_missing = gateway
         .verify_delivery(&missing_sig_req)
@@ -898,6 +904,7 @@ fn webhook_missing_signature_rejected() {
             body: b"{}".to_vec(),
             delivery_id: None,
             source_ip: None,
+            refuse_undeclared_url_secret: false,
         })
         .unwrap();
     assert_eq!(
@@ -914,6 +921,7 @@ fn webhook_missing_signature_rejected() {
             body: b"{}".to_vec(),
             delivery_id: None,
             source_ip: None,
+            refuse_undeclared_url_secret: false,
         })
         .unwrap();
     assert_eq!(
@@ -976,6 +984,7 @@ fn webhook_replay_window_timestamp_checks() {
                 body: body.to_vec(),
                 delivery_id: None,
                 source_ip: None,
+                refuse_undeclared_url_secret: false,
             })
             .unwrap();
         assert_eq!(
@@ -1470,6 +1479,7 @@ fn webhook_registration_validation_and_unknown_endpoint() {
             body: Vec::new(),
             delivery_id: None,
             source_ip: None,
+            refuse_undeclared_url_secret: false,
         }),
         Err(WebhookGatewayError::UnknownEndpoint)
     );
@@ -1571,6 +1581,7 @@ fn webhook_unsigned_timestamp_mode_blocks_mutated_timestamp_replay() {
         body: body.to_vec(),
         delivery_id: Some("dlv-raw-1".to_owned()),
         source_ip: None,
+        refuse_undeclared_url_secret: false,
     };
     assert_eq!(
         gateway.verify_delivery(&req1).unwrap().verdict,
@@ -1588,6 +1599,7 @@ fn webhook_unsigned_timestamp_mode_blocks_mutated_timestamp_replay() {
         body: body.to_vec(),
         delivery_id: Some("dlv-raw-2".to_owned()),
         source_ip: None,
+        refuse_undeclared_url_secret: false,
     };
     assert_eq!(
         gateway.verify_delivery(&req2).unwrap().verdict,

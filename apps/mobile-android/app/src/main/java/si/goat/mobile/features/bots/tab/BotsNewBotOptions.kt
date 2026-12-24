@@ -20,6 +20,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import kotlinx.coroutines.CancellationException
+import si.goat.mobile.features.bots.BotFaceContractBridge
+import si.goat.mobile.features.bots.BotPaletteColor
 import si.goat.mobile.features.bots.BotRosterEntry
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
@@ -77,9 +79,11 @@ internal fun BotsNewBotOptions(service: GoatBotRosterClient, environment: String
     if (tab == "face" && caps.accent) {
         Text(stringResource(R.string.bot_profile_color))
         FlowRow {
-            palette.forEach { (label, hex) ->
-                val description = stringResource(label)
-                GoatProfileColorSwatch(description, hex?.let { Color(android.graphics.Color.parseColor(it)) }, color == hex, !busy && !pending) { onColor(hex) }
+            // A color picked on Web is saved by its name.
+            val chosen = BotFaceContractBridge.isExplicitHexColor(color)
+            GoatProfileColorSwatch(stringResource(R.string.bot_profile_neutral), null, chosen == null, !busy && !pending) { onColor(null) }
+            BotFaceContractBridge.palette.forEach { entry ->
+                GoatProfileColorSwatch(entry.localLabel(), Color(android.graphics.Color.parseColor(entry.hex)), entry.hex == chosen, !busy && !pending) { onColor(entry.hex) }
             }
         }
     }
@@ -134,20 +138,22 @@ internal fun BotsNewBotModels(service: GoatBotRosterClient, environment: String,
     }
 }
 
-private val palette = listOf(
-    R.string.bot_profile_neutral to null,
-    R.string.bot_profile_color_zinc to "#18181B",
-    R.string.bot_profile_color_slate to "#5F6672",
-    R.string.bot_profile_color_stone to "#8C8279",
-    R.string.bot_profile_color_clay to "#B4644A",
-    R.string.bot_profile_color_ember to "#E9782F",
-    R.string.bot_profile_color_wheat to "#D6A23F",
-    R.string.bot_profile_color_moss to "#5C9A57",
-    R.string.bot_profile_color_glacier to "#3E9DA0",
-    R.string.bot_profile_color_goat to "#1B4ED8",
-    R.string.bot_profile_color_dusk to "#7259D6",
-    R.string.bot_profile_color_heather to "#BE5A97",
-)
+/** The name of a palette color in the phone's language. A color this version does not know keeps the core's name. */
+@Composable
+private fun BotPaletteColor.localLabel(): String = when (id) {
+    "zinc" -> stringResource(R.string.bot_profile_color_zinc)
+    "slate" -> stringResource(R.string.bot_profile_color_slate)
+    "stone" -> stringResource(R.string.bot_profile_color_stone)
+    "clay" -> stringResource(R.string.bot_profile_color_clay)
+    "ember" -> stringResource(R.string.bot_profile_color_ember)
+    "wheat" -> stringResource(R.string.bot_profile_color_wheat)
+    "moss" -> stringResource(R.string.bot_profile_color_moss)
+    "glacier" -> stringResource(R.string.bot_profile_color_glacier)
+    "goat" -> stringResource(R.string.bot_profile_color_goat)
+    "dusk" -> stringResource(R.string.bot_profile_color_dusk)
+    "heather" -> stringResource(R.string.bot_profile_color_heather)
+    else -> label
+}
 
 private val avatarStyles = listOf(
     R.string.bot_profile_style_minimal to "minimal clean character mascot portrait, centered, plain neutral background, crisp vector lines, no text",

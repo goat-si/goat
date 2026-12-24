@@ -61,16 +61,12 @@ it("puts the view switch and the provider filter in the same segmented tray gram
   const { strip, view, filterTray, filter, refresh } = controls(el);
   expect([...strip.children]).toEqual([view, filterTray, refresh]);
 
-  // Same recessed tray.
-  for (const token of ["rounded-lg", "bg-input/40", "p-0.5"]) {
-    expect(classes(view).has(token), `view ${token}`).toBe(true);
-    expect(classes(filterTray).has(token), `filter tray ${token}`).toBe(true);
-  }
-  // Same segment inside it: height, radius, type size and muted resting ink, no outline border.
+  // Same tray and same segment inside it: the shared segmented control (app.css .goat2-segmented).
   const segment = view.querySelector('[data-slot="toggle"]');
-  for (const token of ["h-6", "rounded-md", "text-xs", "border-transparent", "text-muted-foreground"]) {
-    expect(classes(segment).has(token), `segment ${token}`).toBe(true);
-    expect(classes(filter).has(token), `filter ${token}`).toBe(true);
+  for (const tray of [view, filterTray]) expect(classes(tray).has("goat2-segmented")).toBe(true);
+  for (const part of [segment, filter]) {
+    expect(classes(part).has("goat2-segment")).toBe(true);
+    expect(classes(part).has("text-xs")).toBe(true);
   }
   expect(classes(filter).has("border-input")).toBe(false);
   expect(filter.disabled).toBe(false);

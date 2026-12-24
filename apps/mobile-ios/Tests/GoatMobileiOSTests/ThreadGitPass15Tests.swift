@@ -53,7 +53,7 @@ final class ThreadGitPass15Tests: XCTestCase {
             pr: ThreadGitPullRequestInfo(
                 number: 12,
                 state: "open",
-                url: "https://bitbucket.org/goat-si/goat/pull-requests/12"
+                url: "https://dev.azure.com/goat-si/goat/_git/goat/pullrequest/12"
             ),
             sourceControlProviderKind: .bitbucket,
             projectId: "proj-goat"
@@ -71,7 +71,7 @@ final class ThreadGitPass15Tests: XCTestCase {
         let bitbucketRow = try XCTUnwrap(vmBitbucket.visibleMenuRows(canOpenPullRequest: true).first(where: { $0.item.kind == .openPR }))
         XCTAssertEqual(
             vmBitbucket.resolveSelection(for: bitbucketRow, canOpenPullRequest: true),
-            .openExternalURL(try XCTUnwrap(URL(string: "https://bitbucket.org/goat-si/goat/pull-requests/12")))
+            .openExternalURL(try XCTUnwrap(URL(string: "https://dev.azure.com/goat-si/goat/_git/goat/pullrequest/12")))
         )
 
         // 3. Unregistered .pullRequest route: View PR stays visible and opens externally;
@@ -164,7 +164,7 @@ final class ThreadGitPass15Tests: XCTestCase {
         let bitbucketLink = ThreadGitLinkedPullRequest(
             repository: "goat-si/goat",
             number: 12,
-            url: "https://bitbucket.org/goat-si/goat/pull-requests/12",
+            url: "https://dev.azure.com/goat-si/goat/_git/goat/pullrequest/12",
             title: "Bitbucket PR",
             state: "open"
         )
@@ -231,9 +231,9 @@ final class ThreadGitPass15Tests: XCTestCase {
             openExternalURL: { openedExternally.append($0) }
         )
         let openCR = try XCTUnwrap(actions.openChangeRequest)
-        XCTAssertTrue(openCR("https://bitbucket.org/goat-si/goat/pull-requests/12"))
+        XCTAssertTrue(openCR("https://dev.azure.com/goat-si/goat/_git/goat/pullrequest/12"))
         XCTAssertFalse(openCR("javascript:alert(1)"))
-        XCTAssertEqual(openedExternally.map(\.absoluteString), ["https://bitbucket.org/goat-si/goat/pull-requests/12"])
+        XCTAssertEqual(openedExternally.map(\.absoluteString), ["https://dev.azure.com/goat-si/goat/_git/goat/pullrequest/12"])
 
         // PR-shaped disallowed URLs must fail closed on BOTH in-app and external paths even when `.pullRequest` is registered.
         let prRegistry = GoatDestinationRegistry()
@@ -290,8 +290,8 @@ final class ThreadGitPass15Tests: XCTestCase {
                 navigationUrl: "https://github.com/goat-si/goat/pull/77"
             )
         )
-        XCTAssertTrue(registeredOpenCR("https://bitbucket.org/goat-si/goat/pull-requests/12"))
-        XCTAssertEqual(openedExternally.map(\.absoluteString), ["https://bitbucket.org/goat-si/goat/pull-requests/12"])
+        XCTAssertTrue(registeredOpenCR("https://dev.azure.com/goat-si/goat/_git/goat/pullrequest/12"))
+        XCTAssertEqual(openedExternally.map(\.absoluteString), ["https://dev.azure.com/goat-si/goat/_git/goat/pullrequest/12"])
 
         // ThreadReviewViewModel falls back to external browser for unsupported forge and rejects disallowed schemes.
         openedExternally.removeAll()
@@ -407,7 +407,7 @@ final class ThreadGitPass15Tests: XCTestCase {
                 isDefaultRef: false,
                 hasPrimaryRemote: true,
                 hasUpstream: true,
-                pr: ThreadGitPullRequestInfo(number: 55, state: "open", url: "https://bitbucket.org/goat-si/goat/pull-requests/55"),
+                pr: ThreadGitPullRequestInfo(number: 55, state: "open", url: "https://dev.azure.com/goat-si/goat/_git/goat/pullrequest/55"),
                 sourceControlProviderKind: .github,
                 projectId: "proj-goat"
             ),

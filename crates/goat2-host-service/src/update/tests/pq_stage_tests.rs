@@ -132,6 +132,7 @@ impl Release {
             stage_only: true,
             restart_unmanaged: false,
             interrupt_running: false,
+            no_delta: false,
             not_after_ms: None,
             go_file: None,
             fence_file: None,

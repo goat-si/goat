@@ -1,3 +1,5 @@
+// Parity-Pair: packages/goat2-client/runtime/shared/goatMcpToolPresentationBase.ts
+// Parity-Pair: packages/goat2-client/runtime/shared/turnThreadTargets.ts
 //! `TurnThreadCards` target extraction, lazy `get_turn_item` placement, and cross-machine lookup.
 
 use std::collections::HashMap;
@@ -6,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::child_kind::trim_opt;
+use crate::diagnostics::redact_text;
 
 // ============================================================================
 // TurnThreadCards: Target Extraction & Cross-Machine Placement
@@ -40,6 +43,7 @@ pub struct TurnThreadItemInput {
     pub status: Option<String>,
     pub tool_name: Option<String>,
     pub input_json: Option<String>,
+    /// The output, or the stored `outputMeta` when the output was left out (`output_omitted`).
     pub output_json: Option<String>,
     pub output_omitted: bool,
     pub target_thread_id: Option<String>,
@@ -75,6 +79,19 @@ pub struct TurnThreadTarget {
     pub model_label: Option<String>,
     /// Provider instance the thread was started on.
     pub provider_label: Option<String>,
+    /// The bot whose own chat a message reached.
+    #[serde(default)]
+    pub target_bot_id: Option<String>,
+    /// That bot's name when the message was sent.
+    #[serde(default)]
+    pub target_bot_name: Option<String>,
+    /// The thread is a bot's own chat. A thread a bot only started is not one.
+    #[serde(default)]
+    pub target_is_bot: bool,
+    /// The latest message this run sent there, on one line of at most
+    /// [goat2_contracts::MESSAGE_PREVIEW_MAX_CHARS] characters.
+    #[serde(default)]
+    pub message_preview: Option<String>,
 }
 
 /// Machine entry in the fleet for `TurnThreadCards` placement resolution.
@@ -169,150 +186,186 @@ fn unwrap_tool_result(val: &Value, depth: u8) -> Option<Value> {
     }
 }
 
-fn normalize_tool_name(raw: &str) -> String {
-    let trimmed = raw.trim().to_ascii_lowercase();
-    for prefix in [
-        "mcp__goat__",
-        "mcp_goat_",
-        "mcp__goat-direct__",
-        "mcp__goat_direct__",
-        "mcp__goatdirect__",
-        "mcp__t3-code__",
-        "mcp__t3_code__",
-        "mcp__t3code__",
-        "goat__",
-        "goat:",
-        "goat.",
-        "goat/",
-        "goat-direct:",
-        "goat_direct:",
-        "goatdirect:",
-        "t3-code:",
-        "t3_code:",
-        "t3code:",
-    ] {
-        if let Some(rest) = trimmed.strip_prefix(prefix) {
-            return rest.to_owned();
-        }
-    }
-    // OpenCode 2 per-thread dynamic MCP server names: `goat-<threadId>_<tool>` /
-    // `t3-code-<threadId>_<tool>`. Thread IDs can contain `_`, so match the longest known suffix
-    // preceded by `_` with a non-empty thread id (`goatMcpToolPresentationBase.ts:926-933`).
-    const KNOWN_SUFFIXES: &[&str] = &[
-        "goat_create_threads",
-        "goat_delegate_task",
-        "goat_thread_start",
-        "thread_create_many",
-        "ssh_thread_launch",
-        "thread_start",
-        "thread.start",
-        "goat_thread_create_many",
-        "goat_ssh_thread_launch",
-        "t3_ssh_thread_launch",
-        "goat_thread_launch",
-        "t3_thread_launch",
-        "goat_thread_send",
-        "t3_thread_send",
-        "goat_task_create",
-        "ssh.thread_launch",
-        "thread.create_many",
-        "create_threads",
+/// A tool that opens or messages a thread, or goat_call, which names one in its arguments.
+#[derive(Clone, Copy)]
+enum ThreadTool {
+    Opens(GoatThreadCallKind),
+    GoatCall,
+}
+
+const THREAD_TOOLS: &[(&str, ThreadTool)] = &[
+    (
         "thread_launch",
-        "thread.launch",
-        "delegate_task",
-        "thread_send",
-        "thread.send",
-        "task_create",
-        "task.create",
-        "goat_call",
-        "call",
-    ];
-    for dyn_prefix in ["goat-", "t3-code-"] {
-        if let Some(rest) = trimmed.strip_prefix(dyn_prefix) {
-            let mut best: Option<&str> = None;
-            for &suffix in KNOWN_SUFFIXES {
-                if let Some(prefix_before) = rest.strip_suffix(suffix)
-                    && let Some(tid) = prefix_before.strip_suffix('_')
-                    && !tid.is_empty()
-                    && best.is_none_or(|prev| suffix.len() > prev.len())
-                {
-                    best = Some(suffix);
-                }
-            }
-            if let Some(matched) = best {
-                return matched.to_owned();
-            }
-        }
-    }
-    trimmed
+        ThreadTool::Opens(GoatThreadCallKind::Launch),
+    ),
+    (
+        "create_threads",
+        ThreadTool::Opens(GoatThreadCallKind::CreateMany),
+    ),
+    (
+        "thread_create_many",
+        ThreadTool::Opens(GoatThreadCallKind::CreateMany),
+    ),
+    (
+        "ssh_thread_launch",
+        ThreadTool::Opens(GoatThreadCallKind::SshLaunch),
+    ),
+    ("delegate_task", ThreadTool::Opens(GoatThreadCallKind::Task)),
+    ("task_create", ThreadTool::Opens(GoatThreadCallKind::Task)),
+    ("thread_start", ThreadTool::Opens(GoatThreadCallKind::Task)),
+    ("thread_send", ThreadTool::Opens(GoatThreadCallKind::Send)),
+    ("call", ThreadTool::GoatCall),
+];
+const GOAT_SERVERS: [&str; 8] = [
+    "goat_direct",
+    "goat-direct",
+    "goatdirect",
+    "goat",
+    "t3_code",
+    "t3-code",
+    "t3code",
+    "t3",
+];
+
+/// name without one leading GOAT server, as engines join it: goat.x, mcp__goat__x, goat_x.
+fn without_server(name: &str) -> Option<&str> {
+    let bare = ["mcp__", "mcp_", "mcp-"]
+        .iter()
+        .find_map(|prefix| name.strip_prefix(prefix))
+        .unwrap_or(name);
+    GOAT_SERVERS.iter().find_map(|server| {
+        let rest = bare.strip_prefix(server)?;
+        ["__", " · ", "_", "-", ":", "/", " "]
+            .iter()
+            .find_map(|joint| rest.strip_prefix(joint))
+    })
 }
 
-fn resolve_call_kind(
+fn thread_tool(raw: &str) -> Option<ThreadTool> {
+    let written = raw.trim().to_ascii_lowercase().replace('.', "_");
+    let written = written.strip_prefix("run ").unwrap_or(&written);
+    let known = |name: &str| THREAD_TOOLS.iter().find(|(tool, _)| *tool == name);
+    let mut name = written;
+    loop {
+        if let Some((_, tool)) = known(name) {
+            return Some(*tool);
+        }
+        match without_server(name) {
+            Some(rest) => name = rest,
+            None => break,
+        }
+    }
+    // OpenCode 2 names a server goat-<thread id> and joins it to the tool with "_". Ids can hold "_" too.
+    let server = written.strip_prefix("mcp__").unwrap_or(written);
+    if !server.starts_with("goat-") && !server.starts_with("t3-code-") {
+        return None;
+    }
+    THREAD_TOOLS
+        .iter()
+        .filter(|(tool, _)| {
+            server
+                .strip_suffix(tool)
+                .is_some_and(|id| id.ends_with('_'))
+        })
+        .max_by_key(|(tool, _)| tool.len())
+        .map(|(_, tool)| *tool)
+}
+
+/// The kind and arguments of a call to a tool that opens or messages threads.
+fn resolve_call(
     raw_tool_name: &str,
-    input_val: Option<&Value>,
-) -> Option<(GoatThreadCallKind, Option<Value>)> {
-    let norm = normalize_tool_name(raw_tool_name);
-    if norm == "goat_call" || norm == "call" {
-        let obj = input_val?.as_object()?;
-        let target_name = obj
-            .get("path")
-            .or_else(|| obj.get("name"))
-            .or_else(|| obj.get("tool"))
-            .and_then(Value::as_str)
-            .map(|s| s.trim().to_owned())
-            .or_else(|| {
-                let resource = obj.get("resource").and_then(Value::as_str)?.trim();
-                let verb = obj.get("verb").and_then(Value::as_str)?.trim();
-                (!resource.is_empty() && !verb.is_empty()).then(|| format!("{resource}.{verb}"))
-            })?;
-        let args = obj
-            .get("args")
-            .or_else(|| obj.get("arguments"))
-            .or_else(|| obj.get("input"))
-            .cloned();
-        return resolve_call_kind(&target_name, args.as_ref()).map(|(k, _)| (k, args));
+    input: Option<&Value>,
+) -> Option<(GoatThreadCallKind, JsonObject)> {
+    let input = as_object(input).unwrap_or_default();
+    match thread_tool(raw_tool_name)? {
+        ThreadTool::Opens(kind) => Some((kind, input)),
+        ThreadTool::GoatCall => {
+            let named = ["path", "name", "tool"]
+                .iter()
+                .find_map(|key| text_at(Some(&input), key))
+                .or_else(|| {
+                    let resource = text_at(Some(&input), "resource")?;
+                    Some(format!("{resource}.{}", text_at(Some(&input), "verb")?))
+                })?;
+            let args = ["args", "arguments", "input"]
+                .iter()
+                .find_map(|key| input.get(*key));
+            match thread_tool(&named)? {
+                ThreadTool::Opens(kind) => Some((kind, as_object(args).unwrap_or_default())),
+                ThreadTool::GoatCall => None,
+            }
+        }
     }
-    let kind = match norm.as_str() {
-        "goat_thread_launch" | "t3_thread_launch" | "thread.launch" | "thread_launch" => {
-            GoatThreadCallKind::Launch
-        }
-        "create_threads"
-        | "goat_create_threads"
-        | "goat_thread_create_many"
-        | "thread_create_many"
-        | "thread.create_many" => GoatThreadCallKind::CreateMany,
-        "goat_ssh_thread_launch"
-        | "t3_ssh_thread_launch"
-        | "ssh_thread_launch"
-        | "ssh.thread_launch" => GoatThreadCallKind::SshLaunch,
-        "delegate_task" | "goat_delegate_task" | "goat_task_create" | "task.create"
-        | "task_create" | "goat_thread_start" | "thread.start" | "thread_start" => {
-            GoatThreadCallKind::Task
-        }
-        "goat_thread_send" | "t3_thread_send" | "thread.send" | "thread_send" => {
-            GoatThreadCallKind::Send
-        }
-        _ => return None,
-    };
-    Some((kind, input_val.cloned()))
 }
 
-struct CalledThread {
-    thread_id: String,
-    host: Option<String>,
-    node_id: Option<String>,
-    title: Option<String>,
+/// How much of a call's own text a preview reads. Only its first 160 characters show.
+const OWN_TEXT_SCAN_BYTES: usize = 8 * 1024;
+
+/// A preview of text that nothing has checked for secrets yet. A cut token can escape the rules, so redaction goes
+/// before shortening, and a word cut by the scan limit is left out.
+fn own_text_preview(text: &str) -> Option<String> {
+    let text = if text.len() > OWN_TEXT_SCAN_BYTES {
+        let head = &text[..text.floor_char_boundary(OWN_TEXT_SCAN_BYTES)];
+        head.rfind(char::is_whitespace).map_or("", |at| &head[..at])
+    } else {
+        text
+    };
+    goat2_contracts::message_preview(&redact_text(text))
+}
+
+pub(super) struct CalledThread {
+    pub(super) thread_id: String,
+    pub(super) host: Option<String>,
+    pub(super) node_id: Option<String>,
+    pub(super) title: Option<String>,
+    /// The whole result, for a call that asked for no other machine, says the thread runs on this one.
+    pub(super) is_here: bool,
+    /// The title the result gives the thread, also for a send.
+    pub(super) recorded_title: Option<String>,
     model: Option<String>,
     provider: Option<String>,
+    bot: SentBot,
+    preview: Option<String>,
 }
 
-struct ParsedCall {
+/// The bot a `thread.send` reached, as the stored row (`threadKind`, `botId`, `botName`) or the result
+/// itself (`targetKind`, `targetBotId`, `targetBotName`) names it.
+#[derive(Default)]
+struct SentBot {
+    id: Option<String>,
+    name: Option<String>,
+    is_bot: bool,
+}
+
+impl SentBot {
+    fn read(record: &JsonObject, result: &JsonObject) -> Self {
+        let field = |row: &str, own: &str| {
+            text_at(Some(record), row)
+                .or_else(|| text_at(Some(record), own))
+                .or_else(|| text_at(Some(result), own))
+        };
+        let kind = field("threadKind", "targetKind");
+        // A kind that says otherwise wins over a bot id: a bot's workers carry its id too.
+        if kind.as_deref().is_some_and(|kind| kind != "bot") {
+            return Self::default();
+        }
+        let id = field("botId", "targetBotId");
+        let name = field("botName", "targetBotName");
+        Self {
+            is_bot: kind.is_some() || id.is_some(),
+            id,
+            name,
+        }
+    }
+}
+
+pub(super) struct ParsedCall {
     kind: GoatThreadCallKind,
-    threads: Vec<CalledThread>,
+    pub(super) threads: Vec<CalledThread>,
     placed: bool,
 }
 
-fn read_goat_thread_call(item: &TurnThreadItemInput) -> Option<ParsedCall> {
+pub(super) fn read_goat_thread_call(item: &TurnThreadItemInput) -> Option<ParsedCall> {
     if item.item_type != "dynamic_tool" || item.status.as_deref() != Some("completed") {
         return None;
     }
@@ -321,7 +374,7 @@ fn read_goat_thread_call(item: &TurnThreadItemInput) -> Option<ParsedCall> {
         .input_json
         .as_deref()
         .and_then(|s| serde_json::from_str(s).ok());
-    let (kind, args_val) = resolve_call_kind(raw_tool, input_val.as_ref())?;
+    let (kind, args) = resolve_call(raw_tool, input_val.as_ref())?;
     let output_raw: Value = item
         .output_json
         .as_deref()
@@ -332,7 +385,6 @@ fn read_goat_thread_call(item: &TurnThreadItemInput) -> Option<ParsedCall> {
         Some(Value::Array(rows)) => rows.iter().filter_map(Value::as_object).collect(),
         _ => vec![result],
     };
-    let args = as_object(args_val.as_ref()).unwrap_or_default();
     // create_threads names each thread in its arguments. Rows pair up only when none was dropped.
     let requested: Vec<&JsonObject> = match args.get("threads") {
         Some(Value::Array(rows)) if rows.len() == records.len() => {
@@ -375,9 +427,28 @@ fn read_goat_thread_call(item: &TurnThreadItemInput) -> Option<ParsedCall> {
         let own_title = text_at(Some(record), "title").or_else(|| text_at(started, "title"));
         let title = match kind {
             GoatThreadCallKind::Send => None,
-            _ if records.len() > 1 => own_title,
-            _ => text_at(Some(&args), "title").or(own_title),
+            _ if records.len() > 1 => own_title.clone(),
+            _ => text_at(Some(&args), "title").or_else(|| own_title.clone()),
         };
+        let (bot, preview) = if kind == GoatThreadCallKind::Send {
+            // The host's preview has every registered secret removed, so it wins. A result from an
+            // older host has none, and then the call's own text stands in when the engine kept it.
+            let preview = text_at(Some(record), "messagePreview")
+                .or_else(|| text_at(Some(result), "messagePreview"))
+                .and_then(|text| goat2_contracts::message_preview(&text))
+                .or_else(|| {
+                    let own =
+                        text_at(Some(&args), "text").or_else(|| text_at(Some(&args), "message"));
+                    own_text_preview(&own?)
+                });
+            (SentBot::read(record, result), preview)
+        } else {
+            (SentBot::default(), None)
+        };
+        let asked_host =
+            text_at(Some(&args), "host").or_else(|| text_at(child(&args, "target"), "host"));
+        let is_here =
+            !item.output_omitted && host.is_none() && node_id.is_none() && asked_host.is_none();
         let asked = requested.as_ref().map(|rows| rows[row]);
         let sources = [Some(record), started, asked, Some(&args)];
         threads.push(CalledThread {
@@ -385,8 +456,12 @@ fn read_goat_thread_call(item: &TurnThreadItemInput) -> Option<ParsedCall> {
             host,
             node_id,
             title,
+            is_here,
+            recorded_title: own_title,
             model: sources.iter().flatten().find_map(|o| model_of(o)),
             provider: sources.iter().flatten().find_map(|o| provider_of(o)),
+            bot,
+            preview,
         });
     }
     (!threads.is_empty()).then_some(ParsedCall {
@@ -465,11 +540,31 @@ fn merge_target(existing: &TurnThreadTarget, next: &TurnThreadTarget) -> TurnThr
             .provider_label
             .clone()
             .or_else(|| next.provider_label.clone()),
+        target_bot_id: existing
+            .target_bot_id
+            .clone()
+            .or_else(|| next.target_bot_id.clone()),
+        target_bot_name: existing
+            .target_bot_name
+            .clone()
+            .or_else(|| next.target_bot_name.clone()),
+        target_is_bot: existing.target_is_bot || next.target_is_bot,
+        // Items come in timeline order, so the later message is the one the card shows.
+        message_preview: next
+            .message_preview
+            .clone()
+            .or_else(|| existing.message_preview.clone()),
     }
 }
 
 /// Extracts deduplicated `TurnThreadCards` targets in timeline order per run.
 pub fn collect_turn_thread_targets(items: &[TurnThreadItemInput]) -> Vec<TurnThreadTarget> {
+    collect_targets(items)
+}
+
+pub(super) fn collect_targets<'a>(
+    items: impl IntoIterator<Item = &'a TurnThreadItemInput>,
+) -> Vec<TurnThreadTarget> {
     let mut run_order: Vec<String> = Vec::new();
     let mut by_run: HashMap<String, Vec<TurnThreadTarget>> = HashMap::new();
 
@@ -510,6 +605,10 @@ pub fn collect_turn_thread_targets(items: &[TurnThreadItemInput]) -> Vec<TurnThr
                         source_item_id: None,
                         model_label: owned(&item.target_model),
                         provider_label: owned(&item.target_provider_instance_id),
+                        target_bot_id: None,
+                        target_bot_name: None,
+                        target_is_bot: false,
+                        message_preview: None,
                     },
                 );
             }
@@ -542,6 +641,10 @@ pub fn collect_turn_thread_targets(items: &[TurnThreadItemInput]) -> Vec<TurnThr
                     },
                     model_label: thread.model,
                     provider_label: thread.provider,
+                    target_bot_id: thread.bot.id,
+                    target_bot_name: thread.bot.name,
+                    target_is_bot: thread.bot.is_bot,
+                    message_preview: thread.preview,
                 },
             );
         }

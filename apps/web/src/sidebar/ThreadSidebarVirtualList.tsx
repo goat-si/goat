@@ -4,7 +4,7 @@
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { ProviderDriverKind, ProviderInstanceId } from "@goat2/contracts";
-import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import { pinOrderKeyBetween } from "@goat2/client/thread-sort";
 import type { createLaunchScrollAnchor } from "./launchScrollAnchor.ts";
 import { LaunchGroupMore, MAX_LAUNCH_INDENT } from "./Goat2SidebarLaunchGroup.tsx";
@@ -536,7 +536,7 @@ export function ThreadSidebarVirtualList(props: ThreadSidebarVirtualListProps) {
             return (
               <ul role="presentation" className="m-0 list-none p-0 pb-px">
                 <li data-sidebar-unparent-target="" data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2">
-                  <span className="text-xs font-medium text-sidebar-foreground">{webT("sidebar.list.pinned")}</span>
+                  <span className="text-xs font-medium text-sidebar-muted-foreground">{webT("sidebar.list.pinned")}</span>
                 </li>
               </ul>
             );

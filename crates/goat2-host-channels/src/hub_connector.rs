@@ -25,17 +25,6 @@ impl RuntimeDeps {
             None => Ok(None),
         }
     }
-
-    pub(super) async fn deliver(
-        &self,
-        sink: &dyn UnifiedChannelInboundSink,
-        msg: UnifiedInboundMessage,
-    ) -> Result<ThreadId, String> {
-        match self.route(&msg).await? {
-            Some(id) => Ok(id),
-            None => sink.deliver_inbound(msg).await,
-        }
-    }
 }
 
 #[derive(Clone, PartialEq)]

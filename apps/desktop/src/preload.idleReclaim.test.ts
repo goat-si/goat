@@ -9,7 +9,9 @@ import { preloadRequire } from "./testing/preloadRequire.ts";
 // Perf-R1: the preload's half of idle memory reclaim (window/idleMemoryReclaimWindow.ts).
 const source = stripTypeScriptTypes(readFileSync(new URL("./preload.cts", import.meta.url), "utf8"), { mode: "strip" });
 
-function load(trusted: boolean) {
+const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+function load(trusted: boolean, memoryInfoFails = false) {
   const listeners = new Map<string, (event: unknown, payload: unknown) => void>();
   const exposed: Record<string, unknown> = {};
   const sends: unknown[][] = [];
@@ -25,6 +27,7 @@ function load(trusted: boolean) {
     platform: "darwin",
     getHeapStatistics: () => ({ usedHeapSize: 1000, totalHeapSize: 3000 }),
     getBlinkMemoryInfo: () => ({ allocated: 500, total: 900 }),
+    getProcessMemoryInfo: () => (memoryInfoFails ? Promise.reject(new Error("gone")) : Promise.resolve({ private: 700, shared: 90, residentSet: 0 })),
   };
   runInNewContext(source, {
     require: preloadRequire(() => ({
@@ -73,10 +76,53 @@ describe("preload idle reclaim bridge", () => {
     assert.equal(sends.length, count, "a malformed probe gets no answer");
   });
 
+  it("answers a flush only after every page listener is done, whether it fails or not", async () => {
+    const { listeners, exposed, sends } = load(true);
+    const bridge = exposed["goat2Desktop"] as { onMemoryFlushRequest: (listener: () => void | Promise<void>) => () => void };
+    const probe = listeners.get(IPC_CHANNELS.RENDERER_MEMORY_PROBE);
+    const answers = () => JSON.parse(JSON.stringify(sends.filter(([channel]) => channel === IPC_CHANNELS.RENDERER_MEMORY_SAMPLE)));
+    // A page with nothing to flush answers at once.
+    probe?.({}, { id: 1, op: "flush-caches" });
+    await settle();
+    assert.deepEqual(answers(), [[IPC_CHANNELS.RENDERER_MEMORY_SAMPLE, { id: 1 }]]);
+
+    let finish = () => undefined as void;
+    let calls = 0;
+    const stop = bridge.onMemoryFlushRequest(() => {
+      calls += 1;
+      return new Promise<void>((resolve) => (finish = resolve));
+    });
+    bridge.onMemoryFlushRequest(() => {
+      throw new Error("broken page listener");
+    });
+    probe?.({}, { id: 2, op: "flush-caches" });
+    await settle();
+    assert.equal(calls, 1);
+    assert.equal(answers().length, 1, "the page is still flushing");
+    finish();
+    await settle();
+    assert.deepEqual(answers()[1], [IPC_CHANNELS.RENDERER_MEMORY_SAMPLE, { id: 2 }]);
+    stop();
+    probe?.({}, { id: 3, op: "flush-caches" });
+    await settle();
+    assert.equal(calls, 1);
+    assert.equal(answers().length, 3);
+  });
+
+  it("answers this process's private bytes, or no value when Electron cannot read them", async () => {
+    for (const [fails, expected] of [[false, { id: -3, privateBytes: 700 * 1024 }], [true, { id: -3 }]] as const) {
+      const { listeners, sends } = load(true, fails);
+      listeners.get(IPC_CHANNELS.RENDERER_MEMORY_PROBE)?.({}, { id: -3, op: "private-bytes" });
+      await settle();
+      assert.deepEqual(JSON.parse(JSON.stringify(sends.at(-1))), [IPC_CHANNELS.RENDERER_MEMORY_SAMPLE, expected]);
+    }
+  });
+
   it("gives an untrusted page neither the signal nor the probe", () => {
     const { listeners, exposed } = load(false);
     const bridge = exposed["goat2Desktop"] as Record<string, unknown>;
     assert.equal(bridge["noteRendererActivity"], undefined);
+    assert.equal(bridge["onMemoryFlushRequest"], undefined);
     assert.equal(listeners.has(IPC_CHANNELS.RENDERER_MEMORY_PROBE), false);
   });
 });

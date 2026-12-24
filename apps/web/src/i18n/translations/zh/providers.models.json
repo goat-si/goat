@@ -1,0 +1,10 @@
+{
+  "providers.models.afterInstall": "安装后显示。",
+  "providers.models.andMore": "{models} 等另外 {count} 个",
+  "providers.models.available": "可用",
+  "providers.models.default": "默认",
+  "providers.models.noneYet": "尚未上报任何模型。",
+  "providers.models.refresh": "刷新模型",
+  "providers.models.refreshing": "正在刷新…",
+  "providers.models.title": "模型"
+}

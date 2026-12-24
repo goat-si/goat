@@ -5,7 +5,7 @@ import si.goat.mobile.core.rpc.MobileWireFfi
 /**
  * Pure-Kotlin Wave 19-R contracts for R-19A (RPC remote command gates & routed envelopes),
  * R-19B (remote catalog metadata lookup, `read_page` hydration, peer subscription planner),
- * and R-19C (exhaustive 85-`HostFrame` router, internal delivery, Bot Chat D3 clean view).
+ * and R-19C (exhaustive `HostFrame` router, internal delivery, Bot Chat D3 clean view).
  */
 
 // ---- R-19A: Remote Command Gates & Routed RPC Envelopes ----
@@ -25,6 +25,10 @@ data class RustRemoteCommandGateFlags(
     val remoteFleetRouting: Boolean = false,
     val remoteBots: Boolean = false,
     val remoteSkillsMcp: Boolean = false,
+    /** The host passes rewinds, version switches and restore previews on to another computer (PR #7061). */
+    val remoteConversationBranching: Boolean = false,
+    /** The host answers patch_provider_accounts (PR #7103). Null before its status, false from an older host. */
+    val multiAccountSettingsSupported: Boolean? = null,
 )
 
 data class RustRemoteCommandBlock(
@@ -181,7 +185,7 @@ data class RustRemoteSubscriptionPlan(
     val skipped: List<RustSkippedRemoteSubscription>,
 )
 
-// ---- R-19C: 85-HostFrame Router, Internal Delivery & Bot Chat D3 Clean View ----
+// ---- R-19C: HostFrame Router, Internal Delivery & Bot Chat D3 Clean View ----
 
 data class RustNormalizedHostFrame(
     val kindName: String,
@@ -206,6 +210,8 @@ data class RustNormalizedHostFrame(
     val hasReplayGap: Boolean,
     val requiresResync: Boolean,
     val rawJson: String,
+    /** Whether the host named every open browser tab in the list that just ended. Null when it does not say. */
+    val tabsComplete: Boolean? = null,
 )
 
 enum class RustInternalDeliveryKind {
@@ -228,6 +234,9 @@ data class RustInternalDeliveryInput(
     val creationSource: String? = null,
     val scheduledTaskId: String? = null,
     val hasGuest: Boolean = false,
+    /** The bot whose own chat [senderThreadId] is, as this phone's roster names it. Null when it is no bot's chat. */
+    val senderBotId: String? = null,
+    val senderBotName: String? = null,
 )
 
 data class RustStrippedInternalEnvelope(
@@ -306,6 +315,9 @@ data class RustInternalDeliveryClassification(
     val remoteReports: RustRemoteReportsMessage?,
     val prWatch: RustPrWatchWake?,
     val boardWake: RustBoardWakeInfo?,
+    val senderBotId: String? = null,
+    val senderBotName: String? = null,
+    val senderIsBot: Boolean = false,
 )
 
 enum class RustBotChatItemKind { USER_MESSAGE, ASSISTANT_MESSAGE, TURN_MEMORY, TOOL_CALL, SYSTEM_ROW }
@@ -331,6 +343,8 @@ data class RustBotChatCleanViewInput(
     val creationSource: String? = null,
     val scheduledTaskId: String? = null,
     val hasGuest: Boolean = false,
+    val senderBotId: String? = null,
+    val senderBotName: String? = null,
 )
 
 data class RustBotChatCleanViewDecision(

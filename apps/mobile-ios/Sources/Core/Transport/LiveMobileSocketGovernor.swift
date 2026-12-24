@@ -51,6 +51,8 @@ final class LiveMobileSocketGovernor: @unchecked Sendable {
 
     private let lock = NSLock()
     private let timerQueue: DispatchQueue
+    /// The machines open thread screens keep linked through a relaying host (`ThreadMachineInterest.swift`).
+    let threadInterest = ThreadMachineInterestHolds()
     private let nowMsProvider: @Sendable () -> UInt64
     let relayIdleCloseMs: UInt64, lanIdleCloseMs: UInt64, switchGraceMs: UInt64, backgroundCloseMs: UInt64
 
@@ -613,6 +615,8 @@ extension LiveGoatCoreClient {
         ensureRustFFIBridgesAttached()
         let overrides = explicitOverrides ?? machineStore.currentOverrides()
         enforceDisabledOverrides(overrides.disabledEnvironmentIDs)
+        // A hub that was turned off is not waited for any more, also when no connection to it was open.
+        if frames.catalog.isAwaitingSavedMachines { lock.withLock { workspaceStateGeneration &+= 1 } }
         syncHubFailoverCatalog(overrides: overrides)
         let nextHomeID: String? = lock.withLock {
             let eligible = machineOrder.filter { pairedMachines[$0] != nil && !overrides.isDisabled($0) && !revokedEnvIDs.contains($0) }
@@ -745,6 +749,7 @@ extension LiveGoatCoreClient {
         }
         recordPendingDialTimestamp(environmentID: machine.environmentID, socketID: req.socketID)
         if let replacedPending { _ = cancelSupersededPendingDial(socketID: replacedPending, generation: previousGen, reason: "superseded-pending") }
+        socketKeys.note(socketID: req.socketID, noisePubB64: req.remoteNoisePubB64)
         do {
             try bridge.openManagedSocket(environmentID: machine.environmentID, request: req)
             armForegroundReconnectWatchdogIfNeeded()

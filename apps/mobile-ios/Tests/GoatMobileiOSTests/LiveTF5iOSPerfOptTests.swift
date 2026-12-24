@@ -290,6 +290,9 @@ final class LiveTF5iOSPerfOptTests: XCTestCase {
 
     func testDrainLoopCoalescesBurstWorkspaceNotificationsIntoSinglePost() async {
         let (client, bridge, _) = make19MachineClient()
+        // No burst window, so only the drain batch itself can merge the 40 changes. Flush what the setup scheduled.
+        client.workspaceBurstCoalesceNanoseconds = 0
+        client.notifyWorkspaceChanged()
         let beforeCount = client.lock.withLock { client.perfWorkspaceNotificationCount }
         let burst: [NativeClientChange] = (1...40).map { .workspaceSnapshotChanged(revision: UInt64($0)) }
         bridge.enqueueChangeBatch(burst)

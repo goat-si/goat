@@ -10,6 +10,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ThreadCard, ThreadDeleteReceipt } from "../host/wire.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
+import { useHostStatusFlag } from "../host/hostStatusFlag.ts";
 import { useHostProjects } from "../host/useHostProjects.ts";
 import { FAINT, INK, MUTED, text } from "../providers/ui.tsx";
 import { useWebLocale, useWebT, webT as translateWeb } from "../i18n/index.ts";
@@ -170,7 +171,8 @@ export function ArchivedThreadsMain(props: { readonly onDeleted?: (threadId: str
   };
   // "Delete permanently" only when this host said it deletes for good (host_status.softDeleteReceipts false), as the
   // delete dialogs do; a thread of another machine follows that machine's own setting, which this host does not know.
-  const deleteIsPermanent = (card: ThreadCard) => !card.machine && client.softDeleteReceipts() === false;
+  const softDeleteReceipts = useHostStatusFlag(client, (c) => c.softDeleteReceipts());
+  const deleteIsPermanent = (card: ThreadCard) => !card.machine && softDeleteReceipts === false;
   const confirmDelete = (card: ThreadCard) => {
     const threadId = threadKey(card.id, card.machine);
     const title = card.title;
@@ -268,7 +270,7 @@ export function ArchivedThreadsMain(props: { readonly onDeleted?: (threadId: str
   };
 
   return (
-    <div data-settings-page="archived" style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, overflow: "auto" }}>
+    <div data-settings-page="archived" style={{ display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, overflow: "auto" }}>
       <div style={{ display: "flex", flexDirection: "column", gap: 16, maxWidth: 720, paddingBlock: 28, paddingInline: 28, width: "100%", boxSizing: "border-box" }}>
         <h1 style={{ margin: 0, ...text(20, INK, 600) }}>{webT("settings.archived.title")}</h1>
         {error && <div role="alert" style={text(13, DANGER)}>{error}</div>}

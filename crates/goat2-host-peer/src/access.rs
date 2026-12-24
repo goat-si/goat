@@ -436,6 +436,8 @@ pub fn required_peer_rpc_capability(body: &crate::rpc::PeerRpcBody) -> PeerCapab
         // A person's Add project on this machine (lane RP): the same trust as starting a thread here.
         | PeerRpcBody::UiProjects { .. }
         | PeerRpcBody::UiArtifactRead { .. }
+        // Names of saved Vault items and sealed sends: the trust of a person's control from another machine.
+        | PeerRpcBody::VaultPeer { .. }
         // A provider install or sign-in on this machine for a person on another one: the same
         // trust as starting a thread here.
         | PeerRpcBody::UiProviderFlow { .. }
@@ -452,9 +454,9 @@ pub fn required_peer_rpc_capability(body: &crate::rpc::PeerRpcBody) -> PeerCapab
         // remote dispatch and this machine's remote live access.
         PeerRpcBody::PhoneCall { .. } => PeerCapability::ControlThreads,
         // Machine-scoped settings and provider configuration: owner-trusted full peers only.
-        PeerRpcBody::UiSettings { .. } | PeerRpcBody::UiPatchProviderInstance { .. } => {
-            PeerCapability::ManageSettings
-        }
+        PeerRpcBody::UiSettings { .. }
+        | PeerRpcBody::UiPatchProviderInstance { .. }
+        | PeerRpcBody::UiPatchProviderAccounts { .. } => PeerCapability::ManageSettings,
         // Another machine sets this machine's own cordon/drain state (#4438): owner-trusted full
         // peers only, the same trust as changing this machine's settings.
         PeerRpcBody::MachineDrain { .. } => PeerCapability::ManageSettings,

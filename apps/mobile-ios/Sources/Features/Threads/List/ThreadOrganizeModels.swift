@@ -1,9 +1,9 @@
 import Foundation
 
-/// EN/KO copy of the organize actions (`apps/web/src/i18n/translations/{en,ko}/sidebar.json` `sidebar.move.*`).
+/// Copy of the organize actions (`apps/web/src/i18n/translations/{en,ko}/sidebar.json` `sidebar.move.*`).
 enum ThreadOrganizeCopy {
-    static func text(_ english: String, _ korean: String, _ locale: Locale = GoatL10n.activeLocale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? korean : english
+    static func text(_ english: GoatL10nSourceText, _ korean: String, _ locale: Locale = GoatL10n.activeLocale) -> String {
+        GoatL10n.sourceText(english, ko: korean, locale: locale)
     }
 
     static var tryAgain: String { text("Try again.", "다시 시도하세요.") }
@@ -101,31 +101,6 @@ public struct ThreadRowGroupOption: Hashable, Sendable {
         self.groupID = groupID
         self.title = title
         self.isMember = isMember
-    }
-}
-
-/// What the live attention strip shows of the feed.
-enum ThreadAttentionProjection {
-    /// The newest event per thread. History the host replayed from before the app started is old news (web
-    /// `coordinator.ts:606-607`), except a question or approval its thread still waits on. Once the thread's row is
-    /// loaded it decides: an answered ask and a result the person has seen leave the strip.
-    static func visible(
-        events: [ThreadAttentionEventRecord], replayedIDs: Set<String>, threads: [ThreadSummary]
-    ) -> [ThreadAttentionEventRecord] {
-        guard !events.isEmpty else { return [] }
-        let threadByID = Dictionary(threads.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var shown = Set<String>()
-        return events.filter { event in
-            guard shown.insert(event.scopedThreadID).inserted else { return false }
-            let isReplayed = replayedIDs.contains(event.id)
-            guard let thread = threadByID[event.scopedThreadID] else { return !isReplayed }
-            guard !thread.isArchived else { return false }
-            switch event.kind {
-            case .question, .approval, .signIn: return thread.status == .approval || thread.status == .input || thread.status == .request
-            case .finished, .failed: return !isReplayed && thread.unreadCount > 0
-            case .unknown: return !isReplayed
-            }
-        }
     }
 }
 

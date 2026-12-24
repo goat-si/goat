@@ -1,10 +1,10 @@
 import { GitCommandError } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
-import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
+import { sourceControlClients } from "@goat2/client/runtime/sourceControlClients";
 import { ThreadDetailsControl } from "./chat/ThreadDetailsControl";
 import { ComposerContextLabel } from "./ComposerContextLabel";
 import { useSupportsMultiplePullRequests } from "~/hooks/useSupportsMultiplePullRequests";
-import { resolveThreadCurrentPullRequestLink } from "@goat2/client-runtime/thread-pull-requests";
+import { resolveThreadCurrentPullRequestLink } from "@goat2/client/runtime/threadPullRequests";
 import { useRightPanelStore } from "../rightPanelStore";
 import { scopeProjectRef, scopeThreadRef } from "@goat2/client/scoped-refs";
 import {
@@ -36,7 +36,7 @@ import {
 import { useComposerDraftStore, useDraftWebT, type DraftId } from "../composerDraftStore";
 import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
 import { readLocalApi } from "../localApi";
-import { useOpenPrLink } from "../lib/openPullRequestLink";
+import { useOpenPrLink } from "../forge/openPullRequestLink";
 import { useProjectClone } from "../state/projectClones";
 import { usePaginatedBranches } from "../state/queries";
 import { readThreadShell, useProject, useQuietThreadShell } from "../state/entities";
@@ -44,11 +44,12 @@ import { useEnvironmentQuery } from "../state/query";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { threadEnvironment } from "../state/threads";
 import { useAtomCommand } from "../state/use-atom-command";
-import { BranchPickerDeletableItem, vcsEnvironment } from "../state/vcs";
+import { BranchPickerDeletableItem } from "../palette/branchDelete";
+import { vcsEnvironment } from "../state/vcs";
 import { cn } from "../lib/utils";
 import { THREAD_DETAILS_PANEL_ICON_CLASS } from "./chat/threadDetailsPanelStyles";
 import { ThreadDetailsPrRows } from "./chat/ThreadDetailsPrRows";
-import { parsePullRequestReference } from "@goat2/client-runtime/pull-request-link-input";
+import { parsePullRequestReference } from "@goat2/client/runtime/pullRequestLinkInput";
 import { getSourceControlPresentation } from "../sourceControlPresentation";
 import { useComposerMenuProps } from "./chat/composerEventScope";
 import {
@@ -755,7 +756,7 @@ export function BranchToolbarBranchSelector({
     resolvedActiveBranch,
     resolvedActiveBranchIsRemote,
     startFromOrigin,
-  });
+  }, webT);
 
   const branchPrBranch = resolveBranchToolbarPrBranch({
     activeThreadBranch,

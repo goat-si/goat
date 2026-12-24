@@ -20,8 +20,12 @@ use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use super::webhooks::{WebhookAuthScheme, WebhookEndpoint, WebhookSecret};
 use crate::secrets::store::{FileSecretStore, SecretStore};
 
+mod public_routes;
 mod sqlite;
+mod url_secrets;
 
+pub use public_routes::{PublicRouteTask, PublicWebhookRoute, RelayOffers};
+pub(super) use public_routes::{drop_route, put_route, valid_route};
 pub(super) use sqlite::tighten_sqlite_files_best_effort;
 use sqlite::{
     harden_sqlite_files, init_schema, maintain_sqlite_locked, migrate_webhook_auth_mode,
@@ -32,6 +36,7 @@ pub(in crate::gateway) use sqlite::{
     maintain_sqlite_locked as maintain_gateway_sqlite_locked,
     open_hardened_sqlite as open_hardened_gateway_sqlite,
 };
+pub(super) use url_secrets::{set_url_secret_ref, url_secret_ref};
 
 /// Value-free storage error for gateway SQLite persistence (never echoes secrets or row contents).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -79,6 +84,7 @@ pub struct GatewayStore {
     pub(super) path: PathBuf,
     pub(super) secrets: FileSecretStore,
     writes_since_maintenance: AtomicU64,
+    relay_offers: RelayOffers,
 }
 
 pub use super::outbox::{MAX_PENDING_WEBHOOK_BYTES, MAX_PENDING_WEBHOOKS, PendingWebhook};
@@ -158,6 +164,7 @@ impl GatewayStore {
             path,
             secrets,
             writes_since_maintenance: AtomicU64::new(0),
+            relay_offers: RelayOffers::default(),
         })
     }
 
@@ -437,7 +444,9 @@ impl GatewayStore {
             .prepare(
                 "SELECT webhook_id, scheme, signature_header, timestamp_header, signature_prefix, \
                  encoding, replay_window_secs, max_payload_bytes, rate_limit_per_minute, held, \
-                 timestamp_in_signed_payload, secret_ref, auth_mode \
+                 timestamp_in_signed_payload, secret_ref, auth_mode, \
+                 (SELECT u.secret_ref FROM webhook_url_secrets u \
+                  WHERE u.webhook_id = webhook_endpoints.webhook_id) \
                  FROM webhook_endpoints",
             )
             .map_err(|_| GatewayStoreError::Sqlite)?;
@@ -458,6 +467,7 @@ impl GatewayStore {
                     row.get::<_, i64>(10)?,
                     row.get::<_, String>(11)?,
                     row.get::<_, Option<String>>(12)?,
+                    row.get::<_, Option<String>>(13)?,
                 ))
             })
             .map_err(|_| GatewayStoreError::Sqlite)?;
@@ -478,6 +488,7 @@ impl GatewayStore {
                 ts_signed_raw,
                 secret_ref,
                 auth_mode,
+                url_secret,
             ) = row.map_err(|_| GatewayStoreError::Sqlite)?;
 
             let persisted_scheme = match decode_webhook_scheme(&scheme_raw) {
@@ -528,13 +539,18 @@ impl GatewayStore {
                 max_payload_bytes,
                 rate_limit_per_minute,
                 held: held_raw != 0,
+                url_secret_required: false,
             };
-            out.push(WebhookEndpoint {
-                config,
-                secret,
-                timestamp_in_signed_payload: ts_signed_raw != 0,
-                scheme,
-            });
+            out.push(
+                WebhookEndpoint {
+                    config,
+                    secret,
+                    timestamp_in_signed_payload: ts_signed_raw != 0,
+                    scheme,
+                    url_secret: None,
+                }
+                .with_url_secret(self.read_url_secret(url_secret)?),
+            );
         }
         Ok(out)
     }
@@ -549,23 +565,31 @@ impl GatewayStore {
         self.secrets
             .create(&secret_ref, endpoint.secret.as_bytes())
             .map_err(|_| GatewayStoreError::Io)?;
-        let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
-        // A webhook fenced by an Auto-Hub transfer keeps its endpoint generation until the transfer ends.
-        if fenced(&conn, &cfg.webhook_id)? {
-            drop(conn);
-            let _ = self.secrets.remove(&secret_ref);
-            return Err(GatewayStoreError::TransferFenced);
-        }
-        let old_ref: Option<String> = conn
-            .query_row(
-                "SELECT secret_ref FROM webhook_endpoints WHERE webhook_id = ?1",
-                params![cfg.webhook_id],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|_| GatewayStoreError::Sqlite)?;
-        let result = conn
-            .execute(
+        let url_ref = match self.create_url_secret(endpoint.url_secret.as_ref()) {
+            Ok(url_ref) => url_ref,
+            Err(err) => {
+                self.remove_secret_refs([secret_ref]);
+                return Err(err);
+            }
+        };
+        let mut conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let result = (|| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|_| GatewayStoreError::Sqlite)?;
+            // A webhook fenced by an Auto-Hub transfer keeps its endpoint generation until the transfer ends.
+            if fenced(&tx, &cfg.webhook_id)? {
+                return Err(GatewayStoreError::TransferFenced);
+            }
+            let old_ref: Option<String> = tx
+                .query_row(
+                    "SELECT secret_ref FROM webhook_endpoints WHERE webhook_id = ?1",
+                    params![cfg.webhook_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|_| GatewayStoreError::Sqlite)?;
+            tx.execute(
                 "INSERT INTO webhook_endpoints ( \
                 webhook_id, scheme, signature_header, timestamp_header, signature_prefix, \
                 encoding, replay_window_secs, max_payload_bytes, rate_limit_per_minute, held, \
@@ -600,14 +624,18 @@ impl GatewayStore {
                     encode_webhook_auth_mode(endpoint.scheme),
                 ],
             )
-            .map_err(|_| GatewayStoreError::Sqlite);
+            .map_err(|_| GatewayStoreError::Sqlite)?;
+            let old_url_ref = set_url_secret_ref(&tx, &cfg.webhook_id, url_ref.as_deref())?;
+            tx.commit().map_err(|_| GatewayStoreError::Sqlite)?;
+            Ok([old_ref, old_url_ref])
+        })();
         drop(conn);
-        if let Err(err) = result {
-            let _ = self.secrets.remove(&secret_ref);
-            return Err(err);
-        }
-        if let Some(old_ref) = old_ref {
-            let _ = self.secrets.remove(&old_ref);
+        match result {
+            Ok(replaced) => self.remove_secret_refs(replaced.into_iter().flatten()),
+            Err(err) => {
+                self.remove_secret_refs([Some(secret_ref), url_ref].into_iter().flatten());
+                return Err(err);
+            }
         }
         tighten_sqlite_files_best_effort(&self.path);
         Ok(())
@@ -647,15 +675,14 @@ impl GatewayStore {
             )
             .optional()
             .map_err(|_| GatewayStoreError::Sqlite)?;
+        let old_url_ref = url_secret_ref(&conn, webhook_id)?;
         conn.execute(
             "DELETE FROM webhook_endpoints WHERE webhook_id = ?1",
             params![webhook_id],
         )
         .map_err(|_| GatewayStoreError::Sqlite)?;
         drop(conn);
-        if let Some(old_ref) = old_ref {
-            let _ = self.secrets.remove(&old_ref);
-        }
+        self.remove_secret_refs([old_ref, old_url_ref].into_iter().flatten());
         tighten_sqlite_files_best_effort(&self.path);
         Ok(())
     }

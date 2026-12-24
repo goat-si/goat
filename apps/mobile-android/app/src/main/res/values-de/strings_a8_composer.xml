@@ -17,62 +17,61 @@
     <string name="a8_composer_camera_unavailable_message">Dieses Gerät hat keine Kamera zum Fotografieren. Wähle stattdessen ein Foto aus deiner Fotomediathek.</string>
     <string name="a8_composer_open_settings">Einstellungen öffnen</string>
     <string name="a8_composer_cancel">Abbrechen</string>
-    <!-- Copy RN does not wrap in gt(); stays English in every locale. -->
     <!-- RN untranslated (Dialog.alert default) -->
     <string name="a8_composer_ok">OK</string>
     <!-- RN untranslated (ComposerAttachmentButton.tsx:62,82) -->
-    <string name="a8_composer_add_attachment_a11y">Add attachment</string>
+    <string name="a8_composer_add_attachment_a11y">Anhang hinzufügen</string>
     <!-- RN untranslated (ComposerAttachmentStrip.tsx:443) -->
-    <string name="a8_composer_remove_attachment_a11y">Remove %1$s</string>
+    <string name="a8_composer_remove_attachment_a11y">%1$s entfernen</string>
     <!-- RN untranslated (use-composer-attachment-actions.ts:75) -->
-    <string name="a8_composer_alert_title_attach_media">Could not attach photo or video</string>
+    <string name="a8_composer_alert_title_attach_media">Foto oder Video konnte nicht angehängt werden</string>
     <!-- RN untranslated (use-composer-attachment-actions.ts:86,95; QuestionAttachments.tsx:179,185) -->
-    <string name="a8_composer_alert_title_attach_file">Could not attach file</string>
+    <string name="a8_composer_alert_title_attach_file">Datei konnte nicht angehängt werden</string>
     <!-- RN untranslated (use-composer-attachment-actions.ts:86) -->
-    <string name="a8_composer_err_server_unsupported_files">This server does not support file attachments.</string>
+    <string name="a8_composer_err_server_unsupported_files">Dieser Server unterstützt keine Dateianhänge.</string>
     <!-- RN untranslated (QuestionAttachments.tsx:116,180) -->
-    <string name="a8_composer_question_too_many_attachments">Too many attachments.</string>
+    <string name="a8_composer_question_too_many_attachments">Zu viele Anhänge.</string>
     <!-- RN untranslated (QuestionAttachments.tsx:125,185; use-composer-attachment-actions.ts:122) -->
-    <string name="a8_composer_question_try_again">Try again.</string>
+    <string name="a8_composer_question_try_again">Versuche es erneut.</string>
     <!-- RN untranslated (packages/contracts/src/chatAttachment.ts:212) -->
-    <string name="a8_composer_err_provider_max_files">You can attach up to %1$d files per message or question response.</string>
+    <string name="a8_composer_err_provider_max_files">Du kannst bis zu %1$d Dateien pro Nachricht oder Antwort auf eine Frage anhängen.</string>
     <!-- RN untranslated (packages/contracts/src/chatAttachment.ts:223) -->
-    <string name="a8_composer_err_provider_total_image_limit">Images can total up to 80 MiB per message or question response. Use smaller images or send fewer at once.</string>
+    <string name="a8_composer_err_provider_total_image_limit">Bilder dürfen pro Nachricht oder Antwort auf eine Frage insgesamt bis zu 80 MiB groß sein. Verwende kleinere Bilder oder sende weniger auf einmal.</string>
     <!-- RN untranslated (apps/mobile/src/lib/composerImages.ts:455,560) -->
-    <string name="a8_composer_err_max_files">You can attach up to %1$d files per message.</string>
+    <string name="a8_composer_err_max_files">Du kannst bis zu %1$d Dateien pro Nachricht anhängen.</string>
     <!-- RN untranslated (apps/mobile/src/lib/composerImages.ts:800,1042,1091; use-composer-attachment-actions.ts:56) -->
-    <string name="a8_composer_err_max_attachments">You can attach up to %1$d attachments per message.</string>
+    <string name="a8_composer_err_max_attachments">Du kannst bis zu %1$d Anhänge pro Nachricht hinzufügen.</string>
     <!-- RN untranslated (packages/client-runtime/src/state/attachments.ts:226) -->
-    <string name="a8_composer_err_file_too_large">\'%1$s\' exceeds the %2$s attachment limit.</string>
+    <string name="a8_composer_err_file_too_large">„%1$s“ überschreitet das Anhanglimit von %2$s.</string>
     <!-- RN untranslated (packages/client-runtime/src/state/attachments.ts:222) -->
     <string name="a8_composer_size_mb">%1$d MB</string>
     <!-- RN untranslated (packages/client-runtime/src/state/attachments.ts:224) -->
     <string name="a8_composer_size_kb">%1$d KB</string>
     <!-- RN untranslated (packages/client-runtime/src/state/attachments.ts:225) -->
-    <string name="a8_composer_size_byte_singular">%1$d byte</string>
+    <string name="a8_composer_size_byte_singular">%1$d Byte</string>
     <!-- RN untranslated (packages/client-runtime/src/state/attachments.ts:225) -->
-    <string name="a8_composer_size_bytes_plural">%1$d bytes</string>
+    <string name="a8_composer_size_bytes_plural">%1$d Byte</string>
     <!-- RN untranslated (apps/mobile/src/lib/composerImages.ts:1101) -->
-    <string name="a8_composer_err_video_unavailable">Video attachments are unavailable here.</string>
+    <string name="a8_composer_err_video_unavailable">Videoanhänge sind hier nicht verfügbar.</string>
     <!-- RN untranslated (apps/mobile/src/lib/composerImages.ts:403) -->
-    <string name="a8_composer_err_empty_or_unreadable">\'%1$s\' is empty or could not be read.</string>
+    <string name="a8_composer_err_empty_or_unreadable">„%1$s“ ist leer oder konnte nicht gelesen werden.</string>
     <!-- RN untranslated (apps/mobile/src/lib/composerImages.ts:1125) -->
-    <string name="a8_composer_err_unsupported_file_type">Unsupported file type for \'%1$s\'.</string>
+    <string name="a8_composer_err_unsupported_file_type">Nicht unterstützter Dateityp bei „%1$s“.</string>
     <!-- RN untranslated (apps/mobile/src/lib/composerImages.ts:747,761,1171,1205) -->
-    <string name="a8_composer_err_failed_to_read">Failed to read \'%1$s\'.</string>
+    <string name="a8_composer_err_failed_to_read">„%1$s“ konnte nicht gelesen werden.</string>
     <!-- RN untranslated (apps/mobile/src/lib/composerImages.ts:535,596,751,1176) -->
-    <string name="a8_composer_err_image_too_large">\'%1$s\' exceeds the 10 MB attachment limit.</string>
+    <string name="a8_composer_err_image_too_large">„%1$s“ überschreitet das Anhanglimit von 10 MB.</string>
     <!-- RN untranslated (AttachmentPickerLauncher.kt Android ActivityResult fallback) -->
-    <string name="a8_composer_err_could_not_open_camera">Could not open the camera.</string>
+    <string name="a8_composer_err_could_not_open_camera">Die Kamera konnte nicht geöffnet werden.</string>
     <!-- RN untranslated (AttachmentPickerLauncher.kt Android ActivityResult fallback) -->
-    <string name="a8_composer_err_could_not_open_photo_library">Could not open the photo library.</string>
+    <string name="a8_composer_err_could_not_open_photo_library">Die Fotomediathek konnte nicht geöffnet werden.</string>
     <!-- RN untranslated (AttachmentPickerLauncher.kt Android ActivityResult fallback) -->
-    <string name="a8_composer_err_could_not_open_file_picker">Could not open the file picker.</string>
+    <string name="a8_composer_err_could_not_open_file_picker">Die Dateiauswahl konnte nicht geöffnet werden.</string>
     <!-- RN untranslated (ThreadInteractiveCards.kt inline question card placeholder) -->
-    <string name="a8_composer_question_custom_answer">Custom answer</string>
+    <string name="a8_composer_question_custom_answer">Eigene Antwort</string>
     <!-- RN untranslated (ThreadInteractiveCards.kt inline question card submit button) -->
-    <string name="a8_composer_question_submit">Submit</string>
+    <string name="a8_composer_question_submit">Absenden</string>
     <!-- RN untranslated (ThreadInteractiveCards.kt inline question card submit TalkBack label) -->
-    <string name="a8_composer_question_submit_a11y">Submit answer for %1$s</string>
+    <string name="a8_composer_question_submit_a11y">Antwort für %1$s absenden</string>
     <string name="a8_composer_answer_files_unsupported">Antworten können noch keine Dateien enthalten. Antworte ohne die Datei und sende sie dann als normale Nachricht in diesem Thread.</string>
 </resources>

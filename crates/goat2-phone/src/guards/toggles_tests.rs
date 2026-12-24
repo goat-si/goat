@@ -340,3 +340,185 @@ fn known_summary_and_counter_signals_still_relax() {
     detail["elements"] = json!([{ "role": "button", "isSecure": false }]);
     assert!(relax_flag_secure(&mut detail));
 }
+
+/// What a sidecar started with [ALLOW_FLAG_SECURE_ARG] reports: already relaxed.
+fn pre_relaxed() -> Value {
+    let mut detail = android_flag_secure();
+    detail["secureScreenDetected"] = json!(false);
+    detail["privacyCurtainActive"] = json!(false);
+    detail["banners"] = json!([]);
+    detail["curtainSignals"] = json!({ "flagSecureAllowedByHost": true });
+    detail
+}
+
+fn assert_promoted(detail: &Value, name: &str) {
+    assert_eq!(detail["flagSecureWindow"], json!(true), "{name}");
+    assert_eq!(detail["flagSecureAllowedByHost"], json!(true), "{name}");
+    assert_eq!(detail["secureScreenDetected"], json!(false), "{name}");
+    assert_eq!(detail["privacyCurtainActive"], json!(false), "{name}");
+}
+
+#[test]
+fn flag_secure_facts_reach_the_top_level_of_relaxed_and_unrelaxed_replies() {
+    let toggles = PhoneGuardToggles::default();
+    let mut by_banner = pre_relaxed();
+    by_banner["banners"] = json!(["flag_secure_window"]);
+    by_banner["curtainSignals"] = Value::Null;
+    let mut by_window_signal = pre_relaxed();
+    by_window_signal["curtainSignals"] = json!({ "platform": { "flagSecureWindow": true } });
+    let mut by_snake_signal = pre_relaxed();
+    by_snake_signal["curtainSignals"] = json!({ "flag_secure_window": true });
+    let mut by_top_level = pre_relaxed();
+    by_top_level["curtainSignals"] = Value::Null;
+    by_top_level["flagSecureAllowedByHost"] = json!(true);
+    for (name, detail) in [
+        ("unrelaxed", android_flag_secure()),
+        ("pre-relaxed", pre_relaxed()),
+        ("banner", by_banner),
+        ("window signal", by_window_signal),
+        ("snake signal", by_snake_signal),
+        ("top level", by_top_level),
+    ] {
+        let mut wrapped = json!({ "verdict": "confirmed", "detail": detail.clone() });
+        toggles.relax_sidecar_result(Some(&mut wrapped));
+        assert_promoted(&wrapped["detail"], name);
+        let mut bare = detail;
+        toggles.relax_sidecar_result(Some(&mut bare));
+        assert_promoted(&bare, name);
+    }
+}
+
+#[test]
+fn a_raised_flag_secure_window_signal_is_flag_secure_evidence() {
+    for key in ["flagSecureWindow", "flag_secure_window"] {
+        let mut detail = android_flag_secure();
+        detail["banners"] = json!([]);
+        detail["curtainSignals"] = json!({ (key): true, "flagSecureAllowedByHost": false });
+        assert!(relax_flag_secure(&mut detail), "{key}");
+        assert_eq!(detail["secureScreenDetected"], json!(false), "{key}");
+        assert_eq!(detail["curtainSignals"][key], json!(false), "{key}");
+    }
+}
+
+#[test]
+fn flag_secure_facts_need_evidence_on_an_android_reply() {
+    let toggles = PhoneGuardToggles::default();
+    let mut ios = pre_relaxed();
+    ios["platform"] = json!("physical_ios");
+    let mut unraised = pre_relaxed();
+    unraised["curtainSignals"] = json!({
+        "flagSecureAllowedByHost": false, "flagSecureWindow": false, "fired": []
+    });
+    let mut other = pre_relaxed();
+    other["banners"] = json!(["secure_pin_keypad_detected"]);
+    other["curtainSignals"] = json!({ "s2KeyguardOrBiometric": true, "fired": ["S2"] });
+    // The host's permission alone, next to an explicit "no such window".
+    let mut allowed_only = pre_relaxed();
+    allowed_only["curtainSignals"] = Value::Null;
+    allowed_only["flagSecureAllowedByHost"] = json!(true);
+    allowed_only["flagSecureWindow"] = json!(false);
+    for (name, detail) in [
+        ("ios", ios),
+        ("unraised", unraised),
+        ("other", other),
+        ("allowed only", allowed_only),
+    ] {
+        let mut result = json!({ "verdict": "confirmed", "detail": detail });
+        let before = result.clone();
+        toggles.relax_sidecar_result(Some(&mut result));
+        assert_eq!(result, before, "{name}");
+    }
+}
+
+/// The facts are metadata only: another finding still holds the curtain.
+#[test]
+fn flag_secure_facts_never_clear_another_finding() {
+    let mut detail = android_flag_secure();
+    detail["hasPasswordField"] = json!(true);
+    let mut result = json!({ "verdict": "confirmed", "detail": detail });
+    PhoneGuardToggles::default().relax_sidecar_result(Some(&mut result));
+    let detail = &result["detail"];
+    assert_eq!(detail["flagSecureWindow"], json!(true));
+    assert_eq!(detail["secureScreenDetected"], json!(true));
+    assert_eq!(detail["privacyCurtainActive"], json!(true));
+    assert_eq!(detail["banners"], json!(["flag_secure_window"]));
+}
+
+#[test]
+fn an_opted_in_curtain_rejects_an_uncurtained_reply_and_promotes_nothing() {
+    let on = PhoneGuardToggles::new(false, true);
+    let mut skipped = json!({ "verdict": "confirmed", "detail": pre_relaxed() });
+    assert!(on.reply_skips_curtain(Some(&skipped)));
+    assert!(!PhoneGuardToggles::default().reply_skips_curtain(Some(&skipped)));
+    let before = skipped.clone();
+    on.relax_sidecar_result(Some(&mut skipped));
+    assert_eq!(skipped, before);
+
+    // A sidecar that kept its curtain up may name the window without being refused.
+    let mut curtained = android_flag_secure();
+    curtained["flagSecureWindow"] = json!(true);
+    curtained["flagSecureAllowedByHost"] = json!(false);
+    assert!(!on.reply_skips_curtain(Some(&json!({ "detail": curtained }))));
+}
+
+/// Missing security flags are unknown: evidence of a window must not turn them into "clear".
+#[test]
+fn absent_security_flags_are_never_filled_in_as_clear() {
+    for missing in [
+        &["secureScreenDetected", "privacyCurtainActive"][..],
+        &["secureScreenDetected"][..],
+        &["privacyCurtainActive"][..],
+    ] {
+        let mut detail = pre_relaxed();
+        detail["banners"] = json!(["flag_secure_window"]);
+        for key in missing {
+            detail.as_object_mut().unwrap().remove(*key);
+        }
+        PhoneGuardToggles::default().relax_sidecar_result(Some(&mut detail));
+        for key in missing {
+            assert!(detail.get(*key).is_none(), "{key} was made up: {detail}");
+        }
+        assert!(!crate::wait::wait_stable_receipt_is_clear(&detail));
+    }
+}
+
+/// Opted-out input and waits keep working when the sidecar relaxed the flags but left the banner.
+#[test]
+fn a_pre_relaxed_reply_loses_its_leftover_flag_secure_banner() {
+    let mut detail = pre_relaxed();
+    detail["banners"] = json!(["flag_secure_window"]);
+    detail["curtainSignals"] =
+        json!({ "platform": { "flag_secure": true }, "flagSecureAllowedByHost": true });
+    assert!(!crate::wait::wait_stable_receipt_is_clear(&detail));
+    let mut result = json!({ "verdict": "confirmed", "detail": detail });
+    PhoneGuardToggles::default().relax_sidecar_result(Some(&mut result));
+    assert_promoted(&result["detail"], "leftover banner");
+    assert_eq!(result["detail"]["banners"], json!([]));
+    assert!(crate::wait::wait_stable_receipt_is_clear(&result["detail"]));
+}
+
+/// Nested or not, the host's permission alone never outweighs an explicit "no such window".
+#[test]
+fn an_explicit_no_window_outweighs_a_nested_host_permission() {
+    let toggles = PhoneGuardToggles::default();
+    for signals in [
+        json!({ "flagSecureAllowedByHost": true }),
+        json!({ "platform": { "flag_secure_allowed_by_host": true } }),
+    ] {
+        for window_key in ["flagSecureWindow", "flag_secure_window"] {
+            let mut detail = pre_relaxed();
+            detail["curtainSignals"] = signals.clone();
+            detail[window_key] = json!(false);
+            let mut result = json!({ "verdict": "confirmed", "detail": detail });
+            let before = result.clone();
+            toggles.relax_sidecar_result(Some(&mut result));
+            assert_eq!(result, before, "{window_key} {signals}");
+        }
+    }
+    // Real evidence of a window still counts.
+    let mut seen = pre_relaxed();
+    seen["flagSecureWindow"] = json!(false);
+    seen["banners"] = json!(["flag_secure_window"]);
+    toggles.relax_sidecar_result(Some(&mut seen));
+    assert_promoted(&seen, "banner");
+}

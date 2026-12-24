@@ -1,10 +1,15 @@
 package si.goat.mobile.features.settings
 
+import si.goat.mobile.features.settings.bot.ChannelsHomeComputer
 import java.util.Locale
 import kotlin.math.pow
 import si.goat.mobile.features.settings.notifications.SettingsAgentAlertScope
 import si.goat.mobile.features.settings.bot.SettingsChannelStatus
+import si.goat.mobile.features.settings.bot.SettingsActionClass
+import si.goat.mobile.features.settings.bot.SettingsApprovalScope
+import si.goat.mobile.features.settings.bot.SettingsBotAlerts
 import si.goat.mobile.features.settings.bot.SettingsConnectorApprovalKind
+import si.goat.mobile.features.settings.bot.SettingsConnectorGrant
 import si.goat.mobile.features.settings.notifications.SettingsKeyboardPrefs
 import si.goat.mobile.features.settings.bot.SettingsModelChoice
 import si.goat.mobile.features.settings.pages.SettingsVoiceEnvironmentState
@@ -84,6 +89,8 @@ data class SettingsAppearancePrefs(
     val lightThemeId: String = SettingsThemePalette.GOAT.id,
     val darkThemeId: String = SettingsThemePalette.GOAT.id,
     val hostThemeCustomized: Boolean = false,
+    val highContrast: Boolean = false,
+    val diffColors: si.goat.mobile.designsystem.theme.GoatDiffColors = si.goat.mobile.designsystem.theme.GoatDiffColors.RED_GREEN,
 )
 
 enum class SettingsLocale(val code: String, val nativeName: String) {
@@ -133,6 +140,8 @@ data class SettingsThreadBehaviorPrefs(
     val autoSettleMerged: Boolean = false,
     val autoSettleInactive: Boolean = false,
     val inactiveDays: Int = 7,
+    /** False when the computer does not say whether, or after how long, it settles inactive threads. */
+    val autoSettleInactiveReported: Boolean = true,
     val workingSection: Boolean = true,
     val toolCalls: SettingsToolCallVisibility = SettingsToolCallVisibility.SHOW_ALL,
 )
@@ -258,9 +267,13 @@ data class SettingsGoatBotPrefs(
     val mainBotPurpose: String = "",
     val mainBotInstructions: String = "",
     val homeEnvironmentId: String? = null,
+    /** The computer the bot itself works from, as the computers report it. Null in the preview. */
+    val channelsHome: ChannelsHomeComputer? = null,
     val modelProvider: String = "",
     val modelChoices: List<SettingsModelChoice> = emptyList(),
-    val sessionRouting: Boolean = true,
+    /** Null while the computer has not said. */
+    val fastReplies: Boolean? = null,
+    val alerts: SettingsBotAlerts? = null,
     val backupModelsSupported: Boolean = true,
     val canEditProfile: Boolean = true,
     val canManageMembers: Boolean = true,
@@ -288,6 +301,14 @@ enum class SettingsConnectorStatus(val label: String) {
     CONNECTED("Connected"),
     ACTIVE("Active"),
     DISABLED("Disabled"),
+    INSTALLING("Installing"),
+    FAILED("Failed"),
+    EXPIRED("Expired"),
+    REFUSED("Refused"),
+    UNREACHABLE("Unreachable"),
+    DEGRADED("Degraded"),
+    STOPPED("Stopped"),
+    UNKNOWN("Unknown"),
 }
 
 enum class SettingsConnectorAccess(val label: String) { OFF("Off"), READ("Read"), READ_WRITE("Read & Write") }
@@ -300,7 +321,19 @@ data class SettingsConnector(
     val enabled: Boolean = status != SettingsConnectorStatus.DISABLED,
     val healthDetail: String? = null,
     val oauthSupported: Boolean = false,
-)
+    val signedIn: Boolean = false,
+    /** False when the computer did not say what the selected bot may do, so no level is shown as chosen. */
+    val accessKnown: Boolean = true,
+    /** Its sign-in needs a clear yes first and, until GOAT has its own Google client, the person's own client. */
+    val googleWorkspace: Boolean = false,
+    /** Nobody can sign in to it yet, so the page offers no way to. */
+    val unavailable: Boolean = false,
+    /** Signing out deletes its data on the computer, and this app cannot say so first (ConnectAppsInput.googleDisconnectNeedsComputer). */
+    val signOutOnComputer: Boolean = false,
+) {
+    /** The release gate for Google apps is shut on this computer: it can be turned off and signed out, never turned on or allowed more. */
+    val isGoogleShut: Boolean get() = googleWorkspace && unavailable
+}
 
 data class SettingsConnectorApproval(
     val id: String,
@@ -325,6 +358,15 @@ data class SettingsConnectorApproval(
     val readToolCount: Int = 0,
     val writeToolCount: Int = 0,
     val externalSendToolCount: Int = 0,
+    val accountId: String = "",
+    val target: String? = null,
+    val actionClass: SettingsActionClass? = null,
+    /** Why the computer held the action, as its wire value. */
+    val heldReason: String = "",
+    val allowedScopes: Set<SettingsApprovalScope> = emptySet(),
+    val expiresAtMs: Long? = null,
+    /** False for a request to add a Google app that cannot be connected yet. It can still be refused. */
+    val canApprove: Boolean = true,
 )
 
 data class SettingsScheduledTask(val id: String, val title: String, val scheduleLabel: String, val enabled: Boolean)
@@ -357,7 +399,11 @@ data class SettingsArchivedThread(
     val branch: String? = null,
     val canOperate: Boolean = true,
     val isRemoteMachine: Boolean = false,
-)
+    /** The computer in between passes delete and unarchive on (host_status.remoteDeleteArchive). */
+    val remoteDeleteArchive: Boolean = false,
+) {
+    val isOperable: Boolean get() = canOperate && (!isRemoteMachine || remoteDeleteArchive)
+}
 
 data class SettingsProviderAccount(
     val id: String,
@@ -544,6 +590,9 @@ object SettingsAccountDeletion {
         return goat2.firstOrNull { it.connected } ?: goat2.firstOrNull()
     }
 
+    /** Deleting the account here goes through a computer. Without a connected one the website is the way that works now. */
+    fun needsWebsite(environments: List<SettingsEnvironment>): Boolean = primaryEnvironment(environments)?.connected != true
+
     fun canSubmit(
         account: SettingsAccountState,
         form: SettingsDeletionForm,
@@ -623,10 +672,16 @@ data class SettingsSuiteSnapshot(
     val archived: List<SettingsArchivedThread> = emptyList(),
     val memory: List<SettingsMemoryItem> = emptyList(),
     val memoryConfigByEnvironment: Map<String, si.goat.mobile.features.settings.memory.SettingsMemoryV2Config> = emptyMap(),
+    val memoryFactsByEnvironment: Map<String, si.goat.mobile.features.settings.memory.SettingsMemoryFacts> = emptyMap(),
     val goatBot: SettingsGoatBotPrefs = SettingsGoatBotPrefs(),
     val channels: List<SettingsChannel> = emptyList(),
     val connectors: List<SettingsConnector> = emptyList(),
     val connectorApprovals: List<SettingsConnectorApproval> = emptyList(),
+    val connectorGrants: List<SettingsConnectorGrant> = emptyList(),
+    /** The bot whose access the connectors show. */
+    val connectorBotId: String? = null,
+    /** False for a computer behind another one: connector requests would reach that other computer instead. */
+    val connectorsReachable: Boolean = true,
     val scheduledTasks: List<SettingsScheduledTask> = emptyList(),
     val providers: List<SettingsProviderAccount> = emptyList(),
     val server: SettingsServerControls = SettingsServerControls(),
@@ -637,6 +692,7 @@ data class SettingsSuiteSnapshot(
     val webSessionsLoading: Boolean = false,
     val webSessionsError: String? = null,
     val webSessionsPendingRevokeNotice: Boolean = false,
+    val microphoneAvailable: Boolean = true,
     val checklist: SettingsChecklistPrefs = SettingsChecklistPrefs(),
     val hubFailover: SettingsHubFailoverState = SettingsHubFailoverState(),
     val voiceModelsByEnvironment: Map<String, SettingsVoiceEnvironmentState> = emptyMap(),

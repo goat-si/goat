@@ -35,6 +35,15 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
 
 type UiSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
+#[path = "remote_thread_view/branching.rs"]
+mod branching;
+#[path = "remote_thread_view/phone_answers.rs"]
+mod phone_answers;
+#[path = "remote_thread_view/remote_vault.rs"]
+mod remote_vault;
+#[path = "remote_thread_view/sealed_answers.rs"]
+mod sealed_answers;
+
 // Only the Pen binding lookup is supplied by this wrapper. All storage and live state belong
 // to the real host; PeerAccess and the actual peer endpoint still perform authorization.
 struct BoundHost {
@@ -127,6 +136,21 @@ impl WsHost for BoundHost {
     }
     async fn command(&self, command: Command) -> CommandReply {
         self.host.command(command).await
+    }
+    async fn command_from_phone_connection(
+        &self,
+        conn_id: u64,
+        conn_alive: Arc<std::sync::atomic::AtomicBool>,
+        command: Command,
+    ) -> CommandReply {
+        self.host
+            .command_from_phone_connection(conn_id, conn_alive, command)
+            .await
+    }
+    fn watch_inbox(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<goat2_host_ports::core::inbox_feed::InboxState>> {
+        WsHost::watch_inbox(&self.host)
     }
     fn this_machine(&self) -> Option<MachineRef> {
         self.host.this_machine()
@@ -1290,6 +1314,8 @@ async fn workspace_controls_reach_the_thread_owner() {
     for (req, extra) in [
         ("restore_thread_workspace", json!({"mode":"restore"})),
         ("handoff_worktree", json!({"branch":"topic"})),
+        // Its folder is no worktree of its own: the owner's own check refuses it, before any stop.
+        ("offload_thread", json!({"sourceNodeId":"device-b"})),
     ] {
         let mut frame =
             json!({"type":req,"reqId":req,"clientRequestId":req,"threadId":id,"machine":remote()});
@@ -1310,6 +1336,10 @@ async fn workspace_controls_reach_the_thread_owner() {
         let answer = command_result(&mut ws, req).await;
         assert_eq!(answer["ok"], false, "{answer}");
         assert_eq!(answer["error"]["reason"], owner_error.reason, "{answer}");
+        assert_eq!(answer["error"]["message"], owner_error.message, "{answer}");
+        if req == "offload_thread" {
+            assert!(owner_error.message.contains("cannot move"), "{answer}");
+        }
     }
     drop(ws);
     mesh.close().await;
@@ -3511,6 +3541,7 @@ async fn an_older_owner_gets_the_update_reason_and_no_thread_command() {
             json!({"workspaceStrategy":{"type":"root"}}),
         ),
         ("handoff_worktree", json!({"branch":"topic"})),
+        ("offload_thread", json!({"sourceNodeId":"device-b"})),
         ("remove_worktree", json!({})),
         (
             "approve_worktree_script",

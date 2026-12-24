@@ -4,8 +4,10 @@ export {
   getBrowseDirectoryPath,
   hasTrailingPathSeparator,
   inferProjectTitleFromPath,
-  isExplicitRelativeProjectPath,
   isUnsupportedWindowsProjectPath,
-  normalizeProjectPathForComparison,
   resolveProjectPathForDispatch,
-} from "@goat2/client-runtime/state/project-paths";
+} from "@goat2/client/project-paths";
+export {
+  isExplicitRelativePath as isExplicitRelativeProjectPath,
+  normalizeProjectPathForComparison,
+} from "@goat2/client/path";

@@ -15,6 +15,7 @@ import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.content.hasMediaType
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -53,6 +54,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
@@ -108,7 +110,7 @@ fun GoatComposerCapsule(
     action: @Composable () -> Unit,
     modifier: Modifier = Modifier,
     expanded: Boolean = false,
-    rail: (@Composable () -> Unit)? = null,
+    rail: (@Composable RowScope.() -> Unit)? = null,
     accessory: (@Composable () -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
@@ -150,7 +152,7 @@ private fun ComposerCapsuleLayout(
     leading: @Composable () -> Unit,
     field: @Composable () -> Unit,
     action: @Composable () -> Unit,
-    rail: (@Composable () -> Unit)?,
+    rail: (@Composable RowScope.() -> Unit)?,
     accessory: (@Composable () -> Unit)?,
 ) {
     Layout(
@@ -158,7 +160,7 @@ private fun ComposerCapsuleLayout(
             Row(verticalAlignment = Alignment.CenterVertically) { leading() }
             Box(contentAlignment = Alignment.CenterStart) { field() }
             Box(contentAlignment = Alignment.Center) { action() }
-            Row(verticalAlignment = Alignment.CenterVertically) { rail?.invoke() }
+            Row(verticalAlignment = Alignment.CenterVertically) { rail?.invoke(this) }
             Box { accessory?.invoke() }
         },
     ) { measurables, constraints ->
@@ -449,6 +451,9 @@ fun GoatComposerFieldText(
     resetKey: Any? = null,
     onSelectionChange: ((Int) -> Unit)? = null,
     onPasteImageUris: ((List<Uri>) -> Unit)? = null,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+    /** May correct an edit before the field takes it, given the value before and the value after. */
+    reviseEdit: (TextFieldValue, TextFieldValue) -> TextFieldValue = { _, next -> next },
 ) {
     val colors = GoatTheme.colors
     val textColor = if (enabled) colors.foreground else colors.iconMuted
@@ -493,7 +498,8 @@ fun GoatComposerFieldText(
 
     BasicTextField(
         value = currentValue,
-        onValueChange = { next ->
+        onValueChange = { typed ->
+            val next = reviseEdit(sync.value, typed)
             val prevSelectionEnd = sync.value.selection.end
             val changedText = sync.onLocalChange(next)
             if (changedText != null) onValueChange(changedText)
@@ -510,6 +516,7 @@ fun GoatComposerFieldText(
         textStyle = textStyle,
         maxLines = maxLines.coerceAtLeast(1),
         cursorBrush = cursorBrush,
+        visualTransformation = visualTransformation,
         keyboardOptions = keyboardOptions,
         keyboardActions = keyboardActions,
         onTextLayout = onTextLayout,

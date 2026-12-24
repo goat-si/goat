@@ -123,7 +123,9 @@ internal class LiveQrApprovalCalls(
             .toByteArray(Charsets.UTF_8)
         return try {
             val (status, raw) = penHttp.post(host.environmentId, "/api/account/phone/bind-sign-key", "application/json", json)
-            if (status !in 200..299) return CoreValueResult.Failure(extractQrError(raw, "Approval key binding failed ($status)."))
+            if (status !in 200..299) {
+                return CoreValueResult.Failure(extractQrError(raw, "Approval key binding failed ($status)."), errorCode = bindErrorCode(raw))
+            }
             val state = JSONObject(raw).optString("state", "").trim()
             CoreValueResult.Success(ApprovalKeyBindResult(alreadyBoundSameKey = state == "already_bound_same_key"))
         } catch (t: Throwable) {
@@ -261,6 +263,16 @@ internal class LiveQrApprovalCalls(
     }
 
     companion object {
+        /** The host's error name. A wrong pairing generation carries the right one after a colon. */
+        internal fun bindErrorCode(rawBody: String): String? {
+            val body = runCatching { JSONObject(rawBody) }.getOrNull() ?: return null
+            val code = (body.opt("error") as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            val generation = (body.opt("pairingGen") as? Number)?.toLong()
+            return if (code == PAIRING_GEN_MISMATCH && generation != null) "$code:$generation" else code
+        }
+
+        internal const val PAIRING_GEN_MISMATCH = "pairing_gen_mismatch"
+
         internal fun extractSafeError(rawBody: String, fallback: String): String {
             val rec = runCatching { JSONObject(rawBody) }.getOrNull()
             val raw = rec?.optString("message", "")?.trim()?.ifEmpty { rec.optString("error", "").trim() }.orEmpty()

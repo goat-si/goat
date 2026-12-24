@@ -114,23 +114,30 @@ public struct DecisionInboxRouteScreen: View {
         case .unattached:
             waitingOrFailed { GoatUnattachedStateView(state: .decisionInbox) }
         case .waiting:
-            waitingOrFailed { GoatLoadingSkeletonView(label: "Loading decisions", rowCount: 3) }
+            waitingOrFailed { GoatLoadingSkeletonView(label: GoatL10n.sourceText("Loading decisions"), rowCount: 3) }
         case .failed(let message):
             waitingOrFailed {
                 GoatErrorStateView(
-                    title: "Decisions unavailable",
+                    title: GoatL10n.sourceText("Decisions unavailable"),
                     message: message,
                     onRetry: { [workspace] in Task { await workspace.refresh() } }
                 )
             }
         case .history:
-            DecisionHistoryScreenView(
-                viewModel: viewModel,
-                onPairMachine: pairMachine,
-                onOpenThread: openThread,
-                reloadTrigger: machineStatusSignature
-            )
+            history
         }
+    }
+
+    private var history: DecisionHistoryScreenView {
+        var screen = DecisionHistoryScreenView(
+            viewModel: viewModel,
+            onPairMachine: pairMachine,
+            onOpenThread: openThread,
+            reloadTrigger: machineStatusSignature
+        )
+        let routes = InboxRoutes.workspaceDefault(workspace)
+        screen.links = { InboxMarkdownLinks(routes: routes, threadID: $0.threadID, machineID: $0.machineID) }
+        return screen
     }
 
     /// The same screen chrome DecisionHistoryScreenView draws (title, inline bar, screen background).

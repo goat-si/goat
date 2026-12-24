@@ -93,11 +93,13 @@ extension UniFFINativeClientBridge {
                 let classified = UniFFINativeClientBridge.InboundFrameLaneClassifier.classifyEnvelope(rawJSON: frame.rawJson)
                 if classified.lane == .transportControl {
                     if classified.frameType == "transport_negotiated" {
-                        GoatCoreLog.info(UniFFINativeClientBridge.formatTransportNegotiatedLog(
+                        let line = UniFFINativeClientBridge.formatTransportNegotiatedLog(
                             environmentID: frame.environmentId,
                             socketID: frame.socketId,
                             rawJSON: frame.rawJson
-                        ))
+                        )
+                        GoatCoreLog.info(line)
+                        LiveTransportGrants.shared.note(socketID: frame.socketId, negotiationLog: line)
                     }
                     return
                 }
@@ -268,6 +270,7 @@ extension UniFFINativeClientBridge {
                 topic: FfiStreamTopic(environmentId: environmentID, topic: topic, cursor: cursor),
                 paramsJson: paramsJSON
             )
+            if topic == "subscribe_thread" { noteThreadSubscription(outbound.subscriptionId, scopeID: scopeID) }
             try handle.sendText(socketId: socketID, text: outbound.payloadJson)
         } catch {
             throw Self.mapNativeClientError(error)
@@ -297,7 +300,7 @@ extension UniFFINativeClientBridge {
             relays: request.relays, direct: request.direct, service: request.service, timeoutMs: UInt64(request.timeoutMs)
         )
         let opened = try pairingService.pairOpen(dial: dial, inviteSecretB64: request.secretB64)
-        return PenPairingOpenedRecord(handleID: opened.pairingId, sasCode: opened.code, peerAddress: nil)
+        return PenPairingOpenedRecord(handleID: opened.pairingId, sasCode: opened.code, peerAddress: nil, sasB64: opened.sasB64)
     }
 
     public func pairHttp(handleID: String, method: String, path: String, bodyText: String?, timeoutMs: UInt32) throws -> PenPairingHttpResponse {

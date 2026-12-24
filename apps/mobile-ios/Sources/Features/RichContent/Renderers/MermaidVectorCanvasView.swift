@@ -546,12 +546,16 @@ struct MermaidSequenceCanvasView: View {
                 let box = Path(roundedRect: rect, cornerRadius: 8, style: .continuous)
                 context.fill(box, with: .color(theme.nodeFill))
                 context.stroke(box, with: .color(theme.nodeBorder), lineWidth: 1.25)
-                let text = context.resolve(
-                    Text(verbatim: participant.name)
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(theme.nodeText)
-                )
-                context.draw(text, at: CGPoint(x: rect.midX, y: rect.midY), anchor: .center)
+                let lineHeight = MermaidGraphLayoutEngine.participantLineHeight
+                let firstY = rect.midY - CGFloat(participant.labelLines.count - 1) * lineHeight / 2
+                for (index, line) in participant.labelLines.enumerated() {
+                    let text = context.resolve(
+                        Text(verbatim: line)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(theme.nodeText)
+                    )
+                    context.draw(text, at: CGPoint(x: rect.midX, y: firstY + CGFloat(index) * lineHeight), anchor: .center)
+                }
             }
         }
     }

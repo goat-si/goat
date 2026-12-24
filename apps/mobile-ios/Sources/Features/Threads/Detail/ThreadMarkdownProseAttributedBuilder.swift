@@ -14,6 +14,8 @@ extension NSAttributedString.Key {
 extension ThreadMarkdownProseGroupBuilder {
     /// Builds (or retrieves from the bounded LRU cache) a single unified `NSAttributedString`
     /// representing every prose entry in `entries`, along with per-link context menus and menu-only hrefs.
+    /// With `live`, the text belongs to a reply that is still being written: the caches are read but not filled, and the
+    /// blocks that did not change are taken from the last build.
     @MainActor
     static func buildProseResult(
         entries: [ThreadMarkdownProseEntry],
@@ -25,7 +27,8 @@ extension ThreadMarkdownProseGroupBuilder {
         maxWidth: CGFloat = 0,
         workspaceRoot: String? = nil,
         canOpenFeedFile: Bool = true,
-        canOpenFeedMedia: Bool = false
+        canOpenFeedMedia: Bool = false,
+        live: ThreadMarkdownLiveProse? = nil
     ) -> ThreadMarkdownProseRenderResult {
         let paletteKey = ThreadMarkdownPaletteKey(palette: palette, insideBorderedSurface: insideBorderedSurface)
         let segmentHash = computeSegmentHash(entries: entries)
@@ -44,6 +47,8 @@ extension ThreadMarkdownProseGroupBuilder {
             canOpenFeedMedia: canOpenFeedMedia,
             workspaceRoot: workspaceRoot
         )
+        live?.forgetIfMathChanged()
+        if let last = live?.result, last.cacheKey == cacheKey { return last }
         if let cached = cache.get(cacheKey) {
             return cached
         }
@@ -55,14 +60,20 @@ extension ThreadMarkdownProseGroupBuilder {
             bodyFontSize: fontSize,
             workspaceRoot: workspaceRoot,
             canOpenFeedFile: canOpenFeedFile,
-            canOpenFeedMedia: canOpenFeedMedia
+            canOpenFeedMedia: canOpenFeedMedia,
+            live: live
         )
 
+        let shared = live?.sharedBlockCount(with: cacheKey) ?? 0
+        var stops = Array(live?.stops.prefix(shared) ?? [])
         let output = NSMutableAttributedString()
-        var menusByKey: [String: ThreadFeedLinkMenu] = [:]
-        var menuOnlyLinks = Set<String>()
+        if let stop = stops.last, let last = live?.result {
+            output.append(last.attributedString.attributedSubstring(from: NSRange(location: 0, length: stop.length)))
+        }
+        var menusByKey = stops.last?.menusByKey ?? [:]
+        var menuOnlyLinks = stops.last?.menuOnlyLinks ?? []
 
-        for (entryIndex, entry) in entries.enumerated() {
+        for (entryIndex, entry) in entries.enumerated().dropFirst(shared) {
             let isFirstEntry = entryIndex == 0
             let isLastEntry = entryIndex == entries.count - 1
             let previousWasQuote: Bool = if entryIndex > 0, case .block(.blockquote) = entries[entryIndex - 1] {
@@ -81,6 +92,7 @@ extension ThreadMarkdownProseGroupBuilder {
                 menusByKey: &menusByKey,
                 menuOnlyLinks: &menuOnlyLinks
             )
+            if live != nil { stops.append(.init(length: output.length, menusByKey: menusByKey, menuOnlyLinks: menuOnlyLinks)) }
         }
 
         let immutable = NSAttributedString(attributedString: output)
@@ -90,7 +102,7 @@ extension ThreadMarkdownProseGroupBuilder {
             menuOnlyLinks: menuOnlyLinks,
             cacheKey: cacheKey
         )
-        cache.set(cacheKey, value: result)
+        if let live { live.keep(result, stops: stops) } else { cache.set(cacheKey, value: result) }
         return result
     }
 
@@ -104,6 +116,26 @@ extension ThreadMarkdownProseGroupBuilder {
         let workspaceRoot: String?
         let canOpenFeedFile: Bool
         let canOpenFeedMedia: Bool
+        let live: ThreadMarkdownLiveProse?
+
+        @MainActor
+        func spans(for source: String) -> [MarkdownInlineSpan] {
+            live?.spans(for: source) ?? RustRichMarkdownBridge.parseInlineSpansCached(source)
+        }
+
+        /// The styles that belong to `spans(for:)`.
+        @MainActor
+        func styles(for source: String) -> MarkdownSpanStyles {
+            guard InlineMarkScanner.mayContain(source) else { return [:] }
+            return RustRichMarkdownBridge.parseInlineTextCached(source, transient: live != nil).styles
+        }
+
+        /// A block's spans with their styles, both from the parsed document or both read here.
+        @MainActor
+        func inline(_ id: Int, _ source: String, in document: RustRichMarkdownParsedDocument?) -> (spans: [MarkdownInlineSpan], styles: MarkdownSpanStyles) {
+            if let spans = document?.inlineSpansByBlockID[id] { return (spans, document?.inlineStylesByBlockID[id] ?? [:]) }
+            return (spans(for: source), styles(for: source))
+        }
 
         var baseColor: ThreadMarkdownPlatformColor {
             platformColor(isMutedProse ? palette.foregroundMuted.color : palette.foreground.color)
@@ -128,6 +160,10 @@ extension ThreadMarkdownProseGroupBuilder {
         var bodyFont: ThreadMarkdownPlatformFont { .systemFont(ofSize: bodyFontSize, weight: .regular) }
         var bodyBoldFont: ThreadMarkdownPlatformFont { .systemFont(ofSize: bodyFontSize, weight: .semibold) }
         var inlineCodeFont: ThreadMarkdownPlatformFont { .monospacedSystemFont(ofSize: max(12, bodyFontSize - 1.5), weight: .regular) }
+        var boldInlineCodeFont: ThreadMarkdownPlatformFont { .monospacedSystemFont(ofSize: max(12, bodyFontSize - 1.5), weight: .semibold) }
+        var alertFont: ThreadMarkdownPlatformFont {
+            .systemFont(ofSize: max(12, bodyFontSize * 12 / ThreadRNFeedStyle.bodyDesignSize), weight: .semibold)
+        }
         var markerFont: ThreadMarkdownPlatformFont { .monospacedDigitSystemFont(ofSize: bodyFontSize, weight: .regular) }
         var chipFont: ThreadMarkdownPlatformFont { .systemFont(ofSize: max(12, bodyFontSize * 13 / 16), weight: .medium) }
 
@@ -155,13 +191,36 @@ extension ThreadMarkdownProseGroupBuilder {
         // paragraph, blockquote, or multi-line list item never pick up extra paragraph gaps.
         let leadingGap: CGFloat = isFirstEntry ? 0 : (previousWasQuote ? 14 : 8)
 
+        /// The items with the markers of their numbers and levels; the parsed document knows better ones.
+        func appendList(_ items: [(level: Int, marker: String, text: String)], id: Int) {
+            let itemSpans = rustDoc?.listItemSpansByBlockID[id] ?? []
+            let itemStyles = rustDoc?.listItemStylesByBlockID[id] ?? []
+            let itemMarkers = rustDoc?.listItemMarkersByBlockID[id] ?? []
+            let markers = items.indices.map { $0 < itemMarkers.count ? itemMarkers[$0] : items[$0].marker }
+            let columns = rustDoc?.listItemColumnMarkersByBlockID[id]
+                ?? MarkdownListColumns.widestMarkers(levels: items.map { max(0, $0.level) }, markers: markers)
+            for (offset, item) in items.enumerated() {
+                appendListItem(
+                    marker: markers[offset],
+                    columnMarker: offset < columns.count ? columns[offset] : markers[offset],
+                    indentLevel: item.level,
+                    spans: offset < itemSpans.count ? itemSpans[offset] : context.spans(for: item.text),
+                    styles: offset < itemSpans.count ? (offset < itemStyles.count ? itemStyles[offset] : [:]) : context.styles(for: item.text),
+                    spacingBefore: offset == 0 ? leadingGap : 4,
+                    appendTrailingNewline: offset < items.count - 1 || !isLastEntry,
+                    context: context,
+                    to: output, menusByKey: &menusByKey, menuOnlyLinks: &menuOnlyLinks
+                )
+            }
+        }
+
         switch entry {
         case .syntheticParagraph(_, let text):
-            let spans = RustRichMarkdownBridge.parseInlineSpansCached(text)
+            let spans = context.spans(for: text)
             let firstStyle = makeProseParagraphStyle(lineSpacing: ThreadRNFeedStyle.bodyLineSpacing, spacingBefore: leadingGap)
             let contStyle = makeProseParagraphStyle(lineSpacing: ThreadRNFeedStyle.bodyLineSpacing, spacingBefore: 0)
             let lastStyle = appendInlineSpans(
-                spans, baseFont: context.bodyFont, boldFont: context.bodyBoldFont, baseColor: context.baseColor,
+                spans, styles: context.styles(for: text), baseFont: context.bodyFont, boldFont: context.bodyBoldFont, baseColor: context.baseColor,
                 paragraphStyle: firstStyle, continuationStyle: contStyle, extraAttributes: [:], context: context,
                 to: output, menusByKey: &menusByKey, menuOnlyLinks: &menuOnlyLinks
             )
@@ -172,13 +231,13 @@ extension ThreadMarkdownProseGroupBuilder {
         case .block(let block):
             switch block {
             case .heading(let id, let level, let text):
-                let spans = rustDoc?.inlineSpansByBlockID[id] ?? RustRichMarkdownBridge.parseInlineSpansCached(text)
+                let (spans, styles) = context.inline(id, text, in: rustDoc)
                 let font = context.headingFont(level: level)
                 let headingBump: CGFloat = isFirstEntry ? 0 : (level <= 2 ? 4 : 2)
                 let firstStyle = makeProseParagraphStyle(lineSpacing: 3, spacingBefore: leadingGap + headingBump)
                 let contStyle = makeProseParagraphStyle(lineSpacing: 3, spacingBefore: 0)
                 let lastStyle = appendInlineSpans(
-                    spans, baseFont: font, boldFont: font, baseColor: context.baseColor,
+                    spans, styles: styles, baseFont: font, boldFont: font, baseColor: context.baseColor,
                     paragraphStyle: firstStyle, continuationStyle: contStyle, extraAttributes: [:], context: context,
                     to: output, menusByKey: &menusByKey, menuOnlyLinks: &menuOnlyLinks
                 )
@@ -187,11 +246,11 @@ extension ThreadMarkdownProseGroupBuilder {
                 }
 
             case .paragraph(let id, let text):
-                let spans = rustDoc?.inlineSpansByBlockID[id] ?? RustRichMarkdownBridge.parseInlineSpansCached(text)
+                let (spans, styles) = context.inline(id, text, in: rustDoc)
                 let firstStyle = makeProseParagraphStyle(lineSpacing: ThreadRNFeedStyle.bodyLineSpacing, spacingBefore: leadingGap)
                 let contStyle = makeProseParagraphStyle(lineSpacing: ThreadRNFeedStyle.bodyLineSpacing, spacingBefore: 0)
                 let lastStyle = appendInlineSpans(
-                    spans, baseFont: context.bodyFont, boldFont: context.bodyBoldFont, baseColor: context.baseColor,
+                    spans, styles: styles, baseFont: context.bodyFont, boldFont: context.bodyBoldFont, baseColor: context.baseColor,
                     paragraphStyle: firstStyle, continuationStyle: contStyle, extraAttributes: [:], context: context,
                     to: output, menusByKey: &menusByKey, menuOnlyLinks: &menuOnlyLinks
                 )
@@ -200,86 +259,29 @@ extension ThreadMarkdownProseGroupBuilder {
                 }
 
             case .bulletList(let id, let items):
-                let itemSpans = rustDoc?.listItemSpansByBlockID[id]
-                let itemMarkers = rustDoc?.listItemMarkersByBlockID[id]
-                for (offset, itemText) in items.enumerated() {
-                    let isLastItem = offset == items.count - 1
-                    let marker = itemMarkers.flatMap { offset < $0.count ? $0[offset] : nil } ?? "•"
-                    let spans = itemSpans.flatMap { offset < $0.count ? $0[offset] : nil }
-                        ?? RustRichMarkdownBridge.parseInlineSpansCached(itemText)
-                    appendListItem(
-                        marker: marker, indentLevel: 0, spans: spans,
-                        spacingBefore: offset == 0 ? leadingGap : 4,
-                        appendTrailingNewline: !isLastItem || !isLastEntry,
-                        context: context,
-                        to: output, menusByKey: &menusByKey, menuOnlyLinks: &menuOnlyLinks
-                    )
-                }
+                appendList(items.map { (0, "•", $0) }, id: id)
 
             case .nestedBulletList(let id, let items):
-                let itemSpans = rustDoc?.listItemSpansByBlockID[id]
-                let itemMarkers = rustDoc?.listItemMarkersByBlockID[id]
-                for (offset, item) in items.enumerated() {
-                    let isLastItem = offset == items.count - 1
-                    let marker = itemMarkers.flatMap { offset < $0.count ? $0[offset] : nil }
-                        ?? (item.indentLevel % 2 == 0 ? "•" : "◦")
-                    let spans = itemSpans.flatMap { offset < $0.count ? $0[offset] : nil }
-                        ?? RustRichMarkdownBridge.parseInlineSpansCached(item.text)
-                    appendListItem(
-                        marker: marker, indentLevel: item.indentLevel, spans: spans,
-                        spacingBefore: offset == 0 ? leadingGap : 4,
-                        appendTrailingNewline: !isLastItem || !isLastEntry,
-                        context: context,
-                        to: output, menusByKey: &menusByKey, menuOnlyLinks: &menuOnlyLinks
-                    )
-                }
+                appendList(items.map { ($0.indentLevel, $0.indentLevel % 2 == 0 ? "•" : "◦", $0.text) }, id: id)
 
             case .orderedList(let id, let startIndex, let items):
-                let itemSpans = rustDoc?.listItemSpansByBlockID[id]
-                let itemMarkers = rustDoc?.listItemMarkersByBlockID[id]
-                for (offset, itemText) in items.enumerated() {
-                    let isLastItem = offset == items.count - 1
-                    let marker = itemMarkers.flatMap { offset < $0.count ? $0[offset] : nil } ?? "\(startIndex + offset)."
-                    let spans = itemSpans.flatMap { offset < $0.count ? $0[offset] : nil }
-                        ?? RustRichMarkdownBridge.parseInlineSpansCached(itemText)
-                    appendListItem(
-                        marker: marker, indentLevel: 0, spans: spans,
-                        spacingBefore: offset == 0 ? leadingGap : 4,
-                        appendTrailingNewline: !isLastItem || !isLastEntry,
-                        context: context,
-                        to: output, menusByKey: &menusByKey, menuOnlyLinks: &menuOnlyLinks
-                    )
-                }
+                appendList(items.enumerated().map { (0, "\($0 + startIndex).", $1) }, id: id)
 
             case .nestedOrderedList(let id, let items):
-                let itemSpans = rustDoc?.listItemSpansByBlockID[id]
-                let itemMarkers = rustDoc?.listItemMarkersByBlockID[id]
-                for (offset, item) in items.enumerated() {
-                    let isLastItem = offset == items.count - 1
-                    let fallbackMarker = item.number > 0 ? "\(item.number)." : (item.indentLevel % 2 == 0 ? "•" : "◦")
-                    let marker = itemMarkers.flatMap { offset < $0.count ? $0[offset] : nil } ?? fallbackMarker
-                    let spans = itemSpans.flatMap { offset < $0.count ? $0[offset] : nil }
-                        ?? RustRichMarkdownBridge.parseInlineSpansCached(item.text)
-                    appendListItem(
-                        marker: marker, indentLevel: item.indentLevel, spans: spans,
-                        spacingBefore: offset == 0 ? leadingGap : 4,
-                        appendTrailingNewline: !isLastItem || !isLastEntry,
-                        context: context,
-                        to: output, menusByKey: &menusByKey, menuOnlyLinks: &menuOnlyLinks
-                    )
-                }
+                appendList(items.map { item in
+                    (item.indentLevel, item.number > 0 ? "\(item.number)." : (item.indentLevel % 2 == 0 ? "•" : "◦"), item.text)
+                }, id: id)
 
             case .blockquote(let id, let text):
                 let alert = rustDoc?.blockquoteAlertByBlockID[id]
-                let spans = rustDoc?.inlineSpansByBlockID[id] ?? RustRichMarkdownBridge.parseInlineSpansCached(text)
+                let (spans, styles) = context.inline(id, text, in: rustDoc)
                 let quoteTag: [NSAttributedString.Key: Any] = [.goatBlockquoteSurface: true]
                 let quoteLeadingGap: CGFloat = isFirstEntry ? 6 : 14
                 var lastQuoteStyle = makeQuoteParagraphStyle(spacingBefore: quoteLeadingGap)
 
                 if let alert {
-                    let alertFont = ThreadMarkdownPlatformFont.systemFont(ofSize: 12, weight: .semibold)
                     var alertAttrs: [NSAttributedString.Key: Any] = [
-                        .font: alertFont,
+                        .font: context.alertFont,
                         .foregroundColor: context.foregroundColor,
                         .paragraphStyle: lastQuoteStyle,
                         .goatBlockquoteSurface: true,
@@ -295,7 +297,7 @@ extension ThreadMarkdownProseGroupBuilder {
                     let firstStyle = makeQuoteParagraphStyle(spacingBefore: alert != nil ? 4 : quoteLeadingGap)
                     let contStyle = makeQuoteParagraphStyle(spacingBefore: 0)
                     lastQuoteStyle = appendInlineSpans(
-                        spans, baseFont: context.bodyFont, boldFont: context.bodyBoldFont, baseColor: context.mutedColor,
+                        spans, styles: styles, baseFont: context.bodyFont, boldFont: context.bodyBoldFont, baseColor: context.mutedColor,
                         paragraphStyle: firstStyle, continuationStyle: contStyle, extraAttributes: quoteTag, context: context,
                         to: output, menusByKey: &menusByKey, menuOnlyLinks: &menuOnlyLinks
                     )
@@ -324,8 +326,10 @@ extension ThreadMarkdownProseGroupBuilder {
     @MainActor
     private static func appendListItem(
         marker: String,
+        columnMarker: String,
         indentLevel: Int,
         spans: [MarkdownInlineSpan],
+        styles: MarkdownSpanStyles,
         spacingBefore: CGFloat,
         appendTrailingNewline: Bool,
         context: AttributedBuildContext,
@@ -333,16 +337,16 @@ extension ThreadMarkdownProseGroupBuilder {
         menusByKey: inout [String: ThreadFeedLinkMenu],
         menuOnlyLinks: inout Set<String>
     ) {
-        let clampedIndent = min(max(indentLevel, 0), 4)
-        let baseIndent = CGFloat(clampedIndent) * 14
-        let markerColumn = markerColumnWidth(for: marker, font: context.markerFont, bodyFontSize: context.bodyFontSize)
+        let baseIndent = levelIndent(indentLevel)
+        let markerColumn = markerColumnWidth(for: columnMarker, bodyFontSize: context.bodyFontSize)
         let headIndent = baseIndent + markerColumn
 
         let style = NSMutableParagraphStyle()
         style.lineSpacing = ThreadRNFeedStyle.bodyLineSpacing
         style.paragraphSpacingBefore = spacingBefore
         style.paragraphSpacing = 0
-        style.firstLineHeadIndent = baseIndent
+        // An item that goes on after a block has no marker, and its text starts where the item's text does.
+        style.firstLineHeadIndent = marker.isEmpty ? headIndent : baseIndent
         style.headIndent = headIndent
         style.tabStops = [NSTextTab(textAlignment: .left, location: headIndent)]
         style.defaultTabInterval = markerColumn
@@ -358,14 +362,16 @@ extension ThreadMarkdownProseGroupBuilder {
         continuation.defaultTabInterval = markerColumn
         continuation.lineBreakStrategy.insert(.hangulWordPriority)
 
-        output.append(NSAttributedString(string: "\(marker)\t", attributes: [
-            .font: context.markerFont,
-            .foregroundColor: context.mutedColor,
-            .paragraphStyle: style,
-        ]))
+        if !marker.isEmpty {
+            output.append(NSAttributedString(string: "\(marker)\t", attributes: [
+                .font: context.markerFont,
+                .foregroundColor: context.mutedColor,
+                .paragraphStyle: style,
+            ]))
+        }
 
         let finalStyle = appendInlineSpans(
-            spans, baseFont: context.bodyFont, boldFont: context.bodyBoldFont, baseColor: context.baseColor,
+            spans, styles: styles, baseFont: context.bodyFont, boldFont: context.bodyBoldFont, baseColor: context.baseColor,
             paragraphStyle: style, continuationStyle: continuation, extraAttributes: [:], context: context,
             to: output, menusByKey: &menusByKey, menuOnlyLinks: &menuOnlyLinks
         )
@@ -378,6 +384,7 @@ extension ThreadMarkdownProseGroupBuilder {
     @discardableResult
     private static func appendInlineSpans(
         _ spans: [MarkdownInlineSpan],
+        styles: MarkdownSpanStyles = [:],
         baseFont: ThreadMarkdownPlatformFont,
         boldFont: ThreadMarkdownPlatformFont,
         baseColor: ThreadMarkdownPlatformColor,
@@ -440,7 +447,13 @@ extension ThreadMarkdownProseGroupBuilder {
             return attrs
         }
 
-        for span in spans {
+        for (index, span) in spans.enumerated() {
+            let style = styles[index] ?? 0
+            let mark = InlineMark(styleBits: style)
+            let baseFont = mark.flatMap(context.palette.look)?.isBold == true ? boldFont : baseFont
+            let start = output.length
+            defer { mark?.apply(to: output, range: NSRange(location: start, length: output.length - start), palette: context.palette) }
+            let isStruck = style & RustRichMarkdownStyle.strikethrough != 0
             switch span {
             case .text(let value):
                 appendRun(value, attributes: [.font: baseFont, .foregroundColor: baseColor])
@@ -451,26 +464,43 @@ extension ThreadMarkdownProseGroupBuilder {
             case .boldItalic(let value):
                 appendRun(value, attributes: italicAttributes(for: boldFont, color: baseColor))
             case .strikethrough(let value):
-                appendRun(value, attributes: [
-                    .font: baseFont,
-                    .foregroundColor: context.mutedColor,
-                    .strikethroughStyle: NSUnderlineStyle.single.rawValue,
-                ])
+                let font = style & RustRichMarkdownStyle.strong != 0 ? boldFont : baseFont
+                var attrs: [NSAttributedString.Key: Any] = style & RustRichMarkdownStyle.emphasis != 0
+                    ? italicAttributes(for: font, color: context.mutedColor) : [.font: font, .foregroundColor: context.mutedColor]
+                attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+                appendRun(value, attributes: attrs)
             case .inlineCode(let value):
-                appendRun(value, attributes: [
+                var attrs: [NSAttributedString.Key: Any] = [
                     .font: context.inlineCodeFont,
                     .foregroundColor: context.foregroundColor,
                     .backgroundColor: context.inlineCodeBackground,
-                ])
+                ]
+                if context.canOpenFeedFile { attrs[.link] = ThreadInlineCodePath.href(value).flatMap(URL.init(string:)) }
+                if isStruck { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+                appendRun(value, attributes: attrs)
             case .inlineMath(let value):
-                appendRun("\u{00A0}\(value)\u{00A0}", attributes: [
-                    .font: context.inlineCodeFont,
-                    .foregroundColor: context.foregroundColor,
-                    .backgroundColor: context.inlineCodeBackground,
-                ])
+                output.append(NativeInlineMathAttachment.attributedString(
+                    for: value, font: baseFont, color: baseColor, sourceFont: context.inlineCodeFont,
+                    sourceColor: context.foregroundColor, sourceBackground: context.inlineCodeBackground,
+                    attributes: extraAttributes.merging([.paragraphStyle: activeParagraphStyle]) { $1 }
+                ))
             case .link(let label, let href), .boldLink(let label, let href):
                 let isBoldLink: Bool = if case .boldLink = span { true } else { false }
-                let linkFont: ThreadMarkdownPlatformFont = isBoldLink ? boldFont : baseFont
+                let isCode = style & RustRichMarkdownStyle.code != 0
+                let regularFont = isCode ? context.inlineCodeFont : baseFont
+                let strongFont = isCode ? context.boldInlineCodeFont : boldFont
+                let linkFont: ThreadMarkdownPlatformFont = isBoldLink ? strongFont : regularFont
+                func appendLabel(_ string: String, _ attributes: [NSAttributedString.Key: Any]) {
+                    var attributes = attributes
+                    if isCode, attributes[.backgroundColor] == nil { attributes[.backgroundColor] = context.inlineCodeBackground }
+                    if isStruck { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+                    if style & RustRichMarkdownStyle.emphasis != 0, let font = attributes[.font] as? ThreadMarkdownPlatformFont {
+                        let (slanted, needsObliqueness) = italicize(font)
+                        attributes[.font] = slanted
+                        if needsObliqueness { attributes[.obliqueness] = 0.2 }
+                    }
+                    appendRun(string, attributes: attributes)
+                }
                 let lookupKey = ThreadFeedLinkMenu.lookupKey(href)
                 let hasMenu = spanMenuKeys.contains(lookupKey) || menusByKey[lookupKey] != nil
                 switch ThreadInlineMarkdownRenderer.selectableLinkStyle(
@@ -478,24 +508,24 @@ extension ThreadMarkdownProseGroupBuilder {
                     canOpenFeedFile: context.canOpenFeedFile, canOpenFeedMedia: context.canOpenFeedMedia
                 ) {
                 case .plain:
-                    appendRun(label, attributes: [.font: linkFont, .foregroundColor: baseColor])
+                    appendLabel(label, [.font: linkFont, .foregroundColor: baseColor])
                 case .menuOnly:
                     var attrs: [NSAttributedString.Key: Any] = [.font: linkFont, .foregroundColor: baseColor]
                     if let url = URL(string: href) { attrs[.link] = url }
-                    appendRun(label, attributes: attrs)
+                    appendLabel(label, attrs)
                 case .live:
                     ThreadMarkdownInlineAttachments.appendLiveLink(
                         label: label,
                         href: href,
                         isBold: isBoldLink,
-                        baseFont: baseFont,
-                        boldFont: boldFont,
+                        baseFont: regularFont,
+                        boldFont: strongFont,
                         palette: context.palette,
                         focusColor: context.focusColor,
                         chipBackground: context.chipBackground,
                         paragraphStyle: activeParagraphStyle,
                         extraAttributes: extraAttributes,
-                        appendRun: { str, attrs in appendRun(str, attributes: attrs) },
+                        appendRun: appendLabel,
                         to: output
                     )
                 }
@@ -517,17 +547,21 @@ extension ThreadMarkdownProseGroupBuilder {
         return activeParagraphStyle
     }
 
+    /// Where a block inside a list item starts, which is where the item's text does.
+    static func contentIndent(_ indent: MarkdownContentIndent, fontSize: CGFloat) -> CGFloat {
+        levelIndent(indent.level) + markerColumnWidth(for: indent.marker, bodyFontSize: fontSize)
+    }
+
     // MARK: - Paragraph Styles & Platform Typography Helpers
 
-    private static func markerColumnWidth(
-        for marker: String,
-        font: ThreadMarkdownPlatformFont,
-        bodyFontSize: CGFloat
-    ) -> CGFloat {
-        let scale = max(1, bodyFontSize / ThreadRNFeedStyle.bodyFontSize)
+    private static func levelIndent(_ level: Int) -> CGFloat { CGFloat(min(max(level, 0), 4)) * 14 }
+
+    private static func markerColumnWidth(for marker: String, bodyFontSize: CGFloat) -> CGFloat {
+        let scale = max(1, bodyFontSize / ThreadRNFeedStyle.bodyDesignSize)
+        let font = ThreadMarkdownPlatformFont.monospacedDigitSystemFont(ofSize: bodyFontSize, weight: .regular)
         let measured = ceil((marker as NSString).size(withAttributes: [.font: font]).width) + 8
-        let floorWidth: CGFloat = (marker == "•" || marker == "◦" || marker == "-") ? 20 * scale : 24 * scale
-        return min(64, max(floorWidth, measured))
+        let isNumber = marker.last == "."
+        return max((isNumber ? 24 : 20) * scale, measured)
     }
 
     private static func makeProseParagraphStyle(

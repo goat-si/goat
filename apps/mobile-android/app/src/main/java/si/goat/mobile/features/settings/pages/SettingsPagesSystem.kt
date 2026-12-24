@@ -1,7 +1,7 @@
 package si.goat.mobile.features.settings.pages
 
-import si.goat.mobile.BuildConfig
 import si.goat.mobile.features.settings.formatBytes
+import si.goat.mobile.features.settings.SettingsAppCaches
 import si.goat.mobile.features.settings.SettingsConfirmation
 import si.goat.mobile.features.settings.SettingsDefaultPermissions
 import si.goat.mobile.features.settings.SettingsDefaultWorkspace
@@ -206,22 +206,9 @@ title = "Privacy"
     ),
 )
 
-internal const val BETA_BUILDS_URL = "https://appdistribution.firebase.dev/i/b6f930a2e01c9f53"
-private const val BETA_BUILDS_ID = "about.betaBuilds"
-private const val PRODUCTION_APPLICATION_ID = "si.goat.goat2.mobile"
-
-/** RN SettingsAboutRouteScreen.tsx:182-196: only the production app offers the beta, so a side-by-side build never does. */
-private fun betaBuildsRow(applicationId: String): SettingsControl? = if (applicationId != PRODUCTION_APPLICATION_ID) null else {
-    SettingsControl.Action(
-        id = BETA_BUILDS_ID,
-        label = "Check beta builds",
-        subtitle = "Firebase App Distribution",
-        effect = SettingsActionEffect.External("url:$BETA_BUILDS_URL"),
-    )
-}
-
-// RN SettingsAboutRouteScreen.tsx:147-196 (app-update rows excluded by owner exception).
-internal fun about(snapshot: SettingsSuiteSnapshot, applicationId: String = BuildConfig.APPLICATION_ID) = page(
+// RN SettingsAboutRouteScreen.tsx:147-196 without the app-update rows (owner exception) and without the beta builds row:
+// Google Play does not allow an app to offer builds of itself from somewhere else.
+internal fun about(snapshot: SettingsSuiteSnapshot) = page(
     SettingsRoute.ABOUT,
     listOf(
         section(
@@ -230,7 +217,6 @@ internal fun about(snapshot: SettingsSuiteSnapshot, applicationId: String = Buil
             SettingsControl.Navigate("about.licenses", "Open source licenses", SettingsRoute.OPEN_SOURCE_LICENSES),
             SettingsControl.Navigate("about.legal", "Legal", SettingsRoute.LEGAL),
             info("about.version", "Version", snapshot.about.versionLabel),
-            *listOfNotNull(betaBuildsRow(applicationId)).toTypedArray(),
             title = "App",
         ),
     ),
@@ -247,6 +233,7 @@ internal fun storage(snapshot: SettingsSuiteSnapshot): SettingsPage {
             destructive = true,
             enabled = cache.bytes > 0,
             effect = SettingsActionEffect.Confirm(SettingsConfirmation.ClearEnvironmentCache(cache.id, cache.label)),
+            labelIsName = cache.label.isNotBlank() && cache.label != SettingsAppCaches.SHARED_LABEL,
         )
     }
     val total = snapshot.caches.sumOf { it.bytes }

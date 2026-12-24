@@ -317,11 +317,19 @@ pub fn build_routed_rpc_envelope_with_gates(
         }
     };
 
+    // The branching frames are routable only through a host known to forward them.
+    let branching_open = gate_flags.is_some_and(|flags| flags.remote_conversation_branching);
     let injected_machine = if is_remote {
         match support {
+            Some(ClientFrameMachineSupport::MachineScopedButRefused) if !branching_open => {
+                return Err(RoutedRpcError::RemoteUnsupported {
+                    method: method.to_owned(),
+                });
+            }
             Some(
                 ClientFrameMachineSupport::OptionalMachineRef
-                | ClientFrameMachineSupport::RequiredMachineRef,
+                | ClientFrameMachineSupport::RequiredMachineRef
+                | ClientFrameMachineSupport::MachineScopedButRefused,
             ) => {
                 let machine_ref = resolved_machine();
                 if let Some(flags) = gate_flags
@@ -345,11 +353,6 @@ pub fn build_routed_rpc_envelope_with_gates(
                     }),
                 );
                 Some(machine_ref)
-            }
-            Some(ClientFrameMachineSupport::MachineScopedButRefused) => {
-                return Err(RoutedRpcError::RemoteUnsupported {
-                    method: method.to_owned(),
-                });
             }
             Some(
                 ClientFrameMachineSupport::LocalOnly

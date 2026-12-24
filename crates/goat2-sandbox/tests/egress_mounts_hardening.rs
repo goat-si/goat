@@ -17,6 +17,7 @@ fn managed_egress_fences_lowercase_and_uppercase_proxy_vars_fail_closed() {
         network: NetworkPolicy::ProxyOnly {
             proxy_port: Some(18080),
             proxy_socket: None,
+            allow_local_ports: Vec::new(),
         },
         ..Default::default()
     };
@@ -95,6 +96,7 @@ fn managed_egress_fences_lowercase_and_uppercase_proxy_vars_fail_closed() {
         network: NetworkPolicy::ProxyOnly {
             proxy_port: None,
             proxy_socket: Some(PathBuf::from("/run/goat2/proxy.sock")),
+            allow_local_ports: Vec::new(),
         },
         ..Default::default()
     };

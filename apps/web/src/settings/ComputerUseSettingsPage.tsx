@@ -4,6 +4,7 @@ import { useLatestRef } from "../lib/useLatest.ts";
 // macOS permission setup guidance, and per-thread Allowed Apps management.
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { ThreadId } from "@goat2/contracts-rs";
+import { writeClipboardText } from "../bot-home/useCopyFeedback.ts";
 import type { ComputerUsePermissions } from "../host/computerUsePermissions.ts";
 import {
   deriveComputerUseHelperStatus,
@@ -51,15 +52,18 @@ import {
 } from "./PermissionsPage.tsx";
 import { SETTINGS_COMPUTER_USE_PATH } from "./SettingsMode.tsx";
 import { ComputerUseSetupDialog } from "./setup/ComputerUseSetupDialog.tsx";
+import { StatusPill } from "./projects/styles.tsx";
+import { CARD_SURFACE } from "../cardSurface.ts";
 
 export { SETTINGS_COMPUTER_USE_PATH };
 
 type PermissionPane = GuidePane;
 
+/** The checklist is long: the alert under it scrolls into view when it appears. */
+const showCopyFailure = (el: HTMLElement | null) => el?.scrollIntoView?.({ block: "nearest" });
+
 const CARD_STYLE: CSSProperties = {
-  backgroundColor: "var(--surface-well)",
-  border: "1px solid var(--border-subtle)",
-  borderRadius: 12,
+  ...CARD_SURFACE,
   padding: "18px 20px",
   display: "flex",
   flexDirection: "column",
@@ -100,6 +104,14 @@ export function ComputerUseSettingsMain({
   const [revealError, setRevealError] = useState<string | null>(null);
   const [copiedPath, setCopiedPath] = useState(false);
   const [copiedCommandId, setCopiedCommandId] = useState<string | null>(null);
+  const [copyFailedIn, setCopyFailedIn] = useState<"setup" | "checklist" | null>(null);
+  const copyAttemptRef = useRef(0);
+  const copyPathAttemptRef = useRef(0);
+  /** Clears a failed copy and the answer of one still on its way. */
+  const dropCopyFailure = () => {
+    copyAttemptRef.current += 1;
+    setCopyFailedIn(null);
+  };
   const [actionError, setActionError] = useState<string | null>(null);
   const [setupOpen, setSetupOpen] = useState(false);
   const [lastPrompt, setLastPrompt] = useState<PermissionPromptOutcome | null>(null);
@@ -141,6 +153,7 @@ export function ComputerUseSettingsMain({
       setLastPrompt(null);
       setWaitingPane(null);
       setSetupError(null);
+      dropCopyFailure();
     },
     onLiveFrame: (next, liveClient) => {
       if (!isRemoteScopeRef.current) {
@@ -247,9 +260,7 @@ export function ComputerUseSettingsMain({
     isSafeRevealPath(helper.showInFinderPath, platform);
   const canOpenGuide = isLocalMacDesktop && isMac && typeof desktopBridge?.openPermissionGuide === "function";
   const canOpenSettings = isLocalMacDesktop && isMac && typeof desktopBridge?.openSystemSettings === "function";
-  const canCopyClipboard =
-    typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function";
-  const canCopyPath = helper.showInFinderPath !== null && canCopyClipboard;
+  const canCopyPath = helper.showInFinderPath !== null;
   const revealButtonLabelKey: WebTranslationKey =
     platform === "windows"
       ? "settings.computerUse.helper.showInExplorer"
@@ -352,30 +363,34 @@ export function ComputerUseSettingsMain({
     });
   };
 
-  const handleCopyCommand = (id: string, command: string) => {
-    const writeText = typeof navigator !== "undefined" ? navigator.clipboard?.writeText : undefined;
-    if (!writeText) return;
-    void writeText
-      .call(navigator.clipboard, command)
-      .then(() => {
+  const handleCopyCommand = (place: "setup" | "checklist", id: string, command: string) => {
+    const attempt = ++copyAttemptRef.current;
+    setCopiedCommandId(null);
+    setCopyFailedIn(null);
+    writeClipboardText(command).then(
+      () => {
+        if (attempt !== copyAttemptRef.current) return;
         setCopiedCommandId(id);
         if (copiedCmdTimerRef.current !== null) window.clearTimeout(copiedCmdTimerRef.current);
         copiedCmdTimerRef.current = window.setTimeout(() => {
           setCopiedCommandId(null);
           copiedCmdTimerRef.current = null;
         }, 2000);
-      })
-      .catch(() => {});
+      },
+      () => {
+        if (attempt === copyAttemptRef.current) setCopyFailedIn(place);
+      },
+    );
   };
 
   const handleCopyPath = () => {
     const targetPath = helper.showInFinderPath;
-    const writeText = typeof navigator !== "undefined" ? navigator.clipboard?.writeText : undefined;
-    if (!targetPath || !writeText) return;
+    if (!targetPath) return;
+    const attempt = ++copyPathAttemptRef.current;
     setRevealError(null);
-    void writeText
-      .call(navigator.clipboard, targetPath)
+    void writeClipboardText(targetPath)
       .then(() => {
+        if (attempt !== copyPathAttemptRef.current) return;
         setCopiedPath(true);
         if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
         copiedTimerRef.current = window.setTimeout(() => {
@@ -383,8 +398,8 @@ export function ComputerUseSettingsMain({
           copiedTimerRef.current = null;
         }, 2000);
       })
-      .catch((err: unknown) => {
-        setRevealError(err instanceof Error ? err.message : webT("settings.computerUse.copyFailed"));
+      .catch(() => {
+        if (attempt === copyPathAttemptRef.current) setRevealError(webT("settings.computerUse.copyFailed"));
       });
   };
 
@@ -455,6 +470,7 @@ export function ComputerUseSettingsMain({
     if (remoteTarget || busyPane !== null) return;
     setActionError(null);
     setSetupError(null);
+    dropCopyFailure();
     setBusyPane(pane);
     const epoch = pollEpochRef.current;
     void allowComputerUsePane(pane, desktopBridge, { via: "settings", fallbackTarget: guideTarget })
@@ -483,7 +499,6 @@ export function ComputerUseSettingsMain({
     <div
       data-settings-page="computer-use"
       style={{
-        backgroundColor: "var(--goat2-canvas, #FFFFFF)",
         display: "flex",
         flex: "1 1 0%",
         justifyContent: "center",
@@ -537,6 +552,7 @@ export function ComputerUseSettingsMain({
           onClose={() => {
             setSetupOpen(false);
             setWaitingPane(null);
+            dropCopyFailure();
           }}
           platform={platform}
           permissions={permissions}
@@ -544,7 +560,7 @@ export function ComputerUseSettingsMain({
           lastPrompt={lastPrompt}
           waitingPane={waitingPane}
           busyPane={busyPane}
-          error={setupError}
+          error={copyFailedIn === "setup" ? t("settings.computerUse.readiness.copyFailed") : setupError}
           onAllow={handleAllow}
           onOpenInputMonitoring={() => {
             void desktopBridge?.openSystemSettings?.("input-monitoring");
@@ -555,7 +571,7 @@ export function ComputerUseSettingsMain({
             triggerCheckRef.current?.({ showBusy: true, force: true });
           }}
           onOpenGuide={canOpenGuide ? handleOpenGuide : null}
-          onCopy={canCopyClipboard ? handleCopyCommand : null}
+          onCopy={(id, command) => handleCopyCommand("setup", id, command)}
           copiedId={copiedCommandId}
         />
         <SettingsScopeSentence compact />
@@ -719,33 +735,8 @@ export function ComputerUseSettingsMain({
                 <h2 style={{ ...text(15, INK, 600), margin: 0 }}>
                   {t(isMac ? "settings.computerUse.helper.title" : "settings.computerUse.helper.titleDriver")}
                 </h2>
-                <span
-                  data-cua-helper-source={helper.source}
-                  style={{
-                    backgroundColor: "var(--surface-code-well, var(--goat2-surface-muted, #F3F3F3))",
-                    border: "1px solid var(--border-subtle, var(--goat2-border, #ECECEC))",
-                    borderRadius: 999,
-                    padding: "2px 9px",
-                    ...text(12, helper.isSharedHelper ? INK : MUTED, 500),
-                  }}
-                >
-                  {helper.sourceBadge}
-                </span>
-                {helper.isSharedHelper ? (
-                  <span
-                    data-cua-zero-regrant=""
-                    style={{
-                      backgroundColor: "var(--surface-code-well, var(--goat2-surface-muted, #F3F3F3))",
-                      border: "1px solid var(--border-subtle, var(--goat2-border, #ECECEC))",
-                      borderRadius: 999,
-                      padding: "2px 9px",
-                      ...text(12, INK, 500),
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    {t("settings.computerUse.helper.zeroRegrant")}
-                  </span>
-                ) : null}
+                <StatusPill data-cua-helper-source={helper.source} label={helper.sourceBadge} />
+                {helper.isSharedHelper ? <StatusPill data-cua-zero-regrant="" label={t("settings.computerUse.helper.zeroRegrant")} /> : null}
                 <ComputerUseStatusPill label={helper.healthLabel} tone={helper.healthTone} />
               </div>
               <p style={{ ...text(12, MUTED), margin: 0 }}>
@@ -938,7 +929,7 @@ export function ComputerUseSettingsMain({
             canOpenGuide={canOpenGuide}
             canOpenSettings={canOpenSettings}
             canRevealInFileManager={canRevealInFileManager}
-            canCopyClipboard={canCopyClipboard}
+            canCopyClipboard
             copiedCommandId={copiedCommandId}
             cardStyle={CARD_STYLE}
             secondaryButtonStyle={SECONDARY_BUTTON}
@@ -946,9 +937,14 @@ export function ComputerUseSettingsMain({
             onOpenGuide={handleOpenGuide}
             onOpenSystemSettings={handleOpenSystemSettings}
             onRevealHelper={handleRevealHelper}
-            onCopyCommand={handleCopyCommand}
+            onCopyCommand={(id, command) => handleCopyCommand("checklist", id, command)}
             driverInstall={{ phase: driverInstall.phase, targetLabel, onInstall: driverInstall.install }}
           />
+          {copyFailedIn === "checklist" ? (
+            <p ref={showCopyFailure} role="alert" data-cua-copy-failed="" style={{ ...text(12, "var(--goat2-danger, #D83A3A)"), margin: "8px 20px 0" }}>
+              {t("settings.computerUse.readiness.copyFailed")}
+            </p>
+          ) : null}
         </div>
 
         {/* Allowed Apps & Revoke */}

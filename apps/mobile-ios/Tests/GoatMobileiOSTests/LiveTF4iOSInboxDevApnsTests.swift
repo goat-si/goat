@@ -289,9 +289,14 @@ final class LiveTF4iOSInboxDevApnsTests: XCTestCase {
         XCTAssertEqual(resolveMachine?["nodeId"] as? String, "node-peer-macmini")
         XCTAssertEqual(resolveMachine?["name"] as? String, "Mac Mini")
 
-        // 2. Remote answer_secret_request (save_login + decline)
+        // 2. Remote answer_secret_request (save_login + decline). A list never says what a secret asks for, so its thread is read first.
+        do {
+            try await client.answerSecretRequest(decisionID: "pending:thr-remote:req-secret-1", submission: InboxSecretSubmission(declined: true))
+            XCTFail("the request was not read from its thread")
+        } catch {}
+        client.frames.recordThreadRequestTarget(requestID: "req-secret-1", environmentID: "env-hub", threadID: "thr-remote")
         try await client.answerSecretRequest(
-            decisionID: "pending:thr-remote:req-secret-1",
+            decisionID: "req-secret-1",
             submission: InboxSecretSubmission(username: "alice", password: "s3cret-value", authenticatorKey: "JBSWY3DPEHPK3PXP")
         )
         let secretRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "answer_secret_request" }))
@@ -303,7 +308,7 @@ final class LiveTF4iOSInboxDevApnsTests: XCTestCase {
         XCTAssertEqual(answerObj["authenticatorSetupKey"] as? String, "JBSWY3DPEHPK3PXP")
 
         try await client.answerSecretRequest(
-            decisionID: "pending:thr-remote:req-secret-1",
+            decisionID: "req-secret-1",
             submission: InboxSecretSubmission(declined: true)
         )
         let declinedSecretRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "answer_secret_request" }))
@@ -389,7 +394,20 @@ final class LiveTF4iOSInboxDevApnsTests: XCTestCase {
         }
         let client = try await makeConnectedLiveClient(bridge: bridge, fakeInner: bridge)
 
+        // The host rejects relative workspace roots, so with no known project folder nothing is sent.
+        do {
+            _ = try await client.loadFilePreview(threadID: "env-hub::thr-1", path: "Sources/App.swift", startLine: 1, endLine: 10)
+            XCTFail("A preview without an absolute workspace folder must be refused")
+        } catch {
+            XCTAssertFalse(bridge.recordedRPCs.contains { $0.method == "workspace_read_file" })
+        }
+        let socketID = try XCTUnwrap(bridge.openedSockets.first?.socketID)
+        bridge.emitInboundFrame(environmentID: "env-hub", socketID: socketID,
+            rawJSON: #"{"type":"projects","projects":[{"id":"p1","title":"App","workspaceRoot":"/repo/app"}]}"#)
+
         let preview = try await client.loadFilePreview(threadID: "env-hub::thr-1", path: "Sources/App.swift", startLine: 1, endLine: 10)
+        let readRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "workspace_read_file" }))
+        XCTAssertEqual(parseJSON(readRPC.paramsJSON)?["cwd"] as? String, "/repo/app")
         XCTAssertEqual(preview.slice?.lines.map(\.text), ["line 1", "line 2", "line 3"])
         XCTAssertEqual(preview.meta.totalBytes, 20)
 

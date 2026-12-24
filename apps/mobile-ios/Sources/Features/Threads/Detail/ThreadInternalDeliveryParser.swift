@@ -46,13 +46,11 @@ public struct ThreadGateScriptOutputFrame: Sendable, Equatable {
     public let promptWithoutGateFrame: String
 }
 
-/// Thin Swift facade over canonical Rust R-19C `parse_remote_reports` and `sanitize_assistant_text`,
+/// Thin Swift facade over canonical Rust R-19C `parse_remote_reports` and `sanitize_assistant_reply`,
 /// preserving full SwiftPM `#else` test parity.
 public enum ThreadRemoteReportsParser {
     private static let markdownMarkerRegex = try? NSRegularExpression(pattern: #"^\s{0,3}(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s?)"#)
     private static let markdownLinkRegex = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\([^)]+\)"#)
-    private static let fenceOpenRegex = try? NSRegularExpression(pattern: #"^[ \t]{0,3}(`{3,}|~{3,})"#)
-    private static let strayRemoteReportsLineRegex = try? NSRegularExpression(pattern: #"^[ \t]*</?remote_reports\b[^>]*>[ \t]*$"#, options: [.caseInsensitive])
     #if !canImport(GoatClientCore)
     private static let headerWithThreadRegex = try? NSRegularExpression(
         pattern: #"^Report(?: (\d+))? from thread ("(?:[^"\\]|\\.)*") on ("(?:[^"\\]|\\.)*") \[("(?:[^"\\]|\\.)*")\]: ([A-Za-z_-]+)( \(observed by GOAT\))?\s*$"#
@@ -62,7 +60,6 @@ public enum ThreadRemoteReportsParser {
     )
     private static let legacyLineRegex = try? NSRegularExpression(pattern: #"^Thread (\S+) \(([A-Za-z_-]+)\): ?(.*)$"#)
     private static let quotedLineRegex = try? NSRegularExpression(pattern: #"^\s*> ?(.*)$"#)
-    private static let protocolOpenRegex = try? NSRegularExpression(pattern: #"^[ \t]*<(USER_REQUEST|ADDITIONAL_METADATA|remote_reports)\b[^>]*>"#, options: [.caseInsensitive])
     #endif
 
     public static func parse(_ text: String) -> ThreadRemoteReportsMessage? {
@@ -87,66 +84,13 @@ public enum ThreadRemoteReportsParser {
         #endif
     }
 
-    public static func sanitizeLeakedProtocolTags(_ text: String) -> String {
+    /// What a person sees of an assistant reply or a delivered body: leaked turn echoes after a silent marker and
+    /// leaked protocol blocks come off. While `streaming`, a tag that has only started stays hidden.
+    public static func sanitizeLeakedProtocolTags(_ text: String, streaming: Bool = false) -> String {
         #if canImport(GoatClientCore)
-        let rustClean = GoatClientCore.sanitizeAssistantText(text: text, assumeProtocolContext: false)
-        guard rustClean.range(of: "remote_reports", options: .caseInsensitive) != nil else {
-            return rustClean == text ? text : rustClean.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        return stripLeakedRemoteReportsOutsideFences(rustClean)
+        return GoatClientCore.sanitizeAssistantReply(text: text, streaming: streaming)
         #else
-        guard text.range(of: "remote_reports", options: .caseInsensitive) != nil
-            || text.range(of: "<user_request", options: .caseInsensitive) != nil
-            || text.range(of: "</user_request", options: .caseInsensitive) != nil
-            || text.range(of: "<additional_metadata", options: .caseInsensitive) != nil
-            || text.range(of: "</additional_metadata", options: .caseInsensitive) != nil else { return text }
-        let lines = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-            .split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        var out: [String] = [], fenceChar: Character?, fenceLen = 0, activeTag: String?, innerFenceChar: Character?, innerFenceLen = 0
-        for rawLine in lines {
-            var line = rawLine
-            if let tag = activeTag {
-                if let fence = matchFenceOpener(line) {
-                    if let activeInner = innerFenceChar {
-                        if fence.first == activeInner && fence.count >= innerFenceLen && line.trimmingCharacters(in: .whitespaces).dropFirst(fence.count).trimmingCharacters(in: .whitespaces).isEmpty {
-                            innerFenceChar = nil; innerFenceLen = 0
-                        }
-                    } else { innerFenceChar = fence.first; innerFenceLen = fence.count }
-                    continue
-                }
-                if innerFenceChar != nil { continue }
-                if let closeRegex = try? NSRegularExpression(pattern: "^[ \\t]*</\(tag)>[ \\t]*(.*)$", options: [.caseInsensitive]),
-                   let match = firstMatch(closeRegex, in: line) {
-                    line = captureGroup(match, at: 1, in: line) ?? ""; activeTag = nil
-                    if line.trimmingCharacters(in: .whitespaces).isEmpty { continue }
-                } else { continue }
-            }
-            if let activeFence = fenceChar {
-                out.append(line)
-                if let fence = matchFenceOpener(line), fence.first == activeFence, fence.count >= fenceLen,
-                   line.trimmingCharacters(in: .whitespaces).dropFirst(fence.count).trimmingCharacters(in: .whitespaces).isEmpty {
-                    fenceChar = nil; fenceLen = 0
-                }
-                continue
-            }
-            if let fence = matchFenceOpener(line) { fenceChar = fence.first; fenceLen = fence.count; out.append(line); continue }
-            if let strayRegex = strayRemoteReportsLineRegex, firstMatch(strayRegex, in: line) != nil { continue }
-            let trimmedRight = line.replacingOccurrences(of: #"[ \t]*</remote_reports>[ \t]*$"#, with: "", options: [.regularExpression, .caseInsensitive])
-            if trimmedRight != line { line = trimmedRight; if line.trimmingCharacters(in: .whitespaces).isEmpty { continue } }
-            if let openRegex = protocolOpenRegex, let match = firstMatch(openRegex, in: line) {
-                let tagName = (captureGroup(match, at: 1, in: line) ?? "").lowercased()
-                let afterOpen = String(line[(Range(match.range, in: line)?.upperBound ?? line.endIndex)...])
-                if let closeRange = afterOpen.range(of: "</\(tagName)>", options: [.caseInsensitive]) {
-                    let rem = String(afterOpen[closeRange.upperBound...]).trimmingCharacters(in: .whitespaces)
-                    if !rem.isEmpty { out.append(rem) }
-                } else { activeTag = tagName; innerFenceChar = nil; innerFenceLen = 0 }
-                continue
-            }
-            let upper = line.trimmingCharacters(in: .whitespaces).uppercased()
-            if upper == "</USER_REQUEST>" || upper == "</ADDITIONAL_METADATA>" { continue }
-            out.append(line)
-        }
-        return out.joined(separator: "\n").replacingOccurrences(of: #"\n{3,}"#, with: "\n\n", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
+        return ThreadAssistantReplyFallback.sanitize(text, streaming: streaming)
         #endif
     }
 
@@ -155,52 +99,13 @@ public enum ThreadRemoteReportsParser {
     }
 
     public static func previewText(for body: String, maxChars: Int = 160) -> String {
-        let plain = body.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n").map { raw -> String in
+        let plain = InlineMarkScanner.strip(body).replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n").map { raw -> String in
             var line = String(raw)
             if let r = markdownMarkerRegex { line = r.stringByReplacingMatches(in: line, range: NSRange(line.startIndex..., in: line), withTemplate: "") }
             if let r = markdownLinkRegex { line = r.stringByReplacingMatches(in: line, range: NSRange(line.startIndex..., in: line), withTemplate: "$1") }
             return line.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "__", with: "").replacingOccurrences(of: "`", with: "").trimmingCharacters(in: .whitespaces)
         }.filter { !$0.isEmpty }.joined(separator: " ")
         return plain.count <= maxChars ? plain : String(plain.prefix(maxChars - 1)).trimmingCharacters(in: .whitespaces) + "…"
-    }
-
-    static func stripLeakedRemoteReportsOutsideFences(_ text: String) -> String {
-        let lines = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-            .split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        var out: [String] = [], fenceChar: Character?, fenceLen = 0, insideRemote = false
-        for rawLine in lines {
-            var line = rawLine
-            if insideRemote {
-                if let close = line.range(of: "</remote_reports>", options: .caseInsensitive) {
-                    insideRemote = false
-                    let rem = String(line[close.upperBound...]).trimmingCharacters(in: .whitespaces)
-                    if !rem.isEmpty { out.append(rem) }
-                }
-                continue
-            }
-            if let activeFence = fenceChar {
-                out.append(line)
-                if let fence = matchFenceOpener(line), fence.first == activeFence, fence.count >= fenceLen,
-                   line.trimmingCharacters(in: .whitespaces).dropFirst(fence.count).trimmingCharacters(in: .whitespaces).isEmpty {
-                    fenceChar = nil; fenceLen = 0
-                }
-                continue
-            }
-            if let fence = matchFenceOpener(line) { fenceChar = fence.first; fenceLen = fence.count; out.append(line); continue }
-            if let strayRegex = strayRemoteReportsLineRegex, firstMatch(strayRegex, in: line) != nil { continue }
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.lowercased().hasPrefix("<remote_reports>") || trimmed.lowercased().hasPrefix("<remote_reports ") {
-                if let close = trimmed.range(of: "</remote_reports>", options: .caseInsensitive) {
-                    let rem = String(trimmed[close.upperBound...]).trimmingCharacters(in: .whitespaces)
-                    if !rem.isEmpty { out.append(rem) }
-                } else { insideRemote = true }
-                continue
-            }
-            let trimmedRight = line.replacingOccurrences(of: #"[ \t]*</remote_reports>[ \t]*$"#, with: "", options: [.regularExpression, .caseInsensitive])
-            if trimmedRight != line { line = trimmedRight; if line.trimmingCharacters(in: .whitespaces).isEmpty { continue } }
-            out.append(line)
-        }
-        return out.joined(separator: "\n").replacingOccurrences(of: #"\n{3,}"#, with: "\n\n", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     #if canImport(GoatClientCore)
@@ -286,10 +191,6 @@ public enum ThreadRemoteReportsParser {
     }
     #endif
 
-    private static func matchFenceOpener(_ line: String) -> String? {
-        guard let r = fenceOpenRegex, let m = firstMatch(r, in: line) else { return nil }
-        return captureGroup(m, at: 1, in: line)
-    }
     private static func firstMatch(_ regex: NSRegularExpression, in text: String) -> NSTextCheckingResult? {
         regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text))
     }
@@ -312,6 +213,8 @@ public struct ThreadInternalDeliveryPresentation: Sendable, Equatable {
     public let senderThreadID: String?, senderMachine: String?, summary: String, body: String
     /// Raw host status of a `.childWake` (`completed`, `failed`, `interrupted`, ...); nil for every other kind.
     public let childStatus: String?
+    /// The bot that wrote it. Set only when the host recorded the sending thread and the roster holds that thread's bot.
+    public internal(set) var senderBot: CrossThreadBot?
 
     public init(
         kind: ThreadInternalDeliveryKind, watchdogCode: String? = nil, senderLabel: String? = nil,
@@ -320,6 +223,20 @@ public struct ThreadInternalDeliveryPresentation: Sendable, Equatable {
         self.kind = kind; self.watchdogCode = watchdogCode; self.senderLabel = senderLabel
         self.senderThreadID = senderThreadID; self.senderMachine = senderMachine; self.summary = summary; self.body = body
         self.childStatus = childStatus
+    }
+
+    /// The rule of `classify_internal_delivery`: a note in the text that names another thread is the sender's own words, so
+    /// nothing it says about the sender counts.
+    func recorded(sender: String?, bot: CrossThreadBot?) -> ThreadInternalDeliveryPresentation {
+        guard let sender = CrossThreadText.trimmed(sender) else { return self }
+        let agrees = senderThreadID == nil || senderThreadID == sender
+        var delivery = ThreadInternalDeliveryPresentation(
+            kind: kind, watchdogCode: watchdogCode,
+            senderLabel: (agrees ? senderLabel : nil) ?? ThreadRemoteReportsParser.shortThreadIDLabel(sender),
+            senderThreadID: sender, senderMachine: agrees ? senderMachine : nil, summary: summary, body: body, childStatus: childStatus
+        )
+        delivery.senderBot = bot
+        return delivery
     }
 }
 
@@ -426,24 +343,35 @@ public enum ThreadInternalDeliveryClassifier {
         #endif
     }
 
-    public static func classify(message: ThreadMessageItem, locale: Locale = GoatL10n.activeLocale) -> ThreadInternalDeliveryPresentation? {
+    public static func classify(
+        message: ThreadMessageItem, locale: Locale = GoatL10n.activeLocale, senderBot: CrossThreadBot? = nil
+    ) -> ThreadInternalDeliveryPresentation? {
         // An agent-attributed input is never a person's message, whatever role it was projected with.
         if message.role == .user, message.inputAttribution == .agent, ThreadChildWakeParser.mayStartWithHeader(message.body) {
             return childWakePresentation(message.body)
         }
+        let sender = message.inputAttribution == .agent ? message.senderThreadID : nil
         guard message.role == .system,
-              let presentation = classify(rawText: message.body, isSystemRole: true, locale: locale) else { return nil }
+              let presentation = classify(
+                  rawText: message.body, isSystemRole: true, locale: locale, senderThreadID: sender, senderBot: senderBot
+              ) else { return nil }
         if message.inputAttribution == .agent, presentation.kind == .systemNotice {
-            return ThreadInternalDeliveryPresentation(
+            var delivery = ThreadInternalDeliveryPresentation(
                 kind: .crossThread, watchdogCode: presentation.watchdogCode, senderLabel: presentation.senderLabel,
                 senderThreadID: presentation.senderThreadID, senderMachine: presentation.senderMachine,
                 summary: presentation.summary, body: presentation.body
             )
+            delivery.senderBot = presentation.senderBot
+            return delivery
         }
         return presentation
     }
 
-    public static func classify(rawText: String, isSystemRole: Bool, locale: Locale = GoatL10n.activeLocale) -> ThreadInternalDeliveryPresentation? {
+    /// `senderThreadID` is the thread the host recorded as the sender and `senderBot` that thread's bot, looked up by the caller.
+    public static func classify(
+        rawText: String, isSystemRole: Bool, locale: Locale = GoatL10n.activeLocale,
+        senderThreadID: String? = nil, senderBot: CrossThreadBot? = nil
+    ) -> ThreadInternalDeliveryPresentation? {
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         // Before the Rust classifier, which reports the header as a generic cross-thread delivery and keeps it in the body.
@@ -452,7 +380,8 @@ public enum ThreadInternalDeliveryClassifier {
         #if canImport(GoatClientCore)
         let input = FfiInternalDeliveryInput(
             text: trimmed, messageId: nil, createdBy: isSystemRole ? "system" : nil,
-            senderThreadId: nil, creationSource: nil, scheduledTaskId: nil, hasGuest: false
+            senderThreadId: senderThreadID, creationSource: nil, scheduledTaskId: nil, hasGuest: false,
+            senderBotId: senderBot?.botID, senderBotName: senderBot?.name
         )
         guard let ffi = GoatClientCore.classifyInternalDelivery(input: input) else { return nil }
         if isSystemRole && ffi.kind == .runtimeNote {
@@ -490,7 +419,9 @@ public enum ThreadInternalDeliveryClassifier {
         case .decision:
             return ThreadInternalDeliveryPresentation(kind: .decision, senderLabel: ffi.senderLabel, senderThreadID: ffi.senderThreadId, senderMachine: ffi.senderMachine, summary: ffi.summary, body: ffi.body)
         case .crossThread:
-            return ThreadInternalDeliveryPresentation(kind: .crossThread, senderLabel: ffi.senderLabel, senderThreadID: ffi.senderThreadId, senderMachine: ffi.senderMachine, summary: ffi.summary, body: ffi.body)
+            var delivery = ThreadInternalDeliveryPresentation(kind: .crossThread, senderLabel: ffi.senderLabel, senderThreadID: ffi.senderThreadId, senderMachine: ffi.senderMachine, summary: ffi.summary, body: ffi.body)
+            delivery.senderBot = ffi.senderIsBot ? senderBot : nil
+            return delivery
         case .systemNotice, .automation:
             let kind: ThreadInternalDeliveryKind = (extractBotRouteSender(from: ffi.body) != nil) ? .crossThread : .systemNotice
             return ThreadInternalDeliveryPresentation(kind: kind, senderLabel: ffi.senderLabel, senderThreadID: ffi.senderThreadId, senderMachine: ffi.senderMachine, summary: ffi.summary, body: ffi.body)
@@ -519,8 +450,9 @@ public enum ThreadInternalDeliveryClassifier {
         if let regex = runtimeNoteRegex, firstMatch(regex, in: trimmed) != nil {
             return ThreadInternalDeliveryPresentation(kind: .runtimeNote, senderLabel: stripped.senderLabel, summary: stripped.summary, body: stripped.body)
         }
-        if matchesAny([agentSenderRegex, toolsSenderRegex, localParentRegex], in: afterRuntime) || trimmed.contains("<goat_skill") {
+        if senderThreadID != nil || matchesAny([agentSenderRegex, toolsSenderRegex, localParentRegex], in: afterRuntime) || trimmed.contains("<goat_skill") {
             return ThreadInternalDeliveryPresentation(kind: .crossThread, senderLabel: stripped.senderLabel, senderThreadID: stripped.senderThreadID, senderMachine: stripped.senderMachine, summary: stripped.summary, body: stripped.body)
+                .recorded(sender: senderThreadID, bot: senderBot)
         }
         guard isSystemRole else { return nil }
         if let botSender = extractBotRouteSender(from: stripped.body) {
@@ -566,7 +498,9 @@ public enum ThreadInternalDeliveryClassifier {
             }
             break
         }
-        let rawBody = remaining.isEmpty ? (runtimeNoteInner ?? text.trimmingCharacters(in: .whitespacesAndNewlines)) : remaining
+        // An attachment with no text: the note says who sent it and is not the message.
+        let whole = senderThreadID == nil ? text.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        let rawBody = remaining.isEmpty ? (runtimeNoteInner ?? whole) : remaining
         let cleanBody = ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(rawBody)
         let effectiveBody = cleanBody.isEmpty ? rawBody : cleanBody
         if let botSender = extractBotRouteSender(from: effectiveBody) { senderLabel = botSender }

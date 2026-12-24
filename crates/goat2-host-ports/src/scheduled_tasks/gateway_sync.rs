@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use goat2_host_gateway::gateway::{share_links, store, webhooks};
 
-use super::{ScheduledTaskService, TaskRecord, WebhookEndpointSync};
+use super::{ScheduledTaskService, TaskRecord, WebhookEndpointSync, WebhookPath};
 
 /// Install the sync on `service` and rehydrate every routine (host boot, `gateway::production`).
 pub fn install(
@@ -108,10 +108,29 @@ impl WebhookEndpointSync for GatewayRoutineSync {
                 .map(drop)
                 .map_err(|e| e.to_string());
         };
-        let (spec, secret) = routine_endpoint(task, new_secret)?;
+        let (spec, secret) = routine_endpoint(task, new_secret, (self.clock)())?;
         self.webhooks
             .sync_endpoint(spec, secret)
             .map_err(|e| e.to_string())
+    }
+
+    fn signing_secret(&self, task_id: &str) -> Option<webhooks::WebhookSecret> {
+        self.webhooks.signing_secret(task_id)
+    }
+
+    fn public_address(&self, task: &TaskRecord) -> Option<WebhookPath> {
+        let route = match self.db.public_route(&task.id) {
+            Ok(route) => route?,
+            Err(err) => {
+                tracing::warn!(task_id = %task.id, %err, "the routine's public address is unreadable");
+                return None;
+            }
+        };
+        let address = route.address();
+        Some(WebhookPath(match task.schedule.webhook_signature() {
+            Some(_) => address,
+            None => format!("{address}/{}", task.webhook_token.as_deref()?),
+        }))
     }
 
     fn enqueue(&self, delivery: &store::PendingWebhook) -> Result<(), String> {
@@ -132,6 +151,7 @@ impl WebhookEndpointSync for GatewayRoutineSync {
 fn routine_endpoint(
     task: &TaskRecord,
     new_secret: Option<&str>,
+    now_ms: u64,
 ) -> Result<
     (
         webhooks::WebhookEndpointSpec,
@@ -191,7 +211,7 @@ fn routine_endpoint(
         }
     };
     let mut config = endpoint.config;
-    config.held = !task.enabled;
+    config.held = !task.live_at(i64::try_from(now_ms).unwrap_or(i64::MAX));
     Ok((
         webhooks::WebhookEndpointSpec {
             config,

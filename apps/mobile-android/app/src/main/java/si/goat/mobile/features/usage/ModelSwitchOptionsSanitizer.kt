@@ -2,8 +2,10 @@ package si.goat.mobile.features.usage
 
 import org.json.JSONArray
 import org.json.JSONObject
+import si.goat.mobile.features.threads.ComposerModelTrait
 import si.goat.mobile.features.threads.ComposerOptionValue
 import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.features.threads.ComposerTraitChoice
 import java.util.Locale
 
 /** Wire option descriptor parsed from a provider model's `capabilities.optionDescriptors`. */
@@ -15,7 +17,17 @@ internal data class ModelOptionDescriptorSpec(
     val labelToWireValue: Map<String, String>,
     val wireValueToLabel: Map<String, String>,
     val defaultValue: String? = null,
-)
+    val label: String = "",
+    /** Choices that only change the prompt (Ultrathink). No control offers them, as in RN `selectableProviderOptionChoices`. */
+    val promptOnlyValues: Set<String> = emptySet(),
+) {
+    val isBoolean: Boolean get() = type.equals("boolean", ignoreCase = true)
+
+    fun labelOf(wireValue: String): String =
+        wireValueToLabel[wireValue.lowercase(Locale.US)] ?: ModelSwitchOptionsSanitizer.formatDisplayLabel(wireValue)
+
+    fun selectableValues(): List<String> = allowedValues.filterNot { it in promptOnlyValues }
+}
 
 /** Per-model option descriptor metadata for strict `change_thread.modelSelection.options` sanitization. */
 internal data class ModelDescriptorsRecord(
@@ -25,8 +37,8 @@ internal data class ModelDescriptorsRecord(
 ) {
     fun reasoningDescriptor(): ModelOptionDescriptorSpec? =
         descriptors.firstOrNull { d ->
-            d.role.equals("reasoning", ignoreCase = true) ||
-                d.id in ModelSwitchOptionsSanitizer.REASONING_WIRE_OPTION_IDS
+            // A boolean "thinking" is a switch of its own, not a list of levels.
+            !d.isBoolean && (d.role.equals("reasoning", ignoreCase = true) || d.id in ModelSwitchOptionsSanitizer.REASONING_WIRE_OPTION_IDS)
         }
 
     fun persistenceDescriptor(): ModelOptionDescriptorSpec? =
@@ -42,7 +54,22 @@ internal data class ModelDescriptorsRecord(
     fun descriptorById(id: String): ModelOptionDescriptorSpec? =
         descriptors.firstOrNull { it.id == id }
 
-    /** Canonical UI modes derived from `optionDescriptors` while keeping default interaction modes. */
+    /** Every option that neither the effort rail nor the Speed and Persistent controls set (RN `extraOptionDescriptors`). */
+    fun traits(): List<ComposerModelTrait> {
+        val reasoning = reasoningDescriptor()
+        val fast = fastDescriptor()
+        return descriptors.filter { it !== reasoning && it !== fast && it.id != "persistenceMode" }.mapNotNull { d ->
+            val label = d.label.ifEmpty { ModelSwitchOptionsSanitizer.formatDisplayLabel(d.id) }
+            if (d.isBoolean) return@mapNotNull ComposerModelTrait(d.id, label, default = ComposerOptionValue.Flag(d.defaultValue == "true"))
+            val choices = d.selectableValues().map { ComposerTraitChoice(it, d.labelOf(it)) }
+            if (choices.isEmpty()) null else ComposerModelTrait(d.id, label, choices, d.defaultValue?.let(ComposerOptionValue::Text))
+        }
+    }
+
+    /** The effort the model uses when none is chosen. */
+    fun defaultEffortLabel(): String? = reasoningDescriptor()?.let { d -> d.defaultValue?.takeIf { it in d.selectableValues() }?.let(d::labelOf) }
+
+    /** Speeds, then the ordinary mode. Plan is left out: the host refuses it, and the whole change with it. */
     fun uiModes(): List<String> {
         val out = LinkedHashSet<String>()
         val fast = fastDescriptor()
@@ -59,7 +86,6 @@ internal data class ModelDescriptorsRecord(
             }
         }
         out.add("Code")
-        out.add("Plan")
         if (persistenceDescriptor() != null) {
             out.add("Persistent")
         }
@@ -70,10 +96,7 @@ internal data class ModelDescriptorsRecord(
     fun uiEffortLabels(): List<String> {
         val reasoning = reasoningDescriptor()
         if (reasoning != null) {
-            return reasoning.allowedValues.map { wireVal ->
-                reasoning.wireValueToLabel[wireVal.lowercase(Locale.US)]
-                    ?: ModelSwitchOptionsSanitizer.formatDisplayLabel(wireVal)
-            }.filter { it.isNotEmpty() }
+            return reasoning.selectableValues().map(reasoning::labelOf).filter { it.isNotEmpty() }
         }
         if (hasExplicitDescriptors) return emptyList()
         return if (supportsReasoningLegacy) listOf("Low", "Medium", "High") else emptyList()
@@ -97,7 +120,11 @@ internal object ModelSwitchOptionsSanitizer {
         "thinkingLevel",
         "reasoning_effort",
         "thinking",
+        OPENCODE_REASONING_ID,
     )
+
+    /** OpenCode names its reasoning levels `variant` and gives them no role (crates/goat2-engine-opencode/src/v1/probe.rs). */
+    private const val OPENCODE_REASONING_ID = "variant"
 
     private val EFFORT_WIRE_ALIASES: Map<String, String> = mapOf(
         "minimal" to "minimal",
@@ -131,9 +158,7 @@ internal object ModelSwitchOptionsSanitizer {
                 if (id.isEmpty()) continue
                 val role = obj.optNonNull("role").trim()
                 val type = obj.optNonNull("type").trim().ifEmpty { "select" }
-                val defaultValue = obj.optNonNull("defaultValue").trim()
-                    .ifEmpty { obj.optNonNull("currentValue").trim() }
-                    .takeIf { it.isNotEmpty() }
+                var defaultValue = obj.optNonNull("defaultValue").trim().ifEmpty { obj.optNonNull("currentValue").trim() }
                 val allowedValues = ArrayList<String>()
                 val labelToWire = LinkedHashMap<String, String>()
                 val wireToLabel = LinkedHashMap<String, String>()
@@ -155,6 +180,7 @@ internal object ModelSwitchOptionsSanitizer {
                         }
                         if (wireVal.isEmpty()) continue
                         allowedValues.add(wireVal)
+                        if (defaultValue.isEmpty() && choiceObj?.optBoolean("isDefault", false) == true) defaultValue = wireVal
                         val wireLower = wireVal.lowercase(Locale.US)
                         val labelLower = displayLabel.lowercase(Locale.US)
                         labelToWire.putIfAbsent(wireLower, wireVal)
@@ -176,7 +202,10 @@ internal object ModelSwitchOptionsSanitizer {
                         allowedValues = allowedValues,
                         labelToWireValue = labelToWire,
                         wireValueToLabel = wireToLabel,
-                        defaultValue = defaultValue,
+                        defaultValue = defaultValue.takeIf { it.isNotEmpty() },
+                        label = obj.optNonNull("label").trim(),
+                        promptOnlyValues = obj.optJSONArray("promptInjectedValues")
+                            ?.let { values -> (0 until values.length()).mapTo(HashSet()) { values.optString(it) } }.orEmpty(),
                     ),
                 )
             }
@@ -266,10 +295,9 @@ internal object ModelSwitchOptionsSanitizer {
             val persistence = descriptorRecord.persistenceDescriptor()
             val fast = descriptorRecord.fastDescriptor()
 
-            // 1. Preserve valid non-reasoning existing option selections (e.g. fastMode, custom options).
+            // 1. Preserve valid non-reasoning existing option selections (e.g. fastMode, thinking, custom options).
             for ((optId, optVal) in existingOptions) {
                 if (reasoning != null && optId == reasoning.id) continue
-                if (optId in REASONING_WIRE_OPTION_IDS) continue
                 if (optId == "persistenceMode") continue
                 val desc = descriptorRecord.descriptorById(optId) ?: continue
                 sanitizeExistingOptionValue(desc, optVal)?.let { merged[desc.id] = it }
@@ -326,7 +354,11 @@ internal object ModelSwitchOptionsSanitizer {
             merged[optId] = optVal
         }
         val legacyReasoningAllowed = descriptorRecord == null || descriptorRecord.supportsReasoningLegacy
-        if (legacyReasoningAllowed && trimmedEffort.isNotEmpty()) {
+        // Without a catalog nobody can pick another level, so the one OpenCode has now stays as it is.
+        val openCodeLevel = existingOptions[OPENCODE_REASONING_ID]?.takeIf { descriptorRecord == null }
+        if (openCodeLevel != null) {
+            merged[OPENCODE_REASONING_ID] = openCodeLevel
+        } else if (legacyReasoningAllowed && trimmedEffort.isNotEmpty()) {
             if (trimmedEffort.equals("Persistent", ignoreCase = true)) {
                 merged["persistenceMode"] = ComposerOptionValue.Flag(true)
             } else {
@@ -391,7 +423,7 @@ internal object ModelSwitchOptionsSanitizer {
             val item = options.optJSONObject(i) ?: continue
             val id = item.optNonNull("id").trim()
             val matches = (reasoningDesc != null && id == reasoningDesc.id) || id in REASONING_WIRE_OPTION_IDS
-            if (!matches) continue
+            if (!matches || item.opt("value") is Boolean) continue
             val wireVal = item.optNonNull("value").trim()
             if (wireVal.isEmpty()) continue
             val mapped = reasoningDesc?.wireValueToLabel?.get(wireVal.lowercase(Locale.US))
@@ -420,7 +452,7 @@ internal object ModelSwitchOptionsSanitizer {
         EFFORT_WIRE_ALIASES[rawEffort.trim().lowercase(Locale.US)]
 
     internal fun formatDisplayLabel(wireVal: String): String {
-        val trimmed = wireVal.trim()
+        val trimmed = wireVal.trim().removePrefix("goat:")
         if (trimmed.isEmpty()) return ""
         return trimmed.replaceFirstChar { it.uppercaseChar() }
     }

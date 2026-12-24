@@ -1,5 +1,23 @@
 package si.goat.mobile.features.richcontent.media
 
+import si.goat.mobile.features.richcontent.rememberMessageLinkHandler
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import si.goat.mobile.designsystem.components.leaveAfterRendererLoss
+import si.goat.mobile.designsystem.l10n.appCopy
+import si.goat.mobile.designsystem.theme.GoatTheme
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -7,6 +25,7 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.media.ExifInterface
 import android.view.View
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -14,6 +33,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
@@ -162,8 +182,13 @@ internal fun LockedDownHtmlView(
         transparent = false,
         zoomControls = true,
         modifier = modifier,
+        onOpenLink = rememberMessageLinkHandler().let { links -> { url -> runCatching { links.openUri(url) } } },
     )
 }
+
+private val STATIC_PAGE_LINK = Regex("""^(?:https?://|mailto:)\S+$""", RegexOption.IGNORE_CASE)
+
+internal fun isStaticPageLink(url: String): Boolean = STATIC_PAGE_LINK.matches(url)
 
 private fun buildSvgWrapperHtml(svgXml: String): String =
     """<!DOCTYPE html>
@@ -186,9 +211,18 @@ private fun LockedDownStaticWebView(
     transparent: Boolean,
     zoomControls: Boolean,
     modifier: Modifier = Modifier,
+    /** Takes the web and mail links a person taps. The page itself never leaves this view. */
+    onOpenLink: ((String) -> Unit)? = null,
 ) {
+    val latestOnOpenLink by rememberUpdatedState(onOpenLink)
     val lifecycleOwner = LocalLifecycleOwner.current
     val webViewHolder = remember { arrayOfNulls<WebView>(1) }
+    // How often the system ended this page's renderer. The view outlives a change of [html] and keeps writing here, so the
+    // state stays the same object and starts again at 0 for a new page.
+    var losses by remember { mutableIntStateOf(0) }
+    // Only a lost view is replaced. A new page is loaded into the view that is there.
+    var generation by remember { mutableIntStateOf(0) }
+    LaunchedEffect(html) { losses = 0 }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -203,63 +237,101 @@ private fun LockedDownStaticWebView(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    AndroidView(
-        modifier = modifier,
-        factory = { context ->
-            WebView(context).apply {
-                if (transparent) {
-                    setBackgroundColor(Color.TRANSPARENT)
-                }
-                if (!zoomControls) {
-                    isClickable = false
-                    isFocusable = false
-                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                    setOnTouchListener { _, _ -> false }
-                }
-                settings.apply {
-                    javaScriptEnabled = false
-                    domStorageEnabled = false
-                    allowFileAccess = false
-                    allowContentAccess = false
-                    blockNetworkLoads = true
-                    blockNetworkImage = true
-                    cacheMode = WebSettings.LOAD_NO_CACHE
-                    setSupportZoom(zoomControls)
-                    builtInZoomControls = zoomControls
-                    displayZoomControls = false
-                }
-                webViewClient = object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(
-                        view: WebView?,
-                        request: WebResourceRequest?,
-                    ): Boolean = true
+    if (losses > MAX_PAGE_RECOVERIES) {
+        LostPageNotice(onReload = { losses = 0 }, modifier = modifier)
+        return
+    }
+    key(generation) {
+        AndroidView(
+            modifier = modifier,
+            factory = { context ->
+                WebView(context).apply {
+                    if (transparent) {
+                        setBackgroundColor(Color.TRANSPARENT)
+                    }
+                    if (!zoomControls) {
+                        isClickable = false
+                        isFocusable = false
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                        setOnTouchListener { _, _ -> false }
+                    }
+                    settings.apply {
+                        javaScriptEnabled = false
+                        domStorageEnabled = false
+                        allowFileAccess = false
+                        allowContentAccess = false
+                        blockNetworkLoads = true
+                        blockNetworkImage = true
+                        cacheMode = WebSettings.LOAD_NO_CACHE
+                        setSupportZoom(zoomControls)
+                        builtInZoomControls = zoomControls
+                        displayZoomControls = false
+                    }
+                    webViewClient = object : WebViewClient() {
+                        override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                            if (view != null && webViewHolder[0] === view) {
+                                webViewHolder[0] = null
+                                view.leaveAfterRendererLoss()
+                                losses++
+                                generation++
+                            }
+                            return true
+                        }
 
-                    override fun shouldInterceptRequest(
-                        view: WebView?,
-                        request: WebResourceRequest?,
-                    ): WebResourceResponse = WebResourceResponse(
-                        "text/plain",
-                        "utf-8",
-                        ByteArrayInputStream(ByteArray(0)),
-                    )
+                        override fun shouldOverrideUrlLoading(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                        ): Boolean {
+                            val url = request?.url?.toString().orEmpty()
+                            if (request?.hasGesture() == true && isStaticPageLink(url)) latestOnOpenLink?.invoke(url)
+                            return true
+                        }
+
+                        override fun shouldInterceptRequest(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                        ): WebResourceResponse? =
+                            // A data: address carries its own bytes; everything else is answered with nothing.
+                            if (request?.url?.scheme.equals("data", ignoreCase = true) && request?.isForMainFrame == false) null
+                            else WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                    }
+                    webViewHolder[0] = this
+                    if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                        runCatching { onPause() }
+                    }
                 }
-                webViewHolder[0] = this
-                if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-                    runCatching { onPause() }
+            },
+            update = { webView ->
+                if (webView.tag != html) {
+                    webView.tag = html
+                    webView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
                 }
-            }
-        },
-        update = { webView ->
-            if (webView.tag != html) {
-                webView.tag = html
-                webView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
-            }
-        },
-        onRelease = { webView ->
-            if (webViewHolder[0] === webView) webViewHolder[0] = null
-            runCatching { webView.onPause() }
-            webView.stopLoading()
-            webView.destroy()
-        },
-    )
+            },
+            onRelease = { webView ->
+                // A view that lost its renderer is already destroyed and no longer held.
+                if (webViewHolder[0] === webView) {
+                    webViewHolder[0] = null
+                    runCatching { webView.onPause() }
+                    webView.stopLoading()
+                    webView.destroy()
+                }
+            },
+        )
+    }
+}
+
+/** A page whose renderer keeps ending is not opened again by itself. */
+private const val MAX_PAGE_RECOVERIES = 2
+
+@Composable
+private fun LostPageNotice(onReload: () -> Unit, modifier: Modifier = Modifier) {
+    Box(modifier.clickable(role = Role.Button, onClick = onReload), contentAlignment = Alignment.Center) {
+        Text(
+            text = appCopy()("Preview unavailable. Tap to reload."),
+            style = MaterialTheme.typography.bodyMedium,
+            color = GoatTheme.colors.foregroundMuted,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(16.dp),
+        )
+    }
 }

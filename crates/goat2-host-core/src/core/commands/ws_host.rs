@@ -110,6 +110,11 @@ impl WsHost for Host {
     fn mcp_oauth_api(&self) -> Option<Arc<dyn goat2_host_ports::mcp_oauth::McpOAuthApi>> {
         Some(self.inner.mcp.oauth()?.clone())
     }
+    fn google_disconnect_api(
+        &self,
+    ) -> Option<Arc<dyn goat2_host_ports::google_disconnect::GoogleDisconnectApi>> {
+        Some(Arc::new(self.clone()))
+    }
     fn channel_oauth_callback_api(
         &self,
     ) -> Option<Arc<dyn goat2_host_ports::api::ChannelOAuthCallbackApi>> {
@@ -156,6 +161,9 @@ impl WsHost for Host {
     fn soft_delete_receipts(&self) -> Option<bool> {
         Some(Host::soft_delete_receipts_enabled(self))
     }
+    fn cloud_agents(&self) -> bool {
+        (self.inner.opts.cloud_runtime.as_ref()).is_some_and(|runtime| runtime.ready())
+    }
     fn bot_model_policy(&self) -> bool {
         crate::bot::model_policy::enabled(self)
     }
@@ -200,6 +208,9 @@ impl WsHost for Host {
             return Vec::new();
         }
         crate::bot::watchdog::work_rows(self, bot_id)
+    }
+    fn proactive_status(&self) -> Option<Arc<goat2_contracts::ProactiveStatusSnapshot>> {
+        self.bot_runtime().proactive_status(self)
     }
     fn serves_ssh_connect(&self) -> bool {
         true
@@ -436,6 +447,17 @@ impl WsHost for Host {
         result
     }
 
+    async fn sealed_secret_command(
+        &self,
+        sender: crate::api::SealedSender,
+        command: Command,
+    ) -> CommandReply {
+        if matches!(command, Command::RemoteVault { .. }) {
+            return Box::pin(remote_vault::from_connection(self, sender, command)).await;
+        }
+        Box::pin(secret_intake::from_connection(self, sender, command)).await
+    }
+
     async fn command_from_phone_connection(
         &self,
         conn_id: u64,
@@ -493,6 +515,10 @@ impl WsHost for Host {
 
     fn watch_providers(&self) -> tokio::sync::watch::Receiver<crate::providers::ProviderList> {
         self.providers_subscribe()
+    }
+
+    fn takes_sealed_answers(&self) -> bool {
+        self.secret_intake().is_some()
     }
 
     fn provider_handoff(&self) -> bool {
@@ -684,7 +710,7 @@ impl WsHost for Host {
                     .map(|m| u32::try_from(m).unwrap_or(u32::MAX)),
             },
             screen_relay_ready: self.inner.screen.screen_relay().serves()
-                && self.inner.screen.screen_relay().is_attached(),
+                && self.inner.screen.screen_relay().tabs_available(),
             provider_routes: self.inner.providers.routes(),
             git_text_generation: crate::git_text::ready(self),
             folders_not_responding: crate::core::folders_not_responding(),
@@ -819,6 +845,13 @@ impl WsHost for Host {
 
     fn fleet(&self) -> Option<Result<goat2_contracts::FleetSnapshot, String>> {
         self.fleet_snapshot()
+    }
+
+    fn offload_target_facts(
+        &self,
+        node_id: &str,
+    ) -> Option<goat2_host_service::offload_fleet::OffloadTargetFacts> {
+        self.offload_facts(node_id)
     }
 
     fn fleet_usage(&self) -> Option<Result<Vec<goat2_contracts::FleetMachineUsage>, String>> {
@@ -967,6 +1000,7 @@ impl WsHost for Host {
                     log_category: None,
                     rescan_strays: false,
                     rescan_storage: false,
+                    probe_wsl: false,
                 },
             )
             .await;

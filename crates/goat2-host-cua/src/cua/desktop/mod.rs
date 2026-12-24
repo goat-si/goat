@@ -33,11 +33,13 @@ mod observe_privacy_tests;
 pub mod observe_read;
 #[cfg(test)]
 mod observe_tests;
-pub mod selected_rows;
 pub mod selection_extras;
 pub mod sheets;
+pub mod shot_delivery;
+pub mod silent_freeze;
 pub mod snapshot_delta;
 pub mod stale_targets;
+pub mod state_badges;
 pub mod target_points;
 pub mod tree_effect;
 pub mod tree_state;

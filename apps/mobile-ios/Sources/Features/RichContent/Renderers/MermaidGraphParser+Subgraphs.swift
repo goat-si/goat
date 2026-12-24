@@ -212,7 +212,11 @@ extension MermaidGraphParser {
                             label: label.isEmpty ? id : label,
                             shape: delimiter.shape
                         )
-                        return ParsedNodeToken(node: node, isExplicitDeclaration: true)
+                        // `[/text/]` and its kin are slanted boxes, which the native canvas does not have.
+                        let slants: Set<Character> = ["/", "\\"]
+                        let isSlanted = delimiter.open == "[" && rawLabel.count > 1
+                            && slants.contains(rawLabel.first ?? " ") && slants.contains(rawLabel.last ?? " ")
+                        return ParsedNodeToken(node: node, isExplicitDeclaration: true, hasKnownShape: !isSlanted)
                     }
                 }
             }

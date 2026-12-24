@@ -20,6 +20,59 @@ pub fn allowed(meta: &tracing::Metadata<'_>) -> bool {
     !transport || *meta.level() <= tracing::Level::WARN
 }
 
+/// The warnings openraft writes for each failed heartbeat and each failed replication call, by the
+/// module they come from. A machine that is off gives one of each every few seconds, for days.
+const RAFT_CALL_WARNINGS: [(&str, &str); 3] = [
+    (
+        "openraft::core::heartbeat::worker",
+        "failed to send a heartbeat: ",
+    ),
+    ("openraft::replication", "ReplicationCore recv RPCError: "),
+    (
+        "openraft::engine::handler::replication_handler",
+        "update progress error: ",
+    ),
+];
+
+/// Leaves [RAFT_CALL_WARNINGS] out of every output: the control plane's transport reports a peer
+/// that does not answer once, then every five minutes. They stay when GOAT2_LOG asks for debug
+/// lines. Errors and all other openraft warnings pass.
+///
+/// This looks at each event. A metadata filter like [allowed] cannot tell these warnings from the
+/// others of the same module.
+struct RaftCallWarnings {
+    show: bool,
+}
+
+impl<S: tracing::Subscriber> Layer<S> for RaftCallWarnings {
+    fn event_enabled(
+        &self,
+        event: &tracing::Event<'_>,
+        _: tracing_subscriber::layer::Context<'_, S>,
+    ) -> bool {
+        struct Finds<'a>(&'a str, bool);
+        impl tracing::field::Visit for Finds<'_> {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "message" {
+                    self.1 = format!("{value:?}").contains(self.0);
+                }
+            }
+        }
+        let meta = event.metadata();
+        if self.show || *meta.level() != tracing::Level::WARN {
+            return true;
+        }
+        let known = RAFT_CALL_WARNINGS
+            .iter()
+            .find(|(target, _)| *target == meta.target());
+        known.is_none_or(|(_, text)| {
+            let mut finds = Finds(text, false);
+            event.record(&mut finds);
+            !finds.1
+        })
+    }
+}
+
 /// The subscriber main installs: GOAT2_LOG's filter (default warn) and [allowed].
 pub fn subscriber<W>(
     filter: EnvFilter,
@@ -43,6 +96,11 @@ pub fn subscriber_with_host_log<W>(
 where
     W: for<'w> MakeWriter<'w> + Send + Sync + 'static,
 {
+    let raft_calls = RaftCallWarnings {
+        show: filter
+            .max_level_hint()
+            .is_none_or(|level| level >= tracing::Level::DEBUG),
+    };
     let fmt_layer = tracing_subscriber::fmt::layer()
         .with_writer(writer)
         .with_ansi(ansi)
@@ -53,6 +111,7 @@ where
     });
     tracing_subscriber::registry()
         .with(filter)
+        .with(raft_calls)
         .with(fmt_layer)
         .with(host_layer)
 }
@@ -102,6 +161,37 @@ mod tests {
             "host trace kept",
         ] {
             assert!(written.contains(kept), "{written}");
+        }
+    }
+
+    /// openraft's line per failed call is left out of both logs. Its errors and its other warnings
+    /// stay, and so does everything when GOAT2_LOG asks for debug lines.
+    #[test]
+    fn a_failed_raft_call_is_logged_only_for_debugging() {
+        for (filter, shown) in [("warn", 2), ("info", 2), ("warn,openraft=debug", 5)] {
+            let dir = tempfile::tempdir().unwrap();
+            let host_log = crate::diagnostics::HostLogWriter::open(dir.path()).unwrap();
+            let buffer = Buffer::default();
+            let writer = buffer.clone();
+            let subscriber = super::subscriber_with_host_log(
+                tracing_subscriber::EnvFilter::new(filter),
+                move || writer.clone(),
+                false,
+                Some(host_log.clone()),
+            );
+            tracing::subscriber::with_default(subscriber, || {
+                let failed = "Unreachable node: off";
+                tracing::warn!(target: "openraft::core::heartbeat::worker", "HeartbeatWorker(id=1, target=2) failed to send a heartbeat: {failed}");
+                tracing::warn!(target: "openraft::replication", "ReplicationCore recv RPCError: {failed}, when:(x)");
+                tracing::warn!(target: "openraft::engine::handler::replication_handler", "update progress error: {failed}");
+                tracing::warn!(target: "openraft::engine::handler::replication_handler", "target node 2 not found in progress tracker");
+                tracing::error!(target: "openraft::replication", "ReplicationCore recv RPCError: kept");
+            });
+            let written = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+            assert_eq!(written.lines().count(), shown, "{filter}: {written}");
+            assert!(written.contains("not found in progress"), "{written}");
+            assert!(written.contains("RPCError: kept"), "{written}");
+            assert_eq!(host_log.recent(10, None, None).len(), shown, "{filter}");
         }
     }
 

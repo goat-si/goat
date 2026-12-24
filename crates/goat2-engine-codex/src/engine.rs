@@ -152,6 +152,7 @@ mod events;
 mod factory;
 mod fork;
 mod prewarm;
+mod remove;
 mod session;
 mod skill_scope;
 mod start;
@@ -264,7 +265,7 @@ enum Internal {
     /// The session's account/rateLimits/read, sent at `generation`; None when it failed.
     UsageRead {
         generation: u64,
-        read: Option<crate::usage::RateLimitsRead>,
+        read: Option<Box<crate::usage::RateLimitsRead>>,
     },
     /// The session's route read ([read_usage]); None when it failed or was unreadable.
     UsageRoute {

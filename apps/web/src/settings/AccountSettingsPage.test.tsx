@@ -210,7 +210,7 @@ describe("AccountSettingsPage states and interactions", () => {
     const { container, rerender } = mountAccount({
       session: { status: "signed_in", profile: makeProfile() },
       linkedMachinesCount: 2,
-      onlineMachinesCount: 1,
+      onlineMachinesCount: 2,
       linkedDevicesCount: 1,
       onSignOut,
     });
@@ -230,7 +230,7 @@ describe("AccountSettingsPage states and interactions", () => {
     expect(container.querySelector("[data-account-entitlements]")?.textContent).toContain("Remote sync");
     expect(container.querySelector("[data-account-entitlements]")?.textContent).toContain("Mobile pairing");
     expect(container.querySelector("[data-account-machines-count]")?.textContent).toContain("Linked machines · 2");
-    expect(container.textContent).toContain("1 online right now");
+    expect(container.textContent).toContain("2 online right now");
     expect(container.querySelector("[data-account-phones-count]")?.textContent).toContain("Paired devices · 1");
 
     // Avatar image sets referrerPolicy="no-referrer" and falls back to initials circle on load error.

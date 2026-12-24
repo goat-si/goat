@@ -194,13 +194,16 @@ pub enum TerminalEvent {
         epoch: u64,
         start: u64,
         end: u64,
+        /// This attach's event number: each output and the end count up by one, from 1.
+        seq: u64,
         data: Arc<Vec<u8>>,
     },
     /// The terminal's grid changed: output before `at` was written under the old grid.
     Resized(GridChange),
     /// The attach ended: the core's reason (`exited`, `killed`, ...), `core_disconnected`, or
     /// `not_owned` when the terminal lost GOAT's labels.
-    Exited { reason: Value },
+    /// `seq` is the attach's last event number: no output follows it.
+    Exited { reason: Value, seq: u64 },
     /// After `Exited` with `signaled`: the core started the kept terminal's new shell; subscribe again.
     Restarted,
     /// The core finished the terminal (herdr-core `finished` event, also for a kept terminal whose
@@ -243,6 +246,9 @@ pub struct TerminalRead {
     /// The cursor came from another attach (the host reattached after a disconnect or restart):
     /// drop what you show and draw `read` from scratch.
     pub reset: bool,
+    /// The newest output event of the attach at this read, 0 before any. The end of the attach has
+    /// a higher number.
+    pub seq: u64,
     pub read: HistoryRead,
 }
 
@@ -305,6 +311,10 @@ struct AttachedState {
     leads: Option<bool>,
     /// How often size or leadership changed in this attach ([`GridChange::seq`]).
     size_seq: u64,
+    /// The last event number given out ([Self::take_seq]).
+    last_seq: u64,
+    /// The number of the newest output event.
+    output_seq: u64,
     /// Resize writes still queued, in the writer's order (registered and enqueued under
     /// `Attached::resize_order`): id, grid, and whether nothing can drop it unwritten (no guard).
     /// Each entry leaves when its frame is written or dropped (see `resize`).
@@ -312,6 +322,24 @@ struct AttachedState {
     next_queued: u64,
     /// Viewers and the idle timer ([suspend]).
     suspend: SuspendState,
+}
+
+impl AttachedState {
+    /// The next event number of this attach.
+    fn take_seq(&mut self) -> u64 {
+        self.last_seq += 1;
+        self.last_seq
+    }
+
+    /// Ends the attach unless it already ended; the number of its end. No output is numbered after
+    /// it, because the pump checks `exited` under this lock.
+    fn end(&mut self, reason: &Value) -> u64 {
+        if self.exited.is_none() {
+            self.exited = Some(reason.clone());
+            self.take_seq();
+        }
+        self.last_seq
+    }
 }
 
 struct Attached {
@@ -376,6 +404,7 @@ impl Attached {
         let read = TerminalRead {
             epoch: state.epoch,
             reset,
+            seq: state.output_seq,
             read: state.history.read(position, max_bytes, finished),
         };
         if woke {
@@ -463,17 +492,16 @@ impl Registry {
         if let Some(attached) = self.attached.remove(address) {
             attached.revoked.store(true, Ordering::Release);
             let reason = json!({"reason": "not_owned"});
-            {
+            let seq = {
                 let mut state = attached
                     .state
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if state.exited.is_none() {
-                    state.exited = Some(reason.clone());
-                }
+                let seq = state.end(&reason);
                 attached.ended_arm(&mut state);
-            }
-            let _ = attached.events.send(TerminalEvent::Exited { reason });
+                seq
+            };
+            let _ = attached.events.send(TerminalEvent::Exited { reason, seq });
             let (client, channel) = (attached.client.clone(), attached.channel);
             tokio::spawn(async move {
                 let _ = client.send_frame(channel, frame::CLOSE, &[]).await;

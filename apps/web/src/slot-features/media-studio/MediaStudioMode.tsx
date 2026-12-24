@@ -31,6 +31,7 @@ import { useMediaStudioController } from "./useMediaStudioController.ts";
 import { uploadMediaInputViaApi } from "../../media-gen/api.ts";
 import { visibleInterval } from "../../lib/visibleInterval.ts";
 import "../../media-gen/media-studio.css";
+import { EmptyState } from "../../components/ui/empty.tsx";
 
 const loadPainter = () => import("./MediaMaskPainter.tsx").then((m) => m.MediaMaskPainter);
 // Opened on demand from the Providers button, so it stays out of the studio's first chunk (manifest chunkGzipMax).
@@ -220,10 +221,9 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
 
   const renderStateNotice = (icon: ReactNode, title: string, sub: string, actionLabel: string, onAction: () => void, alert = false) => (
     <div className="ms-empty" role={alert ? "alert" : undefined} data-goat-view-enter="">
-      <span className="ms-empty-mark">{icon}</span>
-      <p className="ms-empty-title">{title}</p>
-      <p className="ms-empty-sub">{sub}</p>
-      <button type="button" className="ms-pill" onClick={onAction}>{actionLabel}</button>
+      <EmptyState icon={icon} title={title} description={sub}>
+        <button type="button" className="ms-pill" onClick={onAction}>{actionLabel}</button>
+      </EmptyState>
     </div>
   );
 

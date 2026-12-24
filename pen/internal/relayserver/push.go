@@ -31,6 +31,8 @@ import (
 // refuses (503) instead. The dedupe table lives in memory, so a notify signed before the service
 // started is refused (startMs fence); with a store, every accepted register/unregister is fsynced
 // to a journal before it is answered, so ownership and tombstones survive a crash.
+//
+// An account_deleted revocation erases every registration of that account, in memory and on disk (push_erase.go).
 
 // Push defaults.
 const (
@@ -152,7 +154,7 @@ type PushStats struct {
 	Coalesced    int64
 	Duplicate    int64
 	RateLimited  int64
-	Dropped      int64 // delivery queue full
+	Dropped      int64 // delivery queue full, or the registration was gone before its turn
 	HostLimited  int64 // notify requests refused 429
 	SaveFailures int64
 }
@@ -182,6 +184,7 @@ type pushTomb struct {
 
 type pushJob struct {
 	key    pushKey
+	dev    *pushDevice // the registration it was queued for
 	target PushTarget
 	msg    PushMessage
 }
@@ -259,6 +262,11 @@ type PushService struct {
 	hosts     map[string]*pushBucket
 	seen      map[[16]byte]time.Time
 	seenOrder [][16]byte
+
+	// erasures counts account erases; eraseUnsaved is set while the store's files may still hold an erased account's
+	// registrations. Both change under journalMu (push_erase.go).
+	erasures     atomic.Uint64
+	eraseUnsaved atomic.Bool
 
 	jobs     chan pushJob
 	stop     chan struct{}
@@ -340,6 +348,9 @@ func NewPushService(c PushConfig) (*PushService, error) {
 	}
 	p.ctx, p.cancel = context.WithCancel(context.Background())
 	if c.StorePath != "" {
+		if err := p.removeStaleSnapshots(); err != nil {
+			return nil, fmt.Errorf("relayserver: push store %s: %w", c.StorePath, err)
+		}
 		if err := p.load(); err != nil {
 			return nil, err
 		}
@@ -447,12 +458,14 @@ var (
 	errPushNotFound    = errors.New("device not registered")
 	errPushClosed      = errors.New("push service closed")
 	errPushStore       = errors.New("push store write failed")
+	errPushErased      = errors.New("an account was erased since the entitlement check")
 )
 
 type pushRegistration struct {
 	account, device, platform, env, token string
 	owner                                 string
 	tsMs                                  int64
+	erasures                              uint64 // PushService.erasures before the entitlement was checked
 }
 
 // register adds or refreshes a registration; it returns the registration time.
@@ -461,6 +474,9 @@ func (p *PushService) register(r pushRegistration) (int64, error) {
 	k := pushKey{r.account, r.device}
 	p.journalMu.Lock()
 	defer p.journalMu.Unlock()
+	if p.erasures.Load() != r.erasures {
+		return 0, errPushErased
+	}
 
 	p.mu.Lock()
 	if p.closed {
@@ -705,6 +721,10 @@ type pushNotify struct {
 	badge                          *int
 	threadID, botID, environmentID string
 	host                           string // raw signing key, for the per-host limit
+	// A sealed notify has one envelope per device, and nothing above but account, event, ttl and a clear's badge.
+	isSealed bool
+	sealed   []PushSealedEnvelope
+	withheld []string
 }
 
 var (
@@ -786,9 +806,29 @@ func (p *PushService) message(n pushNotify) PushMessage {
 
 // notify rings the doorbell for n.account's devices.
 func (p *PushService) notify(n pushNotify) (PushNotifyResult, error) {
+	res, _, err := p.notifyRoster(n)
+	return res, err
+}
+
+// notifyRoster is notify, with the roster of a sealed one.
+func (p *PushService) notifyRoster(n pushNotify) (PushNotifyResult, pushRoster, error) {
 	var res PushNotifyResult
+	var roster pushRoster
 	now := p.now()
-	msg := p.message(n)
+	byDevice := make(map[string]PushMessage, len(n.sealed))
+	for _, e := range n.sealed {
+		byDevice[e.DeviceID] = sealedMessage(n, e)
+	}
+	plain := PushMessage{}
+	if !n.isSealed {
+		plain = p.message(n)
+	}
+	msg := func(device string) PushMessage {
+		if n.isSealed {
+			return byDevice[device]
+		}
+		return plain
+	}
 
 	p.seenIOMu.Lock()
 	defer p.seenIOMu.Unlock()
@@ -796,15 +836,22 @@ func (p *PushService) notify(n pushNotify) (PushNotifyResult, error) {
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
-		return res, errPushClosed
+		return res, roster, errPushClosed
 	}
 	if !takeKeyed(p.hosts, n.host, now, p.c.HostRate, p.c.HostBurst, maxPushHostBuckets) {
 		p.mu.Unlock()
 		p.hostLimited.Add(1)
-		return res, errPushHostLimited
+		return res, roster, errPushHostLimited
 	}
 	var devs []*pushDevice
-	if n.targets == nil {
+	if n.isSealed {
+		roster = p.rosterLocked(n)
+		for _, e := range n.sealed {
+			if d := p.byAccount[n.account][e.DeviceID]; d != nil {
+				devs = append(devs, d)
+			}
+		}
+	} else if n.targets == nil {
 		for _, d := range p.byAccount[n.account] {
 			devs = append(devs, d)
 		}
@@ -827,7 +874,7 @@ func (p *PushService) notify(n pushNotify) (PushNotifyResult, error) {
 	}
 	if len(p.seen)+fresh > p.c.DedupeEntries {
 		p.mu.Unlock()
-		return PushNotifyResult{}, errPushBusy
+		return PushNotifyResult{}, roster, errPushBusy
 	}
 	// Plan every device first, make the new dedupe entries durable with one write, then act: an
 	// acknowledged event stays a duplicate after a crash or restart, whatever its timestamp.
@@ -876,7 +923,7 @@ func (p *PushService) notify(n pushNotify) (PushNotifyResult, error) {
 			keys[i] = st.key
 		}
 		if err := p.appendSeenIOLocked(keys, now.Add(pushDedupeTTL)); err != nil {
-			return PushNotifyResult{}, err
+			return PushNotifyResult{}, roster, err
 		}
 	}
 
@@ -889,7 +936,7 @@ func (p *PushService) notify(n pushNotify) (PushNotifyResult, error) {
 			continue
 		}
 		if st.coalesce {
-			m := msg
+			m := msg(d.key.device)
 			d.pending = &m
 			if d.timer == nil {
 				d.timer = p.armFlushLocked(d, d.coalesceUntil.Sub(now))
@@ -898,7 +945,7 @@ func (p *PushService) notify(n pushNotify) (PushNotifyResult, error) {
 			p.coalesced.Add(1)
 			continue
 		}
-		if !p.enqueueLocked(d, msg) {
+		if !p.enqueueLocked(d, msg(d.key.device)) {
 			res.Unavailable++
 			continue
 		}
@@ -915,11 +962,11 @@ func (p *PushService) notify(n pushNotify) (PushNotifyResult, error) {
 			p.saveFailures.Add(1)
 		}
 	}
-	return res, nil
+	return res, roster, nil
 }
 
 func (p *PushService) enqueueLocked(d *pushDevice, m PushMessage) bool {
-	j := pushJob{key: d.key, target: PushTarget{Platform: d.platform, Environment: d.env, Token: d.token}, msg: m}
+	j := pushJob{key: d.key, dev: d, target: PushTarget{Platform: d.platform, Environment: d.env, Token: d.token}, msg: m}
 	select {
 	case p.jobs <- j:
 		return true
@@ -975,6 +1022,14 @@ func (p *PushService) deliver(j pushJob) {
 		p.disabled.Add(1)
 		return
 	}
+	// Queued, then unregistered or erased: the phone no longer asked for it.
+	p.mu.Lock()
+	registered := p.devices[j.key] == j.dev
+	p.mu.Unlock()
+	if !registered {
+		p.dropped.Add(1)
+		return
+	}
 	ctx, cancel := context.WithTimeout(p.ctx, p.c.SendTimeout)
 	out, _ := prov.Send(ctx, j.target, j.msg)
 	cancel()
@@ -1010,6 +1065,7 @@ func (p *PushService) background() {
 		}
 		p.sweepSeenLocked(now)
 		p.mu.Unlock()
+		p.retryErase()
 		if p.c.Log != nil && now.Sub(lastLog) >= time.Minute {
 			st := p.Stats()
 			if st != last {
@@ -1112,20 +1168,23 @@ func (p *PushService) closeFiles() {
 	p.seenIOMu.Unlock()
 }
 
-// appendJournalIOLocked makes e durable before the caller applies and acknowledges it. Without a
+// appendJournalIOLocked makes entries durable with one write before the caller applies and acknowledges them. Without a
 // store it does nothing; on a write failure the change must not be applied (errPushStore, 503).
-func (p *PushService) appendJournalIOLocked(e pushJournalEntry) error {
+func (p *PushService) appendJournalIOLocked(entries ...pushJournalEntry) error {
 	if p.c.StorePath == "" {
 		return nil
 	}
 	if p.journalBroken || p.journal == nil {
 		return errPushStore
 	}
-	b, err := json.Marshal(e)
-	if err != nil {
-		return errPushStore
+	var b []byte
+	for _, e := range entries {
+		line, err := json.Marshal(e)
+		if err != nil {
+			return errPushStore
+		}
+		b = append(append(b, line...), '\n')
 	}
-	b = append(b, '\n')
 	if _, err := p.journal.WriteAt(b, p.journalSize); err != nil {
 		p.rollbackJournalIOLocked()
 		return errPushStore
@@ -1135,7 +1194,7 @@ func (p *PushService) appendJournalIOLocked(e pushJournalEntry) error {
 		return errPushStore
 	}
 	p.journalSize += int64(len(b))
-	p.journaled++
+	p.journaled += len(entries)
 	return nil
 }
 
@@ -1223,6 +1282,7 @@ func (p *PushService) compactStoreIOLocked() error {
 		}
 	}
 	p.journaled = 0
+	p.eraseUnsaved.Store(false)
 	return nil
 }
 

@@ -16,6 +16,7 @@ fn sample_item(cause_key: &str) -> ProactiveBriefingItem {
         project_id: None,
         draft_id: None,
         why_surfaced: "CI failure on open PR".into(),
+        watch: None,
     }
 }
 
@@ -268,4 +269,80 @@ fn a_legacy_proactive_store_is_converted_by_upkeep_and_keeps_its_rows() {
     let audit = store.list_audit(10).expect("list");
     assert_eq!(audit.len(), 1);
     assert_eq!(audit[0].detail, "kept");
+}
+
+/// Hundreds of reads and writes share one connection, and a firing already looked up costs no query.
+#[test]
+fn proactive_store_reuses_one_connection_and_caches_firings() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = ProactiveStore::open(dir.path()).expect("open");
+    for n in 0..200 {
+        assert!(
+            !store
+                .has_firing_id("morning:goat:2026-12-22")
+                .expect("read")
+        );
+        store
+            .record_completed_firing(&format!("sweep:{n}"), ProactiveAuditOutcome::NothingToDo, n)
+            .expect("write");
+    }
+    store
+        .record_completed_firing(
+            "morning:goat:2026-12-22",
+            ProactiveAuditOutcome::Surfaced,
+            1,
+        )
+        .expect("write");
+    assert!(
+        store
+            .has_firing_id("morning:goat:2026-12-22")
+            .expect("read")
+    );
+    assert!(
+        store
+            .has_firing_id("sweep:0")
+            .expect("evicted from the cache, read from disk")
+    );
+    assert_eq!(store.connections_opened(), 1);
+}
+
+/// Channel changes and runs each keep their own newest 200 rows.
+#[test]
+fn audit_rows_of_runs_and_of_channel_changes_are_pruned_apart() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = ProactiveStore::open(dir.path()).expect("open");
+    let count = |channels: bool| -> (i64, String) {
+        store
+            .connect()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*), MIN(printf('%05d', created_at_ms)) FROM proactive_audit_log
+                 WHERE (sources_json = ?1) = ?2",
+                params![CHANNEL_CHANGE, channels],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+    };
+    for n in 0..210 {
+        store
+            .record_channel_changes("goat", &["Muted".into()], n)
+            .unwrap();
+    }
+    assert_eq!(count(true), (200, "00010".into()));
+    for n in 1_000..1_230 {
+        store
+            .record_audit(
+                "goat",
+                ProactiveBriefingKind::ContextualNudge,
+                ProactiveTriggerKind::Schedule,
+                ProactiveAuditOutcome::NothingToDo,
+                0,
+                &[],
+                "check",
+                n,
+            )
+            .unwrap();
+    }
+    assert_eq!(count(false), (200, "01030".into()));
+    assert_eq!(count(true), (200, "00010".into()));
 }

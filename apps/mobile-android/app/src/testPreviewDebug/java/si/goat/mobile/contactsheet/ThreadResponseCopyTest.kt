@@ -32,6 +32,7 @@ class ThreadResponseCopyTest {
         try {
             val ui = ComposeWindowDriver()
             ui.settle()
+            ui.click("Threads")
             ui.click("M3-B Android 4-screen interactive MVP")
             val client = activity.activeCoreClient as PreviewGoatCoreClient
             val snapshot = client.observeThread("thread-m3b").value!!

@@ -1,10 +1,11 @@
-//! Tightly scoped 12-route paired-phone device-preview sub-router (`P0-13`, Build 19 `P0-C7`).
+//! Tightly scoped 13-route paired-phone device-preview sub-router (`P0-13`, Build 19 `P0-C7`).
 //!
-//! Proxies ONLY the 12 mobile-safe device-preview routes (9 original HTTP routes +
-//! `POST /api/device/input`, `GET /api/device-hub/vendor/serve-emu/ws`, `GET /ws/device-stream`)
+//! Proxies ONLY the 13 mobile-safe device-preview routes (9 original HTTP routes +
+//! `POST /api/device/input`, `POST /api/device/close` limited to one thread and one local device
+//! (phone_device_preview_close.rs), `GET /api/device-hub/vendor/serve-emu/ws`, `GET /ws/device-stream`)
 //! to this running host's verified loopback HTTP/WS server (`127.0.0.1:<port>` with internal
 //! `ui_token` Bearer auth) or fenced `WsHost::command(DeviceSettings::PhoneInput)`. Desktop-only
-//! routes (`/api/device/{configure,open,close,erase,detail,events,pause,resume,adb/*,android/*}`,
+//! routes (`/api/device/{configure,open,erase,detail,events,pause,resume,adb/*,android/*}`,
 //! `/api/device/physical-ios/{agent-token,input-ticket,{udid}/{stream.hevc,input,control-mode,...}}`,
 //! `/api/device-hub/ticket`, `/api/device-hub/vendor/serve-sim/helper/ws`, `/api/device-hub/{*other}`)
 //! are never mounted here and stay 404.
@@ -41,6 +42,8 @@ use crate::account_http::read_bounded_body;
 use crate::api::WsHost;
 use crate::ws::phone::{PhoneAddr, PhoneAuth, PhoneDeliveryClient, live_host_bound_port};
 
+#[path = "phone_device_preview_close.rs"]
+mod close;
 #[path = "phone_device_preview_input.rs"]
 mod input;
 #[path = "phone_device_preview_ws_codec.rs"]
@@ -77,7 +80,7 @@ fn build_loopback_client() -> reqwest::Client {
         .unwrap_or_else(|_| reqwest::Client::new())
 }
 
-/// Builds the tightly scoped 12-route paired-phone device-preview sub-router.
+/// Builds the tightly scoped 13-route paired-phone device-preview sub-router.
 pub(super) fn router(
     host: Arc<dyn WsHost>,
     auth: PhoneAuth,
@@ -99,6 +102,7 @@ pub(super) fn router(
         .route("/api/device/list", post(post_list))
         .route("/api/device/action", post(post_action))
         .route("/api/device/input", post(input::post_input))
+        .route("/api/device/close", post(close::post_close))
         .route("/api/device/shutdown", post(post_shutdown))
         .route("/ws/device-stream", get(ws_proxy::get_device_stream))
         .route(

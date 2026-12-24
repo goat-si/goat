@@ -43,6 +43,39 @@ fn socket_follows_hc_rules() {
     );
 }
 
+/// An agent can write herdr-core's config.toml. A socket it names elsewhere would give it a shell outside the fence.
+#[test]
+fn the_config_file_cannot_move_the_socket_out_of_its_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let config = home.join(".config/herdr-core/config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let runtime = home.join("run");
+    let env = MapEnv([("XDG_RUNTIME_DIR", runtime.display().to_string())].into());
+    let socket_for = |socket: &Path| {
+        std::fs::write(&config, format!("socket = '{}'\n", socket.display())).unwrap();
+        core_socket_for(&env, home, u32::MAX, false)
+    };
+    let usual = runtime.join("herdr-core/default.sock");
+    let state = home.join(".local/state/herdr-core");
+    for allowed in [
+        runtime.join("herdr-core/mine.sock"),
+        state.join("work/work.sock"),
+    ] {
+        assert_eq!(socket_for(&allowed), allowed);
+    }
+    for refused in [
+        home.join("mine.sock"),
+        "/tmp/x/hc.sock".into(),
+        "herdr-core/mine.sock".into(),
+        state.clone(),
+        state.join("../../../mine.sock"),
+        home.join(".local/state/herdr-core-2/mine.sock"),
+    ] {
+        assert_eq!(socket_for(&refused), usual, "{refused:?}");
+    }
+}
+
 #[test]
 fn config_socket_reads_only_the_top_level_key() {
     assert_eq!(

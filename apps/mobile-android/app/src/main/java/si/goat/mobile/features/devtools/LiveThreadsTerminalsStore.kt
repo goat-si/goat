@@ -16,6 +16,8 @@ import si.goat.mobile.core.ffi.UniFFINativeClientBridge
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
+import si.goat.mobile.features.devtools.terminal.TerminalClosures
+import si.goat.mobile.features.devtools.terminal.TerminalKey
 import si.goat.mobile.features.threads.ThreadsTerminalClient
 import si.goat.mobile.features.threads.ThreadsTerminalSummary
 
@@ -57,7 +59,17 @@ internal class LiveThreadsTerminalsStore(
     override val threadsTerminals: StateFlow<List<ThreadsTerminalSummary>> = _terminals.asStateFlow()
 
     private fun key(envId: String, sessionId: String): String = "$envId::$sessionId"
-    private fun publishLocked() { _terminals.value = terminalsByKey.values.toList() }
+    private val closures: TerminalClosures get() = runtime.frames.terminalState.closures
+    private fun publishLocked() {
+        _terminals.value = terminalsByKey.values.filterNot { closures.isHidden(TerminalKey(it.environmentId, it.sessionId)) }
+    }
+
+    /** Shows the rows again after a close began or was given up. */
+    fun refreshClosures() = synchronized(lock) { publishLocked() }
+
+    /** The thread a listed terminal belongs to, also for one that was never opened here. */
+    fun threadOf(environmentId: String, sessionId: String): String? =
+        synchronized(lock) { terminalsByKey[key(environmentId, sessionId)]?.threadId?.ifBlank { null } }
 
     // ---- R-17B/T1 Binary PTY Negotiation, Decode & Input Dispatch ----
 
@@ -118,7 +130,7 @@ internal class LiveThreadsTerminalsStore(
     private fun deliverDecodedOutput(environmentId: String, frame: RustTerminalBinaryOutputFrame) {
         runtime.frames.terminalState.handleTerminalOutput(
             environmentId,
-            JSONObject().put("type", "terminal_output").put("terminalId", frame.terminalId)
+            JSONObject().put("type", "terminal_output").put("subId", frame.subId).put("terminalId", frame.terminalId)
                 .put("data", frame.data.toString(Charsets.UTF_8)).put("reset", frame.reset).put("gap", frame.gap)
                 .put("cursor", JSONObject().put("epoch", frame.epoch).put("position", frame.position)),
         )
@@ -181,6 +193,7 @@ internal class LiveThreadsTerminalsStore(
     fun recordOpened(environmentId: String, rawThreadId: String, item: TerminalSessionItem) {
         val envId = item.environmentId.ifBlank { environmentId }.ifBlank { runtime.activeEnvironmentId.orEmpty() }
         if (envId.isBlank() || item.sessionId.isBlank()) return
+        closures.reopened(TerminalKey(envId, item.sessionId))
         synchronized(lock) {
             terminalsByKey[key(envId, item.sessionId)] = ThreadsTerminalSummary(
                 item.sessionId, envId, item.threadId.ifBlank { rawThreadId }, item.metadata.title.ifBlank { "Shell" },
@@ -199,7 +212,8 @@ internal class LiveThreadsTerminalsStore(
         }
     }
 
-    fun recordListedForThread(environmentId: String, rawThreadId: String, sessions: List<TerminalSessionItem>) {
+    /** [askedAt] is the [TerminalClosures.now] of the moment the list was asked for. */
+    fun recordListedForThread(environmentId: String, rawThreadId: String, sessions: List<TerminalSessionItem>, askedAt: Long = closures.now()) {
         val envId = environmentId.ifBlank { runtime.activeEnvironmentId.orEmpty() }.ifBlank { return }
         replaceThreadSummariesLocked(
             envId, rawThreadId,
@@ -207,10 +221,17 @@ internal class LiveThreadsTerminalsStore(
                 ThreadsTerminalSummary(it.sessionId, envId, it.threadId.ifBlank { rawThreadId }, it.metadata.title.ifBlank { "Shell" }, it.cwd.ifBlank { "~" }, it.status, hasRunningSubprocess = it.status == TerminalStatus.RUNNING)
             },
             preserveExistingMeta = true,
+            askedAt = askedAt,
         )
     }
 
-    fun handleInboundTerminalFrame(environmentId: String, root: JSONObject) {
+    /** [transportEnvironmentId] carried the frame; the terminal can be on a computer behind it. */
+    fun handleInboundTerminalFrame(transportEnvironmentId: String, root: JSONObject) {
+        val environmentId = root.optNonNullString("terminalId")?.let { terminalId ->
+            (runtime.frames.terminalState.routes.ownerOf(transportEnvironmentId, terminalId, root) ?: return).environmentId
+        } ?: transportEnvironmentId
+        val named = root.optNonNullString("terminalId") ?: root.optJSONObject("terminal")?.let { it.optNonNullString("terminalId") ?: it.optNonNullString("id") }
+        if (named != null && closures.isClosed(TerminalKey(environmentId, named))) return
         when (root.optNonNullString("type")) {
             "terminal_status" -> {
                 val parsed = parseSummaryObject(environmentId, root, statusFrame = true) ?: return
@@ -243,7 +264,9 @@ internal class LiveThreadsTerminalsStore(
                 lastSnapshotPushAtMsByEnv[environmentId] = runtime.clockMs()
                 synchronized(lock) {
                     terminalsByKey.entries.removeAll { it.value.environmentId == environmentId }
-                    for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { parseSummaryObject(environmentId, it) }?.let { terminalsByKey[key(environmentId, it.sessionId)] = it }
+                    for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { parseSummaryObject(environmentId, it) }
+                        ?.takeUnless { closures.isClosed(TerminalKey(environmentId, it.sessionId)) }
+                        ?.let { terminalsByKey[key(environmentId, it.sessionId)] = it }
                     publishLocked()
                 }
             }
@@ -277,26 +300,28 @@ internal class LiveThreadsTerminalsStore(
             val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(envId)
             if (transportEnv.isNullOrBlank()) continue
             val params = JSONObject().put("threadId", rawTid).apply { machineRef?.let { put("machine", it) } }
+            val askedAt = closures.now()
             val res = runtime.performCanonicalRpc(transportEnv, LiveGoatCoreClientDevSurfaces.METHOD_TERMINAL_LIST, params, "crq-${UUID.randomUUID()}")
-            if (res is CoreValueResult.Success) recordListedJsonForThread(envId, rawTid, res.value)
+            if (res is CoreValueResult.Success) recordListedJsonForThread(envId, rawTid, res.value, askedAt)
             if (markColdStartScanned) coldStartScannedEnvs.add(envId)
         }
     }
 
-    private fun recordListedJsonForThread(envId: String, rawThreadId: String, rawJson: String) {
+    private fun recordListedJsonForThread(envId: String, rawThreadId: String, rawJson: String, askedAt: Long) {
         val root = runCatching { JSONObject(rawJson) }.getOrNull()
         val arr = root?.optJSONArray("terminals") ?: root?.optJSONArray("sessions")
-        if (arr == null) { recordListedForThread(envId, rawThreadId, LiveGoatCoreClientDevParsers.parseTerminalSnapshot(rawJson).sessions); return }
+        if (arr == null) { recordListedForThread(envId, rawThreadId, LiveGoatCoreClientDevParsers.parseTerminalSnapshot(rawJson).sessions, askedAt); return }
         val parsed = buildList(arr.length()) {
             for (i in 0 until arr.length()) {
                 val item = arr.optJSONObject(i)?.let { parseSummaryObject(envId, it) } ?: continue
                 add(if (item.threadId.isBlank()) item.copy(threadId = rawThreadId) else item)
             }
         }
-        replaceThreadSummariesLocked(envId, rawThreadId, parsed, preserveExistingMeta = false)
+        replaceThreadSummariesLocked(envId, rawThreadId, parsed, preserveExistingMeta = false, askedAt = askedAt)
     }
 
-    private fun replaceThreadSummariesLocked(envId: String, rawThreadId: String, incoming: List<ThreadsTerminalSummary>, preserveExistingMeta: Boolean) {
+    private fun replaceThreadSummariesLocked(envId: String, rawThreadId: String, listed: List<ThreadsTerminalSummary>, preserveExistingMeta: Boolean, askedAt: Long) {
+        val incoming = listed.filterNot { closures.outdates(TerminalKey(it.environmentId, it.sessionId), askedAt) }
         val incomingIds = incoming.mapTo(HashSet()) { it.sessionId }
         synchronized(lock) {
             terminalsByKey.entries.removeAll { (_, cur) ->
@@ -326,6 +351,7 @@ internal class LiveThreadsTerminalsStore(
         synchronized(lock) {
             for (live in liveSummaries) {
                 if (live.environmentId.isBlank() || live.sessionId.isBlank()) continue
+                if (closures.isClosed(TerminalKey(live.environmentId, live.sessionId))) continue
                 val k = key(live.environmentId, live.sessionId); val prev = terminalsByKey[k]
                 terminalsByKey[k] = if (prev != null) prev.copy(
                     status = live.status, needsYou = prev.needsYou || live.needsYou,

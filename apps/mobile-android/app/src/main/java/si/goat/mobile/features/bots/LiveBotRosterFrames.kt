@@ -4,6 +4,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.models.BotRunStatus
 import si.goat.mobile.core.models.BotSummary
@@ -12,6 +13,7 @@ import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.HostStatusRecord
 import si.goat.mobile.core.rpc.PoolOwnerRecord
 import si.goat.mobile.features.bots.pool.BotHostStatusStore
+import si.goat.mobile.features.bots.editor.BotTools
 
 internal data class LiveBotChatTabRecord(
     val tabId: String,
@@ -39,7 +41,25 @@ internal data class LiveBotProfile(
     val runtimeMode: String? = null,
     val finalConfirm: Boolean? = null,
     val defaultWorkMachineId: String? = null,
+    /** The fast reply settings as sent; null when the bot has none, or when a relaying computer left them out. */
+    val fastRouting: JSONObject? = null,
+    /** The backup models exactly as sent, options and consent included. The computer leaves an empty list and a false flag out. */
+    val approvedFallbacks: JSONArray = JSONArray(),
+    val excludeSharedMemory: Boolean = false,
+    val tools: BotTools = BotTools(),
+    /** The cache settings as sent. Null for a bot that has none. */
+    val cachePolicy: JSONObject? = null,
 )
+
+/** The threads of a bot's own chats, closed ones too, and [open], which counts before the profile arrives. */
+internal fun LiveBotProfile?.chatThreadIds(open: String?): Set<String> = buildSet {
+    open?.let(::add)
+    this@chatThreadIds?.session?.takeIf { it.isNotBlank() }?.let { add(LiveGoatBotFullSupport.stripRawThreadId(it)) }
+    this@chatThreadIds?.chatTabs?.forEach { add(LiveGoatBotFullSupport.stripRawThreadId(it.threadId)) }
+}
+
+private fun LiveBotProfile.chatThreadIdsWhere(open: Boolean): List<String> =
+    chatTabs.filter { it.closedAt.isNullOrBlank() == open }.map { LiveGoatBotFullSupport.stripRawThreadId(it.threadId) }
 
 internal fun parseBotModelSelectionJson(raw: String?): ParsedBotModelSelection? =
     LiveGoatBotModelSelection.parseModelSelectionWithDescriptors(raw, descriptors = null)
@@ -93,6 +113,11 @@ internal fun parseLiveBotProfile(row: JSONObject): LiveBotProfile? {
         runtimeMode = row.string("runtimeMode"),
         finalConfirm = row.optBoolean("finalConfirm", false),
         defaultWorkMachineId = row.string("defaultWorkMachineId"),
+        fastRouting = row.optJSONObject("fastRouting"),
+        approvedFallbacks = row.optJSONArray("approvedFallbacks") ?: JSONArray(),
+        excludeSharedMemory = row.optBoolean("excludeSharedMemory", false),
+        tools = BotTools.of(row.optJSONObject("tools")),
+        cachePolicy = row.optJSONObject("cachePolicy"),
     )
 }
 
@@ -413,6 +438,8 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
                     defaultModelId = parsedModel?.modelId,
                     defaultProviderInstanceId = parsedModel?.instanceId,
                     defaultReasoningEffort = parsedModel?.reasoningEffort.orEmpty(),
+                    chatThreadIds = profile.chatThreadIdsWhere(open = true),
+                    closedChatThreadIds = profile.chatThreadIdsWhere(open = false),
                 )
             }
 
@@ -618,31 +645,11 @@ internal data class RustDerivedBotFace(
     val isGoat: Boolean,
 )
 
-/**
- * Canonical bridge to Rust `mobile_ui_contracts_ffi::derive_bot_face` (`LANE-RS-8`).
- * Routes production Android calls through UniFFI `Goat_client_coreKt.deriveBotFace` and
- * falls back to an exact FNV-1a UTF-16 port only when native `.so` is absent in pure JVM tests.
- */
+/** One named bot color of the shared palette. */
+internal data class BotPaletteColor(val id: String, val label: String, val hex: String)
+
+/** The faces and colors of bots, as the shared core resolves them (mobile_ui_contracts_ffi.rs). */
 internal object BotFaceContractBridge {
-    private val SHAPES = arrayOf(
-        "round", "squircle", "bean", "pebble", "hex", "tri", "cloud", "flower",
-        "drop", "diamond", "shield", "tall", "cat", "star", "clover", "ghost",
-    )
-
-    private val COLORS = arrayOf(
-        "zinc" to "#18181B",
-        "slate" to "#5F6672",
-        "stone" to "#8C8279",
-        "clay" to "#B4644A",
-        "ember" to "#E9782F",
-        "wheat" to "#D6A23F",
-        "moss" to "#5C9A57",
-        "glacier" to "#3E9DA0",
-        "goat" to "#1B4ED8",
-        "dusk" to "#7259D6",
-        "heather" to "#BE5A97",
-    )
-
     @Volatile
     private var runtimeOverride: ((String) -> RustDerivedBotFace)? = null
 
@@ -654,57 +661,11 @@ internal object BotFaceContractBridge {
         runtimeOverride = null
     }
 
-    fun deriveBotFace(botId: String): RustDerivedBotFace {
-        runtimeOverride?.let { return it(botId) }
-        DirectCoreUtilityUniFfi.deriveBotFace(botId)?.let { return it }
-        return deriveBotFaceFallback(botId)
-    }
+    fun deriveBotFace(botId: String): RustDerivedBotFace = runtimeOverride?.invoke(botId) ?: DirectCoreUtilityUniFfi.deriveBotFace(botId)
 
-    internal fun isExplicitHexColor(raw: String?): String? {
-        val trimmed = raw?.trim().orEmpty()
-        if (trimmed.length != 7 || trimmed[0] != '#') return null
-        for (i in 1..6) {
-            val c = trimmed[i]
-            val hex = (c in '0'..'9') || (c in 'a'..'f') || (c in 'A'..'F')
-            if (!hex) return null
-        }
-        return trimmed
-    }
+    /** Every named color, in the order a picker shows them. */
+    val palette: List<BotPaletteColor> by lazy(DirectCoreUtilityUniFfi::botColorPalette)
 
-    private fun deriveBotFaceFallback(botId: String): RustDerivedBotFace {
-        var hash: UInt = 2_166_136_261u
-        for (i in botId.indices) {
-            hash = (hash xor botId[i].code.toUInt()) * 16_777_619u
-        }
-        val shapeCount = SHAPES.size.toUInt()
-        val colorCount = COLORS.size.toUInt()
-        val shapeIndex = (hash % shapeCount).toInt()
-        val paletteIndex = ((hash / shapeCount) % colorCount).toInt()
-        val shape = SHAPES.getOrElse(shapeIndex) { "squircle" }
-        val (paletteId, accentHex) = COLORS.getOrElse(paletteIndex) { "zinc" to "#18181B" }
-        val lum = relativeLuminanceHex(accentHex)
-        val contrastBlack = (lum + 0.05) / 0.05
-        val contrastWhite = 1.05 / (lum + 0.05)
-        val fgHex = if (contrastBlack >= contrastWhite) "#000000" else "#FFFFFF"
-        return RustDerivedBotFace(
-            shape = shape,
-            shapeIndex = shapeIndex,
-            paletteId = paletteId,
-            paletteIndex = paletteIndex,
-            accentHex = accentHex,
-            accentForegroundHex = fgHex,
-            isGoat = false,
-        )
-    }
-
-    private fun relativeLuminanceHex(hex: String): Double {
-        val rgb = hex.removePrefix("#").toIntOrNull(16) ?: return 0.0
-        fun lin(c: Int): Double {
-            val s = c / 255.0
-            return if (s <= 0.04045) s / 12.92 else Math.pow((s + 0.055) / 1.055, 2.4)
-        }
-        return 0.2126 * lin((rgb ushr 16) and 0xFF) +
-            0.7152 * lin((rgb ushr 8) and 0xFF) +
-            0.0722 * lin(rgb and 0xFF)
-    }
+    /** The hex of a saved color, which is a palette name or a hex. Null when none was saved or it cannot be read. */
+    internal fun isExplicitHexColor(raw: String?): String? = DirectCoreUtilityUniFfi.botColorHex(raw)
 }

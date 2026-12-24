@@ -568,6 +568,7 @@ mod tests {
             max_payload_bytes: 65_536,
             rate_limit_per_minute: 10,
             held: false,
+            url_secret_required: false,
         }
     }
 

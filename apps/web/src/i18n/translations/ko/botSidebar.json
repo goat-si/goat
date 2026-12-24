@@ -58,6 +58,7 @@
   "botSidebar.pinnedLabel": "고정한 봇",
   "botSidebar.pinnedShowLess": "접기",
   "botSidebar.pinnedShowMore": "{count}개 더 보기",
+  "botSidebar.proactiveUnread": "새 프로액티브 소식",
   "botSidebar.returnDismiss": "닫기",
   "botSidebar.returnTo": "{name}(으)로 돌아가기",
   "botSidebar.returnToLabel": "{name} 채팅으로 돌아가기",

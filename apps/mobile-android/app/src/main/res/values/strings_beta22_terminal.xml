@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Terminal: new terminal picker, reconnect buffer, read-only phones -->
+    <string name="b22_terminal_new">New terminal</string>
+    <string name="b22_terminal_search_machines">Search machines</string>
+    <string name="b22_terminal_recent">Recent</string>
+    <string name="b22_terminal_machine">Machine</string>
+    <string name="b22_terminal_all_machines">All machines</string>
+    <string name="b22_terminal_no_match">No machines match “%1$s”.</string>
+    <string name="b22_terminal_machine_a11y">%1$s, %2$s</string>
+    <string name="b22_terminal_online">Online</string>
+    <string name="b22_terminal_offline">Offline</string>
+    <string name="b22_terminal_no_access">No terminal access</string>
+    <string name="b22_terminal_start_thread_first">Start a thread on this machine first</string>
+    <string name="b22_terminal_folder_on">Folder on %1$s</string>
+    <string name="b22_terminal_folder_path">Folder path</string>
+    <string name="b22_terminal_folder_hint">Or type a folder, e.g. ~/code/app</string>
+    <string name="b22_terminal_summary">%1$s · %2$s</string>
+    <string name="b22_terminal_open">Open terminal</string>
+    <string name="b22_terminal_opening">Opening terminal…</string>
+    <string name="b22_terminal_block_no_machines">Pair a machine to open terminals on it.</string>
+    <string name="b22_terminal_block_none_online">No machine is online.</string>
+    <string name="b22_terminal_block_offline">%1$s is offline.</string>
+    <string name="b22_terminal_block_no_access">This phone may not use terminals on %1$s.</string>
+    <string name="b22_terminal_block_needs_thread">No folders on %1$s yet. Start a thread there first.</string>
+    <string name="b22_terminal_block_bad_folder">Type a full folder path, starting with / or ~.</string>
+    <string name="b22_terminal_reconnecting_queued">Reconnecting… (%1$d queued)</string>
+    <string name="b22_terminal_queue_full">Too much is waiting for the reconnect. The last input was not kept.</string>
+    <string name="b22_terminal_read_only">View only. This phone may not type in this machine’s terminals.</string>
+    <string name="b22_terminal_no_read_title">No terminal access</string>
+    <string name="b22_terminal_no_read_detail">This phone was paired without permission to see terminals on this machine.</string>
+    <string name="b22_terminal_queue_dropped">This may be a new shell, so what you typed while reconnecting was not sent.</string>
+    <string name="b22_terminal_open_failed">Could not open a terminal. Try again.</string>
+</resources>

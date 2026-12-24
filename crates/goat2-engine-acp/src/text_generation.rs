@@ -68,26 +68,24 @@ impl Drop for Scratch {
 
 /// Ensures dropping/cancelling the `generate_text` future synchronously kills the ACP agent's
 /// process group if graceful shutdown has not completed yet.
-struct KillOnDrop(Option<AcpSession>);
+struct KillOnDrop {
+    session: AcpSession,
+    armed: bool,
+}
 
 impl KillOnDrop {
     fn new(session: AcpSession) -> Self {
-        Self(Some(session))
-    }
-
-    fn session(&self) -> &AcpSession {
-        self.0.as_ref().expect("session still active")
-    }
-
-    fn take(&mut self) -> Option<AcpSession> {
-        self.0.take()
+        Self {
+            session,
+            armed: true,
+        }
     }
 }
 
 impl Drop for KillOnDrop {
     fn drop(&mut self) {
-        if let Some(session) = self.0.take() {
-            session.kill_now();
+        if self.armed {
+            self.session.kill_now();
         }
     }
 }
@@ -293,14 +291,14 @@ async fn run(
         .await
         .map_err(|err| classify_start_error(err, label))?;
 
-    let mut guard = KillOnDrop::new(started.session);
+    let guard = KillOnDrop::new(started.session);
     let mut events = started.events;
 
     let prompt_with_schema = format_prompt_with_schema(&request.prompt, &request.output_schema);
     let prompt_text = factory.flavor().text_generation_prompt(prompt_with_schema);
 
     let turn_result = guard
-        .session()
+        .session
         .start_turn(
             vec![EngineInput {
                 authored_text: None,
@@ -326,7 +324,7 @@ async fn run(
         goat2_engine_api::TurnStartResult::Declined { .. }
         | goat2_engine_api::TurnStartResult::RefusedUnowned { .. }
         | goat2_engine_api::TurnStartResult::Unknown { .. } => {
-            teardown(&mut guard).await;
+            teardown(guard).await;
             drop(scratch);
             return Err(EngineError::Transport(format!(
                 "{label} text generation failed to start."
@@ -408,7 +406,7 @@ async fn run(
         }
     }
 
-    teardown(&mut guard).await;
+    teardown(guard).await;
     drop(scratch);
 
     if let Some(err) = outcome_error {
@@ -451,14 +449,12 @@ async fn run(
     )))
 }
 
-async fn teardown(guard: &mut KillOnDrop) {
-    if let Some(session) = guard.0.as_ref() {
-        // Keep `KillOnDrop` armed across `delete_session` and `shutdown` so cancellation or
-        // timeout during teardown still kills the live ACP process group on drop.
-        let _ = session.delete_session(DELETE_SESSION_TIMEOUT).await;
-        session.shutdown().await;
-    }
-    let _ = guard.take();
+async fn teardown(mut guard: KillOnDrop) {
+    // Keep `KillOnDrop` armed across `delete_session` and `shutdown` so cancellation or
+    // timeout during teardown still kills the live ACP process group on drop.
+    let _ = guard.session.delete_session(DELETE_SESSION_TIMEOUT).await;
+    guard.session.shutdown().await;
+    guard.armed = false;
 }
 
 fn classify_start_error(err: EngineError, label: &'static str) -> EngineError {

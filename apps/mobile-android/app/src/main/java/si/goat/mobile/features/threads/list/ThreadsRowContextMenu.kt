@@ -18,11 +18,14 @@ import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Drafts
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.FolderOff
 import androidx.compose.material.icons.outlined.MarkEmailUnread
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.StopCircle
+import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.VerticalAlignTop
 import androidx.compose.material3.DropdownMenu
@@ -39,11 +42,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 internal fun ThreadRowActionIcon.toImageVector(): ImageVector = when (this) {
     ThreadRowActionIcon.CHECK -> Icons.Outlined.Check
@@ -67,7 +72,13 @@ internal fun ThreadRowActionIcon.toImageVector(): ImageVector = when (this) {
     ThreadRowActionIcon.FORK -> Icons.AutoMirrored.Outlined.CallSplit
     ThreadRowActionIcon.MOVE_UNDER -> Icons.Outlined.AccountTree
     ThreadRowActionIcon.MOVE_TO_TOP -> Icons.Outlined.VerticalAlignTop
+    ThreadRowActionIcon.GROUP -> Icons.Outlined.Folder
+    ThreadRowActionIcon.REMOVE_FROM_GROUP -> Icons.Outlined.FolderOff
+    ThreadRowActionIcon.ARRANGE -> Icons.Outlined.SwapVert
 }
+
+@Composable
+private fun ThreadRowMenuEntry.label(): String = titleRes?.let { stringResource(it, title) } ?: if (titleIsName) title else appCopy()(title)
 
 /**
  * Material 3 long-press context menu with drill-in submenus matching RN `ThreadRowMenu`
@@ -81,6 +92,7 @@ internal fun ThreadRowContextMenu(
     onAction: (ThreadRowAction) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tr = appCopy()
     if (entries.isEmpty()) return
     val colors = GoatTheme.colors
     var activeSubmenu by remember { mutableStateOf<ThreadRowMenuEntry?>(null) }
@@ -104,7 +116,7 @@ internal fun ThreadRowContextMenu(
             DropdownMenuItem(
                 text = {
                     Text(
-                        text = submenu.title,
+                        text = submenu.label(),
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.foreground,
                         maxLines = 1,
@@ -114,7 +126,7 @@ internal fun ThreadRowContextMenu(
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                        contentDescription = "Back",
+                        contentDescription = tr("Back"),
                         tint = colors.foregroundMuted,
                         modifier = Modifier.size(18.dp),
                     )
@@ -162,6 +174,7 @@ internal fun ThreadSnoozeDropdownMenu(
     onAction: (ThreadRowAction) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tr = appCopy()
     if (entries.isEmpty()) return
     val colors = GoatTheme.colors
     DropdownMenu(
@@ -174,7 +187,7 @@ internal fun ThreadSnoozeDropdownMenu(
         DropdownMenuItem(
             text = {
                 Text(
-                    text = "Snooze until",
+                    text = tr("Snooze until"),
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.foregroundMuted,
                 )
@@ -200,6 +213,7 @@ private fun ThreadRowMenuEntryItem(
     entry: ThreadRowMenuEntry,
     onClick: () -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val titleColor = when {
         entry.disabled -> colors.foregroundTertiary
@@ -215,7 +229,7 @@ private fun ThreadRowMenuEntryItem(
         text = {
             Column {
                 Text(
-                    text = entry.title,
+                    text = entry.label(),
                     style = MaterialTheme.typography.bodyMedium,
                     color = titleColor,
                     maxLines = 1,
@@ -223,7 +237,7 @@ private fun ThreadRowMenuEntryItem(
                 )
                 if (!entry.subtitle.isNullOrBlank()) {
                     Text(
-                        text = entry.subtitle,
+                        text = tr.phrase(entry.subtitle),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                         maxLines = 1,
@@ -257,7 +271,7 @@ private fun ThreadRowMenuEntryItem(
                 {
                     Icon(
                         imageVector = Icons.Outlined.Check,
-                        contentDescription = "Selected",
+                        contentDescription = tr("Selected"),
                         tint = colors.foreground,
                         modifier = Modifier.size(18.dp),
                     )

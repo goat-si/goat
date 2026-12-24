@@ -1,0 +1,769 @@
+{
+  "_comment": "Inline :mark[text]{rank tone} vectors for the native apps. The iOS copy (apps/mobile-ios/Tests/Fixtures) and the Android copy (apps/mobile-android/app/src/test/resources) must be equal. strip is the Markdown for Copy, shown the text on screen, null where the other parser rules decide.",
+  "vectors": [
+    {
+      "name": "rank and tone",
+      "input": "Result: :mark[ship it]{rank=1 tone=good}.",
+      "strip": "Result: ship it.",
+      "shown": "Result: ship it.",
+      "marks": [
+        {
+          "text": "ship it",
+          "rank": 1,
+          "tone": "good"
+        }
+      ]
+    },
+    {
+      "name": "no attributes",
+      "input": "a :mark[b] c",
+      "strip": "a b c",
+      "shown": "a b c",
+      "marks": [
+        {
+          "text": "b",
+          "rank": 2,
+          "tone": "neutral"
+        }
+      ]
+    },
+    {
+      "name": "empty attributes",
+      "input": "a :mark[b]{} c",
+      "strip": "a b c",
+      "shown": "a b c",
+      "marks": [
+        {
+          "text": "b",
+          "rank": 2,
+          "tone": "neutral"
+        }
+      ]
+    },
+    {
+      "name": "any order and quotes",
+      "input": ":mark[x]{tone='warn' rank=\"3\"}",
+      "strip": "x",
+      "shown": "x",
+      "marks": [
+        {
+          "text": "x",
+          "rank": 3,
+          "tone": "warn"
+        }
+      ]
+    },
+    {
+      "name": "commas between attributes",
+      "input": ":mark[x]{rank=1, tone=danger}",
+      "strip": "x",
+      "shown": "x",
+      "marks": [
+        {
+          "text": "x",
+          "rank": 1,
+          "tone": "danger"
+        }
+      ]
+    },
+    {
+      "name": "unknown keys",
+      "input": ":mark[x]{size=9 rank=1 note=\"a b\" tone=warn}",
+      "strip": "x",
+      "shown": "x",
+      "marks": [
+        {
+          "text": "x",
+          "rank": 1,
+          "tone": "warn"
+        }
+      ]
+    },
+    {
+      "name": "invalid values",
+      "input": ":mark[x]{rank=7 tone=purple}",
+      "strip": "x",
+      "shown": "x",
+      "marks": [
+        {
+          "text": "x",
+          "rank": 2,
+          "tone": "neutral"
+        }
+      ]
+    },
+    {
+      "name": "braces that are not attributes",
+      "input": ":mark[x]{plain words}",
+      "strip": "x{plain words}",
+      "shown": "x{plain words}",
+      "marks": [
+        {
+          "text": "x",
+          "rank": 2,
+          "tone": "neutral"
+        }
+      ]
+    },
+    {
+      "name": "korean without spaces",
+      "input": "결과는:mark[배포 완료]{rank=1 tone=good}입니다",
+      "strip": "결과는배포 완료입니다",
+      "shown": "결과는배포 완료입니다",
+      "marks": [
+        {
+          "text": "배포 완료",
+          "rank": 1,
+          "tone": "good"
+        }
+      ]
+    },
+    {
+      "name": "japanese and chinese",
+      "input": "結論:mark[問題なし]{tone=good}、:mark[请注意]{tone=warn}",
+      "strip": "結論問題なし、请注意",
+      "shown": "結論問題なし、请注意",
+      "marks": [
+        {
+          "text": "問題なし",
+          "rank": 2,
+          "tone": "good"
+        },
+        {
+          "text": "请注意",
+          "rank": 2,
+          "tone": "warn"
+        }
+      ]
+    },
+    {
+      "name": "emoji and joiners",
+      "input": ":mark[👩‍👩‍👧 é]{rank=3} ok",
+      "strip": "👩‍👩‍👧 é ok",
+      "shown": "👩‍👩‍👧 é ok",
+      "marks": [
+        {
+          "text": "👩‍👩‍👧 é",
+          "rank": 3,
+          "tone": "neutral"
+        }
+      ]
+    },
+    {
+      "name": "bold inside",
+      "input": ":mark[a **b** c]{rank=1}",
+      "strip": "a **b** c",
+      "shown": "a b c",
+      "marks": [
+        {
+          "text": "a b c",
+          "rank": 1,
+          "tone": "neutral"
+        }
+      ]
+    },
+    {
+      "name": "inside bold",
+      "input": "**:mark[a]{tone=danger} b**",
+      "strip": "**a b**",
+      "shown": "a b",
+      "marks": [
+        {
+          "text": "a",
+          "rank": 2,
+          "tone": "danger"
+        }
+      ]
+    },
+    {
+      "name": "link inside",
+      "input": ":mark[see [docs](https://goat.si) now]{tone=warn}",
+      "strip": "see [docs](https://goat.si) now",
+      "shown": "see docs now",
+      "marks": [
+        {
+          "text": "see docs now",
+          "rank": 2,
+          "tone": "warn"
+        }
+      ]
+    },
+    {
+      "name": "bare url first",
+      "input": ":mark[https://goat.si]{rank=1 tone=good} done",
+      "strip": "https://goat.si done",
+      "shown": "https://goat.si done",
+      "marks": [
+        {
+          "text": "https://goat.si",
+          "rank": 1,
+          "tone": "good"
+        }
+      ]
+    },
+    {
+      "name": "mark in a link label",
+      "input": "[a :mark[b]{rank=1}](https://goat.si)",
+      "strip": "[a b](https://goat.si)",
+      "shown": "a b",
+      "marks": []
+    },
+    {
+      "name": "code inside",
+      "input": ":mark[run `x]{rank=1}` now]{rank=3}",
+      "strip": "run `x]{rank=1}` now",
+      "shown": "run x]{rank=1} now",
+      "marks": [
+        {
+          "text": "run x]{rank=1} now",
+          "rank": 3,
+          "tone": "neutral"
+        }
+      ]
+    },
+    {
+      "name": "never in inline code",
+      "input": "`:mark[x]{rank=1}` and :mark[y]",
+      "strip": "`:mark[x]{rank=1}` and y",
+      "shown": ":mark[x]{rank=1} and y",
+      "marks": [
+        {
+          "text": "y",
+          "rank": 2,
+          "tone": "neutral"
+        }
+      ]
+    },
+    {
+      "name": "double backticks",
+      "input": "``a ` :mark[x]`` b",
+      "strip": "``a ` :mark[x]`` b",
+      "shown": "a ` :mark[x] b",
+      "marks": []
+    },
+    {
+      "name": "balanced brackets",
+      "input": ":mark[a [b] c]{rank=1}",
+      "strip": "a [b] c",
+      "shown": "a [b] c",
+      "marks": [
+        {
+          "text": "a [b] c",
+          "rank": 1,
+          "tone": "neutral"
+        }
+      ]
+    },
+    {
+      "name": "nested, outer wins",
+      "input": ":mark[a :mark[b]{tone=danger} c]{tone=good}",
+      "strip": "a b c",
+      "shown": "a b c",
+      "marks": [
+        {
+          "text": "a b c",
+          "rank": 2,
+          "tone": "good"
+        }
+      ]
+    },
+    {
+      "name": "unclosed bracket",
+      "input": "a :mark[b c",
+      "strip": "a b c",
+      "shown": "a b c",
+      "marks": []
+    },
+    {
+      "name": "unclosed inner bracket",
+      "input": ":mark[a [b]{rank=1} c",
+      "strip": "a [b c",
+      "shown": "a [b c",
+      "marks": [
+        {
+          "text": "a [b",
+          "rank": 1,
+          "tone": "neutral"
+        }
+      ]
+    },
+    {
+      "name": "attributes cut off",
+      "input": ":mark[x]{rank=1 to",
+      "strip": "x to",
+      "shown": "x to",
+      "marks": [
+        {
+          "text": "x",
+          "rank": 1,
+          "tone": "neutral"
+        }
+      ]
+    },
+    {
+      "name": "brace cut off",
+      "input": ":mark[x]{",
+      "strip": "x{",
+      "shown": "x{",
+      "marks": [
+        {
+          "text": "x",
+          "rank": 2,
+          "tone": "neutral"
+        }
+      ]
+    },
+    {
+      "name": "closer without opener",
+      "input": "a b]{rank=1 tone=good} c",
+      "strip": "a b]{rank=1 tone=good} c",
+      "shown": "a b]{rank=1 tone=good} c",
+      "marks": []
+    },
+    {
+      "name": "empty content",
+      "input": "a :mark[]{rank=1}b",
+      "strip": "a b",
+      "shown": "a b",
+      "marks": []
+    },
+    {
+      "name": "two marks",
+      "input": ":mark[a]:mark[b]{rank=1}",
+      "strip": "ab",
+      "shown": "ab",
+      "marks": [
+        {
+          "text": "a",
+          "rank": 2,
+          "tone": "neutral"
+        },
+        {
+          "text": "b",
+          "rank": 1,
+          "tone": "neutral"
+        }
+      ]
+    },
+    {
+      "name": "path operator",
+      "input": "std::mark[0] stays",
+      "strip": "std::mark[0] stays",
+      "shown": "std::mark[0] stays",
+      "marks": []
+    },
+    {
+      "name": "other directives",
+      "input": ":note[x]{rank=1x} y",
+      "strip": ":note[x]{rank=1x} y",
+      "shown": null,
+      "marks": []
+    },
+    {
+      "name": "plain brackets",
+      "input": "[ ] and {a} and a[0]",
+      "strip": "[ ] and {a} and a[0]",
+      "shown": "[ ] and {a} and a[0]",
+      "marks": []
+    },
+    {
+      "name": "line break inside",
+      "input": ":mark[a\nb]{rank=1}",
+      "strip": "a\nb",
+      "shown": "a\nb",
+      "marks": [
+        {
+          "text": "a\nb",
+          "rank": 1,
+          "tone": "neutral"
+        }
+      ]
+    },
+    {
+      "name": "bare url at the end",
+      "input": ":mark[see https://goat.si]{rank=1 tone=good} done",
+      "strip": "see https://goat.si done",
+      "shown": "see https://goat.si done",
+      "marks": [
+        {
+          "text": "see https://goat.si",
+          "rank": 1,
+          "tone": "good"
+        }
+      ]
+    },
+    {
+      "name": "attributes nobody closed",
+      "input": ":mark[Check this]{rank=1 before you deploy",
+      "strip": "Check this before you deploy",
+      "shown": "Check this before you deploy",
+      "marks": [
+        {
+          "text": "Check this",
+          "rank": 1,
+          "tone": "neutral"
+        }
+      ]
+    },
+    {
+      "name": "line break in the attributes",
+      "input": ":mark[x]{rank=1\ntone=good} y",
+      "strip": "x y",
+      "shown": "x y",
+      "marks": [
+        {
+          "text": "x",
+          "rank": 1,
+          "tone": "good"
+        }
+      ]
+    },
+    {
+      "name": "long attributes",
+      "input": ":mark[x]{note=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa tone=warn} y",
+      "strip": "x y",
+      "shown": "x y",
+      "marks": [
+        {
+          "text": "x",
+          "rank": 2,
+          "tone": "warn"
+        }
+      ]
+    },
+    {
+      "name": "directive with two colons",
+      "input": "::mark[x]{rank=1}",
+      "strip": "::mark[x]{rank=1}",
+      "shown": "::mark[x]{rank=1}",
+      "marks": []
+    },
+    {
+      "name": "dollar signs in two marks",
+      "input": ":mark[US$]{rank=1}, :mark[CA$]{rank=1}",
+      "strip": "US$, CA$",
+      "shown": "US$, CA$",
+      "marks": [
+        {
+          "text": "US$",
+          "rank": 1,
+          "tone": "neutral"
+        },
+        {
+          "text": "CA$",
+          "rank": 1,
+          "tone": "neutral"
+        }
+      ]
+    },
+    {
+      "name": "colons in the attributes",
+      "input": ":mark[x]{rank:1, tone:good}",
+      "strip": "x",
+      "shown": "x",
+      "marks": [
+        {
+          "text": "x",
+          "rank": 1,
+          "tone": "good"
+        }
+      ]
+    },
+    {
+      "name": "the last valid value counts",
+      "input": ":mark[x]{rank=1 rank=3 rank=9}",
+      "strip": "x",
+      "shown": "x",
+      "marks": [
+        {
+          "text": "x",
+          "rank": 3,
+          "tone": "neutral"
+        }
+      ]
+    },
+    {
+      "name": "one space before the braces",
+      "input": ":mark[x] {rank=1} y",
+      "strip": "x y",
+      "shown": "x y",
+      "marks": [
+        {
+          "text": "x",
+          "rank": 1,
+          "tone": "neutral"
+        }
+      ]
+    },
+    {
+      "name": "a space before other braces",
+      "input": ":mark[x] {a=1} y",
+      "strip": "x {a=1} y",
+      "shown": "x {a=1} y",
+      "marks": [
+        {
+          "text": "x",
+          "rank": 2,
+          "tone": "neutral"
+        }
+      ]
+    },
+    {
+      "name": "spaces around the equals sign",
+      "input": "a :mark[b]{rank = 1} c",
+      "strip": "a b c",
+      "shown": "a b c",
+      "marks": [
+        {
+          "text": "b",
+          "rank": 1,
+          "tone": "neutral"
+        }
+      ]
+    },
+    {
+      "name": "spaces behind colons",
+      "input": ":mark[b]{rank: 1, tone: danger} c",
+      "strip": "b c",
+      "shown": "b c",
+      "marks": [
+        {
+          "text": "b",
+          "rank": 1,
+          "tone": "danger"
+        }
+      ]
+    },
+    {
+      "name": "spaces in open braces",
+      "input": ":mark[Check]{rank = 1 before you go",
+      "strip": "Check before you go",
+      "shown": "Check before you go",
+      "marks": [
+        {
+          "text": "Check",
+          "rank": 1,
+          "tone": "neutral"
+        }
+      ]
+    },
+    {
+      "name": "prose with a colon in open braces",
+      "input": ":mark[Check]{rank=1 before: you go",
+      "strip": "Check before: you go",
+      "shown": "Check before: you go",
+      "marks": [
+        {
+          "text": "Check",
+          "rank": 1,
+          "tone": "neutral"
+        }
+      ]
+    },
+    {
+      "name": "escaped opener on screen",
+      "input": "a \\:mark[x]{rank=1} b",
+      "strip": "a \\:mark[x]{rank=1} b",
+      "shown": "a :mark[x]{rank=1} b",
+      "marks": []
+    },
+    {
+      "name": "escaped opener beside a mark",
+      "input": "\\:mark[x] and :mark[y]{rank=1}",
+      "strip": "\\:mark[x] and y",
+      "shown": ":mark[x] and y",
+      "marks": [
+        {
+          "text": "y",
+          "rank": 1,
+          "tone": "neutral"
+        }
+      ]
+    },
+    {
+      "name": "a spaced word that ends open braces",
+      "input": ":mark[Check]{rank=1 before: go",
+      "strip": "Check before: go",
+      "shown": "Check before: go",
+      "marks": [
+        {
+          "text": "Check",
+          "rank": 1,
+          "tone": "neutral"
+        }
+      ]
+    },
+    {
+      "name": "prose alone in open braces",
+      "input": ":mark[Check]{note: go",
+      "strip": "Check{note: go",
+      "shown": "Check{note: go",
+      "marks": [
+        {
+          "text": "Check",
+          "rank": 2,
+          "tone": "neutral"
+        }
+      ]
+    },
+    {
+      "name": "escaped closing bracket in a label",
+      "input": ":mark[a \\] b]{rank=1} c",
+      "strip": "a \\] b c",
+      "shown": "a ] b c",
+      "marks": [
+        {
+          "text": "a ] b",
+          "rank": 1,
+          "tone": "neutral"
+        }
+      ]
+    },
+    {
+      "name": "escaped opening bracket in a label",
+      "input": ":mark[a \\[ b] c",
+      "strip": "a \\[ b c",
+      "shown": "a [ b c",
+      "marks": [
+        {
+          "text": "a [ b",
+          "rank": 2,
+          "tone": "neutral"
+        }
+      ]
+    },
+    {
+      "name": "escaped braces behind a label",
+      "input": ":mark[S]\\{x\\} y",
+      "strip": "S\\{x\\} y",
+      "shown": "S{x} y",
+      "marks": [
+        {
+          "text": "S",
+          "rank": 2,
+          "tone": "neutral"
+        }
+      ]
+    },
+    {
+      "name": "escaped braces behind a label and a space",
+      "input": ":mark[S] \\{rank=1\\} y",
+      "strip": "S \\{rank=1\\} y",
+      "shown": "S {rank=1} y",
+      "marks": [
+        {
+          "text": "S",
+          "rank": 2,
+          "tone": "neutral"
+        }
+      ]
+    },
+    {
+      "name": "a rank is a number",
+      "input": ":mark[x]{rank=01} :mark[y]{rank=+3}",
+      "strip": "x y",
+      "shown": "x y",
+      "marks": [
+        {
+          "text": "x",
+          "rank": 1,
+          "tone": "neutral"
+        },
+        {
+          "text": "y",
+          "rank": 3,
+          "tone": "neutral"
+        }
+      ]
+    }
+  ],
+  "blocks": [
+    {
+      "name": "fenced code",
+      "input": "```md\n:mark[x]{rank=1}\n```\n:mark[y]{rank=1}",
+      "strip": "```md\n:mark[x]{rank=1}\n```\ny"
+    },
+    {
+      "name": "open fence",
+      "input": "~~~\n:mark[x]",
+      "strip": "~~~\n:mark[x]"
+    },
+    {
+      "name": "fence in a list",
+      "input": "- a\n  ```\n  :mark[x]\n  ```\n- :mark[y]",
+      "strip": "- a\n  ```\n  :mark[x]\n  ```\n- y"
+    },
+    {
+      "name": "mark over two paragraphs",
+      "input": ":mark[a\n\nb]{rank=1}",
+      "strip": "a\n\nb]{rank=1}"
+    },
+    {
+      "name": "stray backtick",
+      "input": "it`s :mark[x]\n\n`:mark[y]`",
+      "strip": "it`s x\n\n`:mark[y]`"
+    },
+    {
+      "name": "escaped",
+      "input": "\\:mark[x]",
+      "strip": "\\:mark[x]"
+    },
+    {
+      "name": "windows line ends",
+      "input": ":mark[a]\r\n\r\n:mark[b]{tone=good}\r\n",
+      "strip": "a\r\n\r\nb\r\n"
+    },
+    {
+      "name": "indented code",
+      "input": "a\n\n    :mark[x]\n\n:mark[y]",
+      "strip": "a\n\n    :mark[x]\n\ny"
+    },
+    {
+      "name": "indented text in a list",
+      "input": "- a\n\n    :mark[x]{rank=1}",
+      "strip": "- a\n\n    x"
+    }
+  ],
+  "holdback": [
+    {
+      "input": "a :",
+      "shown": "a "
+    },
+    {
+      "input": "note:",
+      "shown": "note"
+    },
+    {
+      "input": "a::",
+      "shown": "a::"
+    },
+    {
+      "input": "a :m",
+      "shown": "a "
+    },
+    {
+      "input": "a :ma",
+      "shown": "a "
+    },
+    {
+      "input": "a :mar",
+      "shown": "a "
+    },
+    {
+      "input": "a :mark",
+      "shown": "a "
+    },
+    {
+      "input": "a::mark",
+      "shown": "a::mark"
+    },
+    {
+      "input": "a :max",
+      "shown": "a :max"
+    },
+    {
+      "input": "",
+      "shown": ""
+    }
+  ]
+}

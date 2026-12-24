@@ -5,7 +5,7 @@ import {
   EMPTY_TERMINAL_BUFFER_STATE,
   INITIAL_TERMINAL_OUTPUT_CURSOR,
   nextTerminalAttachSeedState,
-} from "@goat2/client-runtime/state/terminal-session";
+} from "@goat2/client/runtime/state/terminalSession";
 
 import {
   shouldHandleTerminalExit,

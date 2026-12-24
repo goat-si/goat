@@ -21,11 +21,11 @@ fn workspace_root() -> PathBuf {
 }
 
 #[test]
-fn ffi_router_exports_all_85_host_frames_and_routes_every_golden_fixture() {
+fn ffi_router_exports_all_89_host_frames_and_routes_every_golden_fixture() {
     let wire_types = known_host_frame_wire_types();
-    assert_eq!(wire_types.len(), 85);
+    assert_eq!(wire_types.len(), 89);
     let unique: BTreeSet<&str> = wire_types.iter().map(String::as_str).collect();
-    assert_eq!(unique.len(), 85);
+    assert_eq!(unique.len(), 89);
 
     let fixture_dir = workspace_root().join("crates/goat2-contracts/tests/fixtures/host_frame");
     let mut routed_count = 0usize;
@@ -41,7 +41,7 @@ fn ffi_router_exports_all_85_host_frames_and_routes_every_golden_fixture() {
         assert!(unique.contains(routed.wire_type.as_str()));
         routed_count += 1;
     }
-    assert!(routed_count >= 85);
+    assert!(routed_count >= 89);
 }
 
 #[test]
@@ -86,6 +86,25 @@ fn thread_session_handle_routes_host_frames_and_syncs_replay_gap_backfill() {
         .expect("state")
         .expect("tracked");
     assert!(state.replay_gap.is_some());
+
+    // A tab list marker says whether the list is complete, that it is not, or nothing.
+    assert_eq!(caught_up.tabs_complete, None);
+    for (field, expected) in [
+        (r#","tabsComplete":true"#, Some(true)),
+        (r#","tabsComplete":false"#, Some(false)),
+        ("", None),
+    ] {
+        let marker = handle
+            .route_host_frame_json(
+                "env-1".into(),
+                format!(
+                    r#"{{"type":"browser_tab_owners_caught_up","subId":"sub-thr-1","threadId":"thr-1"{field}}}"#
+                ),
+            )
+            .expect("browser_tab_owners_caught_up");
+        assert_eq!(marker.kind, FfiHostFrameRouteKind::BrowserTabOwnersCaughtUp);
+        assert_eq!(marker.tabs_complete, expected, "{field}");
+    }
 
     // Begin backfill and apply HistoryBackfill through route_host_frame_json.
     let cmd = handle
@@ -216,6 +235,8 @@ diff found\n\
         creation_source: None,
         scheduled_task_id: Some("task-1".into()),
         has_guest: false,
+        sender_bot_id: None,
+        sender_bot_name: None,
     })
     .expect("automation");
     assert_eq!(auto.kind, FfiInternalDeliveryKind::Automation);
@@ -258,6 +279,8 @@ diff found\n\
         creation_source: None,
         scheduled_task_id: None,
         has_guest: false,
+        sender_bot_id: None,
+        sender_bot_name: None,
     }));
 
     let mem_hidden = evaluate_bot_chat_clean_view(FfiBotChatCleanViewInput {
@@ -273,10 +296,35 @@ diff found\n\
         creation_source: None,
         scheduled_task_id: None,
         has_guest: false,
+        sender_bot_id: None,
+        sender_bot_name: None,
     });
     assert!(mem_hidden.hidden);
     assert_eq!(
         mem_hidden.reason,
         Some(FfiBotChatSuppressionReason::BotChatRecalledMemoryHidden)
     );
+}
+
+#[test]
+fn ffi_deliveries_name_the_sending_bot_without_the_note() {
+    let delivery = classify_internal_delivery(FfiInternalDeliveryInput {
+        text: "[GOAT: the agent in GOAT thread \"thr_goat\" sent this message, not the user.]\n\n배포 확인해줘".into(),
+        message_id: None,
+        created_by: Some("agent".into()),
+        sender_thread_id: Some("thr_goat".into()),
+        creation_source: Some("mcp".into()),
+        scheduled_task_id: None,
+        has_guest: false,
+        sender_bot_id: Some("bot_goat".into()),
+        sender_bot_name: Some("GOAT".into()),
+    })
+    .expect("delivery");
+    assert_eq!(delivery.kind, FfiInternalDeliveryKind::CrossThread);
+    assert_eq!(delivery.summary, "배포 확인해줘");
+    assert_eq!(delivery.body, "배포 확인해줘");
+    assert_eq!(delivery.sender_thread_id.as_deref(), Some("thr_goat"));
+    assert_eq!(delivery.sender_bot_id.as_deref(), Some("bot_goat"));
+    assert_eq!(delivery.sender_bot_name.as_deref(), Some("GOAT"));
+    assert!(delivery.sender_is_bot);
 }

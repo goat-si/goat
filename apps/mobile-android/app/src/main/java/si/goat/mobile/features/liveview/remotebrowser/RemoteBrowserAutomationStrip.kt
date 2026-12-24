@@ -66,10 +66,12 @@ fun findActiveThreadAutomation(feed: List<AutomationFeedEntry>): ActiveThreadAut
     return ActiveThreadAutomation(false, null, null)
 }
 
-fun automationTitle(target: String?): Wave11FText = if (target.isNullOrEmpty()) {
-    Wave11FText.Res(R.string.w11f_remote_computer_use_active)
-} else {
-    Wave11FText.Res(R.string.w11f_remote_controlling_target, target)
+fun automationTitle(target: String?): Wave11FText = when {
+    target.isNullOrEmpty() -> Wave11FText.Res(R.string.w11f_remote_computer_use_active)
+    target == "browser" -> Wave11FText.Res(R.string.b26_live_controls_browser)
+    target == "phone" -> Wave11FText.Res(R.string.b26_live_controls_phone)
+    target == "desktop" -> Wave11FText.Res(R.string.b26_live_controls_desktop)
+    else -> Wave11FText.Res(R.string.w11f_remote_controlling_target, target)
 }
 fun automationStopLabel(stopping: Boolean): Wave11FText = Wave11FText.Res(
     if (stopping) R.string.w11f_remote_stopping_ellipsis else R.string.w11f_remote_emergency_stop,

@@ -21,6 +21,8 @@ public final class SettingsMachineDetailViewModel {
     public private(set) var isCheckingForUpdates = false
     /// The last update check's result or failure.
     public private(set) var updateCheckText: String?
+    public private(set) var isRefreshingProviders = false
+    public private(set) var providersRefreshError: String?
 
     @ObservationIgnored private let client: any SettingsMachinesClienting
     @ObservationIgnored private let canOpen: @MainActor (SettingsRouteName) -> Bool
@@ -34,6 +36,7 @@ public final class SettingsMachineDetailViewModel {
     @ObservationIgnored private let onSetAsHub: (@MainActor (String) async throws -> Void)?
     @ObservationIgnored private let memoryReachable: Bool
     @ObservationIgnored private let overridesStore: SettingsMachineDeviceOverridesStore?
+    @ObservationIgnored private let versionService: (any SettingsMachineVersionReading)?
     public let skillsModel: SettingsSkillsModel?
     private var loaded = false
     private var records: [SettingsMachineRecord] = []
@@ -50,7 +53,8 @@ public final class SettingsMachineDetailViewModel {
         scope: SettingsScopeStore? = nil,
         scopeMachines: @escaping @MainActor () -> [SettingsMachineRecord] = { [] },
         overridesStore: SettingsMachineDeviceOverridesStore? = nil,
-        skillsService: (any SettingsSkillsServing)? = nil
+        skillsService: (any SettingsSkillsServing)? = nil,
+        versionService: (any SettingsMachineVersionReading)? = nil
     ) {
         self.environmentID = environmentID
         self.client = client
@@ -60,6 +64,7 @@ public final class SettingsMachineDetailViewModel {
         self.onSetAsHub = onSetAsHub
         self.memoryReachable = memoryReachable
         self.providerClient = providerClient
+        self.versionService = versionService ?? providerClient.map(LiveSettingsMachineVersion.init)
         self.scope = scope
         self.scopeMachines = scopeMachines
         self.overridesStore = overridesStore
@@ -99,6 +104,30 @@ public final class SettingsMachineDetailViewModel {
             actionError = SettingsHostErrorText.message(error)
             return
         }
+        async let version: Void = loadGoatVersion(generation)
+        async let cloud: Void = loadCloudAgents()
+        await loadProviders(generation)
+        await version
+        await cloud
+    }
+
+    /// Again whenever the machine's status says something else.
+    func loadCloudAgents() async {
+        let generation = loadGeneration
+        let runs = await cloudAgentsClient?.runsCloudAgents(environmentID: environmentID) ?? false
+        guard generation == loadGeneration, !Task.isCancelled else { return }
+        runsCloudAgents = runs
+    }
+
+    /// Without an answer the row stays out.
+    private func loadGoatVersion(_ generation: Int) async {
+        guard isMachineOnline, showsDirectConnection, let versionService else { return }
+        let version = try? await versionService.goatVersion(environmentID: environmentID)
+        guard generation == loadGeneration, !Task.isCancelled else { return }
+        loadedVersion = version
+    }
+
+    private func loadProviders(_ generation: Int) async {
         guard machine?.isOnline == true, providerConnected, let providerClient else { return }
         do {
             let environment = try await providerClient.loadProviderAccounts(environmentID: environmentID)
@@ -132,9 +161,50 @@ public final class SettingsMachineDetailViewModel {
     public var isMissing: Bool { loaded && machine == nil }
     public var missingCopy: String { SettingsMachineCopy.missing }
     public var title: String { machine?.label ?? SettingsRouteName.settingsEnvironmentDetail.title }
-    public var showsGoatVersion: Bool { false }
+    private var loadedVersion: String?
+    /// Only a paired computer answers this phone about itself.
+    public var goatVersion: String? { isMachineOnline && showsDirectConnection ? loadedVersion : nil }
+    public var showsGoatVersion: Bool { goatVersion != nil }
+
+    private var worktreeClient: (any GoatWorktreeInventoryClientProtocol)? { providerClient as? any GoatWorktreeInventoryClientProtocol }
+    public var showsWorktrees: Bool { isMachineOnline && showsDirectConnection && worktreeClient != nil }
+
+    private var runsCloudAgents = false
+    private var cloudAgentsClient: (any GoatCloudAgentsClientProtocol)? { providerClient as? any GoatCloudAgentsClientProtocol }
+    /// Only a machine this phone reaches itself answers, and only with a provider that works.
+    var showsCloudAgents: Bool { isMachineOnline && showsDirectConnection && runsCloudAgents }
+
+    func makeCloudAgents() -> CloudAgentsModel? {
+        guard showsCloudAgents, let cloudAgentsClient else { return nil }
+        return CloudAgentsModel(environmentID: environmentID, client: cloudAgentsClient)
+    }
+
+    /// Every worktree of this computer (DevTools/Worktrees).
+    public func makeWorktreeInventory() -> WorktreeInventoryViewModel? {
+        guard showsWorktrees, let worktreeClient else { return nil }
+        return WorktreeInventoryViewModel(
+            client: worktreeClient, environmentID: environmentID, removalClient: providerClient as? any GoatWorktreeRemovalClientProtocol
+        )
+    }
     public var showsProviders: Bool { !providerSignInActions.isEmpty }
     public var showsProviderSection: Bool { showsProviders || !providerStatusRows.isEmpty }
+    /// The host refuses this through a relay, and only a paired machine has direct-connection details.
+    public var canRefreshProviders: Bool { isMachineOnline && showsDirectConnection && providerConnected }
+
+    /// The new state arrives on the provider subscription (observeProviders).
+    public func refreshProviders() async {
+        guard canRefreshProviders, !isRefreshingProviders, let providerClient else { return }
+        isRefreshingProviders = true
+        providersRefreshError = nil
+        defer { isRefreshingProviders = false }
+        do {
+            let target: any SettingsProvidersRefreshing
+            if let direct = providerClient as? any SettingsProvidersRefreshing { target = direct } else { target = try await mobileLiveClient(providerClient) }
+            try await target.refreshAllProviders(environmentID: environmentID)
+        } catch {
+            providersRefreshError = SettingsHostErrorText.message(error)
+        }
+    }
 
     /// The machine's providers and how each one is signed in.
     public var providerStatusRows: [SettingsMachineProviderStatusRow] {
@@ -303,6 +373,17 @@ public final class SettingsMachineDetailViewModel {
         onOpen(SettingsRouteRequest(.settingsEnvironmentNew, params: ["routeFor": environmentID]))
     }
 
+    /// Only a machine that says it can has this row.
+    public var showsSecretProviders: Bool {
+        isMachineOnline && canOpen(.settingsSecretProviders)
+            && (providerClient as? any SecretProvidersClient)?.canLoadSecretProviders(at: .machine(environmentID)) == true
+    }
+
+    public func openSecretProviders() {
+        guard showsSecretProviders else { return }
+        onOpen(SettingsRouteRequest(.settingsSecretProviders, params: ["environmentId": environmentID]))
+    }
+
     public func openMemory() {
         guard showsMemoryEntry else { return }
         onOpen(SettingsRouteRequest(.settingsMemory, params: ["environmentId": environmentID]))
@@ -315,11 +396,13 @@ public final class SettingsMachineDetailViewModel {
             id: machine.id,
             label: machine.label,
             address: machine.hostAddress,
-            statusText: isConnectionEnabled ? machine.statusText : "Disabled",
+            statusText: isConnectionEnabled ? machine.statusText : GoatL10n.sourceText("Disabled"),
             showsHubBadge: records.count >= 2 && machine.id == hubID,
-            accessibilityLabel: connectionExpanded ? "Collapse details for \(machine.label)" : "Expand details for \(machine.label)",
+            accessibilityLabel: connectionExpanded
+                ? GoatL10n.sourceText("Collapse details for \(machine.label)") : GoatL10n.sourceText("Expand details for \(machine.label)"),
             machineSymbol: machine.machineSymbol,
-            enabled: isConnectionEnabled
+            enabled: isConnectionEnabled,
+            isConnected: isConnectionEnabled && machine.isOnline
         )
     }
 
@@ -384,8 +467,9 @@ public final class SettingsMachineDetailViewModel {
 
     public func cancelRemove() { removePrompt = nil }
 
-    public func confirmRemove() async {
-        guard let id = removePrompt?.machineID else { return }
+    /// Takes the prompt the alert showed: the alert clears `removePrompt` before its button's task runs.
+    public func confirmRemove(_ prompt: SettingsMachineRemovePrompt) async {
+        let id = prompt.machineID
         removePrompt = nil
         do {
             try await client.removeMachine(id: id)

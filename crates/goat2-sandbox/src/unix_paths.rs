@@ -530,6 +530,8 @@ pub(crate) use raw::validate_resolved_write_os_path;
 pub(crate) use raw::{
     canonicalize_unix_os_path, is_static_forbidden_write_root_bytes, validate_unix_write_os_path,
 };
+#[cfg(not(unix))]
+pub(crate) use raw::{canonicalize_unix_os_path, validate_unix_write_os_path};
 pub(crate) use raw::{is_same_or_ancestor_bytes, normalize_lexical_unix_bytes};
 
 #[cfg(test)]

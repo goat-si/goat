@@ -9,12 +9,11 @@ import {
   PAGE_SHELL,
   PRIMARY_BUTTON,
   SECONDARY_BUTTON,
-  SEGMENT_TRACK,
-  segmentButtonStyle,
   SELECT_STYLE,
   SUBTLE_BOX_STYLE,
 } from "../projects/styles.tsx";
 import { getRoutinesCopy } from "./copy.ts";
+import { PublicWebhookAddressCard } from "./PublicWebhookAddressCard.tsx";
 import {
   CREATABLE_SCHEDULE_TYPES,
   loadRoutinesGlobalSettings,
@@ -266,7 +265,7 @@ export function RoutinesGlobalSettingsMain({
               <div
                 role="radiogroup"
                 aria-label={copy.globalDefaultTriggerLabel}
-                style={SEGMENT_TRACK}
+                className="goat2-segmented"
               >
                 {SCHEDULE_TYPES.map((item, idx) => {
                   const active = scheduleType === item;
@@ -282,7 +281,7 @@ export function RoutinesGlobalSettingsMain({
                       tabIndex={active ? 0 : -1}
                       onKeyDown={(event) => handleScheduleKeyDown(event, idx)}
                       onClick={() => setScheduleType(item)}
-                      style={segmentButtonStyle(active)}
+                      className="goat2-segment"
                     >
                       {copy.scheduleTypes[item]}
                     </button>
@@ -384,6 +383,8 @@ export function RoutinesGlobalSettingsMain({
             </div>
           </form>
         </section>
+
+        <PublicWebhookAddressCard />
 
         <section
           data-routines-host-status={hostStatus}

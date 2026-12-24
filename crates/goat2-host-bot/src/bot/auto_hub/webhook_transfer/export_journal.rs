@@ -42,6 +42,9 @@ pub struct ExportJournal {
     pub old_hub_epoch: u64,
     pub task_created_at_ms: i64,
     pub state: ExportJournalState,
+    /// The relay may hold ingress for this export: giving it up must release the hold first.
+    #[serde(default)]
+    pub hold_requested: bool,
 }
 
 impl ExportJournal {

@@ -474,7 +474,7 @@ impl Goat2PhoneAdapter {
                             detail: json!({
                                 "method": method,
                                 "key": key,
-                                "reason": "modifier key chords are unsupported by this iOS Simulator sidecar; use phone.type(target, text) or phone.clipboard(...) instead",
+                                "reason": "modifier key chords are unsupported by this iOS Simulator sidecar; use phone.type(target, text) instead",
                             }),
                         };
                     }
@@ -558,7 +558,7 @@ impl Goat2PhoneAdapter {
         crate::protocol::redact_secure_element_values(&mut receipt.detail);
         if use_sidecar {
             crate::refusal::normalize_policy_denied_receipt(&mut receipt);
-            self.latch_sidecar_pause_receipt(&device_id, &receipt);
+            self.note_sidecar_pause_refusal(&device_id, &receipt).await;
         }
         if is_observe && receipt.verdict == CommandVerdict::Confirmed {
             if let Some(leak) = crate::guards::detect_sensitive_surface_leak(

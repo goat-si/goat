@@ -3,151 +3,6 @@ import SwiftUI
 import UIKit
 #endif
 
-/// Resolved on-screen presence bundle emitted to both `SetClientPresence` RPCs (`S1-01`)
-/// and local `ForegroundPresenceStore` (`S5-02` foreground push suppression).
-public struct ResolvedOnScreenPresence: Sendable, Equatable {
-    public let presence: ClientPresenceState
-    public let foregroundSnapshot: ForegroundPresenceSnapshot
-
-    public init(presence: ClientPresenceState, foregroundSnapshot: ForegroundPresenceSnapshot) {
-        self.presence = presence
-        self.foregroundSnapshot = foregroundSnapshot
-    }
-}
-
-/// Pure resolver computing which thread or GOAT Bot session is actively visible on screen (`S1-01`)
-/// from scene phase, tab/settings state, navigation stack/modals, and hydrated bot roster items.
-public enum OnScreenPresenceResolver {
-    public static func resolve(
-        scenePhase: AppSceneLifecyclePhase,
-        selectedTab: WorkspaceTab,
-        isSettingsOpen: Bool,
-        path: [GoatRoute],
-        presentations: [GoatPresentedLayer],
-        bots: [BotRosterItem]
-    ) -> ResolvedOnScreenPresence {
-        let isActive = (scenePhase == .active)
-        let isVisible = (scenePhase != .background)
-        let mode = isSettingsOpen ? "settings" : selectedTab.rawValue
-
-        guard isVisible, !isSettingsOpen else {
-            let presence = ClientPresenceState(
-                focused: isActive,
-                visible: isVisible,
-                mode: mode,
-                activeThreadIDs: []
-            )
-            let snapshot = ForegroundPresenceSnapshot(
-                isAppActive: isActive,
-                isVisible: isVisible,
-                mode: mode,
-                activeThreadIDs: [],
-                activeBotID: nil,
-                activeEnvironmentID: nil
-            )
-            return ResolvedOnScreenPresence(presence: presence, foregroundSnapshot: snapshot)
-        }
-
-        let topRoute: GoatRoute? = {
-            if let topLayer = presentations.last {
-                return topLayer.path.last ?? topLayer.root
-            }
-            return path.last
-        }()
-
-        var activeThreads: [String] = []
-        var activeBotID: String?
-        var activeEnvironmentID: String?
-
-        switch topRoute {
-        case .thread(.existing(let ref)):
-            let scoped = hostScopedThreadID(threadID: ref.threadId, environmentID: ref.environmentId)
-            if !scoped.isEmpty {
-                activeThreads = [scoped]
-            }
-            activeEnvironmentID = ref.environmentId.isEmpty
-                ? HostScopedThreadID.environmentID(from: scoped)
-                : ref.environmentId
-
-        case .goatBot(let requestedBotID, let rosterEnvironmentID):
-            let matchedBot = resolveVisibleBot(
-                requestedBotID: requestedBotID,
-                rosterEnvironmentID: rosterEnvironmentID,
-                bots: bots
-            )
-            let resolvedBotID = matchedBot?.id ?? requestedBotID?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let resolvedEnvID = matchedBot?.machineID ?? rosterEnvironmentID?.trimmingCharacters(in: .whitespacesAndNewlines)
-            activeBotID = (resolvedBotID?.isEmpty == false) ? resolvedBotID : nil
-            activeEnvironmentID = (resolvedEnvID?.isEmpty == false) ? resolvedEnvID : nil
-            if let sessionThread = matchedBot?.activeThreadID?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !sessionThread.isEmpty {
-                let scoped = hostScopedThreadID(threadID: sessionThread, environmentID: activeEnvironmentID ?? "")
-                if !scoped.isEmpty {
-                    activeThreads = [scoped]
-                }
-            }
-
-        default:
-            break
-        }
-
-        let presence = ClientPresenceState(
-            focused: isActive,
-            visible: isVisible,
-            mode: mode,
-            activeThreadIDs: activeThreads
-        )
-        let snapshot = ForegroundPresenceSnapshot(
-            isAppActive: isActive,
-            isVisible: isVisible,
-            mode: mode,
-            activeThreadIDs: activeThreads,
-            activeBotID: activeBotID,
-            activeEnvironmentID: activeEnvironmentID
-        )
-        return ResolvedOnScreenPresence(presence: presence, foregroundSnapshot: snapshot)
-    }
-
-    private static func resolveVisibleBot(
-        requestedBotID: String?,
-        rosterEnvironmentID: String?,
-        bots: [BotRosterItem]
-    ) -> BotRosterItem? {
-        let trimmedBot = requestedBotID?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedEnv = rosterEnvironmentID?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasEnv = (trimmedEnv?.isEmpty == false)
-        if let trimmedBot, !trimmedBot.isEmpty {
-            if let trimmedEnv, hasEnv {
-                // Strictly require both botId and environmentId match to prevent cross-host collision.
-                return bots.first(where: { $0.id == trimmedBot && $0.machineID == trimmedEnv })
-            }
-            return bots.first(where: { $0.id == trimmedBot })
-        }
-        let pool: [BotRosterItem] = if let trimmedEnv, hasEnv {
-            bots.filter { $0.machineID == trimmedEnv }
-        } else {
-            bots
-        }
-        return pool.first(where: { Self.isMainBotID($0.id) }) ?? pool.first
-    }
-
-    private static func isMainBotID(_ id: String) -> Bool {
-        let lower = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return lower == "goat" || lower == "bot-main" || lower == "main"
-    }
-
-    private static func hostScopedThreadID(threadID: String, environmentID: String) -> String {
-        let trimmedThread = threadID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedThread.isEmpty else { return "" }
-        if HostScopedThreadID.environmentID(from: trimmedThread) != nil {
-            return trimmedThread
-        }
-        let trimmedEnv = environmentID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedEnv.isEmpty else { return trimmedThread }
-        return HostScopedThreadID.format(environmentID: trimmedEnv, threadID: trimmedThread)
-    }
-}
-
 /// Lazy root state holder created strictly once per mounted `GoatAppRootView` via `@StateObject`'s
 /// `@autoclosure`, preventing SwiftUI `WindowGroup` re-evaluations from eagerly allocating and leaking
 /// throwaway `WorkspaceViewModel` + `GoatNavigator` + destination registries on every frame.
@@ -443,6 +298,8 @@ public struct GoatAppRootView: View {
     private let memoryPressureHandler: GoatMemoryPressureHandler?
     private let haptics: GoatHaptics
     private let syncsGlobalHapticsPreference: Bool
+    private let firstNotificationPrompt: FirstNotificationPrompt?
+    @State private var hostThemes = HostThemeStore()
 
     private var workspaceViewModel: WorkspaceViewModel {
         container.workspaceViewModel
@@ -484,9 +341,11 @@ public struct GoatAppRootView: View {
         memoryPressureHandler: GoatMemoryPressureHandler? = nil,
         hotShellStore: NativeHotShellSnapshotStore? = nil,
         haptics: GoatHaptics? = nil,
-        incomingShareViewModel: IncomingShareInboxViewModel? = nil
+        incomingShareViewModel: IncomingShareInboxViewModel? = nil,
+        firstNotificationPrompt: FirstNotificationPrompt? = nil
     ) {
         self.draftStore = draftStore
+        self.firstNotificationPrompt = firstNotificationPrompt
         self.memoryPressureHandler = memoryPressureHandler
         self.haptics = haptics ?? .shared
         self.syncsGlobalHapticsPreference = (haptics == nil)
@@ -506,12 +365,19 @@ public struct GoatAppRootView: View {
         // Settings > Appearance & Language (device preferences): color scheme, theme per appearance, and locale.
         let appearance = SettingsPreferences.app.document.appearance
         let resolvedScheme = appearance.colorScheme ?? systemColorScheme
-        let palette = GoatColorPalette.resolved(theme: appearance.theme(for: resolvedScheme), for: resolvedScheme)
+        // The computer's colors are laid over the phone's own choice, which stays as it was saved.
+        let document = SettingsPreferences.app.document
+        let palette = document.rootPalette(host: hostThemes.palette(for: resolvedScheme, document: document), scheme: resolvedScheme)
+            .drawingMarks(hostThemes.marks(for: resolvedScheme, document: document))
         let activeLocale = GoatL10n.resolveAppLocale(preference: SettingsPreferences.app.document.resolvedLanguage)
         let _ = GoatL10n.syncActiveLocaleIfNeeded(activeLocale)
         WorkspaceShellView(viewModel: workspaceViewModel)
             .liveVoiceOverlayMount(store: .shared, navigator: workspaceViewModel.navigator)
+            .overlay(alignment: .top) { hostThemeReview }
+            .modifier(GoatInAppLinks(workspace: workspaceViewModel))
+            .modifier(GoatHomeScreenSync(workspace: workspaceViewModel))
             .environment(\.goatPalette, palette)
+            .environment(\.threadRowSlots, hostThemes.rowSlots(document: document))
             .environment(\.locale, activeLocale)
             .modifier(GoatRootHapticsModifier(
                 haptics: haptics,
@@ -523,6 +389,17 @@ public struct GoatAppRootView: View {
             .settingsMemoryUndoObserver(workspace: workspaceViewModel)
             .notesOutboxWorker(workspace: workspaceViewModel)
             .incomingShareImportAlerts(viewModel: incomingShareViewModel)
+            .refusedOfflineApprovalAlert { _ = workspaceViewModel.navigator.open(.detail(.thread(.existing($0)))) }
+            .task(id: hostThemeFocus) {
+                let client = workspaceViewModel.client
+                await hostThemes.follow(hostThemeFocus) { try await mobileLiveClient(client).readHostAppearanceJSON(environmentID: $0) }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .goatLiveAppearanceDidChange)) { notification in
+                if let event = notification.userInfo?["event"] as? HostAppearanceUpdatedEvent { hostThemes.ingest(event) }
+            }
+            .onChange(of: mayAskForNotifications, initial: true) { _, mayAsk in
+                if mayAsk { Task { await (firstNotificationPrompt ?? .app).askOnce() } }
+            }
             .onChange(of: scenePhase) { _, phase in
                 ComposerDraftLifecycle.handleScenePhaseChange(phase, store: draftStore)
                 if phase == .active {
@@ -565,7 +442,8 @@ public struct GoatAppRootView: View {
             .onChange(of: workspaceViewModel.bots) { _, _ in
                 reportPresence(for: scenePhase)
             }
-            .onChange(of: workspaceViewModel.machines) { _, _ in
+            .onChange(of: workspaceViewModel.machines, initial: true) { _, machines in
+                GoatMachineNameDirectory.shared.update(machines)
                 syncMultiHostBadge()
             }
             .onChange(of: workspaceViewModel.inboxItems) { _, _ in
@@ -593,10 +471,7 @@ public struct GoatAppRootView: View {
             )
             #endif
             .onAppear {
-                if let pending = PendingNotificationDeepLinkStore.shared.takePending() {
-                    workspaceViewModel.markColdStartUserInteraction()
-                    _ = workspaceViewModel.navigator.open(pending)
-                }
+                if let pending = PendingNotificationDeepLinkStore.shared.takePending() { openNotificationLink(pending) }
                 let pendingShare = PendingIncomingShareHandoffStore.shared.takePending()
                 if pendingShare.hasPending {
                     workspaceViewModel.markColdStartUserInteraction()
@@ -608,12 +483,9 @@ public struct GoatAppRootView: View {
             .onReceive(
                 NotificationCenter.default.publisher(for: .goatNotificationDeepLinkDidReceive)
                     .receive(on: DispatchQueue.main)
-            ) { notification in
-                if let link = PendingNotificationDeepLinkStore.shared.takePending()
-                    ?? (notification.userInfo?["link"] as? GoatDeepLink) {
-                    workspaceViewModel.markColdStartUserInteraction()
-                    _ = workspaceViewModel.navigator.open(link)
-                }
+            ) { _ in
+                // Every window hears this and one takes the link. The link in the notification would open it in each of them.
+                if let link = PendingNotificationDeepLinkStore.shared.takePending() { openNotificationLink(link) }
             }
             .onReceive(
                 NotificationCenter.default.publisher(for: .goatIncomingShareHandoffDidReceive)
@@ -624,18 +496,10 @@ public struct GoatAppRootView: View {
                 workspaceViewModel.markColdStartUserInteraction()
                 refreshIncomingShareInbox(preferredHandoffID: handoffID)
             }
-            .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { userActivity in
-                _ = UniversalLinkActivityRouter.handle(userActivity: userActivity) { link in
-                    workspaceViewModel.markColdStartUserInteraction()
-                    _ = workspaceViewModel.navigator.open(link)
-                }
-            }
+            .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { openUniversalLink($0) }
             // RN app links (`App.tsx:231-257`): goat2://inbox, goat2://threads/<machine>/<thread>, settings/...,
             // plus Pen pairing links routed via `#6695` + `#6705` (`navigator.open(url:)`).
-            .onOpenURL { url in
-                workspaceViewModel.markColdStartUserInteraction()
-                _ = workspaceViewModel.navigator.open(url: url)
-            }
+            .onOpenURL { openAppLink($0) }
             .onReceive(
                 NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange)
                     .receive(on: DispatchQueue.main)
@@ -648,6 +512,39 @@ public struct GoatAppRootView: View {
             }
             // Note: `.goatLiveThreadDidChange` is observed exclusively by `ThreadScreenFocusEffects` on the
             // mounted `ThreadDetailView`, avoiding duplicate 2x delta dispatch to `ThreadDetailViewModel`.
+    }
+
+    private var hostThemeFocus: HostThemeStore.Focus {
+        let machine = workspaceViewModel.activeMachine
+        return HostThemeStore.Focus(
+            machineID: machine?.id,
+            isConnected: machine?.status == .online || machine?.status == .degraded,
+            follows: SettingsPreferences.app.document.resolvedSyncHostTheme && scenePhase != .background
+        )
+    }
+
+    /// A paired computer is connected, the app is in front, bot alerts on this device are on, and no first pairing is running.
+    private var mayAskForNotifications: Bool {
+        scenePhase == .active && SettingsPreferences.app.isHydrated
+            && SettingsPreferences.app.document.resolvedGoatBotLocalAlerts
+            && workspaceViewModel.client is any LiveReconnectLifecycleClient
+            && workspaceViewModel.machines.contains { $0.status == .online }
+            && !FirstPairingGreeting.shared.isRunning
+    }
+
+    @ViewBuilder
+    private var hostThemeReview: some View {
+        if SettingsPreferences.app.document.resolvedSyncHostTheme, let review = hostThemes.review {
+            HostThemeReviewBanner(review: review, isAnswering: hostThemes.isAnswering, error: hostThemes.answerError) { keep in
+                let client = workspaceViewModel.client
+                Task {
+                    await hostThemes.answer(keep: keep) { machineID, generation, keep in
+                        try await mobileLiveClient(client).answerHostThemeReview(environmentID: machineID, generation: generation, keep: keep)
+                    }
+                }
+            }
+            .id(review.generation)
+        }
     }
 
     private func reportPresence(for phase: ScenePhase) {
@@ -674,6 +571,30 @@ public struct GoatAppRootView: View {
             IncomingShareDraftRouter.isDraftThreadOpen(in: workspaceViewModel.navigator)
         )
         presentIncomingShareIfPending()
+    }
+
+    private func openAppLink(_ url: URL) {
+        workspaceViewModel.markColdStartUserInteraction()
+        guard let link = workspaceViewModel.navigator.link(from: url) else { return }
+        if GoatDeepLink.namesMachine(url) { return openNotificationLink(link) }
+        workspaceViewModel.navigator.openFromOutside(link)
+    }
+
+    private func openUniversalLink(_ userActivity: NSUserActivity) {
+        _ = UniversalLinkActivityRouter.handle(userActivity: userActivity) { link in
+            if let url = userActivity.webpageURL, GoatDeepLink.namesMachine(url) { return openNotificationLink(link) }
+            workspaceViewModel.markColdStartUserInteraction()
+            workspaceViewModel.navigator.openFromOutside(link)
+        }
+    }
+
+    /// A push or a copied thread link names its machine by another id than the app does, so the link is translated before it opens.
+    private func openNotificationLink(_ link: GoatDeepLink) {
+        workspaceViewModel.markColdStartUserInteraction()
+        Task { @MainActor in
+            let resolved = await link.resolvingPushMachine(with: workspaceViewModel.client)
+            workspaceViewModel.navigator.openFromOutside(resolved)
+        }
     }
 
     private func refreshIncomingShareInbox(preferredHandoffID: String? = nil) {

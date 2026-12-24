@@ -15,11 +15,11 @@ import {
   resolveModelSwitchChange,
   type HandoffEndpoints,
   type HandoffTimelineRun,
-} from "@goat2/client-runtime/handoff";
+} from "@goat2/client/runtime/handoff";
 import {
   formatSubagentDisplayTitle,
   subagentCardDetail,
-} from "@goat2/client-runtime/state/subagent-display";
+} from "@goat2/client/runtime/state/subagentDisplay";
 import {
   ProviderDriverKind,
   type EnvironmentId,
@@ -65,12 +65,13 @@ import {
 import { formatShortTimestamp } from "../../timestampFormat";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server.ts";
 import { environmentThreadDetails } from "../../state/threads.ts";
-import { useRightPanelStore } from "../../rightPanelStore.ts";
+import { openPanelTab } from "../../rightPanel/openPanelTab.ts";
 import { rightPanelThreadRef } from "../../rightPanel/rightPanelControls.ts";
-import { useTimelineConversationLink } from "../../timeline/threadContext.ts";
+import { usePanelThreadId } from "../../rightPanel/panelThreadContext.ts";
+import { useTimelineConversationLink, useTimelineThreadId } from "../../timeline/threadContext.ts";
 import { HintTooltip } from "../../HintTooltip.tsx";
 
-export type { HandoffTimelineRun } from "@goat2/client-runtime/handoff";
+export type { HandoffTimelineRun } from "@goat2/client/runtime/handoff";
 
 const LIFECYCLE_TYPES = new Set<OrchestrationV2TurnItem["type"]>([
   "run_interrupt_request",
@@ -555,6 +556,8 @@ function SubagentTimelineLink(props: {
   const t = useWebT();
   const threadId = props.threadId;
   const conversationLinks = useTimelineConversationLink();
+  const ownThreadId = useTimelineThreadId() ?? props.parentRef.threadId;
+  const panelThreadId = usePanelThreadId(ownThreadId) ?? ownThreadId;
   const liveStatus = props.status;
   const status = props.event ? props.event.status : liveStatus;
   const statusLabel = props.event?.label ?? t(subagentStatusVisual(liveStatus).label);
@@ -584,9 +587,10 @@ function SubagentTimelineLink(props: {
     if (conversationLinks?.onOpenAgentsPanel) {
       conversationLinks.onOpenAgentsPanel(agentKey);
     } else {
-      useRightPanelStore
-        .getState()
-        .openAgents(rightPanelThreadRef(props.parentRef.threadId), agentKey);
+      const panelRef = rightPanelThreadRef(panelThreadId);
+      // A native agent's transcript has a made-up thread id; its own agents are listed with the panel's thread.
+      const sourceThreadId = panelThreadId === ownThreadId || ownThreadId.startsWith("native:") ? undefined : ownThreadId;
+      openPanelTab(panelRef, (store) => store.openAgents(panelRef, agentKey, sourceThreadId));
     }
   };
   const content = (

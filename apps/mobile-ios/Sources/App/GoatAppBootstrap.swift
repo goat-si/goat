@@ -690,12 +690,9 @@ public final class GoatAppBootstrap: @unchecked Sendable {
             } catch {
                 let status = "Active core client: UnconfiguredGoatCoreClient (penChannel=\(identity.penChannel.rawValue), reason=\(type(of: error)): \(error.localizedDescription))"
                 GoatCoreLog.error(status)
-                let unconfigured = UnconfiguredGoatCoreClient()
-                clientLock.withLock {
-                    startupStatusLine = status
-                    resolvedPostCutoverClient = unconfigured
-                }
-                return (unconfigured, false)
+                // Not kept, so the next call opens the databases again (Android `GoatNativeApplication.kt:541-551`).
+                clientLock.withLock { startupStatusLine = status }
+                return (UnconfiguredGoatCoreClient(), false)
             }
         }
         if shouldScheduleImport {

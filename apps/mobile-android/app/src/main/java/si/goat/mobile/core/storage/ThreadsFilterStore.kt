@@ -23,12 +23,12 @@ import si.goat.mobile.core.models.parseJsonObject
  * (`features/threads/use-thread-list-v2-shelf-preferences.ts:6-44`) and
  * `threadListLaunchGroupsExpanded` (`persistence/mobile-preferences.ts:167-180`).
  *
- * RN defaults: `workingShelfEnabled = true`, all three shelves (`Working`, `Snoozed`, `Settled`)
- * default to collapsed (`false`), and shelf headers stay disabled while [preferencesLoaded] is false.
+ * RN defaults: all three shelves (`Working`, `Snoozed`, `Settled`) default to collapsed (`false`), and shelf headers
+ * stay disabled while [preferencesLoaded] is false. Whether there is a Working shelf at all is a choice in Settings, which
+ * keeps it (`ThreadListSettings.workingSection`).
  */
 data class ThreadsShelfPreferences(
     val preferencesLoaded: Boolean = true,
-    val workingShelfEnabled: Boolean = true,
     val workingShelfExpanded: Boolean = false,
     val snoozedShelfExpanded: Boolean = false,
     val settledShelfExpanded: Boolean = false,
@@ -147,45 +147,36 @@ class ThreadsFilterStore(
     }
 
     fun toggleWorkingShelf() {
-        mutateShelves(requireLoaded = true) { current ->
+        mutateShelves { current ->
             current.copy(workingShelfExpanded = !current.workingShelfExpanded)
         }
     }
 
     fun toggleSnoozedShelf() {
-        mutateShelves(requireLoaded = true) { current ->
+        mutateShelves { current ->
             current.copy(snoozedShelfExpanded = !current.snoozedShelfExpanded)
         }
     }
 
     fun toggleSettledShelf() {
-        mutateShelves(requireLoaded = true) { current ->
+        mutateShelves { current ->
             current.copy(settledShelfExpanded = !current.settledShelfExpanded)
         }
     }
 
-    fun setWorkingShelfEnabled(enabled: Boolean) {
-        mutateShelves(requireLoaded = false) { current ->
-            if (current.workingShelfEnabled == enabled) null else current.copy(workingShelfEnabled = enabled)
-        }
-    }
-
     fun toggleLaunchGroup(parentKey: String, expanded: Boolean) {
-        mutateShelves(requireLoaded = true) { current ->
+        mutateShelves { current ->
             val updated = current.launchGroupsExpanded.toMutableMap()
             updated[parentKey] = !expanded
             current.copy(launchGroupsExpanded = updated)
         }
     }
 
-    private inline fun mutateShelves(
-        requireLoaded: Boolean,
-        transform: (ThreadsShelfPreferences) -> ThreadsShelfPreferences?,
-    ) {
+    private inline fun mutateShelves(transform: (ThreadsShelfPreferences) -> ThreadsShelfPreferences) {
         synchronized(stateLock) {
             val current = _shelfPreferences.value
-            if (requireLoaded && !current.preferencesLoaded) return
-            val next = transform(current) ?: return
+            if (!current.preferencesLoaded) return
+            val next = transform(current)
             shelfWriteGen += 1L
             _shelfPreferences.value = next
             saveShelfPreferencesLocked(next)
@@ -211,7 +202,6 @@ class ThreadsFilterStore(
     private fun readShelfPreferences(loaded: Boolean): ThreadsShelfPreferences {
         val raw = storage.get(SHELVES_KEY) ?: return ThreadsShelfPreferences(preferencesLoaded = loaded)
         val map = parseJsonObject(raw) ?: return ThreadsShelfPreferences(preferencesLoaded = loaded)
-        val workingEnabled = (map["workingShelfEnabled"] as? Boolean) ?: true
         val workingExpanded = (map["workingShelfExpanded"] as? Boolean) ?: false
         val snoozedExpanded = (map["snoozedShelfExpanded"] as? Boolean) ?: false
         val settledExpanded = (map["settledShelfExpanded"] as? Boolean) ?: false
@@ -223,7 +213,6 @@ class ThreadsFilterStore(
         }
         return ThreadsShelfPreferences(
             preferencesLoaded = loaded,
-            workingShelfEnabled = workingEnabled,
             workingShelfExpanded = workingExpanded,
             snoozedShelfExpanded = snoozedExpanded,
             settledShelfExpanded = settledExpanded,
@@ -300,7 +289,6 @@ class ThreadsFilterStore(
             }
             return buildString {
                 append("{")
-                append("\"workingShelfEnabled\":${prefs.workingShelfEnabled},")
                 append("\"workingShelfExpanded\":${prefs.workingShelfExpanded},")
                 append("\"snoozedShelfExpanded\":${prefs.snoozedShelfExpanded},")
                 append("\"settledShelfExpanded\":${prefs.settledShelfExpanded},")

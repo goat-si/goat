@@ -27,6 +27,9 @@ sealed class GoatRoute(val name: GoatRouteName) {
         val projectId: String,
         val repository: String,
         val number: Int,
+        /** The forge the address named, and the address itself with its anchor. Null when the route came from a list. */
+        val host: String? = null,
+        val navigationUrl: String? = null,
     ) : GoatRoute(GoatRouteName.PullRequest)
     data class PullRequestGuideStop(val params: GoatRouteParams = GoatRouteParams.None) : GoatRoute(GoatRouteName.PullRequestGuideStop)
     data class PullRequestFile(val params: GoatRouteParams = GoatRouteParams.None) : GoatRoute(GoatRouteName.PullRequestFile)
@@ -56,7 +59,8 @@ sealed class GoatRoute(val name: GoatRouteName) {
     ) : GoatRoute(GoatRouteName.IssueCreate)
     /** A member bot's `botId` and the roster's environment (`BotsTabScreen.tsx:500-509`); both null for GOAT. */
     data class GoatBot(val botId: String? = null, val rosterEnvironmentId: String? = null) : GoatRoute(GoatRouteName.GoatBot)
-    data class Thread(val target: GoatThreadTarget) : GoatRoute(GoatRouteName.Thread)
+    /** [prompt] is the text of a thread link (`?prompt=`): it fills the composer and is never sent by itself. */
+    data class Thread(val target: GoatThreadTarget, val prompt: String? = null) : GoatRoute(GoatRouteName.Thread)
     /** RN NewTaskRouteParams (NewTaskRouteScreen.tsx:56-70): prompt-link params, incomingShareId, draftId, machine. */
     data class NewTaskProject(
         val defaultMachine: Boolean = false,
@@ -97,7 +101,8 @@ sealed class GoatRoute(val name: GoatRouteName) {
         val tabId: String? = null,
         val surface: RemoteBrowserSurface = RemoteBrowserSurface.BROWSER,
     ) : GoatRoute(GoatRouteName.ThreadBrowserPreview), ThreadTool
-    data class ThreadReview(override val ref: GoatThreadRef) : GoatRoute(GoatRouteName.ThreadReview), ThreadTool
+    /** [turnRunId] opens the review on the changes of one turn. */
+    data class ThreadReview(override val ref: GoatThreadRef, val turnRunId: String? = null) : GoatRoute(GoatRouteName.ThreadReview), ThreadTool
     data class ThreadReviewComment(override val ref: GoatThreadRef) : GoatRoute(GoatRouteName.ThreadReviewComment), ThreadTool
     data class ProjectFiles(val environmentId: String, val projectId: String, val cwd: String? = null, val projectName: String? = null) : GoatRoute(GoatRouteName.ProjectFiles)
     /** RN `ThreadFiles` params (ThreadFilesRouteScreen.tsx:256-263); the same screen serves a project. */

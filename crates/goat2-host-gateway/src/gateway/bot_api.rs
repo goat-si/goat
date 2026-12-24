@@ -809,14 +809,34 @@ impl RequestRefusal {
     }
 }
 
-/// Whether `content_type` is `application/json` (parameters such as `charset` allowed).
+/// Longest type or subtype name (RFC 6838, section 4.2).
+const MEDIA_NAME_MAX_BYTES: usize = 127;
+
+/// Whether `name` is an RFC 6838 `restricted-name`: an ASCII letter or digit, then letters, digits or `!#$&-^_.+`.
+fn is_restricted_media_name(name: &[u8]) -> bool {
+    name.len() <= MEDIA_NAME_MAX_BYTES
+        && name.first().is_some_and(u8::is_ascii_alphanumeric)
+        && name
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$&-^_.+".contains(b))
+}
+
+/// Whether `content_type` is `application/json` or `application/<subtype>+json` (RFC 6839). Case is ignored and
+/// parameters such as `charset` are allowed.
 pub fn is_json_content_type(content_type: Option<&str>) -> bool {
-    content_type.is_some_and(|value| {
-        value
-            .split(';')
-            .next()
-            .is_some_and(|essence| essence.trim().eq_ignore_ascii_case("application/json"))
-    })
+    let essence = content_type.and_then(|value| value.split(';').next());
+    let Some((kind, subtype)) = essence.and_then(|value| value.trim().split_once('/')) else {
+        return false;
+    };
+    let subtype = subtype.as_bytes();
+    if !kind.eq_ignore_ascii_case("application") || !is_restricted_media_name(subtype) {
+        return false;
+    }
+    // A valid name starts with a letter or digit, so `+json` alone was already refused.
+    subtype.eq_ignore_ascii_case(b"json")
+        || subtype
+            .last_chunk::<5>()
+            .is_some_and(|suffix| suffix.eq_ignore_ascii_case(b"+json"))
 }
 
 /// Checks a `POST` body: size, media type, JSON shape, message and wait bounds.

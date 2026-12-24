@@ -49,7 +49,7 @@ final class S1ShellAccessibilityTests: XCTestCase {
         model.selectedTab = .threads
         model.presentAccountMenu()
         let labels = reachableLabels(try host(WorkspaceShellView(viewModel: model)))
-        for row in ["Account", "Paired hosts", "Pull requests", "Media Studio", "Usage", "Settings", "Pair a machine", "Close account menu"] {
+        for row in ["Account", "Paired hosts", "Pull requests", "Media Studio", "Usage", "Settings", "Pair a computer", "Close account menu"] {
             XCTAssertTrue(labels.contains(row), "Popover item \(row) is not reachable. Reachable: \(labels)")
         }
         XCTAssertFalse(labels.contains("Bots"), "The popover is modal: the dock behind it must not be reachable")

@@ -1,6 +1,5 @@
 package si.goat.mobile.features.threads.detail
 
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -34,17 +33,17 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 import si.goat.mobile.designsystem.components.rememberGoatHaptics
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 import si.goat.mobile.features.threads.ThreadFeedItem
 
 private val AutomationBubbleRadius = 20.dp
 private const val AutomationBubbleMaxWidthFraction = 0.85f
-private val AutomationHeaderStyle = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium)
-private val AutomationFooterStyle = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium)
+private val AutomationHeaderStyle: TextStyle get() = ThreadWorkLogMetrics.LabelStyle.copy(fontWeight = FontWeight.Medium)
+private val AutomationFooterStyle: TextStyle get() = ThreadWorkLogMetrics.NoteStyle.copy(fontWeight = FontWeight.Medium)
 
 /** Extracts the 1-line summary shown in the collapsed Automation bubble header. */
 fun resolveAutomationSummary(item: ThreadFeedItem, taskTitle: String? = null): String {
@@ -95,8 +94,7 @@ fun ThreadAutomationMessageRow(
                 modifier = Modifier
                     .automationMaxWidthFraction(AutomationBubbleMaxWidthFraction)
                     .clip(RoundedCornerShape(AutomationBubbleRadius))
-                    .background(colors.groupedCard, RoundedCornerShape(AutomationBubbleRadius))
-                    .animateContentSize(),
+                    .background(colors.groupedCard, RoundedCornerShape(AutomationBubbleRadius)),
             ) {
                 Row(
                     modifier = Modifier
@@ -191,10 +189,7 @@ fun ThreadAutomationMessageRow(
                 if (item.timestampLabel.isNotBlank()) {
                     Text(
                         text = item.timestampLabel,
-                        style = GoatTokens.TabularNumericStyle.copy(
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                        ),
+                        style = GoatTokens.TabularNumericStyle,
                         color = colors.foregroundMuted,
                     )
                 }
@@ -202,7 +197,7 @@ fun ThreadAutomationMessageRow(
                     Box(
                         modifier = Modifier
                             .size(32.dp)
-                            .workLogPressable(onTap = { onCopy(item.body) }, onLongPress = null)
+                            .workLogPressable(onTap = { onCopy(InlineMarkScanner.strip(item.body)) }, onLongPress = null)
                             .semantics { contentDescription = "Copy prompt" },
                         contentAlignment = Alignment.Center,
                     ) {

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b27_bots">Боты</string>
+    <string name="b27_bot_target_sending_to">Получатель: %1$s</string>
+    <string name="b27_bot_target_clear">Не отправлять: %1$s</string>
+    <string name="b27_bot_target_command_refused">Откройте чат %1$s, чтобы использовать эту команду</string>
+    <string name="b27_cross_thread_sent_to">Отправлено: %1$s</string>
+    <string name="b27_cross_thread_needs_you">Нужен ваш ответ</string>
+    <string name="b27_cross_thread_updates">Обновлений: %1$d</string>
+    <string name="b27_cross_thread_attachments">Вложения: %1$d</string>
+</resources>

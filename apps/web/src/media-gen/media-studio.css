@@ -192,7 +192,7 @@ html.dark {
 .ms-tile {
   background: var(--media-tile-bg);
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   cursor: zoom-in;
   display: block;
   overflow: hidden;
@@ -212,7 +212,7 @@ html.dark {
 }
 
 .ms-tile:focus-visible {
-  outline: 2px solid var(--goat2-accent-blue);
+  outline: 2px solid var(--goat2-focus-ring);
   outline-offset: 2px;
 }
 
@@ -332,7 +332,7 @@ html.dark {
 }
 
 .ms-chip-btn:focus-visible {
-  outline: 2px solid var(--goat2-accent-blue);
+  outline: 2px solid var(--goat2-focus-ring);
   outline-offset: 1px;
 }
 
@@ -366,7 +366,7 @@ html.dark {
 .ms-tile-pending {
   background: var(--surface-code-well);
   border: 1px solid var(--border-subtle);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   overflow: hidden;
   position: relative;
   width: 100%;
@@ -384,7 +384,7 @@ html.dark {
 
 .ms-tile-skeleton {
   background: var(--surface-code-well);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   overflow: hidden;
   position: relative;
   width: 100%;
@@ -456,42 +456,11 @@ html.dark {
   text-align: center;
 }
 
-.ms-empty-mark {
-  align-items: center;
-  background: var(--surface-code-well);
-  border: 1px solid var(--border-subtle);
-  border-radius: 14px;
-  color: var(--fg-muted);
-  display: flex;
-  height: 52px;
-  justify-content: center;
-  margin-bottom: 4px;
-  width: 52px;
-}
-
-.ms-empty-title {
-  color: var(--fg-primary);
-  font-size: 15px;
-  font-weight: 600;
-  margin: 0;
-  text-wrap: balance;
-}
-
-.ms-empty-sub {
-  color: var(--fg-muted);
-  font-size: 13px;
-  line-height: 19px;
-  margin: 0 0 4px;
-  max-width: 380px;
-  text-wrap: pretty;
-}
-
 .ms-starters {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
   justify-content: center;
-  margin-top: 4px;
   max-width: 560px;
 }
 
@@ -538,9 +507,8 @@ html.dark {
 .ms-icon-btn:focus-visible,
 .ms-generate:focus-visible,
 .ms-row:focus-visible,
-.ms-ratio:focus-visible,
-.ms-seg-btn:focus-visible {
-  outline: 2px solid var(--goat2-accent-blue);
+.ms-ratio:focus-visible {
+  outline: 2px solid var(--goat2-focus-ring);
   outline-offset: 1px;
 }
 
@@ -560,7 +528,7 @@ html.dark {
   background: var(--surface-well);
   container-type: inline-size;
   border: 1px solid var(--border-bevel-inner, var(--border-bevel-outer));
-  border-radius: 14px;
+  border-radius: var(--radius-card);
   box-shadow:
     inset 0 1px 0 var(--bevel-highlight),
     var(--goat2-composer-shadow);
@@ -743,7 +711,7 @@ html.dark .ms-capsule {
 .ms-hint[data-media-switch-notice] {
   background: var(--goat2-overlay-surface, var(--surface-popover));
   border: 1px solid var(--goat2-overlay-border, var(--border-subtle));
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   bottom: calc(100% + 6px);
   box-shadow: var(--goat2-overlay-shadow);
   left: 0;
@@ -766,7 +734,7 @@ html.dark .ms-capsule {
   animation: ms-menu-enter 160ms var(--goat-motion-ease-expo-out, cubic-bezier(0.16, 1, 0.3, 1)) backwards;
   background: var(--goat2-overlay-surface, var(--surface-popover));
   border: 1px solid var(--goat2-overlay-border, var(--border-subtle));
-  border-radius: 14px 14px 0 0;
+  border-radius: var(--radius-card) var(--radius-card) 0 0;
   bottom: 0;
   box-shadow: var(--goat2-overlay-shadow);
   display: flex;
@@ -794,7 +762,7 @@ html.dark .ms-capsule {
   align-items: center;
   background: transparent;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   color: var(--fg-muted);
   cursor: pointer;
   display: inline-flex;
@@ -817,7 +785,7 @@ html.dark .ms-capsule {
 }
 
 .ms-sheet-close:focus-visible {
-  outline: 2px solid var(--goat2-accent-blue);
+  outline: 2px solid var(--goat2-focus-ring);
   outline-offset: 1px;
 }
 
@@ -845,7 +813,7 @@ html.dark .ms-capsule {
   flex-shrink: 0;
   background: transparent;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-mark);
   color: var(--fg-muted);
   cursor: pointer;
   display: inline-flex;
@@ -906,7 +874,7 @@ html.dark .ms-capsule {
   align-items: center;
   background: var(--fg-primary);
   border: 1px solid var(--fg-primary);
-  border-radius: 9px;
+  border-radius: var(--radius-control);
   box-shadow: inset 0 1px 0 var(--bevel-highlight);
   color: var(--fg-on-primary, var(--surface-well));
   cursor: pointer;
@@ -957,7 +925,7 @@ html.dark .ms-capsule {
 .ms-ref {
   animation: ms-chip-pop 140ms var(--goat-motion-ease-expo-out, cubic-bezier(0.16, 1, 0.3, 1)) backwards;
   border: 1px solid var(--border-subtle);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   height: 40px;
   overflow: hidden;
   position: relative;
@@ -1000,7 +968,7 @@ html.dark .ms-capsule {
   align-items: center;
   background: transparent;
   border: 1px dashed var(--border-strong);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   color: var(--fg-muted);
   cursor: pointer;
   display: flex;
@@ -1025,13 +993,13 @@ html.dark .ms-capsule {
   color: var(--fg-primary);
 }
 
-/* Option menus (prompt bar chips, the sidebar model picker): the overlay surface, 12px radius around 4px padding so
-   8px rows sit concentric inside it. */
+/* Option menus (prompt bar chips, the sidebar model picker): the overlay surface, the menu corner (14px) around 4px
+   padding so rows with the control corner (10px) sit concentric inside it. */
 .ms-menu {
   animation: ms-menu-enter 140ms var(--goat-motion-ease-expo-out, cubic-bezier(0.16, 1, 0.3, 1)) backwards;
   background: var(--goat2-overlay-surface, var(--surface-popover));
   border: 1px solid var(--goat2-overlay-border, var(--border-subtle));
-  border-radius: var(--goat2-overlay-radius-popup, 12px);
+  border-radius: var(--goat2-overlay-radius-popup, var(--radius-menu));
   bottom: calc(100% + 8px);
   box-shadow: var(--goat2-overlay-shadow);
   box-sizing: border-box;
@@ -1045,6 +1013,13 @@ html.dark .ms-capsule {
   position: absolute;
   transform-origin: bottom left;
   z-index: 40;
+}
+
+/* A chosen row, shape or chip on these raised surfaces uses the raised selected fill (DESIGN.md 2.3): in dark the floor's
+   selected fill is close to the surface's own colour. */
+.ms-menu,
+.ms-sheet {
+  --surface-row-selected: var(--raised-row-selected);
 }
 
 /* The Size popover keeps one silhouette for every model (PHIL-04): fixed width, two shape rows, one resolution row and
@@ -1179,7 +1154,7 @@ html.dark .ms-capsule {
   align-items: center;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   color: var(--fg-secondary);
   cursor: pointer;
   display: flex;
@@ -1228,54 +1203,15 @@ html.dark .ms-capsule {
   font-variant-numeric: tabular-nums;
 }
 
-.ms-seg {
-  background: var(--surface-bevel-outer);
-  border: 1px solid var(--border-bevel-outer);
-  border-radius: 8px;
-  display: flex;
-  gap: 2px;
-  padding: 2px;
-}
-
-.ms-seg-btn {
-  align-items: center;
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  color: var(--fg-muted);
-  cursor: pointer;
-  display: inline-flex;
-  flex: 1 1 0%;
-  font-size: 12px;
-  font-weight: 500;
-  gap: 5px;
-  height: 26px;
-  justify-content: center;
-  padding: 0 6px;
-  transition: background-color 90ms ease-out, border-color 90ms ease-out, color 90ms ease-out, transform 90ms ease-out;
-  white-space: nowrap;
+/* The mode picker's segments keep their labels whole: the shared segment may shrink under its label (min-width: 0), and
+   then the group never overflows and fitModeSegments (MediaStudioOptions.tsx) cannot see that a label does not fit. */
+.goat2-segmented[data-media-mode-picker] > .goat2-segment {
+  min-width: auto;
 }
 
 /* A label too long for three equal segments (German): all three drop their icon together. */
-.ms-seg[data-compact="true"] .ms-seg-btn > svg {
+.goat2-segmented[data-media-mode-picker][data-compact="true"] > .goat2-segment > svg {
   display: none;
-}
-
-.ms-seg-btn:hover {
-  color: var(--fg-primary);
-  transition-duration: 0ms;
-}
-
-.ms-seg-btn:active {
-  transform: scale(0.975);
-  transition-duration: 30ms;
-}
-
-.ms-seg-btn[aria-checked="true"] {
-  background: var(--surface-bevel-inner);
-  border-color: var(--border-bevel-inner);
-  box-shadow: inset 0 1px 0 var(--bevel-highlight), 0 1px 2px var(--bevel-contact-shadow);
-  color: var(--fg-primary);
 }
 
 /* Two rows of shape slots are always reserved, so the sections under Size stay put when the model changes (N5). */
@@ -1294,7 +1230,7 @@ html.dark .ms-capsule {
   align-items: center;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   color: var(--fg-muted);
   cursor: pointer;
   display: flex;
@@ -1396,7 +1332,7 @@ html.dark .ms-capsule {
 
 .ms-lb-media {
   animation: ms-backdrop-enter 150ms var(--goat-motion-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) backwards;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   cursor: zoom-in;
   display: block;
   max-height: 100%;
@@ -1479,7 +1415,7 @@ video.ms-lb-media {
 }
 
 .ms-lb-round:focus-visible {
-  outline: 2px solid var(--goat2-accent-blue);
+  outline: 2px solid var(--goat2-focus-ring);
   outline-offset: 2px;
 }
 
@@ -1510,21 +1446,12 @@ html.wco .ms-lb-side {
   z-index: 2;
 }
 
-.ms-lb-compare .ms-seg {
-  background: var(--media-chip-bg);
-  border-color: var(--media-lightbox-border);
-}
-
-.ms-lb-compare .ms-seg-btn {
-  color: var(--media-lightbox-muted);
-  padding: 0 12px;
-}
-
-.ms-lb-compare .ms-seg-btn[aria-checked="true"] {
-  background: var(--media-lightbox-hover);
-  border-color: var(--media-lightbox-border);
-  box-shadow: none;
-  color: var(--media-lightbox-fg);
+/* The shared segmented control in the lightbox's own colours: it floats on the picture in both themes. */
+.ms-lb-compare .goat2-segmented {
+  --segment-track: var(--media-chip-bg);
+  --segment-thumb: var(--media-lightbox-hover);
+  --fg-muted: var(--media-lightbox-muted);
+  --fg-primary: var(--media-lightbox-fg);
 }
 
 /* ---------- Inspector (lightbox side, right panel) ---------- */
@@ -1566,7 +1493,7 @@ html.wco .ms-lb-side {
   align-items: center;
   background: transparent;
   border: 1px solid var(--ms-ins-border, var(--border-subtle));
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   color: var(--ms-ins-fg, var(--fg-primary));
   cursor: pointer;
   display: inline-flex;
@@ -1678,7 +1605,7 @@ html.wco .ms-lb-side {
 
 .ms-panel-media img,
 .ms-panel-media video {
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   cursor: zoom-in;
   max-height: 100%;
   max-width: 100%;
@@ -1706,7 +1633,7 @@ html.wco .ms-lb-side {
 .ms-panel-skeleton-media {
   aspect-ratio: 4 / 3;
   background: var(--surface-code-well);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   overflow: hidden;
   position: relative;
   width: 100%;
@@ -1714,7 +1641,7 @@ html.wco .ms-lb-side {
 
 .ms-panel-skeleton-line {
   background: var(--surface-code-well);
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   height: 12px;
   width: 100%;
 }
@@ -1748,7 +1675,7 @@ html.wco .ms-lb-side {
 
 .ms-mask-stage img,
 .ms-mask-stage canvas {
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   display: block;
   max-height: calc(100vh - 112px);
   max-width: calc(100vw - 48px);
@@ -1772,10 +1699,6 @@ html.wco .ms-lb-side {
   font-weight: 500;
   padding: 0 12px;
   width: auto;
-}
-
-.ms-mask-brush-btn {
-  padding: 0 10px;
 }
 
 .ms-mask-dot {
@@ -1924,7 +1847,7 @@ html.wco .ms-lb-side {
 .ms-prov-card {
   background: var(--surface-well);
   border: 1px solid var(--border-subtle);
-  border-radius: 10px;
+  border-radius: var(--radius-card);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1993,7 +1916,7 @@ html.wco .ms-lb-side {
 }
 
 .ms-switch:focus-visible {
-  outline: 2px solid var(--goat2-accent-blue);
+  outline: 2px solid var(--goat2-focus-ring);
   outline-offset: 2px;
 }
 
@@ -2024,7 +1947,7 @@ html.wco .ms-lb-side {
 .ms-key-input {
   background: var(--surface-code-well);
   border: 1px solid var(--border-subtle);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   color: var(--fg-primary);
   flex: 1 1 0%;
   font: inherit;
@@ -2036,7 +1959,7 @@ html.wco .ms-lb-side {
 
 .ms-key-input:focus-visible {
   border-color: var(--border-strong);
-  outline: 2px solid var(--goat2-accent-blue);
+  outline: 2px solid var(--goat2-focus-ring);
   outline-offset: -1px;
 }
 
@@ -2064,7 +1987,6 @@ html.wco .ms-lb-side {
   .ms-ref-add,
   .ms-menu,
   .ms-row,
-  .ms-seg-btn,
   .ms-ratio,
   .ms-lightbox,
   .ms-lb-stage,
@@ -2106,7 +2028,6 @@ html[data-reduced-motion="true"] .ms-ref-remove,
 html[data-reduced-motion="true"] .ms-ref-add,
 html[data-reduced-motion="true"] .ms-menu,
 html[data-reduced-motion="true"] .ms-row,
-html[data-reduced-motion="true"] .ms-seg-btn,
 html[data-reduced-motion="true"] .ms-ratio,
 html[data-reduced-motion="true"] .ms-lightbox,
 html[data-reduced-motion="true"] .ms-lb-stage,

@@ -213,7 +213,8 @@ export abstract class HostClientState {
   protected threadAgentCursorWatchers = new Map<string, Set<() => void>>();
   protected browserOwnerWatchers = new Set<(event: BrowserOwnerEvent) => void>();
   protected browserOwners = new Map<string, Map<string, FrameOf<HostFrame, "browser_tab_owner">>>();
-  protected browserOwnersReady = new Map<string, string | undefined>();
+  protected browserOwnersUnreadable = new Set<string>();
+  protected browserOwnersReady = new Map<string, FrameOf<HostFrame, "browser_tab_owners_caught_up">>();
   /** The host's settings, or null while unknown or refused (a host without the settings feed). */
   protected lastSettings: HostSettings | null = null;
   protected clientPresenceSeq = 0;
@@ -227,6 +228,10 @@ export abstract class HostClientState {
   protected outboxLastSendEnd = 0;
   getOutboxLastSendEnd = () => this.outboxLastSendEnd;
   protected readonly cache: CacheStorage | null;
+  /** The cards subscription whose first full sync is in the cache. */
+  protected cacheSavedFor: string | null = null;
+  /** A reset dropped cards the host has not sent again yet; cards from the cache or before a reconnect are whole. */
+  protected cardsDropped = false;
   protected static readonly DEFAULT_COMMAND_TIMEOUT_MS = 15000;
   commandTimeoutMs = HostClientState.DEFAULT_COMMAND_TIMEOUT_MS;
   vcsTimeoutMs = 30000;

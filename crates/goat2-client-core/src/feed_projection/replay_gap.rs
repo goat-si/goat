@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/hostStore.ts
 //! Stateful latest-first `replayGap` & bounded `history_backfill` coordinator (`#6886`).
 //!
 //! Tracks per-`(environment_id, thread_id)` omitted sequence gaps delivered on over-budget

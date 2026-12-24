@@ -5,7 +5,9 @@ import { page } from "vitest/browser";
 import "./app.css";
 import "./index.css";
 import "./lift-entry.css";
+import { loadWebLocale, setWebLocaleForTest } from "./i18n/index.ts";
 import { MediaStudioMode } from "./slot-features/media-studio/MediaStudioMode.tsx";
+import { ModePicker } from "./slot-features/media-studio/MediaStudioOptions.tsx";
 
 // Media Studio keeps its silhouette: the prompt bar's option chips and the sidebar's Size and Quality sections keep
 // their slots for a model with no choices (dimmed Auto that says why on hover, focus and in its label), the Size popover
@@ -172,6 +174,8 @@ describe("Media Studio silhouette", () => {
         await expect.poll(() => host.querySelector('[data-media-menu="size"]')).not.toBeNull();
         const menu = host.querySelector<HTMLElement>('[data-media-menu="size"]')!;
         await Promise.all(menu.getAnimations().map((animation) => animation.finished));
+        // A chosen option on the raised popover uses the raised selected fill, not the floor's (DESIGN.md 2.3).
+        expect(getComputedStyle(menu).getPropertyValue("--surface-row-selected")).toBe(getComputedStyle(menu).getPropertyValue("--raised-row-selected"));
         const rect = menu.getBoundingClientRect();
         await act(async () => host.querySelector<HTMLElement>('[data-media-chip="size"]')!.click());
         return { width: Math.round(rect.width), height: Math.round(rect.height) };
@@ -220,6 +224,61 @@ describe("Media Studio silhouette", () => {
       } finally {
         await studio.unmount();
       }
+    }
+  });
+});
+describe("Media Studio controls with the shared look", () => {
+  it("shows a focus ring on every studio control and leaves the control in its place", async () => {
+    const studio = await mountStudio(1280);
+    try {
+      const { host } = studio;
+      await pickModel(host, "grok-test");
+      const controls = {
+        generate: "[data-media-generate]",
+        row: "[data-media-sidebar] [data-media-model-open]",
+        shape: '[data-media-sidebar] [data-media-ratio="1:1"]',
+        pill: "[data-media-starter]",
+      };
+      for (const [name, selector] of Object.entries(controls)) {
+        await expect.poll(() => host.querySelector(selector), { message: name }).not.toBeNull();
+        const el = host.querySelector<HTMLElement>(selector)!;
+        (document.activeElement as HTMLElement | null)?.blur();
+        const before = el.getBoundingClientRect();
+        const positionBefore = getComputedStyle(el).position;
+        await act(async () => el.focus({ preventScroll: true }));
+        expect(el.matches(":focus-visible"), name).toBe(true);
+        const style = getComputedStyle(el);
+        expect(style.position, name).toBe(positionBefore);
+        expect(style.outlineStyle, name).toBe("solid");
+        expect(style.outlineWidth, name).toBe("2px");
+        expect(Math.round(el.getBoundingClientRect().width), name).toBe(Math.round(before.width));
+      }
+    } finally {
+      await studio.unmount();
+    }
+  });
+
+  it("drops the mode icons together when a German label does not fit, and brings them back with more room", async () => {
+    await loadWebLocale("de");
+    setWebLocaleForTest("de");
+    const group = document.createElement("div");
+    group.style.width = "190px";
+    document.body.append(group);
+    const root = createRoot(group);
+    try {
+      await act(async () => root.render(<ModePicker mode="image" onChange={() => undefined} />));
+      await expect.poll(() => group.querySelector('[data-media-mode="edit"]')?.textContent).toBe("Bearbeiten");
+      const segments = () => [...group.querySelectorAll<HTMLElement>("[data-media-mode]")];
+      const iconsShown = () => segments().map((segment) => getComputedStyle(segment.querySelector("svg")!).display !== "none");
+      await expect.poll(iconsShown).toEqual([false, false, false]);
+      // Without the icons every label sits inside its own segment.
+      for (const segment of segments()) expect(segment.scrollWidth, segment.dataset.mediaMode).toBeLessThanOrEqual(segment.clientWidth);
+      group.style.width = "360px";
+      await expect.poll(iconsShown).toEqual([true, true, true]);
+    } finally {
+      await act(async () => root.unmount());
+      group.remove();
+      setWebLocaleForTest(null);
     }
   });
 });

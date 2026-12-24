@@ -53,9 +53,12 @@ enum MobileWireBoardProjector {
                 return id
             }
         )
-        let posts = ((root["events"] as? [[String: Any]]) ?? []).compactMap {
-            decodeEvent($0, membersByID: membersByID, resolvedEventIDs: resolvedIDs, untrustedEventIDs: untrustedIDs)
-        }
+        let posts = ThreadBoardAttention.linked(
+            ((root["events"] as? [[String: Any]]) ?? []).compactMap {
+                decodeEvent($0, membersByID: membersByID, resolvedEventIDs: resolvedIDs, untrustedEventIDs: untrustedIDs)
+            },
+            members: members
+        )
         let hw = max(
             initialHighWater,
             LiveGoatCoreClientProjections.uint64Value(root["highWater"]).map(Int.init) ?? 0,
@@ -120,7 +123,8 @@ enum MobileWireBoardProjector {
         case "member":
             guard let membershipObj = update["membership"] as? [String: Any],
                   let member = decodeMember(membershipObj) else { return nil }
-            return (boardID, .member(member))
+            // The update carries no title; the one already found stays.
+            return (boardID, .member(member.threadTitle == nil ? member.titled(membersByID[member.id]?.threadTitle) : member))
         case "receipt":
             guard let receiptObj = update["receipt"] as? [String: Any],
                   let eventID = receiptObj["eventId"] as? String, !eventID.isEmpty else { return nil }
@@ -211,9 +215,9 @@ enum MobileWireBoardProjector {
                 authorID = memberID
                 if let member = membersByID[memberID] {
                     authorName = member.displayName
-                    isAuthorDepartedOrDone = !member.isActive || member.status == .done || member.status == .departed
+                    isAuthorDepartedOrDone = !member.isActive || member.status == .departed
                 } else {
-                    authorName = memberID
+                    authorName = ThreadBoardFormatting.shortBoardID(memberID)
                 }
             default: (authorID, authorName) = (principalKind, principalKind)
             }
@@ -221,9 +225,10 @@ enum MobileWireBoardProjector {
             authorID = (ev["authorMemberId"] as? String) ?? (ev["from"] as? String) ?? (rawKind == "system" ? "system" : "agent")
             if let member = membersByID[authorID] {
                 authorName = member.displayName
-                isAuthorDepartedOrDone = !member.isActive || member.status == .done || member.status == .departed
+                isAuthorDepartedOrDone = !member.isActive || member.status == .departed
             } else {
-                authorName = (ev["authorAlias"] as? String) ?? (rawKind == "system" ? "System" : authorID)
+                authorName = (ev["authorAlias"] as? String)
+                    ?? (rawKind == "system" ? "System" : ThreadBoardFormatting.shortBoardID(authorID))
             }
         }
         let isResolved = (ev["isResolved"] as? Bool) == true || resolvedEventIDs.contains(id) || (ev["resolved"] as? Bool) == true
@@ -240,13 +245,18 @@ enum MobileWireBoardProjector {
             isUrgent: (ev["urgent"] as? Bool) ?? (kind == .urgent),
             isResolved: isResolved,
             isAuthorDepartedOrDone: isAuthorDepartedOrDone,
-            isExternalUntrusted: isExternalUntrusted
+            isExternalUntrusted: isExternalUntrusted,
+            createdAt: (ev["createdAt"] as? String).flatMap(LiveThreadRuntimeStore.parseRFC3339),
+            replyToEventID: (ev["replyTo"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+            rootEventID: (ev["rootEventId"] as? String).flatMap { $0.isEmpty || $0 == id ? nil : $0 },
+            isEmergency: rawKind == "emergency" || rawKind == "urgent"
         )
     }
 
     static func decodeMember(_ obj: [String: Any]) -> ThreadBoardMember? {
         guard let id = (obj["memberId"] as? String) ?? (obj["id"] as? String), !id.isEmpty else { return nil }
-        let alias = (obj["alias"] as? String) ?? id
+        // RN `memberLabel` ignores the owner's alias. Without one the member is named by its thread, never by its raw id.
+        let alias = (obj["origin"] as? String) == "owner" ? "" : (obj["alias"] as? String) ?? ""
         let isActive = (obj["active"] as? Bool) ?? ((obj["leftAt"] == nil) || (obj["leftAt"] is NSNull))
         let isMuted = (obj["muted"] as? Bool) ?? false
         let rawStatus = ((obj["status"] as? String) ?? "waiting").lowercased()
@@ -258,7 +268,8 @@ enum MobileWireBoardProjector {
             hostName: obj["hostName"] as? String,
             status: status,
             isActive: isActive,
-            lastReadSeq: LiveGoatCoreClientProjections.uint64Value(obj["lastReadSeq"]).map(Int.init) ?? 0
+            lastReadSeq: LiveGoatCoreClientProjections.uint64Value(obj["lastReadSeq"]).map(Int.init) ?? 0,
+            threadKey: (obj["threadKey"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         )
     }
 }

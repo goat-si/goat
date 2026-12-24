@@ -4,6 +4,10 @@ use super::catalog_index::groups::MCP_CATALOG_GROUPS;
 use super::framing::*;
 use super::*;
 use crate::skills::builtin::code_mode_skill_pointer;
+use crate::skills::builtin::{
+    PHONE_USE_SKILL_CORE, SCREEN_CODE_PHONE_RULE, SCREEN_CODE_SKILL_CORE, browser_skill_core,
+    computer_use_skill_core_for_current_os,
+};
 use goat2_contracts::{
     Actor, CreationSource, InputSource, ProviderOptionSelection, ProviderOptionSelectionValue,
     QueuedInput, ThreadId,
@@ -1409,9 +1413,11 @@ fn tier1_prompt_budget_ratchets_and_bot_fingerprint_stability() {
     // NO_REPLY, which GOAT drops, never a placeholder of its own).
     // Moved again 2026-12-15 (C04 board P0-05: the final message reaches the person except in
     // work another bot hands the bot, which is internal; the promoted-wait rule tightened).
+    // Moved again 2026-12-22 (the person controls proactive messages by talking to the main bot).
+    // Moved again 2026-12-23 (the main bot manages the Slack and Discord channels it reads itself).
     assert_eq!(
         crate::bot::brief::rules_fingerprint(),
-        "1b91bb565334ffc8c257a8107f13d14ecdcf1d6386a0c91ed6690de545d736dc",
+        "c3d30b38df01e28292e3e5e8cda486128efca993aa0617dcf53fe393652e7e28",
         "bot/brief.rs SESSION_RULES fingerprint changed — would rotate all live bot sessions!"
     );
     // Worktree guidance must appear once inside orchestration (- Workspaces:), not duplicated

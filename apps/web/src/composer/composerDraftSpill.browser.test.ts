@@ -10,6 +10,7 @@ import {
   COMPOSER_DRAFTS_STORAGE_KEY,
   getComposerDraft,
   setComposerDraft,
+  setComposerDraftBotTarget,
   setComposerDraftChips,
   setComposerDraftContextRecords,
   setComposerDraftText,
@@ -375,6 +376,23 @@ it("writes a shorter newest draft whole when the full index does not fit, and th
   window.dispatchEvent(new Event("pagehide"));
   expect(stored().byKey[key + "-other"]?.text).toBe(other);
   clearComposerDraft(key + "-other");
+});
+
+it("never brings back an older version addressed to another bot when localStorage is full", async () => {
+  const paste = { id: "p", label: "Pasted text", text: bigText("release log"), lineCount: 1 };
+  setComposerDraft(key, { text: "Roll back to 2.4.0", largePastes: [paste as never] });
+  await expect.poll(() => stored().byKey[key]?.spill !== undefined, { timeout: 5_000 }).toBe(true);
+  // The person addresses it to another bot and the page closes before that version is in IndexedDB.
+  setComposerDraftBotTarget(key, { botId: "ops", name: "Ops" });
+  const setItem = window.localStorage.setItem.bind(window.localStorage);
+  vi.spyOn(window.localStorage, "setItem").mockImplementation((name: string, value: string) => {
+    if (value.length > 4_096) throw new DOMException("full", "QuotaExceededError");
+    setItem(name, value);
+  });
+  window.dispatchEvent(new Event("pagehide"));
+  vi.restoreAllMocks();
+  expect(stored().byKey[key]).toMatchObject({ text: "Roll back to 2.4.0", botTarget: { botId: "ops" } });
+  expect(stored().byKey[key]?.spill).toBeUndefined();
 });
 
 it("stores its own copy when the blob another window's index names is gone, instead of the dead reference", async () => {

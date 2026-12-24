@@ -93,3 +93,38 @@ async fn evaluate_runs_in_the_page_and_redacts_secrets() {
     );
     port.shutdown().await;
 }
+
+/// What Chromium really answers: a parse error ran nothing; a throw, a rejected promise and a SyntaxError
+/// raised by running code may have acted. The tab stays usable after each.
+#[tokio::test]
+async fn evaluate_failures_are_named_on_a_real_page() {
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(html("<html><body>page</body></html>")).await;
+    let tab = open(&port, &server.url("/")).await;
+    let evaluate = |expression: &'static str| {
+        let request = json!({"op": "evaluate", "tabRef": tab, "expression": expression});
+        let port = &port;
+        async move { serde_json::to_value(send(port, request).await).unwrap() }
+    };
+    let parse = evaluate("const x = ;").await;
+    assert_eq!(parse["kind"], "refused", "{parse}");
+    assert_eq!(parse["reason"], "evaluation_failed", "{parse}");
+    for expression in [
+        "document.title = 'acted'; null.x",
+        "document.title = 'acted'; JSON.parse('{bad')",
+        "(async () => { document.title = 'acted'; JSON.parse('{bad') })()",
+        "(async () => { await null; document.title = 'acted'; throw new SyntaxError('late') })()",
+        "document.title = 'acted'; throw new SyntaxError('mine')",
+        "document.title = 'acted'; Promise.reject(new SyntaxError('mine'))",
+    ] {
+        let threw = evaluate(expression).await;
+        assert_eq!(threw["kind"], "unknown", "{expression}: {threw}");
+        assert_eq!(
+            threw["reason"], "evaluation_failed",
+            "{expression}: {threw}"
+        );
+    }
+    let after = evaluate("document.title").await;
+    assert_eq!(after["value"]["result"], "acted", "{after}");
+    port.shutdown().await;
+}

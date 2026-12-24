@@ -1,10 +1,9 @@
 //! Observation finalization, limits enforcement, cross-frame split-fragment redaction,
 //! exact numeric field value preservation, and read-page formatting split from `redact.rs`.
 
-use super::{ROLES, is_sensitive_subframe_url, redact_observed_text, redact_url};
-use crate::direct_cdp::sensitive_redaction::{
-    redact_cross_frame_fragments, redact_normalized_secrets,
-};
+use super::{ROLES, is_sensitive_subframe_url, redact_observed_with, redact_url_with};
+use crate::direct_cdp::dynamic_secrets::{DynamicSecretRedactor, DynamicSecrets};
+use crate::direct_cdp::sensitive_redaction::redact_cross_frame_fragments;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -55,35 +54,13 @@ pub(super) fn secret_needles(secret: &str) -> Vec<String> {
     vec![secret.to_owned(), encoded.replace('+', "%20"), encoded]
 }
 
-pub(super) fn clean(s: &str, secrets: &[String], url: bool) -> String {
-    let mut s = if url {
-        redact_url(s)
+/// The static rules, then the tab's known values in every form [DynamicSecretRedactor] searches.
+pub(super) fn clean(s: &str, redactor: Option<&DynamicSecretRedactor>, url: bool) -> String {
+    if url {
+        redact_url_with(s, redactor)
     } else {
-        redact_observed_text(s)
-    };
-    let mut sorted: Vec<_> = secrets.iter().filter(|s| !s.trim().is_empty()).collect();
-    sorted.sort_unstable_by_key(|s| std::cmp::Reverse(s.len()));
-    for secret in sorted {
-        for needle in secret_needles(secret) {
-            if needle.len() >= 4 {
-                s = s.replace(&needle, "[REDACTED]");
-            } else {
-                let mut result = String::new();
-                let mut end = 0;
-                for (start, _) in s.match_indices(&needle) {
-                    let next = start + needle.len();
-                    if crate::direct_cdp::dynamic_secrets::word_boundaries(&s, start, next) {
-                        result.push_str(&s[end..start]);
-                        result.push_str("[REDACTED]");
-                        end = next;
-                    }
-                }
-                result.push_str(&s[end..]);
-                s = result;
-            }
-        }
+        redact_observed_with(s, redactor)
     }
-    redact_normalized_secrets(&s, secrets, "[REDACTED]")
 }
 
 fn clamp(s: String, limit: usize, remaining: &mut usize, cut: &mut bool) -> String {
@@ -107,8 +84,10 @@ fn clamp(s: String, limit: usize, remaining: &mut usize, cut: &mut bool) -> Stri
 pub(crate) fn finalize_observation(
     raw: &Value,
     limits: &ObserveLimits,
-    secrets: &[String],
+    secrets: &DynamicSecrets,
 ) -> (Value, bool) {
+    let redactor = DynamicSecretRedactor::strict(secrets);
+    let redactor = redactor.as_ref();
     let mut budget = limits.max_text_chars;
     let mut truncated = false;
     let mut reasons: HashMap<String, usize> = HashMap::new();
@@ -124,13 +103,13 @@ pub(crate) fn finalize_observation(
         add("cap", omitted);
     }
     let title = clamp(
-        clean(raw["title"].as_str().unwrap_or(""), secrets, false),
+        clean(raw["title"].as_str().unwrap_or(""), redactor, false),
         limits.max_name_chars,
         &mut budget,
         &mut truncated,
     );
     let url = clamp(
-        clean(raw["url"].as_str().unwrap_or(""), secrets, true),
+        clean(raw["url"].as_str().unwrap_or(""), redactor, true),
         limits.max_url_chars,
         &mut budget,
         &mut truncated,
@@ -160,8 +139,8 @@ pub(crate) fn finalize_observation(
         let parent = f["parentFrameId"]
             .as_str()
             .filter(|s| s.len() <= 256)
-            .map(|s| clean(s, secrets, false));
-        let mut v = json!({"frameId":clean(&id, secrets, false),"parentFrameId":parent});
+            .map(|s| clean(s, redactor, false));
+        let mut v = json!({"frameId":clean(&id, redactor, false),"parentFrameId":parent});
         let sensitive_frame = f["parentFrameId"].as_str().is_some()
             && f["url"].as_str().is_some_and(is_sensitive_subframe_url);
         if let Some(reason) = f["omitted"]
@@ -178,7 +157,7 @@ pub(crate) fn finalize_observation(
             v["omitted"] = json!(reason);
         } else if let Some(u) = f["url"].as_str() {
             v["url"] = json!(clamp(
-                clean(u, secrets, true),
+                clean(u, redactor, true),
                 limits.max_url_chars,
                 &mut budget,
                 &mut truncated
@@ -219,7 +198,7 @@ pub(crate) fn finalize_observation(
             .as_str()
             .filter(|s| ROLES.contains(s))
             .unwrap_or("generic");
-        let mut v = json!({"frameId":clean(id, secrets, false),"backendNodeId":node,"parentBackendNodeId":e["parentBackendNodeId"].as_u64(),"role":role});
+        let mut v = json!({"frameId":clean(id, redactor, false),"backendNodeId":node,"parentBackendNodeId":e["parentBackendNodeId"].as_u64(),"role":role});
         let states: Vec<_> = e["states"]
             .as_array()
             .into_iter()
@@ -298,7 +277,7 @@ pub(crate) fn finalize_observation(
             ("href", limits.max_url_chars, true),
         ] {
             if let Some(s) = e[key].as_str() {
-                let s = clamp(clean(s, secrets, is_url), cap, &mut budget, &mut truncated);
+                let s = clamp(clean(s, redactor, is_url), cap, &mut budget, &mut truncated);
                 if !s.is_empty() {
                     v[key] = json!(s);
                 }
@@ -324,7 +303,7 @@ pub(crate) fn finalize_observation(
                 && !raw_num.is_empty()
             {
                 let safe_num = clamp(
-                    clean(raw_num, secrets, false),
+                    clean(raw_num, redactor, false),
                     limits.max_name_chars,
                     &mut budget,
                     &mut truncated,
@@ -343,7 +322,7 @@ pub(crate) fn finalize_observation(
                     .filter_map(Value::as_str)
                     .map(|s| {
                         json!(clamp(
-                            clean(s, secrets, false),
+                            clean(s, redactor, false),
                             limits.max_name_chars,
                             &mut budget,
                             &mut truncated
@@ -356,15 +335,18 @@ pub(crate) fn finalize_observation(
         }
         elements.push(v);
     }
-    let _ = redact_cross_frame_fragments(&mut elements, secrets, "[REDACTED]");
+    if let Some(redactor) = redactor {
+        let _ =
+            redact_cross_frame_fragments(&mut elements, &redactor.secret_values(), "[REDACTED]");
+    }
     let total: usize = reasons.values().fold(0usize, |a, b| a.saturating_add(*b));
-    let reference = json!({"threadId":clean(raw["ref"]["threadId"].as_str().unwrap_or(""), secrets, false).chars().take(256).collect::<String>(),"tabId":clean(raw["ref"]["tabId"].as_str().unwrap_or(""), secrets, false).chars().take(256).collect::<String>(),"generation":raw["ref"]["generation"].as_u64().unwrap_or(0)});
+    let reference = json!({"threadId":clean(raw["ref"]["threadId"].as_str().unwrap_or(""), redactor, false).chars().take(256).collect::<String>(),"tabId":clean(raw["ref"]["tabId"].as_str().unwrap_or(""), redactor, false).chars().take(256).collect::<String>(),"generation":raw["ref"]["generation"].as_u64().unwrap_or(0)});
     let mut result = json!({"version":1,"ref":reference,"surfaceGeneration":raw["surfaceGeneration"].as_u64().unwrap_or(0),"url":url,"title":title,"frames":frames,"elements":elements,"truncated":truncated,"omitted":{"total":total,"byReason":reasons},"limits":limits});
     if raw["contentType"] == "application/pdf" {
         result["contentType"] = json!("application/pdf");
     }
     if let Some(dialog) = raw.get("dialog").filter(|v| v.is_object()) {
-        let mut dlg = json!({"type":dialog["type"].as_str().filter(|s| ["alert","confirm","prompt","beforeunload"].contains(s)).unwrap_or("alert"),"message":clamp(clean(dialog["message"].as_str().unwrap_or(""),secrets,false),limits.max_run_chars,&mut budget,&mut truncated)});
+        let mut dlg = json!({"type":dialog["type"].as_str().filter(|s| ["alert","confirm","prompt","beforeunload"].contains(s)).unwrap_or("alert"),"message":clamp(clean(dialog["message"].as_str().unwrap_or(""),redactor,false),limits.max_run_chars,&mut budget,&mut truncated)});
         if let Some(seq) = dialog.get("seq").and_then(Value::as_u64) {
             dlg["seq"] = json!(seq);
         }

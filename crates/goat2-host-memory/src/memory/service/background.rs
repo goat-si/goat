@@ -175,7 +175,7 @@ impl MemoryService {
         let svc_clone = Arc::clone(self);
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
             rt.spawn(async move {
-                let _ = svc_clone.rebuild_index().await;
+                let _ = svc_clone.rebuild_fts_and_vectors(true).await;
                 let _ = svc_clone.sync_triggers.send(SyncTrigger::LocalWrite);
             });
         }
@@ -201,6 +201,27 @@ impl MemoryService {
         );
         *guard = Some(handle.clone());
         handle
+    }
+
+    /// One pass over `.sessions` and `.receipts` ([super::super::sidecar_gc]). Blocking.
+    pub(super) fn sweep_sidecars(&self) {
+        use crate::memory::sidecar_gc::{SidecarRetention, sweep_sessions};
+        let (keep, now) = (SidecarRetention::default(), std::time::SystemTime::now());
+        for (folder, swept) in [
+            (".sessions", sweep_sessions(self.memory_root(), keep, now)),
+            (".receipts", self.receipts.sweep_persisted(keep, now)),
+        ] {
+            match swept {
+                Ok(s) if s.removed > 0 => tracing::info!(
+                    folder,
+                    removed = s.removed,
+                    removed_bytes = s.removed_bytes,
+                    "memory sidecars of idle threads removed"
+                ),
+                Ok(_) => {}
+                Err(err) => tracing::warn!(folder, %err, "memory sidecar sweep failed"),
+            }
+        }
     }
 
     /// Cleanly shuts down background memory workers (watcher, dream scheduler, extractor, model).
@@ -299,34 +320,17 @@ impl MemoryService {
                 let mm = Arc::clone(&svc.model_manager);
                 let store = Arc::clone(&svc.store);
                 let cancel = Arc::clone(&svc.rebuild_cancel);
-                if !mm.is_vector_ready() {
-                    let mm_prewarm = Arc::clone(&mm);
-                    let _ = tokio::task::spawn_blocking(move || mm_prewarm.prewarm()).await;
-                }
-                if !mm.is_vector_ready() || cancel.load(Ordering::Relaxed) {
-                    continue;
-                }
                 let mm_vec = Arc::clone(&mm);
                 let vec_res = tokio::task::spawn_blocking(move || {
                     rebuild_vectors_unlocked(&store, &mm_vec, &cancel, true)
                 })
                 .await;
                 match vec_res {
-                    Ok(Ok(VectorRebuildOutcome::Committed {
-                        chunks,
-                        cleared_stale,
-                    })) => {
-                        mm.record_vector_rebuild_complete(chunks, cleared_stale);
-                    }
-                    Ok(Ok(VectorRebuildOutcome::UpToDate { chunks })) => {
-                        let stale = mm.status().stale_files;
-                        mm.update_index_counts(chunks, stale);
-                    }
                     Ok(Ok(VectorRebuildOutcome::Superseded)) => {
                         // Another edit landed while embedding; schedule one follow-up pass.
                         vec_dirty.notify_one();
                     }
-                    Ok(Ok(VectorRebuildOutcome::Skipped)) => {}
+                    Ok(Ok(_)) => {}
                     Ok(Err(err)) => {
                         mm.record_semantic_failure(&err);
                         tracing::warn!(target: "goat2_host_memory::memory::service", %err, "background semantic vector sync failed");
@@ -374,6 +378,21 @@ impl MemoryService {
                 last_run = tokio::time::Instant::now();
                 wait = next_gc_delay(PERIODIC_GC_INTERVAL, wait, compacted_or_err, cap);
                 sleep_until = last_run + wait;
+            }
+        });
+
+        // Disk retention of the per-thread sidecars. Its own slow timer: the task above can run
+        // every minute, and this one lists two folders.
+        let weak_sidecars = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut wait = SIDECAR_SWEEP_DELAY;
+            loop {
+                tokio::time::sleep(wait).await;
+                wait = SIDECAR_SWEEP_INTERVAL;
+                let Some(svc) = weak_sidecars.upgrade() else {
+                    return;
+                };
+                let _ = tokio::task::spawn_blocking(move || svc.sweep_sidecars()).await;
             }
         });
 

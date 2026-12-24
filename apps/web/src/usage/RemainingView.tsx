@@ -47,14 +47,14 @@ function QuotaProviderSection({
   return (
     <section
       data-usage-provider-section={section.instanceId}
-      className="flex flex-col gap-3 py-5 first:pt-0"
+      className="flex flex-col gap-3 rounded-(--radius-card) bg-(--surface-card) px-4 py-3.5"
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2.5">
           <ProviderInstanceIcon
             driverKind={asV1DriverKind(section.driver)}
             displayName={section.displayName ?? section.driverLabel}
-            indicatorBackground="var(--background)"
+            indicatorBackground="var(--surface-card)"
             className="size-6 shrink-0"
             iconClassName="size-4 text-foreground/85"
           />
@@ -222,12 +222,12 @@ export function RemainingView({
         role="status"
         aria-busy="true"
         data-usage-remaining-skeleton=""
-        className="flex flex-col gap-5 py-2"
+        className="flex flex-col gap-3"
       >
         <span className="sr-only">{t("usage.remaining.loading")}</span>
-        <div data-goat-skeleton-delay="" aria-hidden="true" className="flex flex-col gap-5">
+        <div data-goat-skeleton-delay="" aria-hidden="true" className="flex flex-col gap-3">
           {[0, 1].map((index) => (
-            <div key={index} className="flex flex-col gap-3 border-b border-border/60 pb-5 last:border-b-0">
+            <div key={index} className="flex flex-col gap-3 rounded-(--radius-card) bg-(--surface-card) px-4 py-3.5">
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5">
                   <span className="goat2-skeleton-bar size-6 rounded-md" />
@@ -275,7 +275,7 @@ export function RemainingView({
   return (
     <div className="flex flex-col">
       {quotaView.sections.length > 0 ? (
-        <div className="flex flex-col divide-y divide-border/60">
+        <div className="flex flex-col gap-3">
           {quotaView.sections.map((section) => (
             <QuotaProviderSection
               key={section.instanceId}
@@ -292,7 +292,7 @@ export function RemainingView({
           data-usage-quiet-providers=""
           className={cn(
             "flex flex-col gap-2 text-xs text-muted-foreground",
-            quotaView.sections.length > 0 && "border-t border-border/60 pt-4",
+            quotaView.sections.length > 0 && "px-1 pt-4",
           )}
         >
           {noReading.length > 0 ? (

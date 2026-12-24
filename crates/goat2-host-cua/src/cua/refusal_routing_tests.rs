@@ -107,6 +107,7 @@ fn two_tier_classification_matrix_and_os_neutral_save_panel() {
         "input_busy",
         "window_not_key",
         "menu_path_unavailable",
+        "menu_item_disabled",
         "action_unavailable",
         "element_disabled",
         "not_editable",
@@ -344,4 +345,16 @@ fn denylist_input_cancelled_hyprland_abi_and_fresh_view_routing() {
     assert_eq!(fresh.recovery_action, RecoveryAction::UseDifferentTool);
     assert_eq!(fresh.next_call, Some("await app.observe()"));
     assert_ne!(fresh, pass_through_guidance("future_unknown_code_xyz"));
+}
+
+#[test]
+fn a_disabled_menu_item_has_its_own_guidance() {
+    let guidance = pass_through_guidance("menu_item_disabled");
+    let text = format!("{} {}", guidance.reason, guidance.next_step);
+    assert!(text.contains("did not run"), "{text}");
+    assert!(text.contains("Do not take the foreground"), "{text}");
+    assert!(!text.contains("bringToFront"), "{text}");
+    assert_eq!(guidance.next_call, Some("await app.observe()"));
+    // Its driver counterpart carries a next_call of its own.
+    assert!(host_next_call_preferred("menu_item_disabled"));
 }

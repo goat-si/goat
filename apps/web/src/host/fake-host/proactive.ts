@@ -130,6 +130,19 @@ export class FakeProactiveStore {
         draftId,
         whySurfaced: "Passive read-only sweep flagged a release-freeze question; draft prepared privately.",
       },
+      {
+        causeKey: `github_release:goat-si/goat:v2.4.1-${this.seq}`,
+        sourceKind: "github",
+        urgency: "digest",
+        title: "Release v2.4.1 is published",
+        summary: "The installer is 18 MB smaller and includes the webhook retry fix.",
+        sourceLabel: "goat-si/goat v2.4.1",
+        muteSourceId: "goat-si/goat",
+        updatedAtMs: nowMs - 50 * 60_000,
+        externalUrl: "https://github.com/goat-si/goat/releases/tag/v2.4.1",
+        repo: "goat-si/goat",
+        whySurfaced: "A release shipped since the last briefing.",
+      },
     ];
 
     const mutedRepos = new Set(settings.mutedRepos);
@@ -243,7 +256,37 @@ export class FakeProactiveStore {
       createdAtMs: nowMs - 45 * 60_000,
     });
     this.seedDemoBriefing(nextSettings, nowMs, botId, demoThreadId, "schedule");
-    return nextSettings;
+    const at = (minutes: number) => nowMs - minutes * 60_000;
+    this.pushAudit({
+      botId,
+      runKind: "contextual_nudge",
+      triggerKind: "event",
+      outcome: "surfaced",
+      tokenCostEst: 0,
+      sources: ["channel_change"],
+      detail: "Started watching Slack #releases (chosen by GOAT)",
+      createdAtMs: at(30),
+    });
+    return {
+      ...nextSettings,
+      mutedChannels: ["slack:C08SUPPORT"],
+      sources: {
+        ...nextSettings.sources,
+        slackEnabled: true,
+        slackChannelIds: ["C08RELEASE", "C08INCIDENT", "C08SUPPORT"],
+        channelsChosen: ["slack"],
+        watches: [
+          { id: "watch_outage", terms: ["outage", "rollback"], muted: false, addedAtMs: at(20) },
+          { id: "watch_feed", terms: ["release"], url: "https://example.com/blog/feed.xml", muted: false, addedAtMs: at(15), expiresAtMs: nowMs + 9 * 24 * 60 * 60_000 },
+          { id: "watch_hiring", terms: ["hiring"], muted: true, addedAtMs: at(10) },
+        ],
+        channels: [
+          { source: "slack", id: "C08RELEASE", connectionId: "studio", name: "releases", addedBy: "bot", addedAtMs: at(30) },
+          { source: "slack", id: "C08INCIDENT", connectionId: "studio", name: "incidents", addedBy: "bot", addedAtMs: at(30) },
+          { source: "slack", id: "C08SUPPORT", connectionId: "studio", name: "customer-support", addedBy: "person", addedAtMs: at(20) },
+        ],
+      },
+    };
   }
 
   handleAction(
@@ -405,6 +448,27 @@ export class FakeProactiveStore {
           result: { status: this.statusSnapshot(settings, nowMs) },
           emitStatus: true,
         };
+      }
+
+      case "add_watch":
+      case "set_watch_muted":
+      case "remove_watch": {
+        const rules = settings.sources.watches ?? [];
+        if (action.action === "add_watch" && !action.url && action.terms.length === 0) {
+          return { ok: false, code: "invalid_request", message: "a rule needs words to watch or a web address" };
+        }
+        if (action.action !== "add_watch" && !rules.some((rule) => rule.id === action.watchId)) {
+          return { ok: false, code: "not_allowed", message: "no rule has that id" };
+        }
+        const { action: _kind, ...fields } = action;
+        const watches =
+          action.action === "add_watch"
+            ? [...rules, { ...(fields as Omit<typeof action, "action">), id: "watch_" + (nowMs + rules.length), muted: false, addedAtMs: nowMs }]
+            : action.action === "remove_watch"
+              ? rules.filter((rule) => rule.id !== action.watchId)
+              : rules.map((rule) => (rule.id === action.watchId ? { ...rule, muted: action.muted } : rule));
+        const next = { ...settings, sources: { ...settings.sources, watches } };
+        return { ok: true, result: { status: this.statusSnapshot(next, nowMs) }, nextSettings: next, emitStatus: true, emitSettings: true };
       }
 
       case "mute_source": {

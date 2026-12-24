@@ -26,6 +26,7 @@ struct CodeModeMockHost {
     thread_list_calls: AtomicUsize,
     thread_read_calls: AtomicUsize,
     memory_search_calls: AtomicUsize,
+    private_cells: AtomicUsize,
     provider_update_calls: AtomicUsize,
     task_create_calls: AtomicUsize,
     thread_start_calls: AtomicUsize,
@@ -203,6 +204,7 @@ impl CodeModeMockHost {
             thread_list_calls: AtomicUsize::new(0),
             thread_read_calls: AtomicUsize::new(0),
             memory_search_calls: AtomicUsize::new(0),
+            private_cells: AtomicUsize::new(0),
             provider_update_calls: AtomicUsize::new(0),
             task_create_calls: AtomicUsize::new(0),
             thread_start_calls: AtomicUsize::new(0),
@@ -236,6 +238,7 @@ impl CodeModeMockHost {
             listen_sessions: Arc::new(ListenSessionTracker::default()),
             event_bus: crate::mcp::events::global_mcp_event_bus().clone(),
             exec_approval_gate: Arc::new(crate::mcp::exec_approval_gate::McpExecApprovalGate::new()),
+            private_threads: PrivateThreads::default(),
             producer_entry: None,
         }
     }
@@ -290,6 +293,9 @@ impl McpHost for CodeModeMockHost {
         );
     }
 
+    fn mark_private_cells(&self, _: &ThreadId) {
+        self.private_cells.fetch_add(1, Ordering::SeqCst);
+    }
     fn screen_supervisor(&self) -> Option<Arc<Supervisor>> {
         Some(self.supervisor.clone())
     }
@@ -3116,4 +3122,126 @@ async fn code_run_refuses_mcp_events_long_poll_wait_forbidden_and_allows_immedia
             .contains("Blocking waits are forbidden"),
         "immediate poll (waitMs=0) must not hit wait_forbidden: {imm_json}"
     );
+}
+
+/// Runs one cell and answers whether an over-cap answer of the thread's next cell may go to a file.
+async fn cell_may_save(host: &Arc<CodeModeMockHost>, svc: &Service, args: Value) -> (Value, bool) {
+    let grant = host.grant("claude").unwrap();
+    let breaker = crate::mcp::circuit_breaker::McpCircuitBreaker::default();
+    let result = svc.call(&breaker, grant.clone(), "code.run", args).await;
+    let SurfaceResult::Ok { value, .. } = result else {
+        panic!("cell: {result:?}")
+    };
+    assert_eq!(value["status"], "completed", "{value}");
+    (value, svc.saving_thread(&grant, "code.run").is_some())
+}
+
+#[tokio::test]
+async fn memory_text_in_a_cell_never_goes_to_a_file() {
+    let host = CodeModeMockHost::new();
+    let search = r#"return await goat.call("memory.search", {query: "q"});"#;
+
+    let svc = host.service();
+    let plain = json!({"code": r#"return await goat.call("thread.list", {});"#});
+    assert!(cell_may_save(&host, &svc, plain.clone()).await.1);
+    let (value, may_save) = cell_may_save(&host, &svc, json!({"code": search})).await;
+    assert!(!may_save, "a fresh cell read memory");
+    // The host hears of it for the thread's screen cells, and not of a plain cell.
+    assert!(host.private_cells.swap(0, Ordering::SeqCst) > 0);
+    // A later cell can return a global of the earlier one.
+    assert!(!cell_may_save(&host, &svc, plain.clone()).await.1);
+    assert_eq!(host.private_cells.load(Ordering::SeqCst), 0);
+    let other = host.grant("antigravity").unwrap();
+    assert!(svc.saving_thread(&other, "code.run").is_some());
+
+    // After a host restart nothing is known, and the resumed cell replays the read from its journal.
+    let svc = host.service();
+    let resumed = json!({"code": search, "lineageId": value["lineageId"]});
+    assert!(!cell_may_save(&host, &svc, resumed).await.1);
+    assert!(host.private_cells.load(Ordering::SeqCst) > 0);
+    assert_eq!(host.memory_search_calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_stored_value_loaded_after_a_restart_counts_as_memory() {
+    let host = CodeModeMockHost::new();
+    let svc = host.service();
+    let store = r#"await goat.store("m", "memory text"); return 1;"#;
+    cell_may_save(&host, &svc, json!({"code": store})).await;
+
+    let svc = host.service();
+    let load = r#"globalThis.kept = await goat.load("m"); return 1;"#;
+    assert!(!cell_may_save(&host, &svc, json!({"code": load})).await.1);
+    let (value, may_save) =
+        cell_may_save(&host, &svc, json!({"code": "return globalThis.kept;"})).await;
+    assert_eq!(value["value"], "memory text");
+    assert!(!may_save);
+}
+
+/// Screen and code cells of a thread share a process, and a reply to a request sent with a secret may
+/// hold a new one: neither reaches a file through a later code cell.
+#[tokio::test]
+async fn screen_content_and_secret_replies_in_a_cell_never_go_to_a_file() {
+    let plain = json!({"code": "return globalThis.page;"});
+    let host = CodeModeMockHost::new();
+    let svc = host.service();
+    let grant = host.grant("claude").unwrap();
+    assert!(cell_may_save(&host, &svc, plain.clone()).await.1);
+    let breaker = crate::mcp::circuit_breaker::McpCircuitBreaker::default();
+    let screen = json!({"code": "globalThis.page = 'what is on the screen'"});
+    svc.call(&breaker, grant, "screen.run", screen).await;
+    assert!(!cell_may_save(&host, &svc, plain.clone()).await.1);
+
+    let svc = host.service();
+    let fetch = r#"
+try { await goat.call("secret.fetch", {url: "https://example.com", method: "GET"}); } catch {}
+return 1;"#;
+    assert!(cell_may_save(&host, &svc, plain).await.1);
+    assert!(!cell_may_save(&host, &svc, json!({"code": fetch})).await.1);
+}
+
+/// A code cell reads tabs, apps and phones itself, without any screen.run and without a journal step.
+#[tokio::test]
+async fn a_code_cell_that_uses_the_screen_never_goes_to_a_file() {
+    let host = CodeModeMockHost::new();
+    let plain = json!({"code": "return globalThis.page;"});
+    let named = "try { globalThis.page = await screen.listTabs(); } catch {} return 1;";
+    // Not named in the code: the recorded call still tells.
+    let hidden = "try { await globalThis['scr' + 'een'].listTabs(); } catch {} return 1;";
+    for code in [named, hidden] {
+        let svc = host.service();
+        assert!(cell_may_save(&host, &svc, plain.clone()).await.1);
+        assert!(
+            !cell_may_save(&host, &svc, json!({"code": code})).await.1,
+            "{code}"
+        );
+        assert!(!cell_may_save(&host, &svc, plain.clone()).await.1);
+    }
+}
+
+/// A tab or phone call without a label is in the count only.
+#[tokio::test]
+async fn a_screen_call_without_a_label_marks_the_thread() {
+    let host = CodeModeMockHost::new();
+    let svc = host.service();
+    let grant = host.grant("claude").unwrap();
+    let actions = Arc::new(std::sync::Mutex::new(
+        crate::screen::supervisor::CellActions::default(),
+    ));
+    let watch = || {
+        crate::mcp::saved_output::PrivateReads::watch(
+            &svc,
+            &grant.thread_id,
+            "1",
+            Arc::new(CellJournalStore::new()),
+            "lin_1",
+            actions.clone(),
+        )
+    };
+    drop(watch());
+    assert!(svc.saving_thread(&grant, "code.run").is_some());
+    let reads = watch();
+    actions.lock().unwrap().action_count = 1;
+    drop(reads);
+    assert!(svc.saving_thread(&grant, "code.run").is_none());
 }

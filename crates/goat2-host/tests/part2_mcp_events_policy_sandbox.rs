@@ -879,6 +879,7 @@ async fn h28_dynamic_workflow_real_os_sandbox_toctou_and_1mib_cap() {
         workspace_root: ws.path().to_path_buf(),
         allow_workspace_write: false,
         network: WorkflowNetworkMode::Deny,
+        extra_access: Default::default(),
         timeout: Duration::from_secs(10),
         limits: WorkflowResourceLimits::default(),
         launcher_bin: Some(launcher.clone()),
@@ -919,6 +920,7 @@ async fn h28_dynamic_workflow_real_os_sandbox_toctou_and_1mib_cap() {
         workspace_root: ws.path().to_path_buf(),
         allow_workspace_write: false,
         network: WorkflowNetworkMode::Deny,
+        extra_access: Default::default(),
         timeout: Duration::from_secs(5),
         limits: WorkflowResourceLimits::default(),
         launcher_bin: Some(launcher.clone()),
@@ -942,6 +944,7 @@ async fn h28_dynamic_workflow_real_os_sandbox_toctou_and_1mib_cap() {
         workspace_root: ws.path().to_path_buf(),
         allow_workspace_write: false,
         network: WorkflowNetworkMode::Deny,
+        extra_access: Default::default(),
         timeout: Duration::from_secs(5),
         limits: WorkflowResourceLimits::default(),
         launcher_bin: Some(launcher.clone()),
@@ -964,6 +967,7 @@ async fn h28_dynamic_workflow_real_os_sandbox_toctou_and_1mib_cap() {
         workspace_root: ws.path().to_path_buf(),
         allow_workspace_write: false,
         network: WorkflowNetworkMode::Deny,
+        extra_access: Default::default(),
         timeout: Duration::from_secs(5),
         limits: WorkflowResourceLimits::default(),
         launcher_bin: Some(Path::new("/nonexistent/goat2-sandbox-exec").to_path_buf()),
@@ -986,6 +990,7 @@ async fn h28_dynamic_workflow_real_os_sandbox_toctou_and_1mib_cap() {
         workspace_root: ws.path().to_path_buf(),
         allow_workspace_write: false,
         network: WorkflowNetworkMode::Deny,
+        extra_access: Default::default(),
         timeout: Duration::from_secs(5),
         limits: WorkflowResourceLimits::default(),
         launcher_bin: Some(launcher.clone()),
@@ -1008,6 +1013,7 @@ async fn h28_dynamic_workflow_real_os_sandbox_toctou_and_1mib_cap() {
         workspace_root: ws.path().to_path_buf(),
         allow_workspace_write: false,
         network: WorkflowNetworkMode::Deny,
+        extra_access: Default::default(),
         timeout: Duration::from_secs(10),
         limits: WorkflowResourceLimits::default(),
         launcher_bin: Some(launcher),
@@ -1038,6 +1044,7 @@ async fn h28_dynamic_workflow_real_os_sandbox_toctou_and_1mib_cap() {
                 workspace_root: ws.path().to_path_buf(),
                 allow_workspace_write: false,
                 network: WorkflowNetworkMode::Deny,
+                extra_access: Default::default(),
                 timeout: Duration::from_secs(10),
                 limits: WorkflowResourceLimits::default(),
                 launcher_bin: Some(find_sandbox_exec_bin().unwrap()),
@@ -1069,6 +1076,7 @@ async fn h28_dynamic_workflow_real_os_sandbox_toctou_and_1mib_cap() {
         workspace_root: ws.path().to_path_buf(),
         allow_workspace_write: false,
         network: WorkflowNetworkMode::Deny,
+        extra_access: Default::default(),
         timeout: Duration::from_millis(600),
         limits: WorkflowResourceLimits::default(),
         launcher_bin: Some(find_sandbox_exec_bin().unwrap()),
@@ -1100,6 +1108,7 @@ async fn h28_dynamic_workflow_fails_closed_on_windows() {
         workspace_root: ws.path().to_path_buf(),
         allow_workspace_write: false,
         network: WorkflowNetworkMode::Deny,
+        extra_access: Default::default(),
         timeout: Duration::from_secs(5),
         limits: WorkflowResourceLimits::default(),
         launcher_bin: None,
@@ -1108,4 +1117,151 @@ async fn h28_dynamic_workflow_fails_closed_on_windows() {
     .await
     .expect_err("Windows must fail closed with ERR_WORKFLOW_SANDBOX_REQUIRED");
     assert_eq!(err.code(), ERR_WORKFLOW_SANDBOX_REQUIRED);
+}
+
+/// Paths outside the workspace need a person for every single call, also in a full-access thread.
+#[cfg(unix)]
+#[tokio::test]
+async fn workflow_run_asks_a_person_for_each_path_outside_the_workspace() {
+    use goat2_contracts::{LogEvent, RequestOutcome};
+
+    let launcher = find_sandbox_exec_bin().expect("run `cargo build -p goat2-sandbox` first");
+    let env = TestEnv::start().await;
+    let (thread_id, token) = env.start_thread("wf-ask", "codex", "gpt-6-astra").await;
+    let outside = tempfile::tempdir().unwrap();
+    let folder = std::fs::canonicalize(outside.path()).unwrap();
+    std::fs::write(folder.join("note"), "from outside").unwrap();
+    std::fs::create_dir_all(env.workspace_dir.join(".git/hooks")).unwrap();
+    let call = async |id: &str, asks: Value| {
+        let args = json!({
+            "clientRequestId": id,
+            "interpreter": "sh",
+            "script": format!("cat '{}/note' || echo unreadable", folder.display()),
+            "filesystemAsk": asks,
+        });
+        goat_call(&env.mcp_url, &token, "workflow.run", args).await
+    };
+    let requests = || {
+        let lines = env.host.store().read_after(&thread_id, 0).unwrap();
+        lines
+            .into_iter()
+            .filter_map(|line| match line.event {
+                LogEvent::RequestOpened(request) => Some(request),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let answer = async |id: &str, outcome| {
+        let frame = ClientFrame::ResolveRequest {
+            machine: None,
+            req_id: format!("answer-{id}"),
+            client_request_id: format!("answer-cm-{id}"),
+            thread_id: thread_id.clone(),
+            request_id: goat2_contracts::RequestId::new(id.to_owned()),
+            outcome,
+            option_id: None,
+            text: None,
+            answers: None,
+        };
+        env.host.command(frame).await.expect("answer the request");
+    };
+    let read_folder = json!([{ "path": folder, "access": "read", "recursive": true }]);
+
+    // Nobody is asked about a path that can never be granted.
+    for (path, access) in [
+        (env.workspace_dir.join(".git/hooks"), "write"),
+        (folder.join("missing"), "read"),
+    ] {
+        let refused = call("wf-ask-never", json!([{ "path": path, "access": access }])).await;
+        assert_eq!(
+            refused["error"]["reason"], "filesystem_ask_denied",
+            "{refused}"
+        );
+    }
+    assert!(requests().is_empty());
+
+    let first = call("wf-ask-1", read_folder.clone()).await;
+    assert_eq!(first["status"], "needs_human", "{first}");
+    let request = requests().pop().unwrap();
+    let shown = request.context.clone().unwrap();
+    assert!(
+        shown.contains(&format!("read {folder:?} and everything in it")),
+        "{shown}"
+    );
+    assert!(!format!("{:?}", request.item).contains("AcceptForSession"));
+
+    // The launcher is found next to the host binary in the app and through PATH here.
+    // SAFETY: this test binary reads PATH only to find programs.
+    unsafe {
+        std::env::set_var(
+            "PATH",
+            format!("{}:/usr/bin:/bin", launcher.parent().unwrap().display()),
+        );
+    }
+    answer(request.request_id.as_str(), RequestOutcome::Accept).await;
+    let approved = call("wf-ask-1", read_folder.clone()).await;
+    assert_eq!(approved["status"], "ok", "{approved}");
+    assert_eq!(approved["value"]["stdout"], "from outside", "{approved}");
+
+    // The approval was for that call only.
+    let second = call("wf-ask-2", read_folder).await;
+    assert_eq!(second["status"], "needs_human", "{second}");
+    let request = requests().pop().unwrap();
+    answer(request.request_id.as_str(), RequestOutcome::Decline).await;
+    let declined = call(
+        "wf-ask-2",
+        json!([{ "path": folder, "access": "read", "recursive": true }]),
+    )
+    .await;
+    assert_eq!(
+        declined["error"]["reason"], "capability_denied",
+        "{declined}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_workflow_that_may_write_its_workspace_cannot_plant_a_git_hook() {
+    let launcher = find_sandbox_exec_bin().expect("run `cargo build -p goat2-sandbox` first");
+    let ws = tempfile::tempdir().unwrap();
+    let git = ws.path().join(".git");
+    for name in ["hooks", "objects", "refs"] {
+        std::fs::create_dir_all(git.join(name)).unwrap();
+    }
+    std::fs::write(git.join("HEAD"), "ref: refs/heads/trunk\n").unwrap();
+    let result = run_sandboxed_workflow(&WorkflowRunRequest {
+        interpreter: PathBuf::from("/bin/sh"),
+        interpreter_args: Vec::new(),
+        script: WorkflowScriptSource::Inline {
+            content: "echo x > made; echo x > .git/index; echo x > .git/hooks/pre-commit".into(),
+            expected_sha256: None,
+            extension: Some("sh".into()),
+        },
+        payload: json!({}),
+        workspace_root: ws.path().to_path_buf(),
+        allow_workspace_write: true,
+        network: WorkflowNetworkMode::Deny,
+        extra_access: Default::default(),
+        timeout: Duration::from_secs(10),
+        limits: WorkflowResourceLimits::default(),
+        launcher_bin: Some(launcher),
+        env_overrides: Vec::new(),
+    })
+    .await;
+    assert!(!git.join("hooks/pre-commit").exists());
+    match result {
+        Ok(run) => {
+            assert!(
+                run.stderr.contains("Read-only file system"),
+                "{}",
+                run.stderr
+            );
+            assert!(ws.path().join("made").exists() && git.join("index").exists());
+        }
+        // A kernel that blocks user namespaces: goat2-sandbox tests/workspace_protect.rs checks when.
+        Err(err) => {
+            assert!(err.to_string().contains("linux_workspace_protect"), "{err}");
+            assert!(!ws.path().join("made").exists());
+        }
+    }
 }

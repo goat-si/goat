@@ -128,6 +128,7 @@ const WINDOW_MUTATIONS: &[&str] = &[
     "scroll",
     "type_text",
     "press_key",
+    "select_option",
     "hotkey",
     "set_value",
     "invoke_menu",

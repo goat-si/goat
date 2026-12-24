@@ -79,6 +79,7 @@ internal fun JSONObject.approvalDetails(id: String, prompt: String): PendingAppr
             val decision = when (option.optNonNullString("decision")) {
                 "accept" -> ProviderApprovalDecision.ACCEPT
                 "acceptForSession" -> ProviderApprovalDecision.ACCEPT_FOR_SESSION
+                "acceptAlways" -> ProviderApprovalDecision.ACCEPT_ALWAYS
                 "decline" -> ProviderApprovalDecision.DECLINE
                 "cancel" -> ProviderApprovalDecision.CANCEL
                 else -> continue
@@ -97,6 +98,8 @@ internal fun JSONObject.approvalDetails(id: String, prompt: String): PendingAppr
         responseCapability = if (raw != null && raw.length() > 0 && choices.isEmpty()) {
             RequestResponseCapability.NOT_RESUMABLE
         } else responseCapability(),
+        computerUseApp = optJSONObject("computerUseApp")?.optNonNullString("app")?.trim()?.ifEmpty { null },
+        isSingleCall = optJSONObject("codeCellApproval") != null,
     )
 }
 

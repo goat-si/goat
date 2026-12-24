@@ -54,7 +54,6 @@ fun ThreadUsageLimitRecoveryCard(
     responding: Boolean,
     onRetry: () -> Unit,
     onDismiss: () -> Unit,
-    onToggleAutoResume: (() -> Unit)? = null,
     onToggleSnooze: (() -> Unit)? = null,
     errorMessage: String? = null,
     modifier: Modifier = Modifier,
@@ -163,18 +162,11 @@ fun ThreadUsageLimitRecoveryCard(
                 }
             }
 
-            if (recovery.canSchedule && (onToggleAutoResume != null || onToggleSnooze != null)) {
+            if (recovery.canSchedule && onToggleSnooze != null) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    onToggleAutoResume?.let { toggleResume ->
-                        GoatPillButton(
-                            text = if (recovery.autoResume) "Cancel auto-resume" else "Resume at reset",
-                            enabled = enabled,
-                            onClick = toggleResume,
-                        )
-                    }
                     onToggleSnooze?.let { toggleSnooze ->
                         GoatPillButton(
                             text = if (recovery.snoozed) "Wake now" else "Snooze until reset",

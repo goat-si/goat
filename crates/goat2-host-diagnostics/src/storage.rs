@@ -1,13 +1,15 @@
 //! Host storage usage scanner and person-approved compaction consent guard.
 //!
-//! Scans `<data_dir>` without traversing symlinks, classifies known host storage areas, and only
-//! marks rotated log files (`RotatedLogs`) as `Removable`. Temp folders are reported as needing a
+//! Scans `<data_dir>` without traversing symlinks and classifies known host storage areas. `Removable`
+//! are rotated log files, and, only when a person names them, removed worktrees in the trash and
+//! what the storage cleanup ([crate::reclaim]) finds unused. GOAT's own temp folders are reported as needing a
 //! person's attention: GOAT 1 offered one only after proving nothing used it (thread bindings, other
 //! servers, process working directories; `storageScan.ts` @916b5ccc1b2), which GOAT 2 cannot prove.
 //! Deletions require a single-use, time-bounded, digest-bound person approval ticket. A rotated
 //! log's token binds its file identity (device, inode, length, modification and change times), and
 //! deletion re-checks that identity through a no-follow handle on `logs/` right before unlinking.
 
+use crate::reclaim::{Area, Reclaimer};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read as _, Write as _};
@@ -57,6 +59,13 @@ pub enum StorageItemKind {
     SearchIndex,
     McpKeys,
     Worktrees,
+    /// One removed worktree waiting in the trash.
+    Trash,
+    /// What the storage cleanup would remove of an area ([crate::reclaim::Area]); part of another item.
+    AgentTemp,
+    AgentCaches,
+    AgentLogs,
+    AgentConversations,
     Other,
 }
 
@@ -72,12 +81,27 @@ impl StorageItemKind {
             Self::SearchIndex => "search_index",
             Self::McpKeys => "mcp_keys",
             Self::Worktrees => "worktrees",
+            Self::Trash => "trash",
+            Self::AgentTemp => "agent_temp",
+            Self::AgentCaches => "agent_caches",
+            Self::AgentLogs => "agent_logs",
+            Self::AgentConversations => "agent_conversations",
             Self::Other => "other",
         }
     }
 
     fn is_removable_kind(self) -> bool {
-        matches!(self, Self::RotatedLogs)
+        matches!(self, Self::RotatedLogs | Self::Trash) || self.area().is_some()
+    }
+
+    fn area(self) -> Option<Area> {
+        Some(match self {
+            Self::AgentTemp => Area::AgentTemp,
+            Self::AgentCaches => Area::AgentCaches,
+            Self::AgentLogs => Area::AgentLogs,
+            Self::AgentConversations => Area::AgentConversations,
+            _ => return None,
+        })
     }
 }
 
@@ -105,6 +129,9 @@ pub struct StorageUsageItem {
     pub selected: bool,
     pub reason: String,
     pub token: String,
+    /// The scan stopped before it had read all of this: `bytes` and `file_count` are a lower bound.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
 }
 
 /// Summary of a storage usage scan of `<data_dir>`.
@@ -118,6 +145,9 @@ pub struct StorageUsageReport {
     pub removable_bytes: u64,
     pub items: Vec<StorageUsageItem>,
     pub notes: Vec<String>,
+    /// Some item is `partial`, so `total_bytes` is a lower bound.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
 }
 
 /// Caller-provided selection referencing a specific scanned item and its identity token.
@@ -209,6 +239,7 @@ struct Inner {
     latest_report: Mutex<Option<StorageUsageReport>>,
     tickets: Mutex<HashMap<String, StoredTicket>>,
     next_ticket_seq: AtomicU64,
+    reclaimer: Arc<Reclaimer>,
 }
 
 /// Scans `<data_dir>` usage and enforces person-approved, digest-bound compaction consent.
@@ -240,6 +271,7 @@ impl StorageConsentGuard {
             load_persisted_tickets(&data_dir.join(CONSENT_TICKETS_FILENAME), now);
         Self {
             inner: Arc::new(Inner {
+                reclaimer: Arc::new(Reclaimer::open(data_dir.clone())),
                 data_dir,
                 environment_id,
                 ticket_ttl,
@@ -250,6 +282,11 @@ impl StorageConsentGuard {
                 next_ticket_seq: AtomicU64::new(next_seq),
             }),
         }
+    }
+
+    /// The storage cleanup of this data folder.
+    pub fn reclaimer(&self) -> &Arc<Reclaimer> {
+        &self.inner.reclaimer
     }
 
     /// Path where consent tickets are atomically persisted on disk.
@@ -317,7 +354,9 @@ impl StorageConsentGuard {
                 for entry in rd.flatten() {
                     collected.push(entry);
                 }
-                collected.sort_by_key(|e| e.file_name());
+                // Worktrees hold by far the most files: they come last, with their own time, so
+                // that no other size is cut short because of them.
+                collected.sort_by_key(|e| (e.file_name() == "worktrees", e.file_name()));
                 collected
             }
             Err(err) => {
@@ -330,6 +369,7 @@ impl StorageConsentGuard {
                     removable_bytes: 0,
                     items,
                     notes,
+                    truncated: true,
                 };
                 *self
                     .inner
@@ -340,6 +380,7 @@ impl StorageConsentGuard {
             }
         };
 
+        let mut cut_short = false;
         let mut cards_stats = StatsAccum::default();
         let mut search_stats = StatsAccum::default();
 
@@ -362,6 +403,14 @@ impl StorageConsentGuard {
 
             if name == "logs" && meta.is_dir() {
                 scan_logs_dir(&full_path, &mut items, &mut notes, &mut budget);
+                continue;
+            }
+            if name == "worktrees" {
+                cut_short |= budget.exhausted;
+                budget = WalkBudget::new(MAX_WALK_ENTRIES, Instant::now() + MAX_WALK_TIME);
+            }
+            if name == "trash" && meta.is_dir() {
+                scan_trash(&full_path.join(TRASHED_WORKTREES), &mut items, &mut notes);
                 continue;
             }
 
@@ -443,10 +492,11 @@ impl StorageConsentGuard {
                 ),
             };
 
-            items.push(build_item(
-                kind, &name, &full_path, label, state, reason, stats,
-            ));
+            let mut item = build_item(kind, &name, &full_path, label, state, reason, stats);
+            item.partial = budget.exhausted;
+            items.push(item);
         }
+        self.add_reclaimable(now, &mut items, &mut notes);
 
         if cards_stats.file_count > 0 {
             items.push(build_item(
@@ -472,7 +522,8 @@ impl StorageConsentGuard {
             ));
         }
 
-        if budget.exhausted {
+        cut_short |= budget.exhausted;
+        if cut_short {
             notes.push(format!(
                 "storage scan reached its limit ({MAX_WALK_ENTRIES} entries or {} s); totals may be partial",
                 MAX_WALK_TIME.as_secs()
@@ -481,7 +532,13 @@ impl StorageConsentGuard {
 
         items.sort_by(|a, b| a.id.cmp(&b.id));
 
-        let total_bytes: u64 = items.iter().map(|i| i.bytes).sum();
+        // What the cleanup would remove of an area is part of the folder's own item.
+        let total_bytes: u64 = items
+            .iter()
+            .filter(|i| i.kind.area().is_none())
+            .map(|i| i.bytes)
+            .sum();
+        let truncated = cut_short || items.iter().any(|i| i.partial);
         let removable_bytes: u64 = items
             .iter()
             .filter(|i| i.state == StorageItemState::Removable)
@@ -496,6 +553,7 @@ impl StorageConsentGuard {
             removable_bytes,
             items,
             notes,
+            truncated,
         };
 
         *self
@@ -504,6 +562,123 @@ impl StorageConsentGuard {
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(report.clone());
         report
+    }
+
+    /// One item per area for what nothing used for its limit. Never part of the default selection.
+    fn add_reclaimable(
+        &self,
+        now: DateTime<Utc>,
+        items: &mut Vec<StorageUsageItem>,
+        notes: &mut Vec<String>,
+    ) {
+        if !cfg!(unix) {
+            return;
+        }
+        for (kind, folder, label, reason) in [
+            (
+                StorageItemKind::AgentTemp,
+                "antigravity-tmp",
+                "Unused temp files of agents",
+                "Nothing used these for 7 days. What a program has open when they are deleted stays.",
+            ),
+            (
+                StorageItemKind::AgentCaches,
+                "providers",
+                "Unused build caches of agents",
+                "Build outputs that can be made again, in conversations idle for 7 days.",
+            ),
+            (
+                StorageItemKind::AgentLogs,
+                "providers",
+                "Old provider logs",
+                "Logs of the provider's own program that are older than 7 days.",
+            ),
+            (
+                StorageItemKind::AgentConversations,
+                "providers",
+                "Provider conversations without a thread",
+                "No thread runs in these. Each is looked up everywhere first, and one that another \
+                 conversation or a log still names is kept, so less may be freed.",
+            ),
+        ] {
+            let deadline = Instant::now() + MAX_AREA_TIME;
+            let late = || Instant::now() >= deadline;
+            let offer = kind
+                .area()
+                .and_then(|area| self.inner.reclaimer.offer(area, now.into(), &late));
+            if offer.is_none() && late() {
+                notes.push(format!(
+                    "{label}: not listed, the look took over {} s; the automatic cleanup has no such limit",
+                    MAX_AREA_TIME.as_secs()
+                ));
+            }
+            let Some(offer) = offer else { continue };
+            items.push(StorageUsageItem {
+                id: format!("{}:{folder}", kind.as_str()),
+                kind,
+                path: self.inner.data_dir.join(folder).display().to_string(),
+                label: format!("{label} ({})", offer.entries),
+                bytes: offer.bytes,
+                file_count: offer.files,
+                state: StorageItemState::Removable,
+                selected: false,
+                reason: reason.to_owned(),
+                token: offer.token,
+                partial: false,
+            });
+        }
+    }
+
+    /// Deletes one approved item, which the scan just now still listed with the approved token.
+    fn remove_item(
+        &self,
+        canonical_root: &Path,
+        item: &StorageUsageItem,
+        now: DateTime<Utc>,
+    ) -> Result<(u64, u64, String), RemoveRefusal> {
+        let approved = "Removed approved item.".to_owned();
+        if let Some(area) = item.kind.area() {
+            let report = self
+                .inner
+                .reclaimer
+                .remove_offered(area, &item.token, now.into())
+                .ok_or(RemoveRefusal::Changed)?;
+            if report.removed == 0 {
+                return Err(RemoveRefusal::Unsafe(format!(
+                    "Nothing was removed: {}.",
+                    skipped_text(&report.skipped)
+                )));
+            }
+            let reason = if report.skipped.is_empty() {
+                approved
+            } else {
+                format!("Removed; kept {}.", skipped_text(&report.skipped))
+            };
+            return Ok((report.bytes_reclaimed, report.removed, reason));
+        }
+        if item.kind == StorageItemKind::Trash {
+            let root = canonical_root.join("trash").join(TRASHED_WORKTREES);
+            let name = item
+                .id
+                .strip_prefix(TRASH_ID)
+                .filter(|name| is_plain_name(name))
+                .ok_or_else(|| RemoveRefusal::Unsafe("Not a trash entry.".to_owned()))?;
+            let same = |path: &Path| {
+                fs::symlink_metadata(path).is_ok_and(|meta| {
+                    meta.is_dir() && token_eq(&trash_token(name, &meta), &item.token)
+                })
+            };
+            let removed = self
+                .inner
+                .reclaimer
+                .remove_chosen(&root.join(name), &root, same);
+            return match removed {
+                Ok((bytes, files)) => Ok((bytes, files, approved)),
+                Err(why) if why == "changed" => Err(RemoveRefusal::Changed),
+                Err(why) => Err(RemoveRefusal::Io(why)),
+            };
+        }
+        remove_rotated_log(canonical_root, &item.id, &item.token).map(|bytes| (bytes, 1, approved))
     }
 
     /// Mark an open, unexpired, unconsumed, unrevoked consent ticket as person-approved and persist.
@@ -782,17 +957,17 @@ impl StorageConsentGuard {
                 continue;
             }
 
-            match remove_rotated_log(&canonical_root, &live_item.id, &sel.token) {
-                Ok(bytes) => {
+            match self.remove_item(&canonical_root, live_item, now) {
+                Ok((bytes, removed_files, reason)) => {
                     freed_bytes = freed_bytes.saturating_add(bytes);
                     results.push(StorageCleanItemResult {
                         id: live_item.id.clone(),
                         kind: live_item.kind,
                         path: live_item.path.clone(),
                         outcome: "removed".to_owned(),
-                        reason: "Removed approved item.".to_owned(),
+                        reason,
                         bytes,
-                        removed_files: 1,
+                        removed_files,
                     });
                 }
                 Err(refusal) => {
@@ -868,7 +1043,9 @@ fn resolve_selections(
                 .items
                 .iter()
                 .filter(|item| {
-                    item.state == StorageItemState::Removable && item.kind.is_removable_kind()
+                    item.selected
+                        && item.state == StorageItemState::Removable
+                        && item.kind.is_removable_kind()
                 })
                 .cloned()
                 .collect();
@@ -927,6 +1104,89 @@ fn resolve_selections(
             }
             Ok(matched)
         }
+    }
+}
+
+/// How long a scan looks at one area of the storage cleanup.
+const MAX_AREA_TIME: Duration = Duration::from_secs(30);
+/// Removed worktrees inside `trash/`.
+const TRASHED_WORKTREES: &str = "worktrees";
+const TRASH_ID: &str = "trash:worktrees/";
+
+fn skipped_text(skipped: &std::collections::BTreeMap<String, u64>) -> String {
+    let parts: Vec<String> = skipped
+        .iter()
+        .map(|(why, n)| format!("{n} {}", why.replace('_', " ")))
+        .collect();
+    parts.join(", ")
+}
+
+/// One name directly in a folder, never a path or a dot file.
+fn is_plain_name(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\', '\0'])
+}
+
+/// The folder itself: a rename keeps all of these, another folder under the name has others.
+fn trash_token(name: &str, meta: &fs::Metadata) -> String {
+    #[cfg(unix)]
+    let id = {
+        use std::os::unix::fs::MetadataExt;
+        [meta.dev(), meta.ino()]
+    };
+    #[cfg(not(unix))]
+    let id = [0u64; 2];
+    let mut hasher = Sha256::new();
+    hasher.update(b"storage-item:v1:trash\0");
+    hasher.update(name.as_bytes());
+    hasher.update(b"\0");
+    for part in id {
+        hasher.update(part.to_le_bytes());
+    }
+    hasher.update(mtime_ns(meta).to_le_bytes());
+    hex_encode(&hasher.finalize())
+}
+
+/// One item per removed worktree. They go by themselves 7 days after their removal; a person can
+/// empty them now.
+fn scan_trash(root: &Path, items: &mut Vec<StorageUsageItem>, notes: &mut Vec<String>) {
+    if !fs::symlink_metadata(root).is_ok_and(|meta| meta.is_dir()) {
+        return;
+    }
+    let mut budget = WalkBudget::new(MAX_WALK_ENTRIES, Instant::now() + MAX_WALK_TIME);
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    let mut entries: Vec<_> = entries.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        // DirEntry::metadata does not follow links.
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_dir() || !is_plain_name(&name) {
+            continue;
+        }
+        let stats = walk_dir_no_symlinks(&entry.path(), 1, &mut budget, notes);
+        let removable = cfg!(unix);
+        items.push(StorageUsageItem {
+            id: format!("{TRASH_ID}{name}"),
+            kind: StorageItemKind::Trash,
+            path: entry.path().display().to_string(),
+            label: format!("Removed worktree ({name})"),
+            bytes: stats.bytes,
+            file_count: stats.file_count,
+            state: if removable {
+                StorageItemState::Removable
+            } else {
+                StorageItemState::ReportOnly
+            },
+            selected: false,
+            reason: "Goes by itself 7 days after its removal. Emptying it now cannot be undone."
+                .to_owned(),
+            token: trash_token(&name, &meta),
+            partial: budget.exhausted,
+        });
     }
 }
 
@@ -1175,6 +1435,7 @@ fn build_item(
         selected: state == StorageItemState::Removable,
         reason,
         token,
+        partial: false,
     }
 }
 

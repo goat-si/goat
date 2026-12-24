@@ -30,6 +30,8 @@ final class M3IntiOSThreadList6718Tests: XCTestCase {
             socketID: socketID,
             rawJSON: #"{"type":"phone_hello","label":"Demo Mac"}"#
         )
+        // The drain queue sends the first subscriptions just after it registers the socket.
+        await client.waitForDrainIdle()
         return (client, bridge)
     }
 
@@ -171,6 +173,9 @@ final class M3IntiOSThreadList6718Tests: XCTestCase {
             payloadJSON: #"{"text":"still queued"}"#,
             attachmentPaths: []
         )
+        // This write goes straight to the bridge, so the test drops the cached "outbox is empty" answer that app code clears itself.
+        bridge.triggerWake(with: NativeChangeBatch(changes: [.outboxChanged(environmentID: "env-mbp", scopeID: "")], hasMore: false))
+        await client.waitForDrainIdle()
 
         let ids = ["env-mbp::thr-queued", "env-mbp::thr-unread-1", "env-mbp::thr-woke-2"]
         let lifeBefore = try await client.loadThreadListLifecycle(threadIDs: ids)

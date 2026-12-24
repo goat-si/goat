@@ -3,7 +3,7 @@
 
 macro_rules! client_frame_host_settings {
     ($($variants:tt)*) => {
-        client_frame_providers_bots! {
+        client_frame_secret_intake! {
             $($variants)*
             /// Change host settings; absent fields stay as they are. Answered by `command_result`.
             UpdateSettings {
@@ -135,6 +135,17 @@ macro_rules! client_frame_host_settings {
                 #[ts(optional)]
                 #[schemars(with = "crate::PenImplChoice")]
                 pen_impl: Option<crate::PenImplChoice>,
+                /// Sets [crate::HostSettings::public_webhook_base_url]. Absent leaves it, an empty string clears it, null
+                /// and an address that is not canonical are invalid. A person's setting: this frame is the only way to
+                /// change it.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::public_webhook_base_url::deserialize_present"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "String", length(max = 2048))]
+                public_webhook_base_url: Option<String>,
                 /// Sets [crate::HostSettings::automatic_runtime_updates]. Absent leaves it; null is invalid.
                 /// A person's setting: this frame is the only way to change it.
                 #[serde(
@@ -561,7 +572,104 @@ macro_rules! client_frame_host_settings {
                 #[ts(optional)]
                 #[schemars(with = "Vec<String>", length(max = 128))]
                 allowed_model_providers: Option<Box<Vec<String>>>,
+                /// Replaces [crate::HostSettings::driver_default_accounts]; an empty map clears it. Absent leaves it; null is invalid. A person's setting, as are the account settings below.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::account_settings::defaults_present"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "std::collections::BTreeMap<String, String>")]
+                driver_default_accounts: Option<Box<std::collections::BTreeMap<String, String>>>,
+                /// Replaces [crate::HostSettings::provider_account_order]; an empty map clears it.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::account_settings::lists_present"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "std::collections::BTreeMap<String, Vec<String>>")]
+                provider_account_order: Option<Box<std::collections::BTreeMap<String, Vec<String>>>>,
+                /// Replaces [crate::HostSettings::paused_accounts]; an empty map clears it.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::account_settings::lists_present"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "std::collections::BTreeMap<String, Vec<String>>")]
+                paused_accounts: Option<Box<std::collections::BTreeMap<String, Vec<String>>>>,
+                /// Sets [crate::HostSettings::automatic_account_switching]; false turns it off, absent leaves it.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "bool")]
+                automatic_account_switching: Option<bool>,
+                /// Sets [crate::HostSettings::exclude_api_keys_from_auto_switch].
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "bool")]
+                exclude_api_keys_from_auto_switch: Option<bool>,
+                /// Sets [crate::HostSettings::codex_allow_extra_credits].
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "bool")]
+                codex_allow_extra_credits: Option<bool>,
+                /// Sets [crate::HostSettings::running_session_switch_policy].
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::RunningSessionSwitchPolicy")]
+                running_session_switch_policy: Option<crate::RunningSessionSwitchPolicy>,
+                /// Sets [crate::HostSettings::claude_oauth_usage_checks].
+                #[serde(
+                    default,
+                    rename = "claudeOAuthUsageChecks",
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "bool")]
+                claude_oauth_usage_checks: Option<bool>,
                 /// Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
+            /// Change one entry of a driver's account settings: its default account, one account's pause, its account
+            /// order or one account's name. The machine that owns the accounts applies it to its present settings, so
+            /// edits of different accounts sent at the same time all stay (update_settings replaces whole maps).
+            /// Answered with providerAccounts. Only sent when host_status.multiAccountSettings is true.
+            PatchProviderAccounts {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                /// The driver kind every account of the edit must belong to, for example codex.
+                driver: String,
+                edit: crate::ProviderAccountEdit,
+                /// Target another Pen-linked machine. One that is too old answers remote_outdated.
                 #[serde(
                     default,
                     skip_serializing_if = "Option::is_none",
@@ -601,6 +709,29 @@ macro_rules! client_frame_host_settings {
                 /// Whether OS banners are deliverable on this connection (permission granted and enabled).
                 #[serde(default)]
                 banners_deliverable: bool,
+            },
+            /// A paired phone asks for the key this host seals its pushes with (capability push_seal/1), confirms it,
+            /// or turns sealing off. Answered by the push_seal_key host frame. The host seals nothing for a key until
+            /// the phone names it here in knownKid; a request without one means the phone has lost its key.
+            PushSealKey {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                /// The account of the push relay registration (phone_hello.push.accountId).
+                #[schemars(length(min = 1, max = 128))]
+                account_id: String,
+                /// The device id this phone registered at the push relay.
+                #[schemars(length(min = 1, max = 128))]
+                device_id: String,
+                /// The key id the phone holds together with its replay ledger.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(length(min = 1, max = 64))]
+                known_kid: Option<String>,
+                /// The phone cannot open sealed pushes any more: forget its key and ring it as before.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(optional, as = "Option<bool>")]
+                disable: bool,
             },
             /// Create or update an external MCP server (W4-3). Secret `env`/`headers` values are write-only,
             /// persisted in `FileSecretStore` only, digested in the command dedupe cache, and never stored in

@@ -17,7 +17,7 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "~/lib/atomCommands.ts";
-import { safeErrorLogAttributes } from "@goat2/client-runtime/errors";
+import { safeErrorLogAttributes } from "@goat2/client/safe-error-log";
 import {
   CHECKPOINT_DIFF_TRUNCATED_MARKER,
   type ScopedThreadRef,
@@ -42,6 +42,7 @@ import { useOpenInPreferredEditor } from "../editorPreferences";
 import { useFileContextMenuHandler } from "../fileContextMenu";
 import { type DraftId } from "../composerDraftStore";
 import { diffRepositoryRoot, openDiffFilePrimaryAction } from "../diffFileActions";
+import { usePanelThreadRef } from "../rightPanel/panelThreadContext";
 import { revisionedQuery } from "~/state/revisionedQuery";
 import { cn } from "~/lib/utils";
 import { useWebT } from "~/timeline/webI18n";
@@ -133,6 +134,8 @@ interface DiffPanelProps {
   visible: boolean;
   /** GOAT 2: the thread, its folder and its running run (v1 read them from the route and the thread shell). */
   threadRef: ScopedThreadRef | null;
+  /** The folder of the thread whose panel this is, when it can differ from cwd. */
+  panelCwd?: string | null | undefined;
   cwd: string | null;
   activeRunId: RunId | null;
   /** GOAT 2: external file reveal request (e.g. ChangesFilterToolbar chip click) for any diff scope. */
@@ -164,6 +167,7 @@ export default function DiffPanel({
   workspaceMutationId,
   visible,
   threadRef,
+  panelCwd,
   cwd,
   activeRunId,
   revealFileRequest = null,
@@ -196,6 +200,8 @@ export default function DiffPanel({
   const [baseRefQuery, setBaseRefQuery] = useState("");
   // GOAT 2: the thread and its folder come from the right panel (v1 useThreadRouteRef, useQuietThreadShell, useProject).
   const routeThreadRef = threadRef;
+  // The diff is this thread's; its files open in the panel around it (a Side Chat's diff shows in its main thread's).
+  const panelRef = usePanelThreadRef(threadRef);
   const activeThreadId = routeThreadRef?.threadId ?? null;
   const activeThread = routeThreadRef && cwd ? { environmentId: routeThreadRef.environmentId } : null;
   const canReadFiles = true;
@@ -651,7 +657,8 @@ export default function DiffPanel({
 
   const openDiffFile = (filePath: string) => {
     openDiffFilePrimaryAction({
-      threadRef: routeThreadRef,
+      threadRef: panelRef,
+      panelCwd,
       filePath,
       activeCwd,
       repositoryRoot: activeRepositoryRoot,

@@ -362,8 +362,10 @@ test("all 22 new ops work over AutomationPorts + ScreenRelay with masking, ledge
       }),
       captureRedactedPng: async () => ({ png: pngWithSize(320, 240), width: 320, height: 240 }),
       querySelector: async (_id, selector) => ({ backendNodeId: selector === "#missing" ? null : selector === "#file" ? 20 : 11 }),
-      uploadFiles: async (_id, backendNodeId, files) => {
+      uploadFiles: async (_id, backendNodeId, files, _frameId, _deadlineAt, directory) => {
         if (backendNodeId !== 20) return "field_mismatch";
+        // As the DOM action does for an input without webkitdirectory.
+        if (directory === true) return "params_not_allowed";
         uploads.push({ backendNodeId, files });
         return "ok";
       },

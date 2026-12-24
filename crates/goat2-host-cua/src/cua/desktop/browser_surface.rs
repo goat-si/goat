@@ -135,6 +135,7 @@ pub fn guarded(method: &str) -> bool {
             | "set_value"
             | "press_key"
             | "select_text"
+            | "select_option"
     )
 }
 fn read(state: &Map<String, Value>, whole: bool) -> Read {

@@ -494,8 +494,17 @@ class LiveTF4AndroidInterfacesInboxCommandValueTest {
                 .toString(),
         )
 
-        // Observe thread + receive thread_caught_up cursor
+        // Observe thread + receive thread_caught_up cursor. Beta .24 subscribes once the first page is there.
+        bridge.rpcResponder = { rpc ->
+            if (rpc.method == "read_page") {
+                true to """{"hasMore":false,"lines":[{"seq":15,"type":"item.completed","item":{"id":"m-15","type":"assistant_message","text":"Msg 15"}}]}"""
+            } else {
+                true to "{}"
+            }
+        }
         live.observeThread("env-hub-1::thr-1")
+        runCurrent()
+        assertEquals(1, bridge.sentSubscriptions.count { it.topic == "subscribe_thread" })
         bridge.emitInboundFrame(
             "env-hub-1",
             "pen-env-hub-1-1",
@@ -820,7 +829,9 @@ class LiveTF4AndroidInterfacesInboxCommandValueTest {
             bridge.sentRpcs.any { it.method == "handoff_take_over" },
         )
 
-        // answerInboxSecret dispatches real answer_secret_request
+        // answerInboxSecret reads the request from its thread, then dispatches real answer_secret_request
+        val asked = """{"seq":1,"type":"request.opened","requestId":"${secretRef.requestId}","kind":"secret","summary":"Key","secret":{"kind":"secret","label":"Key"}}"""
+        bridge.rpcResponder = { call -> true to if (call.method == "read_page") """{"threadId":"${secretRef.threadId}","hasMore":false,"lines":[$asked]}""" else """{"ok":true}""" }
         assertEquals(CoreActionResult.Accepted, inboxClient.answerInboxSecret(secretRef, InboxSecretReply.Save("sk-secret-123")))
         val secretRpc = bridge.sentRpcs.lastOrNull { it.method == "answer_secret_request" }
         assertNotNull(secretRpc)
@@ -835,7 +846,10 @@ class LiveTF4AndroidInterfacesInboxCommandValueTest {
         val bridge = FakeNativeClientBridge()
         var pageCalls = 0
         bridge.rpcResponder = { rpc ->
-            if (rpc.method == "read_page") {
+            // Beta .24 fills in 70 older lines by itself. When that fails, scrolling up must still load them.
+            if (rpc.method == "read_page" && JSONObject(rpc.paramsJson).getInt("limit") == 70) {
+                false to "busy"
+            } else if (rpc.method == "read_page") {
                 pageCalls += 1
                 val params = JSONObject(rpc.paramsJson)
                 val before = params.getLong("before")
@@ -1392,12 +1406,12 @@ class LiveTF4AndroidInterfacesInboxCommandValueTest {
         assertTrue(InboxHandoffAction.DECLINED in signinItem.handoffActions)
         assertFalse(InboxHandoffAction.DECLINED in handoffItem.handoffActions)
         bridge.sentRpcs.clear()
-        val signinRef = InboxRequestRef("dec-signin-1", "env-hub-1", "t-auth", "req-signin-1", "env-hub-1")
+        val signinRef = InboxRequestRef("dec-signin-1", machineId = "env-hub-1", environmentId = "env-hub-1", threadId = "t-auth", requestId = "req-signin-1")
         assertEquals(CoreActionResult.Accepted, live.respondInboxHandoff(signinRef, InboxHandoffAction.OPENED))
         assertTrue("OPENED on signin must NOT send handoff_take_over", bridge.sentRpcs.none { it.method == "handoff_take_over" })
         runCurrent()
         assertTrue(live.inboxQueue.value.items.first { it.id == "dec-signin-1" }.handoffOpened)
-        val handoffRef = InboxRequestRef("dec-handoff-1", "env-hub-1", "t-ho", "req-ho-1", "env-hub-1")
+        val handoffRef = InboxRequestRef("dec-handoff-1", machineId = "env-hub-1", environmentId = "env-hub-1", threadId = "t-ho", requestId = "req-ho-1")
         assertEquals(CoreActionResult.Accepted, live.respondInboxHandoff(handoffRef, InboxHandoffAction.DECLINED))
         val hoResolve = bridge.sentRpcs.last { it.method == "resolve_request" }
         assertEquals("cancel", JSONObject(hoResolve.paramsJson).getString("outcome"))

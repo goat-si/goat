@@ -77,6 +77,7 @@ final class FileWebViewPool {
         webView.uiDelegate = nil
         webView.stopLoading()
         webView.configuration.userContentController.removeAllUserScripts()
+        webView.configuration.userContentController.removeAllScriptMessageHandlers()
         webView.loadHTMLString("", baseURL: nil)
         let store = webView.configuration.websiteDataStore
         store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}
@@ -175,6 +176,7 @@ struct FileWebPreview: View {
         webView.navigationDelegate = coordinator
         webView.uiDelegate = coordinator
         webView.allowsBackForwardNavigationGestures = true
+        coordinator.watchTaps(in: webView.configuration.userContentController)
         coordinator.observation = webView.observe(\.estimatedProgress, options: [.new]) { [weak coordinator] _, change in
             let value = change.newValue ?? 0
             Task { @MainActor in coordinator?.parent.progress = value }
@@ -198,15 +200,51 @@ struct FileWebPreview: View {
     }
 
     @MainActor
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
         var parent: FileWebView
         var observation: NSKeyValueObservation?
         init(parent: FileWebView) { self.parent = parent }
 
+        /// A page's own click on a link has the same navigation type as a touch, so the two are told apart where they
+        /// happen. This script runs before the page's and in a world the page cannot reach. isTrusted is false for every
+        /// click a script makes.
+        private static let tapScript = """
+        window.addEventListener('click', event => {
+          if (!event.isTrusted) return;
+          const link = event.composedPath().find(node => node.localName === 'a' || node.localName === 'area');
+          if (!link || !link.href) return;
+          const href = typeof link.href === 'string' ? link.href : new URL(link.href.baseVal, link.baseURI).href;
+          webkit.messageHandlers.tappedLink.postMessage(href);
+        }, true);
+        """
+        private var tap: (link: String, at: ContinuousClock.Instant)?
+
+        func watchTaps(in controller: WKUserContentController) {
+            let world = WKContentWorld.world(name: "goat.file-preview")
+            controller.add(self, contentWorld: world, name: "tappedLink")
+            controller.addUserScript(WKUserScript(
+                source: Self.tapScript, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: world
+            ))
+        }
+
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            if let link = message.body as? String { tap = (link, .now) }
+        }
+
+        /// A tap opens its own link once, and only right away: the page may have stopped it and could click the link later.
+        private func takeTap(on target: URL) -> Bool {
+            guard let tap, tap.link == target.absoluteString else { return false }
+            self.tap = nil
+            return tap.at.duration(to: .now) < .seconds(1)
+        }
+
         private func decide(_ action: WKNavigationAction) -> WKNavigationActionPolicy {
             guard let target = action.request.url else { return .cancel }
             let top = action.targetFrame?.isMainFrame ?? true
-            switch FileNavigationPolicy.evaluate(target.absoluteString, initial: parent.url.absoluteString, isTopFrame: top) {
+            switch FileNavigationPolicy.evaluate(
+                target.absoluteString, initial: parent.url.absoluteString, isTopFrame: top,
+                isTap: action.navigationType == .linkActivated && takeTap(on: target)
+            ) {
             case .allow: return .allow
             case .openPDF: parent.linkedPDF = target
             case .openExternal: parent.openURL(target)

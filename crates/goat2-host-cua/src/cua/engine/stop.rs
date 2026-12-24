@@ -289,6 +289,7 @@ impl CuaAppEngine {
         inner.timeout_suspect = false;
         inner.consecutive_desktop_busy = 0;
         inner.session_recycle_pending = false;
+        inner.silent_freeze.forget_all();
         self.overlay_bridge
             .lock()
             .unwrap_or_else(|e| e.into_inner())

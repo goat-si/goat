@@ -223,6 +223,8 @@ internal fun ThreadAgentsSheetContent(
     onOpenChildThread: (String) -> Unit = {},
     onOpenEntry: ((SubagentEntry) -> Unit)? = null,
     onStopSubagent: ((SubagentEntry) -> Unit)? = null,
+    /** Opens the recorded work of an agent that has no thread, or null when it has none. */
+    transcriptFor: (SubagentEntry) -> (() -> Unit)? = { null },
     nowMs: Long? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -308,7 +310,7 @@ internal fun ThreadAgentsSheetContent(
                         if (onOpenEntry != null) onOpenEntry(entry) else onOpenChildThread(childId)
                     }
                 } else {
-                    null
+                    transcriptFor(entry)
                 }
             }
             LazyColumn(

@@ -86,6 +86,9 @@ export function registerDesktopSettingsIpc(input: {
   ipcMain.handle(IPC_CHANNELS.LOGIN_ITEM_GET_STATE, (event) =>
     getLazy().handleDesktopLoginItemGet(event, trustedInvoke, log),
   );
+  ipcMain.handle(IPC_CHANNELS.CHROMIUM_SANDBOX_GET_STATUS, (event) =>
+    getLazy().handleChromiumSandboxStatus(event, trustedInvoke, getLazy().chromiumSandbox(log)),
+  );
   ipcMain.handle(IPC_CHANNELS.LOGIN_ITEM_SET_ENABLED, (event, enabled: unknown) =>
     getLazy().handleDesktopLoginItemSet(event, enabled, trustedInvoke, log),
   );

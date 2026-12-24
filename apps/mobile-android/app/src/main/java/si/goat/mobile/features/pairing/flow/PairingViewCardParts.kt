@@ -6,8 +6,8 @@ import si.goat.mobile.R
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
-import android.view.Window
-import android.view.WindowManager
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -55,9 +55,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import si.goat.mobile.features.pairing.pairing.NotificationStatus
 import si.goat.mobile.features.pairing.pairing.PenIdentityState
+import si.goat.mobile.features.secrets.LocalSecretWindowGuard
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
-import java.util.WeakHashMap
 
 /** Stands in for the verification code until Android confirms `FLAG_SECURE` is active (#5667). */
 internal const val MASKED_PAIRING_CODE = "••• •••"
@@ -97,59 +97,33 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
-private object WindowCaptureGuard {
-    private val refCounts = WeakHashMap<Window, Int>()
-    private val hadPriorFlag = WeakHashMap<Window, Boolean>()
-
-    fun acquire(window: Window) {
-        val count = refCounts[window] ?: 0
-        if (count == 0) {
-            val alreadySecure =
-                (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
-            hadPriorFlag[window] = alreadySecure
-            if (!alreadySecure) {
-                window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            }
-        }
-        refCounts[window] = count + 1
-    }
-
-    fun release(window: Window) {
-        val count = refCounts[window] ?: return
-        if (count <= 1) {
-            refCounts.remove(window)
-            val hadPrior = hadPriorFlag.remove(window) ?: false
-            if (!hadPrior) {
-                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            }
-        } else {
-            refCounts[window] = count - 1
-        }
-    }
-}
+/** How long the window stays protected after the code left the page. The last frame with the code is on the display a little longer. */
+internal const val CODE_GONE_HOLD_MS = 500L
 
 /**
  * Holds `FLAG_SECURE` while [active] so the 6-digit SAS code never appears in Android Recents or
- * screenshots (#5667). Returns `true` only once the window flag is confirmed (or in preview mode).
+ * screenshots (#5667), and [CODE_GONE_HOLD_MS] longer. Returns `true` only once the window flag is confirmed (or in preview mode).
  */
 @Composable
 internal fun rememberCaptureProtected(active: Boolean): Boolean {
     if (LocalInspectionMode.current) return true
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val guard = LocalSecretWindowGuard.current
+    val mainThread = remember { Handler(Looper.getMainLooper()) }
     var attempt by remember { mutableIntStateOf(0) }
     val window = remember(context, attempt) { context.findActivity()?.window }
     var secured by remember { mutableStateOf(false) }
 
-    DisposableEffect(active, window, attempt) {
+    DisposableEffect(active, window, attempt, guard) {
         if (!active) {
             secured = false
             onDispose { }
         } else if (window != null) {
-            WindowCaptureGuard.acquire(window)
+            val protection = guard.acquire(window)
             secured = true
             onDispose {
-                WindowCaptureGuard.release(window)
+                mainThread.postDelayed(protection::close, CODE_GONE_HOLD_MS)
                 secured = false
             }
         } else {
@@ -176,7 +150,7 @@ internal fun PairingVerificationCodeText(
     style: TextStyle,
 ) {
     val colors = GoatTheme.colors
-    val label = if (codeVisible) "Verification code $formattedCode" else "Verification code"
+    val label = if (codeVisible) stringResource(R.string.b23_pair_code_a11y, formattedCode) else stringResource(R.string.b23_pair_code_label)
     val displayed = if (codeVisible) formattedCode else MASKED_PAIRING_CODE
     if (codeVisible) {
         SelectionContainer {
@@ -213,11 +187,12 @@ internal fun PairingCodeContent(
     val enteredDigits = codeInput.filter { it in '0'..'9' }
     val hasSixDigits = enteredDigits.length == 6
     val codesMatch = hasSixDigits && enteredDigits == expectedDigits
+    val enterCode = stringResource(R.string.b23_pair_enter_code)
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
-                text = "Verification code",
+                text = stringResource(R.string.b23_pair_code_label),
                 style = PairingText.xsMedium,
                 color = colors.foregroundMuted,
             )
@@ -228,9 +203,9 @@ internal fun PairingCodeContent(
             )
             Text(
                 text = if (!confirmedMachine.isNullOrEmpty()) {
-                    "Confirm this 6-digit code matches machine $confirmedMachine, then approve in GOAT Desktop."
+                    stringResource(R.string.b23_pair_confirm_code_named, confirmedMachine)
                 } else {
-                    "Confirm this 6-digit code matches GOAT Desktop, then approve on your computer."
+                    stringResource(R.string.b23_pair_confirm_code)
                 },
                 style = PairingText.sm,
                 color = colors.foregroundMuted,
@@ -251,7 +226,7 @@ internal fun PairingCodeContent(
                 },
                 placeholder = {
                     Text(
-                        text = "Enter 6-digit code to verify",
+                        text = enterCode,
                         style = PairingText.base,
                         color = colors.foregroundTertiary,
                     )
@@ -272,7 +247,7 @@ internal fun PairingCodeContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 54.dp)
-                    .semantics { contentDescription = "Enter 6-digit code to verify" },
+                    .semantics { contentDescription = enterCode },
             )
             if (hasSixDigits) {
                 Column(
@@ -291,9 +266,9 @@ internal fun PairingCodeContent(
                         )
                         Text(
                             text = if (codesMatch) {
-                                "Codes match. Approve on GOAT Desktop."
+                                stringResource(R.string.b23_pair_codes_match)
                             } else {
-                                "Code does not match. Decline on GOAT Desktop."
+                                stringResource(R.string.b23_pair_codes_differ)
                             },
                             style = PairingText.sm,
                             color = if (codesMatch) colors.foreground else colors.danger,
@@ -324,6 +299,7 @@ internal fun PairingCheckingContent(
     lastPairingCode: String?,
     codeVisible: Boolean,
     networkNotice: String?,
+    showsSpinner: Boolean,
     onCancelPairing: () -> Unit,
     onScanAgain: () -> Unit,
 ) {
@@ -335,7 +311,7 @@ internal fun PairingCheckingContent(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            CircularProgressIndicator(
+            if (showsSpinner) CircularProgressIndicator(
                 strokeWidth = 2.dp,
                 color = colors.foregroundMuted,
                 modifier = Modifier.size(20.dp),
@@ -350,7 +326,7 @@ internal fun PairingCheckingContent(
         if (preservedCode != null) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = "Verification code",
+                    text = stringResource(R.string.b23_pair_code_label),
                     style = PairingText.xsMedium,
                     color = colors.foregroundMuted,
                 )
@@ -363,7 +339,7 @@ internal fun PairingCheckingContent(
         }
         Text(
             text = networkNotice?.takeIf { it.isNotEmpty() }
-                ?: "Verifying approval from GOAT Desktop. Keep your machine online while confirmation completes.",
+                ?: stringResource(R.string.b23_pair_verifying_approval),
             style = PairingText.sm,
             color = colors.foregroundMuted,
         )
@@ -376,7 +352,7 @@ internal fun PairingCheckingContent(
                 onClick = onCancelPairing,
             )
             PairingPill(
-                label = "Scan again",
+                label = stringResource(R.string.b23_pair_scan_again),
                 onClick = onScanAgain,
             )
         }
@@ -414,13 +390,13 @@ internal fun PairingPairedContent(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
-                    text = "Machine paired",
+                    text = stringResource(R.string.b23_pair_machine_paired),
                     style = PairingText.baseMedium,
                     color = colors.foreground,
                 )
                 if (statusCopy != null) {
                     Text(
-                        text = statusCopy,
+                        text = localizedPairingReason(statusCopy),
                         style = PairingText.sm,
                         color = if (identityState == PenIdentityState.REFUSED) {
                             colors.danger
@@ -443,12 +419,12 @@ internal fun PairingPairedContent(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = "Notifications are off",
+                    text = stringResource(R.string.b23_pair_notifications_off_title),
                     style = PairingText.smMedium,
                     color = colors.foreground,
                 )
                 Text(
-                    text = "Allow notifications so you know when an agent finishes or needs approval.",
+                    text = stringResource(R.string.b23_pair_notifications_off_body),
                     style = PairingText.sm,
                     color = colors.foregroundMuted,
                 )
@@ -472,7 +448,7 @@ internal fun PairingPairedContent(
                 }
                 if (identityState == PenIdentityState.REFUSED) {
                     PairingPill(
-                        label = "Scan again",
+                        label = stringResource(R.string.b23_pair_scan_again),
                         onClick = onScanAgain,
                     )
                 }

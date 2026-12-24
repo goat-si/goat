@@ -41,9 +41,7 @@ impl MemoryService {
         if prev_en != memory_enabled || prev_sync != memory_sync_enabled {
             self.mark_status_dirty();
             if !prev_sync && memory_sync_enabled {
-                let _ = self
-                    .sync_triggers
-                    .send(SyncTrigger::SyncNow { device_id: None });
+                self.request_sync(None, SyncOrigin::Person);
             }
         }
     }
@@ -323,8 +321,17 @@ impl MemoryService {
     }
 
     /// Requests an immediate Pen 2 sync sweep (for all peers or a specific `device_id`).
-    pub fn request_sync_now(&self, device_id: Option<String>) {
-        let _ = self.sync_triggers.send(SyncTrigger::SyncNow { device_id });
+    pub fn request_sync(&self, device_id: Option<String>, origin: SyncOrigin) {
+        let _ = self
+            .sync_triggers
+            .send(SyncTrigger::SyncNow { device_id, origin });
+    }
+
+    /// Records that the Pen node `node_id` opened a memory session to this host.
+    pub(crate) fn note_peer_session(&self, node_id: &str) {
+        let _ = self.sync_triggers.send(SyncTrigger::PeerSession {
+            node_id: node_id.to_owned(),
+        });
     }
 
     /// Marks status dirty so the 500ms-debounced publisher broadcasts an updated snapshot.

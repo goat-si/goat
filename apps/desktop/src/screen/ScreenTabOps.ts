@@ -8,9 +8,9 @@ import type {
   CdpLease,
   CdpProjected,
 } from "../preview/automation/AutomationPort.ts";
-import type { ObservedElement } from "../preview/automation/Observation.ts";
 import { detectHtml5DragSource, executeDragSequence, parseDragTarget } from "./ScreenTabDrag.ts";
 import { clickTargetBlocked } from "./ScreenTabClickTarget.ts";
+import { refuseWhileCovered, resolveObservedElementForChecked, resolveTargetNodeUntil, targetWaitEnd } from "./ScreenTabTargetWait.ts";
 import { serveEmulateOp } from "./ScreenTabEmulate.ts";
 import { settleCheckedClick } from "./ScreenTabCheckedClick.ts";
 import { dispatchRichTextSteps, normalizeInputText } from "./ScreenTabRichInput.ts";
@@ -51,12 +51,9 @@ import {
   checkPendingDialogOutcome,
   classifyBrowserActionOutcome,
   finalizeDialogGuardedInputOutcome,
-  findByRoleSelector,
-  findElementForTarget,
   hasPendingDialogBefore,
   isRefusal,
   parseCondition,
-  parseRoleSelector,
   parseTarget,
   POST_ACTION_SETTLE_MS,
   receiptToOutcome,
@@ -100,6 +97,8 @@ export const READ_OPS: ReadonlySet<string> = new Set([
   "verify_state",
   "list_tabs",
   "select_tab",
+  "claim_external_tab",
+  "release_claimed_tabs",
   "status",
   "read_page",
   "wait_for",
@@ -125,69 +124,6 @@ interface StepState {
 const failStep = (state: StepState, reason: string): ScreenTabOutcome =>
   state.effectStarted ? { kind: "unknown", reason: "lost_channel" } : refused(reason);
 
-async function resolveTargetNodeWithTimeout(
-  port: AutomationPort,
-  tabRef: AgentTabRef,
-  target: ScreenTabTarget,
-  timeoutMs: number | undefined,
-  deadline: number,
-  now: () => number,
-): Promise<{ readonly backendNodeId: number; readonly frameId?: string } | ScreenTabOutcome> {
-  if (target.kind === "point" || timeoutMs === undefined || timeoutMs <= 0) {
-    return resolveTargetNode(port, tabRef, target);
-  }
-  const waitBudget = Math.min(timeoutMs, Math.max(0, deadline - now()));
-  const until = now() + waitBudget;
-  const maxPolls = Math.ceil(waitBudget / 100) + 2;
-  let polls = 0;
-  while (true) {
-    if (now() >= deadline) return refused("expired");
-    const found = await resolveTargetNode(port, tabRef, target);
-    if (!("kind" in found) || found.kind !== "refused" || found.reason !== "field_mismatch") return found;
-    polls += 1;
-    const left = Math.min(until, deadline) - now();
-    if (left <= 0 || polls >= maxPolls) return found;
-    await new Promise((resolve) => setTimeout(resolve, Math.min(100, left)));
-  }
-}
-
-async function resolveObservedElementForChecked(
-  port: AutomationPort,
-  tabRef: AgentTabRef,
-  target: ScreenTabTarget,
-  timeoutMs: number | undefined,
-  deadline: number,
-  now: () => number,
-): Promise<{ readonly element: ObservedElement | null } | ScreenTabOutcome> {
-  const waitBudget = timeoutMs !== undefined && timeoutMs > 0 ? Math.min(timeoutMs, Math.max(0, deadline - now())) : 0;
-  const until = now() + waitBudget;
-  const maxPolls = waitBudget > 0 ? Math.ceil(waitBudget / 100) + 2 : 1;
-  let polls = 0;
-  while (true) {
-    if (now() >= deadline) return refused("expired");
-    const obs = await port.observe(tabRef);
-    if (isRefusal(obs)) return refused(obs.reason);
-    let element: ObservedElement | null = null;
-    if (target.kind === "selector") {
-      const roleQuery = parseRoleSelector(target.selector);
-      if (roleQuery) {
-        element = findByRoleSelector(obs, roleQuery);
-      } else {
-        const queried = await port.querySelector(tabRef, target.selector);
-        if (isRefusal(queried)) return refused(queried.reason);
-        element = findElementForTarget(port, tabRef, obs, target, queried.backendNodeId);
-      }
-    } else {
-      element = findElementForTarget(port, tabRef, obs, target, null);
-    }
-    if (element !== null) return { element };
-    polls += 1;
-    const left = Math.min(until, deadline) - now();
-    if (left <= 0 || polls >= maxPolls) return { element: null };
-    await new Promise((resolve) => setTimeout(resolve, Math.min(100, left)));
-  }
-}
-
 async function resolveTargetPoint(
   port: AutomationPort,
   lease: CdpLease,
@@ -198,7 +134,7 @@ async function resolveTargetPoint(
   preResolvedNode?: { readonly backendNodeId: number; readonly frameId?: string },
   beforeScroll?: (point: { readonly x: number; readonly y: number; readonly backendNodeId: number; readonly frameId?: string }) => Promise<ScreenTabOutcome | null>,
 ): Promise<{ readonly x: number; readonly y: number; readonly backendNodeId?: number; readonly frameId?: string } | ScreenTabOutcome> {
-  if (target.kind === "point") return toCssPoint(port, tabRef, target.point);
+  if (target.kind === "point") return toCssPoint(port, tabRef, target.point) ?? refused("stale_reference");
   const node = preResolvedNode ?? (await resolveTargetNode(port, tabRef, target));
   if ("kind" in node) return state.effectStarted ? { kind: "unknown", reason: "lost_channel" } : node;
   const nodeTarget = {
@@ -403,10 +339,10 @@ export async function serveExtendedTabOp(input: {
       ) {
         return refused("params_not_allowed");
       }
-      const waitMs = typeof timeoutMs === "number" ? timeoutMs : undefined;
+      const waitUntil = targetWaitEnd(timeoutMs, deadline, now);
       let preResolvedNode: { readonly backendNodeId: number; readonly frameId?: string } | undefined;
       if (typeof checked === "boolean") {
-        const obsEl = await resolveObservedElementForChecked(port, tabRef, target, waitMs, deadline, now);
+        const obsEl = await resolveObservedElementForChecked(port, tabRef, target, waitUntil, deadline, now);
         if ("kind" in obsEl) return obsEl;
         if (obsEl.element) {
           const currentChecked = obsEl.element.field?.checked ?? obsEl.element.states?.includes("checked") ?? false;
@@ -423,10 +359,14 @@ export async function serveExtendedTabOp(input: {
           preResolvedNode = { backendNodeId: obsEl.element.backendNodeId, frameId: obsEl.element.frameId };
         }
       }
-      if (preResolvedNode === undefined && target.kind !== "point" && waitMs !== undefined && waitMs > 0) {
-        const resolved = await resolveTargetNodeWithTimeout(port, tabRef, target, waitMs, deadline, now);
+      if (preResolvedNode === undefined && target.kind !== "point" && waitUntil !== undefined) {
+        const resolved = await resolveTargetNodeUntil(port, tabRef, target, waitUntil, deadline, now);
         if ("kind" in resolved) return resolved;
         preResolvedNode = resolved;
+      }
+      if (preResolvedNode !== undefined && waitUntil !== undefined) {
+        const covered = await refuseWhileCovered(port, tabRef, target, preResolvedNode, button, waitUntil, deadline, now);
+        if (covered) return covered;
       }
       const verifyTarget = preResolvedNode ?? (await resolveVerifyNode(port, tabRef, target));
       const hadDialogBefore = await hasPendingDialogBefore(port, tabRef);
@@ -436,10 +376,10 @@ export async function serveExtendedTabOp(input: {
         // A target in view but covered is refused before anything goes out. After the scroll into view, a target
         // still clipped or covered is refused before any mouse event as scrolled_* (the scroll went out, no click).
         const coveredInPlace = async (before: { readonly x: number; readonly y: number; readonly backendNodeId: number; readonly frameId?: string }) =>
-          (await clickTargetBlocked(port, lease, tabRef, target, before, deadline, true)) === "occluded" ? refused("occluded") : null;
+          (await clickTargetBlocked(port, lease, tabRef, target, before, deadline, true, button)) === "occluded" ? refused("occluded") : null;
         const pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "s0"), steps, preResolvedNode, coveredInPlace);
         if ("kind" in pt) return pt;
-        const blocked = await clickTargetBlocked(port, lease, tabRef, target, pt, deadline);
+        const blocked = await clickTargetBlocked(port, lease, tabRef, target, pt, deadline, false, button);
         if (blocked) return refused(`scrolled_${blocked}`);
         return clickAt(lease, pt, { button, count: count as number, modifiers, id }, steps);
       });
@@ -481,10 +421,10 @@ export async function serveExtendedTabOp(input: {
       if (!target || (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || (timeoutMs as number) < 0))) {
         return refused("params_not_allowed");
       }
-      const waitMs = typeof timeoutMs === "number" ? timeoutMs : undefined;
+      const waitUntil = targetWaitEnd(timeoutMs, deadline, now);
       let preResolvedNode: { readonly backendNodeId: number; readonly frameId?: string } | undefined;
-      if (target.kind !== "point" && waitMs !== undefined && waitMs > 0) {
-        const resolved = await resolveTargetNodeWithTimeout(port, tabRef, target, waitMs, deadline, now);
+      if (target.kind !== "point" && waitUntil !== undefined) {
+        const resolved = await resolveTargetNodeUntil(port, tabRef, target, waitUntil, deadline, now);
         if ("kind" in resolved) return resolved;
         preResolvedNode = resolved;
       }
@@ -748,7 +688,8 @@ export async function serveExtendedTabOp(input: {
       const outcome = await withLease(port, tabRef, async (lease) => {
         let waypoints: Array<{ readonly x: number; readonly y: number }>;
         if (explicitPath) {
-          const scaled = explicitPath.map((pt) => toCssPoint(port, tabRef, pt));
+          const scaled = explicitPath.flatMap((pt) => toCssPoint(port, tabRef, pt) ?? []);
+          if (scaled.length !== explicitPath.length) return refused("stale_reference");
           waypoints = scaled.length === 2 && scaled[0] && scaled[1] ? interpolateDragSegment(scaled[0], scaled[1], requestedSteps) : scaled;
         } else {
           const start = await resolveTargetPoint(port, lease, tabRef, from as ScreenTabTarget, stepRequestId(id, "f0"), steps);

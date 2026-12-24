@@ -19,6 +19,7 @@ import {
   type TimelineNavigation,
   type TimelineViewport,
 } from "../components/chat/timelineViewport.ts";
+import { prefersReducedMotion } from "~/lib/reducedMotion.ts";
 
 export const SHOW_SCROLL_TO_END_DEBOUNCE_MS = 150;
 export const KEY_UP_RELEASE_GUARD_MS = 250;
@@ -54,14 +55,6 @@ function initialFollowFor(threadKey: string): TimelineFollow {
 
 function initialAtEndFor(threadKey: string): boolean {
   return readTimelinePosition(threadKey)?.atEnd !== false;
-}
-
-function prefersReducedMotion(): boolean {
-  return (
-    typeof window !== "undefined" &&
-    typeof window.matchMedia === "function" &&
-    window.matchMedia("(prefers-reduced-motion: reduce)").matches
-  );
 }
 
 function samePendingIds(

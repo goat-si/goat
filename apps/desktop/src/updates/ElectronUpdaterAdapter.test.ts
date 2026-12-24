@@ -151,6 +151,7 @@ describe("ElectronUpdaterAdapter", () => {
     ]);
     assert.deepEqual(requests, [
       "https://updates.example.com/desktop/latest.json",
+      "https://updates.example.com/files/delta-manifest-darwin-arm64.json",
       "https://updates.example.com/files/goat2-1.2.0-arm64.zip",
     ]);
   });
@@ -212,6 +213,7 @@ describe("ElectronUpdaterAdapter", () => {
       currentVersion: "1.0.0",
       cacheDir,
       feedBaseUrl: null,
+      fetch: () => assert.fail("a build without a feed asks no server"),
     });
     await assert.rejects(() => unconfigured.checkForUpdates(), /not configured/i);
 

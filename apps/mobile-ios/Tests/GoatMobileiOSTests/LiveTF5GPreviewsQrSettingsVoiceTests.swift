@@ -950,8 +950,8 @@ final class LiveTF5GPreviewsQrSettingsVoiceTests: XCTestCase {
         )
         let hostAppearance = await appearanceService.current()
         XCTAssertEqual(hostAppearance?.isCustomized, true)
-        XCTAssertEqual(prefs.document.resolvedThemeMode, .dark)
-        XCTAssertEqual(prefs.document.resolvedDarkThemeID, .ocean)
+        XCTAssertEqual(prefs.document.resolvedThemeMode, .light)
+        XCTAssertEqual(prefs.document.resolvedDarkThemeID, .stock)
 
         await appearanceService.resetToDefault()
         let resetRPC = try XCTUnwrap(stack.bridge.recordedRPCs.last { $0.method == "update_appearance" })

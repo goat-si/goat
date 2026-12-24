@@ -5,9 +5,10 @@ use std::future::Future;
 use std::io;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
-use goat2_control::NodeId;
+use goat2_control::wire::{LocalRefusal, PeerReport, PeerReportKind};
+use goat2_control::{ControlTimings, ControlTransport, NodeId};
 use goat2_mesh::pen::{PenNode, ServiceTarget, SnapshotMember};
 use tokio::io::{AsyncRead, AsyncWrite};
 
@@ -36,6 +37,15 @@ pub struct PeerEndpoint {
     pub machine_id: String,
     pub pen_node_id: String,
     pub noise_pub: Option<String>,
+}
+
+/// What a new Pen snapshot changed.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SnapshotChange {
+    /// Members or their keys: routes made from the last snapshot no longer hold.
+    pub routes: bool,
+    /// Pen node ids that were offline or unknown. Their open lines, if any, stay good.
+    pub came_online: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -131,9 +141,19 @@ impl PeerDirectory {
 
     /// Replaces the live Pen snapshot member set so target resolution always uses fresh Noise
     /// keys and fails closed for departed members.
-    pub fn sync_snapshot_members(&self, members: &[SnapshotMember], bindings: &Bindings) -> bool {
+    pub fn sync_snapshot_members(
+        &self,
+        members: &[SnapshotMember],
+        bindings: &Bindings,
+    ) -> SnapshotChange {
         let mut inner = self.inner.write().unwrap_or_else(|p| p.into_inner());
-        let changed = !inner.snapshot_attached
+        let was_online = |id: &str| inner.snapshot_members.get(id).is_some_and(|m| m.online);
+        let came_online = members
+            .iter()
+            .filter(|m| m.online && !was_online(&m.node_id))
+            .map(|m| m.node_id.clone())
+            .collect();
+        let routes = !inner.snapshot_attached
             || inner.snapshot_members.len() != members.len()
             || members.iter().any(|m| {
                 inner
@@ -174,7 +194,10 @@ impl PeerDirectory {
                 inner.by_pen_node_id.insert(pen_id, node_id);
             }
         }
-        changed
+        SnapshotChange {
+            routes,
+            came_online,
+        }
     }
 
     /// Clears the live Pen snapshot member set and detaches snapshot enforcement.
@@ -306,6 +329,7 @@ impl Default for SwappableRaftDialer {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct RouteWatch {
     policy: Option<PolicyWatch>,
     routes: tokio::sync::watch::Receiver<()>,
@@ -313,6 +337,15 @@ pub(super) struct RouteWatch {
 }
 
 impl RouteWatch {
+    fn is_invalidated(&self) -> bool {
+        fn changed<T>(watch: &tokio::sync::watch::Receiver<T>) -> bool {
+            watch.has_changed().unwrap_or(true)
+        }
+        changed(&self.routes)
+            || self.bindings.as_ref().is_some_and(changed)
+            || self.policy.as_ref().is_some_and(changed)
+    }
+
     pub(super) async fn invalidated(&mut self) {
         async fn changed<T>(watch: &mut Option<tokio::sync::watch::Receiver<T>>) {
             match watch {
@@ -351,7 +384,7 @@ impl SwappableRaftDialer {
         }
         let policy = match (self.policy.get(), machine) {
             (Some(check), Some(machine)) => Some(check(machine).ok_or_else(|| {
-                io::Error::new(
+                LocalRefusal::error(
                     io::ErrorKind::PermissionDenied,
                     "automatic Raft peer not authorized",
                 )
@@ -410,7 +443,7 @@ impl goat2_control::wire::Dialer for SwappableRaftDialer {
         let addr = addr.to_owned();
         async move {
             let Some(dialer) = dialer else {
-                return Err(io::Error::new(
+                return Err(LocalRefusal::error(
                     io::ErrorKind::NotConnected,
                     "raft transport not attached",
                 ));
@@ -455,7 +488,7 @@ impl RaftDialer for PenRaftDialer {
         let addr = addr.to_owned();
         Box::pin(async move {
             let Some(service_target) = resolved else {
-                return Err(io::Error::new(
+                return Err(LocalRefusal::error(
                     io::ErrorKind::NotConnected,
                     format!("no active Pen peer route for raft node {target} ({addr})"),
                 ));
@@ -530,9 +563,21 @@ impl goat2_control::wire::Dialer for ClusterDialer {
         let mut invalidated = self
             .inner
             .route_watch(self.identity.as_ref().map(|_| addr))?;
-        let mut stream = self.inner.dial(target, addr).await?;
-        if let Some((id, lineage)) = &self.identity {
-            bind_auto(&mut stream, lineage, *id, target, true).await?;
+        let connect = async {
+            let mut stream = self.inner.dial(target, addr).await?;
+            if let Some((id, lineage)) = &self.identity {
+                bind_auto(&mut stream, lineage, *id, target, true).await?;
+            }
+            io::Result::Ok(stream)
+        };
+        let mut stream = tokio::select! {
+            biased;
+            _ = invalidated.invalidated() => {
+                return Err(LocalRefusal::error(io::ErrorKind::ConnectionAborted, "Raft route changed"));
+            }
+            stream = connect => stream?,
+        };
+        if self.identity.is_some() {
             // Dropping the bridge also drops the wire client's outstanding
             // request IDs. Its next call opens a newly authenticated line.
             let (local, mut remote) = tokio::io::duplex(64 * 1024);
@@ -553,22 +598,83 @@ pub(super) struct ClusterTransport {
     routes: SwappableRaftDialer,
     inner: goat2_control::wire::StreamTransport<ClusterDialer>,
     identity: Option<AutoIdentity>,
+    /// The route of the last call to each peer.
+    seen: Mutex<HashMap<NodeId, RouteWatch>>,
 }
 
 impl ClusterTransport {
-    pub(super) fn new(inner: SwappableRaftDialer, identity: Option<AutoIdentity>) -> Self {
+    pub(super) fn new(
+        inner: SwappableRaftDialer,
+        identity: Option<AutoIdentity>,
+        timings: ControlTimings,
+    ) -> Self {
+        let dialer = ClusterDialer {
+            inner: inner.clone(),
+            identity: identity.clone(),
+        };
         Self {
-            routes: inner.clone(),
-            inner: goat2_control::wire::StreamTransport::new(ClusterDialer {
-                inner,
-                identity: identity.clone(),
-            }),
+            routes: inner,
+            inner: goat2_control::wire::StreamTransport::gated(dialer, timings, log_peer),
             identity,
+            seen: Mutex::default(),
         }
+    }
+
+    /// The route a call takes now. A peer whose route is another one than at the last call is
+    /// dialled without waiting.
+    fn route(&self, target: NodeId, addr: &str) -> io::Result<RouteWatch> {
+        let machine = self.identity.as_ref().map(|_| addr);
+        let now = self.routes.route_watch(machine)?;
+        let last = self
+            .seen
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(target, now.clone());
+        if last.is_some_and(|last| last.is_invalidated()) {
+            self.inner.retry_now(target);
+        }
+        Ok(now)
     }
 }
 
-impl goat2_control::ControlTransport for ClusterTransport {
+/// The one place that says a control peer does not answer: the host's log leaves out openraft's
+/// line for every failed call (goat2-host src/logging.rs).
+fn log_peer(report: PeerReport) {
+    let PeerReport {
+        target: node_id,
+        addr: machine,
+        kind,
+        silent_for,
+        failed_calls,
+        unreported_outages,
+        error,
+    } = report;
+    let silent_s = silent_for.as_secs();
+    match kind {
+        PeerReportKind::Unreachable => tracing::warn!(
+            node_id, %machine, %error, silent_s, unreported_outages,
+            "control peer unreachable; next report in 5 minutes"
+        ),
+        PeerReportKind::StillUnreachable => tracing::warn!(
+            node_id, %machine, %error, silent_s, failed_calls,
+            "control peer still unreachable"
+        ),
+        PeerReportKind::Recovered => tracing::warn!(
+            node_id, %machine, silent_s, failed_calls,
+            "control peer answers again"
+        ),
+        PeerReportKind::NotReplicating | PeerReportKind::StillNotReplicating => tracing::warn!(
+            node_id, %machine, %error, silent_s, failed_calls, unreported_outages,
+            "control peer answers but takes no entries"
+        ),
+        PeerReportKind::ReplicatingAgain => tracing::warn!(
+            node_id, %machine, silent_s, failed_calls,
+            "control peer takes entries again"
+        ),
+    }
+}
+
+impl ControlTransport for ClusterTransport {
     async fn call(
         &self,
         target: NodeId,
@@ -585,13 +691,14 @@ impl goat2_control::ControlTransport for ClusterTransport {
                 "invalid automatic Raft route".into(),
             ));
         }
+        let mut guard = self.route(target, addr).map_err(|e| {
+            let why = e.to_string();
+            self.inner.note_refused(target, addr, &request.rpc, &why);
+            goat2_control::TransportError::Unreachable(why)
+        })?;
         if self.identity.is_none() {
             return self.inner.call(target, addr, request).await;
         }
-        let mut guard = self
-            .routes
-            .route_watch(Some(addr))
-            .map_err(|e| goat2_control::TransportError::Unreachable(e.to_string()))?;
         let response = tokio::select! {
             biased;
             _ = guard.invalidated() => return Err(goat2_control::TransportError::Network("Raft route changed".into())),
@@ -603,5 +710,17 @@ impl goat2_control::ControlTransport for ClusterTransport {
             ));
         }
         Ok(response)
+    }
+
+    fn set_peers(&self, roles: &goat2_control::PeerRoles) {
+        self.seen
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|id, _| roles.voters.contains(id) || roles.learners.contains(id));
+        self.inner.set_peers(roles);
+    }
+
+    fn retry_now(&self, target: NodeId) {
+        self.inner.retry_now(target);
     }
 }

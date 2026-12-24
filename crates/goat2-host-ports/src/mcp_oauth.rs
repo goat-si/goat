@@ -59,6 +59,11 @@ pub trait McpOAuthApi: Send + Sync + 'static {
     ) -> Result<serde_json::Value, String> {
         Err("Draft-to-Send dispatch is not supported by this OAuth broker.".to_owned())
     }
+    /// Whether a Google Workspace connector's renewal was refused: the person signs in again, or
+    /// disconnects and deletes the data. Nothing is deleted without that choice.
+    fn needs_reauth_or_disconnect(&self, _server: &str) -> bool {
+        false
+    }
     /// Signs out of a server (all accounts).
     async fn revoke(&self, server: &str) -> Result<(), McpOAuthErrorCode>;
     /// Signs out of a single named account (`Some(id)`) or all accounts (`None`) for `server`.

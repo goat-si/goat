@@ -4,7 +4,7 @@
 // and isolated-thread scope without adding a 14th Settings page.
 import { useId, useState, useSyncExternalStore } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
-import { V1SettingsButton, V1SettingsSection } from "../../surfaces.ts";
+import { V1SettingsButton, V1SettingsSection } from "../../surfaces.settings.ts";
 import type { HostClient } from "../../host/client.ts";
 import {
   MEMORY_RULES_L1_MAX_CHARS,
@@ -276,7 +276,6 @@ function GlobalInstructionsCardBody({
             data-global-instructions-offline=""
             style={{
               backgroundColor: "var(--surface-code-well)",
-              border: "1px solid var(--border-subtle)",
               borderRadius: 8,
               padding: "8px 12px",
               fontSize: 12.5,
@@ -299,7 +298,6 @@ function GlobalInstructionsCardBody({
             data-global-instructions-unavailable=""
             style={{
               backgroundColor: "var(--surface-code-well)",
-              border: "1px solid var(--border-subtle)",
               borderRadius: 8,
               padding: "8px 12px",
               fontSize: 12.5,

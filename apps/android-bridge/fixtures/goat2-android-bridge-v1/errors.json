@@ -1,0 +1,28 @@
+{
+  "note": "The usual value of retryable for each code. The value in an answer decides.",
+  "codes": {
+    "invalid_request": false,
+    "invalid_params": false,
+    "unknown_op": false,
+    "paused": false,
+    "revoked": false,
+    "busy": true,
+    "accessibility_unavailable": true,
+    "notification_access_unavailable": true,
+    "stale_snapshot": true,
+    "element_not_found": false,
+    "password_field_protected": false,
+    "sensitive_app_blocked": false,
+    "secure_screen": false,
+    "app_not_found": false,
+    "gesture_failed": true,
+    "input_failed": false,
+    "screenshot_failed": true,
+    "conversation_changed": false,
+    "notification_not_found": false,
+    "reply_unavailable": false,
+    "reply_failed": true,
+    "device_locked": false,
+    "internal": false
+  }
+}

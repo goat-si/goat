@@ -13,9 +13,12 @@ import { botInputNotice } from "@goat2/client/bot-input-notice";
 // Left out: coding-thread live working rows (BotChat mounts BotLiveStatusFooter instead), tool work groups,
 // thinking, turn and attempt folds, thread cards, subagent and fork events, provider context handoffs
 // (engine plumbing: "codex → claude"), proposed plans, viewed images, context compaction, cross-thread relay
-// notices ("Update from another thread", <remote_reports>, delegated wakes), watchdog/work-queue system wakes
+// notices from working threads (a worker's or coding thread's message, <remote_reports>, delegated wakes),
+// watchdog/work-queue system wakes
 // ([GOAT watchdog: ...], user.notified watchdog/routine lines), and routine/background notifications (those live
 // in the right sidebar / inspector and BotStallDock).
+// A message from another bot stays (2026-12-23): bots talking to each other is part of the conversation. It shows as that
+// bot's own card (CrossThreadRow.tsx), never as the person's bubble.
 //
 // Standalone events are kept by name (owner 2026-12-10, pure bot chat): a stopped run's end, an engine error and the person's
 // own decisions (a handoff ask, a secret request). Any other event type, including one a newer host adds before this list
@@ -55,13 +58,19 @@ export function isBotChatDraft(input: import("@goat2/contracts-rs").QueuedInput)
   return botInputNotice({ ...input, createdBy }) === null;
 }
 
-/** A message another thread or internal system/watchdog sent the bot (never the person's own chat message). */
-function fromAnotherThread(row: { readonly kind: string }): boolean {
+/** Whether a thread belongs to another bot than the one whose chat this is. */
+export type IsPeerBotThread = (threadId: string) => boolean;
+
+/** A message a working thread or internal system/watchdog sent the bot (never the person's own chat message). */
+function fromAnotherThread(row: { readonly kind: string }, isPeerBotThread: IsPeerBotThread | undefined): boolean {
   if (row.kind !== "message") return false;
   const message = (row as { readonly message?: MessageFields }).message;
   if (message?.role !== "user") return false;
-  if (message.createdBy === "system" || message.createdBy === "agent") return true;
   const text = message.text ?? "";
+  if (message.createdBy === "agent" && message.senderThreadId && isPeerBotThread?.(message.senderThreadId)) {
+    return botInputNotice({ ...message, text })?.kind !== "update";
+  }
+  if (message.createdBy === "system" || message.createdBy === "agent") return true;
   if (botInputNotice({ ...message, text }) !== null) return true;
   const humanMessage = message.createdBy === "user" && message.creationSource !== "provider";
   return !humanMessage && WATCHDOG_OR_QUEUE_TEXT.test(text.trim());
@@ -86,10 +95,61 @@ function personFacingEvent(row: { readonly kind: string }): boolean {
   return type !== undefined && PERSON_FACING_EVENT_TYPES.has(type);
 }
 
-/** The rows the bot chat shows, in v1's order; the same array when nothing is left out. */
-export function botChatRows<R extends { readonly kind: string; readonly id: string }>(rows: R[]): R[] {
+/** The rows the bot chat shows, in v1's order; the same array when nothing is left out. Without `isPeerBotThread` no
+ * other thread's message is known to be a bot's, so none shows.
+ * `group` false gives each message its own row: find steps from match to match by row. */
+export function botChatRows<R extends { readonly kind: string; readonly id: string }>(rows: R[], isPeerBotThread?: IsPeerBotThread, group = true): R[] {
   const kept = rows.filter((row) =>
-    (BOT_CHAT_ROW_KINDS.has(row.kind) && !fromAnotherThread(row)) ||
+    (BOT_CHAT_ROW_KINDS.has(row.kind) && !fromAnotherThread(row, isPeerBotThread)) ||
     (row.kind === "work" && personFacingWork(row)) || (row.kind === "event" && personFacingEvent(row)));
-  return kept.length === rows.length ? rows : kept;
+  if (isPeerBotThread === undefined || !group) return kept.length === rows.length ? rows : kept;
+  const grouped = groupPeerUpdates(kept);
+  return grouped === kept && kept.length === rows.length ? rows : grouped;
+}
+
+interface PeerMessage extends MessageFields {
+  readonly attachments?: ReadonlyArray<unknown>;
+  readonly context?: { readonly records: ReadonlyArray<unknown> };
+}
+const peerGroups = new WeakMap<object, { readonly updates: ReadonlyArray<PeerMessage>; readonly row: object }>();
+
+/** The peer message a row holds when it can join a run. Attachments, linked
+ * context (each message names its own) or a status worth showing keep it on its own row. */
+function peerMessageOf(row: { readonly kind: string }): PeerMessage | null {
+  if (row.kind !== "message") return null;
+  const { message, projectedItem } = row as { readonly message?: PeerMessage; readonly projectedItem?: { readonly item?: { readonly status?: string } } };
+  const status = projectedItem?.item?.status;
+  if (status !== undefined && status !== "completed" && status !== "pending" && status !== "waiting") return null;
+  // Only peer bots' agent messages are left after the filter above.
+  return message?.role === "user" && message.createdBy === "agent" && !message.attachments?.length && !message.context?.records.length ? message : null;
+}
+
+/** Messages one bot sent back to back become one row that opens to all of them. Anything between them ends the run, so no
+ * message moves past an answer or the person's words. The row keeps its object while its messages stay the same. */
+function groupPeerUpdates<R extends { readonly kind: string; readonly id: string }>(rows: R[]): R[] {
+  const out: R[] = [];
+  let first: { row: R; sender: string | undefined; updates: PeerMessage[] } | null = null;
+  const flush = () => {
+    if (first === null) return;
+    const { row, updates } = first;
+    first = null;
+    if (updates.length === 0) return void out.push(row);
+    const known = peerGroups.get(row);
+    if (known && known.updates.length === updates.length && known.updates.every((update, i) => update === updates[i])) return void out.push(known.row as R);
+    const next = { ...row, agentUpdates: updates };
+    peerGroups.set(row, { updates, row: next });
+    out.push(next);
+  };
+  for (const row of rows) {
+    const message = peerMessageOf(row);
+    if (message !== null && first !== null && (first as { sender: string | undefined }).sender === message.senderThreadId) {
+      (first as { updates: PeerMessage[] }).updates.push(message);
+      continue;
+    }
+    flush();
+    if (message === null) out.push(row);
+    else first = { row, sender: message.senderThreadId, updates: [] };
+  }
+  flush();
+  return out.length === rows.length ? rows : out;
 }

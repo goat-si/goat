@@ -136,7 +136,11 @@ class SettingsScheduledTaskEditorViewModel(
                     val task = catalog.tasks.firstOrNull { candidate ->
                         candidate.id == taskId && (environmentIdHint == null || candidate.environmentId == environmentIdHint)
                     }
-                    if (task == null) {
+                    val unread = catalog.taskErrors.filterKeys { environmentIdHint == null || it == environmentIdHint }.values.firstOrNull()
+                    if (task == null && unread != null) {
+                        // The list could not be read, so nobody knows whether the task still exists.
+                        state.update { it.copy(loading = false, loaded = true, catalog = catalog, loadError = unread) }
+                    } else if (task == null) {
                         state.update {
                             it.copy(
                                 loading = false,
@@ -300,7 +304,7 @@ class SettingsScheduledTaskEditorViewModel(
             schedule = schedule,
             enabled = draft.enabled,
             notificationPolicy = draft.notificationPolicy.takeIf { it in setOf("all_runs", "failed_runs_only", "important_updates") },
-            threadId = draft.task?.threadId,
+            threadId = draft.task?.threadId ?: draft.botThreadId.takeIf { draft.task == null },
             threadMode = if (env.supportsThreadModes) draft.threadMode else null,
             workspaceStrategy = context.workspaceStrategy,
             runtimeMode = draft.runtimeMode,

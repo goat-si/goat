@@ -6,9 +6,16 @@ use goat2_contracts::{
     BranchExecutionMode as Mode, BranchSwitchedResult, CheckpointRestoreAnswer, Fold,
 };
 use goat2_host_ports::checkpoint_restore::{
-    apply_rewind_checkpoint, compensate_rewind_write_failure,
+    apply_rewind_checkpoint, compensate_rewind_write_failure, preflight_rewind_checkpoint,
 };
 use goat2_host_ports::core::branch as bp;
+
+fn access_ended() -> Refusal {
+    Refusal::passing(
+        Reason::NotAllowed,
+        "Access to this thread ended before the change was made.",
+    )
+}
 
 impl Actor {
     pub(super) fn reset_preflight_blocker(&self, fold: &Fold, action: &str) -> Option<Refusal> {
@@ -222,8 +229,10 @@ impl Actor {
     pub(super) fn switch_branch(
         &mut self,
         target_run_id: RunId,
+        authority: Option<goat2_host_mesh::caller_authority::CallerAuthority>,
     ) -> BoxFuture<'_, Result<BranchSwitchedResult, Refusal>> {
         Box::pin(async move {
+            let allowed = || authority.as_ref().is_none_or(|a| a.is_allowed());
             let (card, fold) = self.branch_preflight("switching branches")?;
             let tree = self.load_branch_tree().await?;
             let leaf = tree.resolve_leaf(&target_run_id).ok_or_else(|| {
@@ -262,6 +271,9 @@ impl Actor {
                 .is_ok_and(|(f, _, _)| {
                     bp::provider_supports_native_resume(&f.capabilities(), live_resumable)
                 });
+            if !allowed() {
+                return Err(access_ended());
+            }
             self.retire_for_branch(&card, "branch switched").await;
             let (mode, engine_ref) = bp::plan_branch_switch_execution(
                 &tree,
@@ -270,6 +282,9 @@ impl Actor {
                 can_resume,
                 |r| self.bot_ref_invalidated(&card, r),
             );
+            if !allowed() {
+                return Err(access_ended());
+            }
             let appended = self.write_durable(vec![bp::build_switch_event(
                 leaf.clone(),
                 tree.active_head,
@@ -336,6 +351,37 @@ impl Actor {
             })?;
             bp::validate_rewind_request_input_size(&req)
                 .map_err(|msg| Refusal::passing(Reason::PayloadTooLarge, msg))?;
+            let checkpoint_refusal = |(code, message): (&'static str, String)| {
+                let reason = match code {
+                    "invalid_request" => Reason::InvalidRequest,
+                    "not_allowed" => Reason::NotAllowed,
+                    _ => Reason::NotAvailable,
+                };
+                Refusal::passing(reason, message)
+            };
+            // Checked before the session ends: a stale or blocked plan changes nothing.
+            if let Some(turn) = req.restore_checkpoint_turn {
+                let refused = preflight_rewind_checkpoint(
+                    Arc::new(self.host.clone()),
+                    self.host.inner.forge.checkpoints(),
+                    &self.id,
+                    card.resolved_cwd(),
+                    parent.as_ref(),
+                    turn,
+                    req.expected_plan_hash.as_deref(),
+                )
+                .await
+                .map_err(checkpoint_refusal)?;
+                if refused.is_some() {
+                    return Ok(RewindBranchOut {
+                        branch_switched: None,
+                        checkpoint_restore: refused,
+                    });
+                }
+            }
+            if !req.still_allowed() {
+                return Err(access_ended());
+            }
             self.retire_for_branch(&card, "branch rewound").await;
             let (mode, engine_ref) = match parent.as_ref() {
                 None => (Mode::FreshRoot, None),
@@ -347,26 +393,21 @@ impl Actor {
             let (mut checkpoint_restore, mut redo_id) = (None, None);
             if let Some(turn) = req.restore_checkpoint_turn {
                 let svc = self.host.inner.forge.checkpoints().clone();
-                let (ans, rid) = apply_rewind_checkpoint(
-                    Arc::new(self.host.clone()),
+                let host = Arc::new(self.host.clone());
+                let apply = apply_rewind_checkpoint(
+                    host,
                     &svc,
                     &self.id,
                     card.resolved_cwd(),
                     parent.as_ref(),
                     turn,
                     req.expected_plan_hash.as_deref(),
-                )
-                .await
-                .map_err(|(c, m)| {
-                    Refusal::passing(
-                        if c == "invalid_request" {
-                            Reason::InvalidRequest
-                        } else {
-                            Reason::NotAvailable
-                        },
-                        m,
-                    )
-                })?;
+                );
+                let applied = match req.authority.clone() {
+                    Some(caller) => Box::pin(caller.scope(apply)).await,
+                    None => apply.await,
+                };
+                let (ans, rid) = applied.map_err(checkpoint_refusal)?;
                 if matches!(ans, CheckpointRestoreAnswer::Refused { .. }) {
                     return Ok(RewindBranchOut {
                         branch_switched: None,
@@ -376,6 +417,7 @@ impl Actor {
                 (checkpoint_restore, redo_id) = (Some(ans), rid);
             }
             let restored = req.restore_checkpoint_turn;
+            let caller = req.authority.clone();
             let (events, input_id) = bp::build_rewind_events(
                 parent.clone(),
                 tree.active_head,
@@ -384,9 +426,17 @@ impl Actor {
                 engine_ref,
                 || InputId::new(new_id("in")),
             );
-            let append_res = if self.is_fenced() {
+            // Read last, with nothing awaited before the write. A restore that already ran is undone below,
+            // without asking for the ended access.
+            let allowed = caller.is_none_or(|c| c.is_allowed());
+            let append_res = if self.is_fenced() || !allowed {
                 Err(crate::store::StoreError::InvalidEvent(
-                    "thread became fenced before branch write".into(),
+                    if allowed {
+                        "thread became fenced before branch write"
+                    } else {
+                        "access to this thread ended before branch write"
+                    }
+                    .into(),
                 ))
             } else {
                 self.host.append_durable(&self.id, events)
@@ -414,6 +464,9 @@ impl Actor {
                     }
                     if self.is_fenced() {
                         return Err(fenced_refusal());
+                    }
+                    if !allowed {
+                        return Err(access_ended());
                     }
                     return Err(self.write_failed(&store_err, OnRefused::Refuse));
                 }

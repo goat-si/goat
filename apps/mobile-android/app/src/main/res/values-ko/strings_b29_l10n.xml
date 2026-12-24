@@ -1,0 +1,1100 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Composer placeholders and account copy. -->
+    <string name="b29_composer_ask_anything">무엇이든 물어보세요</string>
+    <string name="b29_composer_decline_with_feedback">피드백과 함께 거절</string>
+    <string name="b29_composer_connect_host">메시지를 보내려면 호스트를 연결하세요</string>
+    <string name="b29_account_add_another">다른 계정 추가</string>
+    <string name="b29_account_edit">계정 편집</string>
+    <string name="b29_account_automatic_color">자동 색상</string>
+    <string name="b29_account_color_on_phone">색상은 이 휴대폰에만 저장돼요.</string>
+    <string name="b29_account_name_taken">이미 다른 계정에서 사용 중인 이름이에요.</string>
+    <string name="b29_account_save_failed">계정을 저장하지 못했어요.</string>
+    <string name="b29_account_added">계정을 추가했어요. 준비되면 목록에서 로그인하세요.</string>
+    <string name="b29_account_delete_detail">%1$s에서 이 계정의 설정과 로그인 정보를 삭제해요.</string>
+    <string name="b29_account_use">%1$s 계정 사용</string>
+    <string name="b29_home_message_goat">GOAT에게 메시지 보내기</string>
+    <string name="b29_home_needs_attention">확인이 필요한 항목 %1$d개</string>
+    <string name="b29_new_task_in_project">%1$s에서?</string>
+    <string name="b29_new_task_on_machine">%1$s에서</string>
+    <string name="b29_stop_thread">%1$s 중지</string>
+    <string-array name="b29_copy_text">
+        <item>* 전체 API 요율 기준</item>
+        <item>1줄 추가, {0}줄 삭제</item>
+        <item>풀 리퀘스트를 불러오는 중 오류 1개</item>
+        <item>2자리 숫자 확인</item>
+        <item>6자리 확인 코드</item>
+        <item>계정</item>
+        <item>{0}개 세션</item>
+        <item>{0}개 세션</item>
+        <item>예기치 않게 작업에 실패했어요. 다시 시도하세요.</item>
+        <item>작업</item>
+        <item>작업 시 원래 환경보다 더 넓은 소스 제어 권한을 사용할 수 있어요.</item>
+        <item>설정에서 환경을 추가하면 풀 리퀘스트를 볼 수 있습니다.</item>
+        <item>기존 폴더 추가</item>
+        <item>기존 폴더 추가하기</item>
+        <item>로컬 폴더 추가</item>
+        <item>새 프로젝트 추가</item>
+        <item>프로젝트 추가</item>
+        <item>리뷰 코멘트 추가</item>
+        <item>경로 추가</item>
+        <item>{0}의 프로젝트는 컴퓨터에서 추가하세요</item>
+        <item>그룹에 스레드 추가</item>
+        <item>스레드 추가…</item>
+        <item>제출하기 전에 피드백을 추가하고 권한을 확인하세요.</item>
+        <item>관리자</item>
+        <item>전체</item>
+        <item>모든 PR</item>
+        <item>모든 작성자</item>
+        <item>모든 검사</item>
+        <item>모든 초안</item>
+        <item>모든 환경</item>
+        <item>모든 라벨</item>
+        <item>전체 프로젝트</item>
+        <item>모든 리뷰</item>
+        <item>모든 상태</item>
+        <item>전체 기간</item>
+        <item>한 번 허용</item>
+        <item>이 세션에서 허용</item>
+        <item>이 세션에서 항상 허용</item>
+        <item>이 작업의 이전 버전이 이미 시작됐을 수 있어요. 다시 보내기 전에 스레드를 확인하세요.</item>
+        <item>오류가 생겼어요.</item>
+        <item>응답 권한: {0}</item>
+        <item>응답됨</item>
+        <item>응답: {0}</item>
+        <item>답변: {0} · {1}</item>
+        <item>Antigravity 모델을 사용할 수 없어요</item>
+        <item>보관된 스레드가 GOAT에서 삭제돼요. 프로바이더 세션은 유지돼요.</item>
+        <item>앱 접근</item>
+        <item>앱 권한</item>
+        <item>승인</item>
+        <item>승인 필요</item>
+        <item>승인</item>
+        <item>승인</item>
+        <item>임시 웹 액세스 승인</item>
+        <item>새 컴퓨터 승인</item>
+        <item>GOAT2 메시에 새 컴퓨터 추가 승인</item>
+        <item>{0}에서 승인</item>
+        <item>GOAT2 읽기 전용 임시 웹 세션 승인</item>
+        <item>임시 웹 로그인 승인</item>
+        <item>생체 인증으로 승인</item>
+        <item>앱</item>
+        <item>보관</item>
+        <item>{0} 보관</item>
+        <item>GOAT Bot에게 항상 지킬 규칙을 기억해 달라고 하세요.</item>
+        <item>무엇이든 물어보세요</item>
+        <item>첨부 파일을 사용할 수 없어요</item>
+        <item>작성자</item>
+        <item>자동 정리 방식</item>
+        <item>사용 가능</item>
+        <item>첫 메시지 이후 사용 가능</item>
+        <item>뒤로</item>
+        <item>막대</item>
+        <item>기준 브랜치: {0}</item>
+        <item>이 휴대폰에서 승인하려면 먼저 {0}에 생체 인증 승인 키를 등록하고 데스크톱에서 한 번 확인하세요.</item>
+        <item>유휴 중 과금됨 · {0}에서 중지하세요</item>
+        <item>바이너리 파일은 표시하지 않아요.</item>
+        <item>휴대전화 승인 키 바인딩</item>
+        <item>생체 인증 승인이 취소됐어요.</item>
+        <item>생체 인증 확인이 취소되었습니다.</item>
+        <item>생체 인증 등록이 변경됐어요. 승인 키를 다시 등록하세요</item>
+        <item>차단됨</item>
+        <item>보드</item>
+        <item>브랜치 변경됨</item>
+        <item>브랜치 변경됨 · 탭하여 새 줄 선택</item>
+        <item>브랜치: {0}</item>
+        <item>폴더 찾아보기</item>
+        <item>{0} 찾아보기</item>
+        <item>브라우저</item>
+        <item>머신별</item>
+        <item>모델별</item>
+        <item>속도별</item>
+        <item>유형별</item>
+        <item>내가 작성</item>
+        <item>캐시 읽기</item>
+        <item>캐시 쓰기</item>
+        <item>카메라 권한은 연결 QR 코드를 스캔하기 위해 스캐너를 눌렀을 때만 요청해요.</item>
+        <item>카메라 접근이 제한되어 있습니다</item>
+        <item>기기 정책에 의해 카메라 접근이 제한되어 있습니다. 대신 GOAT Desktop에서 복사한 페어링 링크를 붙여넣으세요.</item>
+        <item>카메라 접근 권한이 꺼져 있습니다</item>
+        <item>이 기기에서는 카메라를 사용할 수 없습니다</item>
+        <item>취소</item>
+        <item>다시 알림 시간 지정 취소</item>
+        <item>페어링을 취소할까요?</item>
+        <item>스캔 취소</item>
+        <item>설정 취소</item>
+        <item>기능</item>
+        <item>카테고리</item>
+        <item>파일 변경</item>
+        <item>허브 변경</item>
+        <item>기기 변경</item>
+        <item>이 호스트에서는 변경된 파일을 사용할 수 없습니다.</item>
+        <item>변경 사항</item>
+        <item>라벨을 변경하려면 이 저장소의 트리아지 권한이 필요해요.</item>
+        <item>차트</item>
+        <item>ChatGPT 공유 사용량</item>
+        <item>다시 확인</item>
+        <item>승인 전에 확인하세요</item>
+        <item>SSH 호스트 및 클라우드 기기 확인 중…</item>
+        <item>이 기기에 저장된 환경을 확인하고 있어요.</item>
+        <item>검사</item>
+        <item>검사 실패</item>
+        <item>검사 통과</item>
+        <item>검사 대기 중</item>
+        <item>워크트리를 만들려면 먼저 기준 브랜치를 선택하세요.</item>
+        <item>미래의 날짜와 시간을 선택하세요.</item>
+        <item>먼저 상위 폴더를 선택하세요.</item>
+        <item>브랜치 선택</item>
+        <item>환경 선택, {0}, 연결됨</item>
+        <item>환경 선택, {0}, 오프라인</item>
+        <item>PR 데이터를 공유하고 서로의 소스 제어 권한을 사용할 신뢰할 수 있는 환경을 선택하세요. 두 환경 모두 활성화해야 하며 이 클라이언트에만 적용됩니다.</item>
+        <item>연결된 컴퓨터에 프로젝트를 추가할 방법을 선택하세요.</item>
+        <item>프로젝트 선택</item>
+        <item>Pull Request 환경 선택</item>
+        <item>{0} 다시 알림 시간 선택</item>
+        <item>지우기</item>
+        <item>저장된 보기 지우기</item>
+        <item>저장된 보기를 지울까요?</item>
+        <item>지원되지 않는 클라이언트</item>
+        <item>클립보드가 비어 있습니다. 먼저 GOAT Desktop에서 페어링 링크를 복사하세요.</item>
+        <item>복제</item>
+        <item>Git 저장소 복제(데스크톱)</item>
+        <item>저장소 복제</item>
+        <item>Git 저장소 복제는 컴퓨터의 GOAT에서 할 수 있어요. 휴대폰에서는 기존 폴더를 추가하거나 새 폴더를 만드세요.</item>
+        <item>닫기</item>
+        <item>{0} 세부 정보 접기</item>
+        <item>파일 접기</item>
+        <item>스레드 {0}개를 접어요.</item>
+        <item>명령</item>
+        <item>명령어</item>
+        <item>코멘트 작성</item>
+        <item>댓글 정보가 없어요.</item>
+        <item>{0*}에 댓글 달기</item>
+        <item>변경 사항 커밋</item>
+        <item>컴퓨터</item>
+        <item>컴퓨터 승인됨</item>
+        <item>컴퓨터 조작</item>
+        <item>컴퓨터 사용 승인</item>
+        <item>컴퓨터 사용 일시 중지됨</item>
+        <item>컴퓨터 사용 권한</item>
+        <item>{0}에서 키 등록 요청을 확인하세요</item>
+        <item>먼저 컴퓨터에서 이 휴대전화의 생체 인증 승인 키를 확인하세요.</item>
+        <item>GOAT2 생체 인증 승인 키 확인</item>
+        <item>확인 중…</item>
+        <item>연결</item>
+        <item>프로젝트를 추가하려면 실행 중인 호스트를 연결하세요.</item>
+        <item>폴더를 찾아보려면 실행 중인 호스트를 연결하세요.</item>
+        <item>폴더를 만들려면 실행 중인 호스트를 연결하세요.</item>
+        <item>먼저 페어링된 GOAT2 컴퓨터를 연결하세요.</item>
+        <item>환경을 연결하세요</item>
+        <item>사용량을 보려면 환경을 연결하세요.</item>
+        <item>허브 연결</item>
+        <item>Google로 연결</item>
+        <item>허브 연결</item>
+        <item>작업을 만들기 전에 먼저 허브를 연결하세요.</item>
+        <item>연결됨</item>
+        <item>연결된 머신</item>
+        <item>새 허브에 연결했지만 {0}을(를) 제거하지 못했어요. 환경 설정에서 제거하세요.</item>
+        <item>연결 중</item>
+        <item>환경에 연결 중</item>
+        <item>연결 중…</item>
+        <item>연결 오류</item>
+        <item>연결 실패</item>
+        <item>계속</item>
+        <item>예상한 초대인 경우에만 계속하세요. 승인하기 전에 해당 머신에서 코드를 확인하세요.</item>
+        <item>페어링 계속</item>
+        <item>로그인 계속하기</item>
+        <item>Google로 계속하기</item>
+        <item>노트 내용을 복사했어요.</item>
+        <item>GOAT Bot에 보낼 요청을 복사했어요.</item>
+        <item>복사됨 · 60초 후 삭제</item>
+        <item>복사</item>
+        <item>명령 복사</item>
+        <item>진단 정보 복사</item>
+        <item>줄 복사</item>
+        <item>스레드 복사</item>
+        <item>스레드 ID 복사</item>
+        <item>추적 ID 복사</item>
+        <item>비용</item>
+        <item>요청에 답하지 못했어요. 다시 시도하세요.</item>
+        <item>PR 보기를 적용하지 못했어요</item>
+        <item>스레드를 보관하지 못했습니다</item>
+        <item>스레드를 변경하지 못했어요</item>
+        <item>승인을 완료할 수 없습니다.</item>
+        <item>스레드를 삭제할 수 없습니다</item>
+        <item>초안을 삭제하지 못했습니다</item>
+        <item>Cursor 키체인 접근을 켜지 못했어요.</item>
+        <item>스레드를 포크하지 못했습니다</item>
+        <item>공유한 콘텐츠를 가져오지 못했어요</item>
+        <item>결정을 불러오지 못했어요. 새로고침을 눌러 보세요.</item>
+        <item>필터 옵션을 불러오지 못했어요.</item>
+        <item>메모리를 불러올 수 없습니다</item>
+        <item>페어링된 머신을 불러오지 못했어요.</item>
+        <item>{0}의 사용량을 불러오지 못했어요.</item>
+        <item>사용량 정보를 불러오지 못했어요.</item>
+        <item>스레드를 읽음으로 표시하지 못했어요</item>
+        <item>스레드를 이동할 수 없습니다</item>
+        <item>링크를 열 수 없어요</item>
+        <item>사이드 채팅을 열지 못했어요.</item>
+        <item>로그인 페이지를 열지 못했어요.</item>
+        <item>이 인계 요청을 열지 못했어요. 상태와 권한을 확인하세요.</item>
+        <item>{0}을(를) 열지 못했어요</item>
+        <item>이미지를 붙여넣지 못했어요</item>
+        <item>스레드를 고정하지 못했습니다</item>
+        <item>작업을 대기열에 추가하지 못했어요</item>
+        <item>클립보드를 읽을 수 없습니다. 고급 항목에 링크를 직접 붙여넣으세요.</item>
+        <item>환경에 다시 연결하지 못했어요</item>
+        <item>초기화 크레딧을 사용하지 못했어요.</item>
+        <item>제목을 다시 만들지 못했습니다</item>
+        <item>환경을 제거하지 못했어요</item>
+        <item>스레드 이름을 변경하지 못했습니다</item>
+        <item>PR 보기를 저장하지 못했어요</item>
+        <item>풀 리퀘스트 라우팅 권한을 저장할 수 없어요</item>
+        <item>보기를 저장하지 못했어요</item>
+        <item>답변을 보내지 못했어요.</item>
+        <item>스레드를 정리하지 못했습니다</item>
+        <item>스레드의 다시 알림을 설정하지 못했습니다</item>
+        <item>{0}에서 스레드를 시작하지 못했어요</item>
+        <item>스레드를 중지하지 못했어요</item>
+        <item>분기를 전환하지 못했어요</item>
+        <item>스레드를 프로젝트로 전환하지 못했습니다</item>
+        <item>스레드 정리를 해제하지 못했습니다</item>
+        <item>스레드 작업을 되돌리지 못했습니다</item>
+        <item>스레드 고정을 해제하지 못했습니다</item>
+        <item>자동 정리 설정을 변경하지 못했습니다</item>
+        <item>환경을 업데이트할 수 없습니다</item>
+        <item>확인한 파일을 업데이트하지 못했어요.</item>
+        <item>스레드를 깨우지 못했습니다</item>
+        <item>목록을 이어서 불러오지 못했어요. 다시 시도하세요.</item>
+        <item>지켜보기 설정을 변경하지 못했어요</item>
+        <item>이 {0*}을(를) 연결하지 못했어요</item>
+        <item>GOAT Bot의 파일을 불러오지 못했어요.</item>
+        <item>라벨을 불러오지 못했어요</item>
+        <item>풀 리퀘스트를 더 불러오지 못했어요.</item>
+        <item>풀 리퀘스트를 불러오지 못했습니다</item>
+        <item>풀 리퀘스트를 불러오지 못했어요.</item>
+        <item>리뷰어를 불러오지 못했어요</item>
+        <item>이 diff를 불러오지 못했어요. 탭하여 다시 시도하세요.</item>
+        <item>이 {0*}을(를) 불러오지 못했어요.</item>
+        <item>{0*}을(를) 불러오지 못했습니다</item>
+        <item>환경에 연결하지 못했어요: {0}</item>
+        <item>환경에 연결하지 못했어요: {0}</item>
+        <item>다른 머신의 사용량을 읽지 못했습니다. 다시 시도하세요.</item>
+        <item>{0}의 사용량을 읽지 못했습니다. 다시 시도하세요.</item>
+        <item>새 허브를 저장하지 못했어요.</item>
+        <item>호스트에서 검색하지 못했습니다</item>
+        <item>호스트에서 사용자를 검색하지 못했어요</item>
+        <item>이 {0*}의 연결을 해제하지 못했어요</item>
+        <item>이 라벨을 업데이트하지 못했어요. 다시 시도하세요.</item>
+        <item>이 리뷰 요청을 업데이트하지 못했어요. 다시 시도하세요.</item>
+        <item>이 {0*}를 업데이트하지 못했습니다</item>
+        <item>대화 기록 폴더를 공유하는 환경은 한 번만 계산해요: {0}</item>
+        <item>만들기</item>
+        <item>여기서 사용하려면 프로바이더에서 라벨을 만드세요.</item>
+        <item>새 프로젝트 만들기</item>
+        <item>{0}을(를) 만들었어요</item>
+        <item>다시 알림 시간 지정</item>
+        <item>사용자 지정…</item>
+        <item>모델별 일일 사용량은 아직 볼 수 없어요. 기간 합계만 보여드려요.</item>
+        <item>날짜</item>
+        <item>날짜 및 시간</item>
+        <item>일</item>
+        <item>결정</item>
+        <item>결정 기록</item>
+        <item>결정 요청함</item>
+        <item>결정</item>
+        <item>이 기기의 에이전트가 요청한 결정 사항이 여기에 표시됩니다.</item>
+        <item>에이전트가 요청한 결정이에요. 열린 결정은 받은함 탭에서 답해요.</item>
+        <item>거절</item>
+        <item>시간 줄이기</item>
+        <item>삭제</item>
+        <item>초안 삭제</item>
+        <item>그룹 삭제</item>
+        <item>\"{0}\" 그룹을 삭제할까요? 그룹 안의 스레드는 유지돼요.</item>
+        <item>이 초안을 삭제할까요?</item>
+        <item>스레드를 삭제할까요?</item>
+        <item>보기 삭제</item>
+        <item>스레드를 삭제했습니다</item>
+        <item>모든 기기에서 체크아웃 항목 {0}개와 스레드를 삭제해요. 디스크의 파일은 그대로예요.</item>
+        <item>프로젝트 항목과 연결된 스레드를 삭제해요. 디스크의 파일은 그대로 남아요.</item>
+        <item>선택한 머신의 체크아웃 항목과 해당 스레드를 삭제해요. 다른 머신과 디스크의 파일은 그대로 유지돼요.</item>
+        <item>데스크톱</item>
+        <item>대상 폴더</item>
+        <item>기기</item>
+        <item>응답 없음: 오프라인이거나 잠자기 상태일 수 있습니다</item>
+        <item>Diff 줄</item>
+        <item>Diff 옵션</item>
+        <item>Diff 출력이 서버 크기 제한에 도달했어요. 볼 수 있는 부분만 표시해요.</item>
+        <item>이 파일 형식은 diff 미리 보기를 지원하지 않아요.</item>
+        <item>Diff가 너무 커서 여기에 표시할 수 없어요.</item>
+        <item>Diff가 너무 커서 표시하지 않았어요. 탭하여 불러오세요.</item>
+        <item>변경 내역을 볼 수 없음</item>
+        <item>Diff가 잘려서 전부 분석하지 못했어요. 원본 일부를 표시해요.</item>
+        <item>HTTP/HTTPS 직접 페어링에는 컴퓨터의 GOAT2 Pen QR이 필요해요.</item>
+        <item>직접 로그인</item>
+        <item>삭제</item>
+        <item>초안 삭제, {0}</item>
+        <item>초안을 삭제할까요?</item>
+        <item>연결 끊김 · 저장된 사용량 표시 중</item>
+        <item>스레드에서 닫기</item>
+        <item>초안</item>
+        <item>초안만</item>
+        <item>길이</item>
+        <item>이 휴대폰이 연결하는 각 머신</item>
+        <item>리뷰 댓글 편집</item>
+        <item>활성화</item>
+        <item>QR 코드를 스캔하려면 설정에서 카메라 권한을 허용하거나, 대신 페어링 링크를 붙여넣으세요.</item>
+        <item>{0} 켜기</item>
+        <item>활성화 중…</item>
+        <item>브라우저에 표시된 2자리 숫자 입력</item>
+        <item>새 컴퓨터의 6자리 코드 입력</item>
+        <item>GOAT2 페어링 링크나 QR 코드를 입력하세요.</item>
+        <item>{0}의 폴더를 입력하세요. 해당 폴더에서 스레드가 시작됩니다.</item>
+        <item>폴더 경로 입력</item>
+        <item>전체 폴더 경로 입력</item>
+        <item>기기 이름을 입력하세요.</item>
+        <item>보기 이름을 입력해 주세요.</item>
+        <item>0보다 큰 기간을 입력하세요.</item>
+        <item>프로젝트 이름이나 폴더 경로를 입력하세요.</item>
+        <item>올바른 폴더 이름을 입력하세요.</item>
+        <item>새 컴퓨터에 표시된 6자리 확인 숫자를 모두 입력하세요.</item>
+        <item>링크 직접 입력</item>
+        <item>브라우저에 표시된 2자리 숫자를 입력하세요.</item>
+        <item>환경</item>
+        <item>환경이 오프라인입니다</item>
+        <item>환경을 사용할 수 없음</item>
+        <item>환경: {0}</item>
+        <item>환경</item>
+        <item>오류</item>
+        <item>연결된 호스트가 닿는 모든 머신</item>
+        <item>종료됨</item>
+        <item>{0} 세부 정보 펼치기</item>
+        <item>파일 펼치기</item>
+        <item>스레드 {0}개를 펼쳐요.</item>
+        <item>만료됨</item>
+        <item>만료</item>
+        <item>만료: {0}</item>
+        <item>승인하려면 Face ID 또는 기기 생체 인증이 활성화되어 있어야 합니다.</item>
+        <item>환경과 페어링하지 못했어요.</item>
+        <item>이 머신과 페어링하지 못했어요.</item>
+        <item>프로젝트를 제거하지 못했어요</item>
+        <item>실패</item>
+        <item>실패한 검사</item>
+        <item>빠름</item>
+        <item>파일 코멘트</item>
+        <item>파일</item>
+        <item>작성자별 필터</item>
+        <item>참여별 필터</item>
+        <item>라벨별 필터</item>
+        <item>상태별 필터</item>
+        <item>필터</item>
+        <item>필터, {0}개 활성</item>
+        <item>브랜치 찾기</item>
+        <item>로그인된 기기를 자동으로 찾기</item>
+        <item>지문(Fingerprint)</item>
+        <item>브라우저에서 로그인을 완료하세요</item>
+        <item>완료됨</item>
+        <item>기기 설정 마무리 중…</item>
+        <item>플릿</item>
+        <item>플릿에는 이 휴대전화에 연결된 기기에서 실행 중인 스레드가 표시됩니다. 네트워크를 확인하거나 연결 설정에서 다시 연결하세요.</item>
+        <item>집중 보기</item>
+        <item>폴더 경로</item>
+        <item>폴더</item>
+        <item>{0}의 폴더</item>
+        <item>설정 따르기</item>
+        <item>강제 중지</item>
+        <item>스레드를 강제 중지할까요?</item>
+        <item>이 기기에서 {0}과(와) 저장된 스레드를 지워요.</item>
+        <item>스레드 포크</item>
+        <item>새 워크트리에 스레드 포크</item>
+        <item>같은 워크트리에서 스레드 포크</item>
+        <item>금</item>
+        <item>금요일</item>
+        <item>PR #{0}에서</item>
+        <item>{0}에서</item>
+        <item>{0}에서(원격)</item>
+        <item>전체 접근은 승인을 건너뛰지만, 에이전트 자체 설정의 확인 규칙이 이 작업과 일치해서 계속 물어봐요. 이 요청을 받지 않으려면 규칙을 제거하거나 범위를 좁히세요.</item>
+        <item>전체 접근은 승인을 건너뛰지만, 경로를 확인할 수 없는 삭제처럼 어떤 설정으로도 건너뛸 수 없는 에이전트 자체 안전 확인이 몇 가지 있어요. GOAT에서 끌 수 없으니 요청을 확인하고 예상한 작업이면 승인하세요.</item>
+        <item>GOAT Bot은 다음 대화 세션부터 노트를 사용해요. 노트는 Slack 및 iMessage와 공유돼요.</item>
+        <item>GOAT2는 QR 코드나 goat2://pair 링크로 페어링해요(6자리 코드는 진행 중인 페어링을 확인하는 용도예요).</item>
+        <item>GitHub</item>
+        <item>액세스를 허용할 컴퓨터</item>
+        <item>그룹 메뉴</item>
+        <item>그룹 이름</item>
+        <item>묶어 보기</item>
+        <item>히트맵</item>
+        <item>숨기기</item>
+        <item>{0} 연결 정보 숨기기</item>
+        <item>초안 숨기기</item>
+        <item>시</item>
+        <item>시간</item>
+        <item>허브</item>
+        <item>허브 연결 안 됨</item>
+        <item>유휴</item>
+        <item>서버 프로바이더가 호스트 키를 보여준다면 일치하는지 확인하세요.</item>
+        <item>이미지는 PNG, JPEG, GIF, WebP, HEIC, AVIF, BMP, TIFF, SVG 형식으로 10MB까지 첨부할 수 있어요.</item>
+        <item>\"{0}\"을(를) 즉시 중지하고 대기열을 보류할까요?</item>
+        <item>1일 후</item>
+        <item>1시간 후</item>
+        <item>1분 후</item>
+        <item>GOAT Desktop에서 설정 › 기기 › 연결 가능한 기기 › 기기 연결을 열고 QR 코드를 스캔하세요.</item>
+        <item>{0}일 후</item>
+        <item>{0}시간 후</item>
+        <item>{0}분 후</item>
+        <item>업스트림 저장소 포함</item>
+        <item>시간 늘리기</item>
+        <item>인라인 리뷰 댓글</item>
+        <item>입력</item>
+        <item>\@{0} 삽입</item>
+        <item>페어링 링크 형식이 올바르지 않아요. 새 GOAT2 페어링 QR을 스캔하세요.</item>
+        <item>잘못된 페어링 링크예요. QR 코드를 다시 스캔하세요.</item>
+        <item>참여</item>
+        <item>내 버전 유지</item>
+        <item>계속 일시 중지</item>
+        <item>소스 제어 요청을 이 환경에만 유지해요.</item>
+        <item>계속 기다리기</item>
+        <item>{0} 유지</item>
+        <item>라벨</item>
+        <item>라벨</item>
+        <item>라벨 {0}</item>
+        <item>큰 diff</item>
+        <item>큰 diff는 기본적으로 표시하지 않아요.</item>
+        <item>지금 나가면 이 페어링 시도가 취소됩니다.</item>
+        <item>지금 나가면 이 인증 코드가 취소됩니다. 다시 페어링하려면 GOAT Desktop에서 새 QR 코드를 표시해야 합니다.</item>
+        <item>적음</item>
+        <item>보기가 가득 찼어요. 먼저 하나를 지워주세요.</item>
+        <item>선</item>
+        <item>{0}번째 줄</item>
+        <item>{0}-{1}번째 줄</item>
+        <item>연결</item>
+        <item>{0*} 연결</item>
+        <item>링크의 프롬프트가 준비됐어요. 초안을 바꿀까요?</item>
+        <item>연결된 {0*}</item>
+        <item>실시간</item>
+        <item>실시간 스레드 스냅샷</item>
+        <item>diff 불러오기</item>
+        <item>불러오지 못함 · 다시 시도</item>
+        <item>풀 리퀘스트 더 불러오기</item>
+        <item>불러오는 중</item>
+        <item>변경 사항 불러오는 중</item>
+        <item>환경 불러오는 중</item>
+        <item>호스트 메모리 불러오는 중...</item>
+        <item>파일 더 불러오는 중…</item>
+        <item>풀 리퀘스트 더 불러오는 중</item>
+        <item>연결된 기기 불러오는 중…</item>
+        <item>저장된 환경에서 프로젝트를 불러오는 중이에요.</item>
+        <item>사용량 불러오는 중…</item>
+        <item>로컬</item>
+        <item>기기가 이 키를 거절했어요. QR 코드를 다시 스캔해 주세요.</item>
+        <item>기기 연결 안 됨</item>
+        <item>묻지 않은 머신: {0}</item>
+        <item>유지 관리자</item>
+        <item>사용량 관리</item>
+        <item>{0} 관리</item>
+        <item>읽음으로 표시</item>
+        <item>읽지 않음으로 표시</item>
+        <item>확인 안 함으로 표시</item>
+        <item>확인함으로 표시</item>
+        <item>{0} 읽음으로 표시</item>
+        <item>컴퓨터에서 이 6자리 코드가 일치하는지 확인하고 승인을 클릭하세요.</item>
+        <item>나</item>
+        <item>멤버</item>
+        <item>사용자 멘션</item>
+        <item>머지 리퀘스트</item>
+        <item>분</item>
+        <item>분</item>
+        <item>모델을 사용할 수 없어요</item>
+        <item>이 프로젝트에서 꺼진 모델이에요</item>
+        <item>월</item>
+        <item>월요일</item>
+        <item>추가 필터</item>
+        <item>자세히 보기</item>
+        <item>프로바이더가 반환한 수보다 더 많은 리뷰어가 일치해요. 계속 입력해서 범위를 좁혀 보세요.</item>
+        <item>아래로 이동</item>
+        <item>임시 코멘트를 이 줄로 옮기기</item>
+        <item>최상위로 이동</item>
+        <item>다른 스레드 아래로 이동</item>
+        <item>다른 스레드 아래로 이동…</item>
+        <item>위로 이동</item>
+        <item>내 MacBook</item>
+        <item>뒤로</item>
+        <item>확인 필요</item>
+        <item>확인 필요</item>
+        <item>네트워크</item>
+        <item>네트워크가 전환되었습니다. GOAT Desktop 연결을 확인하는 중…</item>
+        <item>안 함</item>
+        <item>채팅, 이메일, 스크린샷 등으로 타인이 보낸 코드는 절대 승인하지 마세요.</item>
+        <item>새 컴퓨터 세부 정보</item>
+        <item>새 폴더 이름</item>
+        <item>새 프로젝트</item>
+        <item>새 스레드</item>
+        <item>이 브랜치에서 새 스레드</item>
+        <item>새 문구</item>
+        <item>새 워크트리</item>
+        <item>최근 생성순</item>
+        <item>다음 재연결: {0}</item>
+        <item>다음 주</item>
+        <item>다음 {0*}</item>
+        <item>이 기간에 활동이 없습니다.</item>
+        <item>사용 가능한 브랜치 없음</item>
+        <item>로그인을 열 브라우저가 없어요. Chrome 같은 브라우저를 켜거나 설치한 뒤 다시 시도해 주세요.</item>
+        <item>아직 결정이 없어요.</item>
+        <item>아직 연결된 환경이 없어요.\n+를 탭하여 기기를 페어링하세요.</item>
+        <item>이 기간에 기록된 전체 기기 사용량이 없어요.</item>
+        <item>연결된 {0*}이(가) 없어요.</item>
+        <item>연결된 기기 없음</item>
+        <item>일치하는 작성자 없음</item>
+        <item>일치하는 브랜치가 없어요</item>
+        <item>일치하는 라벨 없음</item>
+        <item>일치하는 풀 리퀘스트 없음</item>
+        <item>일치하는 리뷰어가 없어요</item>
+        <item>일치하는 사용자 없음</item>
+        <item>이 계정에서 온라인 상태인 기기를 아직 찾지 못했습니다. 같은 계정으로 GOAT Desktop에 로그인하거나 아래에서 QR 코드를 스캔하세요.</item>
+        <item>열린 결정이 없어요.</item>
+        <item>페어링 QR 코드 정보를 찾지 못했어요.</item>
+        <item>프로젝트 없음</item>
+        <item>프로젝트를 찾을 수 없음</item>
+        <item>{0}에 프로젝트가 없습니다</item>
+        <item>아직 프로젝트가 없어요</item>
+        <item>선택한 환경에 구독 한도를 보고하는 프로바이더가 없어요.</item>
+        <item>수치 없음</item>
+        <item>저장소를 찾을 수 없습니다</item>
+        <item>남은 초기화 크레딧이 없어요.</item>
+        <item>결과 없음</item>
+        <item>사용 가능한 리뷰어가 없어요</item>
+        <item>리뷰 없음</item>
+        <item>선택된 항목 없음</item>
+        <item>이 프로젝트에서 지원되는 Git 원격 저장소를 찾을 수 없습니다.</item>
+        <item>이 파일에는 텍스트 diff가 없어요.</item>
+        <item>기기 {0}대에서 실행 중인 스레드가 없어요.</item>
+        <item>기기 {0}대에서 실행 중인 스레드가 없어요.</item>
+        <item>이 그룹에 스레드가 없어요.</item>
+        <item>이동할 수 있는 스레드가 없어요.</item>
+        <item>추가할 수 있는 스레드가 없어요.</item>
+        <item>이 기간에 기록된 사용량이 없어요.</item>
+        <item>{0}에서 보고된 사용량이 없어요.</item>
+        <item>텍스트가 아닌 파일</item>
+        <item>선택한 환경의 프로젝트 중 지원되는 Git 저장소가 있는 프로젝트가 없습니다.</item>
+        <item>GOAT 페어링 코드가 아니에요. GOAT Desktop에서 설정 › 기기 › 연결 가능한 기기 › 기기 연결을 여세요.</item>
+        <item>일부 첨부 파일을 업로드하지 못했어요. 첨부 파일을 확인하고 다시 시도하세요.</item>
+        <item>연결 안 됨</item>
+        <item>나중에</item>
+        <item>선택 안 됨</item>
+        <item>보내지 않았어요</item>
+        <item>실행 중인 작업 없음</item>
+        <item>지금 초기화할 항목이 없어요.</item>
+        <item>꺼짐</item>
+        <item>오프라인</item>
+        <item>이전 {0}번째 줄</item>
+        <item>이전</item>
+        <item>오래된 업데이트순</item>
+        <item>코드를 한 번 잘못 입력하면 이 QR 요청은 즉시 취소됩니다.</item>
+        <item>계정에서 온라인</item>
+        <item>지금 바로 눈앞에 있는 본인 컴퓨터에서 이 QR 코드를 스캔한 경우에만 승인하세요.</item>
+        <item>목록에 있는 리뷰어만 검색됐어요: 프로바이더 검색에 실패했어요.</item>
+        <item>목록에 있는 리뷰어만 검색됐어요: 프로바이더 검색에 실패했어요. {0}</item>
+        <item>이 세부 정보는 사용자만 볼 수 있으며 에이전트에게는 보이지 않아요.</item>
+        <item>연결 열기</item>
+        <item>브라우저에서 열기</item>
+        <item>머지 리퀘스트 열기</item>
+        <item>풀 리퀘스트 열기</item>
+        <item>로그인 페이지 열기</item>
+        <item>복제가 끝난 뒤 링크를 다시 열면 프롬프트를 가져올 수 있어요.</item>
+        <item>변경 사항을 보려면 프로바이더에서 이 {0*}을(를) 여세요.</item>
+        <item>{0*} 열기</item>
+        <item>브라우저 여는 중…</item>
+        <item>{0} 여는 중</item>
+        <item>보안 브라우저 로그인을 열고 끝나면 GOAT로 돌아와요. 새 휴대폰은 데스크톱에서 한 번 승인해야 해요. 아래의 QR 페어링은 계정 없이도 항상 사용할 수 있어요.</item>
+        <item>GOAT Desktop의 페어링 QR 코드를 스캔하기 위해 카메라를 엽니다.</item>
+        <item>프로젝트 선택 화면을 열어요</item>
+        <item>운영자</item>
+        <item>또는 Pen 페어링 링크 붙여넣기</item>
+        <item>기타</item>
+        <item>이 그룹의 다른 프로젝트 항목에는 영향이 없어요.</item>
+        <item>다른 기기</item>
+        <item>결과를 알 수 없음</item>
+        <item>출력</item>
+        <item>소유자</item>
+        <item>새 기기 연결</item>
+        <item>다른 기기 연결</item>
+        <item>링크로 페어링</item>
+        <item>이 머신과 페어링할까요?</item>
+        <item>연결된 기기</item>
+        <item>연결됨 · Tailscale 또는 같은 네트워크</item>
+        <item>연결됨. 다음 연결 시 이름 설정을 마무리할게요.</item>
+        <item>페어링 토큰이 없거나 올바르지 않아요. 호스트에서 QR 코드를 다시 만드세요.</item>
+        <item>기기에서 연결 요청을 거절했어요.</item>
+        <item>통과</item>
+        <item>통과한 검사</item>
+        <item>지난 30일</item>
+        <item>지난 7일</item>
+        <item>GOAT Desktop의 goat2://pair?pen=… 링크를 붙여넣어 카메라 없이 6자리 코드를 인증하세요.</item>
+        <item>GOAT Desktop에서 복사한 페어링 링크를 붙여넣거나 아래에 직접 입력하세요.</item>
+        <item>{0*} URL을 붙여넣거나 이 스레드 저장소의 번호(123 / #123)를 입력해 주세요.</item>
+        <item>페어링 링크 붙여넣기</item>
+        <item>경로: {0}</item>
+        <item>일시 중지됨</item>
+        <item>Pen 2 E2EE</item>
+        <item>Pen 링크</item>
+        <item>오전/오후</item>
+        <item>휴대폰</item>
+        <item>고정</item>
+        <item>GOAT Desktop의 QR 코드에 카메라를 맞추세요</item>
+        <item>댓글 게시</item>
+        <item>미리 보기를 표시할 수 없어요. 탭하여 다시 불러오세요.</item>
+        <item>처리된 토큰</item>
+        <item>프로젝트</item>
+        <item>이미 있는 프로젝트예요</item>
+        <item>프로젝트 이름</item>
+        <item>연결된 컴퓨터의 프로젝트가 동기화되면 여기에 표시돼요.</item>
+        <item>{0}의 프로젝트</item>
+        <item>링크에서 가져온 프롬프트</item>
+        <item>프록시</item>
+        <item>풀 리퀘스트</item>
+        <item>풀 리퀘스트 준비됨</item>
+        <item>풀 리퀘스트</item>
+        <item>이 프로젝트에서는 풀 리퀘스트를 사용할 수 없습니다.</item>
+        <item>선택한 환경의 프로젝트에 있는 풀 리퀘스트가 여기에 표시됩니다.</item>
+        <item>QR 코드 스캐너가 활성화되었습니다. 카메라를 GOAT Desktop 화면에 맞추세요.</item>
+        <item>QR 코드 정보가 너무 커서 GOAT2 페어링 링크가 아니에요.</item>
+        <item>질문</item>
+        <item>질문</item>
+        <item>메시지 예약 전송</item>
+        <item>대기 중</item>
+        <item>빠른 작업</item>
+        <item>토큰 원가</item>
+        <item>읽음</item>
+        <item>PR 읽기</item>
+        <item>파일 읽기</item>
+        <item>읽기 및 작업</item>
+        <item>{0}을(를) 통해 읽음</item>
+        <item>읽기 전용</item>
+        <item>읽기 전용 임시 액세스가 최대 2시간 동안 활성화됩니다. 설정 &gt; 계정에서 언제든지 철회할 수 있습니다.</item>
+        <item>읽기 전용 임시 액세스 · 최대 2시간</item>
+        <item>클립보드 읽는 중…</item>
+        <item>모든 머신을 읽는 중…</item>
+        <item>스레드 읽는 중…</item>
+        <item>{0} 읽는 중…</item>
+        <item>준비됨</item>
+        <item>연결 준비됨</item>
+        <item>최근 업데이트순</item>
+        <item>환경 다시 연결</item>
+        <item>지금 다시 연결</item>
+        <item>라벨을 변경하려면 다시 연결하세요.</item>
+        <item>이 기기에 저장되지 않은 풀 리퀘스트를 불러오려면 다시 연결하세요.</item>
+        <item>변경 사항을 저장하려면 다시 연결하세요.</item>
+        <item>{0}에서 스레드를 시작하려면 다시 연결하세요.</item>
+        <item>다시 연결 중</item>
+        <item>허브 다시 연결 중…</item>
+        <item>{0}에 다시 연결 중</item>
+        <item>다시 연결 중…</item>
+        <item>제목 다시 만들기</item>
+        <item>다시 생성 중…</item>
+        <item>릴레이</item>
+        <item>변경 사항 다시 불러오기</item>
+        <item>남은 한도</item>
+        <item>제거</item>
+        <item>첨부 파일이 {0}개 이하가 되도록 일부를 삭제하세요.</item>
+        <item>체크아웃 제거</item>
+        <item>\"{0}\" 체크아웃을 제거하고 스레드 1개를 삭제할까요?</item>
+        <item>\"{0}\" 체크아웃을 제거하고 스레드를 삭제할까요?</item>
+        <item>\"{0}\" 체크아웃을 제거하고 스레드 {1}개를 삭제할까요?</item>
+        <item>\"{0}\" 체크아웃을 제거할까요?</item>
+        <item>환경 제거</item>
+        <item>이 기기에서 제거할까요?</item>
+        <item>프로젝트 제거</item>
+        <item>\"{0}\" 프로젝트를 제거하고 스레드 1개를 삭제할까요?</item>
+        <item>\"{0}\" 프로젝트를 제거하고 스레드를 삭제할까요?</item>
+        <item>\"{0}\" 프로젝트를 제거하고 스레드 {1}개를 삭제할까요?</item>
+        <item>\"{0}\" 프로젝트를 제거할까요?</item>
+        <item>리뷰 요청 취소</item>
+        <item>{0} 팀 리뷰 요청 취소</item>
+        <item>{0} 리뷰 요청 취소</item>
+        <item>초안에서 컨텍스트를 일부 제거한 뒤 다시 시도해 주세요.</item>
+        <item>모든 곳에서 이 프로젝트 제거</item>
+        <item>그룹에서 스레드 제거</item>
+        <item>스레드 제거…</item>
+        <item>{0}을(를) 제거할까요?</item>
+        <item>기기에서 제거됨</item>
+        <item>이름 변경</item>
+        <item>PR 보기 이름 변경</item>
+        <item>그룹 이름 변경</item>
+        <item>스레드 이름 변경</item>
+        <item>스레드 제목 변경</item>
+        <item>보기 이름 변경…</item>
+        <item>바꾸기</item>
+        <item>보고됨</item>
+        <item>승인 키 바인딩 요청</item>
+        <item>변경 요청</item>
+        <item>{0} 팀에 리뷰 요청</item>
+        <item>{0}에게 리뷰 요청</item>
+        <item>요청됨</item>
+        <item>리뷰를 요청하려면 쓰기 권한과 열려 있는 {0*}가 필요해요.</item>
+        <item>요청 중…</item>
+        <item>초기화를 적용했어요. 사용량 윈도우가 비워졌어요.</item>
+        <item>필터 재설정</item>
+        <item>이 연결에서는 복원할 수 없어요.</item>
+        <item>결과가 완전하지 않을 수 있어요</item>
+        <item>다시 시작</item>
+        <item>컴퓨터 사용 재개</item>
+        <item>다시 시도</item>
+        <item>승인 다시 시도</item>
+        <item>풀 리퀘스트 다시 불러오기</item>
+        <item>나머지 파일 다시 불러오기</item>
+        <item>다시 시도 중 · {0}번째</item>
+        <item>다시 시도 중…</item>
+        <item>표시</item>
+        <item>리뷰</item>
+        <item>리뷰 댓글</item>
+        <item>이 {0*}에는 리뷰를 요청할 수 없습니다.</item>
+        <item>리뷰 필요</item>
+        <item>리뷰 요약</item>
+        <item>리뷰어</item>
+        <item>리뷰어 ID</item>
+        <item>리뷰어 로그인 또는 ID</item>
+        <item>명령 실행</item>
+        <item>GOAT가 실행 중인 컴퓨터의 내 터미널에서 이 명령을 실행하세요. 서버가 비밀번호를 물으면 거기에 입력하면 되며, GOAT는 이를 볼 수 없어요.</item>
+        <item>실행 중</item>
+        <item>사용량을 공유하지 않는 이전 빌드를 실행 중</item>
+        <item>실행 권한</item>
+        <item>토요일</item>
+        <item>저장</item>
+        <item>PR 보기 저장</item>
+        <item>현재 보기 저장…</item>
+        <item>초안 저장</item>
+        <item>저장된 댓글은 리뷰를 제출하기 전까지 비공개로 유지됩니다.</item>
+        <item>저장된 환경</item>
+        <item>저장된 풀 리퀘스트 보기</item>
+        <item>저장된 보기를 불러오지 못했어요.</item>
+        <item>새 QR 스캔</item>
+        <item>goat pair의 코드를 스캔하거나 GOAT Desktop에서 설정 › 기기 › 연결 가능한 기기 › 기기 연결을 열고 QR 코드를 스캔하세요.</item>
+        <item>프로바이더 기록 스캔 중…</item>
+        <item>작성자 검색</item>
+        <item>작성자 검색…</item>
+        <item>라벨 검색</item>
+        <item>라벨 검색…</item>
+        <item>이 저장소에 접근 권한이 있는 사용자와 팀을 검색하세요.</item>
+        <item>저장소 호스트에서 이름이나 사용자 이름으로 사람을 검색하세요.</item>
+        <item>풀 리퀘스트 검색</item>
+        <item>리뷰어 검색</item>
+        <item>이 목록에 포함된 저장소의 라벨을 검색하세요.</item>
+        <item>스레드 검색</item>
+        <item>사용자 검색 중…</item>
+        <item>현재 줄을 선택한 다음 메뉴에서 ‘임시 코멘트를 이 줄로 옮기기’를 누르세요.</item>
+        <item>한도를 보려면 환경을 선택하세요.</item>
+        <item>사용량을 보려면 환경을 선택하세요.</item>
+        <item>선택됨</item>
+        <item>메시지 보내기</item>
+        <item>서버</item>
+        <item>웹이나 데스크톱에서 Antigravity를 설정하거나 다른 모델을 선택하세요.</item>
+        <item>정리</item>
+        <item>{0} 정리</item>
+        <item>정리됨</item>
+        <item>활성화된 다른 환경과 PR 데이터를 공유해요.</item>
+        <item>공유 풀</item>
+        <item>답한 결정과 만료된 결정도 보기</item>
+        <item>{0} 연결 정보 보기</item>
+        <item>더 보기 ({0})</item>
+        <item>열린 결정만 보기</item>
+        <item>사용량 보기: {0}</item>
+        <item>{0}개 더 보기</item>
+        <item>시작된 스레드 {1}개 중 {0}개 더 보기</item>
+        <item>{0} 표시 중</item>
+        <item>로그인</item>
+        <item>다시 로그인</item>
+        <item>컴퓨터에서 {0}에 로그인하거나 다른 모델을 선택하세요.</item>
+        <item>로그아웃</item>
+        <item>로그인을 완료하지 못했습니다.</item>
+        <item>로그인이 아직 끝나지 않았어요</item>
+        <item>스킬</item>
+        <item>다시 알림</item>
+        <item>다시 알림 기한</item>
+        <item>스누즈됨</item>
+        <item>스레드 다시 알림을 설정했습니다</item>
+        <item>일부 파일 내용을 볼 수 없어요. 전체 변경 사항은 프로바이더에서 {0*}을(를) 열어 확인하세요.</item>
+        <item>일부 저장된 보기가 보이지 않아요.</item>
+        <item>표준</item>
+        <item>원격 브랜치에서 시작</item>
+        <item>여기서 시작</item>
+        <item>이 브랜치에서 새 worktree로 시작하거나, 먼저 {0}에서 브랜치를 바꾸세요.</item>
+        <item>{0}의 원하는 폴더에서 시작</item>
+        <item>{0}의 기본 폴더에서 시작</item>
+        <item>다른 기기에서 시작하거나 다시 연결되면 시도하세요.</item>
+        <item>Git을 변경하기 전에 워크트리 스레드를 시작하세요.</item>
+        <item>/, ~ 또는 C:\\와 같은 드라이브 문자로 시작하세요.</item>
+        <item>프로젝트 없이 또는 폴더 경로로 시작하거나 프로젝트를 추가하세요.</item>
+        <item>{0}에서 시작</item>
+        <item>스레드를 시작하고 있어요…</item>
+        <item>상태</item>
+        <item>중지</item>
+        <item>지켜보기 중지</item>
+        <item>오류로 중지됨</item>
+        <item>중지 중…</item>
+        <item>제출 중…</item>
+        <item>리뷰를 요약해 주세요…</item>
+        <item>요약</item>
+        <item>변경을 요청하려면 요약이 필요해요…</item>
+        <item>일요일</item>
+        <item>저장된 상태로 두려면 대신 꺼 두세요.</item>
+        <item>동기화 중…</item>
+        <item>리뷰를 요청할 사람을 누르세요. 요청된 리뷰어를 누르면 요청을 취소해요.</item>
+        <item>탭하여 편집</item>
+        <item>눌러서 스캔</item>
+        <item>작업이 시작됐을 수 있어요</item>
+        <item>임시 웹 로그인 승인됨</item>
+        <item>해당 컴퓨터가 이미 다른 메시(mesh)에 속해 있거나 페어링된 기기가 있습니다.</item>
+        <item>이미 사용한 크레딧이에요.</item>
+        <item>6자리 인증 코드로 보입니다. 먼저 QR 코드를 스캔하거나 페어링 링크를 붙여넣으세요. 6자리 코드는 연결된 뒤에 나타납니다.</item>
+        <item>선택한 시간이 지났습니다. 다른 시간을 선택하세요.</item>
+        <item>6자리 코드가 일치하지 않습니다. 새 QR 코드를 표시하고 다시 시도하세요.</item>
+        <item>에이전트의 브라우저 탭</item>
+        <item>에이전트의 작업 공간</item>
+        <item>댓글을 작성한 뒤 브랜치가 변경됐어요. 제출하기 전에 현재 줄을 선택하세요.</item>
+        <item>브랜치가 변경되었어요. 줄 코멘트를 추가하기 전에 새로고침하세요.</item>
+        <item>브랜치가 변경되었습니다. 현재 diff로 돌아가서 줄을 다시 선택하세요.</item>
+        <item>브랜치를 체크아웃하지 못했어요.</item>
+        <item>브랜치를 만들지 못했어요.</item>
+        <item>선택한 모델을 더 이상 사용할 수 없어요. 다른 모델을 선택하고 다시 보내세요.</item>
+        <item>GOAT를 실행 중인 컴퓨터</item>
+        <item>연결된 기기</item>
+        <item>연결된 환경에서 보고된 프로젝트가 없어요.</item>
+        <item>연결된 호스트</item>
+        <item>기기에서 필터를 저장하지 못했어요. 다시 시도해 주세요.</item>
+        <item>기기에서 보기를 저장하지 못했어요. 다시 시도해 주세요.</item>
+        <item>서버에서 받은 기기 키가 스캔한 QR 코드와 일치하지 않습니다.</item>
+        <item>환경에 다시 연결할 수 없어요.</item>
+        <item>환경을 제거할 수 없어요.</item>
+        <item>환경을 업데이트할 수 없습니다.</item>
+        <item>폴더 경로는 비워 둘 수 없습니다.</item>
+        <item>호스트가 응답하지 않았습니다. 잠시 후 다시 시도하세요.</item>
+        <item>이제 새 컴퓨터가 GOAT2 메시에 참여할 수 있습니다. 설정 &gt; 계정에서 언제든지 액세스를 철회할 수 있습니다.</item>
+        <item>새 허브가 연결됐어요. {0*}</item>
+        <item>복제가 시작되면 프롬프트가 새 작업에서 열려요.</item>
+        <item>프로바이더가 이 작업을 완료하지 못했어요. 다시 시도하세요.</item>
+        <item>프로바이더에 여기에 표시된 것보다 더 많은 리뷰어가 있어요. 검색해서 찾아보세요.</item>
+        <item>프로바이더에 반환된 수보다 더 많은 리뷰어가 있어요. 프로바이더에서 추가 리뷰어를 찾아보세요.</item>
+        <item>프로바이더가 변경을 거부했어요.</item>
+        <item>요청한 모델을 사용할 수 없어 기본 모델을 사용해요.</item>
+        <item>저장된 환경이 오프라인 상태예요. URL을 확인하거나 환경을 시작한 뒤 다시 시도하세요.</item>
+        <item>공유한 콘텐츠를 저장하지 못했어요.</item>
+        <item>보낼 편지함에 작업을 저장하지 못했어요.</item>
+        <item>{0*}을(를) 열 수 없습니다.</item>
+        <item>GOAT 페어링 링크가 완전하지 않습니다. 전체 링크를 다시 복사하거나 GOAT Desktop에서 새 QR 코드를 표시하세요.</item>
+        <item>이 QR 코드가 만료되었습니다. 새 QR 코드를 표시한 뒤 다시 스캔하세요.</item>
+        <item>잘못된 코드가 입력되어 이 QR 코드가 취소되었습니다. 새 QR 코드를 표시하고 다시 시도하세요.</item>
+        <item>이 작업은 되돌릴 수 없어요.</item>
+        <item>이 {0*}에서는 이 작업을 할 수 없습니다.</item>
+        <item>저장된 스레드에서만 이 작업을 할 수 있어요.</item>
+        <item>오늘 오후</item>
+        <item>이 승인 QR 코드가 잘못되었거나 보안상 거부되었습니다. 새 QR 코드를 표시한 뒤 다시 스캔하세요.</item>
+        <item>이 앱이 {0}의 서버보다 이전 버전이라 해당 사용량은 합계에서 제외돼요.</item>
+        <item>이 연결로는 스레드를 변경할 수 없어요.</item>
+        <item>이 결정에는 더 이상 답할 수 없어요. 계속하려면 스레드를 여세요.</item>
+        <item>이 기기</item>
+        <item>이 기기 승인 QR 코드가 만료되었습니다. 새 컴퓨터에서 QR 코드를 새로고침한 뒤 다시 스캔하세요.</item>
+        <item>이 기기는 이 환경의 소스 제어를 변경할 수 없어요.</item>
+        <item>오늘 저녁</item>
+        <item>이 링크에는 프롬프트가 없어요.</item>
+        <item>GOAT 페어링 링크가 아니에요. GOAT Desktop에서 설정 › 기기 › 연결 가능한 기기 › 기기 연결을 여세요.</item>
+        <item>이 링크의 풀 리퀘스트는 GOAT가 읽을 수 없어요.</item>
+        <item>이 링크의 저장소는 GOAT가 읽을 수 없어요.</item>
+        <item>이 기기에는 이미 연결할 수 있는 최대 휴대폰 수에 도달했어요.</item>
+        <item>오늘 아침</item>
+        <item>이 연결 코드가 만료됐어요. 기기에서 새 QR 코드를 띄워 주세요.</item>
+        <item>이 페어링 코드는 GOAT2가 아니라 GOAT 2 Dev용입니다. 컴퓨터에서 GOAT2를 열거나 이 휴대전화에서 GOAT 2 Dev 앱으로 스캔하세요.</item>
+        <item>이 페어링 코드는 GOAT 2 Dev가 아니라 GOAT2용입니다. 컴퓨터에서 GOAT 2 Dev를 열거나 이 휴대전화에서 GOAT2 앱으로 스캔하세요.</item>
+        <item>이 휴대폰은 페어링된 기기에만 프로젝트를 추가할 수 있어요. 컴퓨터의 GOAT에서 {0}에 추가하거나 이 휴대폰을 {1}과(와) 페어링하세요.</item>
+        <item>휴대전화가 오프라인입니다. 페어링을 완료하려면 Wi-Fi 또는 모바일 데이터에 다시 연결하세요.</item>
+        <item>이 프롬프트는 링크에서 가져왔어요. 보내기 전에 읽어 보세요.</item>
+        <item>이 프롬프트에 숨겨진 문자가 있어 악성일 수 있어요. 숨겨진 문자는 제거했어요. 보내기 전에 읽어 보세요.</item>
+        <item>이 프롬프트에는 숨겨진 문자만 있어 악성일 수 있어요. GOAT가 열지 않았어요.</item>
+        <item>이 프롬프트는 8,000자를 넘어서 GOAT가 열지 않았어요.</item>
+        <item>이 프로바이더는 리뷰어 ID 입력은 지원하지만 후보 목록을 불러올 수 없어요.</item>
+        <item>이 프로바이더는 라벨 변경을 지원하지 않아요.</item>
+        <item>프로젝트 항목만 제거하고 디스크의 파일은 그대로 둬요.</item>
+        <item>읽을 수 없는 저장 보기를 지워요.</item>
+        <item>그룹으로 묶인 프로젝트 항목 {0}개를 제거해요.</item>
+        <item>이 저장소에는 여기 표시된 것보다 라벨이 더 많아요. 나머지는 프로바이더에서 적용하세요.</item>
+        <item>이 저장소에는 라벨이 없어요</item>
+        <item>이 작업이 이미 시작됐을 수 있어요. 다시 보내기 전에 스레드를 확인하세요.</item>
+        <item>이 작업을 다시 확인해야 해요. 열어서 다시 보내세요.</item>
+        <item>이 임시 웹 로그인 QR 코드가 만료되었습니다. 브라우저에서 새 QR 코드를 요청한 뒤 다시 스캔하세요.</item>
+        <item>이 스레드는 아직 시작하는 중이에요. 실행되면 다시 시도하세요.</item>
+        <item>이 스레드가 응답을 기다리고 있어요. 다시 알림을 설정하기 전에 대기 중인 요청에 답하세요.</item>
+        <item>이 웹사이트 출처(origin)는 임시 웹 로그인에 허용되지 않습니다.</item>
+        <item>이번 주</item>
+        <item>해당 스레드와 보관된 스레드가 GOAT에서 삭제돼요. 프로바이더 세션은 유지돼요.</item>
+        <item>스레드</item>
+        <item>스레드 그룹</item>
+        <item>스레드 그룹 ({0})</item>
+        <item>스레드 그룹</item>
+        <item>스레드 제목</item>
+        <item>스레드 제목을 입력하세요.</item>
+        <item>스레드</item>
+        <item>목요일</item>
+        <item>제목</item>
+        <item>Tailscale로 연결하려면 이 휴대폰과 기기 모두에서 Tailscale을 켜고 같은 tailnet에 로그인해주세요.</item>
+        <item>오늘</item>
+        <item>오늘, 시간별</item>
+        <item>토큰</item>
+        <item>토큰 및 비용</item>
+        <item>내일</item>
+        <item>QR 승인 시도가 너무 많습니다. 몇 분 후 다시 시도하세요.</item>
+        <item>첨부 파일이 너무 많아요</item>
+        <item>컨텍스트 항목이 너무 많아요</item>
+        <item>합계</item>
+        <item>추적 ID:</item>
+        <item>프로젝트 이름, 폴더 또는 머신 이름으로 검색해 보세요.</item>
+        <item>이 화면을 나가기 전에 다시 시도하세요.</item>
+        <item>다른 이름으로 찾아보세요.</item>
+        <item>화요일</item>
+        <item>프로젝트로 전환</item>
+        <item>웹이나 데스크톱에서 다시 켜거나 다른 모델을 선택하세요.</item>
+        <item>손전등 끄기</item>
+        <item>손전등 켜기</item>
+        <item>초고속</item>
+        <item>정리 해제</item>
+        <item>{0} 정리 해제</item>
+        <item>모든 항목을 읽음으로 표시하지 못했어요.</item>
+        <item>{0*}을(를) 열 수 없습니다</item>
+        <item>받은함을 새로 고칠 수 없어요.</item>
+        <item>스레드를 새로 고칠 수 없어요.</item>
+        <item>지금은 사용할 수 없어요. 우선 Tailscale로 연결하세요.</item>
+        <item>비캐시 입력</item>
+        <item>날짜 없음</item>
+        <item>스레드 연결 해제</item>
+        <item>고정 해제</item>
+        <item>스레드 고정을 해제했습니다</item>
+        <item>요금 미정</item>
+        <item>인식할 수 없는 QR 코드예요. 데스크톱 앱의 GOAT2 페어링 QR을 스캔하세요.</item>
+        <item>보내지 않음</item>
+        <item>보내지 않음 ({0})</item>
+        <item>지원하지 않는 QR 링크 형식이에요. GOAT2 및 신뢰할 수 있는 HTTPS 페어링 링크만 사용할 수 있어요.</item>
+        <item>지원하지 않는 diff 형식이에요. 원본 패치를 표시해요.</item>
+        <item>지원하지 않는 페어링 경로예요. 새 GOAT2 페어링 QR을 스캔하세요.</item>
+        <item>제목 없는 스레드</item>
+        <item>신뢰할 수 없는 페어링 호스트예요. GOAT2 데스크톱 호스트에서 만든 QR을 스캔하세요.</item>
+        <item>확인되지 않은 머신 · {0}</item>
+        <item>업데이트</item>
+        <item>저장된 보기 업데이트</item>
+        <item>사용량 업데이트 중…</item>
+        <item>프로바이더 {0}개 업데이트 중…</item>
+        <item>{0} 업데이트 중…</item>
+        <item>사용량 차트, 구간 {0}개, 최고 {1}</item>
+        <item>사용량이 최신 상태입니다</item>
+        <item>{0*} URL, 123 또는 #123을 입력하세요.</item>
+        <item>프로젝트 없이 사용</item>
+        <item>{0}자 이하로 입력하세요.</item>
+        <item>인증 코드</item>
+        <item>인증 코드가 일치하지 않았어요.</item>
+        <item>검증된 웹사이트 출처</item>
+        <item>QR 요청 세부 정보 확인 중…</item>
+        <item>보기 이름</item>
+        <item>보기</item>
+        <item>연결 대기 중…</item>
+        <item>호스트 상태 대기 중</item>
+        <item>깨우기</item>
+        <item>스레드 깨우기</item>
+        <item>{0} 지금 깨우기</item>
+        <item>변경 사항 지켜보기</item>
+        <item>웹 로그인 QR 세부 정보를 아직 불러오지 못했습니다.</item>
+        <item>수</item>
+        <item>수요일</item>
+        <item>무엇을 만들까요</item>
+        <item>무엇을 작업할까요?</item>
+        <item>해결 방법</item>
+        <item>에이전트가 선택이나 승인이 필요할 때 여기와 받은함 탭에 표시됩니다.</item>
+        <item>철회됨</item>
+        <item>계정 없이는 이 휴대폰에서 GOAT가 열려 있을 때만 알림을 받아요.</item>
+        <item>로컬에서 작업</item>
+        <item>{0} 작업하기</item>
+        <item>워커</item>
+        <item>작업 중</item>
+        <item>워크트리</item>
+        <item>댓글 작성…</item>
+        <item>이 줄에 피드백 작성…</item>
+        <item>Markdown으로 작성…</item>
+        <item>로그인이 끝나기 전에 GOAT로 돌아왔어요. 이어서 진행하거나 취소하세요.</item>
+        <item>이 {0*}에는 더 이상 줄 댓글을 제출할 수 없어요. 초안은 여기에 보관돼요.</item>
+        <item>이 댓글을 편집할 수 없어요.</item>
+        <item>이 {0*}을(를) 편집할 수 없어요.</item>
+        <item>{0} 저장소가 없어요</item>
+        <item>기본 기기 {0}을(를) 사용할 수 없어요</item>
+        <item>초안은 이 기기에 저장돼 있어요. 모델을 선택하려면 환경에 연결하세요.</item>
+        <item>초안은 이 기기에 저장돼 있어요. {0}에 사용할 수 있는 모델이 없어요. 해당 기기에서 프로바이더를 설치하거나 로그인하세요.</item>
+        <item>다른 리뷰 댓글은 유지됩니다.</item>
+        <item>내 리뷰</item>
+        <item>내 리뷰 요청됨</item>
+        <item>변경 요청</item>
+        <item>변경 요청</item>
+        <item>추론 {0} 포함</item>
+        <item>해당 기기</item>
+        <item>memory.md가 64KB보다 커서 최신 64KB에 있는 완전한 노트만 표시해요. 파일의 나머지 부분은 그대로예요.</item>
+        <item>머지 리퀘스트</item>
+        <item>알려진 요율 없음 · {0} 토큰</item>
+        <item>의 기록은 비용에서 제외됨</item>
+        <item>풀 리퀘스트</item>
+        <item>풀 리퀘스트</item>
+        <item>이 환경</item>
+        <item>알 수 없는 작성자</item>
+        <item>전체 입력 요율 대비</item>
+        <item>호스트 상태 대기 중</item>
+        <item>{0*} 저장된 합계를 표시해요.</item>
+        <item>{0*} 새 기기가 연결되면 현재 기기는 이 휴대폰에서 제거돼요.</item>
+        <item>활동일 {0}일</item>
+        <item>활동일 {0}일</item>
+        <item>{0}줄 추가, 1줄 삭제</item>
+        <item>{0}줄 추가, {1}줄 삭제</item>
+        <item>캐시 쓰기 {0}</item>
+        <item>{0} 연결 진단</item>
+        <item>{0}이(가) 응답하지 않았어요.</item>
+        <item>{0}이(가) 응답하지 않았어요. 다시 시도하세요.</item>
+        <item>{0}이(가) 응답하지 않았습니다. 오프라인이거나 잠자기 상태일 수 있습니다.</item>
+        <item>풀 리퀘스트를 불러오는 중 오류 {0}개</item>
+        <item>컴퓨터에서 {0}을(를) 사용할 수 없어요. 다른 모델을 선택하세요.</item>
+        <item>컴퓨터에 {0}이(가) 설치되어 있지 않아요. 컴퓨터에 설치하거나 다른 모델을 선택하세요.</item>
+        <item>{0} 오프라인</item>
+        <item>{0}은(는) 아직 보관 상태예요. 나중에 다시 시도하세요.</item>
+        <item>SSH 호스트에서 마지막으로 보고된 실행 {0}개</item>
+        <item>SSH 호스트에서 마지막으로 보고된 실행 {0}개</item>
+        <item>{0}줄 선택됨</item>
+        <item>{0}건 확인 필요</item>
+        <item>{0}대 연결 안 됨</item>
+        <item>비용의 {0} · {1} 토큰</item>
+        <item>관측된 입력의 {0}</item>
+        <item>토큰의 {0} · 알려진 요율 없음</item>
+        <item>토큰의 {0} · {1}</item>
+        <item>대기 중인 줄 댓글 {0}개</item>
+        <item>대기 중인 줄 댓글 {0}개</item>
+        <item>활성 일당 {0}</item>
+        <item>활성 시간당 {0}</item>
+        <item>추가 비용 {0}</item>
+        <item>{0} 풀 리퀘스트 라우팅</item>
+        <item>{0}개 실행 중</item>
+        <item>{0}은(는) 다른 머신의 사용량을 읽을 수 없는 이전 빌드를 실행 중입니다. 보려면 그곳의 GOAT를 업데이트하세요.</item>
+        <item>{0}은(는) 사용량을 공유하지 않는 이전 빌드를 실행 중입니다. 보려면 그곳의 GOAT를 업데이트하세요.</item>
+        <item>{0}은(는) 이전 서버 버전을 실행 중이라 합계에서 제외돼요.</item>
+        <item>{0}은(는) 지금 브랜치를 유지해요</item>
+        <item>서브에이전트 {0}개</item>
+        <item>서브에이전트 {0}개</item>
+        <item>테스트 {0}개 숨김</item>
+        <item>원래 비용의 {0}</item>
+        <item>스레드 {0}개</item>
+        <item>스레드 {0}개</item>
+        <item>{0}. 추적 ID {1} 복사. 길게 눌러 추적 ID를 복사하세요</item>
+        <item>{0}. 연결한 계정으로 ChatGPT를 여세요.</item>
+        <item>“{0}”과(와) 대화 기록이 영구적으로 삭제돼요.</item>
+        <item>“{0}”을(를) 더 이상 읽을 수 없어요. 제거한 뒤 다시 추가하세요.</item>
+        <item>“{0}”이(가) 영구적으로 삭제될 수 있어요. 페어링된 호스트가 삭제된 스레드를 7일 동안 보관하는지 알려 주지 않았어요.</item>
+        <item>“{0}”이(가) 최근 삭제됨으로 이동해요. 이 휴대폰의 설정 › 보관된 스레드에서 7일 동안 복원할 수 있어요.</item>
+        <item>“{0}” 초안이 삭제됩니다.</item>
+        <item>스레드 {0}개</item>
+        <item>스레드 {0}개</item>
+        <item>{0}은(는) 아직 플릿 사용량 기록을 지원하지 않아요.</item>
+        <item>선택한 환경의 사용량을 보려면 진단 접근 권한이 필요해요.</item>
+        <item>“{0}”은(는) {1}에서 삭제돼요. 최근 삭제됨 목록을 보관하는 경우 {2}에서만 복원할 수 있어요.</item>
+        <item>“{0}”은(는) 해당 머신에서 삭제돼요. 최근 삭제됨 목록을 보관하는 경우 그 머신에서만 복원할 수 있어요.</item>
+        <item>{0}은(는) {1}을(를) 통해서만 연결되므로 초안과 보내지 않은 메시지까지 함께 제거돼요.</item>
+        <item>{0}은(는) {1}을(를) 통해서만 연결되므로 초안과 보내지 않은 메시지까지 함께 제거돼요.</item>
+    </string-array>
+</resources>

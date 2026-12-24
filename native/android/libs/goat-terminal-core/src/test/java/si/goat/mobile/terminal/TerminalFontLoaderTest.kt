@@ -21,7 +21,7 @@ class TerminalFontLoaderTest {
     }
 
     fun runAll() {
-      while (tasks.isNotEmpty()) tasks.poll().run()
+      while (tasks.isNotEmpty()) tasks.removeFirst().run()
     }
   }
 

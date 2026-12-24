@@ -1,5 +1,6 @@
 //! JavaScript dialog state and sanitized/redacted dialog location helpers split from `tab.rs`.
 
+use super::super::dynamic_secrets::{DynamicSecretRedactor, DynamicSecrets};
 use serde_json::{Value, json};
 
 /// A pending JavaScript dialog (its message already redacted).
@@ -44,29 +45,24 @@ pub(crate) fn sanitize_dialog_location(raw: Option<&str>) -> (Option<String>, Op
 /// When `is_origin` is true, preserves exact WHATWG origin serialization without appending a path `/`.
 pub(crate) fn redact_dialog_location_field(
     raw: &str,
-    secrets: &[String],
+    secrets: &DynamicSecrets,
     max_chars: usize,
     is_origin: bool,
 ) -> String {
     if max_chars == 0 {
         return String::new();
     }
-    let mut s = if is_origin {
-        if super::super::redact::contains_luhn_card_number(raw) {
+    let redactor = DynamicSecretRedactor::new(secrets);
+    let s = if is_origin {
+        let s = if super::super::redact::contains_luhn_card_number(raw) {
             crate::secrets::redact::replacement().to_owned()
         } else {
             super::super::redact::mask_password_bullets(&crate::secrets::redact::redact_text(raw))
-        }
+        };
+        redactor.as_ref().map_or(s.clone(), |r| r.redact_text(&s))
     } else {
-        super::super::redact::redact_observed_text(raw)
+        super::super::redact::redact_observed_with(raw, redactor.as_ref())
     };
-    let snapshot = super::super::dynamic_secrets::DynamicSecrets {
-        cookies: Vec::new(),
-        sensitive_values: secrets.to_vec(),
-    };
-    if let Some(redactor) = super::super::dynamic_secrets::DynamicSecretRedactor::new(&snapshot) {
-        s = redactor.redact_text(&s);
-    }
     let mut chars = s.chars();
     let out: String = chars.by_ref().take(max_chars).collect();
     if chars.next().is_some() {
@@ -80,7 +76,7 @@ pub(crate) fn redact_dialog_location_field(
 pub(crate) fn attach_dialog_location(
     map: &mut serde_json::Map<String, Value>,
     dialog: &PendingDialog,
-    secrets: &[String],
+    secrets: &DynamicSecrets,
     include_url: bool,
     max_url_chars: usize,
 ) {

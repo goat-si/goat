@@ -125,7 +125,7 @@
     <string name="library_no_paired_machines">Aucune machine associée pour le moment. Associez un ordinateur pour synchroniser bots et fils.</string>
 
     <!-- Pairing -->
-    <string name="pairing_title">Associer un hôte GOAT 2</string>
+    <string name="pairing_title">Associer un hôte GOAT2</string>
     <string name="pairing_add_host">Ajouter un hôte</string>
     <string name="pairing_scan_qr">Scanner le code QR</string>
     <string name="pairing_paste_link">Coller le lien de jumelage</string>
@@ -344,6 +344,7 @@
     <string name="notifications_generic_needs_attention">Requiert votre attention</string>
     <string name="notifications_generic_turn_finished">Tour terminé</string>
     <string name="notifications_generic_turn_failed">Le tour a échoué</string>
+    <string name="notifications_generic_sealed">Nouvelle notification</string>
     <string name="settings_host_setting_not_saved">L’ordinateur n’a pas enregistré le paramètre.</string>
 
     <!-- Diagnostics -->
@@ -397,11 +398,11 @@
     <string name="palette_hint_project">Projet</string>
     <string name="palette_hint_environment">Environnement</string>
     <string name="palette_hint_branch">Branche</string>
-    <string name="adaptive_copy_thread_success">Thread copied</string>
-    <string name="adaptive_copy_thread_failure">Failed to copy thread</string>
-    <string name="adaptive_copy_pr_success">PR link copied</string>
-    <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
-    <string name="adaptive_copy_try_again">Try again.</string>
+    <string name="adaptive_copy_thread_success">Fil copié</string>
+    <string name="adaptive_copy_thread_failure">Impossible de copier le fil</string>
+    <string name="adaptive_copy_pr_success">Lien de la PR copié</string>
+    <string name="adaptive_copy_pr_failure">Impossible de copier le lien de la PR</string>
+    <string name="adaptive_copy_try_again">Réessayez.</string>
 
     <!-- Scheduled Tasks & GOAT Bot Routines (R16-17) -->
     <string name="scheduled_tasks_webhook_signing_secret_title">Secret de signature du webhook</string>

@@ -608,11 +608,11 @@ internal fun rememberWithLiveFleetUsage(state: UsageScreenUiState, coreClient: G
 }
 
 /**
- * Paired hosts that relay the machines in scope while Remaining is open (RN UsageRouteScreen.tsx:177). Machines
+ * Paired hosts that relay the machines in scope while Remaining or Fleet shows limits (RN UsageRouteScreen.tsx:177). Machines
  * without a reading count too, because the subscription is what brings their first one.
  */
 internal fun UsageScreenUiState.fleetUsageHosts(): List<String> =
-    if (tab == UsageTab.LIMITS) visiblePeers.map { it.viaEnvironmentId }.distinct() else emptyList()
+    if (tab == UsageTab.LIMITS || tab == UsageTab.FLEET) visiblePeers.map { it.viaEnvironmentId }.distinct() else emptyList()
 
 /** Puts each relayed machine's live limits (`subscribe_fleet_usage`) on the peer that the same host relays. */
 internal fun UsageScreenUiState.withLiveFleetUsage(

@@ -448,8 +448,9 @@ async fn bug2_call_press_key_batch_matches_goat6_run_steps_and_action_target_sch
     assert_eq!(outcomes.len(), 2);
     for (idx, outcome) in outcomes.into_iter().enumerate() {
         let reply = outcome.unwrap_or_else(|e| panic!("step {idx} failed: {e:?}"));
-        assert_eq!(reply.effect, Effect::Started);
-        assert_eq!(reply.value["category"], "confirmed");
+        // This driver names no effect for a step, so the step ran and nothing more is claimed.
+        assert_eq!(reply.effect, Effect::Unknown);
+        assert_eq!(reply.value["category"], "unverifiable");
     }
 
     // Verify the sent run_steps payload keeps AppNeed::App scoping AND omits `target` in steps.

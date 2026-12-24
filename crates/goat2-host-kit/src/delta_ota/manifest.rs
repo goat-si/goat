@@ -192,6 +192,26 @@ impl SignedDeltaManifest {
     /// fields except `ed25519Signature` and `mldsa65Signature`.
     pub fn canonical_signing_payload(&self) -> Result<Vec<u8>, DeltaError> {
         self.validate()?;
+        let json = canonical_json(&self.signed_fields())?;
+        let mut out = Vec::with_capacity(DELTA_MANIFEST_DOMAIN.len() + json.len());
+        out.extend_from_slice(DELTA_MANIFEST_DOMAIN);
+        out.extend_from_slice(&json);
+        Ok(out)
+    }
+
+    /// The published manifest: the signed fields and the signatures as one line of JSON with sorted
+    /// keys, the bytes the release writes.
+    pub fn to_canonical_json(&self) -> Result<Vec<u8>, DeltaError> {
+        self.validate()?;
+        let mut map = self.signed_fields();
+        map.insert("ed25519Signature", self.ed25519_signature.as_str().into());
+        if let Some(ref signature) = self.mldsa65_signature {
+            map.insert("mldsa65Signature", signature.as_str().into());
+        }
+        canonical_json(&map)
+    }
+
+    fn signed_fields(&self) -> BTreeMap<&'static str, serde_json::Value> {
         let mut map = BTreeMap::new();
         if let Some(ref channel) = self.channel {
             map.insert("channel", serde_json::Value::from(channel.as_str()));
@@ -227,13 +247,7 @@ impl SignedDeltaManifest {
             serde_json::Value::from(self.to_version.as_str()),
         );
 
-        let json = serde_json::to_vec(&map).map_err(|err| {
-            DeltaError::InvalidDescriptor(format!("failed to serialize delta manifest: {err}"))
-        })?;
-        let mut out = Vec::with_capacity(DELTA_MANIFEST_DOMAIN.len() + json.len());
-        out.extend_from_slice(DELTA_MANIFEST_DOMAIN);
-        out.extend_from_slice(&json);
-        Ok(out)
+        map
     }
 
     /// Verifies `ed25519_signature` over [`Self::canonical_signing_payload`] against a trusted
@@ -256,6 +270,12 @@ impl SignedDeltaManifest {
         }
         Ok(())
     }
+}
+
+fn canonical_json(map: &BTreeMap<&'static str, serde_json::Value>) -> Result<Vec<u8>, DeltaError> {
+    serde_json::to_vec(map).map_err(|err| {
+        DeltaError::InvalidDescriptor(format!("failed to serialize delta manifest: {err}"))
+    })
 }
 
 /// Returns the current UTC wall-clock time in Unix milliseconds for manifest expiry checks.

@@ -10,8 +10,8 @@ import {
   type OrchestrationV2PendingBackgroundTask,
   type OrchestrationV2ProviderGoal,
 } from "@goat2/contracts";
-import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
-import type { RunStartHoldPresentation } from "@goat2/client-runtime/state/thread-execution";
+import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
+import type { RunStartHoldPresentation } from "@goat2/client/runtime/state/threadExecution";
 import {
   isKnownTurnItem,
   type LogLine,
@@ -34,6 +34,7 @@ import type {
 } from "../components/chat/ComposerTasksBadge";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { backgroundWorkHoldsCompletion } from "./backgroundWorkHold.ts";
+import { isRecord } from "~/lib/records.ts";
 
 export interface DerivedComposerTasks {
   readonly progress: ComposerTasksProgress;
@@ -542,7 +543,10 @@ function isApprovalKind(kind: string | undefined): boolean {
 export type ChildInputShellEntry = Pick<
   EnvironmentThreadShell,
   "id" | "environmentId" | "title" | "hasPendingApprovals"
->;
+> & {
+  /** The child asks for a password, a key or a code, so the parent says so instead of "approval". */
+  readonly needsSecret?: boolean;
+};
 
 /**
  * Derives waiting child thread shells for GOAT 1's childInputBannerItem.
@@ -573,6 +577,7 @@ export function deriveChildInputShells(input: {
       environmentId: envId,
       title: card.title.trim() || webT("childApprovals.defaultTitle"),
       hasPendingApprovals: isApprovalKind(card.needsYou?.kind),
+      ...(card.needsYou?.kind === "secret" ? { needsSecret: true } : {}),
     });
   }
 
@@ -589,6 +594,7 @@ export function deriveChildInputShells(input: {
         environmentId: envId,
         title: card?.title.trim() || agent.title?.trim() || webT("childApprovals.defaultTitle"),
         hasPendingApprovals: isApprovalKind(card?.needsYou?.kind),
+        ...(card?.needsYou?.kind === "secret" ? { needsSecret: true } : {}),
       });
     }
   }
@@ -604,10 +610,6 @@ const VALID_GOAL_STATUSES = new Set<OrchestrationV2ProviderGoal["status"]>([
   "budget_limited",
   "complete",
 ]);
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function parseProviderGoal(raw: unknown): OrchestrationV2ProviderGoal | null {
   if (!isRecord(raw)) return null;

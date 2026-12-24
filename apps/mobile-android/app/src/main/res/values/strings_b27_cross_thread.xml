@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Messages between bots and threads, and which bot a message goes to. -->
+<resources>
+    <string name="b27_bots">Bots</string>
+    <string name="b27_bot_target_sending_to">Sending to %1$s</string>
+    <string name="b27_bot_target_clear">Stop sending to %1$s</string>
+    <string name="b27_bot_target_command_refused">Open %1$s\'s chat to use this command</string>
+    <string name="b27_cross_thread_sent_to">Sent to %1$s</string>
+    <string name="b27_cross_thread_needs_you">Needs you</string>
+    <string name="b27_cross_thread_updates">%1$d updates</string>
+    <string name="b27_cross_thread_attachments">Attachments: %1$d</string>
+</resources>

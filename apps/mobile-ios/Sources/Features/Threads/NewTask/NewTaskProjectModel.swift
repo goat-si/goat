@@ -10,15 +10,15 @@ public enum NewTaskFolderPathValidationError: Error, Sendable, Equatable {
 
     public var alertTitle: String {
         switch self {
-        case .empty: return "Enter a folder path"
-        case .notAbsolute: return "Enter a full folder path"
+        case .empty: return GoatL10n.sourceText("Enter a folder path")
+        case .notAbsolute: return GoatL10n.sourceText("Enter a full folder path")
         }
     }
 
     public var alertMessage: String {
         switch self {
-        case .empty: return "The folder path cannot be empty."
-        case .notAbsolute: return "Start with /, ~ or a drive letter such as C:\\."
+        case .empty: return GoatL10n.sourceText("The folder path cannot be empty.")
+        case .notAbsolute: return GoatL10n.sourceText("Start with /, ~ or a drive letter such as C:\\.")
         }
     }
 }
@@ -192,7 +192,8 @@ public enum NewTaskProjectPickerModel {
         activeEnvironmentId: String?,
         defaultMachine: Bool
     ) -> String? {
-        if let activeEnvironmentId, !activeEnvironmentId.isEmpty {
+        // A picker opened for a new thread starts on the default machine, whatever draft was open before it.
+        if !defaultMachine, let activeEnvironmentId, !activeEnvironmentId.isEmpty {
             return activeEnvironmentId
         }
         guard let environments = context?.environments else { return nil }
@@ -355,8 +356,8 @@ public enum NewTaskProjectPickerModel {
         if allRowsCount > 0 {
             guard visibleRowsCount == 0 else { return nil }
             return NewTaskProjectEmptyState(
-                title: "No matching projects",
-                detail: "Try a project name, folder or machine.",
+                title: GoatL10n.sourceText("No matching projects"),
+                detail: GoatL10n.sourceText("Try a project name, folder or machine."),
                 isLoading: false
             )
         }
@@ -364,16 +365,16 @@ public enum NewTaskProjectPickerModel {
         if context == nil {
             if isLoadingContext || contextLoadError == nil {
                 return NewTaskProjectEmptyState(
-                    title: "Loading environments",
-                    detail: "Checking saved environments on this device.",
+                    title: GoatL10n.sourceText("Loading environments"),
+                    detail: GoatL10n.sourceText("Checking saved environments on this device."),
                     isLoading: true
                 )
             }
             let detail = contextLoadError?.trimmingCharacters(in: .whitespacesAndNewlines)
             return NewTaskProjectEmptyState(
-                title: "Environment unavailable",
+                title: GoatL10n.sourceText("Environment unavailable"),
                 detail: (detail?.isEmpty == false ? detail! : nil)
-                    ?? "The saved environment is offline. Check the URL or start the environment, then retry.",
+                    ?? GoatL10n.sourceText("The saved environment is offline. Check the URL or start the environment, then retry."),
                 isLoading: false
             )
         }
@@ -381,16 +382,16 @@ public enum NewTaskProjectPickerModel {
         let environments = context?.environments ?? []
         if environments.isEmpty {
             return NewTaskProjectEmptyState(
-                title: "Connect your hub",
-                detail: "Connect your hub before creating a task.",
+                title: GoatL10n.sourceText("Connect your hub"),
+                detail: GoatL10n.sourceText("Connect your hub before creating a task."),
                 isLoading: false
             )
         }
 
         if let startTarget, !isLoadingContext {
             return NewTaskProjectEmptyState(
-                title: "No projects on \(startTarget.label)",
-                detail: "Start with No project or a folder path, or add a project.",
+                title: GoatL10n.sourceText("No projects on \(startTarget.label)"),
+                detail: GoatL10n.sourceText("Start with No project or a folder path, or add a project."),
                 isLoading: false
             )
         }
@@ -398,8 +399,8 @@ public enum NewTaskProjectPickerModel {
         let hasConnecting = environments.contains { $0.phase == .connecting || $0.phase == .reconnecting }
         if (isLoadingContext || hasConnecting) && contextLoadError == nil {
             return NewTaskProjectEmptyState(
-                title: "Connecting to environment",
-                detail: "Loading projects from the saved environment.",
+                title: GoatL10n.sourceText("Connecting to environment"),
+                detail: GoatL10n.sourceText("Loading projects from the saved environment."),
                 isLoading: true
             )
         }
@@ -408,16 +409,16 @@ public enum NewTaskProjectPickerModel {
         if hasUnavailable && startTarget == nil {
             let detail = contextLoadError?.trimmingCharacters(in: .whitespacesAndNewlines)
             return NewTaskProjectEmptyState(
-                title: "Environment unavailable",
+                title: GoatL10n.sourceText("Environment unavailable"),
                 detail: (detail?.isEmpty == false ? detail! : nil)
-                    ?? "The saved environment is offline. Check the URL or start the environment, then retry.",
+                    ?? GoatL10n.sourceText("The saved environment is offline. Check the URL or start the environment, then retry."),
                 isLoading: false
             )
         }
 
         return NewTaskProjectEmptyState(
-            title: "No projects found",
-            detail: "The connected environment did not report any projects.",
+            title: GoatL10n.sourceText("No projects found"),
+            detail: GoatL10n.sourceText("The connected environment did not report any projects."),
             isLoading: false
         )
     }
@@ -441,7 +442,7 @@ public enum NewTaskProjectPickerModel {
         let preferredEnv = resolvePreferredEnvironmentId(
             context: context,
             activeEnvironmentId: machineScope ?? activeEnvironmentId,
-            defaultMachine: defaultMachine
+            defaultMachine: defaultMachine && machineScope == nil
         )
         let startTarget = resolveStartTarget(context: context, preferredEnvironmentId: preferredEnv)
         let allRows = context.map { buildRows(context: $0, preferredEnvironmentId: preferredEnv) } ?? []
@@ -512,7 +513,7 @@ public enum NewTaskProjectPickerModel {
         if envCount > 1 {
             let shown = Array(machines.prefix(3))
             if shown.isEmpty {
-                return "\(envCount) machines"
+                return GoatL10n.sourceText("\(envCount) machines")
             }
             let more = envCount - shown.count
             if more > 0 {
@@ -528,7 +529,7 @@ public enum NewTaskProjectPickerModel {
                 folders.append(display)
             }
         }
-        let whereText = folders.count == 1 ? folders[0] : "\(folders.count) folders"
+        let whereText = folders.count == 1 ? folders[0] : GoatL10n.sourceText("\(folders.count) folders")
         if let firstMachine = machines.first {
             return "\(firstMachine) · \(whereText)"
         }

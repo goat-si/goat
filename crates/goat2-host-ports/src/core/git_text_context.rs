@@ -1,6 +1,7 @@
 //! Redacted, branch-isolated thread history renderer for PR text generation (moved out of
 //! `goat2-host-core/src/git_text.rs`).
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
@@ -25,7 +26,8 @@ use super::instructions_framing::{MessageSender, with_message_sender_note};
 
 /// The readiness behind `HostStatus.gitTextGeneration` and `EngineGitTextGenerator::available`.
 pub fn providers_ready(providers: &Providers, settings: &SettingsStore) -> bool {
-    providers.current().is_some() && text_generation_route(providers, settings).is_some()
+    providers.with_current(|list| list.is_some())
+        && text_generation_route(providers, settings).is_some()
 }
 
 /// The background model this host runs now for git/PR text generation.
@@ -34,10 +36,34 @@ pub fn text_generation_route(
     settings: &SettingsStore,
 ) -> Option<ModelSelection> {
     let saved = settings.get().text_generation_model_selection;
-    let startable = |id: &str| providers.factory_for_start(id).is_ok();
-    match providers.current() {
-        Some(list) => resolve_text_generation_route(&saved, &list, startable),
-        None => startable(saved.instance_id.as_str()).then_some(saved),
+    // Asking whether an instance can start prepares its home folder, so only those the route depends
+    // on are asked. The resolver names them: every candidate for the default model, otherwise one
+    // after the other until one gives a route. They are asked with the list released (see
+    // [Providers::with_current]), and then the resolver runs again.
+    let ask_all = saved == goat2_contracts::default_text_generation_model_selection();
+    let mut asked: HashMap<String, bool> = HashMap::new();
+    loop {
+        let unknown = RefCell::new(Vec::new());
+        let can_start = |id: &str| {
+            asked.get(id).copied().unwrap_or_else(|| {
+                unknown.borrow_mut().push(id.to_owned());
+                false
+            })
+        };
+        let route = providers.with_current(|list| match list {
+            Some(list) => resolve_text_generation_route(&saved, list, can_start),
+            None => can_start(saved.instance_id.as_str()).then(|| saved.clone()),
+        });
+        let unknown = unknown.into_inner();
+        if unknown.is_empty() {
+            return route;
+        }
+        let next = if ask_all { unknown.len() } else { 1 };
+        for id in unknown.into_iter().take(next) {
+            asked
+                .entry(id)
+                .or_insert_with_key(|id| providers.factory_for_start(id).is_ok());
+        }
     }
 }
 

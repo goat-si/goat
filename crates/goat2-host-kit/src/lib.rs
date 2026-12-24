@@ -1,6 +1,7 @@
 //! GOAT 2 host kit: small leaf modules moved out of goat2-host (PART_HOT Wave 0a,
 //! `docs/structure/41_host_crates.md`). goat2-host re-exports each module at its old path.
 
+pub mod agent_listener;
 pub mod alias;
 // The appearance CSS and theme color sanitizer (Wave B, out of goat2-host-core).
 pub mod appearance_sanitizer;
@@ -17,6 +18,8 @@ pub mod build_info;
 pub mod cancel;
 pub mod channel_ssrf;
 pub mod chromium;
+// One shared computation per key for identical concurrent requests.
+pub mod coalesce;
 pub mod data_dir;
 pub mod delta_ota;
 pub mod durable_fs;
@@ -37,6 +40,7 @@ pub mod live_access;
 pub mod low_memory_watchdog;
 pub mod media_turn;
 pub mod net;
+pub mod output_spill;
 pub mod owner_log;
 pub mod remote_audit;
 // Moved to goat2-engine-api (layer 0) so engine drivers share it; re-exported at its old path.
@@ -72,6 +76,7 @@ pub mod stranded_queue;
 pub mod stream_retry_recovery;
 #[cfg(test)]
 mod stream_retry_recovery_tests;
+pub mod streamed_file;
 pub mod swap_exchange;
 pub mod thermal;
 pub mod title_messages;

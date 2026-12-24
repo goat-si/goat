@@ -8,6 +8,7 @@ public enum GoatNativeExtensionIdentity {
     public static let appBundleID = "si.goat.goat2.native"
     public static let widgetBundleID = "si.goat.goat2.native.widgets"
     public static let shareBundleID = "si.goat.goat2.native.share"
+    public static let notificationServiceBundleID = "si.goat.goat2.native.notifications"
     public static let watchBundleID = "si.goat.goat2.native.watchkitapp"
     public static let appGroupID = "group.si.goat.goat2.native"
     public static let urlScheme = "goat2-native"
@@ -21,12 +22,13 @@ public enum GoatNativeExtensionIdentity {
     /// Verifies every native extension bundle ID and App Group ID belongs strictly to
     /// `si.goat.goat2.native.*` and never touches legacy RN `si.goat.goat2.mobile`.
     public static func validateIsolation() -> Bool {
-        let allIDs = [appBundleID, widgetBundleID, shareBundleID, watchBundleID, appGroupID]
+        let allIDs = [appBundleID, widgetBundleID, shareBundleID, notificationServiceBundleID, watchBundleID, appGroupID]
         guard allIDs.allSatisfy({ !$0.contains(legacyRNNamespace) }) else {
             return false
         }
         guard widgetBundleID.hasPrefix(appBundleID + "."),
               shareBundleID.hasPrefix(appBundleID + "."),
+              notificationServiceBundleID.hasPrefix(appBundleID + "."),
               watchBundleID.hasPrefix(appBundleID + "."),
               appGroupID == "group.\(appBundleID)"
         else {
@@ -83,6 +85,45 @@ public struct SharedHandoffAttachment: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+/// How many shared files the share sheet left out, and why. `GoatShareViewController` writes it into the envelope.
+public struct ShareExtensionOmittedFiles: Codable, Equatable, Hashable, Sendable {
+    public var overCount: Int
+    public var overSize: Int
+    public var unreadable: Int
+
+    public init(overCount: Int = 0, overSize: Int = 0, unreadable: Int = 0) {
+        self.overCount = max(0, overCount)
+        self.overSize = max(0, overSize)
+        self.unreadable = max(0, unreadable)
+    }
+
+    public var isEmpty: Bool { overCount + overSize + unreadable <= 0 }
+
+    /// One sentence per reason.
+    public func notices(isKorean: Bool = GoatL10n.isKoreanLocale()) -> [String] {
+        let limit = ShareExtensionHandoffPayload.maxAttachments
+        let megabytes = ShareExtensionHandoffPayload.maxAttachmentBytes / (1024 * 1024)
+        func files(_ count: Int) -> String { count == 1 ? "1 file was" : "\(count) files were" }
+        var notices: [String] = []
+        if overCount > 0 {
+            notices.append(isKorean
+                ? "한 번에 \(limit)개까지만 공유할 수 있어 파일 \(overCount)개를 첨부하지 않았습니다."
+                : "\(files(overCount)) not attached. You can share up to \(limit) at a time.")
+        }
+        if overSize > 0 {
+            notices.append(isKorean
+                ? "\(megabytes) MB를 넘는 파일 \(overSize)개를 첨부하지 않았습니다."
+                : "\(files(overSize)) not attached because \(overSize == 1 ? "it is" : "they are") larger than \(megabytes) MB.")
+        }
+        if unreadable > 0 {
+            notices.append(isKorean
+                ? "읽을 수 없는 파일 \(unreadable)개를 첨부하지 않았습니다."
+                : "\(files(unreadable)) not attached because \(unreadable == 1 ? "it" : "they") could not be read.")
+        }
+        return notices
+    }
+}
+
 public struct ShareExtensionHandoffPayload: Codable, Equatable, Hashable, Sendable {
     public static let currentVersion = 1
     public static let maxBytes = 256 * 1024
@@ -97,6 +138,8 @@ public struct ShareExtensionHandoffPayload: Codable, Equatable, Hashable, Sendab
     public var urlString: String?
     public var attachments: [SharedHandoffAttachment]
     public var targetThreadID: String?
+    /// Missing in envelopes of builds before 24.
+    public var omitted: ShareExtensionOmittedFiles?
 
     public init(
         version: Int = ShareExtensionHandoffPayload.currentVersion,
@@ -105,7 +148,8 @@ public struct ShareExtensionHandoffPayload: Codable, Equatable, Hashable, Sendab
         text: String? = nil,
         urlString: String? = nil,
         attachments: [SharedHandoffAttachment] = [],
-        targetThreadID: String? = nil
+        targetThreadID: String? = nil,
+        omitted: ShareExtensionOmittedFiles? = nil
     ) {
         self.version = version
         self.id = id
@@ -114,6 +158,7 @@ public struct ShareExtensionHandoffPayload: Codable, Equatable, Hashable, Sendab
         self.urlString = urlString
         self.attachments = attachments
         self.targetThreadID = targetThreadID
+        self.omitted = omitted
     }
 
     public static func normalized(
@@ -122,7 +167,8 @@ public struct ShareExtensionHandoffPayload: Codable, Equatable, Hashable, Sendab
         text: String?,
         urlString: String?,
         attachments: [SharedHandoffAttachment],
-        targetThreadID: String? = nil
+        targetThreadID: String? = nil,
+        omitted: ShareExtensionOmittedFiles? = nil
     ) -> ShareExtensionHandoffPayload {
         let normalizedID = id.trimmingCharacters(in: .whitespacesAndNewlines)
         let safeText = normalizeText(text)
@@ -157,7 +203,8 @@ public struct ShareExtensionHandoffPayload: Codable, Equatable, Hashable, Sendab
             text: safeText,
             urlString: safeURL,
             attachments: safeAttachments,
-            targetThreadID: validThread
+            targetThreadID: validThread,
+            omitted: omitted.flatMap { $0.isEmpty ? nil : $0 }
         )
     }
 
@@ -189,7 +236,8 @@ public struct ShareExtensionHandoffPayload: Codable, Equatable, Hashable, Sendab
             text: decoded.text,
             urlString: decoded.urlString,
             attachments: decoded.attachments,
-            targetThreadID: decoded.targetThreadID
+            targetThreadID: decoded.targetThreadID,
+            omitted: decoded.omitted
         )
     }
 
@@ -327,7 +375,8 @@ public struct WidgetSharedActivitySnapshot: Codable, Equatable, Hashable, Sendab
     }
 
     public func isExpired(at now: Date) -> Bool {
-        now >= expiresAt
+        // Date <= and >= can be missing from the Foundation of an iOS 27.2 beta, and < is safe (TrunkDateComparisonTests).
+        !(now < expiresAt)
     }
 
     /// Returns the activity content with in-flight rows projected to `.stale` once expired.

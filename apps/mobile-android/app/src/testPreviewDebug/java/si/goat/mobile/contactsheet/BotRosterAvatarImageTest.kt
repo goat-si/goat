@@ -45,8 +45,11 @@ class BotRosterAvatarImageTest {
             is ViewGroup -> (0 until view.childCount).flatMap { owners(view.getChildAt(it)) }
             else -> emptyList()
         }
-        fun imageShown() = ui.rootViews().flatMap(::owners).flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false) }
-            .any { it.config.getOrNull(SemanticsProperties.TestTag) == "bot-avatar-image" }
+        fun imageShown() = ui.rootViews().flatMap(::owners).any { owner ->
+            owner.measureAndLayoutForTest()
+            owner.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false)
+                .any { it.config.getOrNull(SemanticsProperties.TestTag) == "bot-avatar-image" }
+        }
         var attempts = 0
         while (!imageShown() && attempts++ < 30) ui.settle(millis = 100)
         assertTrue("Roster image node was not rendered", imageShown())

@@ -16,14 +16,22 @@ public final class ThreadDetailViewModel {
     @ObservationIgnored public let resolveLinkedThread: (@MainActor @Sendable (_ threadID: String, _ currentEnvironmentID: String, _ currentThreadID: String) -> WorkspaceViewModel.LinkedThreadResolution)?
     @ObservationIgnored public let resolveDeliveryThread: (@MainActor @Sendable (_ threadID: String, _ machine: String?) -> ThreadDeliveryResolvedTarget?)?
     public let streamingTail = ThreadStreamingTailStore()
+    public let modelAvailability = ComposerModelAvailability()
     /// Folds, groups and rows the reader opened; lives as long as this thread screen (RN `ThreadFeed.tsx:226-232`).
     public let feedState = ThreadFeedState()
+    /// Every live refresh reads the newest page, so a running turn rests this long between two of them.
+    static let liveRefreshRestMs: UInt64 = 500
     /// Coalesces live thread notifications targeting this view model without cancelling in-flight refreshes.
-    @ObservationIgnored private let liveRefreshCoalescer = LiveRefreshCoalescer()
+    @ObservationIgnored private let liveRefreshCoalescer = LiveRefreshCoalescer(minIntervalMs: liveRefreshRestMs)
+    @ObservationIgnored private var lastOpenRequests: OpenRequests?
+    /// Where the messages came from and how the connection does (`ThreadDetailViewModel+Open.swift`).
+    public let opening = ThreadOpenStatus()
 
+    /// The stored draft. The editor shows `composerText`, where a picked reference reads as a mention.
     public var draftText: String = "" {
         didSet { persistDraft() }
     }
+    @ObservationIgnored var composerMentions = ComposerMentionText()
     public var sendErrorMessage: String?
     /// Each increase asks the thread screen to dismiss the keyboard (RN `collapseComposer`).
     public internal(set) var keyboardDismissRequests = 0
@@ -31,7 +39,10 @@ public final class ThreadDetailViewModel {
     public internal(set) var composerBlurRequests = 0
     public var isModelPickerPresented: Bool = false
     public var stagedAttachments: [ComposerAttachmentItem] = [] {
-        didSet { persistDraft() }
+        didSet {
+            persistDraft()
+            PhonePhotoThumbnails.shared.prepare(stagedAttachments)
+        }
     }
     public var inlineAskDrafts: [String: String] = [:]
     /// Drafts of the pending question cards: request id, then question id (RN parent drafts, kept while paging).
@@ -45,6 +56,7 @@ public final class ThreadDetailViewModel {
     public internal(set) var isStagingAttachments: Bool = false
     public internal(set) var isLoadingOlderHistory: Bool = false
     public internal(set) var olderHistoryError: String?
+    @ObservationIgnored var olderPages = ThreadOlderPagesState()
     public internal(set) var inFlightOutboxIDs: Set<String> = []
     public internal(set) var inFlightDecisionIDs: Set<String> = []
     /// Approval requests the host reported as no longer open (settled on another device or closed by the agent).
@@ -70,9 +82,14 @@ public final class ThreadDetailViewModel {
         didSet {
             cachedFeedDetail = nil
             syncOutboxAttachmentPins()
+            followWaitingMessages()
         }
     }
     @ObservationIgnored private var cachedFeedDetail: ThreadDetailSnapshot?
+    /// Changes when the small copies of waiting photos are ready.
+    var waitingPicturesRevision = 0 {
+        didSet { cachedFeedDetail = nil }
+    }
     @ObservationIgnored internal var perfLoadStateMutationCount: Int = 0
     /// Attachment ids the outbox entries read, pinned in the draft store so a draft save never prunes them.
     var outboxPinnedAttachmentIDs: Set<String> = []
@@ -82,6 +99,7 @@ public final class ThreadDetailViewModel {
     /// Counts detail requests (load, refresh, stop, resume) in the order they start.
     var snapshotRequestCounter: UInt64 = 0
     var feedUpdateGeneration: UInt64 = 0
+    @ObservationIgnored var heldFeedTitles: (key: String, index: CrossThreadTitleIndex)?
     /// The request number of the newest snapshot whose outbox was applied; older snapshots do not replace it.
     var lastAppliedOutboxRequest: UInt64 = 0
     private let fixedPreferences: ComposerPreferences?
@@ -156,6 +174,8 @@ public final class ThreadDetailViewModel {
     public var isCheckpointRevertSheetPresented: Bool = false
     var pendingOptimisticMessages: [ThreadMessageItem] = []
     var recentlyConfirmedMessages: [ThreadMessageItem] = []
+    /// What was sent from this screen, until the host's copies are shown.
+    @ObservationIgnored var sentMessages = ThreadSentMessages()
     /// Bounded local preview retention across server refreshes (including remote-forwarded sends
     /// whose host-minted `att_*` IDs differ from hub draft upload IDs, and 4+ Retina screenshots).
     @ObservationIgnored var sentAttachmentPreviewByID: [String: Data] = [:]
@@ -168,6 +188,8 @@ public final class ThreadDetailViewModel {
     var pendingStagingTasks: [Task<Void, Never>] = []
     var pendingCleanupTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored var lastAppliedDeltaRevision: UInt64 = 0
+    /// The item whose text was asked for again after a gap in its stream.
+    @ObservationIgnored var streamResync: (itemID: String, at: ContinuousClock.Instant)?
     @ObservationIgnored var lastAppliedZeroRevDeltaSignature: (itemID: String?, offsetUTF16: UInt64?, text: String, isFinal: Bool)?
     var activeDeltaItemID: String?
     private final class SessionOpenedFlag: @unchecked Sendable {
@@ -226,8 +248,9 @@ public final class ThreadDetailViewModel {
         self.biometricAuthorizer = biometricAuthorizer
         self.resolveLinkedThread = resolveLinkedThread
         self.resolveDeliveryThread = resolveDeliveryThread
-        restoreDraft()
+        // Listening first: the saved drafts load in the background and can arrive between the two.
         observeDraftStoreErrors()
+        restoreDraft()
     }
 
     deinit {
@@ -262,8 +285,9 @@ public final class ThreadDetailViewModel {
     public var feedDetail: ThreadDetailSnapshot? {
         guard case .loaded(let detail) = loadState else { return nil }
         if outboxEntries.isEmpty { return detail }
+        _ = waitingPicturesRevision
         if let cachedFeedDetail { return cachedFeedDetail }
-        let built = ThreadQueuedMessages.feedDetail(detail, outbox: outboxEntries)
+        let built = ThreadQueuedMessages.feedDetail(detail, outbox: outboxEntries, sent: sentMessages)
         cachedFeedDetail = built
         return built
     }
@@ -312,6 +336,7 @@ public final class ThreadDetailViewModel {
     /// Loads omitted intermediate items for a deferred folded turn (`foldedTurns` `fromSeq..=toSeq`) via `read_page`.
     @discardableResult
     public func loadDeferredTurnWork(runID: String) async -> Bool {
+        _ = await opening.filling?.value
         guard !isLoadingOlderHistory,
               case .loaded(let current) = loadState,
               let paginator = ThreadHistoryPaginationClientResolver.resolve(client) else {
@@ -337,43 +362,7 @@ public final class ThreadDetailViewModel {
         } catch {
             guard explicitGen == explicitLoadGeneration else { return false }
             if Self.isCancellation(error) { return false }
-            olderHistoryError = error.localizedDescription
-            return false
-        }
-    }
-
-    /// Loads the next older page of log lines (`read_page` with `before: oldestHistorySeq`) and prepends
-    /// them into `loadState` without resetting `feedState.disclosure`. Returns `true` when older lines loaded.
-    @discardableResult
-    public func loadOlderHistory(limit: Int = ThreadHistoryPageMerger.defaultPageLimit) async -> Bool {
-        guard !isLoadingOlderHistory else { return false }
-        guard case .loaded(let current) = loadState,
-              current.hasMoreHistory,
-              let beforeSeq = current.oldestHistorySeq,
-              beforeSeq > 1,
-              let paginator = ThreadHistoryPaginationClientResolver.resolve(client) else {
-            return false
-        }
-        isLoadingOlderHistory = true
-        olderHistoryError = nil
-        let explicitGen = explicitLoadGeneration
-        let requested = beginSnapshotRequest()
-        defer { isLoadingOlderHistory = false }
-        do {
-            let page = try await paginator.loadOlderThreadHistory(
-                threadID: threadID,
-                machineID: machineID ?? current.summary.machineID,
-                beforeSeq: beforeSeq,
-                limit: limit
-            )
-            guard explicitGen == explicitLoadGeneration else { return false }
-            silentRefreshGeneration &+= 1
-            applyLoadedDetail(page.detail, requestedAt: requested)
-            return page.loadedLineCount > 0
-        } catch {
-            guard explicitGen == explicitLoadGeneration else { return false }
-            if Self.isCancellation(error) { return false }
-            olderHistoryError = error.localizedDescription
+            olderHistoryError = olderHistoryMessage(error)
             return false
         }
     }
@@ -383,14 +372,18 @@ public final class ThreadDetailViewModel {
     }
 
     public var canSendDraft: Bool {
-        isDetailLoaded
+        (isDetailLoaded || sendsBeforeLoading)
+            && opensForSending
             && !awaitingQuestionAnswer
-            && (!draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !stagedAttachments.isEmpty)
+            && !hidesOpenRequest
+            && (!draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !composerAttachments.isEmpty || !composerSecretChips.isEmpty)
+            && !isSelectedModelUnavailable
             && !isSending
             && !isStagingAttachments
     }
 
-    public func load() async {
+    /// Shows what this device saved, then the newest page. `onFirstContent` runs once, when messages first appear.
+    public func load(onFirstContent: (@MainActor () -> Void)? = nil) async {
         let nowMs = UInt64(max(0, (Date().timeIntervalSince1970 * 1000.0).rounded()))
         if sessionOpenedFlag.claimOpen() {
             _ = try? threadSessionBridge.openThreadSession(
@@ -404,23 +397,53 @@ public final class ThreadDetailViewModel {
         )
         explicitLoadGeneration &+= 1
         silentRefreshGeneration &+= 1
-        let gen = explicitLoadGeneration
-        let shown = loadState
-        loadState = .loading
+        let gen = explicitLoadGeneration, started = ContinuousClock.now
+        let shown = loadState, hadMessages = isDetailLoaded
+        if !hadMessages { loadState = .loading }
+        let hold = opening.beginHold(), request = opening.beginRequest(announcesSync: true)
+        defer { opening.endRequest(request) }
+        // Before anything waits: the screen's other feeds ask for the same subscription right away.
+        var release = (opening.client ?? Self.readyLiveClient(client))?.holdSubscription(threadID: threadID, machineID: machineID)
+        defer { release?() }
         let requested = beginSnapshotRequest()
+        var cachedPaint: Duration?
+        func log(_ outcome: String, firstPage: Duration? = nil) {
+            opening.client?.logThreadOpen(
+                threadID: threadID, machineID: machineID, cachedPaint: cachedPaint, firstPage: firstPage, outcome: outcome
+            )
+        }
         do {
-            let detail = try await client.loadThreadDetail(threadID: threadID, machineID: machineID)
-            guard gen == explicitLoadGeneration else { return }
-            applyLoadedDetail(detail, requestedAt: requested)
+            try await resolveOpenClient()
+            if release == nil { release = opening.client?.holdSubscription(threadID: threadID, machineID: machineID) }
+            if !hadMessages, let saved = try? await opening.client?.savedThread(threadID: threadID, machineID: machineID),
+               gen == explicitLoadGeneration {
+                show(saved, requestedAt: requested)
+                cachedPaint = ContinuousClock.now - started
+                onFirstContent?()
+            }
+            // Without messages on screen the short page shows at once and the window behind it fills afterwards.
+            let page = try await readOpenPage(over: hadMessages ? heldMessages : .nothing)
+            guard gen == explicitLoadGeneration else {
+                _ = opening.endHold(hold)
+                return
+            }
+            show(page, requestedAt: requested)
+            if !hadMessages, cachedPaint == nil { onFirstContent?() }
+            settleOpening(hold, page: page)
+            log(page.isFromHost ? "live" : "offline", firstPage: page.isFromHost ? ContinuousClock.now - started : nil)
         } catch {
+            let refreshWaits = opening.endHold(hold) == true
             guard gen == explicitLoadGeneration else { return }
             // A cancelled request (a newer load, the stream, the view going away) is not a failure.
             if Self.isCancellation(error) {
                 // Back to what was shown; a first load that was cancelled returns to idle, so the next appear loads.
-                if case .loading = shown { loadState = .idle } else { loadState = shown }
+                if !isDetailLoaded { if case .loading = shown { loadState = .idle } else { loadState = shown } }
                 return
             }
-            loadState = .failed(error.localizedDescription)
+            noteOpenFailure(error)
+            log("failed")
+            // The socket went away under the request and may be back already.
+            if refreshWaits, opening.failure?.kind == .offline { requestLiveRefresh(debounceMs: 150) }
         }
     }
 
@@ -429,39 +452,70 @@ public final class ThreadDetailViewModel {
     /// `afterSave` false is a plain refresh (a host update, a return to the screen): nothing was saved, and RN shows a
     /// loaded thread whatever its resync reports (`threadContentPresentation.ts:23-25`), so a failure is only logged.
     public func refreshSilently(afterSave: Bool = true) async {
+        await refreshInPlace(afterSave: afterSave, isAsked: false)
+    }
+
+    /// `isAsked`: the person waits for this refresh (a pull, Retry, a return to the screen), so it says when it takes long.
+    func refreshInPlace(afterSave: Bool, isAsked: Bool) async {
+        // The first page is still on its way and will bring what this refresh would.
+        if !afterSave, opening.isFirstPagePending {
+            opening.heldRefresh = true
+            return
+        }
+        if !afterSave, !isAsked, case .failed = loadState, !retriesFailedLoad { return }
         silentRefreshGeneration &+= 1
         let explicitGen = explicitLoadGeneration
         let silentGen = silentRefreshGeneration
         let requested = beginSnapshotRequest()
+        let request = opening.beginRequest(announcesSync: isAsked)
+        defer { opening.endRequest(request) }
         do {
-            let detail = try await client.loadThreadDetail(threadID: threadID, machineID: machineID)
+            let page = try await readOpenPage(over: heldMessages)
             guard explicitGen == explicitLoadGeneration, silentGen == silentRefreshGeneration else { return }
-            applyLoadedDetail(detail, requestedAt: requested)
+            show(page, requestedAt: requested)
         } catch {
             guard explicitGen == explicitLoadGeneration, silentGen == silentRefreshGeneration else { return }
             // A cancelled refresh is replaced by whatever cancelled it; it is never shown (L9 live run).
             if Self.isCancellation(error) { return }
-            if case .loaded = loadState {
-                if afterSave {
-                    sendErrorMessage = "Saved, but failed to refresh thread: \(error.localizedDescription)"
-                } else {
-                    GoatCoreLog.info("Thread refresh failed; the loaded thread stays: \(error.localizedDescription)")
-                }
-            } else {
-                loadState = .failed(error.localizedDescription)
+            // The row above the composer names a failed refresh; a client without one says it here.
+            if afterSave, isDetailLoaded, opening.client == nil {
+                sendErrorMessage = "Saved, but failed to refresh thread: \(error.localizedDescription)"
             }
+            noteOpenFailure(error)
         }
     }
 
-    /// Schedules a coalesced silent refresh when live thread events arrive for this thread.
-    public func requestLiveRefresh(debounceMs: UInt64 = 100) {
-        liveRefreshCoalescer.schedule(debounceMs: debounceMs) { [weak self] in
+    /// Schedules a coalesced silent refresh of this thread. The events of a running turn are not `urgent` and share the
+    /// pass after the rest. Everything else (a finished reply, the outbox, a connection that came back, an approval or a
+    /// question) is read at once.
+    public func requestLiveRefresh(debounceMs: UInt64 = 100, urgent: Bool = true) {
+        // One page reads everything that arrives while the thread opens, so its events wait for one refresh together.
+        if opening.isHolding {
+            opening.heldRefresh = true
+            return
+        }
+        liveRefreshCoalescer.schedule(debounceMs: debounceMs, urgent: urgent) { [weak self] in
             await self?.refreshSilently(afterSave: false)
         }
     }
 
+    private struct OpenRequests: Equatable {
+        var asks = 0, needsInput = false, needsDecision = false
+    }
+
+    /// True when the thread's card began or stopped waiting for an answer since the last live event.
+    private func openRequestsChanged() -> Bool {
+        guard let live = Self.readyLiveClient(client),
+              let target = try? live.resolveReadPageTarget(threadID: threadID, machineID: machineID),
+              let card = live.frames.threadList.lifecycleRecord(forScopedID: target.cacheScopedID) else { return false }
+        let now = OpenRequests(asks: card.openAsks, needsInput: card.needsInput, needsDecision: card.hasOpenApprovalOrOtherRequest)
+        defer { lastOpenRequests = now }
+        return now != lastOpenRequests ?? OpenRequests()
+    }
+
     /// Awaits any scheduled live refresh (used by deterministic tests).
     public func waitForLiveRefreshIdle() async {
+        await opening.settling?.value
         await liveRefreshCoalescer.waitForIdle()
     }
 
@@ -492,6 +546,11 @@ public final class ThreadDetailViewModel {
     /// (or exact `(itemID, offsetUTF16, text, isFinal)` tuple when `revision == 0`) so multiple
     /// observers (`GoatAppRootView` + `ThreadScreenFocusEffects`) never double-append.
     public func handleLiveThreadNotification(_ userInfo: [AnyHashable: Any]?) {
+        if case .failed = loadState, opening.client != nil, matchesLiveThreadNotification(userInfo) {
+            opening.heardSinceFailure = true
+            requestLiveRefresh(debounceMs: 250, urgent: false)
+            return
+        }
         guard isDetailLoaded, matchesLiveThreadNotification(userInfo) else { return }
         if let deltaText = userInfo?["deltaText"] as? String,
            let deltaIsFinal = userInfo?["deltaIsFinal"] as? Bool
@@ -526,18 +585,9 @@ public final class ThreadDetailViewModel {
                 )
             }
             if !deltaText.isEmpty {
-                let nowMs = UInt64(max(0, (Date().timeIntervalSince1970 * 1000.0).rounded()))
-                _ = try? threadSessionBridge.enqueueSessionDelta(
-                    environmentID: sessionEnvironmentKey,
-                    threadID: sessionRawThreadID,
-                    delta: deltaText,
-                    nowMs: nowMs
-                )
                 applyStreamingDelta(deltaText, offsetUTF16: offsetUTF16, itemID: normalizedItemID)
             }
             if deltaIsFinal {
-                let nowMs = UInt64(max(0, (Date().timeIntervalSince1970 * 1000.0).rounded()))
-                _ = try? threadSessionBridge.flushDueSessionDeltas(nowMs: nowMs)
                 finalizeStreamingTail()
                 lastAppliedDeltaRevision = 0
                 lastAppliedZeroRevDeltaSignature = nil
@@ -545,7 +595,8 @@ public final class ThreadDetailViewModel {
             }
             return
         }
-        requestLiveRefresh(debounceMs: 100)
+        applyTurnControl()
+        requestLiveRefresh(debounceMs: 100, urgent: openRequestsChanged())
     }
 
     /// Handles a `.goatPendingOutboxDidChange` notification when the Rust outbox drains, retries,
@@ -618,7 +669,8 @@ public final class ThreadDetailViewModel {
                 if let remoteNode = myRemote?.nodeID {
                     validEnvs.insert(remoteNode)
                 }
-                if !validEnvs.contains(notifEnv) {
+                let paired = info["pairedEnvironmentId"] as? String
+                if !validEnvs.contains(notifEnv), !(paired.map(validEnvs.contains) ?? false) {
                     return false
                 }
             }

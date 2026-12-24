@@ -1,4 +1,4 @@
-//! Exhaustive compile-time router over ALL 85 `goat2_contracts::subscribe::HostFrame` variants.
+//! Exhaustive compile-time router over ALL 87 `goat2_contracts::subscribe::HostFrame` variants.
 //!
 //! Structural invariant: `route_host_frame` matches every variant of
 //! [`goat2_contracts::subscribe::HostFrame`] with **zero** wildcard catch-alls (`_ =>`). Adding a
@@ -14,8 +14,18 @@ fn sat_u32(len: usize) -> u32 {
     u32::try_from(len).unwrap_or(u32::MAX)
 }
 
+/// The contract reads a missing `tabsComplete` as false. This tells the two apart.
+fn stated_tabs_complete(raw_json: &str) -> Option<bool> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Marker {
+        tabs_complete: Option<bool>,
+    }
+    serde_json::from_str::<Marker>(raw_json).ok()?.tabs_complete
+}
+
 /// Decode a raw UTF-8 JSON frame into [`goat2_contracts::subscribe::HostFrame`] and route it
-/// through the exhaustive 85-variant matcher.
+/// through the exhaustive 87-variant matcher.
 pub fn parse_and_route_host_frame(
     raw_json: &str,
 ) -> Result<NormalizedHostFrame, HostFrameParseError> {
@@ -299,12 +309,18 @@ pub fn route_host_frame(frame: &HostFrame, raw_json: &str) -> NormalizedHostFram
             sub_id,
             thread_id,
             owner_epoch,
+            tabs_complete,
         } => {
             let mut out =
                 NormalizedHostFrame::base(HostFrameRouteKind::BrowserTabOwnersCaughtUp, raw_json)
                     .with_sub_id(sub_id);
             out.thread_id = Some(thread_id.as_str().to_owned());
             out.epoch = owner_epoch.clone();
+            out.tabs_complete = if *tabs_complete {
+                Some(true)
+            } else {
+                stated_tabs_complete(raw_json)
+            };
             out
         }
         HostFrame::AgentCursor {
@@ -390,6 +406,7 @@ pub fn route_host_frame(frame: &HostFrame, raw_json: &str) -> NormalizedHostFram
             lines,
             has_more,
             next_before_seq,
+            ..
         } => {
             let mut out = NormalizedHostFrame::base(HostFrameRouteKind::HistoryBackfill, raw_json)
                 .with_req_id(req_id)
@@ -509,6 +526,14 @@ pub fn route_host_frame(frame: &HostFrame, raw_json: &str) -> NormalizedHostFram
             NormalizedHostFrame::base(HostFrameRouteKind::PhoneInviteEnded, raw_json)
                 .with_sub_id(sub_id)
         }
+        HostFrame::MachineCheckCode { sub_id, .. } => {
+            NormalizedHostFrame::base(HostFrameRouteKind::MachineCheckCode, raw_json)
+                .with_sub_id(sub_id)
+        }
+        HostFrame::MachineCheckEnded { sub_id, .. } => {
+            NormalizedHostFrame::base(HostFrameRouteKind::MachineCheckEnded, raw_json)
+                .with_sub_id(sub_id)
+        }
         HostFrame::NotificationDismissed {
             sequence,
             thread_id,
@@ -533,6 +558,9 @@ pub fn route_host_frame(frame: &HostFrame, raw_json: &str) -> NormalizedHostFram
             out.thread_id = Some(thread_id.as_str().to_owned());
             out.bot_id = bot_id.clone();
             out
+        }
+        HostFrame::PushSealKey { req_id, .. } => {
+            NormalizedHostFrame::base(HostFrameRouteKind::PushSealKey, raw_json).with_req_id(req_id)
         }
         HostFrame::VcsCommits {
             machine,
@@ -628,6 +656,9 @@ pub fn route_host_frame(frame: &HostFrame, raw_json: &str) -> NormalizedHostFram
             out
         }
         HostFrame::Ping { at: _ } => NormalizedHostFrame::base(HostFrameRouteKind::Ping, raw_json),
+        HostFrame::ClientPong { .. } => {
+            NormalizedHostFrame::base(HostFrameRouteKind::ClientPong, raw_json)
+        }
         HostFrame::CommandResult {
             req_id, ok, error, ..
         } => {

@@ -62,6 +62,7 @@ import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.designsystem.components.GoatSearchField
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.adaptive.LocalAdaptiveWorkspace
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /**
  * Route entry for `GoatRoute.PullRequests` (RN `Stack.tsx:713-717`,
@@ -100,6 +101,7 @@ fun PullRequestsScreen(
     selectedPullRequestKey: String? = null,
     externalHolder: PullRequestListStateHolder? = null,
 ) {
+    val tr = appCopy()
     val navigator = LocalGoatNavigator.current
     val context = LocalContext.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -303,7 +305,7 @@ fun PullRequestsScreen(
                 ) {
                     GoatSearchField(
                         query = uiState.typedQuery,
-                        placeholder = "Search pull requests",
+                        placeholder = tr("Search pull requests"),
                         onQueryChange = holder::updateQuery,
                     )
                 }
@@ -430,7 +432,7 @@ fun PullRequestsScreen(
 
     nameDialogTarget?.let { dialog ->
         PullRequestSavedViewNameDialog(
-            title = if (dialog.editing != null) "Rename PR view" else "Save PR view",
+            title = if (dialog.editing != null) tr("Rename PR view") else tr("Save PR view"),
             initialValue = dialog.initialValue,
             onDismiss = { nameDialogTarget = null },
             onConfirm = { entered ->
@@ -448,14 +450,14 @@ fun PullRequestsScreen(
     }
 
     validationErrorMessage?.let { message ->
-        PullRequestAlertDialog("Could not save view", message) { validationErrorMessage = null }
+        PullRequestAlertDialog(tr("Could not save view"), message) { validationErrorMessage = null }
     }
 
     if (confirmClearUnreadable) {
         PullRequestConfirmDialog(
-            title = "Clear saved views?",
-            message = "This removes the unreadable saved views.",
-            confirmText = "Clear saved views",
+            title = tr("Clear saved views?"),
+            message = tr("This removes the unreadable saved views."),
+            confirmText = tr("Clear saved views"),
             destructive = true,
             onDismiss = { confirmClearUnreadable = false },
             onConfirm = {
@@ -467,7 +469,7 @@ fun PullRequestsScreen(
 
     pendingRowAction?.let { pending ->
         PullRequestConfirmDialog(
-            title = "${pending.label}?",
+            title = tr(pending.label) + "?",
             message = "#${pending.item.entry.number} · ${pending.item.entry.title}",
             confirmText = pending.label,
             destructive = pending.action == PullRequestAction.CLOSE,

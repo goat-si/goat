@@ -1,0 +1,9 @@
+{
+  "providers.limit.noAccount": "Kein anderes Konto verfügbar",
+  "providers.limit.noAccountHint": "Deine anderen Konten sind am Limit, pausiert, abgemeldet oder bieten dieses Modell nicht an.",
+  "providers.limit.otherProvider": "Anderes Modell wählen",
+  "providers.limit.paidApi": "Mit kostenpflichtiger API fortfahren",
+  "providers.limit.resetCredit": "Limit-Reset verwenden",
+  "providers.limit.useAccount": "{account} in diesem Thread verwenden",
+  "providers.limit.wait": "Auf den Reset warten"
+}

@@ -23,6 +23,8 @@ struct WorkspaceTruth {
     mcp_tools: BTreeSet<String>,
     /// Methods exposed on each surface object in `crates/goat2-screen-cell/src/prelude.js`.
     prelude_methods: BTreeMap<String, BTreeSet<String>>,
+    /// Keys `screen.phone({ ... })` accepts.
+    phone_query_keys: BTreeSet<String>,
 }
 
 fn workspace_root() -> PathBuf {
@@ -292,6 +294,13 @@ fn extract_mcp_catalog_tools(root: &Path, out: &mut BTreeSet<String>) {
                         out.insert(s.to_owned());
                     }
                 }
+                let aliases = obj.get("aliases").and_then(|v| v.as_array());
+                out.extend(
+                    aliases
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|alias| alias.as_str().map(str::to_owned)),
+                );
             }
         }
     }
@@ -479,6 +488,20 @@ fn extract_prelude_methods(root: &Path) -> BTreeMap<String, BTreeSet<String>> {
     methods
 }
 
+/// Extracts the keys of the `__only('phone query', raw, [...])` check in `prelude.js`.
+fn extract_phone_query_keys(root: &Path) -> BTreeSet<String> {
+    let src = fs::read_to_string(root.join("crates/goat2-screen-cell/src/prelude.js"))
+        .expect("read crates/goat2-screen-cell/src/prelude.js");
+    src.split_once("__only('phone query', raw, [")
+        .and_then(|(_, rest)| rest.split_once(']'))
+        .map(|(keys, _)| {
+            keys.split(',')
+                .map(|key| key.trim().trim_matches('\'').to_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn load_workspace_truth() -> WorkspaceTruth {
     let root = workspace_root();
     let mut truth = WorkspaceTruth::default();
@@ -521,6 +544,7 @@ fn load_workspace_truth() -> WorkspaceTruth {
 
     extract_mcp_catalog_tools(&root, &mut truth.mcp_tools);
     truth.prelude_methods = extract_prelude_methods(&root);
+    truth.phone_query_keys = extract_phone_query_keys(&root);
     truth
 }
 
@@ -587,6 +611,8 @@ fn is_non_code_prose_snake_token(token: &str) -> bool {
             | "z_index"
             | "on_current_space"
             | "window_count"
+            // Detail token of the pinned external computer-use driver, not of a source in this repository
+            | "dictation_active"
     )
 }
 
@@ -671,6 +697,17 @@ fn verify_skill_claims(
         // Strip single-line `//` comments inside JS cheat-sheet blocks before scanning calls.
         for raw_line in snippet.lines() {
             let line = strip_line_comment_preserving_strings(raw_line);
+            for call in line.split("screen.phone({").skip(1) {
+                let query = call.split('}').next().unwrap_or_default();
+                for field in query.split(',') {
+                    let key = field.split([':', '?']).next().unwrap_or_default().trim();
+                    if !key.is_empty() && !truth.phone_query_keys.contains(key) {
+                        failures.push(format!(
+                            "{skill_label}: screen.phone() does not take `{key}`"
+                        ));
+                    }
+                }
+            }
             for (surface, prefix) in [
                 ("screen.cursor", "screen.cursor."),
                 ("screen", "screen."),
@@ -832,6 +869,33 @@ fn phone_use_skill_claims_match_production_codebase() {
 }
 
 #[test]
+fn screen_guides_and_every_reference_match_the_production_codebase() {
+    let truth = load_workspace_truth();
+    assert!(truth.phone_query_keys.contains("host"));
+    let browser = browser_skill_md(|_| true);
+    let mut documents = vec![
+        ("screen-code/SKILL.md", SCREEN_CODE_SKILL_MD),
+        ("browser/SKILL.md", browser.as_str()),
+        ("references/errors.md", SCREEN_ERRORS_REFERENCE_MD),
+        ("references/workflows.md", SCREEN_WORKFLOWS_REFERENCE_MD),
+        ("references/sites.md", BROWSER_SITES_REFERENCE_MD),
+        ("references/apps.md", COMPUTER_USE_APPS_REFERENCE_MD),
+        ("references/phone.md", PHONE_USE_REFERENCE_MD),
+    ];
+    documents.extend(CUA_PLAYBOOK_FILES.iter().copied());
+    let failures: Vec<String> = documents
+        .into_iter()
+        .filter_map(|(label, text)| verify_skill_claims(label, text, &truth).err())
+        .flatten()
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "screen guide or reference claim drift detected:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
 fn skill_claim_drift_gate_rejects_drifted_codes_tools_and_methods() {
     let truth = load_workspace_truth();
     let drifted_doc = r#"
@@ -843,6 +907,7 @@ name: synthetic-drift
 ```js
 await app.nonexistentDesktopMethod();
 await phone.phantomPhoneGesture();
+await screen.phone({ deviceId, phantomKey: 2 });
 await screen.bogusSurface();
 ```
 "#;
@@ -856,6 +921,7 @@ await screen.bogusSurface();
         "goat_nonexistent_tool",
         "app.nonexistentDesktopMethod()",
         "phone.phantomPhoneGesture()",
+        "screen.phone() does not take `phantomKey`",
         "screen.bogusSurface()",
     ] {
         assert!(

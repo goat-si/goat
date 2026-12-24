@@ -15,17 +15,17 @@ public enum UsageRange: String, Sendable, Equatable, Hashable, CaseIterable, Ide
         case .oneDay: return "1D"
         case .sevenDays: return "7D"
         case .thirtyDays: return "30D"
-        case .all: return "All"
+        case .all: return GoatL10n.sourceText("All")
         }
     }
 
     /// `UsageRouteScreen.tsx:351-356` accessibility labels.
     public var accessibilityLabel: String {
         switch self {
-        case .oneDay: return "Today, by hour"
-        case .sevenDays: return "Past 7 days"
-        case .thirtyDays: return "Past 30 days"
-        case .all: return "All time"
+        case .oneDay: return GoatL10n.sourceText("Today, by hour")
+        case .sevenDays: return GoatL10n.sourceText("Past 7 days")
+        case .thirtyDays: return GoatL10n.sourceText("Past 30 days")
+        case .all: return GoatL10n.sourceText("All time")
         }
     }
 }
@@ -40,8 +40,8 @@ public enum UsageChartMetric: String, Sendable, Equatable, Hashable, CaseIterabl
     /// `UsageRouteScreen.tsx:358-361`.
     public var label: String {
         switch self {
-        case .tokens: return "Tokens"
-        case .cost: return "Cost"
+        case .tokens: return GoatL10n.sourceText("Tokens")
+        case .cost: return GoatL10n.sourceText("Cost")
         }
     }
 }
@@ -57,9 +57,9 @@ public enum UsageChartKind: String, Sendable, Equatable, Hashable, CaseIterable,
     /// `UsageRouteScreen.tsx:316-320`.
     public var label: String {
         switch self {
-        case .heatmap: return "Heatmap"
-        case .line: return "Line"
-        case .bar: return "Bar"
+        case .heatmap: return GoatL10n.sourceText("Heatmap")
+        case .line: return GoatL10n.sourceText("Line")
+        case .bar: return GoatL10n.sourceText("Bar")
         }
     }
 

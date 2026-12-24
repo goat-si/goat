@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Terminal: new terminal picker, reconnect buffer, read-only phones -->
+    <string name="b22_terminal_new">Novo terminal</string>
+    <string name="b22_terminal_search_machines">Buscar máquinas</string>
+    <string name="b22_terminal_recent">Recentes</string>
+    <string name="b22_terminal_machine">Máquina</string>
+    <string name="b22_terminal_all_machines">Todas as máquinas</string>
+    <string name="b22_terminal_no_match">Nenhuma máquina corresponde a “%1$s”.</string>
+    <string name="b22_terminal_machine_a11y">%1$s, %2$s</string>
+    <string name="b22_terminal_online">On-line</string>
+    <string name="b22_terminal_offline">Off-line</string>
+    <string name="b22_terminal_no_access">Sem acesso ao terminal</string>
+    <string name="b22_terminal_start_thread_first">Primeiro inicie uma conversa nesta máquina</string>
+    <string name="b22_terminal_folder_on">Pasta em %1$s</string>
+    <string name="b22_terminal_folder_path">Caminho da pasta</string>
+    <string name="b22_terminal_folder_hint">Ou digite uma pasta, ex.: ~/code/app</string>
+    <string name="b22_terminal_summary">%1$s · %2$s</string>
+    <string name="b22_terminal_open">Abrir terminal</string>
+    <string name="b22_terminal_opening">Abrindo terminal…</string>
+    <string name="b22_terminal_block_no_machines">Pareie uma máquina para abrir terminais nela.</string>
+    <string name="b22_terminal_block_none_online">Nenhuma máquina está on-line.</string>
+    <string name="b22_terminal_block_offline">%1$s está off-line.</string>
+    <string name="b22_terminal_block_no_access">Este telefone não pode usar terminais em %1$s.</string>
+    <string name="b22_terminal_block_needs_thread">Ainda não há pastas em %1$s. Primeiro inicie uma conversa lá.</string>
+    <string name="b22_terminal_block_bad_folder">Digite o caminho completo da pasta, começando com / ou ~.</string>
+    <string name="b22_terminal_reconnecting_queued">Reconectando… (%1$d na fila)</string>
+    <string name="b22_terminal_queue_full">Há entrada demais esperando a reconexão. A última não foi mantida.</string>
+    <string name="b22_terminal_read_only">Somente leitura. Este telefone não pode digitar nos terminais desta máquina.</string>
+    <string name="b22_terminal_no_read_title">Sem acesso ao terminal</string>
+    <string name="b22_terminal_no_read_detail">Este telefone foi pareado sem permissão para ver os terminais desta máquina.</string>
+    <string name="b22_terminal_queue_dropped">Este pode ser um shell novo, então o que você digitou durante a reconexão não foi enviado.</string>
+    <string name="b22_terminal_open_failed">Não foi possível abrir o terminal. Tente de novo.</string>
+</resources>

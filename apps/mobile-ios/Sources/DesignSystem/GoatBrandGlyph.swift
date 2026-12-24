@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// Custom vector GOAT head glyph translated directly from `GOAT_BOT_HEAD_PATH` (`viewBox 2 2 20 20`)
+/// The head the app drew before the shared face engine. Only a Mac without the engine still draws it (`BotFaceStill`).
+/// Translated directly from `GOAT_BOT_HEAD_PATH` (`viewBox 2 2 20 20`)
 /// in `packages/goat2-client/src/shared/botFaceHead.ts:43-51`.
 ///
 /// Renders cleanly at tab-bar (`20-24pt`) and roster scales in theme-relative ink (zero emoji).
@@ -62,7 +63,7 @@ public struct GoatGlyphShape: Shape {
     }
 }
 
-/// Renders the flat GOAT head mark with cut-out eyes in `eyeColor`.
+/// GOAT's head at rest in one flat colour, for tabs that tint their glyph.
 public struct GoatBotGlyphView: View {
     public let size: CGFloat
     public let inkColor: Color
@@ -75,18 +76,11 @@ public struct GoatBotGlyphView: View {
     }
 
     public var body: some View {
+        let still = BotFaceStill.of(.goat, .idle)
+        let toView = CGAffineTransform(scaleX: size / 20, y: size / 20).translatedBy(x: -2, y: -2)
         ZStack {
-            GoatGlyphShape()
-                .fill(inkColor)
-            HStack(spacing: size * 0.14) {
-                Capsule()
-                    .fill(eyeColor)
-                    .frame(width: max(1.5, size * 0.1), height: max(3.0, size * 0.2))
-                Capsule()
-                    .fill(eyeColor)
-                    .frame(width: max(1.5, size * 0.1), height: max(3.0, size * 0.2))
-            }
-            .offset(y: size * 0.08)
+            Path(still.outline).applying(toView).fill(inkColor)
+            Path(still.eyes).applying(toView).fill(eyeColor)
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)

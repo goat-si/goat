@@ -8,7 +8,11 @@ struct FirstDelivery {
 
 #[async_trait]
 impl UnifiedChannelInboundSink for FirstDelivery {
-    async fn deliver_inbound(&self, msg: UnifiedInboundMessage) -> Result<ThreadId, String> {
+    async fn deliver_inbound(
+        &self,
+        msg: UnifiedInboundMessage,
+        accepted: OnAccepted<'_>,
+    ) -> Result<ThreadId, String> {
         // The host captures channel routes inside delivery, before dedup commits.
         let route = self
             .telegram
@@ -20,7 +24,7 @@ impl UnifiedChannelInboundSink for FirstDelivery {
             Some(&msg.suggested_thread_id),
             "first message must be included in the Hub seal"
         );
-        self.accepted.deliver_inbound(msg).await
+        self.accepted.deliver_inbound(msg, accepted).await
     }
 }
 

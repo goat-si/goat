@@ -1,10 +1,12 @@
+import "../i18n/groups/providers.ts";
 import { localizeHostError } from "../i18n/hostErrors";
 // Floating composer trigger popover (@ / # / $ / /, W5-S2 + Web-S3).
 // Portaled into the [data-v1][data-v1-portal] root (matching v1-lift.py portal convention) and anchored
 // cleanly above [data-chat-composer-form="true"].
 // Adapted from GOAT v1 apps/web/src/components/chat/ComposerCommandMenu.tsx (@916b5ccc1b2, MIT; docs/PROVENANCE.md).
-import { memo, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { memo, useId, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
+import { useWindowListener } from "../hooks/useGlobalListener.ts";
 import {
   BrowserUseIcon,
   ComputerUseIcon,
@@ -22,6 +24,7 @@ import {
   GitPullRequestArrowIcon,
   InfoIcon,
   LayersIcon,
+  LockIcon,
   MessagesSquareIcon,
   PackageIcon,
   RotateCcwIcon,
@@ -33,6 +36,7 @@ import {
   UserRoundIcon,
   type IconComponent,
 } from "../components/solar";
+import { StillBotFace } from "../face/BotFaceV1.tsx";
 import { Badge } from "../components/ui/badge";
 import { Spinner } from "../components/ui/spinner";
 import { cn } from "../lib/utils";
@@ -119,7 +123,7 @@ function localizedGroupLabel(category: string, t: ReturnType<typeof useWebT>): s
     "Global & Workspace": "composer.groupGlobalWorkspace", "Built-in": "composer.groupBuiltIn",
     "Other harnesses": "composer.groupOtherHarnesses", "Global skills": "settings.skillsMcp.globalSkillsTitle",
     "Provider skills": "composer.groupProviderSkills", "Built-in skills": "composer.groupBuiltinSkills",
-    "Recent": "composer.groupRecent", "Files & folders": "composer.groupFiles", "Open tabs": "composer.groupTabs",
+    "Bots": "nav.bots", "Recent": "composer.groupRecent", "Files & folders": "composer.groupFiles", "Open tabs": "composer.groupTabs",
     "Models": "providers.models.title", "Threads": "nav.threads", "Apps": "composer.groupApps",
     "Windows": "composer.groupWindows", "Capabilities": "composer.groupCapabilities", "Categories": "composer.groupCategories",
   } as const;
@@ -130,6 +134,8 @@ function localizedGroupLabel(category: string, t: ReturnType<typeof useWebT>): s
 function ItemIcon({ item }: { readonly item: ComposerTriggerItem }) {
   const iconClass = "size-3.5 shrink-0 text-muted-foreground";
   switch (item.kind) {
+    case "bot":
+      return <StillBotFace face={item.face} main={item.main} size={16} />;
     case "capability":
       return item.capability === "browser" ? (
         <BrowserUseIcon className={iconClass} aria-hidden="true" />
@@ -221,6 +227,9 @@ function ItemIcon({ item }: { readonly item: ComposerTriggerItem }) {
       if (item.command === "clear") {
         return <RotateCcwIcon className={iconClass} aria-hidden="true" />;
       }
+      if (item.command === "secret") {
+        return <LockIcon className={iconClass} aria-hidden="true" />;
+      }
       if (item.command === "status") {
         return <InfoIcon className={iconClass} aria-hidden="true" />;
       }
@@ -255,7 +264,7 @@ function SkillSourceBadge(props: {
     );
   }
   const Icon = SKILL_SOURCE_ICON_BY_KIND[props.kind];
-  const sourceKeys = { builtin: "composer.sourceBuiltIn", app: "fleetUpdates.dialog.badgeApp", repo: "composer.sourceRepo", project: "settings.projects.projectLabel", personal: "composer.sourcePersonal", system: "settings.appearance.mode.system", other: "settings.secrets.scopes.provider" } as const;
+  const sourceKeys = { builtin: "composer.sourceBuiltIn", app: "fleetUpdates.dialog.badgeApp", repo: "composer.sourceRepo", project: "settings.projects.projectLabel", personal: "composer.sourcePersonal", system: "composer.sourceSystem", other: "settings.secrets.scopes.provider" } as const;
   const sourceLabel = props.kind === "goat" ? "GOAT" : t(sourceKeys[props.kind]);
   return (
     <Badge
@@ -414,28 +423,23 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
   }, [open, highlightedIndex, items, anchorElement, activeOptionId, isRetryHighlighted, listboxId]);
 
   // Dismiss cleanly when clicking outside the trigger popup & composer form.
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (event: PointerEvent) => {
-      const popup = popupRef.current;
-      const path = typeof event.composedPath === "function" ? event.composedPath() : [];
-      if (
-        popup &&
-        (path.includes(popup) || (event.target instanceof Node && popup.contains(event.target)))
-      ) {
-        return;
-      }
-      if (
-        event.target instanceof Element &&
-        event.target.closest('[data-chat-composer-form="true"], [data-goat2-composer-editor="true"]')
-      ) {
-        return;
-      }
-      onDismiss();
-    };
-    window.addEventListener("pointerdown", onPointerDown, true);
-    return () => window.removeEventListener("pointerdown", onPointerDown, true);
-  }, [open, onDismiss]);
+  useWindowListener("pointerdown", (event) => {
+    const popup = popupRef.current;
+    const path = typeof event.composedPath === "function" ? event.composedPath() : [];
+    if (
+      popup &&
+      (path.includes(popup) || (event.target instanceof Node && popup.contains(event.target)))
+    ) {
+      return;
+    }
+    if (
+      event.target instanceof Element &&
+      event.target.closest('[data-chat-composer-form="true"], [data-goat2-composer-editor="true"]')
+    ) {
+      return;
+    }
+    onDismiss();
+  }, { capture: true, enabled: open });
 
   if (!open || typeof document === "undefined") {
     return <span ref={sentinelRef} aria-hidden="true" className="hidden" />;
@@ -681,6 +685,11 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
                           catalogSource={item.catalogSource}
                           showSkillSuffix={triggerKind === "skill"}
                         />
+                      ) : null}
+                      {item.kind === "bot" && item.main ? (
+                        <span className="ms-auto shrink-0 text-xs text-muted-foreground" data-bot-role="main">
+                          {t("botSidebar.roleMain")}
+                        </span>
                       ) : null}
                       {item.kind === "app" && item.alwaysAllowed ? (
                         <Badge

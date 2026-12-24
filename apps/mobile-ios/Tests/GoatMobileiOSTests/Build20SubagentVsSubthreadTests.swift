@@ -295,20 +295,20 @@ final class Build20SubagentVsSubthreadTests: XCTestCase {
         )
         XCTAssertEqual(
             mixed.localizedDisplayText(locale: ko),
-            "스레드 5 · 1개 실행 중 · 1건 확인 필요"
+            "스레드 5개 · 실행 중 1개 · 확인 필요 1개"
         )
 
         // Multiple needing attention -> English plural "need you"
         let twoNeed = summarizeLaunchGroup([.attention, .attention])
         XCTAssertEqual(twoNeed.localizedDisplayText(locale: en), "2 threads · 2 need you")
-        XCTAssertEqual(twoNeed.localizedDisplayText(locale: ko), "스레드 2 · 2건 확인 필요")
+        XCTAssertEqual(twoNeed.localizedDisplayText(locale: ko), "스레드 2개 · 확인 필요 2개")
 
         // Single thread
         let single = summarizeLaunchGroup([.finished], subagentCount: 0, subthreadCount: 1)
         XCTAssertEqual(single.localizedDisplayText(locale: en), "1 thread")
-        XCTAssertEqual(single.localizedDisplayText(locale: ko), "스레드 1")
+        XCTAssertEqual(single.localizedDisplayText(locale: ko), "스레드 1개")
 
-        // Partial loaded (host reports total 406, only 83 loaded) -> pure "스레드 406 · 3개 실행 중", zero parenthetical breakdown!
+        // Partial loaded (host reports total 406, only 83 loaded) -> pure "스레드 406개 · 실행 중 3개", zero parenthetical breakdown!
         let partial = summarizeLaunchGroup(
             [.working, .working, .working, .finished],
             totalCount: 406,
@@ -319,7 +319,7 @@ final class Build20SubagentVsSubthreadTests: XCTestCase {
         )
         let partialKO = partial.localizedDisplayText(locale: ko)
         let partialEN = partial.localizedDisplayText(locale: en)
-        XCTAssertEqual(partialKO, "스레드 406 · 3개 실행 중")
+        XCTAssertEqual(partialKO, "스레드 406개 · 실행 중 3개")
         XCTAssertEqual(partialEN, "406 threads · 3 running")
         XCTAssertFalse(partialKO.contains("서브에이전트"))
         XCTAssertFalse(partialKO.contains("하위 스레드"))
@@ -419,7 +419,7 @@ final class Build20SubagentVsSubthreadTests: XCTestCase {
         XCTAssertNil(group.summary.soleChildKind)
         XCTAssertEqual(
             group.summary.localizedDisplayText(locale: Locale(identifier: "ko")),
-            "스레드 3 · 2개 실행 중"
+            "스레드 3개 · 실행 중 2개"
         )
         XCTAssertEqual(
             group.summary.localizedDisplayText(locale: Locale(identifier: "en")),

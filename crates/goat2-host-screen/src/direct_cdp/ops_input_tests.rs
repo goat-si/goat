@@ -884,3 +884,48 @@ async fn b7_direct_cdp_observe_filters_read_page_options_click_checked_timeout_a
 
     port.shutdown().await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn target_retries_pause_on_the_ladder_and_never_past_the_end() {
+    let mut retry = crate::direct_cdp::ops::ActionabilityRetry::default();
+    let end = Instant::now() + std::time::Duration::from_millis(1_500);
+    let mut pauses = Vec::new();
+    for _ in 0..7 {
+        let from = Instant::now();
+        retry.pause(end).await;
+        pauses.push(from.elapsed().as_millis());
+    }
+    assert_eq!(pauses, [20, 100, 100, 500, 500, 280, 0]);
+}
+
+/// A styled checkbox or radio lies under its label's own drawing: the click lands on the label, which toggles it.
+#[tokio::test]
+async fn a_click_on_a_checkbox_or_radio_under_its_label_toggles_it() {
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(html(
+        r#"<style>.row{position:relative;display:block;width:200px;height:40px;margin:10px}
+        .row input{position:absolute;left:10px;top:10px;width:16px;height:16px;margin:0}
+        .row .art{position:absolute;inset:0;background:#ccc}</style>
+        <label class="row"><input type="checkbox" id="inside"><span class="art">Inside</span></label>
+        <div class="row"><input type="radio" id="beside"><label class="art" for="beside">Beside</label></div>"#,
+    ))
+    .await;
+    let tab = open(&port, &server.url("/")).await;
+    for id in ["inside", "beside"] {
+        let click = json!({"op": "click", "tabRef": tab, "checked": true, "timeoutMs": 2000,
+            "target": {"kind": "selector", "selector": format!("#{id}")}});
+        let clicked = send(&port, click).await;
+        assert!(
+            matches!(clicked, ScreenTabOutcome::Ok { .. }),
+            "{id}: {clicked:?}"
+        );
+        let on = json!({"op": "wait_for", "tabRef": tab, "timeoutMs": 2000,
+            "condition": {"target": {"kind": "selector", "selector": format!("#{id}")}, "checked": true}});
+        assert_eq!(
+            ok_parts(send(&port, on).await).1.unwrap()["met"],
+            true,
+            "{id}"
+        );
+    }
+    port.shutdown().await;
+}

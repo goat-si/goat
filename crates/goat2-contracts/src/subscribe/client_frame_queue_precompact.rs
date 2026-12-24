@@ -1,9 +1,9 @@
 //! `ClientFrame` variants, part 11 of 12: queued-turn hold/list RPCs with CAS, side-chat creation,
-//! and 65% context fork pre-compaction. Passes its variants on to `client_frame_board!`.
+//! and 65% context fork pre-compaction. Passes its variants on to `client_frame_cloud_agent!`.
 
 macro_rules! client_frame_queue_precompact {
     ($($variants:tt)*) => {
-        client_frame_board! {
+        client_frame_cloud_agent! {
             $($variants)*
             /// Hold (pause) or release a thread's queued inputs with optional `expectedQueueRevision` CAS.
             #[serde(deserialize_with = "closed_hold_queue")]

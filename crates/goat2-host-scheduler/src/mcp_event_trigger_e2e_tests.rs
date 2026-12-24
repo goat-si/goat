@@ -298,6 +298,19 @@ async fn disabled_and_non_mcp_event_routines_never_fire() {
         false,
         mcp_schedule("disabled", StoredMcpEventKind::ResourcesUpdated, None),
     );
+    let ended = fixture.routine(
+        "Ended MCP event",
+        "Its end has passed and the ticker has not seen it.",
+        true,
+        mcp_schedule("disabled", StoredMcpEventKind::ResourcesUpdated, None),
+    );
+    {
+        let store = fixture.host.scheduled_tasks().store().clone();
+        let mut store = store.lock().unwrap();
+        let mut task = store.get_task(&ended.scheduled_task_id).unwrap().unwrap();
+        task.expires_at_ms = Some(1);
+        store.update_task(&task).unwrap();
+    }
     let interval = fixture.routine(
         "Interval routine",
         "An interval routine does not consume MCP events.",
@@ -316,6 +329,7 @@ async fn disabled_and_non_mcp_event_routines_never_fire() {
         .wait_for_succeeded_runs(&sentinel.scheduled_task_id, 1)
         .await;
     assert_eq!(fixture.run_count(&disabled.scheduled_task_id), 0);
+    assert_eq!(fixture.run_count(&ended.scheduled_task_id), 0);
     assert_eq!(fixture.run_count(&interval.scheduled_task_id), 0);
     fixture.shutdown().await;
 }
@@ -846,6 +860,7 @@ async fn creating_a_thread_routine_subscribes_before_the_write_returns() {
     waiting.needs_you = Some(goat2_contracts::NeedsYou {
         kind: goat2_contracts::RequestKind::Approval,
         summary: "SECRET-SUMMARY".into(),
+        request_id: None,
     });
     waiting.open_asks = 1;
     let mut answered = fake_card("approval-thread");

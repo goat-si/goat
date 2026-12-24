@@ -4,15 +4,16 @@
 // (deriveTurnDiffSummaries + onOpenTurnDiff -> DiffPanel), Turn Fork (onForkFromRun + TurnForkMenu),
 // Checkpoint Rollback (onRevertToTurnCount + onRollbackCheckpoint + CheckpointRollbackDialog + Undo safety),
 // scroll-to-bottom pill (ScrollToEndButton), and optional calm bot presentation (`variant="bot"` for BotChat).
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { linkedCloudCard } from "../cloud-agents/cloudRunCard.ts";
+import { useCloudThreadLink } from "../cloud-agents/cloudThreadLinks.ts";
+import { memo, use, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useRenderPhase } from "../lib/renderPhase.ts";import { createPortal } from "react-dom";
 import type { LegendListRef } from "@legendapp/list/react";
-import { RunId, ThreadId, type AssistantCitation, type MessageId, type OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
+import { RunId, ThreadId, type AssistantCitation, type MessageId } from "@goat2/contracts";
 import type { HandoffTimelineRun } from "../components/chat/V2LifecycleRow.tsx";
 import { deriveHandoffTimelineRuns, useThreadStatusLineNode } from "./ThreadStatusLineBanner.tsx";
 import type { ForkWorktreeOptions, ThreadCard } from "@goat2/contracts-rs";
 import type { InlineSkill } from "../composer/inlineSkills.ts";
-import type { ChatMessage } from "../types.ts";
 import { scopedThreadKey, scopeThreadRef } from "@goat2/client/scoped-refs";
 import { useIncrementalTimelineEntries } from "../hooks/useIncrementalTimelineEntries.ts";
 import { useStableCallback } from "../hooks/useStableCallback.ts";
@@ -25,8 +26,9 @@ import { TimelineRowCtx } from "../components/chat/timelineRowContext.ts";
 import { useComposerReplyTarget } from "../components/chat/composerReplyTarget.ts";
 import { toastManager } from "../components/ui/toast.tsx";
 import { useDiffPanelStore } from "../diffPanelStore.ts";
-import { useRightPanelStore } from "../rightPanelStore.ts";
+import { openDiffTab, openPanelTab } from "../rightPanel/openPanelTab.ts"; import { PanelThreadContext } from "../rightPanel/panelThreadContext.ts";
 import type { OpenTurnDiff } from "../components/chat/diffPanelTypes.ts";
+import type { ChatFileAttachment } from "../types.ts";
 import { ComposerHandleContext, useThreadComposerHandleRef } from "../composerHandleContext.ts";
 import { useChangesScopeStore } from "../state/review.ts"; import { TurnThreadContextNode } from "../state/turnThreadCardPlace.ts";
 import { useClientSettings } from "../hooks/useSettings.ts";
@@ -43,7 +45,6 @@ import { useMainComposer } from "../threads/mainComposer.ts";
 import { useProviderEntries } from "../providers/context.tsx";
 import { collapseCapabilityContextForDraft } from "../composer/composerCapabilityContext.ts";
 import {
-  buildOptimisticUserMessages,
   insertOutboxStatusRows,
   OUTBOX_STATUS_PREFIX,
   OutboxBubbleStatus,
@@ -63,15 +64,17 @@ import {
   TimelineBranchContext, TimelineConversationLinkContext, TimelineCheckpointPendingContext, TimelineMessageForkContext,
   TimelineIsGitRepoContext, TimelineProjectedItemsContext, TimelineThreadContext, TimelineWorkspaceContext, TurnMemoryHiddenContext,
 } from "./threadContext.ts";
-import { hostFoldedTurnsByRunId, projectGoat2Lines, threadFindHistory, qualifyHistoryId, withStreaming, type Goat2RunSummary, type Goat2ThreadInput } from "./projectThread.ts";
+import { hostFoldedTurnsByRunId, threadFindHistory, qualifyHistoryId, type Goat2RunSummary, type Goat2ThreadInput } from "./projectThread.ts";
 import { timelineDecodeCache } from "./decodeCacheRegistry.ts";
 import { botChatRhythmFilter } from "./botChatRhythm.ts";
-import { steerOrderSources, useSteerOrderedEntries } from "./steerOrder.ts";
+import { createTimelineProjection } from "./timelineProjection.ts";
 import { createForkHistoryProjection, qualifyForkDiffSummaries, resolveForkRun, useHistoryAddresses, useInheritedHistory } from "./forkHistoryProjection.ts";
 import { deriveTurnDiffSummaries, toTimelineTurnDiffSummaries } from "./turnDiffSummaries.ts";
 import { ScrollToEndButton } from "./TimelineOverlays.tsx";
 import { CHAT_LANE_PADDING } from "./chatLanePadding.ts";
 import { LazyThreadFind } from "./LazyThreadFind.tsx";
+import { findableItems } from "./findableItems.ts";
+import { useOlderLinesReader } from "./olderLinesReader.ts";
 import { useTimelineFollow } from "./useTimelineFollow.ts";
 import { SCROLL_TO_END_GAP_PX, useScrollToEndClearance } from "./useScrollToEndClearance.ts";
 import { useThreadFindStore } from "../components/chat/threadFindStore.ts";
@@ -90,14 +93,14 @@ import type { ComputerUseHistoryEntry } from "./cuaReceipts.ts";
 import { findThreadCard, threadKey as machineThreadKey, threadKeyParts } from "../host/threadIdentity.ts";
 import { SetupRefusalContext, setupRefusalActions } from "../worktree/setupRefusalContext.tsx";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
-import { DefaultHtmlRenderRow, NO_OPTIMISTIC_MESSAGES, NO_SUBSCRIBE, READ_FALSE, READ_NULL_CARD, remotePanelsSubscriber, cachedScreenCellImagesByToolItem, cardActiveRun, forkFromTimeline, latestRunOf, noop, renderComputerUseHistoryEntry, reportUndecodableItems, useRemoteCheckpointControls } from "./timelineHelpers.tsx";
+import { DefaultHtmlRenderRow, NO_SUBSCRIBE, READ_FALSE, READ_NULL_CARD, remotePanelsSubscriber, cachedScreenCellImagesByToolItem, cardActiveRun, forkFromTimeline, latestRunOf, noop, renderComputerUseHistoryEntry, reportUndecodableItems, useRemoteCheckpointControls } from "./timelineHelpers.tsx";
 import { itemsMayNameSkills, useThreadMessageSkills } from "./messageSkills.ts";
 import { LiveVisualFollowUpContext, type LiveVisualFollowUp } from "../components/chat/liveVisualFollowUp.ts";
 import { WebWorkShimmerArbiterProvider } from "../motion/index.ts";
 
 export interface V1ThreadTimelineProps extends Goat2ThreadInput, ReplyCaptionProps {
   readonly onOpenThread: (threadId: string) => void;
-  /** Thread owning the mounted right panel (parent thread for Side Chats); defaults to card.sideChatOf or threadId. */
+  /** Thread owning the mounted right panel (parent thread for Side Chats); defaults to PanelThreadContext, card.sideChatOf, then threadId. */
   readonly panelThreadId?: string | undefined;
   readonly parentThreadLink?: { readonly threadId: string; readonly title: string } | null;
   readonly forkedFromLink?: { readonly threadId: string; readonly title: string } | null;
@@ -369,7 +372,8 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
 
   // Lines project once per new line, decoding only the items it changed (DecodeCache, kept across mounts by decodeCacheRegistry.ts).
   const decodeCache = timelineDecodeCache(client, threadId);
-  const projectedLines = useMemo(() => projectGoat2Lines(threadId, lines, childCards, decodeCache, variant === "bot" || card?.kind === "bot", botResultSeed), [threadId, lines, childCards, decodeCache, variant, card?.kind, botResultSeed, webLocale]);
+  const [projection] = useState(createTimelineProjection);
+  const projectedLines = projection.lines(webLocale, threadId, lines, childCards, decodeCache, variant === "bot" || card?.kind === "bot", botResultSeed);
   // Caches keyed on their arguments: React Compiler may cache these calls on the same arguments.
   const screenCellImages = cachedScreenCellImagesByToolItem(lines);
   const toolRowDecorations = cachedToolRowDecorations(lines, running);
@@ -419,10 +423,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
           return <DefaultHtmlRenderRow row={row} />;
         }
       : undefined);
-  const childProjected = useMemo(
-    () => withStreaming(projectedLines, { threadId, streaming, ...(streamKinds ? { streamKinds } : {}), ...(running ? { running } : {}) }),
-    [projectedLines, threadId, streaming, streamKinds, running],
-  );
+  const childProjected = projection.live(projectedLines, threadId, streaming, streamKinds, running);
   const [historyProjection] = useState(createForkHistoryProjection);
   const { childProjection, composed } = useRenderPhase(() => {
     const inheritedProjection = historyProjection.inheritedProjection(inherited?.segments, card?.forkedFrom != null);
@@ -452,20 +453,14 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   reportUndecodableItems(threadId, projected.undecodable);
   const threadRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(card?.machine && threadKeyParts(threadId) === null ? machineThreadKey(threadId, card.machine) : threadId)); // A remote bot's panel, file links and Finder actions use its machine-keyed id.
   const threadKey = scopedThreadKey(threadRef);
-  const panelRawId = panelThreadId ?? (card?.sideChatOf ? (card.machine ? machineThreadKey(card.sideChatOf, card.machine) : card.sideChatOf) : null);
+  const cloudRun = linkedCloudCard(useCloudThreadLink(threadId));
+  const mountedPanelId = use(PanelThreadContext);
+  const panelRawId = panelThreadId ?? mountedPanelId ?? (card?.sideChatOf ? (card.machine ? machineThreadKey(card.sideChatOf, card.machine) : card.sideChatOf) : null);
   const panelThreadRef = panelRawId ? scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(card?.machine && threadKeyParts(panelRawId) === null ? machineThreadKey(panelRawId, card.machine) : panelRawId)) : threadRef;
   const panelThreadKey = scopedThreadKey(panelThreadRef);
 
-  // Kept as a memo: checkpointRollback.test.tsx (plain unit project, no compiler) holds the context's consumers at one
-  // render across streamed deltas, which a new map per render would break.
-  // ratchet-allow manual-memo-hooks -- prevents O(M) context re-render storm across timeline rows on every streaming token delta
-  const projectedItemsById = useMemo(() => {
-    const map = new Map<string, OrchestrationV2ProjectedTurnItem>();
-    for (const item of projectedLines.visibleTurnItems) {
-      map.set(item.sourceItemId, item);
-    }
-    return map;
-  }, [projectedLines.visibleTurnItems]);
+  // A context value: the same map while text streams, so the rows that read it do not render on every delta.
+  const projectedItemsById = projection.itemsById(projectedLines.visibleTurnItems);
 
   const cardRun = stopped ? null : cardActiveRun(card, lines);
   // Background work an ended turn left running parks it at idle: banner only, no Working/Thinking row (GOAT 1
@@ -538,6 +533,8 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   const childRuns = childProjected.runs;
   // Tool completions replace the run projection. Keep the shared row action stable and
   // resolve its destination against the latest committed fork history on click.
+  const openAttachment = useStableCallback((file: ChatFileAttachment) => openPanelTab(panelThreadRef, (store) => store.openAttachment(panelThreadRef, file, threadRef.threadId)));
+  const showDiffTab = (turn: { readonly runId: RunId; readonly filePath?: string | undefined } | null) => openDiffTab(panelThreadRef, panelThreadKey === threadKey ? undefined : threadRef.threadId, turn);
   const openTurnDiff: OpenTurnDiff = useStableCallback((runId, filePath, sourceItem) => {
     const address = composed?.runs.get(runId);
     if (composed && (address ? address.sourceThreadId !== threadId : !childRuns.some((run) => run.runId === runId))) return;
@@ -546,13 +543,15 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
       onOpenTurnDiffProp(hostRunId, filePath);
       return;
     }
-    useChangesScopeStore.getState().setThreadScope(panelThreadKey, false);
+    // The run is this thread's, so its Changes tab reads this thread even in another thread's panel (a Side Chat's).
+    useChangesScopeStore.getState().setThreadScope(threadKey, false);
     if (sourceItem) {
-      useDiffPanelStore.getState().selectToolCall(panelThreadRef, sourceItem, filePath);
+      useDiffPanelStore.getState().selectToolCall(threadRef, sourceItem, filePath);
     } else {
-      useDiffPanelStore.getState().selectTurn(panelThreadRef, hostRunId, filePath);
+      useDiffPanelStore.getState().selectTurn(threadRef, hostRunId, filePath);
     }
-    useRightPanelStore.getState().open(panelThreadRef, "diff");
+    // Another window does not know which edit was picked, so there the turn's diff opens at that file.
+    showDiffTab({ runId: hostRunId, filePath });
     onShowTurnDiff?.();
   });
   const effectiveOpenTurnDiff = onOpenTurnDiffProp !== undefined || ((variant === "thread" || onShowTurnDiff !== undefined) && Boolean(cwd))
@@ -570,6 +569,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     scrollToEnd: handleScrollToEnd,
     isPostSendGuarded,
   } = useTimelineFollow({ threadKey, listRef, pending, suspended: isThreadFindActive });
+  useOlderLinesReader(client, threadId, threadKey);
   const scrollToEndVisible = showScrollToEnd && contentOverflows && !isThreadFindActive;
   // The bottom fade (lift-entry.css) hints at more conversation below; at the end, or while live follow pins the end,
   // it would only fade the last message (#6317).
@@ -743,7 +743,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
       effectiveOpenTurnDiff(RunId.make(runId));
       return;
     }
-    useRightPanelStore.getState().open(panelThreadRef, "diff");
+    showDiffTab(null);
   };
 
   const handleUndoRollback = () => {
@@ -754,15 +754,12 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   };
 
   // v1 shows a message the server has not confirmed as an optimistic user message (session-logic optimisticMessages).
-  const optimisticMessages = useMemo<ReadonlyArray<ChatMessage>>(
-    () => (pending && pending.length > 0 ? buildOptimisticUserMessages(pending) : NO_OPTIMISTIC_MESSAGES),
-    [pending],
-  );
+  const optimisticMessages = projection.optimisticMessages(pending);
   const derivedEntries = useIncrementalTimelineEntries(threadKey, { visibleTurnItems: projected.visibleTurnItems, optimisticMessages });
   // A steer sits below what showed before it and above what showed after it (steerOrder.ts), in a fork's ids too.
   const inheritedSegments = inherited?.segments;
-  const steerSources = steerOrderSources({ threadId, lines, owners: projectedLines.itemOwners, activeRunId: projectedLines.activeRunId, running, firstSeen, inherited: composed ? inheritedSegments : null });
-  const entries = useSteerOrderedEntries(derivedEntries, steerSources, projected.activeRunId);
+  const steerFacts = projection.steerFacts(threadId, lines, projectedLines.itemOwners, projectedLines.activeRunId, running, firstSeen, composed ? inheritedSegments : null);
+  const entries = projection.steerOrdered(derivedEntries, steerFacts, projected.activeRunId);
   const latestRun = latestRunOf(projected.runs);
   const historyControls: MessagesTimelineHistoryControls | undefined = history
     ? { hasMoreHistory: history.hasOlder, loading: history.loading, error: history.error ?? null, onLoadEarlier: () => { if (!isPostSendGuarded()) history.onLoadOlder(); } }
@@ -772,13 +769,13 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   const statusLine = useThreadStatusLineNode({ card, client, onUnsnooze, onUnsettle });
   const timelineRuns = runsProp ?? deriveHandoffTimelineRuns(projected.runs, lines, card?.engine);
   const branchCtrl = useTimelineBranchController({
-    client, threadId, isRemoteThread, stopped, isWorking, isRevertingCheckpoint, composedRuns: composed?.runs ?? null, branches: projectedLines.branches, runs: projectedLines.runs,
+    client, threadId, isRemoteThread, remoteMachineKnown: card?.machine != null && card.kind !== "bot", stopped, isWorking, isRevertingCheckpoint, composedRuns: composed?.runs ?? null, branches: projectedLines.branches, runs: projectedLines.runs,
     readyHostTurns, supportsConversationRollback, threadStartCheckpointAvailable, completedRunCount, onConfirmRestoreFiles: confirmRestoreFiles,
   });
 
   return (
     // P3-R / Wave 2C / G25-5 / Wave B-2: rows that load a thread's kept files, workspace assets, item support, or conversation:// links read context here.
-    <TimelineThreadContext.Provider value={threadId}><TimelineBranchContext.Provider value={branchCtrl.contextValue}><TurnMemoryHiddenContext value={variant === "bot"}>
+    <PanelThreadContext value={panelThreadRef.threadId}><TimelineThreadContext.Provider value={threadId}><TimelineBranchContext.Provider value={branchCtrl.contextValue}><TurnMemoryHiddenContext value={variant === "bot"}>
       <TimelineWorkspaceContext.Provider value={cwd ?? null}>
         <TimelineCheckpointPendingContext.Provider value={checkpointPending}>
         <TimelineIsGitRepoContext.Provider value={isGitRepoProp === false ? false : hostCheckpoints.loaded && !checkpointLoadError ? hostCheckpoints.isGitRepo : null}>
@@ -795,7 +792,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
           data-timeline-more-below={moreBelow ? "" : undefined}
           className={variant === "bot" ? "goat-bot-prose relative flex min-h-0 min-w-0 flex-1 flex-col" : "relative flex min-h-0 min-w-0 flex-1 flex-col"}
         >
-          <LazyThreadFind enabled={enableFind} threadKey={threadKey} historyThreadId={isRemoteThread ? null : threadId} items={projected.visibleTurnItems} cwd={cwd} skills={skills ?? messageSkills} {...threadFindHistory(history, foldedTurns, foldPages)} onLoadOlderBatch={client ? () => client.readOlder(threadId, 500) : undefined} onExpandFoldedTurn={client ? (runId) => client.expandFoldedTurn(threadId, runId) : undefined} onFindInThread={client ? (q, signal) => client.findInThread(threadId, q, { includeInherited: true, signal }) : null} foldedTurns={foldedTurns} oldestLoadedSeq={lines[0]?.seq} composedThreadId={composed ? threadId : undefined} connected={connected}>
+          <LazyThreadFind enabled={enableFind} threadKey={threadKey} historyThreadId={isRemoteThread ? null : threadId} items={findableItems(projected.visibleTurnItems, rowsFilter)} cwd={cwd} skills={skills ?? messageSkills} {...threadFindHistory(history, foldedTurns, foldPages)} onLoadOlderBatch={client ? () => client.readOlder(threadId, 500) : undefined} onExpandFoldedTurn={client ? (runId) => client.expandFoldedTurn(threadId, runId) : undefined} onFindInThread={client ? (q, signal) => client.findInThread(threadId, q, { includeInherited: true, signal }) : null} foldedTurns={foldedTurns} oldestLoadedSeq={lines[0]?.seq} composedThreadId={composed ? threadId : undefined} connected={connected}>
           {inherited?.status === "incomplete" ? <div style={CHAT_LANE_PADDING}><div role="status" className="chat-content-lane pt-1 text-sm text-muted-foreground">{webT("timeline.inheritedHistoryIncomplete")}</div></div> : null}
           {!parentThreadLink && forkedFromLink ? (
             <div style={CHAT_LANE_PADDING}><div data-forked-from-divider="" className="chat-content-lane pt-1 sm:pt-2">
@@ -816,6 +813,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
             awaitingRequestId={awaitingRequestId}
             listRef={listRef}
             timelineEntries={entries}
+            cloudRun={cloudRun}
             latestRun={latestRun}
             runningRunId={stopped || projected.activeRunId === null ? null : RunId.make(projected.activeRunId)}
             turnDiffSummaries={timelineTurnDiffSummaries}
@@ -845,6 +843,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
             onRevertToTurnCount={noop}
             isRevertingCheckpoint={isRevertingCheckpoint}
             onImageExpand={setExpandedImage}
+            onFileOpen={openAttachment}
             activeThreadEnvironmentId={GOAT2_ENVIRONMENT_ID}
             markdownCwd={!isRemoteThread || card?.machine != null ? cwd : undefined}
             skills={messageSkills}
@@ -947,6 +946,6 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
         </TimelineIsGitRepoContext.Provider>
         </TimelineCheckpointPendingContext.Provider>
       </TimelineWorkspaceContext.Provider>
-    </TurnMemoryHiddenContext></TimelineBranchContext.Provider></TimelineThreadContext.Provider>
+    </TurnMemoryHiddenContext></TimelineBranchContext.Provider></TimelineThreadContext.Provider></PanelThreadContext>
   );
 }, timelineBodyPropsEqual);

@@ -3,6 +3,7 @@ import { useLatestRef } from "../lib/useLatest.ts";
 // Notification permission handling: GOAT 1 NotificationSettings.tsx:49-76 @ 916b5ccc1b2.
 // C5-44 identifies the app whose grants are reported; v1 passes a target to MacPermissions.ts:31-43 @ 916b5ccc1b2.
 import { useEffect, useRef, useState } from "react";
+import { writeClipboardText } from "../bot-home/useCopyFeedback.ts";
 import { useClient } from "../host/HostProvider.tsx";
 import { readComputerUsePermissions, type ComputerUsePermissions } from "../host/computerUsePermissions.ts";
 import { resolveComputerUsePlatform, resolvePermissionGuideTarget } from "../host/computerUseViewModel.ts";
@@ -14,6 +15,7 @@ import {
 import { useWebT, webT, type WebTranslationKey } from "../i18n/index.ts";
 import { INK, MUTED, text } from "../providers/ui.tsx";
 import type { Goat2DesktopBridge } from "../env.d.ts";
+import { CARD_SURFACE } from "../cardSurface.ts";
 
 export const SETTINGS_PERMISSIONS_PATH = "/settings/permissions";
 type Pane = Parameters<NonNullable<Goat2DesktopBridge["openSystemSettings"]>>[0];
@@ -127,6 +129,9 @@ export function watchVisiblePermissions(
   };
 }
 
+/** The permissions are the rows of one card; its hairlines start at the text. */
+const ROWS_CARD = { ...CARD_SURFACE, padding: "4px 16px" } as const;
+
 const rows: ReadonlyArray<{ pane: Pane; titleKey: WebTranslationKey; descriptionKey?: WebTranslationKey }> = [
   { pane: "accessibility", titleKey: "settings.permissions.row.accessibility.title", descriptionKey: "settings.permissions.row.accessibility.description" },
   { pane: "screen-recording", titleKey: "settings.permissions.row.screenRecording.title", descriptionKey: "settings.permissions.row.screenRecording.description" },
@@ -149,6 +154,8 @@ export function PermissionsSettingsMain({
   const [grants, setGrants] = useState<ComputerUsePermissions | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [copyFailedId, setCopyFailedId] = useState<string | null>(null);
+  const copyAttemptRef = useRef(0);
   const copiedTimerRef = useRef<number | null>(null);
   const [recheckNonce, setRecheckNonce] = useState(0);
   const [rechecking, setRechecking] = useState(false);
@@ -264,23 +271,31 @@ export function PermissionsSettingsMain({
   };
   if (!permissionsAvailable()) return null;
   const platform = resolveComputerUsePlatform(window.goat2Desktop?.platform, grants?.platform);
-  const canCopyClipboard =
-    typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function";
   const copyText = (id: string, value: string) => {
-    const writeText = typeof navigator !== "undefined" ? navigator.clipboard?.writeText : undefined;
-    if (!writeText) return;
-    void writeText
-      .call(navigator.clipboard, value)
-      .then(() => {
+    const attempt = ++copyAttemptRef.current;
+    setCopiedId(null);
+    setCopyFailedId(null);
+    writeClipboardText(value).then(
+      () => {
+        if (attempt !== copyAttemptRef.current) return;
         setCopiedId(id);
         if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
         copiedTimerRef.current = window.setTimeout(() => {
           setCopiedId(null);
           copiedTimerRef.current = null;
         }, 2000);
-      })
-      .catch(() => {});
+      },
+      () => {
+        if (attempt === copyAttemptRef.current) setCopyFailedId(id);
+      },
+    );
   };
+  const copyFailure = (id: string) =>
+    copyFailedId === id ? (
+      <div role="alert" data-permissions-copy-failed={id} style={{ flexBasis: "100%", ...text(12, "var(--goat2-danger-text, var(--goat2-danger, #B42318))") }}>
+        {t("settings.permissions.copyFailed")}
+      </div>
+    ) : null;
   const hasMacOnlyOpenSystemSettings = typeof window.goat2Desktop?.openSystemSettings === "function";
   const windowsRows: ReadonlyArray<{
     readonly id: string;
@@ -354,7 +369,7 @@ export function PermissionsSettingsMain({
       command: "gnome-control-center sound",
     },
   ];
-  return <div data-settings-page="permissions" data-permissions-platform={platform} style={{ background: "var(--surface-well, var(--goat2-canvas, white))", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, ...(embedded ? {} : { overflow: "auto" }) }}>
+  return <div data-settings-page="permissions" data-permissions-platform={platform} style={{ display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, ...(embedded ? {} : { overflow: "auto" }) }}>
     <div style={{ boxSizing: "border-box", width: "100%", maxWidth: 720, padding: embedded ? "20px 28px 48px" : "28px 28px 48px" }}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 16 }}>
         <h1 style={{ ...text(20, INK, 600), margin: 0 }}>{t("settings.permissions.title")}</h1>
@@ -378,7 +393,7 @@ export function PermissionsSettingsMain({
           {t("settings.permissions.macRecoveryHint")}
         </p>
       ) : null}
-      {onOpenComputerUse && <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16, padding: "10px 14px", marginBottom: 14, background: "var(--goat2-surface-subtle, #FAFAFA)", border: "1px solid var(--goat2-border, #ECECEC)", borderRadius: 10 }}>
+      {onOpenComputerUse && <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16, padding: "10px 14px", marginBottom: 14, ...CARD_SURFACE }}>
         <div style={{ minWidth: 0 }}><div style={text(13, INK, 500)}>{t("settings.permissions.computerUseLink.title")}</div><div style={text(12, MUTED)}>{t("settings.permissions.computerUseLink.description")}</div></div>
         <button type="button" data-open-computer-use="" onClick={onOpenComputerUse} style={{ background: "var(--goat2-surface, #FFFFFF)", border: "1px solid var(--goat2-border-strong, #DADADA)", borderRadius: 6, cursor: "pointer", padding: "5px 10px", flexShrink: 0, ...text(12, INK, 500) }}>{t("settings.permissions.computerUseLink.open")}</button>
       </div>}
@@ -387,21 +402,21 @@ export function PermissionsSettingsMain({
       {grants?.needsRestart === true && <p role="status" data-permissions-restart="" style={text(13, "var(--goat2-status-warn, #C27A0E)")}>{platform === "macos" ? t("settings.permissions.restartRequired", { app: grants.grantee?.name ?? "GOAT 2" }) : t("settings.computerUse.summary.restartGeneric")}</p>}
       {grants?.diagnosticReason?.trim() && <p role="status" data-permissions-diagnostic="" style={text(12, MUTED)}>{t("settings.permissions.helperDiagnostic", { reason: grants.diagnosticReason.trim() })}</p>}
       {grants?.nextStep?.trim() && <p style={text(13, MUTED)}>{grants.nextStep}</p>}
-      {platform === "macos" ? rows.map(({ pane, titleKey, descriptionKey }) => {
+      {platform === "macos" ? <div data-permissions-macos="" style={ROWS_CARD}>{rows.map(({ pane, titleKey, descriptionKey }, index) => {
         const title = t(titleKey);
         const description = descriptionKey ? t(descriptionKey) : null;
         const status = pane === "accessibility" ? grantLabel(grants?.accessibility) : pane === "screen-recording" ? grantLabel(grants?.screenRecording) : pane === "notifications" ? notificationLabel() : null;
         const grantee = grants?.grantee?.name && (pane === "accessibility" || pane === "screen-recording") ? grants.grantee.name : null;
-        return <div key={pane} style={{ display: "flex", alignItems: "center", gap: 16, padding: "12px 0", borderBottom: "1px solid var(--goat2-line, #eee)" }}>
+        return <div key={pane} style={{ display: "flex", alignItems: "center", gap: 16, padding: "12px 0", ...(index > 0 ? { borderTop: "1px solid var(--goat2-line, #eee)" } : {}) }}>
           <div style={{ flex: 1, minWidth: 0 }}><div style={text(13, INK, 500)}>{title}</div>{description && <div style={text(12, MUTED)}>{description}</div>}{status && <div style={text(12, MUTED)}>{grantee ? t("settings.permissions.statusWithApp", { status, app: grantee }) : status}</div>}</div>
           {(pane === "accessibility" || pane === "screen-recording") && <button type="button" aria-label={t("settings.permissions.openGuideAria", { permission: title })} disabled={!window.goat2Desktop?.openPermissionGuide} onClick={() => openGuide(pane)} style={{ background: "var(--goat2-surface, white)", border: "1px solid var(--goat2-border-strong, #dadada)", borderRadius: 6, cursor: "pointer", padding: "5px 10px", ...text(12, INK, 500) }}>{t("settings.permissions.openGuide")}</button>}
           <button type="button" aria-label={t("settings.permissions.openSettingsAria", { permission: title })} disabled={!window.goat2Desktop?.openSystemSettings} onClick={() => open(pane)} style={{ background: "var(--goat2-surface, white)", border: "1px solid var(--goat2-border-strong, #dadada)", borderRadius: 6, cursor: "pointer", padding: "5px 10px", ...text(12, INK, 500) }}>{t("settings.permissions.openSettings")}</button>
         </div>;
-      }) : platform === "windows" ? (
+      })}</div> : platform === "windows" ? (
         <div data-permissions-windows="" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
           <p style={{ ...text(12, MUTED), margin: "0 0 6px" }}>{t("settings.permissions.windows.subtitle")}</p>
-          {windowsRows.map((row) => (
-            <div key={row.id} data-permissions-row={row.id} data-os-settings-uri={row.uri} style={{ display: "flex", alignItems: "center", gap: 16, padding: "12px 0", borderBottom: "1px solid var(--goat2-line, #eee)", flexWrap: "wrap" }}>
+          <div style={ROWS_CARD}>{windowsRows.map((row, index) => (
+            <div key={row.id} data-permissions-row={row.id} data-os-settings-uri={row.uri} style={{ display: "flex", alignItems: "center", gap: 16, padding: "12px 0", ...(index > 0 ? { borderTop: "1px solid var(--goat2-line, #eee)" } : {}), flexWrap: "wrap" }}>
               <div style={{ flex: "1 1 240px", minWidth: 0, display: "flex", flexDirection: "column", gap: 3 }}>
                 <div style={text(13, INK, 500)}>{row.title}</div>
                 <div style={text(12, MUTED)}>{row.description}</div>
@@ -418,43 +433,41 @@ export function PermissionsSettingsMain({
                     {t("settings.permissions.windows.openSettings")}
                   </a>
                 ) : null}
-                {canCopyClipboard ? (
-                  <button
-                    type="button"
-                    data-permissions-copy-uri={row.id}
-                    onClick={() => copyText(row.id, row.uri)}
-                    style={{ background: "var(--goat2-surface, white)", border: "1px solid var(--goat2-border-strong, #dadada)", borderRadius: 6, cursor: "pointer", padding: "5px 10px", ...text(12, INK, 500) }}
-                  >
-                    {copiedId === row.id ? t("settings.permissions.windows.copiedUri") : t("settings.permissions.windows.copyUri")}
-                  </button>
-                ) : null}
+                <button
+                  type="button"
+                  data-permissions-copy-uri={row.id}
+                  onClick={() => copyText(row.id, row.uri)}
+                  style={{ background: "var(--goat2-surface, white)", border: "1px solid var(--goat2-border-strong, #dadada)", borderRadius: 6, cursor: "pointer", padding: "5px 10px", ...text(12, INK, 500) }}
+                >
+                  {copiedId === row.id ? t("settings.permissions.windows.copiedUri") : t("settings.permissions.windows.copyUri")}
+                </button>
               </div>
+              {copyFailure(row.id)}
             </div>
-          ))}
+          ))}</div>
         </div>
       ) : (
         <div data-permissions-linux="" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
           <p style={{ ...text(12, MUTED), margin: "0 0 6px" }}>{t("settings.permissions.linux.subtitle")}</p>
-          {linuxRows.map((row) => (
-            <div key={row.id} data-permissions-row={row.id} style={{ display: "flex", alignItems: "center", gap: 16, padding: "12px 0", borderBottom: "1px solid var(--goat2-line, #eee)", flexWrap: "wrap" }}>
+          <div style={ROWS_CARD}>{linuxRows.map((row, index) => (
+            <div key={row.id} data-permissions-row={row.id} style={{ display: "flex", alignItems: "center", gap: 16, padding: "12px 0", ...(index > 0 ? { borderTop: "1px solid var(--goat2-line, #eee)" } : {}), flexWrap: "wrap" }}>
               <div style={{ flex: "1 1 240px", minWidth: 0, display: "flex", flexDirection: "column", gap: 3 }}>
                 <div style={text(13, INK, 500)}>{row.title}</div>
                 <div style={text(12, MUTED)}>{row.description}</div>
                 {row.status ? <div style={text(12, MUTED)}>{row.status}</div> : null}
                 <code data-permissions-command={row.id} style={{ ...text(12, MUTED), fontFamily: "var(--font-mono, ui-monospace, monospace)", overflowWrap: "anywhere" }}>{row.command}</code>
               </div>
-              {canCopyClipboard ? (
-                <button
-                  type="button"
-                  data-permissions-copy-command={row.id}
-                  onClick={() => copyText(row.id, row.command)}
-                  style={{ background: "var(--goat2-surface, white)", border: "1px solid var(--goat2-border-strong, #dadada)", borderRadius: 6, cursor: "pointer", padding: "5px 10px", flexShrink: 0, ...text(12, INK, 500) }}
-                >
-                  {copiedId === row.id ? t("settings.computerUse.readiness.copiedCommand") : t("settings.computerUse.readiness.copyCommand")}
-                </button>
-              ) : null}
+              <button
+                type="button"
+                data-permissions-copy-command={row.id}
+                onClick={() => copyText(row.id, row.command)}
+                style={{ background: "var(--goat2-surface, white)", border: "1px solid var(--goat2-border-strong, #dadada)", borderRadius: 6, cursor: "pointer", padding: "5px 10px", flexShrink: 0, ...text(12, INK, 500) }}
+              >
+                {copiedId === row.id ? t("settings.computerUse.readiness.copiedCommand") : t("settings.computerUse.readiness.copyCommand")}
+              </button>
+              {copyFailure(row.id)}
             </div>
-          ))}
+          ))}</div>
         </div>
       )}
     </div>

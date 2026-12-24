@@ -913,9 +913,16 @@ func (s *Server) revokeJWTWithEvent(ev RevocationEvent) (RevocationEvent, int, e
 	}
 	s.revSubMu.Unlock()
 
+	// A deleted account never gets another entitlement, so all of its entitlements end, whatever their issue time: one
+	// issued just before the deletion can look newer than RevokedAt when this relay's clock is behind.
+	accountDeleted := norm.Subject != "" && norm.Reason == RevocationReasonAccountDeleted
+	accountRevokedAt := norm.RevokedAt
+	if accountDeleted {
+		accountRevokedAt = norm.ExpiresAt
+	}
 	// Entitlements are separate from client JWTs and must also be revoked and disconnected.
 	entKicked := s.RevokeEntitlement(norm.JTI, norm.ExpiresAt)
-	entKicked += s.RevokeAccountEntitlementsBefore(norm.Subject, norm.RevokedAt, norm.ExpiresAt)
+	entKicked += s.RevokeAccountEntitlementsBefore(norm.Subject, accountRevokedAt, norm.ExpiresAt)
 	entKicked += s.RevokeNodeEntitlementsBefore(norm.NodeID, norm.RevokedAt, norm.ExpiresAt)
 
 	// Kick matching active sockets even if the store is full so live sessions cannot outlive revocation.
@@ -937,13 +944,19 @@ func (s *Server) revokeJWTWithEvent(ev RevocationEvent) (RevocationEvent, int, e
 		return false
 	})
 
+	// After the entitlements are revoked, so no register can put a registration back; also when the store is full.
+	var eraseErr error
+	if accountDeleted && s.Push != nil {
+		eraseErr = s.Push.eraseAccount(norm.Subject)
+	}
+
 	if storeErr != nil {
 		if errors.Is(storeErr, ErrRevocationStoreFull) && s.OnRevocationStoreFull != nil {
 			s.OnRevocationStoreFull(norm)
 		}
 		return norm, kicked + entKicked, storeErr
 	}
-	return recorded, kicked + entKicked, nil
+	return recorded, kicked + entKicked, eraseErr
 }
 
 // kickSockets snapshots matching sockets under s.mu, releases s.mu, and closes each matching
@@ -1044,6 +1057,10 @@ func (s *Server) handleRevocationPush(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, ErrRevocationStoreFull) {
 			http.Error(w, err.Error(), http.StatusInsufficientStorage)
+			return
+		}
+		if errors.Is(err, ErrPushErase) {
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
 			return
 		}
 		http.Error(w, err.Error(), http.StatusBadRequest)

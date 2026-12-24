@@ -50,6 +50,7 @@ struct ThreadMarkdownPaletteKey: Hashable, Sendable {
     let card: GoatHexColor
     let groupedCard: GoatHexColor
     let inlineCodeBg: GoatHexColor
+    let marks: GoatMarkKey
 
     init(palette: GoatColorPalette, insideBorderedSurface: Bool) {
         self.foreground = palette.foreground
@@ -58,6 +59,7 @@ struct ThreadMarkdownPaletteKey: Hashable, Sendable {
         self.iconMuted = palette.iconMuted
         self.card = palette.card
         self.groupedCard = palette.groupedCard
+        self.marks = GoatMarkKey(palette)
         self.inlineCodeBg = insideBorderedSurface
             ? ThreadRNFeedStyle.userBubbleInlineCodeBg(for: palette)
             : ThreadRNFeedStyle.mdCodeBg(for: palette)
@@ -78,6 +80,14 @@ struct ThreadMarkdownProseCacheKey: Hashable, Sendable {
     let canOpenFeedFile: Bool
     let canOpenFeedMedia: Bool
     let workspaceRoot: String?
+
+    /// Everything but the text is the same, so equal blocks look equal.
+    func hasSameStyle(as other: Self) -> Bool {
+        precomputedDigest == other.precomputedDigest && paletteKey == other.paletteKey && fontSize == other.fontSize
+            && maxWidthBucket == other.maxWidthBucket && isMutedProse == other.isMutedProse
+            && insideBorderedSurface == other.insideBorderedSurface && canOpenFeedFile == other.canOpenFeedFile
+            && canOpenFeedMedia == other.canOpenFeedMedia && workspaceRoot == other.workspaceRoot
+    }
 
     func hash(into hasher: inout Hasher) {
         hasher.combine(segmentHash)
@@ -287,7 +297,14 @@ enum ThreadMarkdownProseGroupBuilder {
     /// Collapses consecutive text-selectable blocks into `.proseGroup` segments while keeping
     /// `.codeBlock`, `.table`, `.details`, `.mathBlock`, `.horizontalRule`, image-only paragraphs,
     /// and `::artifact-template` cards as standalone SwiftUI views between prose segments.
-    nonisolated static func group(blocks: [MarkdownBlock]) -> [ThreadMarkdownRenderSegment] {
+    ///
+    /// A paragraph with parsed spans is known to be text: its images are already in blocks of their own, and its text has
+    /// lost the backticks that mark code, so image syntax in it must not be drawn.
+    ///
+    /// A quote in `containerIDs` holds more than text, so it is a view of its own.
+    nonisolated static func group(
+        blocks: [MarkdownBlock], inlineSpansByBlockID: [Int: [MarkdownInlineSpan]] = [:], containerIDs: Set<Int> = []
+    ) -> [ThreadMarkdownRenderSegment] {
         guard !blocks.isEmpty else { return [] }
         var segments: [ThreadMarkdownRenderSegment] = []
         segments.reserveCapacity(blocks.count)
@@ -303,26 +320,49 @@ enum ThreadMarkdownProseGroupBuilder {
             proseBuffer.removeAll(keepingCapacity: true)
         }
 
+        /// Adds a paragraph with its images drawn between its words; false when it has no image to draw.
+        func appendMixed(_ text: String, id: String) -> Bool {
+            guard let pieces = ThreadMarkdownMixedImages.pieces(of: text) else { return false }
+            for (offset, piece) in pieces.enumerated() {
+                switch piece {
+                case .text(let between):
+                    // The first fragment keeps the paragraph's id, so a streaming paragraph keeps its view.
+                    proseBuffer.append(.syntheticParagraph(id: offset == 0 ? id : "\(id)-\(offset)", text: between))
+                case .images(let images):
+                    flushProse()
+                    segments.append(.images(id: "images-\(id)-\(offset)", images: images))
+                }
+            }
+            return true
+        }
+
         for block in blocks {
             switch block {
+            case .blockquote(let id, _) where containerIDs.contains(id):
+                flushProse()
+                segments.append(.block(block))
+
             case .heading, .bulletList, .nestedBulletList, .orderedList, .nestedOrderedList, .blockquote:
                 proseBuffer.append(.block(block))
 
             case .paragraph(let id, let text):
-                if let images = ThreadMarkdownImage.imagesOnly(in: text) {
+                let isParsedText = inlineSpansByBlockID[id] != nil
+                if !isParsedText, let images = ThreadMarkdownImage.imagesOnly(in: text) {
                     flushProse()
                     segments.append(.images(id: "images-\(id)", images: images))
                 } else if let templateSegments = ThreadArtifactTemplate.segments(in: text) {
                     for (offset, segment) in templateSegments.enumerated() {
                         switch segment {
                         case .markdown(let markdownText):
-                            proseBuffer.append(.syntheticParagraph(id: "tpl-md-\(id)-\(offset)", text: markdownText))
+                            if !appendMixed(markdownText, id: "tpl-md-\(id)-\(offset)") {
+                                proseBuffer.append(.syntheticParagraph(id: "tpl-md-\(id)-\(offset)", text: markdownText))
+                            }
                         case .template(let template):
                             flushProse()
                             segments.append(.artifactTemplate(id: "tpl-\(id)-\(offset)", template: template))
                         }
                     }
-                } else {
+                } else if isParsedText || !appendMixed(text, id: "b-\(id)") {
                     proseBuffer.append(.block(block))
                 }
 
@@ -374,6 +414,9 @@ enum ThreadMarkdownProseGroupBuilder {
             if let markers = rustDoc.listItemMarkersByBlockID[id] {
                 hasher.combine(markers)
             }
+            hasher.combine(rustDoc.listItemColumnMarkersByBlockID[id])
+            hasher.combine(rustDoc.inlineStylesByBlockID[id])
+            hasher.combine(rustDoc.listItemStylesByBlockID[id])
             if let alert = rustDoc.blockquoteAlertByBlockID[id] {
                 hasher.combine(alert.label)
             }

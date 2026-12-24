@@ -240,7 +240,7 @@ internal fun ProactiveBotSettingsSection(
 
 @Composable
 private fun ProactiveControls(controller: ProactiveBotController, settings: JSONObject, writable: Boolean, nowMs: () -> Long) {
-    val on = settings.optBoolean("enabled", false)
+    val on = settings.optBoolean("enabled", true)
     val usable = writable && on
     val sources = settings.optJSONObject("sources") ?: JSONObject()
     val indefinitely = settings.optBoolean("paused", false)
@@ -313,7 +313,9 @@ private fun ProactiveControls(controller: ProactiveBotController, settings: JSON
             Triple("slackEnabled", R.string.b21_proactive_slack, R.string.b21_proactive_slack_detail),
             Triple("discordEnabled", R.string.b21_proactive_discord, R.string.b21_proactive_discord_detail),
         ).forEach { (key, label, detail) ->
-            Toggle(label, detail, sources.optBoolean(key, false), usable) { controller.updateSources { put(key, it) } }
+            // A source the computer left out has the host's default: threads and GitHub on, Slack and Discord off.
+            val fallback = key == "threadsEnabled" || key == "githubEnabled"
+            Toggle(label, detail, sources.optBoolean(key, fallback), usable) { controller.updateSources { put(key, it) } }
             HorizontalDivider(color = GoatTheme.colors.divider)
         }
         SavedField(sources.optJSONArray("slackChannelIds").strings().joinToString(", "), R.string.b21_proactive_slack_ids, usable) {

@@ -70,6 +70,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.richcontent.media.darkOverlayBackground
 
 /**
  * Fullscreen interactive Media Studio inpainting mask painter with Brush, Eraser,
@@ -98,7 +99,7 @@ internal fun MediaMaskCanvasOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.94f))
+            .darkOverlayBackground(Color.Black.copy(alpha = 0.94f))
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {

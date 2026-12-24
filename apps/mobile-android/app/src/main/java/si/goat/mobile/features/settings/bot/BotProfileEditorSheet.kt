@@ -43,12 +43,17 @@ import si.goat.mobile.designsystem.components.GoatFaceChoice
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.bots.BotRosterEntry
 import si.goat.mobile.features.bots.GoatBotRosterClient
+import si.goat.mobile.features.bots.face.BotFacePlace
 import si.goat.mobile.features.bots.tab.BotRosterAvatar
 import si.goat.mobile.features.bots.tab.BotsAvatarTabs
 import si.goat.mobile.features.bots.tab.BotsNewBotOptions
 import si.goat.mobile.features.bots.tab.botFaceShapes
 import si.goat.mobile.features.settings.LiveSettingsSuiteService
 import si.goat.mobile.features.settings.M4CResult
+import si.goat.mobile.features.bots.editor.BotToolsSection
+import si.goat.mobile.features.bots.editor.BotTools
+import si.goat.mobile.features.bots.editor.WorkMachineEditor
+import si.goat.mobile.features.bots.pool.BotPoolMachine
 
 /** The host's runtime modes, narrowest first (crates/goat2-contracts RuntimeMode). */
 internal val BOT_RUNTIME_MODES = listOf(
@@ -75,15 +80,18 @@ internal data class BotProfileDraft(
     val runtimeMode: String? = null,
     val finalConfirm: Boolean? = null,
     val faceKnown: Boolean = true,
+    val tools: BotTools? = null,
+    val workMachineId: String? = null,
 )
 
 /** Keeps the person's edits, and the values they started from, when the activity is recreated. */
 internal val DraftSaver = listSaver<BotProfileDraft, Any?>(
-    save = { with(it) { listOf(name, purpose, instructions, avatar, color, imageUrl, imageCrop, runtimeMode, finalConfirm, faceKnown) } },
+    save = { with(it) { listOf(name, purpose, instructions, avatar, color, imageUrl, imageCrop, runtimeMode, finalConfirm, faceKnown, tools?.toJson()?.toString(), workMachineId) } },
     restore = {
         BotProfileDraft(
             it[0] as String, it[1] as String, it[2] as String?, it[3] as String, it[4] as String?, it[5] as String?,
             it[6] as String?, it[7] as String?, it[8] as Boolean?, it[9] as Boolean,
+            (it[10] as String?)?.let { tools -> BotTools.of(JSONObject(tools)) }, it[11] as String?,
         )
     },
 )
@@ -125,12 +133,16 @@ internal fun botProfilePatch(saved: BotProfileDraft, draft: BotProfileDraft): JS
     }
     if (draft.runtimeMode != null && draft.runtimeMode != saved.runtimeMode) patch.put("runtimeMode", draft.runtimeMode)
     if (draft.finalConfirm != null && draft.finalConfirm != saved.finalConfirm) patch.put("finalConfirm", draft.finalConfirm)
+    draft.tools?.takeIf { saved.tools != null && !it.isSameAs(saved.tools) }?.let { patch.put("tools", it.toJson()) }
+    if (draft.workMachineId != saved.workMachineId) patch.put("defaultWorkMachineId", draft.workMachineId ?: JSONObject.NULL)
     return patch
 }
 
 /** True when the bot the computer answered with has every value of [patch]; an older computer ignores newer fields. */
 internal fun botHasPatch(bot: JSONObject, patch: JSONObject): Boolean = patch.keys().asSequence().all { key ->
     when (key) {
+        "tools" -> BotTools.of(bot.optJSONObject(key)).isSameAs(BotTools.of(patch.getJSONObject(key)))
+        "defaultWorkMachineId" -> bot.isNull(key) == patch.isNull(key) && (patch.isNull(key) || bot.optString(key) == patch.optString(key))
         "finalConfirm" -> bot.optBoolean(key, false) == patch.getBoolean(key)
         "face" -> {
             val wanted = patch.getJSONObject(key)
@@ -161,6 +173,8 @@ internal fun BotProfileEditorSheet(
     environmentId: String?,
     roster: GoatBotRosterClient?,
     onDismiss: () -> Unit,
+    /** The computers the bot can work on, or null when its computer does not keep such a choice. */
+    workMachines: List<BotPoolMachine>? = null,
     onSave: suspend (JSONObject) -> M4CResult<Unit>,
 ) {
     val colors = GoatTheme.colors
@@ -172,7 +186,7 @@ internal fun BotProfileEditorSheet(
     var error by remember { mutableStateOf<String?>(null) }
     val busy = saving || uploading
     val patch = botProfilePatch(saved, draft)
-    val canSave = !busy && draft.name.isNotBlank() && patch.length() > 0
+    val canSave = !busy && draft.name.isNotBlank() && patch.length() > 0 && draft.tools?.isValid != false
     ModalBottomSheet(
         onDismissRequest = { if (!busy) onDismiss() },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { !busy }),
@@ -216,7 +230,7 @@ internal fun BotProfileEditorSheet(
                             stringResource(R.string.b21_bot_face_a11y, stringResource(faceLabel(shape))), draft.imageUrl == null && draft.avatar == shape, !busy,
                             onClick = { draft = draft.copy(avatar = shape, imageUrl = null, imageCrop = null) },
                         ) {
-                            BotRosterAvatar(BotRosterEntry("face", draft.name, avatar = shape, avatarColor = draft.color), 40.dp, false, false)
+                            BotRosterAvatar(BotRosterEntry("face", draft.name, avatar = shape, avatarColor = draft.color), 40.dp, false, false, place = BotFacePlace.STILL)
                         }
                     }
                 }
@@ -244,6 +258,8 @@ internal fun BotProfileEditorSheet(
             Choices(listOf(true to R.string.b21_bot_on, false to R.string.b21_bot_off), draft.finalConfirm, !busy) {
                 draft = draft.copy(finalConfirm = it)
             }
+            BotToolsSection(environmentId, saved.name, saved.tools, draft.tools, busy) { draft = draft.copy(tools = it) }
+            if (workMachines != null) WorkMachineEditor(draft.workMachineId, workMachines, !busy) { draft = draft.copy(workMachineId = it) }
         }
     }
 }
@@ -254,7 +270,7 @@ private fun Preview(draft: BotProfileDraft, roster: GoatBotRosterClient?, enviro
         "preview", draft.name, avatar = draft.avatar, avatarColor = draft.color,
         avatarImageUrl = draft.imageUrl, avatarCrop = draft.imageCrop,
     ),
-    80.dp, false, false, roster, environmentId,
+    80.dp, false, false, roster, environmentId, BotFacePlace.PREVIEW,
 )
 
 @Composable

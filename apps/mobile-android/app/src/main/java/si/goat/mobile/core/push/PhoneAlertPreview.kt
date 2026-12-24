@@ -1,10 +1,12 @@
 package si.goat.mobile.core.push
 
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
+
 /** Extract only a bounded, plain first line from a host-redacted alert preview. */
 internal fun alertPreviewLine(input: String?): String? {
     if (input.isNullOrEmpty()) return null
     val head = input.take(512)
-    val lines = head.split('\n')
+    val lines = InlineMarkScanner.strip(head).split('\n')
     var fenced = false
     lines.forEachIndexed { index, raw ->
         var line = raw.trim()

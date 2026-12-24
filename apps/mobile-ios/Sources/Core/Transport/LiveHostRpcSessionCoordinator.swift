@@ -23,6 +23,15 @@ struct ReplayedHostSubscription: Equatable, Sendable {
     let payloadJSON: String?
 }
 
+/// A thread subscription that made room for a newer one; the host keeps sending it until it is told to stop.
+struct EvictedSubscription: Equatable, Sendable {
+    let scopeID: String
+    let environmentID: String
+    let topic: String
+    /// The parameters exactly as they went over the wire, which name the feed on the handle that opened it.
+    let sentParamsJSON: String?
+}
+
 /// Thread-safe Rust `HostRpcClientHandle` coordinator enforcing fair per-environment pending RPC
 /// quotas (`maxPendingPerEnv: 128`), epoch-fenced socket attachment, reconnect subscription replay,
 /// and redacted `FfiRpcError` / `FfiRoutedRpcError` mapping.
@@ -78,6 +87,22 @@ final class LiveHostRpcSessionCoordinator: @unchecked Sendable {
     }
 
     private static func nowMs() -> UInt64 { UInt64(max(0, Date().timeIntervalSince1970 * 1000.0)) }
+
+    /// RN `threadMethod.ts`: `allowReplayGap` goes only with a thread subscribe that resumes from a cursor (`after`);
+    /// a fresh open leaves the key out.
+    static func offeringReplayGap(topic: String, paramsJSON: String?, cursor: String?) -> String? {
+        guard topic == "subscribe_thread", let paramsJSON,
+              var payload = LiveGoatCoreClientProjections.parseJSONObject(paramsJSON) else { return paramsJSON }
+        let hasAfterCursor = cursor?.isEmpty == false || payload["after"].map { !($0 is NSNull) } == true
+        #if canImport(GoatClientCore)
+        let offers = GoatClientCore.shouldOfferAllowReplayGap(hasAfterCursor: hasAfterCursor)
+        #else
+        let offers = hasAfterCursor
+        #endif
+        guard offers else { return paramsJSON }
+        payload["allowReplayGap"] = true
+        return LiveGoatCoreClientProjections.encodeJSON(payload)
+    }
 
     @discardableResult
     func attachSocket(environmentID: String, socketID: String) throws -> (attachmentEpoch: UInt64, previousSocketID: String?) {
@@ -154,9 +179,13 @@ final class LiveHostRpcSessionCoordinator: @unchecked Sendable {
     @discardableResult
     func registerSubscription(
         scopeID: String, environmentID: String, socketID: String,
-        topic: String, paramsJSON: String?, cursor: String? = nil
+        topic: String, paramsJSON: String?, cursor: String? = nil,
+        keepingScopes: Set<String> = [], onEvicted: (([EvictedSubscription]) -> Void)? = nil
     ) throws -> ReplayedHostSubscription {
-        try lock.withLock {
+        var evictions: [EvictedSubscription] = []
+        // After the lock is released: the handler sends frames and takes the client's own lock.
+        defer { if !evictions.isEmpty { onEvicted?(evictions) } }
+        return try lock.withLock {
             if activeSocketByEnv[environmentID] != socketID {
                 _ = try attachSocketLocked(environmentID: environmentID, socketID: socketID)
             }
@@ -174,11 +203,23 @@ final class LiveHostRpcSessionCoordinator: @unchecked Sendable {
                     paramsJSON: LiveGoatCoreClient.sanitizedSubscriptionParamsJSON(topic: topic, paramsJSON: nextBase, cursor: nextCursor),
                     cursor: nextCursor
                 )
+                if scopeID.hasPrefix(Self.threadScopePrefix) {
+                    // Opened anew. The Rust client keeps a limited number of records and does not replace the old one itself.
+                    desiredBySubID = desiredBySubID.filter { $0.value.scopeID != existing.scopeID }
+                    #if canImport(GoatClientCore)
+                    _ = try? ffiHandle.removeScope(scopeId: existing.ffiScopeID)
+                    #endif
+                }
             } else {
                 if scopeID.hasPrefix(Self.threadScopePrefix) {
                     var threadIndices = list.indices.filter { list[$0].scopeID.hasPrefix(Self.threadScopePrefix) }
-                    while threadIndices.count >= Self.maxRetainedThreadSubscriptionsPerEnv, let oldest = threadIndices.first {
+                    while threadIndices.count >= Self.maxRetainedThreadSubscriptionsPerEnv,
+                          let oldest = threadIndices.first(where: { !keepingScopes.contains(list[$0].scopeID) }) {
                         let evicted = list.remove(at: oldest)
+                        evictions.append(EvictedSubscription(
+                            scopeID: evicted.scopeID, environmentID: evicted.environmentID, topic: evicted.topic,
+                            sentParamsJSON: Self.offeringReplayGap(topic: evicted.topic, paramsJSON: evicted.paramsJSON, cursor: evicted.cursor)
+                        ))
                         desiredBySubID = desiredBySubID.filter { $0.value.scopeID != evicted.scopeID }
                         #if canImport(GoatClientCore)
                         _ = try? ffiHandle.removeScope(scopeId: evicted.ffiScopeID)
@@ -210,6 +251,16 @@ final class LiveHostRpcSessionCoordinator: @unchecked Sendable {
             return ReplayedHostSubscription(subscriptionID: subID, scopeID: scopeID, environmentID: environmentID,
                                             topic: topic, paramsJSON: stored.paramsJSON, cursor: stored.cursor, payloadJSON: nil)
             #endif
+        }
+    }
+
+    /// The thread was opened again on its live subscription, so it is the last of the retained ones to go.
+    func touchSubscription(environmentID: String, scopeID: String) {
+        lock.withLock {
+            guard var list = desiredSubscriptionsByEnv[environmentID], let index = list.firstIndex(where: { $0.scopeID == scopeID }),
+                  index != list.count - 1 else { return }
+            list.append(list.remove(at: index))
+            desiredSubscriptionsByEnv[environmentID] = list
         }
     }
 

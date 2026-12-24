@@ -448,16 +448,18 @@ pub fn sanitize_inherited_history(history: &mut InheritedHistory) -> bool {
     changed
 }
 
-/// Sanitizes a relayed JSON wire frame (`thread_event`, `thread_event_batch`, `page`,
-/// `thread_caught_up`, `item_started`) received from a remote peer host before forwarding to local
-/// clients, including `inheritedHistory` on `page` and `thread_caught_up`.
+/// Sanitizes a relayed JSON wire frame (`thread_event`, `thread_event_batch`, `history_backfill`,
+/// `page`, `thread_caught_up`, `item_started`) received from a remote peer host before forwarding to
+/// local clients, including `inheritedHistory` on `page` and `thread_caught_up`.
 pub fn sanitize_wire_frame_value(frame: &mut Value) -> bool {
     let Some(kind) = frame.get("type").and_then(Value::as_str).map(str::to_owned) else {
         return false;
     };
     match kind.as_str() {
         "thread_event" => frame.get_mut("line").is_some_and(sanitize_json_value),
-        "thread_event_batch" => frame.get_mut("lines").is_some_and(sanitize_json_value),
+        "thread_event_batch" | "history_backfill" => {
+            frame.get_mut("lines").is_some_and(sanitize_json_value)
+        }
         "page" => {
             let mut changed = frame.get_mut("lines").is_some_and(sanitize_json_value);
             changed |= frame

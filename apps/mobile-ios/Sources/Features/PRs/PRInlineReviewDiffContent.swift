@@ -9,33 +9,14 @@ import AppKit
 // Wave 12E-iOS inline review diff. RN NativeDiffView (PullRequestRouteScreen.tsx) shows the status
 // code and +/- counts. It does not show a renamed file's old path or a truncation-reason caption.
 
-private struct ReviewRenderedFile: Identifiable {
-    let id: String
-    let summary: DiffFileSummaryItem
-    let fileAnnotations: [ReviewInlineAnnotation]
-    let hunks: [ReviewRenderedHunk]
-}
-
-private struct ReviewRenderedHunk: Identifiable {
-    let id: String
-    let header: String
-    let lines: [ReviewRenderedLine]
-}
-
-private struct ReviewRenderedLine: Identifiable {
-    let index: Int
-    let line: DiffLineItem
-    let annotations: [ReviewInlineAnnotation]
-    var id: Int { index }
-}
-
 /// The scrollable diff body. It has no `ScrollView`, `TextField` or `TextEditor`, so `ImageRenderer` can draw it.
 public struct PRInlineReviewDiffContent: View {
-    public static func fileAnchorID(for path: String) -> String { "pr-diff-file::\(path)" }
-    public static func lineAnchorID(path: String, lineIndex: Int) -> String { "pr-diff-line::\(path)::\(lineIndex)" }
+    public nonisolated static func fileAnchorID(for path: String) -> String { "pr-diff-file::\(path)" }
+    public nonisolated static func lineAnchorID(path: String, lineIndex: Int) -> String { "pr-diff-line::\(path)::\(lineIndex)" }
 
     @Environment(\.goatPalette) private var palette
     @Bindable var viewModel: PRInlineReviewViewModel
+    @State private var rowCache = PRInlineReviewDiffRowCache()
     private let wordWrap: Bool
     private let collapsedPaths: Set<String>
     private let viewedPaths: Set<String>
@@ -68,58 +49,38 @@ public struct PRInlineReviewDiffContent: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: GoatTokens.Layout.sectionSpacing) {
-            ForEach(renderedFiles) { file in
-                fileBlock(file)
+        LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(rowCache.rows(for: input)) { row in
+                rowView(row)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, GoatTokens.Layout.sectionSpacing)
     }
 
-    /// Line indexes match `viewModel.lines(for:)`, which flattens hunk lines and skips hunk headers.
-    private var renderedFiles: [ReviewRenderedFile] {
-        viewModel.files.enumerated().map { offset, file in
-            let path = file.summary.path
-            let laidOut = viewModel.annotations(for: path)
-            var lineIndex = 0
-            let hunks = file.hunks.enumerated().map { hunkOffset, hunk -> ReviewRenderedHunk in
-                let lines = hunk.lines.map { line -> ReviewRenderedLine in
-                    let rendered = ReviewRenderedLine(
-                        index: lineIndex,
-                        line: line,
-                        annotations: laidOut.byLineIndex[lineIndex] ?? []
-                    )
-                    lineIndex += 1
-                    return rendered
-                }
-                let context = hunk.heading?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let header = context.isEmpty ? hunk.header : "\(hunk.header) \(context)"
-                return ReviewRenderedHunk(id: "\(path)#\(hunkOffset)#\(hunk.id)", header: header, lines: lines)
-            }
-            return ReviewRenderedFile(
-                id: "\(offset)#\(path)",
-                summary: file.summary,
-                fileAnnotations: laidOut.fileLevel,
-                hunks: hunks
-            )
-        }
+    private var input: PRInlineReviewDiffInput {
+        PRInlineReviewDiffInput(
+            files: viewModel.files,
+            threads: viewModel.context?.threads ?? [],
+            drafts: viewModel.draft.comments,
+            headSHA: viewModel.headSHA ?? "",
+            collapsedPaths: collapsedPaths
+        )
     }
 
-    private func fileBlock(_ file: ReviewRenderedFile) -> some View {
-        let isCollapsed = collapsedPaths.contains(file.summary.path)
-        return VStack(alignment: .leading, spacing: 0) {
-            fileHeader(file.summary, isCollapsed: isCollapsed)
-            if !isCollapsed {
-                ForEach(file.fileAnnotations) { annotation in
-                    annotationBand(annotation)
-                }
-                ForEach(file.hunks) { hunk in
-                    hunkBlock(path: file.summary.path, hunk: hunk)
-                }
-            }
+    @ViewBuilder
+    private func rowView(_ row: PRInlineReviewDiffRow) -> some View {
+        switch row.content {
+        case .fileHeader(let summary, let isFirst):
+            fileHeader(summary, isCollapsed: collapsedPaths.contains(summary.path))
+                .padding(.top, isFirst ? 0 : GoatTokens.Layout.sectionSpacing)
+        case .annotation(let annotation):
+            annotationBand(annotation)
+        case .hunkHeader(let header):
+            hunkHeader(header)
+        case .line(let path, let index, let line):
+            lineBlock(path: path, index: index, line: line)
         }
-        .id(Self.fileAnchorID(for: file.summary.path))
     }
 
     private func fileHeader(_ summary: DiffFileSummaryItem, isCollapsed: Bool) -> some View {
@@ -215,46 +176,37 @@ public struct PRInlineReviewDiffContent: View {
         .accessibilityElement(children: .combine)
     }
 
-    private func hunkBlock(path: String, hunk: ReviewRenderedHunk) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(hunk.header)
-                .font(GoatTokens.Typography.mono)
-                .foregroundStyle(palette.diffHunkForeground.color)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
-                .padding(.horizontal, 10)
-                .background(palette.diffHunkSurface.color)
-            ForEach(hunk.lines) { line in
-                lineBlock(path: path, rendered: line)
-                    .id(Self.lineAnchorID(path: path, lineIndex: line.index))
-            }
-        }
+    private func hunkHeader(_ header: String) -> some View {
+        Text(header)
+            .font(GoatTokens.Typography.mono)
+            .foregroundStyle(palette.diffHunkForeground.color)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
+            .padding(.horizontal, 10)
+            .background(palette.diffHunkSurface.color)
     }
 
-    private func lineBlock(path: String, rendered: ReviewRenderedLine) -> some View {
-        let selected = viewModel.selectedLine == ReviewSelectedLine(path: path, lineIndex: rendered.index)
+    private func lineBlock(path: String, index: Int, line: DiffLineItem) -> some View {
+        let selected = viewModel.selectedLine == ReviewSelectedLine(path: path, lineIndex: index)
         return VStack(spacing: 0) {
-            wrappedLineBody(rendered.line, selected: selected)
+            wrappedLineBody(line, selected: selected)
                 .contentShape(Rectangle())
                 .onTapGesture {
                     if let onTapLineOverride {
-                        onTapLineOverride(path, rendered.index)
+                        onTapLineOverride(path, index)
                     } else {
-                        viewModel.tapLine(path: path, lineIndex: rendered.index)
+                        viewModel.tapLine(path: path, lineIndex: index)
                     }
                 }
                 .onLongPressGesture(minimumDuration: 0.45) {
-                    viewModel.longPressLine(path: path, lineIndex: rendered.index)
+                    viewModel.longPressLine(path: path, lineIndex: index)
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(.isButton)
                 .accessibilityAddTraits(selected ? .isSelected : AccessibilityTraits())
             if selected {
                 selectedLineActions
-            }
-            ForEach(rendered.annotations) { annotation in
-                annotationBand(annotation)
             }
         }
     }

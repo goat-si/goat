@@ -44,8 +44,8 @@ struct LibrarySegmentContent: View {
         LibraryMessageCard(title: title, message: body, spacing: 4) {
             if let onAddEnvironment {
                 LibraryCapsuleButton(
-                    "Scan QR code",
-                    accessibilityLabel: "Scan pairing QR code",
+                    GoatL10n.sourceText("Scan QR code"),
+                    accessibilityLabel: GoatL10n.sourceText("Scan pairing QR code"),
                     isPrimary: true,
                     systemImage: "qrcode.viewfinder",
                     isFullWidth: true,
@@ -67,7 +67,7 @@ struct LibrarySegmentContent: View {
             // RN `TransitionRows`: placeholder rows while the machine's projects arrive.
             VStack(spacing: 0) {
                 ForEach(0..<3, id: \.self) { _ in
-                    LibraryListRow(symbol: "folder.fill", title: "Project name", lines: ["~/Developer/project · 0 threads"])
+                    LibraryListRow(symbol: "folder.fill", title: GoatL10n.sourceText("Project name"), lines: ["~/Developer/project · 0 threads"])
                 }
             }
             .redacted(reason: .placeholder)
@@ -84,7 +84,7 @@ struct LibrarySegmentContent: View {
                     if let onOpenProject {
                         Button { onOpenProject(project) } label: { row }
                             .buttonStyle(.plain)
-                            .accessibilityLabel("Browse \(project.title)")
+                            .accessibilityLabel(GoatL10n.sourceText("Browse \(project.title)"))
                     } else {
                         row.accessibilityElement(children: .combine)
                     }
@@ -93,20 +93,20 @@ struct LibrarySegmentContent: View {
             }
         } else if !all.isEmpty, !query.isEmpty {
             LibraryMessageCard(
-                title: "No matching folders",
-                message: "No workspace folders match “\(query)”.",
+                title: GoatL10n.sourceText("No matching folders"),
+                message: GoatL10n.sourceText("No workspace folders match “\(query)”."),
                 spacing: 4
             )
         } else if let machine {
             LibraryMessageCard(
-                title: "No workspace folders yet",
-                message: "Projects opened on \(machine.name) will appear here.",
+                title: GoatL10n.sourceText("No workspace folders yet"),
+                message: GoatL10n.sourceText("Projects opened on \(machine.name) will appear here."),
                 spacing: 4
             )
         } else {
             pairCard(
-                title: "Pair a machine to browse files",
-                body: "Scan your desktop QR code to inspect workspace folders and files from your phone."
+                title: GoatL10n.sourceText("Pair a machine to browse files"),
+                body: GoatL10n.sourceText("Scan your desktop QR code to inspect workspace folders and files from your phone.")
             )
         }
         if let machine {
@@ -136,8 +136,8 @@ struct LibrarySegmentContent: View {
         case .pairMachine:
             scroll {
                 pairCard(
-                    title: "Memory lives on your machine",
-                    body: "Pair a machine to view workspace folders and machine memory."
+                    title: GoatL10n.sourceText("Memory lives on your machine"),
+                    body: GoatL10n.sourceText("Pair a machine to view workspace folders and machine memory.")
                 )
             }
         case .browser(let connected, let supported):
@@ -156,10 +156,10 @@ struct LibrarySegmentContent: View {
         case .denied:
             scroll {
                 LibraryMessageCard(
-                    title: "Memory is managed on \(machine?.name ?? "")",
-                    message: "Remote memory browsing is not enabled on this host. Switch to Files to inspect workspace folders."
+                    title: GoatL10n.sourceText("Memory is managed on \(machine?.name ?? "")"),
+                    message: GoatL10n.sourceText("Remote memory browsing is not enabled on this host. Switch to Files to inspect workspace folders.")
                 ) {
-                    LibraryCapsuleButton("Browse files") { onSelectSegment(.files) }
+                    LibraryCapsuleButton(GoatL10n.sourceText("Browse files")) { onSelectSegment(.files) }
                 }
                 .accessibilityIdentifier("host-memory-unavailable")
                 if let machine {
@@ -190,8 +190,8 @@ struct LibrarySegmentContent: View {
             .id(machine.id)
         } else {
             pairCard(
-                title: "Artifacts live on your machine",
-                body: "Pair a machine to read the pages, diagrams and reports your agents saved there."
+                title: GoatL10n.sourceText("Artifacts live on your machine"),
+                body: GoatL10n.sourceText("Pair a machine to read the pages, diagrams and reports your agents saved there.")
             )
         }
     }

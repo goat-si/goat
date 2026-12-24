@@ -9,6 +9,8 @@ struct GoatBotLiveStatusFooter: View {
     let phase: GoatBotLivePhase?
     var activeWork: [GoatBotActiveWorkItem] = []
     var staticLayout: Bool = false
+    /// The Home sheet is over the chat.
+    var isCovered = false
     var onOpenActiveWork: ((GoatBotActiveWorkItem) -> Void)? = nil
     var onOpenAllWork: (() -> Void)? = nil
 
@@ -39,6 +41,7 @@ struct GoatBotLiveStatusFooter: View {
                 GoatBotActiveWorkPill(
                     items: activeWork,
                     staticLayout: staticLayout,
+                    isCovered: isCovered,
                     onTapSingle: { item in onOpenActiveWork?(item) },
                     onTapMultiple: { onOpenAllWork?() }
                 )
@@ -55,11 +58,39 @@ struct GoatBotActiveWorkPill: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.workspaceTabActive) private var tabActive
     let items: [GoatBotActiveWorkItem]
     var staticLayout: Bool = false
+    var isCovered = false
     let onTapSingle: (GoatBotActiveWorkItem) -> Void
     let onTapMultiple: () -> Void
+    /// Told when the dot starts and stops. A window without a display draws no frames to see it by.
+    var onPulseChange: ((Bool) -> Void)?
     @State private var pulseDimmed = false
+    @State private var isOnScreen = false
+
+    /// The dot pulses only where someone can see it. A repeating animation costs the app every frame.
+    static func pulses(isOnScreen: Bool, isCovered: Bool, tabActive: Bool, sceneActive: Bool, reduceMotion: Bool, staticLayout: Bool) -> Bool {
+        isOnScreen && !isCovered && tabActive && sceneActive && !reduceMotion && !staticLayout
+    }
+
+    private var pulses: Bool {
+        Self.pulses(
+            isOnScreen: isOnScreen, isCovered: isCovered, tabActive: tabActive, sceneActive: scenePhase == .active,
+            reduceMotion: reduceMotion, staticLayout: staticLayout
+        )
+    }
+
+    private func setPulse(_ on: Bool) {
+        onPulseChange?(on)
+        if on {
+            withAnimation(.easeInOut(duration: 1.0).repeatForever(autoreverses: true)) { pulseDimmed = true }
+        } else {
+            // Only another animation takes the place of one that repeats. A change without any leaves it running for good.
+            withAnimation(.linear(duration: 0)) { pulseDimmed = false }
+        }
+    }
 
     private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
@@ -98,15 +129,9 @@ struct GoatBotActiveWorkPill: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(a11y)
-            .onAppear {
-                guard !staticLayout, !reduceMotion else { return }
-                withAnimation(.easeInOut(duration: 1.0).repeatForever(autoreverses: true)) {
-                    pulseDimmed = true
-                }
-            }
-            .onDisappear {
-                pulseDimmed = false
-            }
+            .onAppear { isOnScreen = true }
+            .onDisappear { isOnScreen = false }
+            .onChange(of: pulses) { _, on in setPulse(on) }
         }
     }
 }

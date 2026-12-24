@@ -22,14 +22,12 @@ Rules: `AGENTS.md` "Landing and review (owner 2026-12-07)"; template: `.github/P
   contributors add `--repo <owner/fork>`). Files are limited to 10 MiB each; the script pushes an asset-only
   `pr-assets` branch and replaces the PR's `## Screenshots` section with commit-pinned links. Videos are links;
   include an image too. Check assets for secrets before upload.
-- Mobile production code under `apps/mobile/` (`src/**`, `modules/**`, `plugins/**`, `app.config.*`, `index.*`,
-  assets, package and build config): boot `GOAT Dev iPhone` with the Hermes build of the PR head, confirm the app
-  gets past the splash screen with no JS errors, and upload a real simulator screenshot with
-  `scripts/pr-evidence-upload.sh <pr-number> <png>` after every push. The PR Evidence check fails with
-  `missing_mobile_simulator_screenshot` until then; `ui-screenshot-waived` is only for zero-runtime-change PRs.
-  The screenshot shows the changed screen populated, from a phone paired to an isolated seeded GOAT Dev host
-  (`node scripts/mobile-paired-e2e.ts`, [test-goat-mobile](../../test-goat-mobile/SKILL.md)); a landing, splash or
-  empty first screen does not count.
+- Native app production files (`apps/mobile-ios/`, `apps/mobile-android/`): upload the changed screen in Light and Dark with
+  `scripts/pr-evidence-upload.sh <pr-number> <png...>` from the current head, again after every push. The PR Evidence check
+  fails with `missing_native_screenshot` until then; `ui-screenshot-waived` is only for zero-runtime-change PRs. The
+  screenshot shows the changed screen populated, from a phone paired to an isolated seeded GOAT Dev host
+  (`node scripts/mobile-paired-e2e.ts`, [test-goat-mobile](../../test-goat-mobile/SKILL.md)); a landing, splash or empty first
+  screen does not count.
 - Docs-only and skill-only PRs need no screenshots.
 
 ## CI slices

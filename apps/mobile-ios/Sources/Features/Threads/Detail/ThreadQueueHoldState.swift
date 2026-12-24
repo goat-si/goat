@@ -73,7 +73,7 @@ extension ThreadDetailViewModel {
                 state.showsConflict = true
                 silentRefreshGeneration &+= 1
                 adoptQueueRevision(current.queueRevision)
-                hostQueuedInputs = current.queuedInputs
+                adoptQueuedInputs(current.queuedInputs)
             } else {
                 sessionActionAlert = ComposerAlert(
                     title: ThreadQueueHoldL10n.failed(held: held, locale: GoatL10n.activeLocale),
@@ -85,6 +85,19 @@ extension ThreadDetailViewModel {
         // Resuming can start the next message at once.
         if !held { await refreshSilently() }
         return true
+    }
+
+    /// A queue answer has the texts and their order, without who wrote a message or which model answers it. Rows already
+    /// known keep that. A new row offers no Steer until the thread's own list says more.
+    func adoptQueuedInputs(_ answered: [ThreadQueuedInputSummary]) {
+        let known = Dictionary(hostQueuedInputs.map { ($0.inputID, $0) }, uniquingKeysWith: { first, _ in first })
+        hostQueuedInputs = answered.map { input in
+            known[input.inputID]?.replacing(text: input.text, mode: input.mode)
+                ?? ThreadQueuedInputSummary(
+                    inputID: input.inputID, text: input.text, mode: input.mode, isFromPerson: input.isFromPerson,
+                    hasModelOverride: true, attachments: input.attachments
+                )
+        }
     }
 
     private func adoptQueueRevision(_ revision: UInt64) {

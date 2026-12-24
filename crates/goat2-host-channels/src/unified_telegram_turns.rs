@@ -1,20 +1,20 @@
-//! Runtime transport adapter and inbound `goat:stop:` callback handler connecting
-//! [`TelegramTurnTracker`] to BYOB (`TelegramBotApiClient`) and Managed (`BridgeHttpClient`)
-//! Telegram connections.
+//! Runtime glue between Telegram conversations and [crate::live_progress]: what the engine asks the host, how a
+//! connection is reached, and the inbound `goat:stop:` callback.
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use goat2_contracts::{ChannelConnectionMode, ChannelPlatform, ThreadId};
+use goat2_contracts::ThreadId;
+use goat2_host_api::ThreadLive;
 use serde_json::json;
+use tokio::sync::broadcast;
 
-use crate::telegram::bot_api::{
-    EditMessageTextRequest, InlineKeyboardMarkup, SendMessageOutcome, SendMessageRequest,
-    TelegramApiError,
-};
-use crate::telegram::format::{normalize_message_thread_id, parse_chat_id};
+use crate::live_progress::hop::Hop;
+use crate::live_progress::telegram::{PLATFORM, StopButton, TelegramTarget};
+use crate::live_progress::{Detail, Follow, Lang, LiveProgress, LiveSource, ReplyState};
+use crate::telegram::format::normalize_message_thread_id;
 use crate::telegram::turn_control::{
-    StopCallbackRequest, StopPrecheckOutcome, TelegramTurnTransport, TypingSendResult,
+    StartTelegramTurnRequest, StopCallbackRequest, StopPrecheckOutcome, TelegramStopControl,
 };
 use crate::telegram::{
     InboundOrigin, TelegramAuthDenyReason, TelegramDedupKeys, TelegramInboundEvent,
@@ -22,265 +22,160 @@ use crate::telegram::{
 
 use super::{RuntimeDeps, UnifiedChannelInboundSink, now_ms, resolve_runtime_creds};
 
-pub(super) struct RuntimeTelegramTurnTransport {
+/// The host as [LiveProgress] sees it for Telegram conversations.
+struct TelegramLiveSource {
     deps: RuntimeDeps,
     sink: Arc<dyn UnifiedChannelInboundSink>,
-}
-
-impl RuntimeTelegramTurnTransport {
-    pub(super) fn shared(
-        deps: RuntimeDeps,
-        sink: Arc<dyn UnifiedChannelInboundSink>,
-    ) -> Arc<dyn TelegramTurnTransport> {
-        Arc::new(Self { deps, sink })
-    }
-
-    fn connection_mode(&self, cid: &str) -> Option<ChannelConnectionMode> {
-        self.deps
-            .telegram
-            .get_connection(cid)
-            .ok()
-            .flatten()
-            .map(|(c, _)| c.mode)
-    }
+    connection: String,
 }
 
 #[async_trait]
-impl TelegramTurnTransport for RuntimeTelegramTurnTransport {
-    async fn send_typing(
-        &self,
-        connection_id: &str,
-        chat_id: &str,
-        message_thread_id: Option<i64>,
-    ) -> TypingSendResult {
-        match self.connection_mode(connection_id) {
-            Some(ChannelConnectionMode::Byob) => {
-                let (Some(tok), Ok(chat_i64)) = (
-                    self.deps
-                        .telegram
-                        .load_bot_token(connection_id)
-                        .ok()
-                        .flatten(),
-                    parse_chat_id(chat_id),
-                ) else {
-                    return TypingSendResult::PermanentError;
-                };
-                match self
-                    .deps
+impl LiveSource for TelegramLiveSource {
+    async fn watch(&self, thread: &ThreadId) -> Option<broadcast::Receiver<ThreadLive>> {
+        self.sink.watch_thread_live(thread).await
+    }
+    async fn busy(&self, thread: &ThreadId) -> bool {
+        self.sink.is_thread_running(thread).await
+    }
+    fn output_ok(&self, thread: &ThreadId) -> bool {
+        self.sink.live_output_allowed(thread)
+    }
+    fn reply_state(&self, thread: &ThreadId, since_ms: u64) -> ReplyState {
+        self.deps
+            .telegram
+            .store()
+            .reply_state(&self.connection, thread.as_str(), since_ms)
+            .unwrap_or_default()
+    }
+}
+
+/// How Telegram calls of this host travel.
+fn hop(deps: &RuntimeDeps, sink: &Arc<dyn UnifiedChannelInboundSink>) -> Hop {
+    let (creds_deps, creds_sink) = (deps.clone(), sink.clone());
+    let lease_deps = deps.clone();
+    Hop {
+        telegram: deps.telegram.clone(),
+        bridge: deps.bridge_http.clone(),
+        credentials: Arc::new(move || resolve_runtime_creds(&creds_deps, creds_sink.as_ref())),
+        telegram_lease: Arc::new(move |connection| {
+            let seq = lease_deps
+                .leases
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .telegram
+                .get(connection)
+                .copied();
+            seq.is_some_and(|seq| {
+                lease_deps
                     .telegram
-                    .api()
-                    .send_chat_action(&tok, chat_i64, message_thread_id, "typing")
-                    .await
-                {
-                    Ok(()) => TypingSendResult::Sent,
-                    Err(TelegramApiError::Api {
-                        status_code: 400 | 401 | 403 | 404,
-                        ..
-                    }) => TypingSendResult::PermanentError,
-                    Err(_) => TypingSendResult::RetryableError,
-                }
-            }
-            Some(ChannelConnectionMode::OAuthManaged) => {
-                let Some((jwt, nid)) = resolve_runtime_creds(&self.deps, self.sink.as_ref()) else {
-                    return TypingSendResult::RetryableError;
-                };
-                let mut payload = json!({
-                    "chat_id": chat_id,
-                    "action": "typing",
-                });
-                if let Some(tid) = normalize_message_thread_id(message_thread_id) {
-                    payload["message_thread_id"] = json!(tid);
-                }
-                match self
-                    .deps
-                    .bridge_http
-                    .send_managed_outbound(
-                        &jwt,
-                        &nid,
-                        ChannelPlatform::Telegram,
-                        json!({
-                            "chatId": chat_id,
-                            "method": "sendChatAction",
-                            "payload": payload,
-                        }),
-                    )
-                    .await
-                {
-                    Ok(_) => TypingSendResult::Sent,
-                    Err(crate::bridge_client::BridgeError::HttpStatus {
-                        status: 400 | 401 | 403 | 404,
-                        ..
-                    }) => TypingSendResult::PermanentError,
-                    Err(_) => TypingSendResult::RetryableError,
-                }
-            }
-            None => TypingSendResult::PermanentError,
-        }
+                    .leases()
+                    .verify_fence(connection, &lease_deps.holder_id, seq, now_ms())
+                    .is_ok()
+            })
+        }),
     }
+}
 
-    async fn send_stop_status_message(
-        &self,
-        connection_id: &str,
-        chat_id: &str,
-        message_thread_id: Option<i64>,
-        text: &str,
-        reply_markup: InlineKeyboardMarkup,
-    ) -> Option<i64> {
-        match self.connection_mode(connection_id) {
-            Some(ChannelConnectionMode::Byob) => {
-                let tok = self
-                    .deps
-                    .telegram
-                    .load_bot_token(connection_id)
-                    .ok()
-                    .flatten()?;
-                let chat_i64 = parse_chat_id(chat_id).ok()?;
-                let req = SendMessageRequest {
-                    chat_id: chat_i64,
-                    text: text.to_owned(),
-                    parse_mode: None,
-                    plain_text_fallback: None,
-                    message_thread_id: normalize_message_thread_id(message_thread_id),
-                    reply_to_message_id: None,
-                    reply_markup: Some(reply_markup),
-                };
-                match self.deps.telegram.api().send_message(&tok, &req).await {
-                    SendMessageOutcome::Delivered { message_id, .. } => Some(message_id),
-                    _ => None,
-                }
-            }
-            Some(ChannelConnectionMode::OAuthManaged) => {
-                let (jwt, nid) = resolve_runtime_creds(&self.deps, self.sink.as_ref())?;
-                let mut payload = json!({
-                    "chat_id": chat_id,
-                    "text": text,
-                    "reply_markup": reply_markup,
-                });
-                if let Some(tid) = normalize_message_thread_id(message_thread_id) {
-                    payload["message_thread_id"] = json!(tid);
-                }
-                let res = self
-                    .deps
-                    .bridge_http
-                    .send_managed_outbound(
-                        &jwt,
-                        &nid,
-                        ChannelPlatform::Telegram,
-                        json!({
-                            "chatId": chat_id,
-                            "method": "sendMessage",
-                            "payload": payload,
-                        }),
-                    )
-                    .await
-                    .ok()?;
-                res.get("messageId")
-                    .and_then(|v| v.as_i64().or_else(|| v.as_str()?.parse::<i64>().ok()))
-            }
-            None => None,
-        }
+/// The person's message, as far as its progress message needs it.
+pub(super) struct TelegramTurn<'a> {
+    pub(super) connection: &'a str,
+    pub(super) chat: &'a str,
+    pub(super) topic: Option<i64>,
+    pub(super) sender: &'a str,
+    pub(super) thread: &'a ThreadId,
+    pub(super) text: &'a str,
+    /// Only a linked person in a private chat reads the plan's step text.
+    pub(super) private_and_linked: bool,
+    pub(super) since_ms: u64,
+}
+
+/// Starts typing and the progress message with its Stop button for the turn of one accepted message.
+pub(super) fn follow_telegram_turn(
+    deps: &RuntimeDeps,
+    sink: &Arc<dyn UnifiedChannelInboundSink>,
+    turn: TelegramTurn<'_>,
+) {
+    let id = deps.live.next_id();
+    let token = deps.telegram_turns.register(
+        id,
+        StartTelegramTurnRequest {
+            connection_id: turn.connection.to_owned(),
+            chat_id: turn.chat.to_owned(),
+            message_thread_id: turn.topic,
+            initiator_user_id: turn.sender.to_owned(),
+            thread_id: turn.thread.clone(),
+        },
+    );
+    let target = TelegramTarget {
+        hop: hop(deps, sink),
+        connection: turn.connection.to_owned(),
+        chat: turn.chat.to_owned(),
+        topic: turn.topic,
+        stop: Some(StopButton {
+            turns: deps.telegram_turns.clone(),
+            turn: id,
+            token,
+        }),
+    };
+    let _followed = deps.live.follow(
+        id,
+        Follow {
+            thread: turn.thread.clone(),
+            platform: PLATFORM,
+            connection: turn.connection.to_owned(),
+            channel: turn.chat.to_owned(),
+            since_ms: turn.since_ms,
+            lang: Lang::of(turn.text),
+            detail: if turn.private_and_linked {
+                Detail::Steps
+            } else {
+                Detail::Counts
+            },
+            source: Arc::new(TelegramLiveSource {
+                deps: deps.clone(),
+                sink: sink.clone(),
+                connection: turn.connection.to_owned(),
+            }),
+            transport: Arc::new(target),
+        },
+    );
+}
+
+/// Deletes progress messages an earlier process or connection left in this connection's chats.
+pub(super) fn sweep_telegram(
+    deps: &RuntimeDeps,
+    sink: &Arc<dyn UnifiedChannelInboundSink>,
+    connection: &str,
+) {
+    let (hop, owner) = (hop(deps, sink), connection.to_owned());
+    deps.live
+        .sweep(PLATFORM, connection, now_ms(), move |chat| {
+            Arc::new(TelegramTarget {
+                hop: hop.clone(),
+                connection: owner.clone(),
+                chat: chat.to_owned(),
+                topic: None,
+                stop: None,
+            })
+        });
+}
+
+struct StopControl {
+    live: Arc<LiveProgress>,
+    hop: Hop,
+}
+
+#[async_trait]
+impl TelegramStopControl for StopControl {
+    fn stopping(&self, turn_id: u64) {
+        self.live.stopping(turn_id);
     }
-
-    async fn edit_status_message(
-        &self,
-        connection_id: &str,
-        chat_id: &str,
-        message_id: i64,
-        text: &str,
-        reply_markup: InlineKeyboardMarkup,
-    ) {
-        match self.connection_mode(connection_id) {
-            Some(ChannelConnectionMode::Byob) => {
-                if let (Some(tok), Ok(chat_i64)) = (
-                    self.deps
-                        .telegram
-                        .load_bot_token(connection_id)
-                        .ok()
-                        .flatten(),
-                    parse_chat_id(chat_id),
-                ) {
-                    let req = EditMessageTextRequest {
-                        chat_id: chat_i64,
-                        message_id,
-                        text: text.to_owned(),
-                        parse_mode: None,
-                        plain_text_fallback: None,
-                        reply_markup: Some(reply_markup),
-                    };
-                    let _ = self.deps.telegram.api().edit_message_text(&tok, &req).await;
-                }
-            }
-            Some(ChannelConnectionMode::OAuthManaged) => {
-                if let Some((jwt, nid)) = resolve_runtime_creds(&self.deps, self.sink.as_ref()) {
-                    let _ = self
-                        .deps
-                        .bridge_http
-                        .send_managed_outbound(
-                            &jwt,
-                            &nid,
-                            ChannelPlatform::Telegram,
-                            json!({
-                                "chatId": chat_id,
-                                "method": "editMessageText",
-                                "payload": {
-                                    "chat_id": chat_id,
-                                    "message_id": message_id,
-                                    "text": text,
-                                    "reply_markup": reply_markup,
-                                },
-                            }),
-                        )
-                        .await;
-                }
-            }
-            None => {}
-        }
+    fn refused(&self, turn_id: u64) {
+        self.live.stop_refused(turn_id);
     }
-
-    async fn delete_status_message(&self, connection_id: &str, chat_id: &str, message_id: i64) {
-        match self.connection_mode(connection_id) {
-            Some(ChannelConnectionMode::Byob) => {
-                if let (Some(tok), Ok(chat_i64)) = (
-                    self.deps
-                        .telegram
-                        .load_bot_token(connection_id)
-                        .ok()
-                        .flatten(),
-                    parse_chat_id(chat_id),
-                ) {
-                    let _ = self
-                        .deps
-                        .telegram
-                        .api()
-                        .delete_message(&tok, chat_i64, message_id)
-                        .await;
-                }
-            }
-            Some(ChannelConnectionMode::OAuthManaged) => {
-                if let Some((jwt, nid)) = resolve_runtime_creds(&self.deps, self.sink.as_ref()) {
-                    let _ = self
-                        .deps
-                        .bridge_http
-                        .send_managed_outbound(
-                            &jwt,
-                            &nid,
-                            ChannelPlatform::Telegram,
-                            json!({
-                                "chatId": chat_id,
-                                "method": "deleteMessage",
-                                "payload": {
-                                    "chat_id": chat_id,
-                                    "message_id": message_id,
-                                },
-                            }),
-                        )
-                        .await;
-                }
-            }
-            None => {}
-        }
+    fn stopped(&self, turn_id: u64, interrupted: bool) {
+        self.live.stopped(turn_id, interrupted);
     }
-
     async fn answer_callback_query(
         &self,
         connection_id: &str,
@@ -289,50 +184,17 @@ impl TelegramTurnTransport for RuntimeTelegramTurnTransport {
         text: Option<&str>,
         show_alert: bool,
     ) {
-        match self.connection_mode(connection_id) {
-            Some(ChannelConnectionMode::Byob) => {
-                if let Some(tok) = self
-                    .deps
-                    .telegram
-                    .load_bot_token(connection_id)
-                    .ok()
-                    .flatten()
-                {
-                    let _ = self
-                        .deps
-                        .telegram
-                        .api()
-                        .answer_callback_query(&tok, callback_query_id, text, show_alert)
-                        .await;
-                }
-            }
-            Some(ChannelConnectionMode::OAuthManaged) => {
-                if let Some((jwt, nid)) = resolve_runtime_creds(&self.deps, self.sink.as_ref()) {
-                    let mut payload = json!({ "callback_query_id": callback_query_id });
-                    if let Some(t) = text {
-                        payload["text"] = json!(t);
-                    }
-                    if show_alert {
-                        payload["show_alert"] = json!(true);
-                    }
-                    let _ = self
-                        .deps
-                        .bridge_http
-                        .send_managed_outbound(
-                            &jwt,
-                            &nid,
-                            ChannelPlatform::Telegram,
-                            json!({
-                                "chatId": chat_id,
-                                "method": "answerCallbackQuery",
-                                "payload": payload,
-                            }),
-                        )
-                        .await;
-                }
-            }
-            None => {}
+        let mut payload = json!({ "callback_query_id": callback_query_id });
+        if let Some(text) = text {
+            payload["text"] = json!(text);
         }
+        if show_alert {
+            payload["show_alert"] = json!(true);
+        }
+        let _answered = self
+            .hop
+            .telegram(connection_id, chat_id, "answerCallbackQuery", payload)
+            .await;
     }
 }
 
@@ -351,7 +213,10 @@ pub(super) async fn handle_telegram_stop_callback(
         .telegram
         .precheck_stop_callback(event, Some(origin), now)
         .map_err(|e| e.to_string())?;
-    let transport = RuntimeTelegramTurnTransport::shared(deps.clone(), sink.clone());
+    let control = StopControl {
+        live: deps.live.clone(),
+        hop: hop(deps, sink),
+    };
     match precheck {
         StopPrecheckOutcome::Allowed { stop_ceiling } => {
             let req = StopCallbackRequest {
@@ -367,7 +232,7 @@ pub(super) async fn handle_telegram_stop_callback(
             let sink_for_interrupt = sink.clone();
             let _ = deps
                 .telegram_turns
-                .handle_stop_callback(req, &transport, move |tid, ceiling, reason| async move {
+                .handle_stop_callback(req, &control, move |tid, ceiling, reason| async move {
                     sink_for_interrupt
                         .interrupt_thread(&tid, ceiling, reason)
                         .await
@@ -388,7 +253,7 @@ pub(super) async fn handle_telegram_stop_callback(
         StopPrecheckOutcome::Denied {
             reason: TelegramAuthDenyReason::AccountNotLinked,
         } => {
-            transport
+            control
                 .answer_callback_query(
                     &event.connection_id,
                     event.chat_id.trim(),
@@ -411,18 +276,5 @@ pub(super) async fn handle_telegram_stop_callback(
         StopPrecheckOutcome::Duplicate
         | StopPrecheckOutcome::OwnMessage
         | StopPrecheckOutcome::Denied { .. } => Ok(()),
-    }
-}
-
-pub(super) async fn finish_telegram_turn_if_idle(
-    deps: &RuntimeDeps,
-    sink: &Arc<dyn UnifiedChannelInboundSink>,
-    tid: &ThreadId,
-) {
-    if !sink.is_thread_running(tid).await {
-        let transport = RuntimeTelegramTurnTransport::shared(deps.clone(), sink.clone());
-        deps.telegram_turns
-            .finish_thread(tid.as_str(), &transport)
-            .await;
     }
 }

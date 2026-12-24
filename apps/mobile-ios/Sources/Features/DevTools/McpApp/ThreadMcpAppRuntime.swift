@@ -30,12 +30,20 @@ final class ThreadMcpAppRuntime: ObservableObject {
     private let viewModel: ThreadDetailViewModel
     private let environmentID: String?
     private let slotID: String
-    private var reference: GoatMcpAppReference
+    private(set) var reference: GoatMcpAppReference
     private let openURL: @MainActor (URL) async -> Bool
     private let share: @MainActor (Data, String, String?) async throws -> Bool
     private let loadTimeout: Duration
-    private var context: [String: Any] = [:]
+    private(set) var context: [String: Any] = [:]
     var confirmationPresenter: (any ThreadMcpAppConfirmationPresenter)?
+    /// Where this copy of the app is drawn, and how it changes places (ThreadMcpAppRuntime+DisplayMode.swift).
+    var displayMode = ThreadMcpAppDisplayMode.inline
+    var screen: ThreadMcpAppScreen?
+    /// The app is on the full-screen route, so the copy in the feed holds no document.
+    @Published var isShownFullscreen = false
+    private(set) var isUserActive = false
+    /// The copy on the full-screen route, which the feed lets finish before it loads its own.
+    static weak var fullscreenCopy: ThreadMcpAppRuntime?
 
     init(client: any GoatCoreMcpAppClient, viewModel: ThreadDetailViewModel, environmentID: String?,
          reference: GoatMcpAppReference, slotID: String, openURL: @escaping @MainActor (URL) async -> Bool,
@@ -53,6 +61,8 @@ final class ThreadMcpAppRuntime: ObservableObject {
     }
 
     func start() async {
+        guard !isShownFullscreen else { return }
+        if displayMode == .fullscreen { Self.fullscreenCopy = self }
         generation += 1
         let current = generation
         host?.dispose(); host = nil; coordinator = nil; status = .loading; loaded = false; receivedResult = false
@@ -84,10 +94,13 @@ final class ThreadMcpAppRuntime: ObservableObject {
                     self.coordinator?.post(data)
                 },
                 context: { [weak self] in self?.context ?? [:] }, sizeChanged: { [weak self] _, value in
-                    guard let self, self.generation == current, let value, let value = ThreadMcpAppViewState.height(value) else { return }
+                    guard let self, self.generation == current, self.displayMode == .inline,
+                          let value, let value = ThreadMcpAppViewState.height(value) else { return }
                     let height = CGFloat(value)
                     self.height = height; LiveHtmlWebViewPoolCoordinator.shared.recordHeight(height, for: self.slotID)
-                }, teardown: { [weak self] in Task { await self?.requestedTeardown(generation: current) } })
+                }, isUserActive: { [weak self] in self?.isUserActive ?? false },
+                requestDisplayMode: { [weak self] mode in await self?.changeDisplayMode(to: mode, generation: current) ?? .inline },
+                teardown: { [weak self] in Task { await self?.requestedTeardown(generation: current) } })
             let host = ThreadMcpAppHost(options: options)
             self.host = host
             // Every callback belongs to this document; a replaced web view's late callbacks are dropped (RN guards the current
@@ -95,9 +108,11 @@ final class ThreadMcpAppRuntime: ObservableObject {
             let frameURL = ThreadMcpAppDocument.frameURL(asset.url, dark: context["theme"] as? String == "dark")
             coordinator = ThreadMcpAppWebCoordinator(asset: frameURL, secret: secret, generation: current, permissions: reference.permissions,
                 allowsInlineDocument: allowsInlineDocument,
-                onMessage: { [weak self] data, _ in
+                onMessage: { [weak self] data, isUserActive in
                     guard let self, self.generation == current else { return }
+                    self.isUserActive = isUserActive
                     self.host?.receive(data)
+                    self.isUserActive = false
                 },
                 onNavigated: { [weak self] in
                     guard let self, self.generation == current else { return }
@@ -184,9 +199,10 @@ final class ThreadMcpAppRuntime: ObservableObject {
         } catch { /* Producing output may be unavailable while the app is already usable. */ }
     }
 
-    func updateContext(palette: GoatColorPalette, dark: Bool, width: CGFloat) {
+    func updateContext(palette: GoatColorPalette, dark: Bool, width: CGFloat, height: CGFloat = 0) {
         var next: [String: Any] = [
-            "theme": dark ? "dark" : "light", "displayMode": "inline", "availableDisplayModes": ["inline"],
+            "theme": dark ? "dark" : "light", "displayMode": displayMode.rawValue,
+            "availableDisplayModes": screen == nil ? ["inline"] : ["inline", "fullscreen"],
             "userAgent": "goat2/\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0")",
             "styles": ["variables": ["--color-background-primary": palette.screen.hexString,
                                      "--color-background-secondary": palette.card.hexString,
@@ -210,7 +226,9 @@ final class ThreadMcpAppRuntime: ObservableObject {
                                      "--color-border-secondary": palette.border.hexString,
                                      "--color-border-danger": palette.danger.hexString,
                                      "--color-ring-primary": palette.focus.hexString]],
-            "containerDimensions": ["width": Double(width), "maxHeight": 420], "platform": "mobile",
+            "containerDimensions": displayMode == .fullscreen
+                ? ["width": Double(width), "height": Double(height)] : ["width": Double(width), "maxHeight": 420],
+            "platform": "mobile",
             "locale": Locale.current.identifier, "timeZone": TimeZone.current.identifier,
             "deviceCapabilities": ["touch": true, "hover": false],
             "safeAreaInsets": ["top": 0, "right": 0, "bottom": 0, "left": 0],
@@ -285,11 +303,15 @@ final class ThreadMcpAppRuntime: ObservableObject {
     }
     /// The app asked to go away; only the document that asked is torn down.
     func requestedTeardown(generation requested: Int) async {
-        guard generation == requested, let currentHost = host else { return }
-        let current = generation
-        await currentHost.teardown()
-        guard generation == current else { return }
-        stop(sendTeardown: false); status = .closed
+        guard await wrapUp(generation: requested) else { return }
+        stop(sendTeardown: false)
+        if displayMode == .fullscreen { screen?.close() } else { status = .closed }
+    }
+    /// Lets the document save its work before it goes. False when another document has taken its place by then.
+    func wrapUp(generation requested: Int) async -> Bool {
+        guard generation == requested, let host else { return false }
+        await host.teardown()
+        return generation == requested
     }
     private func navigateAway() { stop(sendTeardown: false); status = .navigated }
     func stop(sendTeardown: Bool = true) {

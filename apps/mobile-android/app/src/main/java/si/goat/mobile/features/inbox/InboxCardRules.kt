@@ -1,5 +1,7 @@
 package si.goat.mobile.features.inbox
 
+import si.goat.mobile.core.ffi.InboxPhase
+
 /** HumanHandoffCard.tsx:116-156, 313-449. Recheck the current item before dispatch. */
 internal fun InboxQueueItem.showsHandoff(action: InboxHandoffAction): Boolean {
     if (kind != InboxQueueKind.HANDOFF || action !in handoffActions) return false
@@ -14,13 +16,29 @@ internal fun InboxQueueItem.showsHandoff(action: InboxHandoffAction): Boolean {
 }
 
 internal fun InboxQueueItem.allowsHandoff(action: InboxHandoffAction): Boolean {
-    if (!showsHandoff(action) || !canOperate || paused || responding) return false
+    if (!showsHandoff(action) || !canOperate || paused || responding || !isRequestLive()) return false
     return when (handoffKind) {
         InboxHandoffKind.SSH_KEY, InboxHandoffKind.TRUST_HOST, InboxHandoffKind.UPDATE,
         InboxHandoffKind.PROVIDER, InboxHandoffKind.COMPUTER_APPS -> handoffCanTarget
         else -> true
     }
 }
+
+/** A summary of a request answers nothing, whatever its kind: the computer would not know which request is meant. */
+internal fun InboxQueueItem.isRequestLive(): Boolean = responseCapability.let { it == null || it == InboxResponseCapability.LIVE } && !requestId.isNullOrBlank()
+
+/** Focus sends an approval at once, so there the client has to say that it is live. */
+internal fun InboxQueueItem.isApprovalLive(grouped: Boolean): Boolean = isRequestLive() && (grouped || responseCapability != null)
+
+/** The card shows the request itself, and no longer only what it waits for. */
+internal fun InboxQueueItem.showsRequest(): Boolean = requestState in setOf(InboxPhase.READY, InboxPhase.SUBMITTING, InboxPhase.UNSUPPORTED)
+
+/**
+ * A person may dismiss any question this phone can answer, without answering it (web `inbox/feed.ts:360-376`). The
+ * thread's own card asks the request for `dismissible`, which the Inbox does not receive.
+ */
+internal fun InboxQueueItem.isDismissibleQuestion(): Boolean =
+    kind == InboxQueueKind.QUESTION && requestRef() != null && isRequestLive()
 
 /** RN secretRequest.ts:80-141 and contracts/src/secretReference.ts. */
 private const val PART = "[A-Za-z0-9._-](?:[A-Za-z0-9 ._-]*[A-Za-z0-9._-])?"
@@ -33,7 +51,7 @@ private fun validInboxReference(answer: InboxSecretReply): Boolean {
 }
 
 internal fun InboxQueueItem.acceptsSecret(answer: InboxSecretReply): Boolean =
-    kind == InboxQueueKind.SECRET && canOperate && !paused && !responding && secretCanAnswer &&
+    kind == InboxQueueKind.SECRET && canOperate && !paused && !responding && secretCanAnswer && isRequestLive() &&
         inboxSecretValid(secretKind, answer) &&
         (answer.kind != "reference" || secretProviders.any { it.id == answer.fields["provider"] })
 

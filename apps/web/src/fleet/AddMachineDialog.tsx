@@ -542,8 +542,9 @@ export function AddMachineDialog({
             <div
               role="tablist"
               aria-label={webT("fleet.add.methodAria")}
-              className="add-machine-tablist"
-              style={{ gridTemplateColumns: `repeat(${tabs.length}, minmax(0, 1fr))` }}
+              className="goat2-segmented"
+              data-size="lg"
+              data-fill=""
             >
               {tabs.map((id, index) => {
                 const selected = activeTab === id;
@@ -562,7 +563,7 @@ export function AddMachineDialog({
                     aria-selected={selected}
                     tabIndex={selected ? 0 : -1}
                     disabled={busy}
-                    className="add-machine-tab"
+                    className="goat2-segment"
                     onClick={() => {
                       setTab(id);
                       setGuidedPeer(null);

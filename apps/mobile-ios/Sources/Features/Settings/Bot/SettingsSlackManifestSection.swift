@@ -6,6 +6,7 @@ import UIKit
 // RN: MobileSlackParts.tsx:87-190, MobileSlackToolOptIns.tsx:145-154.
 struct SettingsSlackManifestSection: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Environment(\.openURL) private var openURL
     let options: SettingsSlackToolOptIns
     @State private var preset: SettingsSlackManifest.Preset = .recommended
@@ -13,9 +14,11 @@ struct SettingsSlackManifestSection: View {
 
     private var bundle: SettingsSlackManifest { .init(preset: preset, options: options) }
 
+    private var t: SettingsChannelsL10n { SettingsChannelsL10n(locale) }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Create the Slack app")
+            Text(t("Create the Slack app"))
                 .font(.headline)
                 .foregroundStyle(palette.foreground.color)
 
@@ -23,19 +26,19 @@ struct SettingsSlackManifestSection: View {
                 Button {
                     preset = .recommended
                 } label: {
-                    SettingsOutlinedPillLabel(title: "Recommended", selected: preset == .recommended, compact: true)
+                    SettingsOutlinedPillLabel(title: t("Recommended"), selected: preset == .recommended, compact: true)
                 }
                 .buttonStyle(.plain)
 
                 Button {
                     preset = .minimal
                 } label: {
-                    SettingsOutlinedPillLabel(title: "Minimal", selected: preset == .minimal, compact: true)
+                    SettingsOutlinedPillLabel(title: t("Minimal"), selected: preset == .minimal, compact: true)
                 }
                 .buttonStyle(.plain)
             }
 
-            Text(preset == .recommended ? "Full agent: DMs, mentions, channel messages, files and reactions." : "DMs and mentions only.")
+            Text(t(preset == .recommended ? "Full agent: DMs, mentions, channel messages, files and reactions." : "DMs and mentions only."))
                 .font(.caption)
                 .foregroundStyle(palette.foregroundMuted.color)
 
@@ -47,7 +50,7 @@ struct SettingsSlackManifestSection: View {
                         }
                     }
                 } label: {
-                    SettingsPrimaryPillLabel(title: "Create Slack App ↗", compact: true)
+                    SettingsPrimaryPillLabel(title: t("Create Slack App ↗"), compact: true)
                 }
                 .buttonStyle(.plain)
 
@@ -56,30 +59,30 @@ struct SettingsSlackManifestSection: View {
                     UIPasteboard.general.string = bundle.yaml
                     feedback = "Copied the manifest YAML."
                 } label: {
-                    SettingsOutlinedPillLabel(title: "Copy Manifest YAML", compact: true)
+                    SettingsOutlinedPillLabel(title: t("Copy Manifest YAML"), compact: true)
                 }
                 .buttonStyle(.plain)
                 #endif
             }
 
             if let feedback {
-                Text(feedback)
+                Text(t(feedback))
                     .font(.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("1. Create Slack App opens Slack with this manifest. Pick a workspace and choose Create.")
-                Text("2. Choose Install to Workspace, then copy the Bot User OAuth Token (xoxb-) from OAuth & Permissions.")
-                Text("3. In Basic Information › App-Level Tokens, make a token with connections:write and copy it (xapp-).")
-                Text("4. Paste both tokens into the GOAT desktop app (Settings › Channels › Slack) and connect.")
-                Text("5. Make a link code and DM the bot “link CODE”.")
+                Text(t("1. Create Slack App opens Slack with this manifest. Pick a workspace and choose Create."))
+                Text(t("2. Choose Install to Workspace, then copy the Bot User OAuth Token (xoxb-) from OAuth & Permissions."))
+                Text(t("3. In Basic Information › App-Level Tokens, make a token with connections:write and copy it (xapp-)."))
+                Text(t("4. Paste both tokens into the GOAT desktop app (Settings › Channels › Slack) and connect."))
+                Text(t("5. Make a link code and DM the bot “link CODE”."))
             }
             .font(.caption)
             .foregroundStyle(palette.foregroundMuted.color)
 
             if bundle.createURL.absoluteString.count > 8_000 {
-                Text("This link is long and may open without the manifest. Use Copy Manifest YAML instead.")
+                Text(t("This link is long and may open without the manifest. Use Copy Manifest YAML instead."))
                     .font(.caption)
                     .foregroundStyle(palette.warning.color)
             }

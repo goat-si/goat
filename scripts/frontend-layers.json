@@ -92,13 +92,6 @@
         "@goat2/shared"
       ]
     },
-    "@goat2/client-runtime": {
-      "layer": "L1-lifted",
-      "same_layer_deps": [
-        "@goat2/shared",
-        "@goat2/usage-model"
-      ]
-    },
     "@goat2/provider-icons": {
       "layer": "L2-leaf"
     },
@@ -134,29 +127,6 @@
         "src/lib/",
         "src/hooks/",
         "src/components/ui/"
-      ],
-      "features": "src/features/"
-    },
-    "mobile": {
-      "dir": "apps/mobile",
-      "scan": [
-        "src/",
-        "modules/",
-        "index.ts"
-      ],
-      "kit": [
-        "src/lib/",
-        "src/components/",
-        "src/state/",
-        "src/i18n/",
-        "src/native/",
-        "src/connection/",
-        "src/persistence/",
-        "src/types/",
-        "src/perf/",
-        "modules/",
-        "assets/",
-        "generated-uniwind-"
       ],
       "features": "src/features/"
     },

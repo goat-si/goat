@@ -101,7 +101,7 @@ fn str_at<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
     value.pointer(pointer).and_then(Value::as_str)
 }
 
-fn is_explicit_loopback_http_url(raw: &str) -> bool {
+pub(crate) fn is_explicit_loopback_http_url(raw: &str) -> bool {
     url::Url::parse(raw).ok().is_some_and(|parsed| {
         matches!(parsed.scheme(), "http" | "https")
             && parsed
@@ -133,7 +133,7 @@ pub(crate) fn effective_child_document_parent<'a>(
 
 /// Resolves `(owning_tab_id, is_main_frame, frame_url, parent_frame_url)` for a `frameId`
 /// intercepted at the browser root (`session_id == None`).
-fn resolve_browser_frame(
+pub(crate) fn resolve_browser_frame(
     state: &State,
     frame_id: Option<&str>,
 ) -> (Option<String>, bool, Option<String>, Option<String>) {

@@ -623,3 +623,73 @@ async fn screen_cell_phone_batch_with_observe_screenshot_attaches_top_level_imag
         res.frame
     );
 }
+#[tokio::test]
+async fn screen_cell_asserts_keep_refs_and_a_final_observation_gives_new_ones() {
+    use crate::screen::child::CellRequest;
+    use crate::screen::supervisor::Supervisor;
+
+    let (adapter, driver) = Goat2PhoneAdapter::with_mock_default();
+    driver.set_locked(false);
+    driver.set_foreground_bundle(Some("com.apple.Preferences".into()));
+    driver.set_custom_elements(Some(vec![element("@e1", "button", "Wi-Fi", false)]));
+    let phone_engine = Arc::new(Goat2PhoneEngine::with_access_policy(
+        Arc::new(adapter),
+        Arc::new(AllowAllPhonePolicy),
+    ));
+    let supervisor = Supervisor::new(crate::screen::test_support::ensure_helper())
+        .with_phone_engine(Some(phone_engine));
+
+    let res = supervisor
+        .run(
+            supervisor.admit("t-cell-fast").unwrap(),
+            CellRequest {
+                run_id: "run-cell-fast",
+                turn_id: "turn-cell-fast",
+                cell_id: "cell-fast",
+                code: r#"
+                    const phone = await screen.phone();
+                    await phone.claimControl();
+                    const obs = await phone.observe();
+                    const held = obs.ref(1);
+                    await phone.assert({ text: 'Wi-Fi', foregroundBundle: 'com.apple.Preferences' });
+                    let miss;
+                    try { await phone.assert({ text: 'Bluetooth' }); }
+                    catch (e) { miss = { code: e.code, nothingSent: e.nothingSent }; }
+                    await phone.tap(held);
+                    const run = await phone.batch([
+                        { method: 'waitFor', args: { text: 'Wi-Fi', timeoutMs: 2000 } },
+                        { method: 'assert', args: { label: 'Wi-Fi' } },
+                        { method: 'sleep', args: { ms: 10 } },
+                    ], { finalObserve: true });
+                    await phone.tap(run.finalObservation.ref(1));
+                    return {
+                        miss,
+                        halted: run.halted,
+                        methods: run.steps.map((s) => s.method),
+                    };
+                "#,
+                reset: false,
+                limits: json!({}),
+                wall_ms: 30_000,
+                mode: crate::screen::goat_port::CellMode::Screen,
+                code_ctx: None,
+                binding_hints: crate::screen::ScreenBindingHints::empty(),
+                upload_roots: &[],
+                brain_deadline: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+    assert_eq!(
+        res.frame["value"],
+        json!({
+            "miss": { "code": "assertion_failed", "nothingSent": true },
+            "halted": false,
+            "methods": ["wait_for", "assert", "sleep"],
+        }),
+        "{}",
+        res.frame
+    );
+    assert_eq!(driver.tapped_refs(), vec!["@e1", "@e1"]);
+}

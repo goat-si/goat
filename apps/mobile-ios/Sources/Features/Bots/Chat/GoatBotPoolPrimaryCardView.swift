@@ -14,7 +14,7 @@ struct GoatBotPoolPrimaryCardView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(copy.primaryTitle)
+            Text(brain.isAutomaticHub ? copy.automaticHub : copy.primaryTitle)
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(palette.foregroundMuted.color)
                 .frame(maxWidth: .infinity, minHeight: GoatBotFullMetrics.homeSectionHeaderHeight, alignment: .bottomLeading)
@@ -23,16 +23,18 @@ struct GoatBotPoolPrimaryCardView: View {
                 .accessibilityAddTraits(.isHeader)
             VStack(alignment: .leading, spacing: 0) {
                 machineRows
-                hairline
-                pickerRow
-                if phase == .choosing { choices }
-                phaseStatus
+                if !brain.isAutomaticHub {
+                    hairline
+                    pickerRow
+                    if phase == .choosing { choices }
+                    phaseStatus
+                }
             }
             .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
             .padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
             .goatBotHomeCard(palette)
-            Text(copy.primaryFootnote)
+            Text(brain.isAutomaticHub ? copy.automaticHubFootnote : copy.primaryFootnote)
                 .font(.caption)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .fixedSize(horizontal: false, vertical: true)

@@ -119,6 +119,7 @@ impl CuaAppEngine {
                 bound: HashMap::new(),
                 foreground_ended: HashSet::new(),
                 foreground_window_leases: HashSet::new(),
+                batch_step: None,
                 last_driver_resolve_ms: None,
                 stale_targets: HashMap::new(),
                 cell_trackers: HashMap::new(),
@@ -134,6 +135,8 @@ impl CuaAppEngine {
                     crate::cua::desktop::ephemeral_screenshot::EphemeralScreenshotStore::default(),
                 active_recordings:
                     crate::cua::native_recording::ActiveNativeRecordingTracker::default(),
+                silent_freeze: Default::default(),
+                shot_sweep: false,
             })),
             ready: Arc::new(std::sync::Mutex::new(None)),
             #[cfg(target_os = "linux")]
@@ -144,6 +147,8 @@ impl CuaAppEngine {
             secure_input_rises: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             #[cfg(test)]
             secure_input_override: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            #[cfg(test)]
+            window_text_override: std::sync::RwLock::new(None),
             #[cfg(test)]
             secure_input_pid_override: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             #[cfg(test)]
@@ -175,6 +180,7 @@ impl CuaAppEngine {
             escape_tap_available: Arc::new(std::sync::atomic::AtomicBool::new(initial_escape_tap)),
             helper_escape_tap: Arc::new(helper_escape_tap),
             pasteboard: Arc::new(crate::cua::desktop::clipboard_owner::SystemPasteboard),
+            closed_menu: Arc::new(super::closed_menu::HelperClosedMenu),
             activity_tx: tokio::sync::watch::channel(CuaActivityState {
                 active: false,
                 emergency_stopped: false,
@@ -611,6 +617,8 @@ impl CuaAppEngine {
             return;
         }
         inner.ephemeral_frames.purge_thread(&thread);
+        inner.forget_thread_screenshots(&thread);
+        inner.silent_freeze.forget_thread(&thread);
         inner.leases.release_thread(&thread);
         inner
             .foreground_window_leases

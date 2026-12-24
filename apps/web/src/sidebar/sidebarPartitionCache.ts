@@ -1,17 +1,18 @@
 // GOAT 2 seam: memoized shell derivation, launch-group ordering, and incremental sort-signature caching
 // for ThreadSidebarList. Keeps 300+ card / 40+ child sidebars from re-folding or re-sorting on unrelated
 // UI state changes (activeThreadId, fold/group toggles) or streaming updates that do not change sort keys.
-import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import { isSideChatThread } from "@goat2/contracts";
 import type { SidebarThreadSortOrder } from "@goat2/contracts/settings";
-import { liftedPriorityRank, summarizeLaunchGroup } from "@goat2/client-runtime/state/launch-fold";
+import { liftedPriorityRank, summarizeLaunchGroup } from "@goat2/client/runtime/state/launchFold";
 import {
   holdThreadPriorityRank,
   resolveThreadListSection,
   type ThreadPriorityRank,
-} from "@goat2/client-runtime/state/thread-list-priority";
+} from "@goat2/client/runtime/state/threadListPriority";
 import { sortPinnedThreadsByOrderKey, threadLastPromptAt } from "@goat2/client/thread-sort";
 import { cardSnoozed } from "../host/cardSnooze.ts";
+import { registerIdleReclaimer } from "../lib/idleMemoryReclaim.ts";
 import {
   buildSidebarSubagentIndex,
   sortPriorityThreadsForSidebar,
@@ -41,9 +42,9 @@ export interface SidebarShellsData {
   readonly relatedIds: ReadonlySet<string>;
   /** Root row key -> index in shells. */
   readonly indexByKey: ReadonlyMap<string, number>;
-  /** The cards map of the last full build: its per-map indexes (children, launchers) are built once and still answer for
-   * any plain card (whose shell reads no other card). */
-  readonly fullCards: Readonly<Record<string, Goat2SidebarCard>>;
+  /** What a shell can read of other cards, as of the last full build (linkedCardsOf): its per-map indexes (children, launchers)
+   * are built once and answer for every card a delta takes. The whole map of that build is not kept. */
+  readonly linkedCards: Readonly<Record<string, Goat2SidebarCard>>;
   /** Which derivation this is (a counter): a delta names its predecessor by it. */
   readonly generation: number;
   /** Set when this differs from the derivation previousGeneration only by plain cards changed in place (shellsDelta). It
@@ -59,8 +60,16 @@ export interface SidebarShellsData {
   readonly remoteHues: ReturnType<typeof remoteEnvironmentHuesOf>;
 }
 
-const shellsDataCache = new WeakMap<object, SidebarShellsData>();
+let shellsDataCache = new WeakMap<object, SidebarShellsData>();
 let lastShellsData: SidebarShellsData | null = null;
+
+// The next derivation is a full build; a mounted list keeps the rows it shows until then.
+registerIdleReclaimer(({ reason }) => {
+  if (reason !== "memory-watchdog" && reason !== "window-hidden" && globalThis.document?.visibilityState !== "hidden") return;
+  shellsDataCache = new WeakMap();
+  lastShellsData = null;
+});
+
 let shellsGeneration = 0;
 /** Past this share of changed cards a full rebuild is as cheap. */
 const MAX_DELTA_SHARE = 0.25;
@@ -68,6 +77,68 @@ const MAX_DELTA_SHARE = 0.25;
 /** A card whose shell depends on no other card: no launcher, parent or side-chat link, and no card links to it. */
 const plainCard = (card: Goat2SidebarCard, relatedIds: ReadonlySet<string>) =>
   card.parent == null && card.launchedBy == null && card.organizedParentThreadId == null && card.sideChatOf == null && !relatedIds.has(card.id);
+
+/**
+ * The cards another card's shell reads: every card that names one (launcher, parent, organizer, side chat main), every card
+ * one of them names, whichever machine holds it, and one card of each machine (a launcher is placed by the machines the map
+ * holds, threadIdentity.ts resolveLauncherOwnerNode).
+ */
+function linkedCardsOf(cards: Readonly<Record<string, Goat2SidebarCard>>, relatedIds: ReadonlySet<string>): Record<string, Goat2SidebarCard> {
+  const linked: Record<string, Goat2SidebarCard> = {};
+  const machines = new Set<string>();
+  for (const key in cards) {
+    const card = cards[key];
+    if (card === undefined) continue;
+    const nodeId = card.machine?.nodeId;
+    const firstOfMachine = nodeId !== undefined && !machines.has(nodeId);
+    if (firstOfMachine) machines.add(nodeId);
+    if (firstOfMachine || !plainCard(card, relatedIds)) linked[key] = card;
+  }
+  return linked;
+}
+
+/** Patched rows are folded into a new map past this share of the rows (and never below MIN_PATCH_FOLD). */
+const MAX_PATCH_SHARE = 0.125;
+const MIN_PATCH_FOLD = 32;
+
+/**
+ * A row map that shares its base with the derivations before it and holds only the rows changed since. Every patched key is
+ * in the base, so the size and the order are the base's. It names no earlier derivation.
+ */
+class PatchedRows<V> implements ReadonlyMap<string, V> {
+  readonly base: ReadonlyMap<string, V>;
+  readonly patch: ReadonlyMap<string, V>;
+  constructor(base: ReadonlyMap<string, V>, patch: ReadonlyMap<string, V>) {
+    this.base = base;
+    this.patch = patch;
+  }
+  get size() { return this.base.size; }
+  has(key: string) { return this.base.has(key); }
+  get(key: string) { return this.patch.has(key) ? this.patch.get(key) : this.base.get(key); }
+  keys() { return this.base.keys(); }
+  *entries(): Generator<[string, V], undefined> {
+    for (const [key, value] of this.base) yield [key, this.patch.has(key) ? this.patch.get(key) as V : value];
+    return undefined;
+  }
+  *values(): Generator<V, undefined> {
+    for (const [, value] of this.entries()) yield value;
+    return undefined;
+  }
+  [Symbol.iterator]() { return this.entries(); }
+  forEach(run: (value: V, key: string, map: ReadonlyMap<string, V>) => void) {
+    for (const [key, value] of this) run(value, key, this);
+  }
+}
+
+/** rows with changes (rows it already has), without copying the ones that stay. */
+function withRows<V>(rows: ReadonlyMap<string, V>, changes: ReadonlyMap<string, V>): ReadonlyMap<string, V> {
+  const base = rows instanceof PatchedRows ? (rows.base as ReadonlyMap<string, V>) : rows;
+  // A new patch each time: a partition still compares against the rows it came from.
+  const patch = new Map<string, V>(rows instanceof PatchedRows ? rows.patch : []);
+  for (const [key, value] of changes) patch.set(key, value);
+  const next = new PatchedRows(base, patch);
+  return patch.size > Math.max(MIN_PATCH_FOLD, base.size * MAX_PATCH_SHARE) ? new Map(next) : next;
+}
 
 const sameLaunchLink = (a: Goat2SidebarCard["launchedBy"], b: Goat2SidebarCard["launchedBy"]) =>
   a === b || (a != null && b != null && a.kind === b.kind && a.threadId === b.threadId && a.environmentId === b.environmentId &&
@@ -117,22 +188,23 @@ function shellsDelta(
   for (const _k in before) count--;
   if (count !== 0 || changed.length > Math.max(8, previous.cardList.length * MAX_DELTA_SHARE)) return null;
   const shells = [...previous.shells];
-  const cardByKey = new Map(previous.cardByKey);
-  const shellByKey = new Map(previous.shellByKey);
-  const changedKeys = new Set<string>();
+  const changedCards = new Map<string, Goat2SidebarCard>();
+  const changedShells = new Map<string, EnvironmentThreadShell>();
   for (const card of changed) {
     // A plain card's shell reads no other card, and a family card's reads only what familyCardInPlace kept, so the last
-    // full build's map (its indexes already built) answers the same.
-    const shell = cardShell(card, previous.fullCards, previous.localNodeId);
+    // full build's linked cards (their indexes already built) answer the same.
+    const shell = cardShell(card, previous.linkedCards, previous.localNodeId);
     if (!shell || isSideChatThread(shell)) return null;
     const k = keyOf(shell);
     const index = previous.indexByKey.get(k);
     if (index === undefined) return null;
     shells[index] = shell;
-    cardByKey.set(k, card);
-    shellByKey.set(k, shell);
-    changedKeys.add(k);
+    changedCards.set(k, card);
+    changedShells.set(k, shell);
   }
+  const cardByKey = withRows(previous.cardByKey, changedCards);
+  const shellByKey = withRows(previous.shellByKey, changedShells);
+  const changedKeys = new Set(changedShells.keys());
   const allShells = previous.subagentShells.length === 0 ? shells : [...shells, ...previous.subagentShells];
   return { ...previous, cards, cardList: Object.values(cards), shells, cardByKey, shellByKey, allShells, generation: ++shellsGeneration, delta: { previousGeneration: previous.generation, changedKeys } };
 }
@@ -186,7 +258,7 @@ export function deriveSidebarShells(
     generation: ++shellsGeneration,
     cards,
     localNodeId,
-    fullCards: cards,
+    linkedCards: linkedCardsOf(cards, relatedIds),
     relatedIds,
     indexByKey,
     cardList,

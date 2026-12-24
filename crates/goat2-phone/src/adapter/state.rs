@@ -1,6 +1,7 @@
 //! Device state, observations and safety checks.
 
 use super::*;
+use crate::guards::detail_has_attested_surface_metadata as detail_attested;
 
 impl Goat2PhoneAdapter {
     /// Returns `true` when global emergency stop / global privacy curtain is active.
@@ -18,7 +19,8 @@ impl Goat2PhoneAdapter {
             return true;
         }
         if self
-            .sidecar_stopped_devices
+            .pauses()
+            .stopped
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
@@ -27,7 +29,8 @@ impl Goat2PhoneAdapter {
             return true;
         }
         let key = device_id.trim().to_ascii_lowercase();
-        self.sidecar_paused_devices
+        self.pauses()
+            .paused
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .contains_key(&key)
@@ -101,6 +104,15 @@ impl Goat2PhoneAdapter {
         }
     }
 
+    /// Replaces the last known foreground app without touching the active snapshot.
+    pub(super) fn note_live_foreground(&self, device_id: &str, bundle: &str) {
+        let mut cache = self.last_observed.lock().unwrap_or_else(|e| e.into_inner());
+        cache
+            .entry(device_id.to_owned())
+            .or_insert_with(CachedObservationGuard::unobserved)
+            .foreground_bundle = Some(bundle.to_owned());
+    }
+
     pub(super) fn note_foreground_verified(&self, device_id: &str) {
         if let Some(entry) = self
             .last_observed
@@ -131,7 +143,7 @@ impl Goat2PhoneAdapter {
         }
     }
 
-    pub(super) fn is_adapter_tainted(&self, device_id: &str) -> bool {
+    pub(crate) fn is_adapter_tainted(&self, device_id: &str) -> bool {
         self.adapter_tainted
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -405,9 +417,20 @@ impl Goat2PhoneAdapter {
         }
         if self.use_sidecar_for(device_id).await {
             if self.has_active_sidecar().await {
-                self.sidecar
+                match self
+                    .sidecar
                     .clear_taint(device_id, observed_snapshot_id)
-                    .await?;
+                    .await
+                {
+                    Ok(_) => self.driver_taint_cleared(device_id),
+                    Err(err) => {
+                        if clearing_taint_id.is_none()
+                            || !self.host_taint_may_end(device_id, &err).await
+                        {
+                            return Err(err);
+                        }
+                    }
+                }
             }
         } else if self.engine.has_local_device(device_id).await {
             self.engine
@@ -440,6 +463,7 @@ impl Goat2PhoneAdapter {
     /// privacy curtain and pauses/releases HID on `device_id` without affecting other devices.
     pub async fn emergency_stop_device(&self, device_id: &str) -> EmergencyStopReport {
         let was_stopped = self.is_device_stopped(device_id);
+        self.count_device_stop(device_id);
         self.privacy_curtain.set_device_curtain(device_id, true);
         if !self.use_sidecar_for(device_id).await {
             let report = self.engine.emergency_stop_device_report(device_id).await;
@@ -456,11 +480,13 @@ impl Goat2PhoneAdapter {
             return report;
         }
         self.note_sidecar_device(device_id);
-        self.sidecar_stopped_devices
+        self.pauses()
+            .stopped
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(device_id.to_owned());
-        self.sidecar_paused_devices
+        self.pauses()
+            .paused
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(
@@ -492,47 +518,6 @@ impl Goat2PhoneAdapter {
         self.engine.emergency_stop_device_report(device_id).await
     }
 
-    /// Atomically emergency-stops every registered device: bumps epochs, activates the
-    /// global Privacy Curtain, releases HID, and stops active streams concurrently.
-    pub async fn emergency_stop_all(&self) -> EmergencyStopReport {
-        let was_global = self.privacy_curtain.is_global_curtain();
-        {
-            let known: Vec<String> = self
-                .known_sidecar_devices
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .iter()
-                .cloned()
-                .collect();
-            let mut stopped = self
-                .sidecar_stopped_devices
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            let mut paused = self
-                .sidecar_paused_devices
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            for id in known {
-                self.privacy_curtain.set_device_curtain(&id, true);
-                paused.insert(id.trim().to_ascii_lowercase(), PauseSource::EmergencyStop);
-                stopped.insert(id);
-            }
-        }
-        self.privacy_curtain.set_global_curtain(true);
-        if !was_global {
-            self.notify_pause_state_changed();
-        }
-        let mut report = self.engine.emergency_stop_all_report().await;
-        if (self.sidecar.is_attached_socket() || self.sidecar.has_running_child().await)
-            && let Ok(sidecar_report) = self.sidecar.emergency_stop_all().await
-        {
-            report.stopped_devices += sidecar_report.stopped_devices;
-            report.privacy_curtain_active |= sidecar_report.privacy_curtain_active;
-            report.errors.extend(sidecar_report.errors);
-        }
-        report
-    }
-
     /// Stops active media streams on a single device (or all devices when `None`).
     pub async fn stop_streams(&self, device_id: Option<&str>) -> Result<usize, PhoneError> {
         let mut stopped = match self.engine.stop_streams(device_id).await {
@@ -544,7 +529,7 @@ impl Goat2PhoneAdapter {
             }
             Err(err) => return Err(err),
         };
-        if self.has_active_sidecar().await {
+        if !device_id.is_some_and(crate::is_companion_id) && self.has_active_sidecar().await {
             let targets: Vec<String> = match device_id {
                 Some(id) => vec![id.to_owned()],
                 None => self
@@ -774,6 +759,7 @@ impl Goat2PhoneAdapter {
 
         let mut attempt = 0usize;
         let mut transport_retries = 0usize;
+        let mut cold_retries = 0usize;
         loop {
             if attempt > 0 {
                 let pre_retry = self.privacy_curtain.snapshot(device_id);
@@ -803,25 +789,29 @@ impl Goat2PhoneAdapter {
             if retry_transport {
                 transport_retries += 1;
             } else if !self.should_retry_sidecar_observe(device_id, &current).await {
-                return (current, capture_started_gen);
+                if cold_retries >= cold_start::COLD_START_MAX_RETRIES
+                    || !self.is_cold_unattested_frame(device_id, &current).await
+                {
+                    return (current, capture_started_gen);
+                }
+                cold_retries += 1;
             }
             attempt += 1;
             tokio::time::sleep(retry_delay).await;
         }
     }
 
-    /// Captures a fresh observation, optionally asking the sidecar for an inline PNG screenshot
-    /// (`includeImage: true`) subject to caller-side fail-closed privacy checks.
-    pub async fn observe_with_image(
+    /// One interactive observation with every host check. An `unchanged` answer is returned as it
+    /// came, unchecked, for [Self::observe_with_options] to judge.
+    pub(super) async fn observe_frame(
         &self,
-        target: impl Into<CommandTarget>,
-        include_image: bool,
+        target: CommandTarget,
+        options: &crate::sidecar::ObserveOptions,
     ) -> CommandReceipt {
         const OBSERVE_TRANSITION_MAX_RETRIES: usize = 6;
         const OBSERVE_TRANSITION_RETRY_DELAY: std::time::Duration =
             std::time::Duration::from_millis(250);
 
-        let target = target.into();
         let device_id = target.device_id.clone();
         // Stamp observation generation BEFORE dispatching the capture so a response that arrives
         // after a concurrent taint or TouchCancel release can never pass as a post-release capture.
@@ -833,11 +823,7 @@ impl Goat2PhoneAdapter {
                 OBSERVE_TRANSITION_MAX_RETRIES,
                 OBSERVE_TRANSITION_RETRY_DELAY,
                 || async {
-                    match self
-                        .sidecar
-                        .observe_with_image(&target, include_image)
-                        .await
-                    {
+                    match self.sidecar.observe_with_options(&target, options).await {
                         Ok(r) => r,
                         Err(err) => sidecar_error_receipt("phone.observe", &err, false),
                     }
@@ -860,6 +846,9 @@ impl Goat2PhoneAdapter {
         {
             self.latch_sidecar_paused(&device_id);
         }
+        if options.if_changed_since.is_some() && observe_options::claims_unchanged(&receipt) {
+            return receipt;
+        }
         if receipt.verdict == CommandVerdict::Confirmed {
             if let Some(leak) = crate::guards::detect_sensitive_surface_leak(
                 &self.sensitive_denylist,
@@ -874,14 +863,16 @@ impl Goat2PhoneAdapter {
                     detail: json!({
                         "method": "phone.observe",
                         "reason": leak.reason,
-                        "privacyCurtainActive": true,
+                        "privacyCurtainActive": leak.code != crate::ios_diagnostics::DDI_NOT_MOUNTED_CODE,
                         "elements": [],
                     }),
                 };
             }
+            if use_sidecar && detail_attested(&receipt.detail) {
+                self.note_surface_attested(&device_id);
+            }
             let mut guard = parse_cached_observation(&receipt);
-            guard.surface_screened =
-                crate::guards::detail_has_attested_surface_metadata(&receipt.detail);
+            guard.surface_screened = detail_attested(&receipt.detail);
             let fg_bundle = guard.foreground_bundle.clone();
             self.record_observed_snapshot(&device_id, guard, capture_started_gen);
             let platform = self.resolve_device_platform(&device_id).await;
@@ -909,6 +900,10 @@ impl Goat2PhoneAdapter {
                         "elements": [],
                     }),
                 };
+            }
+            if options.include_image && !use_sidecar {
+                self.attach_in_process_image(&device_id, &mut receipt.detail)
+                    .await;
             }
         }
         receipt

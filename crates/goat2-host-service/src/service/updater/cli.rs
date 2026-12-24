@@ -54,6 +54,7 @@ pub fn has_archive_update_args(args: &[String]) -> bool {
                 | "--stage-only"
                 | "--allow-downgrade"
                 | "--allow-channel-switch"
+                | "--no-delta"
         )
     })
 }

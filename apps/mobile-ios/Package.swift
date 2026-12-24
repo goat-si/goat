@@ -8,10 +8,14 @@ let uniffiSwiftPath = packageDir.appendingPathComponent("Vendor/GoatClientCore/G
 let hasLocalGoatClientCore = FileManager.default.fileExists(atPath: xcframeworkPath)
     && FileManager.default.fileExists(atPath: uniffiSwiftPath)
 
+// Xcode does not pass the settings in project.yml to package targets, so the Release size optimization is repeated here.
+// Debug and swift test keep their fast builds.
+let sizeOptimization: SwiftSetting = .unsafeFlags(["-Osize"], .when(configuration: .release))
+
 var packageTargets: [Target] = [
     .binaryTarget(
         name: "GhosttyKit",
-        path: "../mobile/modules/goat-terminal/Vendor/libghostty/GhosttyKit.xcframework"
+        path: "../../native/libghostty-ios/GhosttyKit.xcframework"
     ),
 ]
 var coreDependencies: [Target.Dependency] = [
@@ -32,6 +36,7 @@ if hasLocalGoatClientCore {
             path: "Vendor/GoatClientCore",
             swiftSettings: [
                 .swiftLanguageMode(.v5),
+                sizeOptimization,
             ]
         )
     )
@@ -43,6 +48,7 @@ var coreExcludes: [String] = [
     "Extensions",
     "README.md",
     "Resources/Assets.xcassets",
+    "Resources/PrivacyInfo.xcprivacy",
     "Sources/AppEntry",
     "SupportingFiles",
     "Tests",
@@ -74,6 +80,7 @@ packageTargets.append(
         ],
         swiftSettings: [
             .enableUpcomingFeature("ExistentialAny"),
+            sizeOptimization,
         ],
         linkerSettings: [
             .linkedFramework("IOSurface", .when(platforms: [.iOS])),

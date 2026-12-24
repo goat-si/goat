@@ -125,7 +125,7 @@
     <string name="library_no_paired_machines">Noch keine gekoppelten Geräte. Kopple einen Computer, um Bots und Threads zu synchronisieren.</string>
 
     <!-- Pairing -->
-    <string name="pairing_title">GOAT 2-Host koppeln</string>
+    <string name="pairing_title">GOAT2-Host koppeln</string>
     <string name="pairing_add_host">Host hinzufügen</string>
     <string name="pairing_scan_qr">QR-Code scannen</string>
     <string name="pairing_paste_link">Kopplungslink einfügen</string>
@@ -344,6 +344,7 @@
     <string name="notifications_generic_needs_attention">Braucht deine Aufmerksamkeit</string>
     <string name="notifications_generic_turn_finished">Durchlauf fertig</string>
     <string name="notifications_generic_turn_failed">Durchlauf fehlgeschlagen</string>
+    <string name="notifications_generic_sealed">Neue Benachrichtigung</string>
     <string name="settings_host_setting_not_saved">Der Computer hat die Einstellung nicht gespeichert.</string>
 
     <!-- Diagnostics -->
@@ -397,11 +398,11 @@
     <string name="palette_hint_project">Projekt</string>
     <string name="palette_hint_environment">Umgebung</string>
     <string name="palette_hint_branch">Branch</string>
-    <string name="adaptive_copy_thread_success">Thread copied</string>
-    <string name="adaptive_copy_thread_failure">Failed to copy thread</string>
-    <string name="adaptive_copy_pr_success">PR link copied</string>
-    <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
-    <string name="adaptive_copy_try_again">Try again.</string>
+    <string name="adaptive_copy_thread_success">Thread kopiert</string>
+    <string name="adaptive_copy_thread_failure">Thread konnte nicht kopiert werden</string>
+    <string name="adaptive_copy_pr_success">PR-Link kopiert</string>
+    <string name="adaptive_copy_pr_failure">PR-Link konnte nicht kopiert werden</string>
+    <string name="adaptive_copy_try_again">Versuche es erneut.</string>
 
     <!-- Scheduled Tasks & GOAT Bot Routines (R16-17) -->
     <string name="scheduled_tasks_webhook_signing_secret_title">Webhook-Signaturgeheimnis</string>

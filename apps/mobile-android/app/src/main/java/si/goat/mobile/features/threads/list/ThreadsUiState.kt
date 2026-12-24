@@ -22,10 +22,14 @@ data class ThreadsUiState(
     val isProjectingInitial: Boolean = false,
     val hasLoadedShellSnapshot: Boolean = false,
     val isClientUnsupported: Boolean = false,
+    /** Which side is the older one while [isClientUnsupported]: the computer, or else this app. */
+    val isHostOutdated: Boolean = false,
     val isSearchOpen: Boolean = false,
     val searchQuery: String = "",
     val isSearchPending: Boolean = false,
     val searchFailed: Boolean = false,
+    /** Names of the machines that did not answer the search, so its results may be incomplete. */
+    val searchUnavailableHosts: List<String> = emptyList(),
     val fleetMachines: List<FleetMachine> = emptyList(),
     val selectedMachineId: String? = null,
     val fleetPinnedIds: List<String> = emptyList(),
@@ -50,6 +54,7 @@ data class ThreadsUiState(
     val snoozedShelfExpanded: Boolean = false,
     val settledShelfExpanded: Boolean = false,
     val workingShelfEnabled: Boolean = true,
+    val showGoatBotThreads: Boolean = false,
     val hasPrioritySeam: Boolean = false,
     val availableActionCalls: Set<ThreadListActionCall> = emptySet(),
     val metadataByThreadId: Map<String, ThreadListItemMetadata> = emptyMap(),

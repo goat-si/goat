@@ -1,7 +1,7 @@
 // GOAT 2 Fleet screen: header, Table | Analysis tabs, fluid summary strip, FleetGraph with legend, and the filterable,
 // virtualized Machines table; plus the Machines sidebar beside it. Data flows through fleetAdapter.ts in one pass over
 // machines using host-maintained counters.
-import { useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import { useState, useSyncExternalStore, type ReactNode } from "react";
 import type {
   FleetSnapshot as Goat2FleetSnapshot,
   MachineDecommissionOptions,
@@ -30,34 +30,24 @@ import {
   type PendingHostControlOverrides,
 } from "./fleetHelpers";
 import { FleetMachineSessionsPanel } from "./FleetMachineSessionsPanel";
-import { FleetMachinesTable } from "./FleetMachinesTable";
+import { FleetMachinesTable, LaptopGlyph } from "./FleetMachinesTable";
 import { FleetRaftRecoveryBanner } from "./FleetRaftRecoveryBanner";
 import { FleetLoadingSkeleton, FleetOfflineCard, FleetUnavailableCard } from "./FleetScreenStates";
 import { FleetSummaryStrip } from "./FleetSummaryStrip";
 import { formatFleetErrorMessage } from "./fleetErrorFormat";
 import { fleetMachineVersions } from "./fleetVersions";
 import "../motion/microMotion.css";
+import { fleetText as text } from "./fleetType.ts";
 
 export type FleetTab = "table" | "devices" | "routing" | "analysis";
-
-const FONT = '"SF Pro", system-ui, sans-serif';
 const INK = "var(--goat2-ink, #0D0D0D)";
 const MUTED = "var(--goat2-muted, #5D5D5D)";
 const FAINT = "var(--goat2-faint, #8F8F8F)";
-const text = (size: number, line: number, color: string, weight?: number): CSSProperties => ({
-  boxSizing: "border-box",
-  color,
-  fontFamily: FONT,
-  fontSize: size,
-  lineHeight: `${line}px`,
-  ...(weight === undefined ? {} : { fontWeight: weight, fontVariationSettings: `"wght" ${weight}` }),
-});
-
 /**
  * Status dots. Inside the Fleet table, machine health uses semantic telemetry tokens; anything asking for the user
  * (an update or blocked state) uses the needs-you blue accent.
  */
-const NEEDS_YOU = "var(--goat2-accent-blue, #0169CC)";
+const NEEDS_YOU = "var(--signal-needs)";
 const DOT = {
   online: "var(--goat2-fleet-online, #34C759)",
   off: "var(--goat2-disabled-icon, #BDBDBD)",
@@ -73,22 +63,13 @@ export function dotOf(view: Goat2FleetView, id: string, live: boolean): string {
   return DOT.off;
 }
 
-/** The sidebar sits outside the Fleet panel: blue for needs-you, grey when away, none when healthy. */
+/** The sidebar sits outside the Fleet panel: amber for needs-you, grey when away, none when healthy. */
 function sidebarDotOf(view: Goat2FleetView, id: string, live: boolean): string | null {
   const state = fleetMachineState(view.records.get(id)?.status);
   if (!live) return DOT.waiting;
   if (state === "online") return null;
   if (state === "update_needed" || state === "blocked") return NEEDS_YOU;
   return DOT.off;
-}
-
-function LaptopGlyph({ size, color = INK }: { readonly size: number; readonly color?: string }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden style={{ flexShrink: 0, display: "inline-block" }}>
-      <path d="M4 6.5A1.5 1.5 0 0 1 5.5 5h13A1.5 1.5 0 0 1 20 6.5V16H4z" fill="none" stroke={color} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-      <path d="M2 18.5h20" fill="none" stroke={color} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
 }
 
 type WebTranslate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
@@ -166,22 +147,7 @@ function Tabs(props: {
         disabled={!enabled}
         aria-controls={enabled ? `fleet-${id}-panel` : undefined}
         onClick={() => props.onTab(id)}
-        style={{
-          all: "unset",
-          cursor: enabled ? "pointer" : "default",
-          borderRadius: 6,
-          boxSizing: "border-box",
-          paddingBlock: 4,
-          paddingInline: 10,
-          ...(active
-            ? {
-                backgroundColor: "var(--goat2-seg-active, #FFFFFF)",
-                boxShadow: "var(--goat2-shadow-pill, #0000000F 0px 1px 2px)",
-              }
-            : {}),
-          ...text(12, 17, active ? INK : MUTED, active ? 600 : 500),
-          opacity: enabled ? 1 : 0.5,
-        }}
+        className="goat2-segment"
       >
         {label}
       </button>
@@ -191,14 +157,8 @@ function Tabs(props: {
     <div
       role="tablist"
       aria-label={tr("fleet.tabs.ariaLabel")}
-      style={{
-        backgroundColor: "var(--goat2-seg-track, #F3F3F3)",
-        borderRadius: 8,
-        boxSizing: "border-box",
-        display: "flex",
-        flexWrap: "wrap",
-        padding: 2,
-      }}
+      className="goat2-segmented"
+      style={{ flexWrap: "wrap" }}
     >
       {tab("table", tr("fleet.tabs.table"), true)}
       {props.showDevices ? tab("devices", tr("fleet.tabs.devices"), true) : null}
@@ -789,7 +749,7 @@ export function FleetSidebar(props: FleetSidebarProps) {
       <label
         style={{
           alignItems: "center",
-          backgroundColor: "var(--goat2-input-bg, #EDEDED)",
+          backgroundColor: "var(--surface-row-hover)",
           borderRadius: 8,
           boxSizing: "border-box",
           display: "flex",

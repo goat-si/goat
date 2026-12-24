@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b25_cell_blocked">Blockierter Aufruf</string>
+    <string name="b25_cell_blocked_at">Blockierter Aufruf, Zeile %1$d</string>
+    <string name="b25_cell_arguments">Argumente</string>
+    <string name="b25_cell_done">Bereits erledigt</string>
+    <string name="b25_clear_relayed">/clear geht hier nicht, weil dieser Thread auf einem Computer liegt, der über einen anderen erreicht wird.</string>
+    <string name="b25_mention_remove">%1$s entfernen</string>
+    <string name="b25_model_switch_waits">%1$s übernimmt, wenn dieser Durchgang endet.</string>
+    <string name="b25_model_switch_now">Jetzt wechseln</string>
+    <string name="b25_model_switch_cancel">Aktuelles Modell behalten</string>
+    <string name="b25_open_browser">Browser öffnen</string>
+    <string name="b25_exit_code">Exit-Code %1$d</string>
+    <string name="b25_work_locally_file">%1$s konnte nicht gelesen werden, daher wurde nichts verschoben.</string>
+    <string name="b25_work_locally_failed">Der Thread konnte im Projektordner nicht gestartet werden.</string>
+    <string name="b25_restore_created">Neu</string>
+    <string name="b25_restore_modified">Geändert</string>
+    <string name="b25_restore_deleted">Entfernt</string>
+    <string name="b25_restore_outside">Außerhalb von GOAT bearbeitet. Diese Änderungen gehen verloren.</string>
+    <string name="b25_drop_refused">Konnte nicht hinzugefügt werden: %1$s</string>
+    <string name="b25_localhost_elsewhere">%1$s läuft auf %2$s und ist von diesem Telefon aus nicht erreichbar. Öffne es auf dem Computer.</string>
+    <string name="b25_work_locally_started">Dieser Thread hat bereits begonnen, daher bleiben seine Nachrichten hier.</string>
+    <string name="b25_work_locally_maybe">Das läuft vielleicht schon in einem neuen Thread. Sieh zuerst unter Threads nach. Tippe erneut auf „Work locally“, um es trotzdem zu starten.</string>
+    <plurals name="b25_restore_more">
+        <item quantity="one">%d weitere Datei</item>
+        <item quantity="other">%d weitere Dateien</item>
+    </plurals>
+</resources>

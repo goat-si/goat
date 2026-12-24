@@ -1,6 +1,5 @@
 use super::*;
 use crate::direct_cdp::test_support::*;
-use goat2_contracts::screen_relay::ScreenTabOutcome;
 use std::sync::Arc;
 
 #[test]
@@ -27,6 +26,39 @@ fn conditions_parse_and_evaluate_like_the_helper() {
     assert!(!evaluate_condition(("u", "T", "loaded"), &enabled, Some(&obs), None).met);
     let gone = parse_condition(Some(&json!({"target": {"kind": "ref", "elementRef": {"backendNodeId": 9}}, "state": "detached"}))).unwrap();
     assert!(evaluate_condition(("u", "T", "loaded"), &gone, Some(&obs), None).met);
+}
+
+#[test]
+fn text_is_met_by_what_is_in_view_only() {
+    let obs = json!({"title": "Dashboard", "elements": [
+        {"role": "text", "text": "Below the fold", "backendNodeId": 1, "states": ["offscreen"]},
+        {"role": "button", "name": "Covered", "backendNodeId": 2, "states": ["occluded"]},
+        {"role": "text", "text": "In view", "backendNodeId": 3},
+    ]});
+    let met = |text: &str| {
+        let condition = parse_condition(Some(&json!({ "text": text }))).unwrap();
+        evaluate_condition(("u", "Dashboard", "loaded"), &condition, Some(&obs), None).met
+    };
+    assert!(met("In view"));
+    for hidden in ["Dashboard", "Below the fold", "Covered"] {
+        assert!(!met(hidden), "{hidden}");
+    }
+}
+
+#[test]
+fn a_value_condition_never_tests_a_known_secret() {
+    let secrets = vec!["topsecretvalue".to_owned(), "abc".to_owned()];
+    assert!(value_is_secret("topsecretvalue", Some(&secrets)));
+    assert!(value_is_secret("x-topsecretvalue", Some(&secrets)));
+    assert!(value_is_secret("abc", Some(&secrets)));
+    assert!(
+        value_is_secret("Seoul", None),
+        "unreadable secrets hide all"
+    );
+    // An ordinary value is not blocked for being part of some longer secret.
+    assert!(!value_is_secret("secret", Some(&secrets)));
+    assert!(!value_is_secret("Seoul", Some(&secrets)));
+    assert!(parse_condition(Some(&json!({"value": 3}))).is_none());
 }
 
 #[test]
@@ -76,14 +108,24 @@ async fn waits_and_verifies_against_a_real_page() {
         refusal(send(&port, json!({"op": "wait_for", "tabRef": tab, "condition": {"target": {"kind": "selector", "selector": "[data-token^=\"a\"]"}}})).await),
         "params_not_allowed"
     );
-    let unsupported = send(
-        &port,
-        json!({"op": "wait_for_function", "tabRef": tab, "expression": "true"}),
-    )
+    port.shutdown().await;
+}
+
+/// A sandboxed frame of the page's own origin runs in a process of its own, and the tab's session never
+/// hears its document finish.
+#[tokio::test]
+async fn network_idle_is_met_on_a_page_with_a_sandboxed_frame_of_its_own_origin() {
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(Arc::new(|path| {
+        let body = match path {
+            "/" => r#"<p>outer</p><iframe sandbox="allow-scripts" src="/inner"></iframe>"#,
+            _ => "<p>inner</p>",
+        };
+        ("text/html".to_owned(), Vec::new(), body.to_owned())
+    }))
     .await;
-    assert!(
-        matches!(unsupported, ScreenTabOutcome::Refused { .. }),
-        "{unsupported:?}"
-    );
+    let tab = open(&port, &server.url("/")).await;
+    let idle = json!({"op": "wait_for", "tabRef": tab, "condition": {"loadState": "networkIdle"}, "timeoutMs": 8000});
+    assert_eq!(ok_parts(send(&port, idle).await).1.unwrap()["met"], true);
     port.shutdown().await;
 }

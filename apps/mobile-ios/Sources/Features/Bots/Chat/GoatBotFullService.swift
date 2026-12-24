@@ -3,13 +3,27 @@ import Foundation
 /// Host operations the native GOAT Bot chat and bot Home need. A later transport wave maps host payloads into these types;
 /// this lane ships the protocol and the preview fixture behind it.
 public protocol GoatBotFullServicing: Sendable {
+    /// Takes the chat on screen as the thread whose reply text comes through while it is written.
+    var focusSurface: (any ThreadFocusSurfaceClient)? { get }
     func listBots() async throws -> [GoatBotFullBot]
     func loadChat(botID: String, chatID: String) async throws -> GoatBotChatSnapshot
+    /// The messages saved on this phone, to read while the computer has not answered.
+    func savedChat(botID: String, chatID: String) async -> GoatBotChatSnapshot?
     func loadOlderChat(botID: String, chatID: String, before: UInt64) async throws -> GoatBotChatSnapshot
     /// Live feed operations for one chat. Ending the consumer (task cancellation) terminates the stream.
     func chatEvents(botID: String, chatID: String) -> AsyncThrowingStream<GoatBotStreamEvent, any Error>
     func send(botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String) async throws
+    /// `mode` is the wire word for how the message joins a running turn: followup, steer or collect.
+    func send(botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String, mode: String?) async throws
+    /// Whether a message for this chat could go out now.
+    func canReach(botID: String, chatID: String) async -> Bool
+    /// Moves a message the host has queued into the running turn.
+    func steerQueued(botID: String, chatID: String, inputID: String) async throws
     func cancelQueued(botID: String, chatID: String, inputID: String) async throws
+    /// Changes the words of a message the host has queued. It keeps its files and its place.
+    func editQueued(botID: String, chatID: String, inputID: String, text: String) async throws
+    /// Returns what the person needs for a step they took over.
+    func answerPersonRequest(botID: String, chatID: String, requestID: String, answer: GoatBotPersonAnswer) async throws -> InboxHandoffHuman?
     func stopTurn(botID: String, chatID: String) async throws
     func resetSession(botID: String, chatID: String) async throws
     func resetBotMemory(botID: String) async throws
@@ -19,7 +33,9 @@ public protocol GoatBotFullServicing: Sendable {
     func markChatRead(botID: String, chatID: String, visitedAt: Date?) async throws
     func openChat(botID: String) async throws -> GoatBotChat
     func closeChat(botID: String, chatID: String) async throws
+    func reopenChat(botID: String, chatID: String) async throws -> GoatBotChat
     func dismissBriefing(botID: String, briefingID: String) async throws
+    func markBriefingRead(botID: String, briefingID: String) async throws
     func snoozeBriefingItem(botID: String, briefingID: String, causeKey: String, duration: GoatBotSnoozeDuration) async throws
     func muteBriefingItem(botID: String, briefingID: String, causeKey: String) async throws
     func loadHome(botID: String) async throws -> GoatBotHomeSnapshot
@@ -40,10 +56,33 @@ public protocol GoatBotFullServicing: Sendable {
 }
 
 public extension GoatBotFullServicing {
+    func send(botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String, mode: String?) async throws {
+        try await send(botID: botID, chatID: chatID, text: text, attachments: attachments, clientKey: clientKey)
+    }
+    var focusSurface: (any ThreadFocusSurfaceClient)? { nil }
+    func canReach(botID: String, chatID: String) async -> Bool { true }
+    func savedChat(botID: String, chatID: String) async -> GoatBotChatSnapshot? { nil }
+    func steerQueued(botID: String, chatID: String, inputID: String) async throws {
+        throw GoatCoreError.coreBindingNotAttached(operation: "steerQueued")
+    }
     func cancelQueued(botID: String, chatID: String, inputID: String) async throws {
         throw GoatCoreError.coreBindingNotAttached(operation: "cancelQueued")
     }
+    func editQueued(botID: String, chatID: String, inputID: String, text: String) async throws {
+        throw GoatCoreError.coreBindingNotAttached(operation: "editQueued")
+    }
+    func answerPersonRequest(
+        botID: String, chatID: String, requestID: String, answer: GoatBotPersonAnswer
+    ) async throws -> InboxHandoffHuman? {
+        throw GoatCoreError.coreBindingNotAttached(operation: "answerPersonRequest")
+    }
+    func markBriefingRead(botID: String, briefingID: String) async throws {
+        throw GoatCoreError.coreBindingNotAttached(operation: "markBriefingRead")
+    }
     func isRosterSyncing(machineID: String?) async -> Bool { false }
+    func reopenChat(botID: String, chatID: String) async throws -> GoatBotChat {
+        throw GoatCoreError.coreBindingNotAttached(operation: "reopenChat")
+    }
     func loadOlderChat(botID: String, chatID: String, before: UInt64) async throws -> GoatBotChatSnapshot {
         GoatBotChatSnapshot(botID: botID, chatID: chatID, rows: [], hasMoreHistory: false, oldestSeq: nil)
     }
@@ -123,9 +162,7 @@ public actor PreviewGoatBotFullService: GoatBotFullServicing {
     public func listBots() async throws -> [GoatBotFullBot] {
         guard let workspaceClient else { return GoatBotFullFixtures.bots }
         let snapshot = try await workspaceClient.loadWorkspaceSnapshot()
-        let members = BotRosterEntry.entries(from: snapshot.bots)
-            .filter { $0.kind == .member }
-            .compactMap { entry in snapshot.bots.first { entry.matches($0) } }
+        let members = BotRosterLayout(snapshot.bots).members
             .map { bot in
                 let machine = snapshot.machines.first { $0.id == bot.machineID }
                 return GoatBotFullBot(
@@ -304,6 +341,7 @@ public actor PreviewGoatBotFullService: GoatBotFullServicing {
     }
 
     public func dismissBriefing(botID: String, briefingID: String) async throws {}
+    public func markBriefingRead(botID: String, briefingID: String) async throws {}
 
     public func snoozeBriefingItem(
         botID: String,

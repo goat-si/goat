@@ -299,6 +299,7 @@ impl CuaAppEngine {
                 bound.bound_windows = Some(windows.clone());
                 bound.bound_in_cell_id = Some(cell_id.clone());
             }
+            inner.adopt_last_screenshot(&ctx.thread, &mut bound);
             inner.bound.insert(key.clone(), bound);
         }
         let incoming_gen = ctx

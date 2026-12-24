@@ -64,6 +64,8 @@ export interface DesktopUpdateRestartPhase {
   readonly stoppingStep?: DesktopUpdateStoppingStep;
   readonly preStaged: boolean;
   readonly stalled?: boolean;
+  /** Confirmation only: the running host is proven to work with the new app, so "app only" may be offered. */
+  readonly uiOnlyAvailable?: boolean;
 }
 
 export interface DesktopUpdateErrorDetail {
@@ -87,7 +89,24 @@ export interface ConfirmUpdateWorkspaceResult {
   readonly appliedUpdate?: AppliedDesktopUpdateInfo;
 }
 
-export type DesktopUpdateInstallMode = "interactive" | "force" | "when-work-finishes" | "cancel";
+/** The attached goat2-host is older than the one this app ships and must restart to catch up. */
+export interface DesktopHostCoreState {
+  readonly runningVersion: string;
+  readonly shippedVersion: string;
+  /** The supervisor replaces it by itself once no work runs. */
+  readonly replaceQueued: boolean;
+  /** Threads that keep it waiting; null while unknown. */
+  readonly busyThreads: number | null;
+}
+
+/** What "Restart host now" did: busy asks the person first, refused says why. */
+export type RestartHostResult =
+  | { readonly kind: "replaced" }
+  | { readonly kind: "busy"; readonly busyThreads: number }
+  | { readonly kind: "refused"; readonly reason: string };
+
+/** force: stop work, update app and host. ui-only: keep the host (only from the confirmation, only when proven). */
+export type DesktopUpdateInstallMode = "interactive" | "force" | "when-work-finishes" | "ui-only" | "cancel";
 
 export interface DesktopUpdateInstallRequest {
   readonly mode?: DesktopUpdateInstallMode;
@@ -119,6 +138,7 @@ export interface DesktopUpdateState {
   restart: DesktopUpdateRestartPhase | null;
   errorDetail: DesktopUpdateErrorDetail | null;
   lastAppliedUpdate?: AppliedDesktopUpdateInfo;
+  hostCore?: DesktopHostCoreState | null;
   releaseNotes: readonly DesktopUpdateReleaseNote[];
   omittedReleaseCount: number;
   downloadPercent: number | null;

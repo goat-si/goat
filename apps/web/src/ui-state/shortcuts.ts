@@ -8,17 +8,20 @@ import { dispatchPreviewAction } from "../uiHelpersEntry.ts";
 import { isImeComposingEvent } from "./ime.ts";
 import { ESCAPE_OWNER_SELECTOR, isNonBlockingOverlay } from "./escapeStack.ts";
 import { BOT_TAB_COMMAND_OF, type BotTabCommand } from "./botTabCommands.ts";
+import { matchSplitPickerChord } from "../split/paneChords.ts";
 
 export type DailyShortcutAction =
   | { readonly type: "open_command_palette" }
   | { readonly type: "toggle_sidebar" }
   | { readonly type: "toggle_sidebar_activity" }
+  | { readonly type: "toggle_sidebar_sections" }
   | { readonly type: "new_thread" }
   | { readonly type: "jump_slot"; readonly index: number }
   | { readonly type: "jump_rail"; readonly index: number }
   | { readonly type: "toggle_diff" }
   | { readonly type: "toggle_right_panel" }
   | { readonly type: "maximize_right_panel" }
+  | { readonly type: "open_split_thread" }
   | { readonly type: "workspace_focus"; readonly direction: 1 | -1 }
   | { readonly type: "toggle_browser" }
   | { readonly type: "reopen_closed_view" }
@@ -229,6 +232,7 @@ export function resolveDailyShortcut(
         case "sidebar.toggleActivity":
           if (ctx.hasOverlay || ctx.inTerminal) return null;
           return { type: "toggle_sidebar_activity" };
+        case "sidebar.toggleSections": return ctx.hasOverlay || ctx.inTerminal ? null : { type: "toggle_sidebar_sections" };
         case "navigation.back":
         case "navigation.forward":
           if (ctx.hasOverlay || ctx.inTerminal || ctx.inBrowserSurface) return null;
@@ -342,6 +346,8 @@ export function resolveDailyShortcut(
       }
     }
     if (persistence) return { type: "toggle_persistence" };
+    // Cmd+Option+Backslash opens the bot home's split thread picker, unless the person bound the chord to something else.
+    if (!ctx.hasOverlay && !(event.ctrlKey && ctx.inTerminal) && matchSplitPickerChord(event, ctx.platform)) return { type: "open_split_thread" };
     // Preserve Cmd+\ convenience fallback for rightPanel.toggle while its binding is unchanged.
     if (
       !ctx.hasOverlay &&

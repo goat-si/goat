@@ -1,6 +1,10 @@
 package si.goat.mobile.features.threads.detail
 
-import androidx.compose.animation.animateContentSize
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.TextRange
+import si.goat.mobile.features.threads.composer.ComposerMentionLinks
+import si.goat.mobile.features.threads.composer.rememberMentionLabels
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -50,8 +54,10 @@ import kotlinx.coroutines.flow.map
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.WorkspaceSnapshot
-import si.goat.mobile.features.liveview.overlay.Wave11FComputerUseHistoryDialog
 import si.goat.mobile.features.liveview.overlay.Wave11FThreadSurfaces
+import si.goat.mobile.features.secrets.ComposerSecretReferences
+import si.goat.mobile.features.secrets.SentSecretChips
+import si.goat.mobile.features.secrets.takeKeysIntoEdit
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.ThreadFeedRunStatus
@@ -84,6 +90,7 @@ import si.goat.mobile.features.threads.OutboxStatus
 @Composable
 fun ThreadQueueStrip(
     queuedItems: List<OutboxMessageItem>,
+    threadKey: String = "",
     heldTurnId: String? = null,
     heldTurnReason: String? = null,
     canOperateThread: Boolean = true,
@@ -105,7 +112,9 @@ fun ThreadQueueStrip(
     val colors = GoatTheme.colors
     var expanded by remember(queuedItems.isEmpty(), heldTurnId) { mutableStateOf(initialExpanded) }
     var editingId by remember { mutableStateOf<String?>(null) }
-    var editDraft by remember { mutableStateOf("") }
+    var editDraft by remember { mutableStateOf(TextFieldValue()) }
+    // Secrets the message names. The field never holds their markup, so they show as chips below it.
+    var editSecrets by remember { mutableStateOf(emptyList<String>()) }
 
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -115,8 +124,7 @@ fun ThreadQueueStrip(
         shadowElevation = 0.dp,
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp)
-            .animateContentSize(),
+            .padding(horizontal = 16.dp, vertical = 4.dp),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -193,22 +201,34 @@ fun ThreadQueueStrip(
                         val isEditing = editingId == item.id
                         if (isEditing) {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                val parts = ThreadMentionDraft.of(editDraft.text)
+                                if (parts.hasChips) {
+                                    ThreadMentionChipRow(parts, enabled = isMutable, onChange = { editDraft = TextFieldValue(it, TextRange(parts.body.length)) })
+                                }
                                 GoatTextField(
-                                    value = editDraft,
-                                    onValueChange = { editDraft = it },
+                                    value = parts.shownIn(editDraft),
+                                    onValueChange = { typed ->
+                                        // Keys are looked for in the words the field shows. The references of the message join them again after.
+                                        val shown = parts.shownIn(editDraft)
+                                        val (words, names) = takeKeysIntoEdit(threadKey, shown, ComposerMentionLinks.keepWhole(shown, typed), editSecrets)
+                                        editDraft = parts.withBody(words)
+                                        editSecrets = names
+                                    },
+                                    visualTransformation = rememberMentionLabels(),
                                     placeholder = ComposerCopy.editQueuedPlaceholder(),
                                     enabled = isMutable,
                                     singleLine = false,
                                     minLines = 2,
                                 )
+                                SentSecretChips(editSecrets)
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     GoatPrimaryButton(
                                         text = ComposerCopy.saveLabel(),
-                                        enabled = isMutable && editDraft.isNotBlank(),
+                                        enabled = isMutable && (editDraft.text.isNotBlank() || editSecrets.isNotEmpty()),
                                         onClick = {
-                                            val updated = editDraft.trim()
+                                            val updated = ComposerSecretReferences.outgoingText(editDraft.text.trim(), editSecrets)
                                             editingId = null
-                                            editDraft = ""
+                                            editDraft = TextFieldValue()
                                             onEdit(item.id, updated)
                                         },
                                     )
@@ -216,7 +236,7 @@ fun ThreadQueueStrip(
                                         text = ComposerCopy.cancelLabel(),
                                         onClick = {
                                             editingId = null
-                                            editDraft = ""
+                                            editDraft = TextFieldValue()
                                         },
                                     )
                                 }
@@ -228,7 +248,7 @@ fun ThreadQueueStrip(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Text(
-                                    text = item.text.ifBlank {
+                                    text = remember(item.text) { ComposerSecretReferences.readable(ComposerContextDisplay.forReading(item.text)) }.ifBlank {
                                         if (item.attachments.isNotEmpty()) "Attachments" else "Queued message"
                                     },
                                     style = PendingBodyStyle,
@@ -251,7 +271,9 @@ fun ThreadQueueStrip(
                                     enabled = isMutable,
                                     onClick = {
                                         editingId = item.id
-                                        editDraft = item.text
+                                        val (draft, names) = ComposerSecretReferences.strip(ComposerContextDisplay.forDraft(item.text))
+                                        editDraft = TextFieldValue(draft, TextRange(ThreadMentionDraft.of(draft).body.length))
+                                        editSecrets = names
                                     },
                                 )
                                 if (index > 0) {
@@ -317,15 +339,23 @@ private fun QueueStripIconAction(
 internal fun ThreadWorktreeSetupSlot(
     feed: ThreadFeedUiState,
     controller: ThreadFeedController,
-    controlCoordinator: ThreadControlCoordinator,
+    canWork: Boolean,
+    onOpenThread: ((String) -> Unit)?,
 ) {
     val snapshot = feed.worktreeSetup
     val preparing = feed.latestRunStatus == ThreadFeedRunStatus.PREPARING
     if (snapshot == null && !preparing) return
     var detailsOpen by remember(snapshot?.threadId) { mutableStateOf(false) }
     val turnStarted = feed.rows.any { it is ThreadFeedRow.Working || it is ThreadFeedRow.Thinking }
-    val onWorkLocally: (() -> Unit)? = if (controlCoordinator.isAvailable) {
-        { controller.cancelWorktreeSetupAndWorkLocally(controlCoordinator) }
+    val context = LocalContext.current
+    remember(context) { ThreadWorkLocallyJournal.attach(context) }
+    val isMoving by controller.workLocally.isRunning.collectAsStateWithLifecycle()
+    val onWorkLocally: (() -> Unit)? = if (canWork && !isMoving && onOpenThread != null && controller.canWorkLocally()) {
+        {
+            controller.workLocally.start(
+                context.noBackupFilesDir, texts = ThreadWorkLocallyTexts.of(context.resources), onOpenThread = onOpenThread,
+            )
+        }
     } else {
         null
     }
@@ -396,12 +426,18 @@ internal fun ThreadQueueStripSlot(
     val queueRevision = holdController.newestRevision(liveServerState.queueRevision)
     if ((serverQueued.isEmpty() && effectiveHeldTurnId.isNullOrBlank()) || !controlCoordinator.isAvailable) return
     val serverIds = remember(serverQueued) { serverQueued.map { it.id } }
+    // Child reports and board wakes hold a place in the queue but show as their own cards in the feed.
+    val ownQueued = remember(serverQueued) { serverQueued.filterNot { it.isInternalDelivery } }
+    if (ownQueued.isEmpty() && effectiveHeldTurnId.isNullOrBlank()) return
     ThreadQueueStrip(
-        queuedItems = serverQueued,
+        queuedItems = ownQueued,
+        threadKey = controlCoordinator.resolvedThreadKey,
         heldTurnId = effectiveHeldTurnId,
         heldTurnReason = liveServerState.startHold?.reason,
         canOperateThread = canOperateThread,
-        onEdit = { id, text -> controlCoordinator.editQueuedInput(id, text, queueRevision) },
+        onEdit = { id, text ->
+            controlCoordinator.editQueuedInput(id, ComposerContextWireCodec.expandCapabilityMentionsForSend(text), queueRevision)
+        },
         onMoveUp = { id -> controlCoordinator.moveQueuedInputUp(serverIds, id, queueRevision) },
         onMoveDown = { id -> controlCoordinator.moveQueuedInputDown(serverIds, id, queueRevision) },
         onPromoteToSteer = { id -> controlCoordinator.promoteQueuedToSteer(id) },
@@ -438,41 +474,6 @@ internal fun openAutomationSettings(navigator: GoatNavigator): ((String) -> Unit
     } else {
         null
     }
-
-private const val MAX_COMPUTER_USE_HISTORY_ENTRIES = 100
-
-@Composable
-internal fun ThreadComputerUseHistorySlot(
-    viewModel: ThreadViewModel,
-    onDismiss: () -> Unit,
-) {
-    val itemsFlow = remember(viewModel) {
-        viewModel.uiState.map { it.items }.distinctUntilChanged()
-    }
-    val items by itemsFlow.collectAsStateWithLifecycle(initialValue = viewModel.uiState.value.items)
-    val entries = remember(items) {
-        items.asSequence()
-            .filter { it.toolCall != null }
-            .mapNotNull { item ->
-                val glyph = resolveWorkLogGlyph(item)
-                if (glyph == WorkLogMicroGlyphKind.COMPUTER ||
-                    glyph == WorkLogMicroGlyphKind.BROWSER ||
-                    glyph == WorkLogMicroGlyphKind.PHONE
-                ) {
-                    "${item.timestampLabel} · ${resolveWorkLogRowLabel(item, expanded = false)}"
-                } else {
-                    null
-                }
-            }
-            .take(MAX_COMPUTER_USE_HISTORY_ENTRIES)
-            .toList()
-            .asReversed()
-    }
-    Wave11FComputerUseHistoryDialog(
-        entries = entries,
-        onDismiss = onDismiss,
-    )
-}
 
 private data class ThreadModelPickerSlice(
     val showSheet: Boolean,

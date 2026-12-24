@@ -340,7 +340,8 @@ describe("Settings › Appearance › theme file CSS", () => {
       name: "Glare",
       appearance: "dark",
       colors: { canvas: "#0d1321", text: "#f0f4f8" },
-      css: '[data-slot="sidebar"]{background-color:#ffffff;color:#fefefe}',
+      // In two rules, which only the host reads together.
+      css: '[data-slot="sidebar"]{background-color:#ffffff}[data-slot="sidebar"]{color:#fefefe}',
     });
     await uploadFiles(container, [
       { name: "harbor-night.json", body: goat1File(SIDEBAR_CSS) },

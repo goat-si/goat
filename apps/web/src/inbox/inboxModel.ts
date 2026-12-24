@@ -2,6 +2,7 @@
 // payload enrichment (merging SubscribeInbox with live watched thread data), and host command submission.
 import { previewPrefix } from "@goat2/client/goat-bot-preview-text";
 import { CODEX_HOOKS_REQUEST_SUMMARY_PREFIX } from "@goat2/client";
+import { inboxRequestKind, matchOpenRequest } from "@goat2/client/inbox-requests";
 import type { DecisionItem as HostDecisionItem, MachineRef } from "@goat2/contracts-rs";
 import type { DecisionItem } from "../lib/decisionInboxAtoms";
 import type { HostClient } from "../host/client.ts";
@@ -16,6 +17,7 @@ import {
   type Goat2OpenRequest,
 } from "../dock/requests.ts";
 import {
+  hasAuthoritativeHostRequestId,
   hostInboxItemForDecision,
   hostInboxItemForPending,
   hostInboxMachineForThread,
@@ -166,6 +168,33 @@ export function resolveInboxItemMeta(
     hostItem,
     truncated: hostItem?.truncated === true,
   };
+}
+
+/**
+ * The thread's own open request behind an inbox item. Another machine's ask is listed as a summary without a request
+ * id, so it is the thread's open request of the same kind: the one the card already shows while it is open, else the
+ * newest with the same summary, else the newest (the host lists the thread's newest ask and shortens a long summary).
+ * The card shows that request's own words, so an approval or decision is never answered from its summary.
+ */
+export function liveRequestForItem(
+  item: DecisionItem,
+  meta: InboxItemMeta,
+  open: ReadonlyArray<Goat2OpenRequest>,
+  shownRequestId: string | null = null,
+): Goat2OpenRequest | null {
+  const own = open.find((r) => r.requestId === meta.requestId);
+  if (own) return own;
+  const { hostItem } = meta;
+  if (item.kind === "handoff" || hostItem === undefined || hasAuthoritativeHostRequestId(hostItem)) return null;
+  const kind = inboxRequestKind(hostItem.kind ?? "");
+  if (kind === null) return null;
+  const sameKind = open.filter((request) => request.kind === hostItem.kind);
+  const match = matchOpenRequest(
+    { requestId: null, kind, words: [hostItem.title] },
+    sameKind.map((request) => ({ requestId: request.requestId, kind, texts: [request.summary], request })),
+    shownRequestId,
+  );
+  return match?.request ?? null;
 }
 
 export function cardRowCategory(

@@ -17,62 +17,61 @@
     <string name="a8_composer_camera_unavailable_message">このデバイスには写真を撮れるカメラがありません。代わりにフォトライブラリから選んでください。</string>
     <string name="a8_composer_open_settings">設定を開く</string>
     <string name="a8_composer_cancel">キャンセル</string>
-    <!-- Copy RN does not wrap in gt(); stays English in every locale. -->
     <!-- RN untranslated (Dialog.alert default) -->
     <string name="a8_composer_ok">OK</string>
     <!-- RN untranslated (ComposerAttachmentButton.tsx:62,82) -->
-    <string name="a8_composer_add_attachment_a11y">Add attachment</string>
+    <string name="a8_composer_add_attachment_a11y">添付ファイルを追加</string>
     <!-- RN untranslated (ComposerAttachmentStrip.tsx:443) -->
-    <string name="a8_composer_remove_attachment_a11y">Remove %1$s</string>
+    <string name="a8_composer_remove_attachment_a11y">%1$s を削除</string>
     <!-- RN untranslated (use-composer-attachment-actions.ts:75) -->
-    <string name="a8_composer_alert_title_attach_media">Could not attach photo or video</string>
+    <string name="a8_composer_alert_title_attach_media">写真または動画を添付できませんでした</string>
     <!-- RN untranslated (use-composer-attachment-actions.ts:86,95; QuestionAttachments.tsx:179,185) -->
-    <string name="a8_composer_alert_title_attach_file">Could not attach file</string>
+    <string name="a8_composer_alert_title_attach_file">ファイルを添付できませんでした</string>
     <!-- RN untranslated (use-composer-attachment-actions.ts:86) -->
-    <string name="a8_composer_err_server_unsupported_files">This server does not support file attachments.</string>
+    <string name="a8_composer_err_server_unsupported_files">このサーバーはファイルの添付に対応していません。</string>
     <!-- RN untranslated (QuestionAttachments.tsx:116,180) -->
-    <string name="a8_composer_question_too_many_attachments">Too many attachments.</string>
+    <string name="a8_composer_question_too_many_attachments">添付ファイルが多すぎます。</string>
     <!-- RN untranslated (QuestionAttachments.tsx:125,185; use-composer-attachment-actions.ts:122) -->
-    <string name="a8_composer_question_try_again">Try again.</string>
+    <string name="a8_composer_question_try_again">もう一度お試しください。</string>
     <!-- RN untranslated (packages/contracts/src/chatAttachment.ts:212) -->
-    <string name="a8_composer_err_provider_max_files">You can attach up to %1$d files per message or question response.</string>
+    <string name="a8_composer_err_provider_max_files">メッセージまたは質問への回答 1 件につき、ファイルは %1$d 個まで添付できます。</string>
     <!-- RN untranslated (packages/contracts/src/chatAttachment.ts:223) -->
-    <string name="a8_composer_err_provider_total_image_limit">Images can total up to 80 MiB per message or question response. Use smaller images or send fewer at once.</string>
+    <string name="a8_composer_err_provider_total_image_limit">画像は、メッセージまたは質問への回答 1 件につき合計 80 MiB までです。小さい画像を使用するか、一度に送る枚数を減らしてください。</string>
     <!-- RN untranslated (apps/mobile/src/lib/composerImages.ts:455,560) -->
-    <string name="a8_composer_err_max_files">You can attach up to %1$d files per message.</string>
+    <string name="a8_composer_err_max_files">メッセージ 1 件につき、ファイルは %1$d 個まで添付できます。</string>
     <!-- RN untranslated (apps/mobile/src/lib/composerImages.ts:800,1042,1091; use-composer-attachment-actions.ts:56) -->
-    <string name="a8_composer_err_max_attachments">You can attach up to %1$d attachments per message.</string>
+    <string name="a8_composer_err_max_attachments">メッセージ 1 件につき、添付は %1$d 件までです。</string>
     <!-- RN untranslated (packages/client-runtime/src/state/attachments.ts:226) -->
-    <string name="a8_composer_err_file_too_large">\'%1$s\' exceeds the %2$s attachment limit.</string>
+    <string name="a8_composer_err_file_too_large">「%1$s」は添付の上限 %2$s を超えています。</string>
     <!-- RN untranslated (packages/client-runtime/src/state/attachments.ts:222) -->
     <string name="a8_composer_size_mb">%1$d MB</string>
     <!-- RN untranslated (packages/client-runtime/src/state/attachments.ts:224) -->
     <string name="a8_composer_size_kb">%1$d KB</string>
     <!-- RN untranslated (packages/client-runtime/src/state/attachments.ts:225) -->
-    <string name="a8_composer_size_byte_singular">%1$d byte</string>
+    <string name="a8_composer_size_byte_singular">%1$d バイト</string>
     <!-- RN untranslated (packages/client-runtime/src/state/attachments.ts:225) -->
-    <string name="a8_composer_size_bytes_plural">%1$d bytes</string>
+    <string name="a8_composer_size_bytes_plural">%1$d バイト</string>
     <!-- RN untranslated (apps/mobile/src/lib/composerImages.ts:1101) -->
-    <string name="a8_composer_err_video_unavailable">Video attachments are unavailable here.</string>
+    <string name="a8_composer_err_video_unavailable">ここでは動画を添付できません。</string>
     <!-- RN untranslated (apps/mobile/src/lib/composerImages.ts:403) -->
-    <string name="a8_composer_err_empty_or_unreadable">\'%1$s\' is empty or could not be read.</string>
+    <string name="a8_composer_err_empty_or_unreadable">「%1$s」は空か、読み取れませんでした。</string>
     <!-- RN untranslated (apps/mobile/src/lib/composerImages.ts:1125) -->
-    <string name="a8_composer_err_unsupported_file_type">Unsupported file type for \'%1$s\'.</string>
+    <string name="a8_composer_err_unsupported_file_type">「%1$s」は対応していないファイル形式です。</string>
     <!-- RN untranslated (apps/mobile/src/lib/composerImages.ts:747,761,1171,1205) -->
-    <string name="a8_composer_err_failed_to_read">Failed to read \'%1$s\'.</string>
+    <string name="a8_composer_err_failed_to_read">「%1$s」を読み取れませんでした。</string>
     <!-- RN untranslated (apps/mobile/src/lib/composerImages.ts:535,596,751,1176) -->
-    <string name="a8_composer_err_image_too_large">\'%1$s\' exceeds the 10 MB attachment limit.</string>
+    <string name="a8_composer_err_image_too_large">「%1$s」は添付の上限 10 MB を超えています。</string>
     <!-- RN untranslated (AttachmentPickerLauncher.kt Android ActivityResult fallback) -->
-    <string name="a8_composer_err_could_not_open_camera">Could not open the camera.</string>
+    <string name="a8_composer_err_could_not_open_camera">カメラを開けませんでした。</string>
     <!-- RN untranslated (AttachmentPickerLauncher.kt Android ActivityResult fallback) -->
-    <string name="a8_composer_err_could_not_open_photo_library">Could not open the photo library.</string>
+    <string name="a8_composer_err_could_not_open_photo_library">フォトライブラリを開けませんでした。</string>
     <!-- RN untranslated (AttachmentPickerLauncher.kt Android ActivityResult fallback) -->
-    <string name="a8_composer_err_could_not_open_file_picker">Could not open the file picker.</string>
+    <string name="a8_composer_err_could_not_open_file_picker">ファイル選択画面を開けませんでした。</string>
     <!-- RN untranslated (ThreadInteractiveCards.kt inline question card placeholder) -->
-    <string name="a8_composer_question_custom_answer">Custom answer</string>
+    <string name="a8_composer_question_custom_answer">自由入力の回答</string>
     <!-- RN untranslated (ThreadInteractiveCards.kt inline question card submit button) -->
-    <string name="a8_composer_question_submit">Submit</string>
+    <string name="a8_composer_question_submit">送信</string>
     <!-- RN untranslated (ThreadInteractiveCards.kt inline question card submit TalkBack label) -->
-    <string name="a8_composer_question_submit_a11y">Submit answer for %1$s</string>
+    <string name="a8_composer_question_submit_a11y">%1$s への回答を送信</string>
     <string name="a8_composer_answer_files_unsupported">回答にはまだファイルを添付できません。ファイルなしで回答してから、このスレッドに通常のメッセージとしてファイルを送信してください。</string>
 </resources>

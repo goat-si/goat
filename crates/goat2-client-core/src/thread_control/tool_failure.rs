@@ -1,3 +1,6 @@
+// Parity-Pair: packages/goat2-client/src/work-log/goatToolSummary.ts
+// Parity-Pair: packages/goat2-client/runtime/shared/toolOutput.ts
+// Parity-Pair: packages/goat2-client/runtime/shared/goatMcpToolPresentationBase.ts
 //! Whether a finished tool call failed, although its provider reported it as completed
 //! (packages/client-runtime/src/work-log/presentation.ts, packages/shared/src/toolOutput.ts,
 //! packages/goat2-client/src/work-log/goatToolSummary.ts).

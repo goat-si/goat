@@ -113,6 +113,13 @@ internal class ThreadComposerTriggerCoordinator(
         return meta.isSideChat || !meta.sideChatOfThreadId.isNullOrBlank()
     }
 
+    /** The thread runs on another computer, which this phone reaches through the paired one. Such a thread cannot be cleared. */
+    fun isRelayedThread(): Boolean {
+        val environmentId = resolveEnvironmentAndRawThreadId().first.ifBlank { null }
+        return ThreadRequestWireParser.resolveFleetTransportAndMachine(coreClient, environmentId).second != null ||
+            (coreClient as? ThreadsListClient)?.threadsListMetadata?.value?.get(threadId)?.isRemoteMachine == true
+    }
+
     fun excludedSideChatThreadIds(): Set<String> {
         val listClient = coreClient as? ThreadsListClient ?: return emptySet()
         return listClient.threadsListMetadata.value
@@ -189,10 +196,8 @@ internal class ThreadComposerTriggerCoordinator(
             emptyList()
         }
         val suggestions = if (popoverActive) filterComposerSuggestions(mergedSuggestions, trigger) else emptyList()
-        val modelHasPlan = effectiveSnapshot?.availableModels?.any { m ->
-            m.modes.any { it.equals("plan", ignoreCase = true) }
-        } == true
-        val providerOffersPlan = if (providerCatalog.hasCatalogEntry) providerCatalog.providerOffersPlan else modelHasPlan
+        // Only the provider's own word counts: a computer with Plan off refuses the change (merge_back.rs:218).
+        val providerOffersPlan = providerCatalog.providerOffersPlan
         val isLoadingTrigger = when (trigger?.trigger) {
             SuggestionTrigger.SKILL -> liveTriggerData.isLoadingSkills
             SuggestionTrigger.MENTION -> liveTriggerData.isLoadingFiles || liveTriggerData.isLoadingApps || liveTriggerData.isLoadingThreads || liveTriggerData.isLoadingSkills
@@ -205,9 +210,9 @@ internal class ThreadComposerTriggerCoordinator(
                 suggestions = mergedSuggestions,
                 hasBoard = hasBoard,
                 offersSideChat = !isSideChat,
-                offersClear = !isSideChat,
+                offersClear = !isSideChat && !isRelayedThread(),
                 offersFork = !isSideChat,
-                offersPlanMode = modelHasPlan || providerOffersPlan,
+                offersPlanMode = providerOffersPlan,
                 providerOffersPlan = providerOffersPlan,
                 reservesFork = !isSideChat,
                 hasCompactableConversation = effectiveSnapshot?.items?.isNotEmpty() == true,
@@ -218,6 +223,7 @@ internal class ThreadComposerTriggerCoordinator(
                 threadRecordsBySuggestionId = liveTriggerData.threadRecordsBySuggestionId,
                 computerUseUnavailableReason = liveTriggerData.computerUseUnavailableReason,
                 isLoading = isLoadingTrigger,
+                bots = if (isRelayedThread()) emptyList() else mentionableBots(coreClient.workspace.value, envId, rawTid),
             )
         } else {
             null
@@ -301,7 +307,7 @@ internal class ThreadComposerTriggerCoordinator(
                 appFetchJob?.cancel(); appFetchJob = null
                 refreshThreads(needle)
             }
-            MentionKind.CAPABILITY, MentionKind.MODEL -> {
+            MentionKind.BOT, MentionKind.CAPABILITY, MentionKind.MODEL -> {
                 fileSearchJob?.cancel(); fileSearchJob = null
                 appFetchJob?.cancel(); appFetchJob = null
                 threadSearchJob?.cancel(); threadSearchJob = null

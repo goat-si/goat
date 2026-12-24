@@ -5,6 +5,7 @@ import si.goat.mobile.features.threads.ThreadFeedActivityOutcome
 import si.goat.mobile.features.threads.ThreadFeedItemKind
 import si.goat.mobile.features.threads.ThreadFeedLifecycle
 import si.goat.mobile.features.threads.ThreadFeedLineCounts
+import si.goat.mobile.features.threads.ThreadFeedMessage
 import si.goat.mobile.features.threads.ThreadFeedRunStatus
 import si.goat.mobile.features.threads.ThreadFeedSource
 import si.goat.mobile.features.threads.ThreadFeedSourceEntry
@@ -26,7 +27,8 @@ object ThreadFeedPresenter {
 
     fun rows(source: ThreadFeedSource, disclosure: ThreadFeedDisclosure): List<ThreadFeedRow> {
         val grouped = groupAdjacentActivities(source.entries)
-        val turnThreadTargetsByRun = collectTurnThreadTargetsByRun(source.entries)
+        val crossThreads = CrossThreadFeed.of(source.entries)
+        val turnThreadTargetsByRun = crossThreads.targetsByRun
         val coveredTargetIdsByRun = turnThreadTargetsByRun.mapValues { (_, list) ->
             list.mapTo(HashSet(list.size)) { it.threadId }
         }
@@ -61,7 +63,7 @@ object ThreadFeedPresenter {
             }?.runId
         }.toMutableSet()
         source.latestRun?.takeIf { it.status == ThreadFeedRunStatus.FAILED }?.let { failedRuns.add(it.runId) }
-        val working = source.activeWorkStartedAt != null && source.latestRun?.status != ThreadFeedRunStatus.PREPARING
+        val working = source.isWorking && source.latestRun?.status != ThreadFeedRunStatus.PREPARING
         val result = mutableListOf<ThreadFeedRow>()
         var workingInserted = false
         var workingReady = activeRun != null && grouped.none { entry ->
@@ -134,8 +136,15 @@ object ThreadFeedPresenter {
                     val checkpointOnFold = message.checkpoint != null && folds.values.any {
                         it.runId == message.checkpoint.runId
                     }
+                    if (isPrompt && message.intent.isSteer && cutOffBefore(grouped, entryIndex, message.runId)) {
+                        result.add(ThreadFeedRow.CutOffBySteer("cut-off:${message.item.id}"))
+                    }
                     val presentedMessage = if (checkpointOnFold) message.copy(checkpoint = null) else message
-                    result.add(ThreadFeedRow.Message("message:${message.item.id}", presentedMessage, settled))
+                    result.add(ThreadFeedRow.Message(
+                        "message:${message.item.id}", presentedMessage, settled,
+                        sourceTitles = crossThreads.titlesFor(message.item),
+                        cardThreadIds = if (settled) runKey?.let { coveredTargetIdsByRun[it] }.orEmpty() else emptySet(),
+                    ))
                     // Desktop attachTurnThreadCards (turnThreadTargets.ts:127-170) & RN TurnThreadCards:
                     // Attach inline child/launch cards right after each turn's closing assistant answer.
                     if (settled && runKey != null) {
@@ -155,8 +164,7 @@ object ThreadFeedPresenter {
                     val coveredIds = runKey?.let { coveredTargetIdsByRun[it] }.orEmpty()
                     val filteredActivities = entry.group.activities.filterNot { act ->
                         act.kind == ThreadFeedItemKind.THREAD_CREATED &&
-                            act.threadCardTargets.isNotEmpty() &&
-                            act.threadCardTargets.all { it.threadId in coveredIds }
+                            act.crossThreadCall?.targets?.all { it.threadId in coveredIds } == true
                     }
                     if (filteredActivities.isNotEmpty()) {
                         val filteredGroup = if (filteredActivities.size == entry.group.activities.size) {
@@ -232,9 +240,16 @@ object ThreadFeedPresenter {
         }
         // RN PendingMessageWaitReason.tsx:125-136; the native outbox has queued/sending/failed states.
         // Suppress outbox items whose server echo already landed in this snapshot to prevent double photo flashes.
-        suppressEchoedOutboxItems(result, source.outbox).forEach { item ->
+        val shownIds = result.mapNotNullTo(HashSet()) { (it as? ThreadFeedRow.Message)?.message?.item?.id }
+        source.outbox.mapNotNull { it.delivery }.filter { it.id !in shownIds }.forEach { delivery ->
+            result.add(ThreadFeedRow.Message(
+                "message:${delivery.id}", ThreadFeedMessage(delivery, delivery.runId, createdAt = delivery.createdAtEpochMs ?: 0L), false,
+                sourceTitles = crossThreads.titlesFor(delivery),
+            ))
+        }
+        suppressEchoedOutboxItems(result, source.outbox.filterNot { it.isInternalDelivery }).forEach { item ->
             result.add(ThreadFeedRow.PendingMessage(
-                "pending:${item.id}", item, item.errorReason,
+                "pending:${item.id}", item, item.errorReason.takeUnless { isDeliveryUnconfirmed(item) },
                 canRetry = item.errorReason == "Attachment upload failed. Retry to send this message.",
                 canCancel = item.status != OutboxStatus.SENDING,
             ))
@@ -255,6 +270,13 @@ object ThreadFeedPresenter {
             row.copy(canRead = canRead, responseText = responseText)
         }
     }
+
+    private fun cutOffBefore(grouped: List<ThreadFeedGroupedEntry>, steerIndex: Int, runId: String?): Boolean =
+        when (val previous = grouped.getOrNull(steerIndex - 1)) {
+            is ThreadFeedGroupedEntry.Group -> previous.group.runId == runId && previous.group.activities.any { it.wasInterrupted }
+            is ThreadFeedGroupedEntry.Message -> previous.message.runId == runId && previous.message.item.wasInterrupted
+            null -> false
+        }
 
     private fun appendGroup(
         result: MutableList<ThreadFeedRow>,

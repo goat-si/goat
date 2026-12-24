@@ -28,22 +28,15 @@ After resuming, expect fresh grouped PRs from the next weekly run (closing a gro
 update does not come back, reopen its closed PR with GitHub's Reopen button or start a run from Insights -> Dependency
 graph -> Dependabot.
 
-The two Go modules can get separate PRs for the same update (`/pen` and the mobile bridge, which requires Pen's
-modules indirectly). Land them together so the bridge's `go.mod` never falls behind Pen.
-
 Not proposed by Dependabot, by design:
 
 - major versions in cargo, npm and Go (owner-led migrations), and minor bumps of the Rust crates required at `0.x`,
   which Cargo treats as breaking (the list in `.github/dependabot.yml`); GitHub Actions majors do come, in the weekly
   Actions PR;
 - `uniffi`, which moves only with a `vendor/cua-driver-contract` refresh;
-- the Expo SDK / React Native / React set (one manual SDK bump; `react-native-*` patch releases still come in the
-  `expo-and-react-native` group), the local `file:` tarballs, `effect` / `@effect/*` (they follow goat-si/goat's
-  catalog), `@react-navigation/*`, and packages that `pnpm-workspace.yaml` forces with `overrides` or patches with
+- `react` and `react-dom` (one manual bump), `effect` / `@effect/*` (they follow goat-si/goat's catalog), and
+  packages that `pnpm-workspace.yaml` forces with `overrides` or patches with
   `patchedDependencies` (update those by hand with their patch).
 
 Lift an `ignore` entry in `.github/dependabot.yml` to let one through. To drop one update from a red grouped PR,
 comment `@dependabot ignore <package>` on it (closing the PR alone only brings it back next week).
-
-A Dependabot PR that changes `apps/mobile/package.json` still needs the Release Hermes simulator boot proof the PR
-Evidence check asks for (AGENTS.md section 8) on its final head before it lands.

@@ -685,14 +685,9 @@ impl TelegramChannelManager {
                 self.rate_limiter
                     .try_acquire(chat_id, is_group_chat_id(chat_id), now_ms)
             {
-                self.store.mark_outbox_retryable_failure(
-                    &entry.outbox_id,
-                    lease_seq,
-                    "local telegram rate limit pacing",
-                    Some(wait_ms),
-                    &[&token],
-                    now_ms,
-                )?;
+                let until = now_ms.saturating_add(wait_ms);
+                self.store
+                    .defer_outbox(&entry.outbox_id, lease_seq, until, now_ms)?;
                 report.retried += 1;
                 continue;
             }

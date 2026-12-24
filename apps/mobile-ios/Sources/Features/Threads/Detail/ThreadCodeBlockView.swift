@@ -110,6 +110,9 @@ public struct ThreadCodeBlockView: View {
                     .foregroundStyle(ink)
                     .lineLimit(1)
                 Spacer(minLength: 8)
+                if isFinal, !code.isEmpty {
+                    ArtifactSaveButton(style: .icon) { ArtifactSaveContent(code: code, language: language) }
+                }
                 headerButton(
                     symbol: "text.alignleft",
                     label: Self.wrapLinesLabel(isWrapped: isWrapped, locale: effectiveLocale),

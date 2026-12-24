@@ -145,6 +145,17 @@ impl ViewerEntry {
         }
     }
 
+    /// The gate has no picture for this viewer. A closed window with no other one to show stays closed: its target is
+    /// dropped, which alone would read as "unknown".
+    fn send_gate_closed(&mut self, reason: PreviewFrameNoPicture, generation: u64) {
+        if reason == PreviewFrameNoPicture::WindowUnknown
+            && self.last_unavailable == Some(PreviewFrameNoPicture::WindowGone)
+        {
+            return;
+        }
+        self.send_unavailable(reason, generation);
+    }
+
     fn send_frame(&mut self, event: PreviewFrameEvent, generation: u64) {
         self.private_sticky = false;
         self.last_unavailable = None;

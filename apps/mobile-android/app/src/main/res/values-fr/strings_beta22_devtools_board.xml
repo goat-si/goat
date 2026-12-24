@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b22_attachment_open_a11y">Ouvrir %1$s</string>
+    <string name="b22_draft_file_unavailable">Ce fichier n’est plus disponible sur ce téléphone.</string>
+    <string name="b22_draft_not_open">Cette tâche est déjà en cours d’envoi. Rien ne peut plus y être ajouté.</string>
+    <string name="b22_plan_edit">Modifier le plan</string>
+    <string name="b22_plan_goal_title">Titre de l’objectif</string>
+    <string name="b22_plan_goal_line">À quoi ressemble le travail terminé</string>
+    <string name="b22_plan_outcome">Résultat</string>
+    <string name="b22_plan_remove_outcome">Supprimer le résultat %1$s</string>
+    <string name="b22_plan_cancel">Annuler</string>
+    <string name="b22_plan_save">Enregistrer</string>
+    <string name="b22_plan_saving">Enregistrement…</string>
+    <string name="b22_plan_loading">Chargement du plan</string>
+    <string name="b22_plan_unreadable">Impossible de lire le plan du tableau. Réessayez.</string>
+    <string name="b22_plan_conflict">Le plan a changé. Vérifiez-le avant d’enregistrer.</string>
+    <string name="b22_plan_save_failed">Impossible d’enregistrer le plan. Vos modifications sont toujours là.</string>
+    <string name="b22_plan_goal_incomplete">Donnez à l’objectif un titre et décrivez le résultat attendu.</string>
+    <string name="b22_plan_goal_title_long">Le titre de l’objectif est limité à %1$d caractères.</string>
+    <string name="b22_plan_goal_line_long">La description est limitée à %1$d caractères.</string>
+    <string name="b22_plan_outcome_empty">Saisissez un texte pour chaque résultat ou supprimez-le.</string>
+    <string name="b22_plan_outcome_long">Chaque résultat est limité à %1$d caractères.</string>
+    <string name="b22_plan_outcomes_full">Un plan contient au plus %1$d résultats.</string>
+    <string name="b22_plan_changed_elsewhere">Modifié ailleurs en « %1$s ».</string>
+    <string name="b22_plan_removed_elsewhere">Supprimé ailleurs.</string>
+    <string name="b22_plan_removed_here_changed_elsewhere">Vous l’avez supprimé, mais il a été modifié ailleurs.</string>
+    <string name="b22_plan_discard_title">Abandonner les modifications ?</string>
+    <string name="b22_plan_discard_body">Le plan reste inchangé.</string>
+    <string name="b22_plan_discard">Abandonner</string>
+    <string name="b22_plan_keep_editing">Continuer la modification</string>
+    <string name="b22_diff_more_below">Afficher %1$d lignes après la modification ci-dessus</string>
+    <string name="b22_diff_more_above">Afficher %1$d lignes avant la modification ci-dessous</string>
+    <string name="b22_files_actions">Actions sur le fichier</string>
+    <string name="b22_files_word_wrap">Renvoi à la ligne</string>
+    <string name="b22_files_copy_path">Copier le chemin</string>
+    <string name="b22_files_copy_contents">Copier le contenu</string>
+    <string name="b22_files_copy_shown">Copier la partie chargée</string>
+    <string name="b22_files_rendered_part">Seule la première partie de ce fichier est affichée.</string>
+    <string name="b22_git_hook_running">Exécution de %1$s</string>
+    <string name="b22_git_hook_failed">%1$s a échoué avec le code %2$d</string>
+    <string name="b22_git_phase_commit">Création du commit</string>
+    <string name="b22_git_phase_push">Envoi des commits</string>
+    <string name="b22_git_phase_pr">Ouverture d’une pull request</string>
+    <string name="b22_git_worktrees">Worktrees</string>
+    <string name="b22_git_worktrees_desc">Tous les worktrees de cette machine</string>
+    <string name="b22_git_worktrees_relayed_desc">Le worktree de ce fil</string>
+    <string name="b22_worktrees_search">Rechercher des chemins et des branches</string>
+    <string name="b22_worktree_manual">Manuel</string>
+    <string name="b22_worktree_missing">Introuvable</string>
+    <string name="b22_worktree_busy">Utilisé</string>
+    <plurals name="b22_diff_show_unchanged">
+        <item quantity="one">Afficher %1$d ligne inchangée</item>
+        <item quantity="many">Afficher %1$d de lignes inchangées</item>
+        <item quantity="other">Afficher %1$d lignes inchangées</item>
+    </plurals>
+</resources>

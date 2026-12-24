@@ -26,8 +26,19 @@ pub const COLD_TICK_EVERY: Duration = Duration::from_secs(15 * 60);
 pub const COLD_TICK_MAX_THREADS: usize = 25;
 pub const COLD_TICK_BUDGET: Duration = Duration::from_secs(2);
 
+/// Ticks in a row that load may hold before one bounded tick runs anyway (an hour at
+/// [COLD_TICK_EVERY]): a machine that is always busy would otherwise never compact anything.
+pub const COLD_MAX_HELD_TICKS: u32 = 4;
+
+/// Threads left after a tick from which on load holds no tick at all until fewer are left.
+pub const COLD_BACKLOG_HIGH: u64 = 200;
+
+/// How long a thread must be idle while the disk is low ([ColdHold::Urgent]).
+pub const COLD_URGENT_IDLE: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// The bounds of one pass. The deadline is checked between threads: a thread being compacted
-/// when it passes is finished first.
+/// when it passes is finished first. Only threads the pass changed, failed on or skipped count
+/// against `max_threads`: a finished thread that is checked again must not use the limit up.
 #[derive(Debug, Clone, Copy)]
 pub struct ColdPassLimits {
     pub max_threads: usize,
@@ -131,10 +142,13 @@ pub fn run_cold_pass(
                 add_report(&mut totals, &report);
                 if let Some(reason) = &report.skipped {
                     totals.threads_skipped += 1;
-                    tracing::debug!(thread = %id, %reason, "cold storage left a thread as it was");
+                    tracing::info!(thread = %id, %reason, "cold storage left a thread as it was");
                     backoff.hold(id);
                 } else {
                     totals.threads_compacted += 1;
+                    if !changed(&report) {
+                        started -= 1;
+                    }
                 }
             }
             // Deleted since the candidates were read: nothing to do.
@@ -147,6 +161,11 @@ pub fn run_cold_pass(
         }
     }
     Ok(totals)
+}
+
+/// Whether the pass did any work on the thread, or found it finished already.
+fn changed(report: &ColdReport) -> bool {
+    report.log_sealed || report.blobs_packed > 0 || report.loose_files_removed > 0
 }
 
 fn add_report(totals: &mut StorageCompaction, report: &ColdReport) {
@@ -207,11 +226,33 @@ impl Drop for StopOnDrop {
     }
 }
 
-/// Whether a background tick should wait for a quieter moment: any CPU, memory, load, event loop
-/// or thermal pressure. Disk pressure is a reason to run (cold storage frees disk), not to wait.
-pub fn cold_tick_held_by(reasons: &[goat2_host_kit::pressure::Reason]) -> bool {
+/// Whether a background tick waits for a quieter moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColdHold {
+    Clear,
+    /// The disk is low: the tick runs whatever the load, for threads idle for [COLD_URGENT_IDLE].
+    Urgent,
+    /// Load or CPU pressure, which one bounded tick cannot make noticeably worse: it waits, at
+    /// most [COLD_MAX_HELD_TICKS] in a row.
+    Bounded,
+    /// The machine is short of memory (a pack can hold 256 MiB), hot or stalling: it waits as
+    /// long as that lasts.
+    Always,
+}
+
+/// Any CPU, memory, load, event loop or thermal pressure holds a tick. Disk pressure is a reason
+/// to run (cold storage frees disk): it outweighs load and CPU.
+pub fn cold_tick_held_by(reasons: &[goat2_host_kit::pressure::Reason]) -> ColdHold {
     use goat2_host_kit::pressure::{Level, Signal};
-    reasons
-        .iter()
-        .any(|r| r.signal != Signal::Disk && r.level != Level::Ok)
+    let mut hold = ColdHold::Clear;
+    let mut disk_low = false;
+    for r in reasons {
+        match (r.signal, r.level) {
+            (_, Level::Ok) => {}
+            (Signal::Disk, _) => disk_low = true,
+            (Signal::Load | Signal::Cpu, _) => hold = ColdHold::Bounded,
+            (Signal::Memory | Signal::Thermal | Signal::EventLoop, _) => return ColdHold::Always,
+        }
+    }
+    if disk_low { ColdHold::Urgent } else { hold }
 }

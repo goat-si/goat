@@ -3,12 +3,16 @@ package si.goat.mobile.features.issues
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import si.goat.mobile.features.devtools.CoreValueResult
+
+private const val SEARCH_DELAY_MS = 250L
 
 data class IssuesUiState(
     val stateFilter: IssueState = IssueState.OPEN,
@@ -31,6 +35,10 @@ data class IssuesUiState(
     val capabilities: IssueWriteResult.Capabilities? = null,
     val isSubmittingWrite: Boolean = false,
     val bannerMessage: String? = null,
+    /** Set while the edit sheet of the open issue is shown. */
+    val editor: IssueEditorState? = null,
+    /** The pickers of the new issue form, once the computer said the account may use them. */
+    val newIssue: NewIssueMetadata? = null,
 )
 
 /**
@@ -54,6 +62,7 @@ class IssuesViewModel(
 
     private var listGeneration = 0L
     private var detailGeneration = 0L
+    private var candidatesJob: Job? = null
     private var seenWrites = IssuesRefreshSignals.writes.value
     private val capabilitiesByRef = LinkedHashMap<IssueRef, IssueWriteResult.Capabilities>()
 
@@ -81,6 +90,7 @@ class IssuesViewModel(
         _uiState.update {
             it.copy(
                 selectedDetail = null,
+                editor = null,
                 isLoadingDetail = false,
                 detailErrorMessage = null,
                 comments = emptyList(),
@@ -274,11 +284,90 @@ class IssuesViewModel(
         }
     }
 
+    /** Edits the open issue. Its description is locked when only a part of it was loaded. */
+    fun openEditor() {
+        val state = _uiState.value
+        val detail = state.selectedDetail ?: return
+        val caps = state.capabilities ?: return
+        if (!caps.update || state.isSubmittingWrite) return
+        _uiState.update { it.copy(editor = IssueEditorState.of(detail, caps.metadata), bannerMessage = null) }
+        if (caps.metadata) searchCandidates("")
+    }
+
+    fun closeEditor() {
+        candidatesJob?.cancel()
+        _uiState.update { it.copy(editor = null) }
+    }
+
+    internal fun updateEditor(edit: IssueEditorState.() -> IssueEditorState) = _uiState.update { it.copy(editor = it.editor?.edit()) }
+
+    /** Labels and people whose name has [query]; the newest search wins. */
+    fun searchCandidates(query: String) {
+        val state = _uiState.value
+        val ref = state.editor?.original?.ref ?: return
+        val accountId = state.capabilities?.accountId?.takeIf { it.isNotBlank() } ?: return
+        val clean = query.take(IssueEditorState.MAX_QUERY)
+        updateEditor { copy(query = clean, isLoadingOptions = true) }
+        candidatesJob?.cancel()
+        candidatesJob = activeScope.launch {
+            if (clean.isNotEmpty()) delay(SEARCH_DELAY_MS)
+            val answer = hostCalls.writeIssue(environmentId, cwd, ref, IssueWriteInput.Candidates(clean.trim().ifEmpty { null }), accountId, threadId)
+            when (answer) {
+                is CoreValueResult.Failure -> updateEditor { copy(isLoadingOptions = false, error = answer.message) }
+                is CoreValueResult.Success -> {
+                    val found = answer.value as? IssueWriteResult.Candidates
+                    updateEditor {
+                        copy(
+                            isLoadingOptions = false,
+                            labelOptions = found?.labels.orEmpty(),
+                            assigneeOptions = found?.assignees.orEmpty(),
+                            optionsTruncated = found?.truncated == true,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /** Saves only what changed. A refused save keeps the sheet and its text. */
+    fun saveEditor() {
+        val state = _uiState.value
+        val editor = state.editor?.takeIf { it.canSave } ?: return
+        val change = editor.change ?: return
+        val accountId = state.capabilities?.accountId?.takeIf { it.isNotBlank() } ?: return
+        if (state.isSubmittingWrite) return
+        _uiState.update { it.copy(isSubmittingWrite = true, editor = editor.copy(error = null)) }
+        activeScope.launch {
+            val ref = editor.original.ref
+            when (val res = hostCalls.writeIssue(environmentId, cwd, ref, change, accountId, threadId)) {
+                is CoreValueResult.Failure -> _uiState.update {
+                    // The sheet may have been closed while the answer was on its way.
+                    if (it.editor == null) it.copy(isSubmittingWrite = false, bannerMessage = res.message)
+                    else it.copy(isSubmittingWrite = false, editor = it.editor.copy(error = res.message))
+                }
+                is CoreValueResult.Success -> {
+                    candidatesJob?.cancel()
+                    _uiState.update { state ->
+                        val shown = state.selectedDetail
+                        state.copy(isSubmittingWrite = false, editor = null, selectedDetail = if (shown?.ref == ref) shown.with(change) else shown)
+                    }
+                    IssuesRefreshSignals.bump()
+                    openIssue(ref)
+                }
+            }
+        }
+    }
+
     fun toggleIssueState() {
+        val open = (_uiState.value.selectedDetail ?: return).state == IssueState.OPEN
+        changeIssueState(if (open) IssueStateReason.COMPLETED else IssueStateReason.REOPENED)
+    }
+
+    /** Closes the open issue as [reason], or reopens it with [IssueStateReason.REOPENED]. */
+    fun changeIssueState(reason: IssueStateReason) {
         val detail = _uiState.value.selectedDetail ?: return
         if (_uiState.value.isSubmittingWrite) return
-        val targetState = if (detail.state == IssueState.OPEN) IssueState.CLOSED else IssueState.OPEN
-        val reason = if (targetState == IssueState.CLOSED) IssueStateReason.COMPLETED else IssueStateReason.REOPENED
+        val targetState = if (reason == IssueStateReason.REOPENED) IssueState.OPEN else IssueState.CLOSED
         _uiState.update { it.copy(isSubmittingWrite = true, bannerMessage = null) }
         activeScope.launch {
             val accountId = when (val capsRes = ensureCapabilities(detail.ref)) {
@@ -314,24 +403,18 @@ class IssuesViewModel(
     ) {
         val cleanTitle = title.trim()
         if (cleanTitle.isEmpty() || _uiState.value.isSubmittingWrite) return
-        val listed = _uiState.value.items.firstOrNull()
-        val known = when {
-            defaultRepository.isNotBlank() -> (listed?.host?.ifBlank { null } ?: defaultHost) to defaultRepository
-            listed != null -> listed.host.ifBlank { defaultHost } to listed.repository
-            else -> null
-        }
-        if (known == null && repositoryLookup == null) {
+        if (knownRepository() == null && repositoryLookup == null) {
             _uiState.update { it.copy(bannerMessage = IssuesStrings.repositoryUnavailable()) }
             return
         }
         _uiState.update { it.copy(isSubmittingWrite = true, bannerMessage = null) }
         activeScope.launch {
-            val repository = known ?: repositoryLookup?.invoke()
-            if (repository == null || repository.second.isBlank()) {
+            val repository = newIssueRepository()
+            if (repository == null) {
                 _uiState.update { it.copy(isSubmittingWrite = false, bannerMessage = IssuesStrings.repositoryUnavailable()) }
                 return@launch
             }
-            val placeholderRef = IssueRef(host = repository.first, repository = repository.second, number = 1)
+            val placeholderRef = newIssueRef(repository)
             val accountId = when (val capsRes = ensureCapabilities(placeholderRef)) {
                 is CoreValueResult.Failure -> {
                     _uiState.update { it.copy(isSubmittingWrite = false, bannerMessage = capsRes.message) }
@@ -342,17 +425,79 @@ class IssuesViewModel(
                     return@launch
                 }
             }
-            val res = hostCalls.writeIssue(
-                environmentId, cwd, placeholderRef, IssueWriteInput.Create(cleanTitle, body), accountId, threadId,
+            val metadata = _uiState.value.newIssue
+            val input = IssueWriteInput.Create(
+                title = cleanTitle,
+                body = body,
+                labels = metadata?.labels?.takeIf { it.isNotEmpty() },
+                assignees = metadata?.assignees?.takeIf { it.isNotEmpty() },
             )
+            val res = hostCalls.writeIssue(environmentId, cwd, placeholderRef, input, accountId, threadId)
             when (res) {
                 is CoreValueResult.Failure -> _uiState.update {
                     it.copy(isSubmittingWrite = false, bannerMessage = res.message)
                 }
                 is CoreValueResult.Success -> {
-                    _uiState.update { it.copy(isSubmittingWrite = false) }
+                    _uiState.update { it.copy(isSubmittingWrite = false, newIssue = it.newIssue?.copy(labels = emptyList(), assignees = emptyList())) }
                     IssuesRefreshSignals.bump()
                     (res.value as? IssueWriteResult.Created)?.let { onCreated(it, repository) }
+                }
+            }
+        }
+    }
+
+    private fun knownRepository(): Pair<String, String>? {
+        val listed = _uiState.value.items.firstOrNull()
+        return when {
+            defaultRepository.isNotBlank() -> (listed?.host?.ifBlank { null } ?: defaultHost) to defaultRepository
+            listed != null -> listed.host.ifBlank { defaultHost } to listed.repository
+            else -> null
+        }
+    }
+
+    private suspend fun newIssueRepository(): Pair<String, String>? =
+        (knownRepository() ?: repositoryLookup?.invoke())?.takeIf { it.second.isNotBlank() }
+
+    /** Writes name an issue; for one that does not exist yet only the repository counts. */
+    private fun newIssueRef(repository: Pair<String, String>) = IssueRef(host = repository.first, repository = repository.second, number = 1)
+
+    /** Offers labels and people for the new issue. Without the permission, or when the computer cannot say, the form stays as it is. */
+    fun prepareNewIssue() {
+        if (_uiState.value.newIssue != null) return
+        activeScope.launch {
+            val repository = newIssueRepository() ?: return@launch
+            val caps = (ensureCapabilities(newIssueRef(repository)) as? CoreValueResult.Success)?.value ?: return@launch
+            if (!caps.metadata || caps.accountId.isBlank()) return@launch
+            _uiState.update { it.copy(newIssue = it.newIssue ?: NewIssueMetadata()) }
+            searchNewIssueCandidates("")
+        }
+    }
+
+    internal fun updateNewIssue(edit: NewIssueMetadata.() -> NewIssueMetadata) = _uiState.update { it.copy(newIssue = it.newIssue?.edit()) }
+
+    /** Labels and people for the new issue whose name has [query]; the newest search wins. */
+    fun searchNewIssueCandidates(query: String) {
+        if (_uiState.value.newIssue == null) return
+        val clean = query.take(IssueEditorState.MAX_QUERY)
+        updateNewIssue { copy(query = clean, isLoadingOptions = true, error = null) }
+        candidatesJob?.cancel()
+        candidatesJob = activeScope.launch {
+            if (clean.isNotEmpty()) delay(SEARCH_DELAY_MS)
+            val ref = newIssueRepository()?.let(::newIssueRef) ?: return@launch
+            val accountId = (ensureCapabilities(ref) as? CoreValueResult.Success)?.value?.accountId ?: return@launch
+            val answer = hostCalls.writeIssue(environmentId, cwd, ref, IssueWriteInput.Candidates(clean.trim().ifEmpty { null }), accountId, threadId)
+            when (answer) {
+                is CoreValueResult.Failure -> updateNewIssue { copy(isLoadingOptions = false, error = answer.message) }
+                is CoreValueResult.Success -> {
+                    val found = answer.value as? IssueWriteResult.Candidates
+                    updateNewIssue {
+                        copy(
+                            isLoadingOptions = false,
+                            labelOptions = found?.labels.orEmpty(),
+                            assigneeOptions = found?.assignees.orEmpty(),
+                            optionsTruncated = found?.truncated == true,
+                        )
+                    }
                 }
             }
         }

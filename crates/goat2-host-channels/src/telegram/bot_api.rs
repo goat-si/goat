@@ -26,6 +26,9 @@ use super::format::{
 };
 use super::redact_telegram_error;
 
+#[path = "bot_api_live.rs"]
+mod live;
+
 /// Default Telegram Bot API origin.
 pub const DEFAULT_TELEGRAM_API_BASE_URL: &str = "https://api.telegram.org";
 

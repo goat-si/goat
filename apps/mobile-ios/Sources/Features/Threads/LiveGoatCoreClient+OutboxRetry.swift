@@ -135,6 +135,12 @@ extension LiveGoatCoreClient {
         }
     }
 
+    /// Sends what was just queued. Without this an entry queued while connected waits for the next reconnect.
+    private func drainOutboxNowIfConnected(environmentID envID: String) {
+        guard lock.withLock({ socketIDByEnv[envID] != nil && !revokedEnvIDs.contains(envID) }) else { return }
+        Task.detached(priority: .userInitiated) { [weak self] in await self?.drainPendingOutbox(environmentID: envID) }
+    }
+
     public func queueOutboxMessage(threadID: String, text: String, attachments: [ComposerAttachmentItem]) async throws -> OutboxMessageEntry {
         let target = try resolveReadPageTarget(threadID: threadID, machineID: nil)
         let envID = target.transportEnvironmentID, wireTID = target.wireThreadID, cid = UUID().uuidString, eid = "outbox-\(cid)"
@@ -150,6 +156,7 @@ extension LiveGoatCoreClient {
             if outboxScopeByEntryID.count > Self.maxCachedScopedThreads { for k in outboxScopeByEntryID.keys.prefix(outboxScopeByEntryID.count - Self.maxCachedScopedThreads) { outboxScopeByEntryID.removeValue(forKey: k) } }
         }
         notifyPendingOutboxChanged(environmentID: envID, threadID: wireTID, isNewThreadCreation: false)
+        drainOutboxNowIfConnected(environmentID: envID)
         return OutboxMessageEntry(id: eid, threadID: target.cacheScopedID, text: text, attachments: attachments, createdAt: Date(), status: .queued)
     }
 
@@ -160,6 +167,7 @@ extension LiveGoatCoreClient {
             }
             guard try bridge.retryOutbox(entryID: entryID) else { throw GoatCoreError.rpcFailure(message: "Queued message '\(entryID)' could not be retried.") }
             invalidateOutboxEmptyCache(for: rec.environmentID); notifyPendingOutboxChanged(environmentID: rec.environmentID, threadID: creation.threadID, isNewThreadCreation: true)
+            drainOutboxNowIfConnected(environmentID: rec.environmentID)
             let q = OutboxMessageEntry(id: entryID, threadID: creation.threadID, text: creation.text, attachments: creation.attachments, createdAt: creation.createdAt)
             return ThreadMessageItem(id: entryID, role: .user, authorLabel: "You", body: q.text, timestampLabel: "", isStreaming: false, createdAt: q.createdAt, localTime: .queued(q))
         }
@@ -278,10 +286,28 @@ extension LiveGoatCoreClient {
         return nil
     }
 
+    /// A queued message keeps its references as links, so that it can be edited. The host gets what a direct send gives it.
+    /// Nil when there is nothing to change; a new thread's message was prepared when it was queued.
+    private static func outboxWirePayload(_ payload: [String: Any], environmentID: String, entryID: String?) -> [String: Any]? {
+        guard entryID.flatMap(newThreadMessageID(entryID:)) == nil, let text = payload["text"] as? String else { return nil }
+        let node = (payload["machine"] as? [String: Any])?["nodeId"] as? String
+        let prepared = ComposerContextSerializer.prepareForSend(text: text, currentEnvironmentID: node ?? environmentID)
+        guard prepared.text != text else { return nil }
+        var wire = payload
+        wire["text"] = prepared.text
+        if !prepared.contextRecords.isEmpty {
+            wire["contextRecords"] = (payload["contextRecords"] as? [[String: Any]] ?? []) + prepared.wireContextRecords
+        }
+        return wire
+    }
+
     func prepareOutboxPayloadForSend(
-        environmentID envID: String, threadID: String?, payloadObj: [String: Any],
-        fallbackPayloadJSON: String, entryID: String? = nil, expectedAttachmentPathCount: Int = 0
+        environmentID envID: String, threadID: String?, payloadObj queuedPayload: [String: Any],
+        fallbackPayloadJSON queuedJSON: String, entryID: String? = nil, expectedAttachmentPathCount: Int = 0
     ) async throws -> (paramsJSON: String, attachments: [ThreadMessageAttachment]) {
+        let wirePayload = Self.outboxWirePayload(queuedPayload, environmentID: envID, entryID: entryID)
+        let payloadObj = wirePayload ?? queuedPayload
+        let fallbackPayloadJSON = wirePayload.map { LiveGoatCoreClientProjections.encodeJSON($0) } ?? queuedJSON
         let containerRoots = ComposerDraftStore.ContainerRoots.current()
         func rebase(_ uri: String) -> String { ComposerDraftStore.rebaseAttachmentPath(uri, roots: containerRoots) }
 
@@ -313,10 +339,15 @@ extension LiveGoatCoreClient {
         try Self.prevalidateAttachmentsForInput(localToUpload)
         let uploadTID: String? = payloadObj["machine"] == nil ? threadID?.trimmedNonEmpty : nil
         var wireAttachments = alreadyWire
-        for item in localToUpload {
+        for (index, item) in localToUpload.enumerated() {
+            if let wire = OutboxUploadedFiles.shared.wire(entryID: entryID, index: index, file: item), let earlier = LiveGoatCoreClientProjections.decodeMessageAttachments([wire]).first {
+                if earlier.kind == .image { totalImgBytes = try Self.checkedImageByteTotal(totalImgBytes, adding: UInt64(max(0, earlier.sizeBytes))) }
+                wireAttachments.append(wire); sent.append(earlier); continue
+            }
             let up = try await uploadComposerAttachment(transportEnvironmentID: envID, threadID: uploadTID, attachment: item, progress: { _ in })
             if up.metadata.type == "image" { totalImgBytes = try Self.checkedImageByteTotal(totalImgBytes, adding: up.metadata.sizeBytes) }
             wireAttachments.append(up.metadata.wireDictionary())
+            OutboxUploadedFiles.shared.record(up.metadata.wireDictionary(), entryID: entryID, index: index, file: item)
             sent.append(ThreadMessageAttachment(id: up.metadata.id, kind: ThreadMessageAttachmentKind(rawType: up.metadata.type), name: up.metadata.name, mimeType: up.metadata.mimeType, sizeBytes: Int(clamping: up.metadata.sizeBytes), localPreviewData: up.localPreviewData))
         }
         guard lock.withLock({ socketIDByEnv[envID] != nil && !revokedEnvIDs.contains(envID) }) else { throw GoatCoreError.environmentOffline(environmentID: envID) }

@@ -1,9 +1,14 @@
 use super::*;
 
-async fn next(rx: &mut mpsc::Receiver<crate::ws::TaggedTerminal>, kind: &str) -> Value {
+async fn next(rx: &mut outbox::Receiver, kind: &str) -> Value {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let frame = rx.recv().await.expect("stream ended").0.into_json_value();
+            let frame = rx
+                .recv(usize::MAX)
+                .await
+                .expect("stream ended")
+                .0
+                .into_json_value(true);
             assert_ne!(frame["type"], "error", "{frame}");
             if frame["type"] == kind {
                 return frame;
@@ -160,12 +165,12 @@ async fn lost_core_retries_failed_hellos_then_stops_at_six() {
     core.refuse_attach(true);
     core.drop_clients();
     next(&mut rx, "terminal_exited").await;
-    let failure = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+    let failure = tokio::time::timeout(Duration::from_secs(5), rx.recv(usize::MAX))
         .await
         .unwrap()
         .unwrap()
         .0
-        .into_json_value();
+        .into_json_value(true);
     assert_eq!(failure["type"], "error");
     assert_eq!(
         core.log()
@@ -174,7 +179,7 @@ async fn lost_core_retries_failed_hellos_then_stops_at_six() {
             .count(),
         4
     );
-    assert!(rx.recv().await.is_none());
+    assert!(rx.recv(usize::MAX).await.is_none());
 }
 
 #[tokio::test]
@@ -205,7 +210,7 @@ async fn conpty_dec9001_tracking_and_fifo_response_ordering_survive_leases_and_u
     // 2. Mixed input queued through WS Conn preserves exact FIFO ordering:
     //    user key -> DECRPM response (AUTOMATIC_INPUT) -> win32-input-mode key -> UTF-8 C1 DECRPM -> resize.
     let (tx, mut out_rx) = mpsc::unbounded_channel();
-    let (frames_tx, _frames_rx) = mpsc::channel(64);
+    let (frames_tx, _frames_rx) = outbox::outbox(outbox::Limits::default());
     let mut conn = Conn::new(frames_tx);
     queue(
         &mut conn,

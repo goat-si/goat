@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Terminal: new terminal picker, reconnect buffer, read-only phones -->
+    <string name="b22_terminal_new">Новый терминал</string>
+    <string name="b22_terminal_search_machines">Поиск компьютеров</string>
+    <string name="b22_terminal_recent">Недавние</string>
+    <string name="b22_terminal_machine">Компьютер</string>
+    <string name="b22_terminal_all_machines">Все компьютеры</string>
+    <string name="b22_terminal_no_match">Нет компьютеров по запросу «%1$s».</string>
+    <string name="b22_terminal_machine_a11y">%1$s, %2$s</string>
+    <string name="b22_terminal_online">В сети</string>
+    <string name="b22_terminal_offline">Не в сети</string>
+    <string name="b22_terminal_no_access">Нет доступа к терминалу</string>
+    <string name="b22_terminal_start_thread_first">Сначала начните тред на этом компьютере</string>
+    <string name="b22_terminal_folder_on">Папка на %1$s</string>
+    <string name="b22_terminal_folder_path">Путь к папке</string>
+    <string name="b22_terminal_folder_hint">Или введите папку, например ~/code/app</string>
+    <string name="b22_terminal_summary">%1$s · %2$s</string>
+    <string name="b22_terminal_open">Открыть терминал</string>
+    <string name="b22_terminal_opening">Открываем терминал…</string>
+    <string name="b22_terminal_block_no_machines">Подключите компьютер, чтобы открывать на нём терминалы.</string>
+    <string name="b22_terminal_block_none_online">Нет компьютеров в сети.</string>
+    <string name="b22_terminal_block_offline">%1$s не в сети.</string>
+    <string name="b22_terminal_block_no_access">Этому телефону нельзя пользоваться терминалами на %1$s.</string>
+    <string name="b22_terminal_block_needs_thread">На %1$s пока нет папок. Сначала начните там тред.</string>
+    <string name="b22_terminal_block_bad_folder">Введите полный путь к папке, начиная с / или ~.</string>
+    <string name="b22_terminal_reconnecting_queued">Переподключение… (в очереди: %1$d)</string>
+    <string name="b22_terminal_queue_full">Слишком много ввода ждёт переподключения. Последний ввод не сохранён.</string>
+    <string name="b22_terminal_read_only">Только просмотр. Этому телефону нельзя вводить команды в терминалах этого компьютера.</string>
+    <string name="b22_terminal_no_read_title">Нет доступа к терминалу</string>
+    <string name="b22_terminal_no_read_detail">Этот телефон подключён без разрешения видеть терминалы этого компьютера.</string>
+    <string name="b22_terminal_queue_dropped">Возможно, это новая оболочка, поэтому ввод, набранный во время переподключения, не отправлен.</string>
+    <string name="b22_terminal_open_failed">Не удалось открыть терминал. Попробуйте ещё раз.</string>
+</resources>

@@ -1,4 +1,4 @@
-// TypeScript/Swift/Kotlin static analyzers (Guards 3-7) backing scripts/lib/perf-guards.ts.
+// TypeScript/Swift/Kotlin static analyzers (Guards 3-6) backing scripts/lib/perf-guards.ts.
 import ts from "typescript";
 import { normalizeRepoPath, scriptKindFor } from "./ratchet-source.ts";
 import type { PerfGuardFinding } from "./perf-guards.ts";
@@ -15,123 +15,11 @@ import {
 } from "./perf-guards-sqlite.ts";
 
 // ---------------------------------------------------------------------------
-// Guard 3: Unbounded Atom.keepAlive on mobile detail atoms
-// ---------------------------------------------------------------------------
-
-function importedReactivityAliases(sf: ts.SourceFile): {
-  readonly atomNamespaces: Set<string>;
-  readonly familyNames: Set<string>;
-  readonly keepAliveNames: Set<string>;
-} {
-  const atomNamespaces = new Set<string>(["Atom"]);
-  const familyNames = new Set<string>();
-  const keepAliveNames = new Set<string>();
-  for (const stmt of sf.statements) {
-    if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
-    const spec = stmt.moduleSpecifier.text;
-    if (!/(?:^|\/)effect\/reactivity(?:\/Atom)?$/u.test(spec)) continue;
-    const clause = stmt.importClause;
-    if (!clause?.namedBindings) continue;
-    if (ts.isNamespaceImport(clause.namedBindings)) {
-      atomNamespaces.add(clause.namedBindings.name.text);
-    } else if (ts.isNamedImports(clause.namedBindings)) {
-      for (const el of clause.namedBindings.elements) {
-        const exported = (el.propertyName ?? el.name).text;
-        const local = el.name.text;
-        if (exported === "Atom") atomNamespaces.add(local);
-        if (exported === "family") familyNames.add(local);
-        if (exported === "keepAlive") keepAliveNames.add(local);
-      }
-    }
-  }
-  return { atomNamespaces, familyNames, keepAliveNames };
-}
-
-export function analyzeMobileKeepAliveAtoms(
-  filePath: string,
-  text: string,
-  sf?: ts.SourceFile,
-): PerfGuardFinding[] {
-  const file = normalizeRepoPath(filePath);
-  if (!file.startsWith("apps/mobile/src/") || !isProductionTs(file)) return [];
-  if (!text.includes("keepAlive") || !text.includes("family")) return [];
-
-  const source =
-    sf ?? ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindFor(file));
-  const { atomNamespaces, familyNames, keepAliveNames } = importedReactivityAliases(source);
-  const index = buildLexicalFunctionIndex(source);
-  const findings: PerfGuardFinding[] = [];
-
-  const isFamilyCall = (node: ts.Node): boolean => {
-    if (!ts.isCallExpression(node)) return false;
-    const callee = unwrapExpr(node.expression);
-    if (ts.isIdentifier(callee)) return familyNames.has(callee.text);
-    if (ts.isPropertyAccessExpression(callee) && callee.name.text === "family") {
-      const base = unwrapExpr(callee.expression);
-      return ts.isIdentifier(base) && atomNamespaces.has(base.text);
-    }
-    return false;
-  };
-
-  const isKeepAliveRef = (node: ts.Node): boolean => {
-    if (ts.isPropertyAccessExpression(node) && node.name.text === "keepAlive") {
-      const base = unwrapExpr(node.expression);
-      return ts.isIdentifier(base) && atomNamespaces.has(base.text);
-    }
-    if (ts.isIdentifier(node) && keepAliveNames.has(node.text)) {
-      const parent = node.parent;
-      if (ts.isImportSpecifier(parent)) return false;
-      if (ts.isPropertyAccessExpression(parent) && parent.name === node) return false;
-      return true;
-    }
-    return false;
-  };
-
-  const seenSym = new Map<string, number>();
-  const visit = (node: ts.Node): void => {
-    if (isFamilyCall(node)) {
-      const call = node as ts.CallExpression;
-      const factoryArg = call.arguments[0];
-      if (factoryArg !== undefined) {
-        const arg = unwrapExpr(factoryArg);
-        let leaks = false;
-        if (ts.isIdentifier(arg)) {
-          const target = index.resolve(arg.text, call);
-          if (target !== undefined && bodyReachesPredicate(target.body, isKeepAliveRef, index)) {
-            leaks = true;
-          }
-        } else {
-          leaks = bodyReachesPredicate(arg, isKeepAliveRef, index);
-        }
-        if (leaks) {
-          const sym = enclosingTsOwnerChain(call);
-          const ord = (seenSym.get(sym) ?? 0) + 1;
-          seenSym.set(sym, ord);
-          findings.push({
-            guard: "mobile-unbounded-keepalive-atom",
-            file,
-            site: `${file}#family:${sym}#${ord}`,
-            line: lineOfNode(source, call),
-            detail: "Unbounded Atom.keepAlive inside Atom.family retains every key for the mobile session",
-          });
-        }
-      }
-      return;
-    }
-    ts.forEachChild(node, visit);
-  };
-
-  visit(source);
-  return findings;
-}
-
-// ---------------------------------------------------------------------------
 // Guard 4: Raw Date.parse(...) inside .sort()/.toSorted() comparators
 // ---------------------------------------------------------------------------
 
 export const SORT_DATE_PARSE_PREFIXES = [
-  "packages/client-runtime/src/",
-  "apps/mobile/src/",
+  "packages/goat2-client/runtime/",
   "apps/web/src/",
 ] as const;
 
@@ -211,9 +99,8 @@ export function analyzeSortComparatorDateParse(
 
 export const SYNC_CARDS_SCAN_PREFIXES = [
   "apps/web/src/",
-  "apps/mobile/src/",
-  "packages/client-runtime/src/",
   "packages/goat2-client/src/",
+  "packages/goat2-client/runtime/",
 ] as const;
 
 function isCardsExpr(expr: ts.Expression): boolean {
@@ -373,7 +260,16 @@ export function analyzeSyncCallbackCardsScan(
 // Guard 6: Strong Swift/Kotlin UniFFI listener retain cycles (direct self/this + strong aliases)
 // ---------------------------------------------------------------------------
 
-export const UNIFFI_MODULE_PREFIX = "apps/mobile/modules/goat-pen-rs/";
+/** The Swift and Kotlin bridges over the UniFFI client core. */
+export const UNIFFI_BRIDGE_PREFIXES = [
+  "native/ios/Packages/GoatMobileKit/Sources/GoatPenCore/",
+  "native/android/libs/goat-pen-core/src/",
+] as const;
+
+export function isUniffiBridgeFile(file: string): boolean {
+  return UNIFFI_BRIDGE_PREFIXES.some((prefix) => file.startsWith(prefix)) && /\.(?:swift|kt)$/u.test(file) &&
+    !/(?:\/tests?\/|Tests?\.swift$|Test\.kt$)/iu.test(file);
+}
 
 function collectStrongSelfAliases(masked: string, isSwift: boolean): Set<string> {
   const aliases = new Set<string>([isSwift ? "self" : "this"]);
@@ -400,11 +296,8 @@ function collectStrongSelfAliases(masked: string, isSwift: boolean): Set<string>
 
 export function analyzeUniffiStrongListeners(filePath: string, text: string): PerfGuardFinding[] {
   const file = normalizeRepoPath(filePath);
-  if (!file.startsWith(UNIFFI_MODULE_PREFIX)) return [];
-  if (/(?:\/tests?\/|Tests?\.swift$|Test\.kt$)/iu.test(file)) return [];
+  if (!isUniffiBridgeFile(file)) return [];
   const isSwift = file.endsWith(".swift");
-  const isKotlin = file.endsWith(".kt");
-  if (!isSwift && !isKotlin) return [];
 
   const masked = maskSwiftOrKotlin(text);
   const strongAliases = collectStrongSelfAliases(masked, isSwift);
@@ -428,134 +321,5 @@ export function analyzeUniffiStrongListeners(filePath: string, text: string): Pe
       detail: `Strong ${isSwift ? "Swift" : "Kotlin"} UniFFI listener retain cycle (${m[0].trim()}); wrap in a weak proxy`,
     });
   }
-  return findings;
-}
-
-// ---------------------------------------------------------------------------
-// Guard 7: Effect.raceFirst per-frame reader pull regressions in RPC protocol
-// ---------------------------------------------------------------------------
-
-export const RPC_PROTOCOL_FILE_RE = /^packages\/client-runtime\/src\/rpc\/protocol(?:\.[cm]?[jt]sx?|\/.*)$/u;
-
-function importedEffectRaceFirstNames(sf: ts.SourceFile): {
-  readonly namespaces: Set<string>;
-  readonly directNames: Set<string>;
-} {
-  const namespaces = new Set<string>(["Effect"]);
-  const directNames = new Set<string>(["raceFirst"]);
-  for (const stmt of sf.statements) {
-    if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
-    const spec = stmt.moduleSpecifier.text;
-    if (!/^effect(?:\/Effect)?$/u.test(spec)) continue;
-    const clause = stmt.importClause;
-    if (!clause?.namedBindings) continue;
-    if (ts.isNamespaceImport(clause.namedBindings)) {
-      namespaces.add(clause.namedBindings.name.text);
-    } else if (ts.isNamedImports(clause.namedBindings)) {
-      for (const el of clause.namedBindings.elements) {
-        const exported = (el.propertyName ?? el.name).text;
-        const local = el.name.text;
-        if (exported === "Effect") namespaces.add(local);
-        if (exported === "raceFirst") directNames.add(local);
-      }
-    }
-  }
-  return { namespaces, directNames };
-}
-
-function exprReferencesPull(expr: ts.Node, pullAliases: ReadonlySet<string>): boolean {
-  let found = false;
-  const walk = (n: ts.Node): void => {
-    if (found) return;
-    if (ts.isPropertyAccessExpression(n) && n.name.text === "pull") {
-      found = true;
-      return;
-    }
-    if (ts.isIdentifier(n) && pullAliases.has(n.text)) {
-      found = true;
-      return;
-    }
-    ts.forEachChild(n, walk);
-  };
-  walk(expr);
-  return found;
-}
-
-function raceFirstTargetsPull(call: ts.CallExpression, pullAliases: ReadonlySet<string>): boolean {
-  // Case 1: direct call `Effect.raceFirst(reader.pull, expired)` or `race(nextFrame, expired)`.
-  for (const arg of call.arguments) {
-    if (exprReferencesPull(arg, pullAliases)) return true;
-  }
-  // Case 2: piped call `reader.pull.pipe(..., Effect.raceFirst(expired))` or `pipe(nextFrame, race(expired))`.
-  const parent = call.parent;
-  if (parent !== undefined && ts.isCallExpression(parent)) {
-    const pCallee = unwrapExpr(parent.expression);
-    if (ts.isPropertyAccessExpression(pCallee) && pCallee.name.text === "pipe") {
-      if (exprReferencesPull(pCallee.expression, pullAliases)) return true;
-    } else if (ts.isIdentifier(pCallee) && pCallee.text === "pipe") {
-      const firstArg = parent.arguments[0];
-      if (firstArg !== undefined && exprReferencesPull(firstArg, pullAliases)) return true;
-    }
-  }
-  return false;
-}
-
-export function analyzeRpcProtocolRaceFirst(
-  filePath: string,
-  text: string,
-  sf?: ts.SourceFile,
-): PerfGuardFinding[] {
-  const file = normalizeRepoPath(filePath);
-  if (!RPC_PROTOCOL_FILE_RE.test(file) || !isProductionTs(file)) return [];
-  if (!text.includes("raceFirst")) return [];
-
-  const source =
-    sf ?? ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindFor(file));
-  const { namespaces, directNames } = importedEffectRaceFirstNames(source);
-
-  const pullAliases = new Set<string>(["pull"]);
-  const collectAliases = (node: ts.Node): void => {
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
-      const init = unwrapExpr(node.initializer);
-      if (
-        (ts.isPropertyAccessExpression(init) && init.name.text === "pull") ||
-        (ts.isIdentifier(init) && pullAliases.has(init.text))
-      ) {
-        pullAliases.add(node.name.text);
-      }
-    }
-    ts.forEachChild(node, collectAliases);
-  };
-  collectAliases(source);
-
-  const findings: PerfGuardFinding[] = [];
-  const seen = new Map<string, number>();
-
-  const visit = (node: ts.Node): void => {
-    if (ts.isCallExpression(node)) {
-      const callee = unwrapExpr(node.expression);
-      const isRaceFirst =
-        (ts.isIdentifier(callee) && directNames.has(callee.text)) ||
-        (ts.isPropertyAccessExpression(callee) &&
-          callee.name.text === "raceFirst" &&
-          ts.isIdentifier(unwrapExpr(callee.expression)) &&
-          namespaces.has((unwrapExpr(callee.expression) as ts.Identifier).text));
-      if (isRaceFirst && raceFirstTargetsPull(node, pullAliases)) {
-        const sym = enclosingTsOwnerChain(node);
-        const ord = (seen.get(sym) ?? 0) + 1;
-        seen.set(sym, ord);
-        findings.push({
-          guard: "rpc-protocol-racefirst-pull",
-          file,
-          site: `${file}#rpc:${sym}:raceFirst#${ord}`,
-          line: lineOfNode(source, node),
-          detail: "Avoid Effect.raceFirst on per-frame reader.pull in RPC protocol",
-        });
-      }
-    }
-    ts.forEachChild(node, visit);
-  };
-
-  visit(source);
   return findings;
 }

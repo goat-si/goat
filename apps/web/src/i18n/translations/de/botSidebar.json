@@ -58,6 +58,7 @@
   "botSidebar.pinnedLabel": "Angeheftete Bots",
   "botSidebar.pinnedShowLess": "Weniger anzeigen",
   "botSidebar.pinnedShowMore": "{count} weitere anzeigen",
+  "botSidebar.proactiveUnread": "Neue proaktive Meldung",
   "botSidebar.returnDismiss": "Ausblenden",
   "botSidebar.returnTo": "Zurück zu {name}",
   "botSidebar.returnToLabel": "Zurück zum Chat mit {name}",

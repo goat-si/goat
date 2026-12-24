@@ -246,12 +246,7 @@ extension LiveGoatCoreClient: GoatThreadOpsControlClientProtocol {
     }
 
     private static func parseQueueStateSnapshot(from obj: [String: Any], fallbackThreadID: String) -> ThreadQueueStateSnapshot {
-        let inputs: [ThreadQueuedInputSummary] = ((obj["queuedInputs"] as? [[String: Any]]) ?? []).compactMap { item in
-            guard let id = item["inputId"] as? String, !id.isEmpty else { return nil }
-            return ThreadQueuedInputSummary(
-                inputID: id, text: (item["text"] as? String) ?? "", mode: (item["mode"] as? String) ?? "followup"
-            )
-        }
+        let inputs: [ThreadQueuedInputSummary] = ((obj["queuedInputs"] as? [[String: Any]]) ?? []).compactMap(ThreadQueuedInputSummary.parse)
         return ThreadQueueStateSnapshot(
             threadID: (obj["threadId"] as? String) ?? fallbackThreadID,
             queueRevision: LiveGoatCoreClientProjections.uint64Value(obj["queueRevision"]) ?? 0,

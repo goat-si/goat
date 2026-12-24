@@ -9,7 +9,7 @@
 //    remote_dispatch.rs ui_thread_panel).
 // Every other thread-scoped frame reaches the client's own host, which does not have the thread: it refuses
 // (thread_not_found) or, when a local thread has the same id, acts on the WRONG thread. So each thread-scoped frame type
-// declares its remote behaviour here, and the clients (web HostClient.command, client-runtime dispatchGoat2Command)
+// declares its remote behaviour here, and the clients (web HostClient.command)
 // refuse an unsupported one with its reason before sending. A new thread-scoped ClientFrame without an entry fails the
 // typecheck (the mapped type below), and an "owner" entry for a frame without a machine field fails it too.
 import type { ClientFrame } from "./generated/ClientFrame.ts";
@@ -29,7 +29,7 @@ export type MachineScopedFrameType = FrameTypeWithKey<"machine">;
  */
 export interface RemoteOwnerOp { readonly remote: "owner"; readonly since?: RemoteHostCapability; readonly what?: string }
 /** Host status flags that turn on more forwarded frames. */
-export type RemoteHostCapability = "remoteArtifacts" | "remoteThreadCommands" | "remoteSecretAnswers" | "remoteAssets" | "remoteSkills" | "remotePreview" | "remoteSideChatFork" | "remoteMoreThreadCommands" | "remoteThreadWorkspace" | "remoteRemoveWorktree" | "remoteMergeAndReceipts" | "remoteComputerUse" | "remoteWorktreeScripts" | "remoteMemory" | "remoteProjects";
+export type RemoteHostCapability = "remoteArtifacts" | "remoteThreadCommands" | "remoteSecretAnswers" | "remoteAssets" | "remoteSkills" | "remotePreview" | "remoteSideChatFork" | "remoteMoreThreadCommands" | "remoteThreadWorkspace" | "remoteRemoveWorktree" | "remoteMergeAndReceipts" | "remoteComputerUse" | "remoteWorktreeScripts" | "remoteConversationBranching" | "remoteMemory" | "remoteProjects" | "remoteVault";
 /** Deliberately served by the connected host for any thread (say why). */
 export interface RemoteLocalOp { readonly remote: "local"; readonly why: string }
 /** Not available for a thread on another machine yet; `what` names the action for the person ("Renaming"). */
@@ -115,14 +115,21 @@ export const REMOTE_THREAD_OPS = {
   // Sent to the thread's machine only, over the direct peer link and before any cache (goat2-host-core commands.rs
   // remote_secret_answer, ui_thread_control.secret_answers/1).
   answer_secret_request: { remote: "owner", since: "remoteSecretAnswers", what: "Answering a secret request of" },
+  // The machine that asked answers how a value would reach it, and only it can open a sealed one (goat2-host-core
+  // secret_intake.rs). Clients send these only to a host with host status secretIntake.
+  open_secret_intake: { remote: "owner", since: "remoteSecretAnswers", what: "Checking the connection for a secret request of" },
+  answer_secret_envelope: { remote: "owner", since: "remoteSecretAnswers", what: "Answering a secret request of" },
+  // A Vault item on a third machine: the machine that asked looks for it. The host whose Vault has it sends it itself
+  // (goat2-host-core commands/remote_vault.rs), so that a tap counts only there.
+  remote_vault: { remote: "owner", since: "remoteVault", what: "Using a saved item of another machine for" },
   mcp_app_request: { remote: "owner", since: "remoteProjects", what: "Using app views of" },
   revert_checkpoint: cmd("Reverting a checkpoint of"), memory_turn_receipt: { remote: "owner", since: "remoteMergeAndReceipts", what: "Reading memory receipts of" },
-  // Part 2-02 §3.1-3.2: served by the machine that owns the thread; not forwarded yet (the frames carry no machine).
-  checkpoint_restore: { remote: "unsupported", what: "Previewing a checkpoint restore of" },
-  checkpoint_redo: { remote: "unsupported", what: "Bringing back the files of" },
-  // Wave 1 conversation rewind & turn branching: served by the owning machine; Wave 2 adds remote forwarding.
-  rewind_branch: { remote: "unsupported", what: "Rewinding" },
-  switch_branch: { remote: "unsupported", what: "Switching branches of" },
+  // Rewind, branch switch and the file restore that can go with a rewind run on the machine that owns the thread
+  // (goat2-host-peer thread_commands.rs Branch and remote_panel.rs, ui_thread_control.branch/1).
+  checkpoint_restore: { remote: "owner", since: "remoteConversationBranching", what: "Previewing a checkpoint restore of" },
+  checkpoint_redo: { remote: "owner", since: "remoteConversationBranching", what: "Bringing back the files of" },
+  rewind_branch: { remote: "owner", since: "remoteConversationBranching", what: "Rewinding" },
+  switch_branch: { remote: "owner", since: "remoteConversationBranching", what: "Switching branches of" },
   subscribe_preview_frames: { remote: "owner", since: "remotePreview", what: "Watching the live preview of" },
   live_view_take_control: { remote: "owner", since: "remotePreview", what: "Taking control of the live view of" },
   live_view_release_control: { remote: "owner", since: "remotePreview", what: "Releasing control of the live view of" },
@@ -134,6 +141,7 @@ export const REMOTE_THREAD_OPS = {
   restore_thread_workspace: { remote: "owner", since: "remoteThreadWorkspace", what: "Restoring the workspace of" },
   change_thread_workspace: { remote: "owner", since: "remoteThreadWorkspace", what: "Changing the workspace of" },
   handoff_worktree: { remote: "owner", since: "remoteThreadWorkspace", what: "Handing off the worktree of" },
+  offload_thread: OWNER,
   remove_worktree: { remote: "owner", since: "remoteRemoveWorktree", what: "Removing the worktree of" }, handoff_take_over: cmd("Taking over"),
   // thread organization
   // Created on the thread's machine (goat2-host-peer thread_commands.rs SideChatFork, ui_thread_control.side_chat_fork/1);
@@ -160,10 +168,7 @@ export const REMOTE_THREAD_OPS = {
 } as const satisfies { readonly [T in ThreadScopedFrameType]: OpFor<T> };
 
 /** Frames that can carry the machine but that the host still refuses for another machine (see the entries' comments). */
-export const MACHINE_SCOPED_BUT_REFUSED: ReadonlyArray<ThreadScopedFrameType> = [
-  "rewind_branch",
-  "switch_branch",
-];
+export const MACHINE_SCOPED_BUT_REFUSED: ReadonlyArray<ThreadScopedFrameType> = [];
 
 /**
  * The remote behaviour of a frame type on a host with these capabilities (host status flags), or null when the type
@@ -191,6 +196,9 @@ export function remoteThreadOpRefusal(op: RemoteUnsupportedOp, machineName: stri
   }
   if (op.missingCapability === "remoteWorktreeScripts") {
     return `Update GOAT 2 on the connected host to approve setup scripts and Git hooks on ${machineName}.`;
+  }
+  if (op.missingCapability === "remoteConversationBranching") {
+    return `Update GOAT 2 on the connected host to edit earlier messages and switch versions on ${machineName}.`;
   }
   return `${op.what} a thread on ${machineName} isn't available from here yet.`;
 }

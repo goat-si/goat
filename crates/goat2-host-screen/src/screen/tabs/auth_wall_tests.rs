@@ -19,6 +19,7 @@ fn sample_vault_entry(name: &str, domain: Option<&str>) -> ManagedSecretEntry {
         created_at: "2026-12-19T00:00:00Z".to_owned(),
         rotated_at: None,
         last_used_at: None,
+        allow_cross_machine_auto_transfer: false,
     }
 }
 
@@ -365,4 +366,17 @@ fn recent_fill_login_attempt_tracker_scopes_by_thread_origin_and_window() {
         origin,
         base_ms + RECENT_FILL_LOGIN_WINDOW_MS + 1
     ));
+}
+
+/// Typing can submit a form (Enter in the text, a field that submits itself), so the page is asked for again.
+#[test]
+fn typing_and_setting_a_value_may_navigate() {
+    for method in [
+        TabMethod::TypeText,
+        TabMethod::SetValue,
+        TabMethod::PressKey,
+    ] {
+        assert!(may_navigate(method), "{method:?}");
+    }
+    assert!(!may_navigate(TabMethod::Observe));
 }

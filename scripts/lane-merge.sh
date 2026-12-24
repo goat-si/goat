@@ -59,7 +59,7 @@
 #     Order, cheapest first (owner 2026-12-05): compile (fmt + check; red = gates() exit 3), then the cheap combined
 #     checks (cargo test -p goat2-contracts when goat2-contracts or a crate using it changed, pnpm -r typecheck,
 #     pnpm check:ratchets, the web flat check, conflict markers; red = exit 4), then clippy and the long cargo test,
-#     then the Pen and mobile gates (red = exit 1). A red bisect gates prefixes only up to the stage that went red.
+#     then the Pen and client gates (red = exit 1). A red bisect gates prefixes only up to the stage that went red.
 #     Lanes on every machine gate in parallel.
 #  3. Takes the machine lock + the cross-machine ref lock only to push (seconds, not minutes).
 #     - origin/goat2 unchanged since the gates -> push the gated commit.
@@ -256,7 +256,7 @@ NODE_MANIFEST='^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|[^/]+/[^/]+/
 # The TS packages, the desktop app (src, Electron scripts, the Swift helpers it builds), the bundled skill, the
 # workflows and the root *.md files were checked the same way (owner 2026-12-05: TS-only and docs-only goat2 moves must
 # not restart Rust tests); crates mention some of them only in comments.
-RUST_FREE='^(apps/web/|apps/mobile/|apps/mobile-ios/|apps/mobile-android/|apps/desktop/|packages/shared/|packages/client-runtime/|packages/pen-protocol/|packages/agent-cursor/|packages/bot-face/|packages/provider-icons/|packages/runtime-stamp/|packages/usage-model/|packages/goat2-client/|packages/contracts/|\.agents/skills/|\.github/|[^/]+\.md$|docs/|design/|scripts/paper/|scripts/paper-parts\.d/|scripts/paper-parts\.py$)'
+RUST_FREE='^(apps/web/|apps/mobile-ios/|apps/mobile-android/|apps/desktop/|packages/shared/|packages/pen-protocol/|packages/agent-cursor/|packages/bot-face/|packages/provider-icons/|packages/runtime-stamp/|packages/usage-model/|packages/goat2-client/|packages/contracts/|\.agents/skills/|\.github/|[^/]+\.md$|docs/|design/|scripts/paper/|scripts/paper-parts\.d/|scripts/paper-parts\.py$)'
 NO_CARGO=""; CARGO_BASE=""; CHECK_ONLY=""; CHEAP_ONLY=${PRECHECK:+1}
 # Resumable desk rounds (owner 2026-12-05: a round never starts over for what does not invalidate what passed). With
 # --batch, every stage that passes is recorded on this machine under GOAT2_MERGE_CACHE_DIR, keyed by what it read:
@@ -315,17 +315,11 @@ pen_gate() {
   command -v go >/dev/null || { echo "pen/ changed but go is not installed on this machine"; return 1; }
   ( cd pen && [ -z "$(gofmt -l .)" ] && go vet ./... && go test ./... )
 }
-# apps/mobile (Part 9, Expo/RN, v1 toolchain package-local) and packages/{contracts,shared,client-runtime,pen-protocol} (the v1 closure only mobile imports):
-# pnpm -r typecheck below already covers them; this adds the mobile unit tests (vite-plus, ~1 min) when the
-# candidate changes them or the shared pnpm manifests (M-0, 2026-11-30). Native iOS/Android builds stay in
-# the mobile lanes and EAS, not here.
-mobile_gate() {
-  # Inputs the mobile tests read besides the two trees (pen-cc-01 r1 finding 5): node-runtime.ts (vitest globalSetup) and
-  # the other scripts/lib helpers, root package.json (engines.node), the tsconfig bases, license and brand inputs.
-  grep -Eq '^(apps/mobile/|packages/(contracts|shared|client-runtime|pen-protocol)/|packages/goat2-client/|pnpm-lock\.yaml|pnpm-workspace\.yaml|patches/|scripts/lib/|package\.json$|tsconfig\.base\.json$|packages/tsconfig\.base\.json$|third-party-licenses|assets/(dev|nightly|prod)/)' <<<"$(git diff --name-only "${BASE:-HEAD~1}" HEAD)" || return 0
-  [ -d apps/mobile ] || return 0
-  # @goat2/client (packages/goat2-client) is shared by the phone and the web; its own suite takes about a second.
-  pnpm --filter @goat2/client test && pnpm --filter @goat/mobile test --maxWorkers=6
+# packages/goat2-client: pnpm -r typecheck below already covers it; this adds its own suite (about a second) when the
+# candidate changes it, the packages it reads or the shared pnpm manifests. Native iOS/Android builds stay in their lanes.
+client_gate() {
+  grep -Eq '^(packages/(contracts|contracts-rs|shared|pen-protocol|goat2-client)/|pnpm-lock\.yaml|pnpm-workspace\.yaml|patches/|package\.json$|tsconfig\.base\.json$|packages/tsconfig\.base\.json$)' <<<"$(git diff --name-only "${BASE:-HEAD~1}" HEAD)" || return 0
+  pnpm --filter @goat2/client test
 }
 # The web flat check (apps/web/scripts/check-web-flat.mjs, CI Repo Hygiene) when apps/web changes: no lift folder, v1
 # alias import or retired v1 config comes back, and apps/web/v1-lift-manifest.json names real files (Stage 3 PR-6).
@@ -520,7 +514,7 @@ gates() {
     cargo clippy "$@" --all-targets -- -D warnings || return 1
     stage_pass clippy "$lk" any
   }
-  # Stage 3, clippy and the long tests; then the Pen and mobile gates (exit 1).
+  # Stage 3, clippy and the long tests; then the Pen and client gates (exit 1).
   if [ -n "$GATE_CHILD" ]; then
     if [ "$mode" = FULL ]; then clippy --workspace || return 1
     else
@@ -548,7 +542,7 @@ gates() {
       if stage_cached tests "$lk"; then echo "long tests: passed before on the same Rust inputs (key ${rk:0:12}): skipped"
       else cargo test "${pkgs[@]}" ${SKIPARGS[@]+"${SKIPARGS[@]}"} || return 1; stage_pass tests "$lk"; fi
   fi
-  pen_gate && mobile_gate
+  pen_gate && client_gate
   )
 }
 lock() {
@@ -806,7 +800,7 @@ PY
   git cherry-pick --abort 2>/dev/null; git reset -q --hard
   release
   # goat2 moved only in RUST_FREE paths since cargo passed: the next round re-gates without cargo (TS, ratchets,
-  # Pen/mobile gates, markers). Any other path (crates/, manifests, contracts, pen/, scripts/ ...) re-gates in full.
+  # Pen/client gates, markers). Any other path (crates/, manifests, contracts, pen/, scripts/ ...) re-gates in full.
   if [ -n "$CARGO_BASE" ] && [ -z "$(git diff --no-renames --name-only "$CARGO_BASE" "$NEW" | grep -Ev "$RUST_FREE")" ]; then
     NO_CARGO=1
     echo "origin moved to ${NEW:0:11} with overlap (${OVER:+paths: $(echo $OVER | head -c 200)} ${RISK}): re-gating on the new goat2 without cargo (goat2 moved only in TS/docs paths since cargo passed on ${CARGO_BASE:0:11})"
@@ -843,9 +837,8 @@ if [ -n "$FAST" ] && [ -z "$SKIP" ]; then
     tail -n 20 "$1"
   }
   POST_RED=""
-  # The fast path pushed onto a newer goat2 than the gate installed for: refresh node_modules first, or a
-  # file: package (apps/mobile/modules/*, copied by pnpm) changed by the commits in between reads as stale
-  # and the typecheck goes falsely red (lane C, cfd4cba0d6c after M-A's 641a9e2364a). Fast with the store.
+  # The fast path pushed onto a newer goat2 than the gate installed for: refresh node_modules first, or
+  # a dependency changed by the commits in between makes the typecheck falsely red. Fast with the store.
   if ! ( scrub_self_hosting_env; pnpm install --frozen-lockfile ) > "$POSTLOG.install.log" 2>&1; then
     post_red "$POSTLOG.install.log" -m 20 -i 'err'; POST_RED=1
   # tee keeps the live output; pipefail (set at the top) makes the pipeline fail when the check does.

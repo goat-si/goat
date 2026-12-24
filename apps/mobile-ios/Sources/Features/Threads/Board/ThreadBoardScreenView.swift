@@ -17,6 +17,7 @@ import SwiftUI
 ///   every interactive control.
 public struct ThreadBoardScreenView: View {
     @Environment(\.goatPalette) var palette
+    @Environment(\.locale) private var locale
     @Bindable public var viewModel: ThreadBoardViewModel
     public let onClose: (() -> Void)?
 
@@ -125,6 +126,7 @@ public struct ThreadBoardScreenView: View {
         case .loaded(let snapshot):
             let hasOverview = snapshot.goal != nil || !viewModel.visibleOutcomes.isEmpty || !viewModel.activeMembers.isEmpty
             let hasEscalations = !viewModel.urgentEscalations.isEmpty
+            let hasStale = !viewModel.staleAttention.isEmpty
             ScrollViewReader { scrollProxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
@@ -139,8 +141,15 @@ public struct ThreadBoardScreenView: View {
                             )
                         }
 
+                        if hasStale {
+                            staleAttentionLazySlices(
+                                snapshot: snapshot,
+                                addTopGap: hasOverview || hasEscalations
+                            )
+                        }
+
                         filterStrip
-                            .padding(.top, (hasOverview || hasEscalations) ? GoatTokens.Layout.sectionSpacing : 0)
+                            .padding(.top, (hasOverview || hasEscalations || hasStale) ? GoatTokens.Layout.sectionSpacing : 0)
 
                         activityFeedLazySlices(snapshot: snapshot)
                     }
@@ -336,6 +345,10 @@ public struct ThreadBoardScreenView: View {
                     showTopHairline: true
                 )
         }
+    }
+
+    var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
     // MARK: - Filter Strip (`PHIL-05`: one filter chip grammar)

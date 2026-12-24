@@ -20,19 +20,19 @@
 }
 
 :is([data-settings-page="memory"], [data-memory-modal], [data-memory-drawer])
-  :is(.memory-tab, .memory-tree-btn, .memory-chip-btn, .memory-icon-btn) {
+  :is(.memory-tree-btn, .memory-chip-btn, .memory-icon-btn) {
   background-color: transparent;
   transition: background-color 90ms ease-out, border-color 90ms ease-out, color 90ms ease-out, transform 90ms ease-out;
 }
 
 :is([data-settings-page="memory"], [data-memory-modal], [data-memory-drawer])
-  :is(.memory-tab, .memory-tree-btn, .memory-chip-btn, .memory-icon-btn):hover:not(:disabled) {
+  :is(.memory-tree-btn, .memory-chip-btn, .memory-icon-btn):hover:not(:disabled) {
   transition-duration: 0ms;
   background-color: var(--goat2-surface-muted, #F3F3F3) !important;
 }
 
 :is([data-settings-page="memory"], [data-memory-modal], [data-memory-drawer])
-  :is(.memory-tab, .memory-tree-btn, .memory-chip-btn, .memory-icon-btn):active:not(:disabled) {
+  :is(.memory-tree-btn, .memory-chip-btn, .memory-icon-btn):active:not(:disabled) {
   transform: translateY(1px);
 }
 
@@ -55,7 +55,6 @@
 
 /* CSS-driven hover/focus-within highlight for Memory current/history fact rows */
 :is([data-memory-current-line], [data-memory-history-line]) {
-  background-color: var(--goat2-surface-subtle, #FAFAFA);
   transition: background-color 90ms ease-out;
 }
 
@@ -272,13 +271,13 @@ html[data-motion-rest="true"] .memory-dream-spinner {
 
 @media (prefers-reduced-motion: reduce) {
   :is([data-settings-page="memory"], [data-memory-modal], [data-memory-drawer])
-    :is(.memory-tab, .memory-tree-btn, .memory-chip-btn, .memory-icon-btn, .memory-danger-btn),
+    :is(.memory-tree-btn, .memory-chip-btn, .memory-icon-btn, .memory-danger-btn),
   :is([data-memory-current-line], [data-memory-history-line]) {
     transition: none;
   }
 
   :is([data-settings-page="memory"], [data-memory-modal], [data-memory-drawer])
-    :is(.memory-tab, .memory-tree-btn, .memory-chip-btn, .memory-icon-btn, .memory-danger-btn):active:not(:disabled) {
+    :is(.memory-tree-btn, .memory-chip-btn, .memory-icon-btn, .memory-danger-btn):active:not(:disabled) {
     transform: none;
   }
 
@@ -294,9 +293,10 @@ html[data-motion-rest="true"] .memory-dream-spinner {
   flex-direction: column;
   gap: 12px;
   padding: 16px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 12px;
-  background: var(--surface-well);
+  border-radius: var(--radius-card);
+  background: var(--surface-card);
+  outline: var(--card-outline);
+  outline-offset: -1px;
   color: var(--fg-primary);
 }
 .memory-external-sources h3,
@@ -310,20 +310,30 @@ html[data-motion-rest="true"] .memory-dream-spinner {
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px 12px;
   align-items: start;
-  padding: 12px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
   overflow-wrap: anywhere;
 }
 .memory-external-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .memory-external-name { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .memory-external-state {
   font-size: 12px;
-  color: var(--fg-secondary);
-  background: var(--surface-row-selected);
-  border-radius: 999px;
-  padding: 1px 8px;
+  color: var(--fg-muted);
+  align-items: center;
+  display: inline-flex;
+  gap: 6px;
 }
+.memory-external-state::before {
+  background: var(--fg-faint);
+  border-radius: 999px;
+  content: "";
+  height: 6px;
+  width: 6px;
+}
+.memory-external-state[data-state="ready"]::before { background: var(--goat2-status-ready); }
+.memory-external-state[data-state="missing"]::before { background: var(--goat2-status-warn); }
+.memory-external-state[data-state="error"] { color: var(--goat2-danger-text); }
+.memory-external-state[data-state="error"]::before { background: var(--goat2-danger); }
 .memory-external-path { font-family: var(--font-mono, ui-monospace, monospace); font-size: 12px; color: var(--fg-secondary); }
 .memory-external-meta { font-size: 12px; color: var(--fg-secondary); font-variant-numeric: tabular-nums; }
 .memory-external-actions { display: flex; gap: 8px; }

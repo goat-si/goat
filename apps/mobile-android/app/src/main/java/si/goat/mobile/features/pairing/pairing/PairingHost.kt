@@ -18,7 +18,7 @@ interface PairingHost {
     /** RN `mobileCloudSession` snapshot (MobileAccountSignInCard.tsx:153). */
     val accountSession: StateFlow<AccountSessionSnapshot> get() = SIGNED_OUT
 
-    // Address and code (GOAT 1 hub) pairing
+    // A scanned or pasted hub link
 
     /** RN `onConnectPress(pairingUrl, routeFor, preferRoute)` (ConnectionsNewRouteScreen.tsx:712-716). */
     suspend fun connectHub(pairingUrl: String, routeFor: String?, preferRoute: Boolean): HubConnectResult =
@@ -42,6 +42,14 @@ interface PairingHost {
      */
     suspend fun runPenPairing(request: PenPairingRequest, onView: (PenPairingView) -> Unit): PenPairingOutcome =
         PenPairingOutcome.Failed(NOT_ATTACHED)
+
+    /**
+     * The same for a code whose origin matters. [scanned] is true only for a code that the camera read. [confirmNewKeys] is asked with
+     * the computer's name before a confirmed computer gets other keys.
+     */
+    suspend fun runPenPairing(
+        request: PenPairingRequest, scanned: Boolean, confirmNewKeys: suspend (machine: String) -> Boolean, onView: (PenPairingView) -> Unit,
+    ): PenPairingOutcome = runPenPairing(request, onView)
 
     /** RN `penController.identified()` after a paired view (ConnectionsNewRouteScreen.tsx:446-452). */
     suspend fun awaitPenIdentity(): PenIdentityOutcome = PenIdentityOutcome.PENDING

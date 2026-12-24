@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-core/src/thread_control/compaction.rs
 /** Adapter and client match these dialog strings; reword them only here. */
 export const CLAUDE_RESUME_COMPACTION_NEVER_ANSWER = "Don't ask again";
 export const CLAUDE_RESUME_COMPACTION_COMPACT_ANSWER = "Compact and continue";

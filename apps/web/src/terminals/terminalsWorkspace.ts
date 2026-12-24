@@ -3,9 +3,12 @@
 // thread-scoped on the host) or a launcher. The model only arranges terminals: opening, splitting and closing PTYs is
 // the caller's job (TerminalsMode.tsx). Pure.
 import {
+  adjacentPaneId,
   closePane,
   createMuxLayout,
+  equalizeSplitPanes,
   focusPane,
+  movePane,
   parseMuxLayout,
   setPaneContent,
   splitPane,
@@ -14,9 +17,11 @@ import {
   type MuxLayoutState,
   type MuxNode,
   type MuxPaneContent,
+  type MuxPaneDirection,
   type MuxPaneNode,
   type TerminalPaneContent,
 } from "@goat2/client";
+import { isRecord } from "~/lib/records.ts";
 
 /** One terminal: its owner thread (host key), the PTY id, its machine ("local" for this one) and its start folder. */
 export interface TerminalRef {
@@ -208,6 +213,24 @@ export function resizeSplit(state: TerminalsWorkspaceState, tabId: string, split
   });
 }
 
+/** Cmd+Shift+=: every pane of the tab gets an equal share. */
+export function equalizeTab(state: TerminalsWorkspaceState, tabId: string): TerminalsWorkspaceState {
+  return updateTab(state, tabId, (t) => {
+    const layout = equalizeSplitPanes(t.layout);
+    return layout === t.layout ? t : { ...t, layout };
+  });
+}
+
+/** Cmd+Option+arrow focuses the pane beside `paneId`, with Shift the two trade places and `paneId` keeps the focus. */
+export function movePaneFocusIn(state: TerminalsWorkspaceState, tabId: string, paneId: string, kind: "focus" | "swap", direction: MuxPaneDirection): TerminalsWorkspaceState {
+  return updateTab(state, tabId, (t) => {
+    const other = adjacentPaneId(t.layout, paneId, direction);
+    if (other === null) return t;
+    const layout = kind === "focus" ? focusPane(t.layout, other) : movePane(t.layout, paneId, other, "center").state;
+    return layout === t.layout ? t : { ...t, layout };
+  });
+}
+
 /** A restart's new PTY takes the old one's pane. */
 export function replaceTerminal(state: TerminalsWorkspaceState, from: TerminalRef, to: TerminalRef): TerminalsWorkspaceState {
   const at = locateTerminal(state, from);
@@ -238,8 +261,6 @@ export const TERMINALS_WORKSPACE_VERSION = 1;
 export function serializeTerminalsWorkspace(state: TerminalsWorkspaceState): string {
   return JSON.stringify({ version: TERMINALS_WORKSPACE_VERSION, ...state });
 }
-
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** Reads a stored workspace; anything invalid (or a tab whose layout does not parse) is dropped, never thrown. */
 export function parseTerminalsWorkspace(raw: string | null | undefined): TerminalsWorkspaceState {

@@ -102,6 +102,10 @@ impl OutputGate for HostOutputGate {
             .unwrap_or_default()
     }
 
+    fn thread_title(&self, thread: &ThreadId) -> Option<String> {
+        self.0.upgrade()?.store.card(thread).map(|card| card.title)
+    }
+
     fn bot_alerts_enabled(&self) -> bool {
         self.0
             .upgrade()

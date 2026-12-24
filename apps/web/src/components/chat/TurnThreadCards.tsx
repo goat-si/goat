@@ -1,30 +1,45 @@
-import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
-import { turnItemDetailRevision } from "@goat2/client-runtime/work-log/item-detail";
-import type { EnvironmentId, OrchestrationV2TurnItem, ThreadId } from "@goat2/contracts";
+import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
+import { stripInlineMarks } from "@goat2/client/inline-mark-text";
+import { keptTurnThreadResultPlace } from "@goat2/client/runtime/shared/turnThreadTargets";
+import { turnItemDetailRevision } from "@goat2/client/runtime/work-log/itemDetail";
+import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { backgroundWorkHoldsCompletion } from "@goat2/shared/orchestrationV2PendingBackgroundWork";
 import { ArrowUpRightIcon, SendIcon } from "~/components/solar";
-import { use, useId, useState } from "react";
+import { lazy, Suspense, use, useId, useState } from "react";
 
+import { crossThreadPreview } from "@goat2/client/bot-input-notice";
+import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
+import { GOAT2_ENVIRONMENT_ID } from "../../environment.ts";
+import { useBotOfThread, type BotIdentity } from "../../host/botIdentity.ts";
+import { useWebT } from "../../i18n/index.ts";
 import { cn } from "../../lib/utils";
 import { useQuietThreadShell, useTurnThreadCardPlace } from "../../state/entities";
 import { useTurnItemDetail, type TurnItemDetailSource } from "../../state/queries";
+import ChatMarkdown from "../ChatMarkdown.tsx";
+import { RenderErrorBoundary } from "../RenderErrorBoundary.tsx";
 import { Button } from "../ui/button";
-import { goatThreadCallOfItem } from "./goatThreadCalls";
+import { CrossThreadRow } from "../../timeline/CrossThreadRow.tsx";
+import { MESSAGE_HEADING_LEVEL } from "./TimelineRowParts";
 import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
 import { TimelineRowCtx } from "./timelineRowContext";
-import type { TurnThreadTarget } from "./turnThreadTargets";
+import { type TurnThreadTarget, turnThreadItemInput } from "./turnThreadTargets";
+
+const SentTextPreview = lazy(() => import("./SentTextPreview.tsx"));
 
 const VISIBLE_CARDS = 3;
 
 type CardStatus = "working" | "waiting" | "done" | "failed" | "idle";
 
-const STATUS: Record<CardStatus, { readonly label: string; readonly dot: string }> = {
-  working: { label: "Working", dot: "bg-info" },
-  waiting: { label: "Waiting", dot: "bg-warning" },
-  done: { label: "Done", dot: "bg-success" },
-  failed: { label: "Failed", dot: "bg-destructive" },
-  idle: { label: "Not started", dot: "bg-muted-foreground/50" },
-};
+const STATUS = {
+  working: "chat.crossThread.status.working",
+  waiting: "chat.crossThread.status.needsYou",
+  done: "chat.crossThread.status.done",
+  failed: "chat.crossThread.status.failed",
+  idle: "chat.crossThread.status.idle",
+} as const satisfies Record<CardStatus, string>;
+
+/** Beside a bot only what is unusual shows: a bot that finished or has nothing to do says nothing. */
+const BOT_STATUS_SHOWN: ReadonlySet<CardStatus> = new Set(["working", "waiting", "failed"]);
 
 function cardStatus(shell: EnvironmentThreadShell): CardStatus {
   if (
@@ -81,26 +96,15 @@ export function TurnThreadCardsRow({
   );
 }
 
-/**
- * Where the kept output of the call that started or messaged the thread says it runs: null until that output is read,
- * or when it names no such thread. The log keeps only the call's thread ids (goatThreadCalls.ts placed).
- */
-export function keptResultPlace(
-  target: TurnThreadTarget,
-  kept: OrchestrationV2TurnItem | null | undefined,
-): { readonly threadId: string; readonly host: string | null; readonly nodeId: string | null } | null {
-  if (kept == null || target.result === undefined) return null;
-  const call = goatThreadCallOfItem(kept, target.result.sourceItemId, null);
-  if (call === null || !call.placed || !call.threadIds.includes(target.threadId)) return null;
-  return { threadId: target.threadId, host: call.host, nodeId: call.nodeId };
-}
-
 function TurnThreadCard(props: {
   readonly target: TurnThreadTarget;
   readonly environmentId: EnvironmentId;
   readonly onOpen: (threadId: ThreadId) => void;
   readonly detailSource: TurnItemDetailSource | undefined;
 }) {
+  const t = useWebT();
+  const navigate = useNavigate();
+  const [expanded, setExpanded] = useState(false);
   const { target } = props;
   // A thread on another machine shows the card its host relays and opens like a remote thread in the sidebar.
   // Quiet: a card changes with its title and status, not with every streamed token.
@@ -119,18 +123,57 @@ function TurnThreadCard(props: {
         },
     props.detailSource,
   );
-  const keptPlace = result === null ? null : keptResultPlace(target, kept.data?.item);
+  const keptItem = result === null ? undefined : kept.data?.item;
+  const keptPlace = keptItem == null ? null : keptTurnThreadResultPlace(target.threadId, turnThreadItemInput(keptItem, null, ""));
   const placedByKept = useTurnThreadCardPlace(keptPlace, props.environmentId);
   const place = keptPlace === null ? named : placedByKept;
   const shell = useQuietThreadShell(place.ref);
   const title = shell?.title.trim() || target.title || "Another thread";
   const openable = shell !== null && shell.deletedAt === null && place.key !== null;
   const status = shell === null ? null : cardStatus(shell);
+  const elsewhere = target.host ?? target.nodeId;
+  // A thread on a machine this app does not know by that name is never looked up in this machine's roster.
+  const heldBot = useBotOfThread(target.threadId, place.machine?.nodeId ?? elsewhere ?? undefined);
   const Icon = target.via === "launch" ? ArrowUpRightIcon : SendIcon;
   // The label names the card; the answer line under it describes it to screen readers too.
   const detailId = useId();
   const machineName = place.machine === null ? null : place.machine.name.trim() || place.machine.nodeId;
-  const elsewhere = target.host ?? target.nodeId;
+  const bot: BotIdentity | null =
+    heldBot ??
+    (target.bot ? { ...target.bot, role: target.bot.botId === "main" ? "main" : "member", face: null, machine: place.machine } : null);
+  if (bot !== null) {
+    const reachable = heldBot !== null || openable;
+    const sent = crossThreadPreview(target.messagePreview ?? "");
+    const messaged = t("chat.crossThread.messagedInTurn");
+    const body = target.sentText ?? target.messagePreview;
+    return (
+      <CrossThreadRow
+        bot={bot}
+        name={bot.name}
+        title={t("chat.crossThread.sentTo", { name: bot.name })}
+        machine={bot.machine?.name.trim() || machineName}
+        preview={sent || (target.sentText && !target.messagePreview ? <RenderErrorBoundary fallback={messaged}><Suspense fallback={null}><SentTextPreview text={target.sentText} fallback={messaged} /></Suspense></RenderErrorBoundary> : messaged)}
+        status={status !== null && BOT_STATUS_SHOWN.has(status) ? t(STATUS[status]) : null}
+        expanded={expanded}
+        onToggle={() => setExpanded((value) => !value)}
+        onOpen={
+          reachable
+            ? () => {
+                const environment = bot.machine?.nodeId ?? GOAT2_ENVIRONMENT_ID;
+                void navigate({ to: `/${encodeURIComponent(environment)}/${encodeURIComponent(target.threadId)}` });
+              }
+            : null
+        }
+        openDetail={reachable ? t("chat.crossThread.open", { name: bot.name }) : t("chat.crossThread.opensWhenConnected")}
+      >
+        {body ? (
+          <ChatMarkdown text={body} cwd={undefined} parseRawHtml={false} lineBreaks headingLevelOffset={MESSAGE_HEADING_LEVEL} />
+        ) : (
+          messaged
+        )}
+      </CrossThreadRow>
+    );
+  }
   const started = target.via === "launch" ? "Started in this turn" : "Messaged in this turn";
   const detail =
     shell === null
@@ -146,7 +189,7 @@ function TurnThreadCard(props: {
       : shell.deletedAt !== null
         ? "Deleted"
         : shell.source.latestAnswerExcerpt !== undefined
-          ? shell.source.latestAnswerExcerpt
+          ? stripInlineMarks(shell.source.latestAnswerExcerpt)
           : machineName !== null
             ? `${machineName} · ${started}`
             : started;
@@ -162,10 +205,7 @@ function TurnThreadCard(props: {
         </span>
       </span>
       {status !== null ? (
-        <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-          <span aria-hidden className={cn("size-1.5 rounded-full", STATUS[status].dot)} />
-          {STATUS[status].label}
-        </span>
+        <span className="shrink-0 text-xs text-muted-foreground">{t(STATUS[status])}</span>
       ) : null}
     </>
   );
@@ -174,7 +214,7 @@ function TurnThreadCard(props: {
   return openable ? (
     <button
       type="button"
-      aria-label={`Open ${title}${status === null ? "" : `, ${STATUS[status].label}`}`}
+      aria-label={`Open ${title}${status === null ? "" : `, ${t(STATUS[status])}`}`}
       aria-describedby={detailId}
       onClick={() => props.onOpen(place.key as ThreadId)}
       className={cn(

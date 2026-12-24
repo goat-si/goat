@@ -36,7 +36,7 @@ internal fun SplitDecisionInboxEntry(client: GoatCoreClient) {
     val workspace by client.workspace.collectAsStateWithLifecycle()
     // The count matches the Decisions page it opens, which leaves out hosts that are not connected.
     val dedupedItems = remember(snapshot.items, workspace.hosts) {
-        InboxFleetFanInDedup.deduplicateQueueItems(inboxLiveQueueItems(snapshot.items, workspace.hosts))
+        inboxLiveQueueItems(snapshot.items, workspace.hosts)
     }
     val total = dedupedItems.size
     if (total == 0) return

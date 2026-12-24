@@ -5,6 +5,7 @@ import si.goat.mobile.features.prs.data.PullRequestAction
 import si.goat.mobile.features.prs.data.PullRequestActivity
 import si.goat.mobile.features.prs.data.PullRequestDetail
 import si.goat.mobile.features.prs.data.PullRequestEnvironment
+import si.goat.mobile.features.prs.data.PullRequestForgeActionKind
 import si.goat.mobile.features.prs.data.PullRequestLinkedThread
 import si.goat.mobile.features.prs.data.PullRequestMergeMethod
 import si.goat.mobile.features.prs.data.PullRequestPermissions
@@ -44,6 +45,8 @@ data class PullRequestConfirmation(
     val destructive: Boolean = false,
     val action: PullRequestAction,
     val mergeMethod: PullRequestMergeMethod? = null,
+    /** The pull request as it was when a merge was asked for. A push can change the page while the question is open. */
+    val seen: PullRequestDetail? = null,
 )
 
 data class PullRequestAlert(val title: String, val message: String)
@@ -78,6 +81,7 @@ data class PullRequestDetailUiState(
     val pendingReactionsSignature: String = "",
     val pendingReactions: Map<PullRequestReactionContent, Boolean> = emptyMap(),
     val pendingConfirmation: PullRequestConfirmation? = null,
+    val pendingForgeAction: PullRequestForgeConfirmation? = null,
     val alert: PullRequestAlert? = null,
     /** Whether a new-thread draft route can draw (thread drafts belong to lane A3 and may be closed). */
     val canStartNewThread: Boolean = false,
@@ -152,6 +156,10 @@ data class PullRequestDetailUiState(
 
     fun isActionAvailable(action: PullRequestAction): Boolean =
         detail != null && !actionBusy && permissions.canWrite && PullRequestActionsLogic.canPerform(detail, action)
+
+    /** The head-bound actions this person can use now, for the rows of the overview and the Manage sheet. */
+    val forgeActions: Set<PullRequestForgeActionKind>
+        get() = if (detail == null || !permissions.canWrite) emptySet() else PullRequestForgeActionsLogic.available(detail)
 
     /** Builds Android header actions in exact RN order (PullRequestRouteScreen.tsx:418-510). */
     fun buildHeaderActions(
@@ -367,6 +375,7 @@ internal object PullRequestConfirmations {
             confirmLabel = confirmLabel,
             action = action,
             mergeMethod = method,
+            seen = pr,
         )
     }
 }

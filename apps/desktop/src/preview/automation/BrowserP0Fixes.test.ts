@@ -7,7 +7,7 @@ import { createAutomationPorts, runtimeTabIdFor, type AutomationCdpSession, type
 import type { AutomationPort, CdpLease } from "./AutomationPort.ts";
 import { decideFrame } from "../CaptureRedaction.ts";
 import { decideLive } from "../RecordingRedaction.ts";
-import { readObservationCookies } from "../Manager.ts";
+import { readObservationCookies } from "./ObservationMetadata.ts";
 import { serveExtendedTabOp } from "../../screen/ScreenTabOps.ts";
 import { buildObservationDraft, type DomSnapshot, type FrameTreeNode } from "./ObservationDraftBuilder.ts";
 import { collectSafeInProcessFrameUrls, createOopifRouter, type FlattenedDebugger } from "./OopifRouting.ts";

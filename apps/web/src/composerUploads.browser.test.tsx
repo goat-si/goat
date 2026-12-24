@@ -106,6 +106,23 @@ it("uploads image and file, sends them, and resolves the image asset", async () 
   expect(asset.value?.assetUrl?.relativeUrl).toBe("data:image/png;base64,iVBORw==");
 });
 
+it("sends a file from a chat that can address other threads to whichever thread takes the message", async () => {
+  const { host, client } = mount(true, "t-copy");
+  let staged: ComposerUploads | undefined;
+  function Shared() { staged = useComposerAttachmentUploads({ threadId: "t-copy", draftKey: "bot:shared", anyThread: true }); return <span />; }
+  const div = document.createElement("div"); document.body.append(div);
+  const root = createRoot(div);
+  cleanup.push(() => { root.unmount(); div.remove(); });
+  root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><Shared /></HostProvider>);
+  await expect.poll(() => staged?.available).toBe(true);
+  staged!.add([new File(["boot ok"], "deploy.log", { type: "text/plain" })]);
+  await expect.poll(() => staged!.attachments.length).toBe(1);
+  const attachments = staged!.attachments;
+  const sent = await client.command({ type: "send_input", threadId: "t-attachments", text: "See the log", mode: "followup", attachments });
+  expect(sent.ok).toBe(true);
+  expect(host.world.threads["t-attachments"]!.lines).toContainEqual(expect.objectContaining({ type: "input.accepted", attachments }));
+});
+
 it("does not expose the previous thread's uploads after switching threads, and keeps them for its return (#4259)", async () => {
   const { get, render } = mount(true, "t-copy");
   await expect.poll(() => get()?.available).toBe(true);

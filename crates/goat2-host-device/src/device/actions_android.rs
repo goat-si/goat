@@ -370,7 +370,10 @@ pub(crate) async fn run_android_action(input: &DeviceActionInput) -> Result<(), 
             if succeeded {
                 Ok(())
             } else {
-                Err(first_error.expect("permission list is nonempty"))
+                let Some(error) = first_error else {
+                    return Err(unsupported("permission command failed without an error"));
+                };
+                Err(error)
             }
         }
         DeviceActionInput::OpenUrl { url, .. } => {

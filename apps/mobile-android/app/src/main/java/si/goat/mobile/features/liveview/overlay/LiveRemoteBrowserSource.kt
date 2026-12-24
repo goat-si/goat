@@ -4,12 +4,15 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import si.goat.mobile.R
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import java.net.URLEncoder
 import java.util.Locale
@@ -18,17 +21,26 @@ import si.goat.mobile.features.liveview.devicepreview.DeviceHardwareButton
 import si.goat.mobile.features.liveview.devicepreview.DeviceInput
 import si.goat.mobile.features.liveview.devicepreview.DeviceTouchPhase
 import kotlin.math.roundToInt
+import si.goat.mobile.features.liveview.remotebrowser.LiveViewProblemException
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserClient
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserControlState
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserController
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserCursor
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserFrame
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserInput
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserKey
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserOpenResult
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserSource
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserSurface
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserTab
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserTabOwner
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserViewModel
+import si.goat.mobile.features.liveview.remotebrowser.findActiveThreadAutomation
 import si.goat.mobile.features.liveview.remotebrowser.normalizeRemoteBrowserController
+
+/** No answer came, so there is nothing of the computer to quote. A refusal keeps the computer's own words. */
+private fun CoreValueResult.Failure.asLiveViewError(): Exception =
+    if (isUnavailable && errorCode == null) LiveViewProblemException(Wave11FText.Res(R.string.b26_live_unreachable), message) else IllegalStateException(message)
 
 internal fun sanitizeControlReason(raw: String): String? =
     raw.filterNot { it.isISOControl() || it == '\u2028' || it == '\u2029' }
@@ -115,7 +127,7 @@ internal class LiveRemoteBrowserSource(
                 params,
                 "crq-${UUID.randomUUID()}",
             ) ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
-            if (res is CoreValueResult.Failure) error(res.message)
+            if (res is CoreValueResult.Failure) throw res.asLiveViewError()
             val (parsedControl, _) = parseLiveViewControlReply(
                 rawJson = (res as CoreValueResult.Success).value,
                 fallbackThreadId = threadId,
@@ -141,7 +153,7 @@ internal class LiveRemoteBrowserSource(
                 params,
                 "crq-${UUID.randomUUID()}",
             ) ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
-            if (res is CoreValueResult.Failure) error(res.message)
+            if (res is CoreValueResult.Failure) throw res.asLiveViewError()
         }
 
         override suspend fun sendInput(
@@ -150,9 +162,21 @@ internal class LiveRemoteBrowserSource(
             tabId: String?,
             generation: Long,
             input: RemoteBrowserInput,
+        ) = sendEvent(threadId, surface, tabId, encodeLiveViewInputEvent(input))
+
+        override suspend fun pressKey(
+            threadId: String,
+            surface: RemoteBrowserSurface,
+            tabId: String?,
+            generation: Long,
+            key: RemoteBrowserKey,
         ) {
+            sendEvent(threadId, surface, tabId, encodeLiveViewKeyEvent(key, isDown = true))
+            sendEvent(threadId, surface, tabId, encodeLiveViewKeyEvent(key, isDown = false))
+        }
+
+        private suspend fun sendEvent(threadId: String, surface: RemoteBrowserSurface, tabId: String?, event: JSONObject) {
             val target = resolveTarget(threadId)
-            val event = encodeLiveViewInputEvent(input)
             val params = JSONObject().apply {
                 put("threadId", target.rawThreadId)
                 put("surface", surface.name.lowercase(Locale.US))
@@ -167,20 +191,26 @@ internal class LiveRemoteBrowserSource(
                 params,
                 null,
             ) ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
-            if (res is CoreValueResult.Failure) error(res.message)
+            if (res is CoreValueResult.Failure) throw res.asLiveViewError()
         }
 
         override suspend fun openAddress(
             threadId: String,
             tabId: String?,
             url: String,
-        ): RemoteBrowserOpenResult {
+        ): RemoteBrowserOpenResult = navigate(threadId, tabId, url, newTab = false)
+
+        override suspend fun openNewTab(threadId: String, url: String): RemoteBrowserOpenResult =
+            navigate(threadId, tabId = null, url, newTab = true)
+
+        private suspend fun navigate(threadId: String, tabId: String?, url: String, newTab: Boolean): RemoteBrowserOpenResult {
             val target = resolveTarget(threadId)
             val params = JSONObject().apply {
                 put("threadId", target.rawThreadId)
                 put("url", url)
                 target.machineRefJson?.let { put("machine", it) }
                 tabId?.takeIf { it.isNotBlank() }?.let { put("tabId", it) }
+                if (newTab) put("openNewTab", true)
             }
             val res = liveRpc?.performLiveViewRpc(
                 target.transportEnvironmentId,
@@ -188,7 +218,7 @@ internal class LiveRemoteBrowserSource(
                 params,
                 "crq-${UUID.randomUUID()}",
             ) ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
-            if (res is CoreValueResult.Failure) error(res.message)
+            if (res is CoreValueResult.Failure) throw res.asLiveViewError()
             val (control, openedTabId) = parseLiveViewControlReply(
                 rawJson = (res as CoreValueResult.Success).value,
                 fallbackThreadId = threadId,
@@ -224,7 +254,7 @@ internal class LiveRemoteBrowserSource(
                 params,
                 "crq-${UUID.randomUUID()}",
             ) ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
-            if (res is CoreValueResult.Failure) error(res.message)
+            if (res is CoreValueResult.Failure) throw res.asLiveViewError()
             threadServices?.recordBrowserTabClosed(
                 environmentId = target.transportEnvironmentId.orEmpty(),
                 threadId = target.rawThreadId,
@@ -245,7 +275,7 @@ internal class LiveRemoteBrowserSource(
                 params,
                 "crq-${UUID.randomUUID()}",
             ) ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
-            if (res is CoreValueResult.Failure) error(res.message)
+            if (res is CoreValueResult.Failure) throw res.asLiveViewError()
             threadServices?.clearAutomationFeed(target.transportEnvironmentId.orEmpty(), target.rawThreadId)
         }
     }
@@ -409,6 +439,17 @@ internal class LiveRemoteBrowserSource(
             )
         }
 
+        fun followTabs(list: LiveBrowserTabs.State, pictureSaysGone: Boolean) {
+            // A computer that lists nothing here, such as one without the desktop app, shows its page through the picture alone.
+            if (list.named.isEmpty()) return
+            val selected = viewModel.uiState.value.selectedTabId
+            val known = list.known.map { RemoteBrowserTab(it.tabId, it.owner) }
+            // The list can still name a page nobody knows about, or miss one that closed while the phone was away. Then the picture knows.
+            val uncertain = selected?.takeIf { id -> known.none { it.tabId == id } && (id !in list.named || list.open.any { it.tabId == id }) }
+                ?.takeUnless { pictureSaysGone && known.isNotEmpty() }
+            viewModel.onTabs(known + listOfNotNull(uncertain?.let { RemoteBrowserTab(it, RemoteBrowserTabOwner.OTHER) }), ownersReady = true)
+        }
+
         var activeTabId = viewModel.uiState.value.selectedTabId ?: viewModel.uiState.value.control.tabId
         val initialOk = subscribeForTab(activeTabId)
         val connScope = CoroutineScope(SupervisorJob() + (liveRpc?.liveViewDispatcher ?: Dispatchers.IO))
@@ -457,6 +498,18 @@ internal class LiveRemoteBrowserSource(
                         viewModel.onDisconnected()
                     }
                 }
+        }
+        threadServices?.takeIf { viewModel.followsTabs }?.let { services ->
+            val named = HostScopedThreadId.parse(threadId)
+            connScope.launch {
+                services.automationFeed(named.environmentId, named.threadId).collect { viewModel.setAgentStepRunning(findActiveThreadAutomation(it).active) }
+            }
+            // A relayed computer does not say this to the phone.
+            if (envId != null && target.machineRefJson == null) connScope.launch { services.emergencyStopped(envId).collect(viewModel::setEmergencyStopped) }
+            if (surface == RemoteBrowserSurface.BROWSER) {
+                val pictureSaysGone = viewModel.uiState.map { it.streamUnavailableReason == "windowGone" }.distinctUntilChanged()
+                connScope.launch { combine(services.liveTabs(envId.orEmpty(), target.rawThreadId), pictureSaysGone, ::Pair).collect { (list, gone) -> followTabs(list, gone) } }
+            }
         }
         if (surface == RemoteBrowserSurface.BROWSER) {
             connScope.launch {
@@ -526,6 +579,14 @@ private fun encodeLiveViewInputEvent(input: RemoteBrowserInput): JSONObject = wh
         .put("type", "reload")
         .put("ignoreCache", false)
 }
+
+private fun encodeLiveViewKeyEvent(key: RemoteBrowserKey, isDown: Boolean): JSONObject = JSONObject()
+    .put("type", "key")
+    .put("action", if (isDown) "down" else "up")
+    .put("key", key.key)
+    .put("code", key.key)
+    .put("keyCode", key.keyCode)
+    .put("modifiers", 0)
 
 internal fun encodePhysicalIosActCommand(input: DeviceInput): JSONObject? = when (input) {
     is DeviceInput.Tap -> JSONObject()

@@ -5,7 +5,7 @@ import { type RunId, type ThreadId, type TurnItemId } from "@goat2/contracts";
 import {
   assistantReplyStatusBadge,
   canForkProjectedAssistantItem,
-} from "@goat2/client-runtime/state/thread-workflows";
+} from "@goat2/client/runtime/state/threadWorkflows";
 import { memo, use, useState } from "react";
 import {
   isFileAttachment,
@@ -543,7 +543,7 @@ const MCP_APP_ITEM = { item: "mcp-app" };
 function McpAppRowPending() {
   const t = useWebT();
   return (
-    <section data-mcp-app-pending="" className="min-w-0 overflow-hidden rounded-xl border border-border/70 bg-card/50 text-foreground shadow-xs">
+    <section data-mcp-app-pending="" className="min-w-0 overflow-hidden rounded-(--radius-card) border border-border/70 bg-card/50 text-foreground shadow-xs">
       <header className="flex items-center justify-between gap-2 border-b border-border/60 bg-background/80 px-3 py-2">
         <div className="h-4 w-1/3 animate-pulse rounded bg-muted" />
       </header>

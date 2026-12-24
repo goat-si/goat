@@ -345,6 +345,21 @@ impl Store {
             }
             return Ok(());
         }
+        self.replace(slot, op, meta, bytes)
+    }
+
+    /// Like [Self::save] for a slot that keeps only the latest value: the old one goes in the
+    /// same transaction.
+    pub(super) fn replace(
+        &mut self,
+        slot: &str,
+        op: &str,
+        meta: &[u8],
+        bytes: &[u8],
+    ) -> Result<()> {
+        if bytes.is_empty() || bytes.len() > LIMIT || meta.len() > 2 * 1024 * 1024 {
+            return Err("Hub snapshot exceeds budget".into());
+        }
         let tx = self.0.transaction().map_err(db_error)?;
         tx.execute("DELETE FROM blocks WHERE slot=?", [slot])
             .map_err(db_error)?;

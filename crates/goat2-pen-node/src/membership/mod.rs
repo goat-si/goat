@@ -49,7 +49,7 @@ mod sync;
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
-pub use account::{ACCOUNT_DELETING, AccountHooks};
+pub use account::{ACCOUNT_DELETING, AccountHooks, TakenJoin};
 pub(crate) use book::Held;
 pub use book::{EndHook, Ended, ExpiryState, InviteBook, Signals};
 pub use invite::{DEFAULT_TTL_MS, NO_RELAYS};
@@ -58,6 +58,7 @@ pub use leave::{
     ADDRS_FILE, ERR_NOT_LEAVING, finish_leave, finish_leave_or_empty, remove_node_files,
 };
 pub use lines::{MeshLink, SessionError};
+pub(crate) use node::OutgoingJoin;
 pub use node::{ERR_CONTEXT_CANCELED, JoinOutcome, MESH_SESSION_TIMEOUT, Membership};
 pub use ops::{LOCK_ON_REFUSED, OPS};
 pub use push::{MemberDialer, NO_DIALER, STALE_PUSH};

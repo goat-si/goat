@@ -133,17 +133,19 @@ enum LiveGoatCoreClientPairing {
     }
 
     /// Sanitizes device name to 1..64 non-control ASCII/UTF-8 characters matching `goat2_contracts::phone::valid_name`.
-    static func sanitizedDeviceName(_ raw: String? = nil) -> String {
+    static func sanitizedDeviceName(_ raw: String? = nil, isPad: Bool = GoatDeviceFamily.isPad) -> String {
         #if canImport(UIKit)
-        let defaultName = "iPhone"
+        let defaultName = genericDeviceName(isPad: isPad)
         #else
         let defaultName = Host.current().localizedName ?? "GOAT iOS"
         #endif
         let candidate = (raw?.isEmpty == false) ? raw! : defaultName
         let cleaned = String(String.UnicodeScalarView(candidate.unicodeScalars.filter { $0.value >= 0x20 && $0.value != 0x7F }))
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return cleaned.isEmpty ? "GOAT iPhone" : String(cleaned.prefix(64))
+        return cleaned.isEmpty ? "GOAT \(genericDeviceName(isPad: isPad))" : String(cleaned.prefix(64))
     }
+
+    static func genericDeviceName(isPad: Bool) -> String { isPad ? "iPad" : "iPhone" }
 
     private static func checkCurrent(_ isCurrent: (@Sendable () -> Bool)?) throws {
         if let isCurrent, !isCurrent() { throw CancellationError() }
@@ -166,10 +168,13 @@ enum LiveGoatCoreClientPairing {
         bridge: any NativeClientBridgeProtocol,
         store: NativePairedMachineStore,
         deviceName: String? = nil,
+        approvalKey: (any QrApprovalSigningKeyProvider)? = nil,
+        nameFor: (@Sendable (PersistedPairedMachineRecord) -> String)? = nil,
         onSasCode: (@Sendable (String) -> Void)? = nil,
         isCurrent: (@Sendable () -> Bool)? = nil,
         onHandleOpened: (@Sendable (String) -> Bool)? = nil,
         onHandleClosed: (@Sendable (String) -> Bool)? = nil,
+        onReview: (@Sendable (PersistedPairedMachineRecord) throws -> Void)? = nil,
         onCommitRecord: (@Sendable (PersistedPairedMachineRecord) -> Bool)? = nil
     ) throws -> PersistedPairedMachineRecord {
         try checkCurrent(isCurrent)
@@ -181,7 +186,14 @@ enum LiveGoatCoreClientPairing {
             localNoiseKeyB64: phoneIdentity.noiseKeyB64, relays: dialRelays, direct: qr.direct,
             service: "goat2", timeoutMs: pairPostTimeoutMs
         )
-        let opened = try runCancellable(isCurrent) { try bridge.pairOpen(request: dial) }
+        let opened: PenPairingOpenedRecord
+        do {
+            opened = try bridge.pairOpen(request: dial)
+        } catch {
+            try checkCurrent(isCurrent)
+            throw error
+        }
+        // Not `runCancellable`: it would throw for a pairing cancelled during the dial and drop the opened handle.
         if let onHandleOpened, !onHandleOpened(opened.handleID) {
             bridge.pairClose(handleID: opened.handleID)
             throw CancellationError()
@@ -203,14 +215,17 @@ enum LiveGoatCoreClientPairing {
         GoatCoreLog.info("Pen pairing opened nodeId=\(qr.nodeID) awaiting host confirmation")
 
         let appVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.0"
-        let requestBody = LiveGoatCoreClientProjections.encodeJSON(["name": sanitizedDeviceName(deviceName), "platform": "ios", "appVersion": appVersion])
+        var requestFields: [String: Any] = ["name": sanitizedDeviceName(deviceName), "platform": "ios", "appVersion": appVersion]
+        requestFields.merge(approvalKeyFields(approvalKey, noisePubB64: phoneIdentity.noisePubB64, sasB64: opened.sasB64)) { $1 }
+        let requestBody = LiveGoatCoreClientProjections.encodeJSON(requestFields)
         let postResp = try runCancellable(isCurrent) {
             pairSubmitted = true
             return try bridge.pairHttp(handleID: opened.handleID, method: "POST", path: "/api/pen/pair", bodyText: requestBody, timeoutMs: pairPostTimeoutMs)
         }
         guard (200..<300).contains(postResp.status) else {
             hostEnded = true
-            throw GoatCoreError.rpcFailure(message: "Host pairing request rejected (HTTP \(postResp.status)).")
+            GoatCoreLog.warning("Pen pairing request rejected status=\(postResp.status)")
+            throw refusal(in: postResp) ?? (postResp.status == 429 ? PairingFailureReason.tooManyRequests : .hostRejected)
         }
 
         let postObj = LiveGoatCoreClientProjections.parseJSONObject(postResp.bodyText)
@@ -226,21 +241,21 @@ enum LiveGoatCoreClientPairing {
                 if pollResp.status == 204 { continue }
                 if pollResp.status == 409 {
                     hostEnded = true
-                    let reason = (LiveGoatCoreClientProjections.parseJSONObject(pollResp.bodyText)?["reason"] as? String) ?? "declined"
-                    throw GoatCoreError.rpcFailure(message: "Pairing request was \(reason) on the host.")
+                    throw refusal(in: pollResp) ?? PenPairingHostRefusal(reason: "declined")
                 }
                 guard pollResp.status == 200 else {
-                    throw GoatCoreError.rpcFailure(message: "Pairing approval poll failed (HTTP \(pollResp.status)).")
+                    GoatCoreLog.warning("Pen pairing approval poll failed status=\(pollResp.status)")
+                    throw PairingFailureReason.hostRejected
                 }
                 let pollObj = LiveGoatCoreClientProjections.parseJSONObject(pollResp.bodyText)
                 if let env = pollObj?["environmentId"] as? String, !env.isEmpty { finalObj = pollObj; break }
                 let legacy = ((pollObj?["status"] as? String) ?? "").lowercased()
                 if ["denied", "rejected", "expired"].contains(legacy) {
-                    throw GoatCoreError.rpcFailure(message: "Pairing request was \(legacy) on the host.")
+                    throw PenPairingHostRefusal(reason: legacy)
                 }
             }
             if finalObj == nil {
-                throw GoatCoreError.rpcFailure(message: "Timed out waiting for pairing approval on the host (SAS \(opened.sasCode)).")
+                throw PairingFailureReason.notApproved
             }
         }
 
@@ -249,14 +264,34 @@ enum LiveGoatCoreClientPairing {
         let displayName = (finalObj?["label"] as? String) ?? (finalObj?["hostName"] as? String) ?? (finalObj?["machineName"] as? String) ?? "Host \(qr.nodeID.prefix(6))"
         let relays = (finalObj?["relays"] as? [String]).flatMap { $0.isEmpty ? nil : $0 } ?? qr.relays
         let direct = (finalObj?["direct"] as? [String]).flatMap { $0.isEmpty ? nil : $0 } ?? qr.direct
-        let record = PersistedPairedMachineRecord(
+        var record = PersistedPairedMachineRecord(
             environmentID: envID, nodeID: qr.nodeID, displayName: displayName,
             remoteNoisePubB64: qr.serverNoisePubB64, relays: relays, direct: direct,
             hostAddress: direct.first ?? relays.first ?? qr.nodeID, routeKindRaw: qr.inferredRouteKind.rawValue
         )
+        if let nameFor { record = record.named(nameFor(record)) }
+        try onReview?(record)
+        try checkCurrent(isCurrent)
         if let onCommitRecord, !onCommitRecord(record) { throw CancellationError() }
         pairSucceeded = true
         return record
+    }
+
+    /// The approval key and its proof for this pairing. Without a usable key both stay out, and the pairing goes on.
+    static func approvalKeyFields(_ key: (any QrApprovalSigningKeyProvider)?, noisePubB64: String, sasB64: String?) -> [String: String] {
+        guard let key, let sas = sasB64.flatMap(QrApprovalCrypto.decodeBase64URL), sas.count == 32,
+              let noise = MachineKeys.canonicalKey(noisePubB64).flatMap(QrApprovalCrypto.decodeBase64URL),
+              let signPub = try? key.publicKeyRaw32(), signPub.count == 32,
+              let proof = try? key.signTranscript(QrApprovalCrypto.phoneBindPairV1Transcript(noisePub: noise, sas: sas, signPub: signPub))
+        else { return [:] }
+        return ["signPub": QrApprovalCrypto.encodeBase64URL(signPub), "signPubProof": QrApprovalCrypto.encodeBase64URL(proof)]
+    }
+
+    /// The host's no, when the answer carries one (409 with "declined", "expired" or "full").
+    private static func refusal(in response: PenPairingHttpResponse) -> PenPairingHostRefusal? {
+        guard response.status == 409,
+              let reason = LiveGoatCoreClientProjections.parseJSONObject(response.bodyText)?["reason"] as? String else { return nil }
+        return PenPairingHostRefusal(reason: reason)
     }
 
     static func resolvedRelays(
@@ -309,6 +344,13 @@ extension LiveGoatCoreClient {
             throw GoatCoreError.rpcFailure(message: "Invalid cloud machine identity.")
         }
         _ = try bridge.phoneIdentity(fromNoiseKeyB64: phoneKey)
+        // Account data may bring routes. It never replaces the keys of a machine that a person checked.
+        let checked = machinePins.pin(nodeID: nodeID)
+        for pin in [checked, machinePins.pin(environmentID: environmentID)].compactMap({ $0 }) {
+            guard pin.nodeID == nodeID, pin.noisePubB64 == MachineKeys.canonicalKey(remoteNoisePubB64) else {
+                throw GoatCoreError.rpcFailure(message: "Refused cloud host update for a checked computer with other keys.")
+            }
+        }
 
         func isAllowedTransition(_ existing: PersistedPairedMachineRecord) -> Bool {
             guard existing.remoteNoisePubB64 == remoteNoisePubB64, existing.nodeID == nodeID else { return false }
@@ -339,7 +381,7 @@ extension LiveGoatCoreClient {
         }
 
         let (_, preservedDirect, preservedHostAddress, preservedRouteKindRaw) = try lock.withLock(validateLineageLocked)
-        let trimmedName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedName = (checked?.confirmedName ?? displayName).trimmingCharacters(in: .whitespacesAndNewlines)
         let record = PersistedPairedMachineRecord(
             environmentID: environmentID, nodeID: nodeID, displayName: trimmedName.isEmpty ? nodeID : trimmedName,
             remoteNoisePubB64: remoteNoisePubB64, relays: relays, direct: preservedDirect,
@@ -358,6 +400,7 @@ extension LiveGoatCoreClient {
             let connectionStatus: MachineConnectionStatus?
         }
 
+        let knowsSavedMachines = !hasPendingHydrationRetry
         let (rollback, evictedEnvIDs, evictedSockets) = try lock.withLock { () -> (RollbackState, [String], [String]) in
             let stale = try validateLineageLocked().staleEnvIDs
             let snapshot = RollbackState(pairedMachines: pairedMachines, machineOrder: machineOrder, activeMachineID: activeMachineID, connectionStatus: connectionStatusByEnv[environmentID])
@@ -387,6 +430,10 @@ extension LiveGoatCoreClient {
             revokedEnvIDs.remove(environmentID)
             return (snapshot, stale, closedSockets)
         }
+        let lostEarlierPairing = LiveRemovedMachines.shared.contains(client: self, environmentID: environmentID)
+        LiveRemovedMachines.shared.forget(client: self, environmentID: environmentID)
+        // Messages from an earlier pairing, as in `pairMachine`: they must be gone before the socket opens.
+        if (knowsSavedMachines && rollback.pairedMachines[environmentID] == nil) || lostEarlierPairing { discardOutbox(environmentID: environmentID) }
         do {
             try connectMachineSocket(record)
         } catch {
@@ -421,7 +468,8 @@ extension LiveGoatCoreClient {
                 guard let rec = pairedMachines[envID] else { return nil }
                 return PenPairedMachine(
                     nodeId: rec.environmentID, label: frames.hostLabel(for: envID) ?? rec.displayName,
-                    environmentId: rec.environmentID, relayCount: max(1, rec.relays.count), refused: revokedEnvIDs.contains(envID)
+                    environmentId: rec.environmentID, relayCount: max(1, rec.relays.count), refused: revokedEnvIDs.contains(envID),
+                    penNodeID: rec.nodeID, noisePubB64: rec.remoteNoisePubB64
                 )
             }
         }

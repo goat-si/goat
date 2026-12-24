@@ -1,14 +1,17 @@
 //! Board storage interface and file-format primitives.
 
+mod closing;
 mod file;
 mod handle;
 pub mod journal;
 pub mod layout;
 mod ops;
 mod ops_admin;
+mod ops_read_wait;
 pub mod records;
 pub mod snapshot;
 
+pub use closing::ClosedBoard;
 pub use file::FileBoardStore;
 pub use ops::DEFAULT_WAIT_TIMEOUT_MS;
 

@@ -1068,7 +1068,7 @@ fn print_human_report(report: &BridgeCliReport) {
 }
 
 #[cfg(windows)]
-mod windows_registry {
+pub(super) mod windows_registry {
     use std::path::Path;
     use std::ptr;
 
@@ -1131,6 +1131,39 @@ mod windows_registry {
             Ok(())
         } else {
             Err(format!("RegDeleteKeyW failed with code {rc}"))
+        }
+    }
+
+    /// Deletes `subkey` only while its default value is `manifest_path`; a key of another install stays.
+    pub fn delete_hkcu_key_naming(subkey: &str, manifest_path: &Path) -> Result<(), String> {
+        use windows_sys::Win32::System::Registry::{RRF_RT_REG_SZ, RegGetValueW};
+        let wide_subkey = to_wide(subkey);
+        let mut value = vec![0u16; 32 * 1024];
+        let mut bytes = (value.len() * 2) as u32;
+        // SAFETY: `wide_subkey` is NUL-terminated and `value` holds the `bytes` it is said to hold.
+        let rc = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                wide_subkey.as_ptr(),
+                ptr::null(),
+                RRF_RT_REG_SZ,
+                ptr::null_mut(),
+                value.as_mut_ptr().cast(),
+                &mut bytes,
+            )
+        };
+        if rc == ERROR_FILE_NOT_FOUND {
+            return Ok(());
+        }
+        if rc != ERROR_SUCCESS {
+            return Err(format!("RegGetValueW failed with code {rc}"));
+        }
+        let len = value.iter().position(|c| *c == 0).unwrap_or(value.len());
+        let named = String::from_utf16_lossy(&value[..len]);
+        if named.eq_ignore_ascii_case(&manifest_path.to_string_lossy()) {
+            delete_hkcu_key(subkey)
+        } else {
+            Ok(())
         }
     }
 }

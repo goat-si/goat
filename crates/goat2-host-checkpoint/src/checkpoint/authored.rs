@@ -7,7 +7,6 @@ use std::sync::OnceLock;
 
 use super::diff::CHECKPOINT_DIFF_MAX_OUTPUT_BYTES;
 use super::git::{Git, GitError, Overflow};
-use super::turn_start::resolve_turn_start;
 
 /// v1 `REF_MOVE_REFLOG_SUBJECT` (`:8-9`), case-insensitive: reflog subjects that only point a ref
 /// at an existing commit. Anything else counts as creating one, so an unknown subject keeps its
@@ -166,13 +165,13 @@ async fn list_commit_paths(
 }
 
 /// v1 `makeListAuthoredPaths` (`:12-186`). `None` means HEAD is unchanged or unrecorded: every
-/// changed path then belongs to the turn.
+/// changed path then belongs to the turn. `turn_start` is the range's resolved start
+/// (`resolve_turn_start`), which the caller also diffs from.
 pub async fn list_authored_paths(
     cwd: &Path,
-    from: &str,
+    turn_start: &str,
     to: &str,
 ) -> Result<Option<HashSet<String>>, GitError> {
-    let turn_start = resolve_turn_start(cwd, from, to).await;
     let heads = Git::new(
         cwd,
         [

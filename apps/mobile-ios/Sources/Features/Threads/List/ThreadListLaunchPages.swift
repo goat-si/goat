@@ -380,8 +380,9 @@ public struct ThreadLaunchGroupAutoReadTracker: Sendable, Equatable {
 
 extension ThreadsViewModel {
     public func setProjectRepositoryCatalog(_ catalog: ThreadProjectRepositoryCatalog) {
-        guard projectRepositoryCatalog != catalog else { return }
-        projectRepositoryCatalog = catalog
+        guard loadedProjectRepositoryCatalog != catalog else { return }
+        loadedProjectRepositoryCatalog = catalog
+        groupedProjectRepositoryCatalog = catalog
         cachedProjectOptions = nil
     }
 
@@ -402,7 +403,8 @@ extension ThreadsViewModel {
         do {
             let context = try await client.loadNewTaskContext()
             guard generation == projectCatalogGeneration else { return }
-            setProjectRepositoryCatalog(ThreadProjectRepositoryCatalog(projects: context.projects))
+            let roots = (client as? any ThreadListRoutingClient)?.listFacts?.repositoryRoots() ?? [:]
+            setProjectRepositoryCatalog(ThreadProjectRepositoryCatalog(projects: context.projects, repositoryRoots: roots))
         } catch {
             guard generation == projectCatalogGeneration else { return }
         }

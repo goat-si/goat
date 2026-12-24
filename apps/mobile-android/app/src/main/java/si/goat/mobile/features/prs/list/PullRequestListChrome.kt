@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import si.goat.mobile.features.prs.data.PullRequestAction
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 internal data class SavedViewNameDialogState(
     val editing: PullRequestSavedView?,
@@ -57,8 +58,9 @@ internal data class PendingRowStateAction(
 /** Expandable partial-error row (`PullRequestsScreen.tsx:62-84`). */
 @Composable
 internal fun PullRequestListErrorsBanner(messages: List<String>) {
+    val tr = appCopy()
     var expanded by remember { mutableStateOf(false) }
-    val title = "${messages.size} ${if (messages.size == 1) "error" else "errors"} loading pull requests"
+    val title = if (messages.size == 1) tr("1 error loading pull requests") else tr("${messages.size} errors loading pull requests")
     val colors = GoatTheme.colors
     val toggleVerb = stringResource(if (expanded) R.string.settings_suite_hide else R.string.settings_suite_show)
     val stateDesc = stringResource(if (expanded) R.string.settings_suite_expanded else R.string.settings_suite_collapsed)
@@ -75,7 +77,7 @@ internal fun PullRequestListErrorsBanner(messages: List<String>) {
                     .fillMaxWidth()
                     .heightIn(min = GoatTokens.MinTouchTarget)
                     .semantics(mergeDescendants = true) {
-                        contentDescription = "$title. $toggleVerb details"
+                        contentDescription = "$title. $toggleVerb"
                         stateDescription = stateDesc
                     }
                     .clickable(role = Role.Button) { expanded = !expanded }
@@ -104,7 +106,7 @@ internal fun PullRequestListErrorsBanner(messages: List<String>) {
             }
             if (expanded) {
                 Text(
-                    text = messages.joinToString("\n"),
+                    text = messages.joinToString("\n") { tr.message(it) },
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.foregroundMuted,
                     modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
@@ -122,6 +124,7 @@ internal fun PullRequestListPaginationFooter(
     hasMore: Boolean,
     onLoadMore: (retry: Boolean) -> Unit,
 ) {
+    val tr = appCopy()
     Column(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -134,18 +137,18 @@ internal fun PullRequestListPaginationFooter(
                     strokeWidth = 2.dp,
                     modifier = Modifier
                         .size(22.dp)
-                        .semantics { contentDescription = "Loading more pull requests" },
+                        .semantics { contentDescription = tr("Loading more pull requests") },
                 )
             }
             loadMoreError != null -> {
                 Text(
-                    text = loadMoreError,
+                    text = tr.message(loadMoreError),
                     style = MaterialTheme.typography.bodySmall,
                     color = GoatTheme.colors.foregroundMuted,
                 )
                 TextButton(
                     onClick = { onLoadMore(true) },
-                    modifier = Modifier.semantics { contentDescription = "Retry loading more pull requests" },
+                    modifier = Modifier.semantics { contentDescription = tr("Retry loading more pull requests") },
                 ) {
                     Text(stringResource(R.string.action_try_again), style = MaterialTheme.typography.labelLarge, color = GoatTheme.colors.foreground)
                 }
@@ -153,7 +156,7 @@ internal fun PullRequestListPaginationFooter(
             hasMore -> {
                 TextButton(
                     onClick = { onLoadMore(false) },
-                    modifier = Modifier.semantics { contentDescription = "Load more pull requests" },
+                    modifier = Modifier.semantics { contentDescription = tr("Load more pull requests") },
                 ) {
                     Text(stringResource(R.string.threads_load_more), style = MaterialTheme.typography.labelLarge, color = GoatTheme.colors.foreground)
                 }

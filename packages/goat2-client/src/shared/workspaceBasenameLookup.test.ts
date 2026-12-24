@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { pickProjectLinkMatch, pickWorkspaceLinkMatch } from "./workspaceBasenameLookup.ts";
+import { pickWorkspaceLinkMatch } from "./workspaceBasenameLookup.ts";
 
 const cwd = "C:\\work\\repo";
 const file = (path: string) => ({ kind: "file" as const, path });
@@ -15,5 +15,4 @@ it("prefers exact spelling and leaves ambiguous Windows subproject links unresol
   const entries = [file("src/Main.ts"), file("src/main.ts")];
   expect(pickWorkspaceLinkMatch("repo/src/main.ts", cwd, entries)).toBe("src/main.ts");
   expect(pickWorkspaceLinkMatch("repo/src/MAIN.ts", cwd, entries)).toBeNull();
-  expect(pickProjectLinkMatch("repo/src/MAIN.ts", [{ root: cwd, entries }])).toBeNull();
 });

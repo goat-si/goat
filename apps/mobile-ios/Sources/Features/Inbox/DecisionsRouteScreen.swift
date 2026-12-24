@@ -2,25 +2,25 @@ import SwiftUI
 
 // RN route Decisions (Stack.tsx:708-712, features/decisions/DecisionsRouteScreen.tsx): pending requests one at a time,
 // built from the Inbox port (InboxViewModel focus queue and the kind bodies in InboxRowBodies.swift).
-// Omitted because native carries no such data: the targeted handoff and origin-task routes (:75-86, :116-130), overflow
-// and remote_outdated thread rows (:165-170), per-thread load errors with Retry (:172-189), unlisted approvals (:190-194).
+// Omitted because native carries no such data: the targeted handoff and origin-task routes (:75-86, :116-130) and
+// remote_outdated thread rows (:168-170). InboxFeedGaps.swift has the unreadable threads and unlisted requests.
 
 /// RN count line (DecisionsRouteScreen.tsx:200-205).
 func decisionsCountLine(isPartial: Bool, queueCount: Int) -> String {
-    if isPartial { return "\(queueCount) loaded" }
-    return queueCount == 1 ? "1 decision waiting" : "\(queueCount) decisions waiting"
+    if isPartial { return GoatL10n.sourceText("\(queueCount) loaded") }
+    return queueCount == 1 ? GoatL10n.sourceText("1 decision waiting") : GoatL10n.sourceText("\(queueCount) decisions waiting")
 }
 
 /// RN "{environment} · {status}" (DecisionsRouteScreen.tsx:212-222).
 func decisionsStatusLine(environment: String, position: Int, total: Int) -> String {
-    "\(environment) · \(position > 0 ? "\(position) of \(total)" : "Checking decision")"
+    "\(environment) · \(position > 0 ? GoatL10n.sourceText("\(position) of \(total)") : GoatL10n.sourceText("Checking decision"))"
 }
 
 /// RN DecisionInboxRow label (DecisionInboxRow.tsx:9-15): nil hides the row.
 func decisionInboxRowLabel(waiting: Int, total: Int) -> String? {
     guard total > 0 else { return nil }
-    if waiting > 0 { return "\(waiting) decision\(waiting == 1 ? "" : "s") waiting" }
-    return "\(total) with agents"
+    if waiting > 0 { return waiting == 1 ? GoatL10n.sourceText("1 decision waiting") : GoatL10n.sourceText("\(waiting) decisions waiting") }
+    return MobileFeatureL10n.format(.inboxWithAgentsCount, locale: GoatL10n.activeLocale, total)
 }
 
 enum DecisionsRouteContent: Equatable, Sendable {
@@ -36,6 +36,7 @@ public struct DecisionsRouteScreen: View {
     @Environment(\.locale) private var locale
     @Bindable var workspace: WorkspaceViewModel
     @State private var viewModel = InboxViewModel()
+    @State private var gaps = InboxFeedGapsSummary()
     private let routes: InboxRoutes
 
     public init(workspace: WorkspaceViewModel) {
@@ -72,6 +73,13 @@ public struct DecisionsRouteScreen: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         intro
+                        if case .loaded = workspace.loadState, !gaps.isEmpty {
+                            InboxFeedGapsView(
+                                summary: gaps,
+                                onOpenThread: { routes.openThread($0.threadID, $0.machineID) },
+                                onRetry: retryGaps
+                            )
+                        }
                         stateContent(items: items)
                     }
                     .padding(.horizontal, 16)
@@ -89,13 +97,28 @@ public struct DecisionsRouteScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .onDisappear { Task { await viewModel.inboxHidden() } }
+        .onAppear(perform: refreshGaps)
+        .onChange(of: workspace.snapshot) { refreshGaps() }
+        .onReceive(NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange).receive(on: DispatchQueue.main)) { _ in refreshGaps() }
+    }
+
+    private func refreshGaps() {
+        let machines = workspace.snapshot?.machines ?? []
+        let found = (workspace.client as? any InboxFeedGapsReading)?.inboxFeedGaps(environmentIDs: machines.map(\.id)) ?? []
+        let next = InboxFeedGapsSummary(gaps: found, machines: machines, threads: workspace.threads)
+        if next != gaps { gaps = next }
+    }
+
+    private func retryGaps() {
+        (workspace.client as? any InboxFeedGapsReading)?.reloadInboxFeed(environmentIDs: workspace.machines.map(\.id))
+        Task { await workspace.refresh() }
     }
 
     @ViewBuilder
     private var intro: some View {
-        muted("Pending questions, approvals and decisions from threads.", size: 14)
+        muted(GoatL10n.sourceText("Pending questions, approvals and decisions from threads."), size: 14)
         if Self.showsHistoryButton(workspace.navigator) {
-            GoatCardActionButton("Decision inbox and history") { routes.openDecisionInbox?() }
+            GoatCardActionButton(GoatL10n.sourceText("Decision inbox and history")) { routes.openDecisionInbox?() }
         }
     }
 
@@ -104,12 +127,12 @@ public struct DecisionsRouteScreen: View {
         switch Self.content(for: workspace.loadState, items: items) {
         case .loading:
             VStack(alignment: .leading, spacing: 8) {
-                muted("Loading decisions…", size: 14)
-                GoatLoadingSkeletonView(label: "Loading decisions…", rowCount: 3)
+                muted(GoatL10n.sourceText("Loading decisions…"), size: 14)
+                GoatLoadingSkeletonView(label: GoatL10n.sourceText("Loading decisions…"), rowCount: 3)
             }
         case .failed(let message):
             VStack(alignment: .leading, spacing: 12) {
-                Text("Some decisions could not be loaded.")
+                Text(GoatL10n.sourceText("Some decisions could not be loaded."))
                     .font(.system(size: 14))
                     .foregroundStyle(palette.danger.color)
                     .accessibilityAddTraits(.isStaticText)
@@ -119,13 +142,16 @@ public struct DecisionsRouteScreen: View {
                 ) { Task { await workspace.refresh() } }
             }
         case .empty:
-            GoatEmptyStateView(
-                symbolName: "checkmark.circle",
-                title: "No pending thread requests",
-                subtitle: "Pending questions and approvals from connected environments will appear here.",
-                actionTitle: nil,
-                onAction: nil
-            )
+            // With gaps the list is not known to be empty.
+            if gaps.isEmpty {
+                GoatEmptyStateView(
+                    symbolName: "checkmark.circle",
+                    title: GoatL10n.sourceText("No pending thread requests"),
+                    subtitle: GoatL10n.sourceText("Pending questions and approvals from connected environments will appear here."),
+                    actionTitle: nil,
+                    onAction: nil
+                )
+            }
         case .queue:
             if let focus = viewModel.focusedItem(in: items) {
                 current(focus.item, position: focus.position, total: focus.total, items: items)
@@ -140,25 +166,24 @@ public struct DecisionsRouteScreen: View {
         let responding = viewModel.inFlightItemIDs.contains(item.id)
         return VStack(alignment: .leading, spacing: 16) {
             if item.isPaused {
-                muted("Checking this decision before you answer.", size: 14)
+                muted(InboxRequestCopy.checking(GoatL10n.activeLocale), size: 14)
             }
-            muted(decisionsCountLine(isPartial: false, queueCount: items.count), size: 14)
-            Text(item.threadTitle ?? item.threadID)
+            muted(decisionsCountLine(isPartial: !gaps.isEmpty, queueCount: items.count), size: 14)
+            Text(GoatThreadTitle.display(item.threadTitle))
                 .font(.system(size: 14, weight: .bold))
                 .foregroundStyle(palette.foreground.color)
             if let parent = item.parentTitle, !parent.isEmpty {
-                muted("Asked by an agent in \(parent)", size: 12)
+                muted(InboxRequestCopy.askedBy(parent, GoatL10n.activeLocale), size: 12)
             }
             muted(decisionsStatusLine(environment: inboxMachineKey(for: item, machines: machines).label, position: position, total: total), size: 12)
             if item.routedToParent {
                 muted(
-                    item.parentTitle.map { "\($0) is handling this first. You can still answer." }
-                        ?? "Its parent agent is handling this first. You can still answer.",
+                    InboxRequestCopy.handledFirst(by: item.parentTitle, GoatL10n.activeLocale),
                     size: 14
                 )
             }
             if let escalation = item.escalation {
-                muted("Handed to you by \(escalation.by): \(escalation.reason)", size: 14)
+                muted(InboxRequestCopy.handedOver(by: escalation.by, reason: escalation.reason, GoatL10n.activeLocale), size: 14)
             }
             InboxExpandedBody(
                 viewModel: viewModel,
@@ -176,8 +201,8 @@ public struct DecisionsRouteScreen: View {
                     .foregroundStyle(palette.danger.color)
             }
             HStack(spacing: 12) {
-                GoatCardActionButton("Skip", isDisabled: responding) { viewModel.advanceFocus(in: items) }
-                GoatCardActionButton("Go to thread") { openThread(item) }
+                GoatCardActionButton(GoatL10n.sourceText("Skip"), isDisabled: responding) { viewModel.advanceFocus(in: items) }
+                GoatCardActionButton(GoatL10n.sourceText("Go to thread")) { openThread(item) }
             }
             // Go to thread can stop on an ambiguous machine; say why, as the Inbox tab does.
             if let error = viewModel.actionErrorMessage {
@@ -185,7 +210,7 @@ public struct DecisionsRouteScreen: View {
                     .font(.system(size: 12))
                     .foregroundStyle(palette.danger.color)
             }
-            muted("To answer with attachments, open the thread.", size: 12)
+            muted(InboxRequestCopy.openForAttachments(GoatL10n.activeLocale), size: 12)
         }
         .id(item.id)
     }

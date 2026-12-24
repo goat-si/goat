@@ -39,7 +39,7 @@ pub struct OpCall {
     /// The request line as received, LF included.
     pub line: Vec<u8>,
     pub conn: ControlConn,
-    /// Whether the connection passed the `continue` check (always true for lane ops before Phase 4b).
+    /// Whether the connection passed the `continue` check. Informational since Phase 4b: every client is served.
     pub verified: bool,
 }
 

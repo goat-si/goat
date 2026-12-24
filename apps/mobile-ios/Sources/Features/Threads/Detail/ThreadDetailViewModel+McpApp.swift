@@ -9,7 +9,7 @@ extension ThreadDetailViewModel {
               machineID == nil || detail.summary.machineID == machineID else {
             throw ThreadMcpAppHostRefusal(message: "The conversation changed. Try again.")
         }
-        let entry = try await client.queueOutboxMessage(threadID: threadID, text: text, attachments: [])
+        let entry = try await client.queueOutboxMessage(threadID: actionThreadID, text: text, attachments: [])
         locallyQueuedOutboxEntries.append(LocallyQueuedOutboxEntry(entry: entry, queuedAfter: snapshotRequestCounter))
         outboxEntries.append(entry)
     }

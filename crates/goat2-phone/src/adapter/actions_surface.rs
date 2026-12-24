@@ -94,7 +94,14 @@ impl Goat2PhoneAdapter {
             .sidecar
             .observe_background_with_identity(target)
             .await
-            .map_err(|_| sidecar_refused(method, "foreground_app_unknown"))?;
+            .map_err(|err| match err {
+                PhoneError::PolicyDenied { code, .. }
+                    if crate::ios_diagnostics::is_ddi_not_mounted_code(&code) =>
+                {
+                    sidecar_refused(method, &code)
+                }
+                _ => sidecar_refused(method, "foreground_app_unknown"),
+            })?;
         if obs.verdict != CommandVerdict::Confirmed {
             let code = obs
                 .error_code
@@ -195,6 +202,12 @@ impl Goat2PhoneAdapter {
         if curtain_before.active {
             return sidecar_refused(method, "privacy_curtain_active");
         }
+        if target_bundle_id
+            .as_deref()
+            .is_some_and(|b| !b.trim().is_empty() && !crate::guards::is_exact_bundle_id(b))
+        {
+            return sidecar_refused(method, "invalid_argument");
+        }
         if let Some(bundle) = target_bundle_id
             .as_deref()
             .map(str::trim)
@@ -280,7 +293,7 @@ impl Goat2PhoneAdapter {
                 sidecar_error_receipt(method, &err, true)
             }
         };
-        self.latch_sidecar_pause_receipt(device_id, &receipt);
+        self.note_sidecar_pause_refusal(device_id, &receipt).await;
         receipt
     }
 
@@ -387,7 +400,7 @@ impl Goat2PhoneAdapter {
                             "action": "write",
                         })
                     };
-                    self.latch_sidecar_pause_receipt(device_id, &r);
+                    self.note_sidecar_pause_refusal(device_id, &r).await;
                     return r;
                 }
                 // Post-read TOCTOU fence: re-verify curtain epoch and live unlocked/non-sensitive
@@ -433,13 +446,13 @@ impl Goat2PhoneAdapter {
                             "action": "write",
                         }),
                     };
-                    self.latch_sidecar_pause_receipt(device_id, &r);
+                    self.note_sidecar_pause_refusal(device_id, &r).await;
                     return r;
                 }
                 sidecar_error_receipt(method, &err, false)
             }
         };
-        self.latch_sidecar_pause_receipt(device_id, &receipt);
+        self.note_sidecar_pause_refusal(device_id, &receipt).await;
         receipt
     }
 }

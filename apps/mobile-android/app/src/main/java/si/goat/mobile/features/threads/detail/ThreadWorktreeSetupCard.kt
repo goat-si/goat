@@ -33,6 +33,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
@@ -59,6 +60,11 @@ private fun formatElapsed(startMs: Long?, endMs: Long?, nowMs: Long): String? {
     val delta = ((endMs ?: nowMs) - start).coerceAtLeast(0L)
     return formatThreadWorkDuration(delta.toDouble())
 }
+
+/** What the person can do about a failed setup, for its details sheet. */
+internal class PreparationActions(val state: ThreadPreparationState, val enabled: Boolean, val onRetry: (skipSetup: Boolean) -> Unit)
+
+internal val LocalPreparationActions = compositionLocalOf<PreparationActions?> { null }
 
 /** Placeholder card while waiting for the first worktree setup snapshot (`WorktreePreparingHeader`). */
 @Composable
@@ -352,7 +358,14 @@ fun WorktreeSetupDetailsSheet(
                     )
                 }
             }
-            if (canCancel) {
+            LocalPreparationActions.current?.takeIf { snapshot.phase == WorktreeSetupPhase.FAILED }?.let { actions ->
+                ThreadPreparationActions(
+                    actions.state, actions.enabled, onRetry = { skip -> onClose(); actions.onRetry(skip) },
+                    modifier = Modifier.padding(start = 32.dp, top = 8.dp, bottom = 12.dp),
+                )
+            }
+            val offersLocal = onWorkLocally != null && (canCancel || snapshot.phase == WorktreeSetupPhase.FAILED)
+            if (canCancel || offersLocal) {
                 HorizontalDivider(
                     color = colors.border,
                     thickness = GoatTokens.BorderWidth,
@@ -363,7 +376,7 @@ fun WorktreeSetupDetailsSheet(
                     horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    GoatSecondaryButton(
+                    if (canCancel) GoatSecondaryButton(
                         text = "Cancel setup",
                         destructive = true,
                         onClick = {
@@ -371,7 +384,7 @@ fun WorktreeSetupDetailsSheet(
                             onCancel()
                         },
                     )
-                    if (onWorkLocally != null) {
+                    if (offersLocal && onWorkLocally != null) {
                         GoatSecondaryButton(
                             text = "Work locally",
                             onClick = {

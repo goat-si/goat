@@ -722,6 +722,7 @@ final class Build12RealPhoneFixesTests: XCTestCase {
               "status": "idle",
               "createdAt": "2026-12-20T08:00:00Z",
               "updatedAt": "2026-12-20T08:00:00Z",
+              "children": { "running": 0, "total": 1, "needsYou": 1, "done": 0, "failed": 0 },
               "appliedSeq": 20,
               "cardSeq": 5
             },
@@ -775,7 +776,7 @@ final class Build12RealPhoneFixesTests: XCTestCase {
         XCTAssertEqual(
             priorityRaw,
             ["thr-active-with-approval-sub"],
-            "Only the parent whose local subagent has a live approval request should lift into Priority"
+            "Only the parent whose card counts a local subagent waiting for approval should lift into Priority"
         )
         XCTAssertEqual(layout.settledCount, 1, "고트2 메인스레드 must land in the collapsed Settled shelf")
     }

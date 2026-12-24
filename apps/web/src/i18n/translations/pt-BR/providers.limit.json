@@ -1,0 +1,9 @@
+{
+  "providers.limit.noAccount": "Nenhuma outra conta disponível",
+  "providers.limit.noAccountHint": "Suas outras contas atingiram o limite, estão pausadas, desconectadas ou não têm este modelo.",
+  "providers.limit.otherProvider": "Escolher outro modelo",
+  "providers.limit.paidApi": "Continuar com a API paga",
+  "providers.limit.resetCredit": "Usar uma redefinição de limite",
+  "providers.limit.useAccount": "Usar {account} nesta conversa",
+  "providers.limit.wait": "Esperar a redefinição"
+}

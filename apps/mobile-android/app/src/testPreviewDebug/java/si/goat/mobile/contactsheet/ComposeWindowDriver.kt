@@ -22,6 +22,7 @@ import androidx.compose.ui.text.AnnotatedString
 import java.io.File
 import java.time.Duration
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowChoreographer
 
 /**
  * Drives a Compose app inside Robolectric without the Compose UI test artifacts: it finds every
@@ -31,6 +32,16 @@ import org.robolectric.Shadows.shadowOf
  */
 internal class ComposeWindowDriver(private val frameClock: BroadcastFrameClock? = null) {
     private var frameNanos = 0L
+
+    init {
+        paceFrames()
+    }
+
+    /** One frame per 16 ms. Without it an endless animation asks for the next frame at once, and idle() never returns. */
+    private fun paceFrames() {
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(FRAME_MS))
+    }
 
     fun rootViews(): List<View> {
         val globalClass = Class.forName("android.view.WindowManagerGlobal")

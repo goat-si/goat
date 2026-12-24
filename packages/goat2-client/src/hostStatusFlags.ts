@@ -46,6 +46,8 @@ export interface HostStatusFlags {
   readonly remoteBots: boolean;
   /** host_status.remoteFleetRouting: Fleet > Routing's Remote MCP Connect on another machine. */
   readonly remoteFleetRouting: boolean;
+  /** host_status.cloudAgents: this host sends cloud_agent for its own accounts and another machine's. */
+  readonly cloudAgents: boolean;
   readonly remoteThreadContextSupported: boolean | null;
   /** host_status.botModelPolicy: one-reply overrides, approved fallbacks, actualExecution; null before a status. */
   readonly botModelPolicySupported: boolean | null;
@@ -89,6 +91,12 @@ export interface HostStatusFlags {
   readonly threadFindSupported: boolean | null;
   /** host_status.conversationBranching: the host serves rewind_branch and switch_branch (< 1/2 >). */
   readonly conversationBranchingSupported: boolean | null;
+  /** host_status.remoteConversationBranching: the host forwards rewind_branch, switch_branch, checkpoint_restore and
+   * checkpoint_redo of a thread on another machine. */
+  readonly remoteConversationBranchingSupported: boolean | null;
+  /** host_status.multiAccountSettings: the host answers patch_provider_accounts, for its own accounts and for those of
+   * another machine; null before a status, false from an older host. */
+  readonly multiAccountSettingsSupported: boolean | null;
   /** host_status.pullRequestMethods: the pull request methods the host serves; empty without a status. */
   readonly pullRequestMethods: ReadonlySet<string>;
 }
@@ -131,6 +139,7 @@ export function readHostStatusFlags(status: object | null | undefined, event: Ho
     remoteArtifacts: caps?.remoteArtifacts === true,
     remoteBots: caps?.remoteBots === true,
     remoteFleetRouting: caps?.remoteFleetRouting === true,
+    cloudAgents: known("cloudAgents") === true,
     remoteThreadContextSupported: errorFalse("remoteThreadContext"),
     botModelPolicySupported: event === "status" ? hostStatusBotModelPolicy(s) : event === "error" ? false : null,
     remoteMarkReadSupported: nullable("remoteMarkRead"),
@@ -158,6 +167,8 @@ export function readHostStatusFlags(status: object | null | undefined, event: Ho
     fleetUsageSupported: known("fleetUsage"),
     threadFindSupported: known("threadFind"),
     conversationBranchingSupported: known("conversationBranching"),
+    remoteConversationBranchingSupported: nullable("remoteConversationBranching"),
+    multiAccountSettingsSupported: known("multiAccountSettings"),
     pullRequestMethods: new Set(event === "status" && Array.isArray(methods) ? methods.filter((m): m is string => typeof m === "string") : []),
   };
 }
@@ -175,7 +186,7 @@ export const HOST_STATUS_FLAG_STAGES: ReadonlyArray<ReadonlyArray<keyof HostStat
   const panels: Array<keyof HostStatusFlags> = ["workspaceFilesThreadScope", "remoteCaps", "vcsLiveStatusSupported", "remotePanelsSupported", "remotePanels"];
   const storage: Array<keyof HostStatusFlags> = ["remoteSettingsSupported", "remoteSettings", "remoteProviderSetup", "remoteStorageSupported"];
   const settings: Array<keyof HostStatusFlags> = ["remoteSkillsMcp", "remoteMcpEdit", "remoteSourceControl", "remoteComputerUse", "remoteDevices",
-    "remoteBoard", "remoteMemory", "remoteSecrets", "remoteArtifacts", "remoteBots", "remoteFleetRouting"];
+    "remoteBoard", "remoteMemory", "remoteSecrets", "remoteArtifacts", "remoteBots", "remoteFleetRouting", "cloudAgents"];
   const outbox: Array<keyof HostStatusFlags> = ["decisionFreeTextSupported", "remoteThreadContextSupported", "botModelPolicySupported"];
   const staged = new Set([...panels, ...storage, ...settings, ...outbox]);
   const rest = (Object.keys(UNKNOWN_HOST_STATUS_FLAGS) as Array<keyof HostStatusFlags>).filter((key) => !staged.has(key));

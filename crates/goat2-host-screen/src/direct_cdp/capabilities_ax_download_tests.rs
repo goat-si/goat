@@ -70,7 +70,7 @@ fn spinbutton_and_slider_preserve_exact_64bit_integer_dom_string_value() {
             "field": {"kind": "number", "filled": true, "value": exact_i64}
         }]
     });
-    let (obs, _) = finalize_observation(&raw, &ObserveLimits::default(), &[]);
+    let (obs, _) = finalize_observation(&raw, &ObserveLimits::default(), &Default::default());
     assert_eq!(obs["elements"][0]["field"]["value"], json!(exact_i64));
 }
 
@@ -263,7 +263,7 @@ async fn leak_free_oopif_detach_cleans_sessions_frame_sessions_and_frames() {
         thread_key: "thread-1".to_owned(),
         ephemeral: false,
         grants: LoopbackGrants::default(),
-        _proxy: proxy,
+        _proxy: Some(proxy),
     });
     let mut state = browser.state.lock().unwrap();
     state
@@ -323,6 +323,9 @@ async fn leak_free_oopif_detach_cleans_sessions_frame_sessions_and_frames() {
             controller: Controller::Agent,
             live: Default::default(),
             logs: Default::default(),
+            network: Default::default(),
+            routes: Default::default(),
+            downloads: Default::default(),
             uploads: Default::default(),
             popup: None,
             seen_secrets: Vec::new(),
@@ -336,6 +339,7 @@ async fn leak_free_oopif_detach_cleans_sessions_frame_sessions_and_frames() {
             emulation: None,
             world: None,
             pierced_closed_nodes: Default::default(),
+            oopif: Default::default(),
             pending_file_chooser: None,
             screenshot_scale: None,
             op_lock: Arc::new(tokio::sync::Mutex::new(())),

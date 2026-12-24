@@ -4,4 +4,8 @@ import type { WebhookSignatureEncoding } from "./WebhookSignatureEncoding.ts";
 /**
  * Wire-safe configuration for an inbound webhook endpoint (never carries signing secrets).
  */
-export type WebhookIngressConfig = { webhookId: string, signatureHeader: string, timestampHeader: string, signaturePrefix?: string, encoding: WebhookSignatureEncoding, replayWindowSecs: number, maxPayloadBytes: number, rateLimitPerMinute: number, held: boolean, };
+export type WebhookIngressConfig = { webhookId: string, signatureHeader: string, timestampHeader: string, signaturePrefix?: string, encoding: WebhookSignatureEncoding, replayWindowSecs: number, maxPayloadBytes: number, rateLimitPerMinute: number, held: boolean,
+/**
+ * Senders must also put a secret in the address (/v1/hooks/{id}/{secret}). The secret itself is never here.
+ */
+urlSecretRequired?: boolean, };

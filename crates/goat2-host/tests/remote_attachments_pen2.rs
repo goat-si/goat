@@ -793,3 +793,59 @@ async fn a_peer_without_thread_control_cannot_upload_into_the_owners_thread() {
     a.host.shutdown().await;
     b.host.shutdown().await;
 }
+
+/// ui_thread_control.branch/1: an edited message with a file, sent for a thread on another machine. The owner's log has
+/// its own upload with the same bytes, never this host's draft id.
+#[tokio::test]
+async fn a_remote_rewind_carries_its_attachments_to_the_owner() {
+    let (a, b, _dialer) = pair().await;
+    let tid = thread(&a.host).await;
+    a.host
+        .command(
+            serde_json::from_value(serde_json::json!({"type":"send_input","reqId":"first","clientRequestId":"first","threadId":tid,"text":"first","mode":"followup"}))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let start = std::time::Instant::now();
+    let run = loop {
+        let fold = a.host.store().fold(&tid).unwrap();
+        let started = a
+            .host
+            .store()
+            .read_after(&tid, 0)
+            .unwrap()
+            .into_iter()
+            .find_map(|line| match line.event {
+                LogEvent::RunStarted(run) => Some(run.run_id),
+                _ => None,
+            });
+        if let (Some(run), None) = (started, fold.active_run_id) {
+            break run;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the first run ends"
+        );
+        // discipline-allow: test-fixed-sleep one step of a poll bounded to 10 s by the assert above
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    let shot = draft(&b.host, "up-img", image(PNG), PNG).await;
+    let rewind: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type":"rewind_branch","reqId":"rw","clientRequestId":"rw","threadId":tid,"targetRunId":run,
+        "newText":"see attached (edited)","attachments":[shot],"machine":machine("peer-a")
+    }))
+    .unwrap();
+    let done = b.host.command(rewind.clone()).await.unwrap();
+    assert!(done.branch_switched.unwrap().switched);
+    let sent = inputs(&a, &tid);
+    assert_eq!(sent.len(), 1);
+    assert_ne!(sent[0].1[0].id, shot.id, "the owner names its own upload");
+    assert_eq!(blob_bytes(&a, &tid, &sent[0].1[0]), PNG);
+    // The same request again: one message, one upload.
+    b.host.command(rewind).await.unwrap();
+    assert_eq!(inputs(&a, &tid).len(), 1);
+    assert_eq!(owner_uploads(&a, &tid), 1);
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}

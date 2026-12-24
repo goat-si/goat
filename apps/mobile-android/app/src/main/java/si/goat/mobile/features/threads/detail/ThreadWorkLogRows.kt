@@ -14,24 +14,31 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material3.Icon
+import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import si.goat.mobile.R
+import si.goat.mobile.core.rpc.FeedRowFactsStore
+import si.goat.mobile.designsystem.components.rememberGoatHaptics
+import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.threads.ProviderNativeReadOnlyBadge
 import si.goat.mobile.features.threads.ThreadFeedActivity
 import si.goat.mobile.features.threads.ThreadFeedItemKind
+import si.goat.mobile.features.threads.ThreadFeedLifecycle
 import si.goat.mobile.features.threads.ThreadFeedLineCounts
 import si.goat.mobile.features.threads.ThreadFeedSubagent
 import si.goat.mobile.features.threads.ThreadFeedSubagentStatus
@@ -109,7 +116,9 @@ internal fun ThreadWorkGroupHeader(
 /**
  * One work item row (RN `thread-work-log.tsx:1260-1440`): glyph (40% danger tint when the call failed, warning ink for
  * a usage limit), one-line label, "Copied", line counts, and a chevron only when it has details. Tap expands with a
- * haptic, or opens the child agent thread a notification names; long-press copies.
+ * haptic, or opens the child agent thread a notification names; long-press copies. A running browser, desktop or phone
+ * step opens its live screen instead, and a running command shows its newest output lines (iOS
+ * ThreadRunningToolRowView.swift).
  */
 @Composable
 internal fun ThreadWorkActivityRow(
@@ -131,38 +140,69 @@ internal fun ThreadWorkActivityRow(
         failed -> colors.danger.copy(alpha = 0.4f)
         else -> colors.foregroundTertiary
     }
-    val label = if (live && !expanded) activity.liveLabel ?: activity.label else activity.label
+    val running = activity.lifecycle == ThreadFeedLifecycle.IN_PROGRESS
+    val isCommand = activity.kind == ThreadFeedItemKind.COMMAND_EXECUTION
+    val tool = if (activity.kind == ThreadFeedItemKind.DYNAMIC_TOOL) rememberToolDetail(activity.resolvedTurnItemId) else null
+    val screenRun = tool?.screenRun
+    val openLiveView = if (running && screenRun != null) screenStepLiveView(screenRun) else null
+    val factsRevision by FeedRowFactsStore.revisionFlow.collectAsStateWithLifecycle()
+    val facts = remember(activity.id, factsRevision) { FeedRowFactsStore.of(activity.resolvedTurnItemId) }
+    val hostLabel = facts?.toolLabel ?: if (live && !expanded) activity.liveLabel ?: activity.label else activity.label
+    val label = if (screenRun != null) screenStepLabel(screenRun, hostLabel) else hostLabel
+    val innerCalls = facts?.innerCalls
+    val planSteps = facts?.planSteps.orEmpty()
+    val canExpand = (activity.canExpand || innerCalls != null) && openLiveView == null
+    val haptics = rememberGoatHaptics()
+    val runningState = stringResource(R.string.b22_tools_step_running)
     Column(Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = ThreadWorkLogMetrics.RowMinHeight)
-                .workLogPressable(onTap = onTap, onLongPress = onLongPress)
+                .heightIn(min = if (openLiveView == null) ThreadWorkLogMetrics.RowMinHeight else GoatTokens.MinTouchTarget)
+                .workLogPressable(
+                    onTap = if (openLiveView == null) onTap else ({ haptics.selection(); openLiveView() }),
+                    onLongPress = onLongPress,
+                    tapLabel = if (openLiveView == null) null else stringResource(R.string.b22_tools_open_live_view),
+                )
                 .semantics {
                     contentDescription = if (failed) "$label, tool call failed" else label
-                    if (activity.canExpand) stateDescription = if (expanded) "Expanded" else "Collapsed"
+                    if (openLiveView != null) stateDescription = runningState else if (canExpand) stateDescription = if (expanded) "Expanded" else "Collapsed"
                 },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(1.dp),
         ) {
-            ThreadWorkLabelLine(
-                glyph = glyph,
-                glyphColor = glyphColor,
-                label = label,
-                labelColor = if (activity.isUsageLimit) colors.warning else colors.foregroundMuted,
-                live = live && !expanded,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            Box(Modifier.weight(1f))
+            Box(Modifier.weight(1f)) {
+                ThreadWorkLabelLine(
+                    glyph = glyph,
+                    glyphColor = glyphColor,
+                    label = label,
+                    labelColor = if (activity.isUsageLimit) colors.warning else colors.foregroundMuted,
+                    live = live && !expanded,
+                    icon = screenRun?.let { run -> { WorkLogSurfaceIcon(run, glyph, glyphColor, failed) } },
+                )
+            }
             if (copied) ThreadCopiedNote()
+            if (openLiveView != null && !copied) {
+                Text(
+                    text = stringResource(R.string.b22_tools_view_live),
+                    style = ThreadWorkLogMetrics.NoteStyle.copy(fontWeight = FontWeight.Medium),
+                    color = colors.foreground,
+                    maxLines = 1,
+                    modifier = Modifier.padding(start = 6.dp),
+                )
+            }
             activity.lineCounts?.let { counts -> Box(Modifier.padding(end = 4.dp)) { ThreadLineCounts(counts) } }
+            if (!running && openLiveView == null) ThreadItemDuration(activity.resolvedTurnItemId)
             Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
-                if (activity.canExpand) {
+                if (openLiveView != null) {
+                    ThreadDisclosureChevron(expanded = false, pointsRight = true, size = 11.dp, color = colors.foregroundTertiary)
+                } else if (canExpand) {
                     ThreadDisclosureChevron(expanded, pointsRight = false, size = 11.dp, color = colors.foregroundTertiary)
                 }
             }
         }
-        if (expanded && activity.canExpand) {
+        if (running && isCommand && !expanded) activity.detail?.let { ThreadLiveOutputPreview(it) }
+        if (expanded && canExpand) {
             val isInlineDiffRow = activity.kind == ThreadFeedItemKind.FILE_CHANGE &&
                 !failed &&
                 (inlineDiffState != null || !activity.inlineDiff.isNullOrBlank() || activity.patchOmitted)
@@ -179,12 +219,25 @@ internal fun ThreadWorkActivityRow(
                     onCopy = onCopyDiff,
                     onRetry = onRetryInlineDiff,
                 )
+            } else if (planSteps.isNotEmpty()) {
+                ThreadPlanSteps(planSteps)
             } else {
+                if (innerCalls != null) ThreadInnerCalls(innerCalls)
                 ThreadWorkRowDetails(
                     callText = activity.callText,
-                    detail = activity.inlineDiff ?: activity.detail,
+                    detail = activity.inlineDiff ?: activity.detail.takeUnless { isCommand },
+                    isProse = activity.kind == ThreadFeedItemKind.REASONING,
                     answer = activity.questionAnswer,
+                    commandOutput = activity.detail.takeIf { isCommand },
+                    running = running,
+                    exitCode = activity.exitCode.takeIf { isCommand && !running },
                 )
+                if (tool?.viewsImage == true && !running && !failed) {
+                    Box(Modifier.padding(start = ThreadWorkLogMetrics.DetailIndent, end = 4.dp, bottom = 6.dp)) {
+                        // Attachments are drawn below the row with the call's other output.
+                        ThreadItemImages(activity.resolvedTurnItemId, tool, tool.namedImagePath, drawAttachments = false)
+                    }
+                }
             }
         }
     }
@@ -225,7 +278,7 @@ internal fun ThreadWorkErrorRow(
             )
             if (copied) ThreadCopiedNote()
             if (timeLabel != null) {
-                Text(timeLabel, style = TextStyle(fontSize = 12.sp), color = colors.foregroundTertiary)
+                Text(timeLabel, style = ThreadWorkLogMetrics.NoteStyle, color = colors.foregroundTertiary)
             }
         }
         if (!message.isNullOrBlank()) {
@@ -250,6 +303,7 @@ internal fun ThreadSubagentGroup(
     expanded: Boolean,
     onToggle: () -> Unit,
     onOpenChild: ((String) -> Unit)?,
+    onOpenWork: ((ThreadFeedSubagent) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val shape = RoundedCornerShape(12.dp)
@@ -276,19 +330,19 @@ internal fun ThreadSubagentGroup(
                         style = ThreadWorkLogMetrics.LabelStyle.copy(fontWeight = FontWeight.Medium),
                         color = colors.foreground,
                     )
-                    Text(statusSummary, style = TextStyle(fontSize = 11.sp), color = colors.foregroundMuted)
+                    Text(statusSummary, style = ThreadWorkLogMetrics.NoteStyle, color = colors.foregroundMuted)
                 }
                 ThreadDisclosureChevron(expanded, pointsRight = false, size = 10.dp, color = colors.foregroundTertiary)
             }
         }
         if (subagents.size == 1 || expanded) {
-            subagents.forEach { agent -> ThreadSubagentRow(agent, onOpenChild) }
+            subagents.forEach { agent -> ThreadSubagentRow(agent, onOpenChild, onOpenWork) }
         }
     }
 }
 
 @Composable
-private fun ThreadSubagentRow(agent: ThreadFeedSubagent, onOpenChild: ((String) -> Unit)?) {
+private fun ThreadSubagentRow(agent: ThreadFeedSubagent, onOpenChild: ((String) -> Unit)?, onOpenWork: ((ThreadFeedSubagent) -> Unit)?) {
     val colors = GoatTheme.colors
     val dot: Color = when (agent.status) {
         ThreadFeedSubagentStatus.FAILED -> colors.danger
@@ -296,10 +350,16 @@ private fun ThreadSubagentRow(agent: ThreadFeedSubagent, onOpenChild: ((String) 
         else -> if (agent.status.isActive) colors.attention else colors.foregroundTertiary
     }
     val openableChild = agent.childThreadId?.takeIf { it.isNotBlank() && onOpenChild != null }
+    // A provider's own subagent has no thread. Its recorded steps open instead.
+    val onOpen: (() -> Unit)? = when {
+        openableChild != null -> ({ onOpenChild?.invoke(openableChild) })
+        onOpenWork != null && agent.hasOwnTranscript() -> ({ onOpenWork(agent) })
+        else -> null
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .workLogPressable(onTap = openableChild?.let { id -> { onOpenChild?.invoke(id) } }, onLongPress = null)
+            .workLogPressable(onTap = onOpen, onLongPress = null, tapLabel = if (onOpen != null) stringResource(R.string.b24f_subagent_open) else null)
             .padding(12.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -323,10 +383,10 @@ private fun ThreadSubagentRow(agent: ThreadFeedSubagent, onOpenChild: ((String) 
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    Text("·", style = TextStyle(fontSize = 12.sp), color = colors.foregroundMuted)
-                    Text(agent.statusLabel, style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium), color = dot)
+                    Text("·", style = ThreadWorkLogMetrics.NoteStyle, color = colors.foregroundMuted)
+                    Text(agent.statusLabel, style = ThreadWorkLogMetrics.NoteStyle.copy(fontWeight = FontWeight.Medium), color = dot)
                 }
-                if (openableChild != null) {
+                if (onOpen != null) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                         contentDescription = null,
@@ -349,15 +409,15 @@ private fun ThreadSubagentRow(agent: ThreadFeedSubagent, onOpenChild: ((String) 
                                 tint = colors.foregroundTertiary,
                                 modifier = Modifier.size(12.dp),
                             )
-                            Text(agent.remoteHost, style = TextStyle(fontSize = 12.sp, lineHeight = 17.sp), color = colors.foregroundTertiary, maxLines = 1)
+                            Text(agent.remoteHost, style = ThreadWorkLogMetrics.ProseNoteStyle, color = colors.foregroundTertiary, maxLines = 1)
                         }
                     }
                 }
             }
-            agent.modelLabel?.let { Text(it, style = TextStyle(fontSize = 12.sp), color = colors.foregroundMuted, maxLines = 1) }
+            agent.modelLabel?.let { Text(it, style = ThreadWorkLogMetrics.NoteStyle, color = colors.foregroundMuted, maxLines = 1) }
             agent.detail?.let {
                 val tone = if (agent.status == ThreadFeedSubagentStatus.FAILED) colors.danger else colors.foregroundMuted
-                Text(it, style = TextStyle(fontSize = 12.sp), color = tone)
+                Text(it, style = ThreadWorkLogMetrics.NoteStyle, color = tone)
             }
         }
     }

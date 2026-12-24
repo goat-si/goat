@@ -1,0 +1,317 @@
+{
+  "protocol": "goat2-android-bridge/v1",
+  "cases": [
+    {
+      "name": "health",
+      "request": {
+        "id": "r1",
+        "op": "health",
+        "params": {}
+      },
+      "resultKeys": [
+        "protocol",
+        "deviceId",
+        "model",
+        "osVersion",
+        "sdkInt",
+        "appVersion",
+        "paused",
+        "revoked",
+        "locked",
+        "accessibilityEnabled",
+        "notificationAccessEnabled",
+        "batteryExempt",
+        "secureWindow",
+        "penConnected"
+      ],
+      "optionalKeys": [
+        "activePackage"
+      ]
+    },
+    {
+      "name": "observe",
+      "request": {
+        "id": "r2",
+        "op": "observe",
+        "params": {}
+      },
+      "resultKeys": [
+        "snapshotId",
+        "packageName",
+        "width",
+        "height",
+        "orientation",
+        "locked",
+        "secureScreen",
+        "nodes"
+      ],
+      "optionalKeys": [
+        "activityName",
+        "protectedTextHashes"
+      ],
+      "nodeKeys": [
+        "ref",
+        "role",
+        "bounds",
+        "enabled",
+        "clickable",
+        "editable",
+        "scrollable",
+        "focused",
+        "passwordField",
+        "iconOnly"
+      ],
+      "optionalNodeKeys": [
+        "text",
+        "contentDesc"
+      ],
+      "boundsKeys": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ]
+    },
+    {
+      "name": "screenshot",
+      "request": {
+        "id": "r3",
+        "op": "screenshot",
+        "params": {}
+      },
+      "resultKeys": [
+        "secureScreen",
+        "mimeType",
+        "width",
+        "height",
+        "dataBase64"
+      ],
+      "optionalKeys": []
+    },
+    {
+      "name": "tap at a point",
+      "request": {
+        "id": "r4",
+        "op": "tap",
+        "params": {
+          "x": 100,
+          "y": 200
+        }
+      },
+      "result": {
+        "pausedCheckPassed": true
+      }
+    },
+    {
+      "name": "tap an element",
+      "request": {
+        "id": "r5",
+        "op": "tap",
+        "params": {
+          "ref": "@e1"
+        }
+      },
+      "result": {
+        "pausedCheckPassed": true
+      }
+    },
+    {
+      "name": "swipe",
+      "request": {
+        "id": "r6",
+        "op": "swipe",
+        "params": {
+          "x1": 500,
+          "y1": 1200,
+          "x2": 500,
+          "y2": 900,
+          "durationMs": 300
+        }
+      },
+      "result": {}
+    },
+    {
+      "name": "type",
+      "request": {
+        "id": "r7",
+        "op": "type",
+        "params": {
+          "text": "hello",
+          "ref": "@e2",
+          "submit": true,
+          "vaultSecret": false
+        }
+      },
+      "result": {
+        "submitted": true,
+        "method": "ime_commit"
+      }
+    },
+    {
+      "name": "press",
+      "request": {
+        "id": "r8",
+        "op": "press",
+        "params": {
+          "key": "back"
+        }
+      },
+      "result": {}
+    },
+    {
+      "name": "open_app",
+      "request": {
+        "id": "r9",
+        "op": "open_app",
+        "params": {
+          "packageName": "com.example.notes"
+        }
+      },
+      "result": {
+        "activePackage": "com.example.notes"
+      }
+    },
+    {
+      "name": "notifications_list",
+      "request": {
+        "id": "r10",
+        "op": "notifications_list",
+        "params": {}
+      },
+      "resultKeys": [
+        "notifications"
+      ],
+      "optionalKeys": [],
+      "notificationKeys": [
+        "key",
+        "identityHash",
+        "packageName",
+        "canReply",
+        "postedAtMs"
+      ],
+      "optionalNotificationKeys": [
+        "title",
+        "text",
+        "conversationTitle"
+      ]
+    },
+    {
+      "name": "notification_reply",
+      "request": {
+        "id": "r11",
+        "op": "notification_reply",
+        "operationId": "op-1",
+        "params": {
+          "key": "k1",
+          "identityHash": "00112233aabbccdd",
+          "text": "On my way",
+          "operationId": "op-1"
+        }
+      },
+      "result": {
+        "status": "sent",
+        "ack": "updated"
+      }
+    },
+    {
+      "name": "notification_reply again",
+      "request": {
+        "id": "r12",
+        "op": "notification_reply",
+        "operationId": "op-1",
+        "params": {
+          "key": "k1",
+          "identityHash": "00112233aabbccdd",
+          "text": "On my way",
+          "operationId": "op-1"
+        }
+      },
+      "result": {
+        "status": "duplicate_suppressed",
+        "ack": "updated"
+      }
+    },
+    {
+      "name": "control_state pause",
+      "request": {
+        "id": "r13",
+        "op": "control_state",
+        "params": {
+          "action": "pause"
+        }
+      },
+      "result": {
+        "paused": true,
+        "revoked": false
+      }
+    },
+    {
+      "name": "observe while paused",
+      "request": {
+        "id": "r14",
+        "op": "observe",
+        "params": {}
+      },
+      "error": {
+        "code": "paused",
+        "retryable": false
+      }
+    },
+    {
+      "name": "control_state resume",
+      "request": {
+        "id": "r15",
+        "op": "control_state",
+        "params": {
+          "action": "resume"
+        }
+      },
+      "result": {
+        "paused": false,
+        "revoked": false
+      }
+    },
+    {
+      "name": "control_state revoke_all",
+      "request": {
+        "id": "r16",
+        "op": "control_state",
+        "params": {
+          "action": "revoke_all"
+        }
+      },
+      "result": {
+        "paused": false,
+        "revoked": true
+      }
+    },
+    {
+      "name": "tap after revoke",
+      "request": {
+        "id": "r17",
+        "op": "tap",
+        "params": {
+          "x": 1,
+          "y": 1
+        }
+      },
+      "error": {
+        "code": "revoked",
+        "retryable": false
+      }
+    }
+  ],
+  "secureScreenshotResult": {
+    "secureScreen": true,
+    "mimeType": "image/jpeg",
+    "width": 1080,
+    "height": 2400
+  },
+  "limits": {
+    "maxFrameBytes": 8388608,
+    "maxRequestChars": 262144,
+    "maxScreenshotBytes": 4194304,
+    "maxSwipeMs": 3000,
+    "maxWaitingRequests": 32
+  }
+}

@@ -38,6 +38,18 @@ impl ControlNode {
         self.auto_change(None, false).await
     }
 
+    /// [`Self::auto_resume_voters`] for a caller that asks every few seconds: with nothing pending
+    /// in this node's own applied view there is nothing to resume, and the leadership check (a
+    /// heartbeat to every member) is skipped. When that view cannot tell, it is not.
+    pub async fn auto_resume_pending_voters(
+        &self,
+    ) -> Result<Option<BTreeMap<String, String>>, ProposeError> {
+        if matches!(self.auto_pending_voters().await, Ok(false)) {
+            return Ok(None);
+        }
+        self.auto_resume_voters().await
+    }
+
     /// Returns `(demoted_machines, promoted_machines)` for any pending non-replacement voter
     /// transition so callers can idempotently reconcile `VOTER_STANDBY_KEY` before committing the
     /// uniform membership (including during `auto_resume_voters` crash recovery).
@@ -64,9 +76,13 @@ impl ControlNode {
     /// Returns true if an automatic or explicit voter membership transition is currently pending
     /// (including an un-cancelled stale pre-joint explicit intent awaiting durable cancellation).
     pub async fn auto_has_pending_voters(&self) -> bool {
-        self.auto_view()
-            .await
-            .is_ok_and(|v| v.pending.is_some() || v.stale_explicit_intent)
+        self.auto_pending_voters().await.unwrap_or(false)
+    }
+
+    /// [`Self::auto_has_pending_voters`], or why this node cannot tell.
+    async fn auto_pending_voters(&self) -> Result<bool, ProposeError> {
+        let view = self.auto_view().await?;
+        Ok(view.pending.is_some() || view.stale_explicit_intent)
     }
 
     async fn auto_change(

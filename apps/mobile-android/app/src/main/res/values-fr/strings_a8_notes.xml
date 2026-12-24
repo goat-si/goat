@@ -120,23 +120,22 @@
     <string name="a8_notes_toolbar_show_markdown">Afficher le Markdown</string>
     <string name="a8_notes_toolbar_hide_keyboard">Masquer le clavier</string>
     <string name="a8_notes_open_thread">Ouvrir le fil</string>
-    <!-- Copy RN does not wrap in gt(); stays English in every locale. -->
     <!-- RN untranslated (NotesRouteScreen.tsx placeholder (not wrapped in gt())) -->
     <string name="a8_notes_path_placeholder">folder/note.md</string>
     <!-- RN untranslated (note-editor-support.ts:13) -->
-    <string name="a8_notes_editor_source_cr">This note uses carriage-return line breaks, so it opens as markdown source.</string>
+    <string name="a8_notes_editor_source_cr">Cette note utilise des retours chariot comme sauts de ligne, elle s\'ouvre donc en source Markdown.</string>
     <!-- RN untranslated (note-editor-support.ts:19) -->
-    <string name="a8_notes_editor_source_mixed">This note mixes Windows and Unix line breaks, so it opens as markdown source.</string>
+    <string name="a8_notes_editor_source_mixed">Cette note mélange des sauts de ligne Windows et Unix, elle s\'ouvre donc en source Markdown.</string>
     <!-- RN untranslated (rpc/delivery.ts:10) -->
-    <string name="a8_notes_err_could_not_load">Notes could not be loaded. Try again when connected.</string>
+    <string name="a8_notes_err_could_not_load">Impossible de charger les notes. Réessayez une fois la connexion établie.</string>
     <!-- RN untranslated (outbox-controller.ts:198) -->
-    <string name="a8_notes_err_could_not_sync">Note could not sync.</string>
+    <string name="a8_notes_err_could_not_sync">Impossible de synchroniser la note.</string>
     <!-- RN untranslated (useNoteFiles.ts:132) -->
-    <string name="a8_notes_err_could_not_open_file">Could not open file</string>
+    <string name="a8_notes_err_could_not_open_file">Impossible d\'ouvrir le fichier</string>
     <!-- RN untranslated (Android multiline editor placeholder (not in RN en.json)) -->
-    <string name="a8_notes_editor_placeholder">Write markdown…</string>
+    <string name="a8_notes_editor_placeholder">Écrivez en Markdown…</string>
     <!-- RN untranslated (Android TalkBack checkbox label (not in RN en.json)) -->
-    <string name="a8_notes_checkbox_checked">Checked: %1$s</string>
+    <string name="a8_notes_checkbox_checked">Cochée : %1$s</string>
     <!-- RN untranslated (Android TalkBack checkbox label (not in RN en.json)) -->
-    <string name="a8_notes_checkbox_unchecked">Unchecked: %1$s</string>
+    <string name="a8_notes_checkbox_unchecked">Non cochée : %1$s</string>
 </resources>

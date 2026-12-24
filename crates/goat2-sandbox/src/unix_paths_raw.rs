@@ -346,3 +346,39 @@ pub(crate) fn validate_resolved_write_os_path(
     }
     validate_unix_write_os_path("write_paths", resolved, resolved, extra_homes)
 }
+
+/// [canonicalize_unix_os_path] for plans made on Windows, where paths are Unicode.
+#[cfg(not(unix))]
+pub(crate) fn canonicalize_unix_os_path(
+    field: &'static str,
+    normalized: &std::path::Path,
+) -> Result<std::path::PathBuf, crate::error::SandboxError> {
+    let raw = unicode(field, normalized)?;
+    crate::unix_paths::canonicalize_unix_path(field, raw, raw).map(std::path::PathBuf::from)
+}
+
+/// [validate_unix_write_os_path] for plans made on Windows, where paths are Unicode.
+#[cfg(not(unix))]
+pub(crate) fn validate_unix_write_os_path(
+    field: &'static str,
+    normalized: &std::path::Path,
+    canonical: &std::path::Path,
+    _extra_homes: &[String],
+) -> Result<(), crate::error::SandboxError> {
+    let norm = unicode(field, normalized)?;
+    crate::unix_paths::validate_unix_write_path(field, norm, norm, unicode(field, canonical)?)
+}
+
+#[cfg(not(unix))]
+fn unicode<'a>(
+    field: &'static str,
+    path: &'a std::path::Path,
+) -> Result<&'a str, crate::error::SandboxError> {
+    std::str::from_utf8(path.as_os_str().as_encoded_bytes()).map_err(|_| {
+        crate::error::SandboxError::InvalidPath {
+            field,
+            path: path.to_string_lossy().into_owned(),
+            reason: "path must be valid Unicode",
+        }
+    })
+}

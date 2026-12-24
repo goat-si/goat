@@ -55,7 +55,15 @@ pub struct BoundWindow {
     pub pages: Option<DesktopPages>,
     pub rows: Option<Vec<DesktopRow>>,
     pub full_rows: Option<Vec<DesktopRow>>,
+    /// The last whole tree returned to the cell, which a later diff read is compared with.
+    pub shown_tree: Option<super::observe::host_diff::ShownTree>,
     pub last_tree: Option<KeptTree>,
+    /// The rows of the last whole read, which a delta read is compared with.
+    pub delta_base: Option<super::observe::delta::DeltaBase>,
+    /// The helper's notification count at the last whole read, while nothing has retired it.
+    pub ax_revision: Option<String>,
+    /// ObserveCall::person_inputs at the last tree read.
+    pub read_person_inputs: Option<u64>,
     pub within_pages: Option<(String, HashSet<String>)>,
     pub bound_windows: Option<Vec<WindowEntry>>,
     pub bound_in_cell_id: Option<String>,
@@ -65,6 +73,9 @@ pub struct BoundWindow {
     pub full_observation_id: Option<String>,
     pub structural_diff: bool,
     pub last_read_cut: bool,
+    /// Whether the kept rows are from an earlier read and only their tokens are current. Their texts and
+    /// places then prove nothing about which control a token means.
+    pub rows_carried: bool,
     pub points_stale: Option<PointsStale>,
     pub needs_settle_before_capture: bool,
     pub input_driven_at: Option<i64>,
@@ -77,7 +88,12 @@ pub struct BoundWindow {
     /// frozen post-input screenshot and a later screenshot without fresh input does not repeat it.
     pub pending_paint_freeze_check: bool,
     pub frames: Option<ElementFrames>,
+    /// An input went to this process since frames were read, so anything may sit elsewhere now.
+    pub frames_outdated: bool,
     pub elements_by_token: Option<HashMap<String, GuardElement>>,
+    /// The last read did not list the window: the driver filtered it, or it was a picture without a
+    /// tree. elements_by_token then says nothing about what else is there.
+    pub read_partial: bool,
     /// Set when the previous input on this window clicked a table cell (v1: number | string).
     pub last_clicked_table_cell: Option<Value>,
     pub sheet_trigger: Option<super::windows::SharedSheetTrigger>,
@@ -85,12 +101,21 @@ pub struct BoundWindow {
     pub frames_basis: Option<Rect>,
     pub screenshots: HashMap<String, ScreenshotBasis>,
     pub latest_screenshot: Option<ScreenshotBasis>,
+    /// The last picture was a cached zoom: a point must name another one.
+    pub latest_not_clickable: bool,
     pub window_bounds: Option<Rect>,
     /// True once a tree read on this window observed an `AXWebArea` (Chromium/Electron), used to
     /// surface background paint-freeze hints when screenshots stay identical while occluded.
     pub has_ax_web_area: bool,
-    /// Hash of the latest captured screenshot bytes on this window (for paint-freeze detection).
-    pub last_screenshot_hash: Option<u64>,
+    /// The last picture of this window handed to the cell: the fingerprint of its redacted bytes
+    /// and its imageRef. Made only after the privacy verdict and redaction, kept in memory only,
+    /// never logged, and forgotten on a refusal and when the run ends ([Self::forget_last_screenshot]).
+    pub last_screenshot_hash: Option<(u64, String)>,
+    /// How that picture was cut and sized. None when its pixels could not be read, and then
+    /// skipUnchanged never matches it.
+    pub last_screenshot_plan: Option<super::shot_delivery::ShotPlan>,
+    /// The run that took that picture, whose end forgets it, and when.
+    pub last_screenshot_by: Option<(String, std::time::Instant)>,
     /// Cached live macOS AX menubar shortcuts queried for this bound app, used synchronously by
     /// `prepare_desktop_input` alongside the static destructive shortcut floor.
     pub menubar_shortcuts: Option<super::menubar_shortcuts::MenubarShortcutCache>,
@@ -123,7 +148,11 @@ impl BoundWindow {
             pages: None,
             rows: None,
             full_rows: None,
+            shown_tree: None,
             last_tree: None,
+            delta_base: None,
+            ax_revision: None,
+            read_person_inputs: None,
             within_pages: None,
             bound_windows: None,
             bound_in_cell_id: None,
@@ -133,12 +162,15 @@ impl BoundWindow {
             full_observation_id: None,
             structural_diff: false,
             last_read_cut: false,
+            rows_carried: false,
             points_stale: None,
             needs_settle_before_capture: false,
             input_driven_at: None,
             last_input_at: None,
             pending_paint_freeze_check: false,
             frames: None,
+            frames_outdated: false,
+            read_partial: false,
             elements_by_token: None,
             last_clicked_table_cell: None,
             sheet_trigger: None,
@@ -146,9 +178,12 @@ impl BoundWindow {
             frames_basis: None,
             screenshots: HashMap::new(),
             latest_screenshot: None,
+            latest_not_clickable: false,
             window_bounds: None,
             has_ax_web_area: false,
             last_screenshot_hash: None,
+            last_screenshot_plan: None,
+            last_screenshot_by: None,
             menubar_shortcuts: None,
         }
     }
@@ -164,6 +199,13 @@ impl BoundWindow {
         self.window_id == 0
     }
 
+    /// Forgets the last delivered picture, so no later screenshot is compared with it.
+    pub fn forget_last_screenshot(&mut self) {
+        self.last_screenshot_hash = None;
+        self.last_screenshot_plan = None;
+        self.last_screenshot_by = None;
+    }
+
     /// Updates this bound window's `strict_input_guards` policy (`Some(true)` = strict, else relaxed).
     pub fn set_strict_input_guards(&mut self, strict: Option<bool>) {
         self.strict_input_guards = strict;
@@ -172,6 +214,33 @@ impl BoundWindow {
     /// Whether strict input guards (paste, chat send, table-cell edit) are active on this window.
     pub fn strict_input_guards_enabled(&self) -> bool {
         self.strict_input_guards == Some(true)
+    }
+
+    /// Keeps what was read of the window usable after the driver gave its elements new tokens.
+    pub fn carry_tokens(&mut self, carried: &HashMap<String, String>) {
+        self.rows_carried = true;
+        for row in [&mut self.rows, &mut self.full_rows]
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            if let Some(now) = carried.get(&row.driver_token) {
+                row.driver_token.clone_from(now);
+            }
+        }
+        let renamed = |token: String| carried.get(&token).cloned().unwrap_or(token);
+        self.elements_by_token = self.elements_by_token.take().map(|all| {
+            all.into_iter()
+                .map(|(token, e)| (renamed(token), e))
+                .collect()
+        });
+        self.frames = self.frames.take().map(|all| {
+            let mut moved = ElementFrames::default();
+            for (token, placed) in all.iter() {
+                moved.insert(renamed(token.to_owned()), *placed);
+            }
+            moved
+        });
     }
 
     /// Applies the host's strict-input-guards setting before planning an input (`DF-411`).

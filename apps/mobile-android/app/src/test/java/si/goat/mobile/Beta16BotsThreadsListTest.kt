@@ -34,7 +34,7 @@ import si.goat.mobile.core.transport.InMemoryFleetKeyValueStore
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.bots.BotRosterEntry
 import si.goat.mobile.features.bots.BotRosterPersistence
-import si.goat.mobile.features.bots.rosterSections
+import si.goat.mobile.features.bots.BotRosterCore
 import si.goat.mobile.features.bots.chat.GoatBotActivityLine
 import si.goat.mobile.features.bots.chat.GoatBotActivityMark
 import si.goat.mobile.features.bots.chat.GoatBotActivityStep
@@ -71,6 +71,11 @@ import si.goat.mobile.features.bots.chat.reduceGoatBotNewBelow
 import si.goat.mobile.features.bots.tab.BotsRosterContent
 import si.goat.mobile.features.voice.VoicePermission
 import si.goat.mobile.features.voice.VoiceTranscriber
+import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.navigation.GoatNavigationState
+import si.goat.mobile.navigation.GoatDestinationRegistry
+import androidx.compose.runtime.CompositionLocalProvider
 
 @OptIn(ExperimentalComposeUiApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -550,7 +555,7 @@ class Beta16BotsThreadsListTest {
         assertTrue(decoded!!.entries.first { it.id == "b-hidden-1" }.hidden)
         assertFalse(decoded.entries.first { it.id == "b-visible" }.hidden)
 
-        val sections = rosterSections(entries, customPinnedIds = null, showAll = false)
+        val sections = BotRosterCore.sections(entries, pinnedIds = null, showAll = false)
         assertEquals(2, sections.hidden.size)
         assertFalse(sections.pinned.any { it.hidden })
         assertFalse(sections.unpinned.any { it.hidden })
@@ -599,8 +604,9 @@ class Beta16BotsThreadsListTest {
 
     private fun renderCompose(content: @androidx.compose.runtime.Composable () -> Unit): org.robolectric.android.controller.ActivityController<ComponentActivity> {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry(), onUnregisteredRoute = {})
         controller.get().setContent {
-            GoatNativeTheme { content() }
+            GoatNativeTheme { CompositionLocalProvider(LocalGoatNavigator provides navigator, content = content) }
         }
         settleCompose()
         return controller

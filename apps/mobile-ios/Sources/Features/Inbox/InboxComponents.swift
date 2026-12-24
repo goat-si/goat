@@ -63,7 +63,7 @@ struct InboxUndoRow: View {
         }
         .buttonStyle(.plain)
         .background(RNWorkspaceSurfaces.rnGroupedCard(for: palette))
-        .accessibilityLabel("Undo \(title)")
+        .accessibilityLabel(GoatL10n.sourceText("Undo \(title)"))
     }
 }
 
@@ -105,7 +105,7 @@ struct InboxRowHeader: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(accessibilityLabel)
-        .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+        .accessibilityValue(isExpanded ? GoatL10n.sourceText("Expanded") : GoatL10n.sourceText("Collapsed"))
     }
 }
 
@@ -132,63 +132,6 @@ struct InboxCustomAnswerField: View {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .stroke(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
             }
-    }
-}
-
-/// RN `SecretRequestCard` CARD_FIELDS, in order (`SecretRequestCard.tsx:33-39`).
-enum InboxCardField: String, CaseIterable, Identifiable, Sendable {
-    case number
-    case expiryMonth
-    case expiryYear
-    case cvc
-    case name
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .number: return "Card number"
-        case .expiryMonth: return "Expiry month"
-        case .expiryYear: return "Expiry year"
-        case .cvc: return "CVC"
-        case .name: return "Name on card"
-        }
-    }
-}
-
-/// Secret request input. Secret values use `SecureField` (RN `SecretTextInput` / `secureTextEntry`), with
-/// autocorrection, capitalization and autofill off like RN (`SecretRequestCard.tsx:170-183`).
-struct InboxSecretField: View {
-    @Environment(\.goatPalette) private var palette
-    let placeholder: String
-    let isSecure: Bool
-    @Binding var text: String
-
-    var body: some View {
-        Group {
-            if isSecure {
-                SecureField(placeholder, text: $text)
-            } else {
-                TextField(placeholder, text: $text)
-            }
-        }
-        .textFieldStyle(.plain)
-        .autocorrectionDisabled()
-        #if os(iOS)
-        .textInputAutocapitalization(.never)
-        .textContentType(nil)
-        #endif
-        .goatScaledFont(size: 15)
-        .foregroundStyle(palette.foreground.color)
-        .padding(.horizontal, 14)
-        .frame(minHeight: 48)
-        .background(palette.screen.color)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-        }
-        .accessibilityLabel(placeholder)
     }
 }
 
@@ -252,7 +195,7 @@ struct InboxLoadingSkeleton: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Loading requests…")
+            Text(GoatL10n.sourceText("Loading requests…"))
                 .goatScaledFont(size: 14)
                 .foregroundStyle(palette.foregroundMuted.color)
             ForEach(0..<3, id: \.self) { _ in
@@ -270,6 +213,6 @@ struct InboxLoadingSkeleton: View {
             }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Loading requests…")
+        .accessibilityLabel(GoatL10n.sourceText("Loading requests…"))
     }
 }

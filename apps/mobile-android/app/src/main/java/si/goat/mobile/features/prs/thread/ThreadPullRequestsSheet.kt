@@ -59,6 +59,7 @@ import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /**
  * `ThreadPullRequests` form sheet (0.55 detent).
@@ -133,6 +134,7 @@ internal fun ThreadPullRequestsSheetContent(
     onDismissAlert: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     var linkPromptOpen by remember { mutableStateOf(false) }
 
@@ -144,14 +146,14 @@ internal fun ThreadPullRequestsSheetContent(
             .imePadding(),
     ) {
         PullRequestSheetHeader(
-            title = state.title,
+            title = tr(state.title),
             onClose = onClose,
             closeIsBack = true,
             actions = {
                 if (state.canLink) {
                     PullRequestCircleButton(
                         icon = Icons.Rounded.Add,
-                        contentDescription = "Link ${state.terminology.singular}",
+                        contentDescription = tr("Link ${state.terminology.singular}"),
                         onClick = { linkPromptOpen = true },
                     )
                 }
@@ -173,7 +175,7 @@ internal fun ThreadPullRequestsSheetContent(
             }
             state.error != null -> {
                 PullRequestEmptyState(
-                    title = if (state.isUnavailable) "Environment offline" else "Couldn't load ${state.terminology.plural}",
+                    title = if (state.isUnavailable) "Environment offline" else tr("Couldn't load ${state.terminology.plural}"),
                     detail = state.error,
                     actionLabel = if (state.isUnavailable) null else stringResource(R.string.action_try_again),
                     onAction = if (state.isUnavailable) null else onRetry,
@@ -181,7 +183,7 @@ internal fun ThreadPullRequestsSheetContent(
             }
             state.lines.isEmpty() -> {
                 Text(
-                    text = state.emptyMessage,
+                    text = tr(state.emptyMessage),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foregroundMuted,
                     textAlign = TextAlign.Center,
@@ -236,10 +238,10 @@ internal fun ThreadPullRequestsSheetContent(
             onDismissRequest = onDismissAlert,
             containerColor = colors.card,
             title = {
-                Text(alert.title, style = MaterialTheme.typography.titleMedium, color = colors.foreground)
+                Text(tr(alert.title), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
             },
             text = {
-                Text(alert.message, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+                Text(tr.message(alert.message), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
             },
             confirmButton = {
                 TextButton(onClick = onDismissAlert, modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget)) {
@@ -256,6 +258,7 @@ private fun LinkPullRequestDialog(
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     var value by remember { mutableStateOf("") }
     AlertDialog(
@@ -263,7 +266,7 @@ private fun LinkPullRequestDialog(
         containerColor = colors.card,
         title = {
             Text(
-                text = "Link ${terminology.singular}",
+                text = tr("Link ${terminology.singular}"),
                 style = MaterialTheme.typography.titleMedium,
                 color = colors.foreground,
             )
@@ -271,7 +274,7 @@ private fun LinkPullRequestDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    text = "Paste a ${terminology.singular} URL, or enter 123 / #123 for this thread's repository.",
+                    text = tr("Paste a ${terminology.singular} URL, or enter 123 / #123 for this thread's repository."),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foregroundMuted,
                 )
@@ -299,7 +302,7 @@ private fun LinkPullRequestDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget)) {
-                Text("Cancel", style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted)
+                Text(tr("Cancel"), style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted)
             }
         },
         confirmButton = {
@@ -307,7 +310,7 @@ private fun LinkPullRequestDialog(
                 onClick = { onConfirm(value) },
                 modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
             ) {
-                Text("Link", style = MaterialTheme.typography.labelLarge, color = colors.foreground)
+                Text(tr("Link"), style = MaterialTheme.typography.labelLarge, color = colors.foreground)
             }
         },
     )

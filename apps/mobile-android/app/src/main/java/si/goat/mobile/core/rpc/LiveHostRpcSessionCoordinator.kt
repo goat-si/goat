@@ -2,7 +2,9 @@ package si.goat.mobile.core.rpc
 
 import si.goat.mobile.core.ffi.DirectHostRpcUniFfi
 import si.goat.mobile.core.ffi.RpcScopeIdCompactor
+import si.goat.mobile.core.ffi.UniFFIPenSocketProxy
 import si.goat.mobile.core.models.GoatCoreLog
+import java.util.concurrent.ConcurrentHashMap
 
 /** Replayed or registered host stream subscription emitted by `RS-6` [LiveHostRpcSessionCoordinator]. */
 internal data class ReplayedHostSubscription(
@@ -61,6 +63,8 @@ internal class LiveHostRpcSessionCoordinator(
         var cursor: String?,
         var ffiSubscriptionId: String? = null,
         var bridgeSubscriptionId: String? = null,
+        /** The id the subscriber got; a reconnect gives the scope a new one, but it still ends it with this one. */
+        var firstSubscriptionId: String? = null,
     )
 
     private val lock = Any()
@@ -71,6 +75,8 @@ internal class LiveHostRpcSessionCoordinator(
     private val revokedEnvs = HashSet<String>()
     private val pendingQuotaByEnv = HashMap<String, MutableSet<String>>()
     private val desiredByEnv = HashMap<String, LinkedHashMap<String, DesiredSubscription>>()
+    /** The id on the wire now to the id the screen got, for screens that only take frames with the id they got. */
+    private val screenIdByWireId = ConcurrentHashMap<String, String>()
     private var quotaSeq = 0L
 
     fun isRevoked(environmentId: String): Boolean = synchronized(lock) {
@@ -110,6 +116,7 @@ internal class LiveHostRpcSessionCoordinator(
         socketId: String,
         attachmentEpoch: Long? = null,
         closeCode: Int?,
+        refusalReason: String? = null,
     ) = synchronized(lock) {
         if (environmentId.isBlank()) return@synchronized
         val activeSocket = socketByEnv[environmentId]
@@ -117,12 +124,15 @@ internal class LiveHostRpcSessionCoordinator(
         val ownEpoch = epochByEnv[environmentId] ?: attachmentEpoch ?: 0L
         socketByEnv.remove(environmentId)
         pendingQuotaByEnv.remove(environmentId)
+        // Only "unlisted" removes this phone. Any other 4401 is GOAT quitting, updating or restarting on the host.
+        val revoked = closeCode == WS_CLOSE_REVOKED && refusalReason == REFUSAL_UNLISTED
+        val rustCloseCode = if (closeCode == WS_CLOSE_REVOKED && !revoked) WS_CLOSE_ABNORMAL else closeCode
         val rustRevoked = runCatching {
-            ffi?.onSocketClosed(environmentId, socketId, ownEpoch, closeCode) ?: false
+            ffi?.onSocketClosed(environmentId, socketId, ownEpoch, rustCloseCode) ?: false
         }.getOrDefault(false)
-        if (closeCode == WS_CLOSE_REVOKED || rustRevoked) {
+        if (revoked || rustRevoked) {
             revokedEnvs.add(environmentId)
-            desiredByEnv.remove(environmentId)
+            desiredByEnv.remove(environmentId)?.values?.forEach(::forgetScreenId)
         }
     }
 
@@ -163,7 +173,7 @@ internal class LiveHostRpcSessionCoordinator(
         }
         val ownEpoch = epochByEnv[environmentId] ?: attachmentEpoch ?: 1L
         val desired = DesiredSubscription(scopeId, environmentId, topic, paramsJson, cursor)
-        val rustSub = runCatching {
+        val rustSub = if (socketId.isBlank()) null else runCatching {
             ffi?.subscribe(scopeId, environmentId, socketId, ownEpoch, topic, paramsJson, cursor)
         }.onFailure { err ->
             GoatCoreLog.w(
@@ -172,6 +182,7 @@ internal class LiveHostRpcSessionCoordinator(
             )
         }.getOrNull()
         desired.ffiSubscriptionId = rustSub?.subscriptionId
+        bucket[scopeId]?.let(::forgetScreenId)
         bucket[scopeId] = desired
         rustSub ?: ReplayedHostSubscription(
             subscriptionId = null,
@@ -186,7 +197,21 @@ internal class LiveHostRpcSessionCoordinator(
     }
 
     fun bindSubscriptionId(environmentId: String, scopeId: String, subscriptionId: String) = synchronized(lock) {
-        desiredByEnv[environmentId]?.get(scopeId)?.bridgeSubscriptionId = subscriptionId
+        desiredByEnv[environmentId]?.get(scopeId)?.let {
+            it.bridgeSubscriptionId = subscriptionId
+            val firstId = it.firstSubscriptionId ?: subscriptionId.also { id -> it.firstSubscriptionId = id }
+            if (it.topic in FIRST_ID_TOPICS) {
+                screenIdByWireId.values.remove(firstId)
+                if (firstId != subscriptionId) screenIdByWireId[subscriptionId] = firstId
+            }
+        }
+    }
+
+    /** A reconnect gives every subscription a new id. Hands such a screen its frames under the id it knows. */
+    fun withScreenSubscriptionId(rawJson: String): String {
+        if (screenIdByWireId.isEmpty() || UniFFIPenSocketProxy.extractTopLevelFrameType(rawJson) !in FIRST_ID_FRAMES) return rawJson
+        val (wireId, screenId) = screenIdByWireId.entries.firstOrNull { rawJson.contains("\"${it.key}\"") } ?: return rawJson
+        return rawJson.replace("\"$wireId\"", "\"$screenId\"")
     }
 
     fun subscriptionIdForScope(environmentId: String, scopeId: String): String? = synchronized(lock) {
@@ -206,22 +231,27 @@ internal class LiveHostRpcSessionCoordinator(
         }
     }
 
-    fun unregisterSubscription(environmentId: String, subscriptionId: String) = synchronized(lock) {
+    /** Forgets the subscription and returns the id the host knows it by now. */
+    fun unregisterSubscription(environmentId: String, subscriptionId: String): String = synchronized(lock) {
         val bucket = desiredByEnv[environmentId]
-        val matched = bucket?.values?.firstOrNull {
-            it.bridgeSubscriptionId == subscriptionId || it.ffiSubscriptionId == subscriptionId
+        // Screens hold bridge ids. Rust's ids here come from another counter with the same "sub-N" form.
+        val matched = bucket?.values?.let { subs ->
+            subs.firstOrNull { it.bridgeSubscriptionId == subscriptionId }
+                ?: subs.firstOrNull { it.firstSubscriptionId == subscriptionId }
+                ?: subs.firstOrNull { it.bridgeSubscriptionId == null && it.ffiSubscriptionId == subscriptionId }
         }
         if (matched != null) {
             bucket.remove(matched.scopeId)
+            forgetScreenId(matched)
             matched.ffiSubscriptionId?.let { runCatching { ffi?.unsubscribe(it) } }
             runCatching { ffi?.removeScope(matched.scopeId) }
-        } else {
-            runCatching { ffi?.unsubscribe(subscriptionId) }
         }
+        matched?.bridgeSubscriptionId ?: subscriptionId
     }
 
     fun removeScope(environmentId: String, scopeId: String) = synchronized(lock) {
         val removed = desiredByEnv[environmentId]?.remove(scopeId)
+        removed?.let(::forgetScreenId)
         removed?.ffiSubscriptionId?.let { runCatching { ffi?.unsubscribe(it) } }
         runCatching { ffi?.removeScope(scopeId) }
     }
@@ -230,6 +260,7 @@ internal class LiveHostRpcSessionCoordinator(
         synchronized(lock) {
             val removed = desiredByEnv.remove(environmentId)?.values.orEmpty()
             for (sub in removed) {
+                forgetScreenId(sub)
                 sub.ffiSubscriptionId?.let { runCatching { ffi?.unsubscribe(it) } }
                 runCatching { ffi?.removeScope(sub.scopeId) }
             }
@@ -283,26 +314,36 @@ internal class LiveHostRpcSessionCoordinator(
                         ),
                     )
                 }
-                if (matchedFrames.isNotEmpty()) return@synchronized matchedFrames
+                // Subscriptions made while the host was away are not known to Rust yet.
+                val waiting = retained.filterIndexed { i, _ -> i !in claimed }.map(::replayOf)
+                if (matchedFrames.isNotEmpty()) return@synchronized matchedFrames + waiting
             }
         }
-        retained.map { sub ->
-            ReplayedHostSubscription(
-                subscriptionId = sub.bridgeSubscriptionId ?: sub.ffiSubscriptionId,
-                scopeId = sub.scopeId,
-                environmentId = sub.environmentId,
-                topic = sub.topic,
-                paramsJson = sub.paramsJson,
-                cursor = sub.cursor,
-                payloadJson = null,
-                fromRustFfi = false,
-            )
-        }
+        retained.map(::replayOf)
     }
+
+    private fun forgetScreenId(sub: DesiredSubscription) {
+        sub.firstSubscriptionId?.let { screenIdByWireId.values.remove(it) }
+    }
+
+    private fun replayOf(sub: DesiredSubscription) = ReplayedHostSubscription(
+        subscriptionId = sub.bridgeSubscriptionId ?: sub.ffiSubscriptionId,
+        scopeId = sub.scopeId,
+        environmentId = sub.environmentId,
+        topic = sub.topic,
+        paramsJson = sub.paramsJson,
+        cursor = sub.cursor,
+        payloadJson = null,
+        fromRustFfi = false,
+    )
 
     companion object {
         const val DEFAULT_MAX_PENDING_PER_ENV: Int = 128
         const val MAX_RETAINED_THREAD_SUBSCRIPTIONS_PER_ENV: Int = 8
         private const val WS_CLOSE_REVOKED: Int = 4401
+        private const val WS_CLOSE_ABNORMAL: Int = 1006
+        const val REFUSAL_UNLISTED: String = "unlisted"
+        internal val FIRST_ID_TOPICS = setOf("subscribe_thread_groups", "subscribe_attention", "subscribe_storage_cleanup")
+        private val FIRST_ID_FRAMES = setOf("thread_groups", "attention", "storage_cleanup_report", "storage_cleanup_run")
     }
 }

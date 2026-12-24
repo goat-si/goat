@@ -1,5 +1,11 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.designsystem.components.ComposerTextFieldSynchronizer
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -35,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -48,6 +55,7 @@ import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.InlineDecisionState
+import si.goat.mobile.features.threads.accountIn
 import si.goat.mobile.features.threads.attach.ComposerAttachmentStrip
 import si.goat.mobile.features.threads.composer.ThreadComposerInlineField
 import si.goat.mobile.features.adaptive.adaptiveComposerInput
@@ -67,16 +75,16 @@ import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 
-internal fun composerPlaceholderText(
+internal fun composerPlaceholder(
     state: ThreadUiState,
     hasPendingApproval: Boolean = false,
-): String = when {
-    !state.hasSnapshot -> ComposerCopy.placeholderConnectHost()
+): ComposerPlaceholder = when {
+    !state.hasSnapshot -> ComposerPlaceholder.CONNECT_HOST
     hasPendingApproval ||
         state.hasPendingApproval ||
         state.items.any { it.approval?.decisionState == InlineDecisionState.PENDING } ->
-        ComposerCopy.placeholderDeclineWithFeedback()
-    else -> ComposerCopy.placeholderAskAnything()
+        ComposerPlaceholder.DECLINE_WITH_FEEDBACK
+    else -> ComposerPlaceholder.ASK_ANYTHING
 }
 
 /**
@@ -90,6 +98,8 @@ internal data class ThreadComposerRenderSlice(
     val draftText: String,
     val attachments: List<ComposerAttachment>,
     val hasSnapshot: Boolean,
+    /** Text can be typed and sent, also before the messages are here. */
+    val isReady: Boolean,
     val isSending: Boolean,
     val isStreaming: Boolean,
     val isOffline: Boolean,
@@ -97,7 +107,7 @@ internal data class ThreadComposerRenderSlice(
     val sendAllowed: Boolean = true,
     val composerSelection: ComposerSelection,
     val availableModels: List<ComposerModelOption>,
-    val placeholder: String,
+    val placeholder: ComposerPlaceholder,
     val sendBlockedReason: String?,
     val dictationActive: Boolean,
     val hasVisiblePopover: Boolean = false,
@@ -117,7 +127,7 @@ internal fun buildThreadComposerRenderSlice(
     state: ThreadUiState,
     sendAllowed: Boolean,
     sendBlockedReason: String?,
-    placeholderOverride: String?,
+    placeholderOverride: ComposerPlaceholder?,
     hasPendingApproval: Boolean,
     dictationActive: Boolean,
 ): ThreadComposerRenderSlice = ThreadComposerRenderSlice(
@@ -125,6 +135,7 @@ internal fun buildThreadComposerRenderSlice(
     draftText = state.draftText,
     attachments = state.attachments,
     hasSnapshot = state.hasSnapshot,
+    isReady = state.isComposerReady,
     isSending = state.isSending,
     isStreaming = state.isStreaming,
     isOffline = state.isOffline,
@@ -132,7 +143,7 @@ internal fun buildThreadComposerRenderSlice(
     sendAllowed = sendAllowed,
     composerSelection = state.composerSelection,
     availableModels = state.availableModels,
-    placeholder = placeholderOverride ?: composerPlaceholderText(state, hasPendingApproval = hasPendingApproval),
+    placeholder = placeholderOverride ?: composerPlaceholder(state, hasPendingApproval = hasPendingApproval),
     sendBlockedReason = sendBlockedReason,
     dictationActive = dictationActive,
     hasVisiblePopover = state.popoverState?.isVisible == true,
@@ -206,7 +217,7 @@ internal fun ThreadComposerBar(
     sendAllowed: Boolean = true,
     sendBlockedReason: String? = null,
     // Lane A9 hook: explicit placeholder override when needed.
-    placeholder: String? = null,
+    placeholder: ComposerPlaceholder? = null,
     hasPendingApproval: Boolean = false,
     onStartLiveVoice: (() -> Unit)? = null,
     liveVoiceActive: Boolean = false,
@@ -241,6 +252,9 @@ internal fun ThreadComposerBar(
     )
 }
 
+/** Counts compositions of the composer itself in tests. Always null in production. */
+internal var onThreadComposerBarComposeForTests: (() -> Unit)? = null
+
 @Composable
 private fun ThreadComposerBarContent(
     slice: ThreadComposerRenderSlice,
@@ -259,27 +273,40 @@ private fun ThreadComposerBarContent(
     onPasteImageUris: ((List<Uri>) -> Unit)? = null,
     onAlternateSend: (() -> Unit)? = null,
 ) {
+    onThreadComposerBarComposeForTests?.invoke()
     val colors = GoatTheme.colors
+    val mentions = remember(slice.draftText) { ThreadMentionDraft.of(slice.draftText) }
+    // Moves when a pasted reference became a chip, so that the field lets go of its text.
+    var pastedChips by remember(slice.threadId) { mutableLongStateOf(0L) }
     val revisionTracker = remember(slice.threadId) {
         ThreadComposerExternalRevisionTracker(
             initialSending = slice.isSending,
             initialPopoverVisible = slice.hasVisiblePopover,
-            initialDraftText = slice.draftText,
+            initialDraftText = mentions.body,
         )
     }
     val effectiveRevision = revisionTracker.previewRevision(
         isSending = slice.isSending,
         hasVisiblePopover = slice.hasVisiblePopover,
-        draftText = slice.draftText,
+        draftText = mentions.body,
     )
     SideEffect {
         revisionTracker.commit(
             isSending = slice.isSending,
             hasVisiblePopover = slice.hasVisiblePopover,
-            draftText = slice.draftText,
+            draftText = mentions.body,
         )
     }
-    val expanded = slice.attachments.isNotEmpty() || slice.draftText.contains('\n')
+    // The capsule and the field read the same text. The draft comes back from the view model later, and by then the field is higher already.
+    val fieldRevision = effectiveRevision + pastedChips
+    val sync = remember(slice.threadId) { ComposerTextFieldSynchronizer(mentions.body, fieldRevision) }
+    val typedNewLine by remember(sync) { derivedStateOf { '\n' in sync.value.text } }
+    val hasNewLine = remember(sync, typedNewLine, mentions.body, fieldRevision) {
+        '\n' in Snapshot.withoutReadObservation { sync.previewExternal(mentions.body, fieldRevision) }.text
+    }
+    // Also while dictation stands in for the field.
+    SideEffect { sync.commitExternal(mentions.body, fieldRevision) }
+    val expanded = slice.attachments.isNotEmpty() || mentions.hasChips || hasNewLine
     val selectedModel = remember(slice.availableModels, slice.composerSelection) {
         ComposerModelOption.resolve(
             models = slice.availableModels,
@@ -366,20 +393,25 @@ private fun ThreadComposerBarContent(
                         else -> Spacer(Modifier.width(14.dp))
                     }
                 },
-                accessory = if (slice.attachments.isEmpty()) {
+                accessory = if (slice.attachments.isEmpty() && !mentions.hasChips) {
                     null
                 } else {
                     {
-                        if (attachmentsStrip != null) {
-                            Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
-                                attachmentsStrip()
+                        Column {
+                            if (mentions.hasChips) {
+                                ThreadMentionChipRow(mentions, enabled = !slice.isSending, onChange = onDraftChange)
                             }
-                        } else {
-                            Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
-                                ComposerAttachmentStrip(
-                                    attachments = slice.attachments,
-                                    onRemove = { id -> if (!slice.isSending) onRemoveAttachment(id) },
-                                )
+                            if (slice.attachments.isNotEmpty()) {
+                                Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
+                                    if (attachmentsStrip != null) {
+                                        attachmentsStrip()
+                                    } else {
+                                        ComposerAttachmentStrip(
+                                            attachments = slice.attachments,
+                                            onRemove = { id -> if (!slice.isSending) onRemoveAttachment(id) },
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -387,12 +419,15 @@ private fun ThreadComposerBarContent(
                 field = {
                     ThreadComposerPasteHost(onPasteImageUris) {
                         ThreadComposerInlineField(
-                            value = slice.draftText,
-                            onValueChange = onDraftChange,
-                            placeholder = slice.placeholder,
-                            enabled = slice.hasSnapshot && !slice.isSending,
-                            externalRevision = effectiveRevision,
-                            resetKey = slice.threadId,
+                            value = mentions.body,
+                            onValueChange = { typed ->
+                                if (ThreadMentionDraft.of(typed).hasChips) pastedChips += 1L
+                                onDraftChange(mentions.withBody(typed))
+                            },
+                            placeholder = stringResource(slice.placeholder.text),
+                            enabled = slice.isReady && !slice.isSending,
+                            externalRevision = fieldRevision,
+                            sync = sync,
                             onSelectionChange = onSelectionChange,
                             onPasteImageUris = onPasteImageUris,
                             // Lane A10 hook: composer focus is "composer editing" for the split's soft-keyboard rule.
@@ -418,6 +453,7 @@ private fun ThreadComposerBarContent(
                                     selection = slice.composerSelection,
                                     model = selectedModel,
                                     onClick = onOpenModelPicker,
+                                    modifier = Modifier.weight(1f, fill = false),
                                 )
                             } else {
                                 ComposerCompactModelTrigger(
@@ -425,6 +461,7 @@ private fun ThreadComposerBarContent(
                                     model = selectedModel,
                                     enabled = slice.hasSnapshot && !slice.isSending,
                                     onClick = onOpenModelPicker,
+                                    modifier = Modifier.weight(1f, fill = false),
                                 )
                             }
                         }
@@ -436,7 +473,7 @@ private fun ThreadComposerBarContent(
                 action = {
                     val showLiveVoice = shouldShowThreadLiveVoiceTrigger(
                         draftText = slice.draftText,
-                        hasAttachments = slice.attachments.isNotEmpty(),
+                        hasAttachments = slice.attachments.isNotEmpty() || slice.canSend,
                         isStreaming = slice.isStreaming,
                         dictationActive = slice.dictationActive,
                         hasLiveVoice = onStartLiveVoice != null,
@@ -479,7 +516,8 @@ internal fun ComposerCompactModelTrigger(
 ) {
     val colors = GoatTheme.colors
     val indicators = composerChipIndicators(selection, model)
-    val description = composerChipAccessibilityLabel(selection, indicators)
+    val accountName = model?.accountIn(selection)?.accountNameIfShared()
+    val description = composerChipAccessibilityLabel(selection, indicators, accountName)
     val tint = if (enabled) colors.foreground else colors.foregroundTertiary
     Row(
         modifier = modifier
@@ -499,13 +537,18 @@ internal fun ComposerCompactModelTrigger(
                 modifier = Modifier.size(13.dp),
             )
         }
-        GoatProviderGlyph(
-            provider = model?.provider ?: selection.providerInstanceId,
-            modelId = selection.modelId,
-            size = 18.dp,
-            renderingMode = GoatGlyphRenderingMode.MONOCHROME,
-            tint = tint,
-        )
+        ProviderAccountGlyph(model, selection, size = 18.dp, tint = tint)
+        accountName?.let { name ->
+            Text(
+                text = name,
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.foregroundMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                // The capsule shares one row with the message field, so a long name gives way to it.
+                modifier = Modifier.weight(1f, fill = false).padding(start = 2.dp).widthIn(max = 64.dp),
+            )
+        }
         if (indicators.persistent) {
             Icon(
                 imageVector = Icons.Rounded.AllInclusive,
@@ -582,7 +625,8 @@ internal fun composerChipIndicators(
 internal fun composerChipAccessibilityLabel(
     selection: ComposerSelection,
     indicators: ComposerChipIndicators,
-): String = ComposerCopy.chipAccessibilityLabel(selection, indicators)
+    accountName: String? = null,
+): String = ComposerCopy.chipAccessibilityLabel(selection, indicators, accountName = accountName)
 
 /** Real provider marks from packages/provider-icons (ICON-PROVIDER-01), or a neutral glyph. */
 internal enum class ComposerProviderGlyph { ANTHROPIC, OPENAI, NEUTRAL }
@@ -635,16 +679,19 @@ internal fun ComposerModelChip(
     selection: ComposerSelection,
     model: ComposerModelOption?,
     onClick: () -> Unit,
+    /** In a composer rail, a weight without fill: a long name then shortens before the microphone beside it gives way. */
+    modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
     val indicators = composerChipIndicators(selection, model)
-    val description = composerChipAccessibilityLabel(selection, indicators)
+    val accountName = model?.accountIn(selection)?.accountNameIfShared()
+    val description = composerChipAccessibilityLabel(selection, indicators, accountName)
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(12.dp),
         color = Color.Transparent,
         contentColor = colors.foreground,
-        modifier = Modifier
+        modifier = modifier
             .height(GoatTokens.MinTouchTarget)
             .semantics { contentDescription = description },
     ) {
@@ -661,21 +708,19 @@ internal fun ComposerModelChip(
                     modifier = Modifier.size(14.dp),
                 )
             }
-            GoatProviderGlyph(
-                provider = model?.provider ?: selection.providerInstanceId,
-                modelId = selection.modelId,
-                size = 16.dp,
-                renderingMode = GoatGlyphRenderingMode.MONOCHROME,
-                tint = colors.foreground,
-            )
+            ProviderAccountGlyph(model, selection, size = 16.dp, tint = colors.foreground)
             Text(
                 text = selection.modelLabel,
                 style = MaterialTheme.typography.labelLarge,
                 color = colors.foreground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 168.dp),
+                modifier = Modifier.weight(1f, fill = false).widthIn(max = 168.dp),
             )
+            accountName?.let {
+                // Measured before the model name, which then gets all the room a short account name leaves.
+                ProviderAccountPill(it, content = colors.foregroundMuted, container = colors.groupedCard, modifier = Modifier.widthIn(max = 80.dp))
+            }
             if (indicators.persistent) {
                 Icon(
                     imageVector = Icons.Rounded.AllInclusive,

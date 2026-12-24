@@ -121,7 +121,7 @@ describe("BotOverviewTasks", () => {
     expect(doneGlyph).not.toBeNull();
 
     expect(needGlyph!.innerHTML).not.toContain(CHECKMARK_PATH);
-    expect(needGlyph!.innerHTML).toContain("--goat2-accent-blue");
+    expect(needGlyph!.innerHTML).toContain("--signal-needs");
     expect(failGlyph!.innerHTML).not.toContain(CHECKMARK_PATH);
     expect(failGlyph!.innerHTML).toContain("--goat2-danger");
     expect(runGlyph!.innerHTML).not.toContain(CHECKMARK_PATH);

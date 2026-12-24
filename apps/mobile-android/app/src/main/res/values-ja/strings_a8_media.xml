@@ -105,57 +105,56 @@
     <string name="a8_media_err_network">ホストに接続できませんでした。接続を確認して再試行してください。</string>
     <string name="a8_media_err_safety">安全フィルターによりリクエストがブロックされました。プロンプトを調整してください。</string>
     <string name="a8_media_err_timeout">リクエストがタイムアウトしました。もう一度お試しください。</string>
-    <!-- Copy RN does not wrap in gt(); stays English in every locale. -->
     <!-- RN untranslated (Dialog.alert default) -->
     <string name="a8_media_ok">OK</string>
     <!-- RN untranslated (Android modal sheet scrim TalkBack label (not in RN en.json)) -->
-    <string name="a8_media_close_sheet">Close sheet</string>
+    <string name="a8_media_close_sheet">シートを閉じる</string>
     <!-- RN untranslated (Android viewer dialog scrim TalkBack label (not in RN en.json)) -->
-    <string name="a8_media_dismiss_dialog">Dismiss dialog</string>
+    <string name="a8_media_dismiss_dialog">ダイアログを閉じる</string>
     <!-- RN untranslated (useMobileMediaStudio.ts) -->
-    <string name="a8_media_err_load_library">Could not load the library.</string>
+    <string name="a8_media_err_load_library">ライブラリを読み込めませんでした。</string>
     <!-- RN untranslated (useMobileMediaStudio.ts) -->
-    <string name="a8_media_err_load_more">Could not load more.</string>
+    <string name="a8_media_err_load_more">続きを読み込めませんでした。</string>
     <!-- RN untranslated (capabilitiesStore.ts) -->
-    <string name="a8_media_err_load_capabilities">Failed to load media capabilities.</string>
+    <string name="a8_media_err_load_capabilities">メディア機能を読み込めませんでした。</string>
     <!-- RN untranslated (useMobileMediaStudio.ts) -->
-    <string name="a8_media_err_update_item">Could not update the item.</string>
+    <string name="a8_media_err_update_item">項目を更新できませんでした。</string>
     <!-- RN untranslated (useMobileMediaStudio.ts) -->
-    <string name="a8_media_err_delete_item">Could not delete the item.</string>
+    <string name="a8_media_err_delete_item">項目を削除できませんでした。</string>
     <!-- RN untranslated (useMobileMediaStudio.ts) -->
-    <string name="a8_media_err_generation_failed_period">Generation failed.</string>
+    <string name="a8_media_err_generation_failed_period">生成に失敗しました。</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_output_control_chars">Output path cannot contain control characters.</string>
+    <string name="a8_media_val_output_control_chars">出力パスに制御文字を含めることはできません。</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_output_parent_dir">Output path cannot traverse parent directories (\'..\').</string>
+    <string name="a8_media_val_output_parent_dir">出力パスで親ディレクトリ (\'..\') をたどることはできません。</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_empty_image_prompt">Enter a prompt to generate an image.</string>
+    <string name="a8_media_val_empty_image_prompt">画像を生成するにはプロンプトを入力してください。</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_sunset_model">That model has been retired by its provider.</string>
+    <string name="a8_media_val_sunset_model">そのモデルはプロバイダーによる提供が終了しています。</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_transparent_jpeg">Transparent backgrounds require PNG or WebP output.</string>
+    <string name="a8_media_val_transparent_jpeg">透明な背景には PNG または WebP 出力が必要です。</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_too_many_refs">This model accepts at most %1$d reference images.</string>
+    <string name="a8_media_val_too_many_refs">このモデルで使用できる参照画像は %1$d 枚までです。</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_empty_video_prompt">Enter a prompt to generate a video.</string>
+    <string name="a8_media_val_empty_video_prompt">動画を生成するにはプロンプトを入力してください。</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_sora_retired">OpenAI Sora video API is retired. Choose xAI Grok Imagine Video or Google Veo / Gemini Omni.</string>
+    <string name="a8_media_val_sora_retired">OpenAI Sora の動画 API は提供終了しました。xAI Grok Imagine Video または Google Veo / Gemini Omni を選択してください。</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_r2v_cap">Reference-to-video on this model is capped at 720p.</string>
+    <string name="a8_media_val_r2v_cap">このモデルの参照画像からの動画生成は 720p までです。</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_keyframe_range">Keyframe at %1$ss is outside 0-%2$ds.</string>
+    <string name="a8_media_val_keyframe_range">%1$s 秒のキーフレームは 0～%2$d 秒の範囲外です。</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_keyframe_collision">Keyframes must be separated by at least 1/3 second.</string>
+    <string name="a8_media_val_keyframe_collision">キーフレームは 1/3 秒以上離す必要があります。</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaStudioDraft.ts) -->
-    <string name="a8_media_val_no_model">No model is available.</string>
+    <string name="a8_media_val_no_model">利用できるモデルがありません。</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaStudioDraft.ts) -->
-    <string name="a8_media_val_pick_edit_image">Pick an image to edit.</string>
+    <string name="a8_media_val_pick_edit_image">編集する画像を選択してください。</string>
     <!-- RN untranslated (apps/mobile/src/lib/composerImages.ts) -->
-    <string name="a8_media_pick_unsupported_type">Unsupported file type for \'%1$s\'.</string>
+    <string name="a8_media_pick_unsupported_type">「%1$s」は対応していないファイル形式です。</string>
     <!-- RN untranslated (apps/mobile/src/lib/composerImages.ts) -->
-    <string name="a8_media_pick_too_large">\'%1$s\' exceeds the 10 MB attachment limit.</string>
+    <string name="a8_media_pick_too_large">「%1$s」は添付の上限 10 MB を超えています。</string>
     <!-- RN untranslated (apps/mobile/src/lib/composerImages.ts) -->
-    <string name="a8_media_pick_unreadable">Failed to read \'%1$s\'.</string>
+    <string name="a8_media_pick_unreadable">「%1$s」を読み取れませんでした。</string>
     <!-- RN untranslated (MediaAndroidShare.kt) -->
-    <string name="a8_media_err_share_prepare">Unable to prepare media for sharing</string>
+    <string name="a8_media_err_share_prepare">共有するメディアを準備できませんでした</string>
 </resources>

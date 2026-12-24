@@ -14,10 +14,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlin.coroutines.ContinuationInterceptor
 import org.json.JSONObject
+import si.goat.mobile.core.media.HostCallResult
 import si.goat.mobile.core.media.HostMediaPayload
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
-import si.goat.mobile.core.transport.FleetHubClient
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.devtools.FileEntryKind
 import si.goat.mobile.features.devtools.FilePreviewMetaItem
@@ -27,19 +27,8 @@ import si.goat.mobile.features.devtools.FileTreeEntryItem
 import si.goat.mobile.features.devtools.FilesSnapshot
 import si.goat.mobile.features.devtools.LiveGoatCoreClientDevParsers
 import si.goat.mobile.features.devtools.LiveGoatCoreClientDevSurfaces
-import si.goat.mobile.features.library.GoatLibraryClient
-import si.goat.mobile.features.library.GoatRemoteMachinesSource
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import java.util.UUID
-
-/** Where the open workspace lives: the machine that answers, the folder, and the thread when it is one's own. */
-internal data class LiveFilesTarget(
-    val environmentId: String?,
-    val transportEnvId: String?,
-    val machineRef: JSONObject?,
-    val cwd: String,
-    val rawThreadId: String?,
-)
 
 class FilesBrowserViewModel(
     private val threadId: String? = null,
@@ -83,75 +72,11 @@ class FilesBrowserViewModel(
         }
     }
 
+    private val targets = LiveFilesTargets({ activeClient }, threadId, environmentId, projectId, explicitCwd, machineId)
+
+    internal fun resolveLiveFilesTarget(): LiveFilesTarget = targets.resolve()
+
     private fun freshCid(): String = "crq-${UUID.randomUUID()}"
-
-    private fun resolveLiveFilesTarget(): LiveFilesTarget {
-        val parsed = threadId?.let { HostScopedThreadId.parse(it) }
-        val rawTid = parsed?.threadId?.takeIf { it.isNotBlank() }
-        val targetEnv = environmentId?.trim()?.takeIf { it.isNotEmpty() }
-            ?: parsed?.environmentId?.trim()?.takeIf { it.isNotEmpty() }
-            ?: activeClient.workspace.value.hosts.firstOrNull { it.isActive }?.id
-            ?: activeClient.workspace.value.hosts.firstOrNull()?.id
-        val cwd = resolveAbsoluteCwd(targetEnv, rawTid)
-        val (transportEnv, machineRef) = resolveTransportAndMachine(targetEnv, machineId)
-        return LiveFilesTarget(targetEnv, transportEnv, machineRef, cwd, rawTid)
-    }
-
-    private fun resolveAbsoluteCwd(targetEnv: String?, rawTid: String?): String {
-        val explicit = explicitCwd?.trim().orEmpty()
-        if (explicit.isNotEmpty() && explicit != ".") return explicit
-        if (!rawTid.isNullOrBlank()) {
-            val scoped = if (!targetEnv.isNullOrBlank()) HostScopedThreadId.format(targetEnv, rawTid) else rawTid
-            val thread = activeClient.workspace.value.threads.firstOrNull { row ->
-                row.id == scoped || row.id == threadId ||
-                    ((targetEnv.isNullOrBlank() || row.environmentId == targetEnv) &&
-                        HostScopedThreadId.parse(row.id, row.environmentId).threadId == rawTid)
-            }
-            thread?.threadCwd?.trim()?.takeIf { it.isNotEmpty() && it != "." }?.let { return it }
-            thread?.workspaceRoot?.trim()?.takeIf { it.isNotEmpty() && it != "." }?.let { return it }
-        }
-        val libProjects = (activeClient as? GoatLibraryClient)?.libraryProjects?.value.orEmpty()
-        if (!projectId.isNullOrBlank()) {
-            libProjects.firstOrNull { it.projectId == projectId && (targetEnv.isNullOrBlank() || it.environmentId == targetEnv) }
-                ?.workspaceRoot?.trim()?.takeIf { it.isNotEmpty() && it != "." }?.let { return it }
-            activeClient.newTaskCatalog.value.projects
-                .firstOrNull { it.id == projectId && (targetEnv.isNullOrBlank() || it.environmentId == targetEnv) }
-                ?.workspaceRoot?.trim()?.takeIf { it.isNotEmpty() && it != "." }?.let { return it }
-        }
-        if (!targetEnv.isNullOrBlank()) {
-            val envProjects = libProjects.filter { it.environmentId == targetEnv && it.workspaceRoot.isNotBlank() }
-            if (envProjects.size == 1) return envProjects.first().workspaceRoot.trim()
-            val catalogEnvProjects = activeClient.newTaskCatalog.value.projects
-                .filter { it.environmentId == targetEnv && it.workspaceRoot.isNotBlank() }
-            if (catalogEnvProjects.size == 1) return catalogEnvProjects.first().workspaceRoot.trim()
-        }
-        return "."
-    }
-
-    private fun resolveTransportAndMachine(targetEnv: String?, explicitMachineId: String?): Pair<String?, JSONObject?> {
-        val target = explicitMachineId?.trim()?.takeIf { it.isNotEmpty() }
-            ?: targetEnv?.trim()?.takeIf { it.isNotEmpty() }
-            ?: return null to null
-        val catalogEnv = activeClient.newTaskCatalog.value.environments.firstOrNull { it.environmentId == target }
-        val fleet = catalogEnv?.fleet
-        if (fleet != null && fleet.transportEnvironmentId.isNotBlank() && fleet.transportEnvironmentId != target) {
-            return fleet.transportEnvironmentId to JSONObject().put("nodeId", target).put("name", catalogEnv.label.ifBlank { target })
-        }
-        val remoteMachinesMap = (activeClient as? GoatRemoteMachinesSource)?.remoteMachines?.value.orEmpty()
-        val peerDisplayName = remoteMachinesMap[target]
-        if (!peerDisplayName.isNullOrBlank()) {
-            val transportHub = (activeClient as? FleetHubClient)?.fleetHubId?.value
-                ?.takeIf { it.isNotBlank() && it != target && it !in remoteMachinesMap }
-                ?: activeClient.workspace.value.hosts.firstOrNull { it.isActive && it.id != target && !remoteMachinesMap.containsKey(it.id) }?.id
-                ?: activeClient.workspace.value.hosts.firstOrNull { it.isOnline && it.id != target && !remoteMachinesMap.containsKey(it.id) }?.id
-            return transportHub to JSONObject().put("nodeId", target).put("name", peerDisplayName)
-        }
-        if (!explicitMachineId.isNullOrBlank() && !targetEnv.isNullOrBlank() && explicitMachineId != targetEnv) {
-            val label = activeClient.workspace.value.hosts.firstOrNull { it.id == explicitMachineId }?.name ?: explicitMachineId
-            return targetEnv to JSONObject().put("nodeId", explicitMachineId).put("name", label)
-        }
-        return (targetEnv?.takeIf { it.isNotBlank() } ?: target) to null
-    }
 
     private suspend fun listEntriesLive(
         liveRpc: LiveViewHostRpc,
@@ -161,12 +86,7 @@ class FilesBrowserViewModel(
     ): CoreValueResult<FilesSnapshot> {
         val target = resolveLiveFilesTarget()
         val normalizedDir = LiveGoatCoreClientDevSurfaces.normalizeWorkspaceDirectoryPath(dirPath)
-        val params = JSONObject().apply {
-            put("cwd", target.cwd)
-            put("directoryPath", normalizedDir)
-            target.rawThreadId?.let { put("threadId", it) }
-            target.machineRef?.let { put("machine", it) }
-        }
+        val params = target.params().put("directoryPath", normalizedDir)
         return when (val res = liveRpc.performLiveViewRpc(
             target.transportEnvId,
             LiveGoatCoreClientDevSurfaces.METHOD_WORKSPACE_LIST_ENTRIES,
@@ -186,19 +106,16 @@ class FilesBrowserViewModel(
         }
     }
 
+    private class FileRead(val preview: FilePreviewResult, val text: WorkspaceFileText?, val revision: WorkspaceFileRevision?)
+
     private suspend fun readFileLive(
         liveRpc: LiveViewHostRpc,
         path: String,
         startLine: Int,
         endLine: Int,
-    ): CoreValueResult<FilePreviewResult> {
+    ): CoreValueResult<FileRead> {
         val target = resolveLiveFilesTarget()
-        val params = JSONObject().apply {
-            put("cwd", target.cwd)
-            put("relativePath", path.trimStart('/'))
-            target.rawThreadId?.let { put("threadId", it) }
-            target.machineRef?.let { put("machine", it) }
-        }
+        val params = target.params().put("relativePath", path)
         return when (val res = liveRpc.performLiveViewRpc(
             target.transportEnvId,
             LiveGoatCoreClientDevSurfaces.METHOD_WORKSPACE_READ_FILE,
@@ -207,7 +124,11 @@ class FilesBrowserViewModel(
         )) {
             is CoreValueResult.Failure -> res
             is CoreValueResult.Success -> CoreValueResult.Success(
-                LiveGoatCoreClientDevParsers.parseFilePreview(res.value, path, startLine, endLine),
+                FileRead(
+                    preview = LiveGoatCoreClientDevParsers.parseFilePreview(res.value, path, startLine, endLine),
+                    text = LiveGoatCoreClientDevParsers.parseFileText(res.value),
+                    revision = WorkspaceFileRevision.parse(path, res.value),
+                ),
             )
         }
     }
@@ -215,7 +136,15 @@ class FilesBrowserViewModel(
     /** The bytes of a workspace file, for its preview or for an image a Markdown file shows. */
     internal suspend fun loadAsset(path: String): CoreValueResult<HostMediaPayload> {
         val liveRpc = activeClient as? LiveViewHostRpc ?: return CoreValueResult.Failure("Host is not connected.", isUnavailable = true)
-        return WorkspaceFileRichSupport.fetchAsset(liveRpc, resolveLiveFilesTarget(), path.trimStart('/'), freshCid())
+        if (WorkspaceFilePaths.isAbsolute(path) && WorkspaceFileRichSupport.classify(path) == WorkspaceFileRichKind.IMAGE) {
+            // An asset address never leaves the workspace; a picture a thread names is served by the thread image route.
+            val target = resolveLiveFilesTarget()
+            return when (val image = activeClient.loadThreadImage(target.environmentId.orEmpty(), target.rawThreadId, path)) {
+                is HostCallResult.Success -> CoreValueResult.Success(image.value)
+                is HostCallResult.Failure -> CoreValueResult.Failure(image.error.message.orEmpty(), errorCode = image.error.code)
+            }
+        }
+        return WorkspaceFileRichSupport.fetchAsset(liveRpc, resolveLiveFilesTarget(), path, freshCid())
     }
 
     private suspend fun searchContents(query: String): CoreValueResult<WorkspaceSearchContentsResult> {
@@ -273,10 +202,46 @@ class FilesBrowserViewModel(
 
     private fun maybeOpenInitialFile() {
         if (didConsumeInitialFile) return
-        val targetPath = initialFilePath?.trim()?.trimStart('/').orEmpty()
+        val targetPath = initialFilePath?.trim().orEmpty()
         if (targetPath.isEmpty()) return
         didConsumeInitialFile = true
         openFileAtLine(targetPath, initialLine)
+    }
+
+    /** The editor of the open file; its state is null while nothing is edited. */
+    internal val editor = FileEditor({ activeScope }, { activeClient as? LiveViewHostRpc }, ::resolveLiveFilesTarget) { path ->
+        if (_uiState.value.selectedFilePath == path) retryFilePreview()
+    }
+
+    fun openFind() = _uiState.update { if (it.fileText == null) it else it.copy(find = FileFindState()) }
+    fun closeFind() = _uiState.update { it.copy(find = null, highlightedLine = null) }
+
+    fun find(query: String) {
+        val text = _uiState.value.fileText?.text ?: return
+        val found = FileFind.search(text, query)
+        _uiState.update { it.copy(find = found) }
+        found.match?.let { showLine(it.line) }
+    }
+
+    /** Moves [steps] matches on, around the ends. */
+    fun moveFind(steps: Int) {
+        val find = _uiState.value.find ?: return
+        if (find.matches.isEmpty()) return
+        val next = find.copy(current = (find.current + steps).mod(find.matches.size))
+        _uiState.update { it.copy(find = next) }
+        next.match?.let { showLine(it.line) }
+    }
+
+    /** Shows and marks [line] of the open file, or its last line when it is shorter. */
+    fun showLine(line: Int) {
+        val state = _uiState.value
+        val text = state.fileText?.text ?: return
+        val loaded = (state.previewState as? FilePreviewLoadState.Loaded)?.result ?: return
+        val shown = line.coerceIn(1, text.lines().size)
+        val page = FileFind.page(loaded, text, shown)
+        requestedPreviewStartLine = page.slice?.startLine ?: 1
+        requestedPreviewEndLine = requestedPreviewStartLine + MAX_PREVIEW_WINDOW_LINES - 1
+        _uiState.update { it.copy(previewState = FilePreviewLoadState.Loaded(page), highlightedLine = shown) }
     }
 
     /** Opens the page of [path] that holds [line] and marks the line. */
@@ -326,9 +291,7 @@ class FilesBrowserViewModel(
                 val liveRpc = activeClient as? LiveViewHostRpc
                 val res = if (liveRpc != null) {
                     val normalizedBase = LiveGoatCoreClientDevSurfaces.normalizeWorkspaceDirectoryPath(dirPath)
-                    val expandedChildren = filesStore.visibleTree(normalizedBase)
-                        .filter { it.kind == FileEntryKind.DIRECTORY && it.expanded && it.path != normalizedBase }
-                        .map { it.path }
+                    val expandedChildren = shownDirectories() - normalizedBase
                     var latest = listEntriesLive(liveRpc, dirPath)
                     if (latest is CoreValueResult.Success) {
                         for (childDir in expandedChildren) {
@@ -364,6 +327,25 @@ class FilesBrowserViewModel(
         }
     }
 
+    /** The folders the tree shows the content of: the open one and those expanded in it. */
+    internal fun shownDirectories(): List<String> {
+        val base = LiveGoatCoreClientDevSurfaces.normalizeWorkspaceDirectoryPath(_uiState.value.currentDirectoryPath)
+        val expanded = filesStore.visibleTree(base).filter { it.kind == FileEntryKind.DIRECTORY && it.expanded && it.path != base }
+        return (listOf(base) + expanded.map { it.path }).distinct()
+    }
+
+    /** Lists [directories] again after they changed on disk. The tree stays in view, and a tap meanwhile wins. */
+    internal suspend fun reloadChangedDirectories(directories: Set<String>) {
+        val liveRpc = activeClient as? LiveViewHostRpc ?: return
+        val gen = treeGeneration
+        val changed = shownDirectories().filter { it in directories }
+        if (changed.isEmpty() || _uiState.value.snapshot == null) return
+        changed.forEach { listEntriesLive(liveRpc, it) }
+        if (gen != treeGeneration) return
+        val base = LiveGoatCoreClientDevSurfaces.normalizeWorkspaceDirectoryPath(_uiState.value.currentDirectoryPath)
+        _uiState.update { it.copy(treeState = FilesBrowserLoadState.Loaded(filesStore.snapshot(base))) }
+    }
+
     fun navigateToDirectory(dirPath: String) {
         WorkspacePathValidator.validateRelativePath(dirPath, allowEmpty = true)?.let { error ->
             _uiState.update { it.copy(actionErrorMessage = error) }
@@ -379,6 +361,9 @@ class FilesBrowserViewModel(
                 highlightedLine = null,
                 isRefreshing = false,
                 previewState = FilePreviewLoadState.Idle,
+                fileText = null,
+                fileRevision = null,
+                find = null,
                 richMediaState = WorkspaceRichMediaState.Idle,
                 actionErrorMessage = null,
             )
@@ -418,7 +403,7 @@ class FilesBrowserViewModel(
      * ThreadFilesRouteScreen.tsx:616-619, 919). The listing decides, so a file that is broken keeps its own error.
      */
     private suspend fun openedAsFolder(path: String, failure: CoreValueResult.Failure, gen: Long): Boolean {
-        if (!WorkspaceFileRichSupport.mayBeFolder(failure)) return false
+        if (WorkspaceFilePaths.isAbsolute(path) || !WorkspaceFileRichSupport.mayBeFolder(failure)) return false
         val folder = LiveGoatCoreClientDevSurfaces.normalizeWorkspaceDirectoryPath(path)
         val listing = listDirectory(folder)
         if (gen != previewGeneration) return true
@@ -510,11 +495,17 @@ class FilesBrowserViewModel(
         scrollToPreview: Boolean = true,
         highlightLine: Int? = null,
     ) {
-        WorkspacePathValidator.validateRelativePath(path, allowEmpty = false)?.let { error ->
+        val opened = WorkspaceFilePaths.inWorkspace(path, resolveLiveFilesTarget().cwd)
+        val problem = WorkspaceFilePaths.problem(opened)
+        if (problem == null) {
+            showFile(opened, startLine, endLine, scrollToPreview, highlightLine)
+        } else {
             ++previewGeneration
-            _uiState.update { it.copy(previewState = FilePreviewLoadState.Failed(error), actionErrorMessage = error) }
-            return
+            _uiState.update { it.copy(previewState = FilePreviewLoadState.Failed(problem), actionErrorMessage = problem) }
         }
+    }
+
+    private fun showFile(path: String, startLine: Int, endLine: Int, scrollToPreview: Boolean, highlightLine: Int?) {
         if (_uiState.value.snapshot?.visibleEntries?.any { it.path == path && it.kind == FileEntryKind.DIRECTORY } == true) {
             navigateToDirectory(path)
             return
@@ -531,6 +522,9 @@ class FilesBrowserViewModel(
                 selectedFilePath = path,
                 highlightedLine = highlightLine,
                 previewState = FilePreviewLoadState.Loading,
+                fileText = null,
+                fileRevision = null,
+                find = null,
                 richMediaState = if (wantsRichBinary) WorkspaceRichMediaState.Loading else WorkspaceRichMediaState.Idle,
                 pendingScrollToPreview = scrollToPreview,
                 actionErrorMessage = null,
@@ -554,41 +548,22 @@ class FilesBrowserViewModel(
                     }
                     return@launch
                 }
-                val assetRes = loadAsset(path)
-                if (gen != previewGeneration) return@launch
-                when (assetRes) {
-                    is CoreValueResult.Success -> {
-                        val payload = assetRes.value
-                        val resolvedKind = WorkspaceFileRichSupport.classify(path, payload.mimeType)
-                        val size = payload.bytes.size.toLong()
-                        val richMeta = binaryPreview(path, resolvedKind, size, maxOf(MAX_TEXT_PREVIEW_BYTES, size))
-                        _uiState.update {
-                            it.copy(
-                                selectedFilePath = path,
-                                previewState = FilePreviewLoadState.Loaded(richMeta),
-                                richMediaState = WorkspaceRichMediaState.Ready(resolvedKind, payload),
-                            )
-                        }
-                    }
-                    is CoreValueResult.Failure -> {
-                        val failedMeta = binaryPreview(path, richKind, knownSizeBytes ?: 0L)
-                        _uiState.update {
-                            it.copy(
-                                selectedFilePath = path,
-                                previewState = FilePreviewLoadState.Loaded(failedMeta),
-                                richMediaState = WorkspaceRichMediaState.Failed(richKind, assetRes.message),
-                            )
-                        }
-                    }
-                }
+                showAsset(path, richKind, knownSizeBytes, gen)
                 return@launch
             }
             val res = if (liveRpc != null) {
                 readFileLive(liveRpc, path, clampedStart, clampedEnd)
             } else {
-                activeClient.loadFilePreview(threadId, path, startLine = clampedStart, endLine = clampedEnd)
+                when (val loaded = activeClient.loadFilePreview(threadId, path, startLine = clampedStart, endLine = clampedEnd)) {
+                    is CoreValueResult.Failure -> loaded
+                    is CoreValueResult.Success -> CoreValueResult.Success(FileRead(loaded.value, text = null, revision = null))
+                }
             }
             if (gen != previewGeneration) return@launch
+            if (res is CoreValueResult.Failure && liveRpc != null && WorkspaceFileRichSupport.isBinaryRefusal(res)) {
+                showAsset(path, WorkspaceFileRichKind.EXTERNAL_BINARY, knownSizeBytes, gen, refusal = res.message)
+                return@launch
+            }
             if (res is CoreValueResult.Failure && openedAsFolder(path, res, gen)) return@launch
             if (gen != previewGeneration) return@launch
             when (res) {
@@ -600,8 +575,10 @@ class FilesBrowserViewModel(
                     )
                 }
                 is CoreValueResult.Success -> {
-                    val previewResult = res.value
-                    val wantsFullRichText = WorkspaceFileRichSupport.supportsRichTextRender(richKind) &&
+                    val previewResult = res.value.preview
+                    val fileText = res.value.text
+                    // The host sends a text file whole up to 1 MB; only a client that sent one page needs the file itself.
+                    val wantsFullRichText = fileText == null && WorkspaceFileRichSupport.supportsRichTextRender(richKind) &&
                         (previewResult.isOversizedBlocked || previewResult.slice?.hasMore == true) &&
                         previewResult.meta.totalBytes <= WorkspaceFileRichSupport.MAX_FULL_RICH_TEXT_BYTES
                     val wantsBinaryFallback = previewResult.isBinaryBlocked &&
@@ -616,6 +593,7 @@ class FilesBrowserViewModel(
                             it.copy(
                                 selectedFilePath = path,
                                 previewState = FilePreviewLoadState.Loaded(previewResult),
+                                fileText = fileText,
                                 richMediaState = WorkspaceRichMediaState.Loading,
                             )
                         }
@@ -639,12 +617,33 @@ class FilesBrowserViewModel(
                             it.copy(
                                 selectedFilePath = path,
                                 previewState = FilePreviewLoadState.Loaded(previewResult),
+                                fileText = fileText,
+                                fileRevision = res.value.revision?.takeIf(editor::canEdit),
                                 richMediaState = WorkspaceRichMediaState.Idle,
                             )
                         }
                     }
                 }
             }
+        }
+    }
+
+    /** Shows [path] in the viewer that fits its bytes, or offers Open and Share. [refusal] is why it could not be read as text. */
+    private suspend fun showAsset(path: String, kind: WorkspaceFileRichKind, knownSizeBytes: Long?, gen: Long, refusal: String? = null) {
+        val loaded = loadAsset(path)
+        if (gen != previewGeneration) return
+        val (meta, media) = when (loaded) {
+            is CoreValueResult.Success -> {
+                val named = WorkspaceFileRichSupport.classify(path, loaded.value.mimeType)
+                val shown = if (kind == WorkspaceFileRichKind.EXTERNAL_BINARY && !WorkspaceFileRichSupport.requiresBinaryAssetFetch(named)) kind else named
+                val size = loaded.value.bytes.size.toLong()
+                binaryPreview(path, shown, size, maxOf(MAX_TEXT_PREVIEW_BYTES, size)) to WorkspaceRichMediaState.Ready(shown, loaded.value)
+            }
+            is CoreValueResult.Failure ->
+                binaryPreview(path, kind, knownSizeBytes ?: 0L) to WorkspaceRichMediaState.Failed(kind, refusal ?: loaded.message)
+        }
+        _uiState.update {
+            it.copy(selectedFilePath = path, previewState = FilePreviewLoadState.Loaded(meta), richMediaState = media)
         }
     }
 
@@ -711,6 +710,9 @@ class FilesBrowserViewModel(
                 selectedFilePath = null,
                 highlightedLine = null,
                 previewState = FilePreviewLoadState.Idle,
+                fileText = null,
+                fileRevision = null,
+                find = null,
                 richMediaState = WorkspaceRichMediaState.Idle,
             )
         }

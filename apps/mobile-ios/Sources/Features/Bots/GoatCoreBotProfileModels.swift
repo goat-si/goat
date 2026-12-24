@@ -9,10 +9,14 @@ public struct SettingsBotAvatarCandidate: Equatable, Sendable {
 public enum SettingsBotToolSelection: Equatable, Sendable {
     case all
     case names([String])
+    case except([String])
+    case unknown
     public var summary: String {
         switch self {
         case .all: "All"
         case .names(let names): names.isEmpty ? "None" : names.joined(separator: ", ")
+        case .except(let names): "All except: " + names.joined(separator: ", ")
+        case .unknown: "Unknown"
         }
     }
 }

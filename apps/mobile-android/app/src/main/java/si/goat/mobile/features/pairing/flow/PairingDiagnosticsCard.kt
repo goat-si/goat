@@ -18,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -60,12 +61,6 @@ fun pairingDiagnosticsCopy(
     PairingDiagnosticStepId.TOKEN ->
         "The hub rejected the pairing code. It may be used or expired. Show a new QR code on the hub and scan again."
     null -> errorMessage
-}
-
-private fun stepStateAccessibilityLabel(state: PairingDiagnosticStepState): String = when (state) {
-    PairingDiagnosticStepState.PASSED -> "Passed"
-    PairingDiagnosticStepState.FAILED -> "Failed"
-    PairingDiagnosticStepState.UNCHECKED -> "Not checked"
 }
 
 /**
@@ -111,7 +106,7 @@ fun PairingDiagnosticsCard(
                 ) {
                     Icon(
                         imageVector = icon,
-                        contentDescription = stepStateAccessibilityLabel(step.state),
+                        contentDescription = stringResource(pairingStepStateRes(step.state)),
                         tint = tint,
                         modifier = Modifier.size(22.dp),
                     )
@@ -120,13 +115,13 @@ fun PairingDiagnosticsCard(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = pairingDiagnosticStepTitle(step.id, diagnosis.tailnet),
+                            text = stringResource(pairingStepTitleRes(step.id, diagnosis.tailnet)),
                             style = PairingText.base,
                             color = colors.foreground,
                         )
                         if (step.state == PairingDiagnosticStepState.FAILED) {
                             Text(
-                                text = pairingDiagnosticsCopy(diagnosis, errorMessage),
+                                text = pairingAdviceRes(diagnosis)?.let { stringResource(it) } ?: localizedPairingFailure(errorMessage),
                                 style = PairingText.sm,
                                 color = colors.foregroundMuted,
                             )

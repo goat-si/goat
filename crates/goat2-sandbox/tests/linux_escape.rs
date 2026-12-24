@@ -11,11 +11,16 @@
 
 use std::io::{Seek, Write};
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use goat2_sandbox::SandboxPolicy;
+
+#[path = "support/userns.rs"]
+mod userns;
+use userns::assert_ran_or_unprotectable;
 
 fn sandbox_exec_bin() -> &'static str {
     env!("CARGO_BIN_EXE_goat2-sandbox-exec")
@@ -208,6 +213,8 @@ impl Layout {
     fn policy(&self) -> SandboxPolicy {
         let mut policy = shell_policy();
         policy.write_paths.push(self.ws.clone());
+        // These cases are about Landlock; tests/workspace_protect.rs covers the workspace.
+        policy.scratch_paths.push(self.ws.clone());
         policy
     }
 
@@ -335,9 +342,12 @@ fn write_roots_that_are_or_contain_home_or_its_secret_stores_are_refused() {
     std::os::unix::fs::symlink(home.join(".ssh"), &link_to_ssh).unwrap();
     let home_env = home.to_str().unwrap();
 
-    let run = |write_root: &Path| {
+    let run = |write_root: &Path, scratch: bool| {
         let mut policy = shell_policy();
         policy.write_paths.push(write_root.to_path_buf());
+        if scratch {
+            policy.scratch_paths.push(write_root.to_path_buf());
+        }
         launch(
             &policy,
             &["/bin/sh", "-c", "printf ran"],
@@ -345,6 +355,13 @@ fn write_roots_that_are_or_contain_home_or_its_secret_stores_are_refused() {
             None,
         )
     };
+
+    // Refused by name, without a look inside: another user's home cannot be read.
+    let closed = home.join(".gnupg");
+    let set_mode = |mode| {
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    set_mode(0o000);
 
     for refused in [
         users.clone(),
@@ -359,7 +376,7 @@ fn write_roots_that_are_or_contain_home_or_its_secret_stores_are_refused() {
         home.join(".goat2/worktrees"),
         link_to_ssh,
     ] {
-        let out = run(&refused);
+        let out = run(&refused, false);
         let err = stderr(&out);
         assert!(
             !out.status.success() && out.stdout.is_empty(),
@@ -373,20 +390,20 @@ fn write_roots_that_are_or_contain_home_or_its_secret_stores_are_refused() {
             refused.display()
         );
     }
+    set_mode(0o700);
 
     // Folders inside home stay usable: a project, and a GOAT-managed worktree.
     for allowed in [
         home.join("projects/app"),
         home.join(".goat2/worktrees/lane"),
     ] {
-        let out = run(&allowed);
-        assert!(
-            out.status.success(),
-            "write root {} must be allowed: {}",
-            allowed.display(),
-            stderr(&out)
-        );
+        let what = format!("write root {}", allowed.display());
+        // A scratch folder needs no protection, so this proves on every host that the path is allowed.
+        let out = run(&allowed, true);
+        assert!(out.status.success(), "{what}: {}", stderr(&out));
         assert_eq!(String::from_utf8_lossy(&out.stdout), "ran");
+        // Afterwards, because this leaves placeholders, which a scratch folder must not hold.
+        assert_ran_or_unprotectable(&run(&allowed, false), "ran", &what);
     }
 }
 

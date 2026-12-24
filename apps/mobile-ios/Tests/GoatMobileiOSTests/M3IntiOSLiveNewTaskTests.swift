@@ -26,6 +26,8 @@ final class M3IntiOSLiveNewTaskTests: XCTestCase {
         ])
         let client = LiveGoatCoreClient(bridge: bridge, machineStore: store, enableNetworkMonitor: false)
         _ = try await client.loadWorkspaceSnapshot()
+        // The connected event is handled on the drain queue; wait until it has sent the first subscriptions.
+        await client.waitForDrainIdle()
         let socketID = bridge.openedSockets.last?.socketID ?? "pen-\(envID)-1"
         bridge.emitInboundFrame(
             environmentID: envID,
@@ -428,8 +430,8 @@ final class M3IntiOSLiveNewTaskTests: XCTestCase {
             case "create_project":
                 // Real flattened ProjectCreateResult
                 return (true, #"{"projectCreated":{"id":"proj-new","title":"fresh-app","workspaceRoot":"/Users/jun/fresh-app","pinnedAt":"2026-12-19T12:00:00Z"}}"#, nil)
-            case "clone_project":
-                return (true, #"{"projectCloneStarted":{"snapshot":{"projectId":"proj-clone-1"}}}"#, nil)
+            case "forge_providers":
+                return (true, #"{"forgeProviders":[{"kind":"github","label":"GitHub","status":"available","publishAuth":{"status":"authenticated","account":"jun"}}]}"#, nil)
             default:
                 return (true, "{}", nil)
             }
@@ -441,10 +443,10 @@ final class M3IntiOSLiveNewTaskTests: XCTestCase {
         let loaded = try await pm.loadProjects()
         XCTAssertEqual(loaded.first?.isPinned, true)
 
-        // publish_repository derives expectedAccount from owner/repo and rejects missing owner
+        // publish_repository names the signed-in account, not the owner, and rejects a missing owner
         try await pm.publishRepository(environmentID: "env-mbp", cwd: "/Users/jun/fresh-app", providerID: "github", repository: "goat-si/fresh-app")
         let pubParams = decodeJSON(try XCTUnwrap(bridge.recordedRPCs.first(where: { $0.method == "publish_repository" })?.paramsJSON))
-        XCTAssertEqual(pubParams["expectedAccount"] as? String, "goat-si")
+        XCTAssertEqual(pubParams["expectedAccount"] as? String, "jun")
         do {
             try await pm.publishRepository(environmentID: "env-mbp", cwd: "/Users/jun/fresh-app", providerID: "github", repository: "fresh-app")
             XCTFail("Expected ownerless repository to fail client-side")
@@ -452,11 +454,19 @@ final class M3IntiOSLiveNewTaskTests: XCTestCase {
             // Expected
         }
 
-        // clone_project omits empty title; delete_project passes force: true
-        _ = try await pm.startProjectClone(environmentID: "env-mbp", projectID: "p", title: "   ", remoteURL: "https://github.com/goat-si/x.git", destinationPath: "/tmp/x")
-        let cloneParams = decodeJSON(try XCTUnwrap(bridge.recordedRPCs.first(where: { $0.method == "clone_project" })?.paramsJSON))
-        XCTAssertNil(cloneParams["title"])
+        // The host's phone policy keeps cloning on desktop, so the phone refuses and sends nothing.
+        do {
+            _ = try await pm.startProjectClone(environmentID: "env-mbp", projectID: "p", title: "   ", remoteURL: "https://github.com/goat-si/x.git", destinationPath: "/tmp/x")
+            XCTFail("Cloning from a phone must be refused")
+        } catch {
+            XCTAssertEqual(
+                error as? GoatCoreError,
+                .rpcFailure(message: "Cloning repositories is only available from GOAT on desktop or web.")
+            )
+        }
+        XCTAssertFalse(bridge.recordedRPCs.contains { $0.method == "clone_project" })
 
+        // delete_project passes force: true
         try await pm.remove(groupID: "env-mbp:proj-new")
         let delParams = decodeJSON(try XCTUnwrap(bridge.recordedRPCs.first(where: { $0.method == "delete_project" })?.paramsJSON))
         XCTAssertEqual(delParams["force"] as? Bool, true)

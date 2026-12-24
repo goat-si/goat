@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-core/src/workspace/filters.rs
 // Moved from packages/v1 (Cut 2B): thread ordering for the sidebar and the phone's thread list, over the few
 // timestamp and order-key fields it reads, so the web seam and v1 callers share one copy.
 
@@ -104,23 +105,6 @@ export function resolveThreadActivityTimestamp(thread: ThreadActivityTimestampIn
   }
   if (latest !== null) return latest;
   return toSortableTimestamp(thread.updatedAt) === null ? null : thread.updatedAt;
-}
-
-export function sortSettledThreads<T extends SettledThreadTimestampInput & { readonly id: string }>(
-  threads: readonly T[],
-): T[] {
-  return threads
-    .map((thread) => {
-      const timestamp = resolveSettledThreadTimestamp(thread);
-      return { thread, timestampMs: timestamp === null ? 0 : Date.parse(timestamp) };
-    })
-    .sort(
-      (left, right) =>
-        right.timestampMs - left.timestampMs ||
-        // Plain order, as the server pages ties (ids mix upper and lower case).
-        (left.thread.id < right.thread.id ? -1 : left.thread.id > right.thread.id ? 1 : 0),
-    )
-    .map(({ thread }) => thread);
 }
 
 function getFirstSortableTimestamp(...values: Array<string | null | undefined>): number | null {

@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b22_attachment_open_a11y">Открыть %1$s</string>
+    <string name="b22_draft_file_unavailable">Этого файла больше нет на этом телефоне.</string>
+    <string name="b22_draft_not_open">Эта задача уже отправляется. Добавить к ней больше ничего нельзя.</string>
+    <string name="b22_plan_edit">Изменить план</string>
+    <string name="b22_plan_goal_title">Название цели</string>
+    <string name="b22_plan_goal_line">Как выглядит готовый результат</string>
+    <string name="b22_plan_outcome">Результат</string>
+    <string name="b22_plan_remove_outcome">Удалить результат %1$s</string>
+    <string name="b22_plan_cancel">Отмена</string>
+    <string name="b22_plan_save">Сохранить</string>
+    <string name="b22_plan_saving">Сохранение…</string>
+    <string name="b22_plan_loading">Загрузка плана</string>
+    <string name="b22_plan_unreadable">Не удалось прочитать план доски. Повторите попытку.</string>
+    <string name="b22_plan_conflict">План изменился. Проверьте его перед сохранением.</string>
+    <string name="b22_plan_save_failed">Не удалось сохранить план. Ваши изменения остались здесь.</string>
+    <string name="b22_plan_goal_incomplete">Укажите и название цели, и как выглядит готовый результат.</string>
+    <string name="b22_plan_goal_title_long">Название цели: не более %1$d символов.</string>
+    <string name="b22_plan_goal_line_long">Описание: не более %1$d символов.</string>
+    <string name="b22_plan_outcome_empty">Введите текст каждого результата или удалите его.</string>
+    <string name="b22_plan_outcome_long">Каждый результат: не более %1$d символов.</string>
+    <string name="b22_plan_outcomes_full">В плане может быть не более %1$d результатов.</string>
+    <string name="b22_plan_changed_elsewhere">Изменено в другом месте на «%1$s».</string>
+    <string name="b22_plan_removed_elsewhere">Удалено в другом месте.</string>
+    <string name="b22_plan_removed_here_changed_elsewhere">Вы удалили этот пункт, но его изменили в другом месте.</string>
+    <string name="b22_plan_discard_title">Отменить изменения?</string>
+    <string name="b22_plan_discard_body">План останется прежним.</string>
+    <string name="b22_plan_discard">Отменить</string>
+    <string name="b22_plan_keep_editing">Продолжить</string>
+    <string name="b22_diff_more_below">Показать строки после изменения выше: %1$d</string>
+    <string name="b22_diff_more_above">Показать строки перед изменением ниже: %1$d</string>
+    <string name="b22_files_actions">Действия с файлом</string>
+    <string name="b22_files_word_wrap">Перенос строк</string>
+    <string name="b22_files_copy_path">Копировать путь</string>
+    <string name="b22_files_copy_contents">Копировать содержимое</string>
+    <string name="b22_files_copy_shown">Копировать загруженную часть</string>
+    <string name="b22_files_rendered_part">Показана только первая часть файла.</string>
+    <string name="b22_git_hook_running">Выполняется %1$s</string>
+    <string name="b22_git_hook_failed">%1$s: ошибка, код %2$d</string>
+    <string name="b22_git_phase_commit">Создание коммита</string>
+    <string name="b22_git_phase_push">Отправка коммитов</string>
+    <string name="b22_git_phase_pr">Создание pull request</string>
+    <string name="b22_git_worktrees">Рабочие деревья</string>
+    <string name="b22_git_worktrees_desc">Все рабочие деревья на этом компьютере</string>
+    <string name="b22_git_worktrees_relayed_desc">Рабочее дерево этой ветки</string>
+    <string name="b22_worktrees_search">Поиск по путям и веткам</string>
+    <string name="b22_worktree_manual">Вручную</string>
+    <string name="b22_worktree_missing">Не найдено</string>
+    <string name="b22_worktree_busy">Используется</string>
+    <plurals name="b22_diff_show_unchanged">
+        <item quantity="one">Показать %1$d строку без изменений</item>
+        <item quantity="few">Показать %1$d строки без изменений</item>
+        <item quantity="many">Показать %1$d строк без изменений</item>
+        <item quantity="other">Показать %1$d строки без изменений</item>
+    </plurals>
+</resources>

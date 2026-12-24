@@ -47,7 +47,7 @@ impl EngineSession for PiSession {
             .join("\n\n");
         let compact = compact_command(&inputs);
         let payload = if compact.is_some() {
-            Ok((raw_message, Vec::new()))
+            Ok((raw_message, Vec::new(), 0))
         } else {
             prompt_payload(
                 &inputs,
@@ -57,7 +57,7 @@ impl EngineSession for PiSession {
             )
             .await
         };
-        let (mut message, images) = match payload {
+        let (mut message, images, pending_tokens) = match payload {
             Ok(v) => v,
             Err(reason) => return TurnStartResult::Declined { reason },
         };
@@ -89,7 +89,9 @@ impl EngineSession for PiSession {
         }
         let gate = gate.or_else(|| self.gate.clone());
         if compact.is_none()
-            && let Some(declined) = self.maybe_run_pre_compaction(gate.as_ref()).await
+            && let Some(declined) = self
+                .maybe_run_pre_compaction(gate.as_ref(), pending_tokens)
+                .await
         {
             return declined;
         }
@@ -264,7 +266,7 @@ impl EngineSession for PiSession {
             .join("\n\n");
         let compact = compact_command(&inputs);
         let payload = if compact.is_some() {
-            Ok((raw_message, Vec::new()))
+            Ok((raw_message, Vec::new(), 0))
         } else {
             prompt_payload(
                 &inputs,
@@ -274,7 +276,7 @@ impl EngineSession for PiSession {
             )
             .await
         };
-        let (message, images) = match payload {
+        let (message, images, _) = match payload {
             Ok(v) => v,
             Err(reason) => return SteerResult::Declined { reason },
         };
@@ -668,17 +670,18 @@ impl PiSession {
     async fn maybe_run_pre_compaction(
         &self,
         gate: Option<&Arc<dyn SendGate>>,
+        pending_tokens: u64,
     ) -> Option<TurnStartResult> {
         use crate::pi::pre_compaction::PreCompactionOutcome;
 
-        let (usage, gen_before, session_key) = {
+        let (budget, gen_before, session_key) = {
             let state = self.shared.lock().await;
             if state.exited || state.wake.is_some() {
                 return None;
             }
-            let usage = state.translator.latest_context_usage()?;
+            let budget = state.translator.turn_budget(pending_tokens)?;
             (
-                usage,
+                budget,
                 state.translator.compaction_generation(),
                 state.session_file.clone(),
             )
@@ -694,7 +697,7 @@ impl PiSession {
                 &self.pre_compaction_policy,
                 &self.provider_instance_id,
                 &session_key,
-                usage,
+                budget,
                 &runner,
             )
             .await

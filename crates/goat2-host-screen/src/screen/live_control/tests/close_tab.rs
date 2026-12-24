@@ -41,7 +41,7 @@ impl ClosingPort {
             .unwrap()
             .iter()
             .filter_map(|r| match r {
-                ScreenTabRequest::Close { tab_ref } => Some(tab_ref.clone()),
+                ScreenTabRequest::Close { tab_ref, .. } => Some(tab_ref.clone()),
                 _ => None,
             })
             .collect()
@@ -131,7 +131,7 @@ impl BrowserLiveFramePort for ClosingPort {
                     .unwrap()
                     .retain(|t| t != tab_ref.tab_id.as_str());
             }
-            ScreenTabRequest::Close { tab_ref } => {
+            ScreenTabRequest::Close { tab_ref, .. } => {
                 if self
                     .held
                     .lock()
@@ -453,7 +453,7 @@ async fn a_close_the_desktop_admitted_finishes_even_if_the_grant_ends() {
     let HostFrame::ScreenTabRequest { id, request, .. } = frame else {
         unreachable!()
     };
-    let ScreenTabRequest::Close { tab_ref } = request else {
+    let ScreenTabRequest::Close { tab_ref, .. } = request else {
         unreachable!()
     };
     assert!(desktop.relay.event_with_controller(
@@ -574,7 +574,7 @@ async fn the_hosts_own_policy_closes_are_never_held_to_a_viewers_grant() {
                 let HostFrame::ScreenTabRequest {
                     id,
                     thread_key,
-                    request: ScreenTabRequest::Close { tab_ref },
+                    request: ScreenTabRequest::Close { tab_ref, .. },
                     ..
                 } = frame
                 else {
@@ -623,4 +623,57 @@ async fn the_hosts_own_policy_closes_are_never_held_to_a_viewers_grant() {
         queued.lock().unwrap().is_empty(),
         "no further close was queued"
     );
+}
+
+/// A desktop that answers every Close `tab_closed`, with one tab the host still lists.
+fn desktop_without_the_tab() -> (
+    Arc<crate::screen::relay::TabRelay>,
+    Arc<BrowserLiveFramesHub>,
+) {
+    use goat2_contracts::screen_relay::{
+        ScreenRelayThreadKey, ScreenTabController, ScreenTabEventKind,
+    };
+    let relay = Arc::new(crate::screen::relay::TabRelay::with_credential(
+        crate::screen::relay::new_credential(),
+    ));
+    relay.set_environment("env".into());
+    let desktop = crate::screen::relay::fake::FakeDesktop::attach(&relay, |_| {
+        Some(ScreenTabOutcome::Refused {
+            reason: ScreenTabRefusalReason::TabClosed,
+            receipt: None,
+        })
+    });
+    assert!(relay.event_with_controller(
+        desktop.seq,
+        &ScreenRelayThreadKey::new("env:t-1").unwrap(),
+        &tab("tab-1", 1),
+        &ScreenTabEventKind::State,
+        None,
+        Some(&ScreenTabController::Agent),
+    ));
+    let port = Arc::new(crate::screen::headless_browser::FallbackTabPort::new(
+        relay.clone(),
+        None,
+    ));
+    (relay, BrowserLiveFramesHub::from_tabs(port))
+}
+
+#[tokio::test]
+async fn closing_a_tab_already_gone_tells_every_client() {
+    let (relay, hub) = desktop_without_the_tab();
+    let thread = ThreadId::new("t-1");
+    let (_, mut changes) = relay.watch_owners(&thread);
+    let allowed = Arc::new(AtomicBool::new(true));
+    // The second close is another client's: it still shows the tab because it missed the first closed record.
+    for round in 0..2 {
+        let closed = spawn_close(&hub, &allowed).await.unwrap().unwrap();
+        assert_eq!(closed, LiveTabClose::AlreadyGone);
+        let record = changes
+            .try_recv()
+            .unwrap_or_else(|err| panic!("round {round}: no closed record ({err})"));
+        assert!(record.closed);
+        assert_eq!(record.tab_ref.tab_id.as_str(), "tab-1");
+        assert!(changes.try_recv().is_err(), "told once per close");
+        assert!(relay.watch_owners(&thread).0.is_empty());
+    }
 }

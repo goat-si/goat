@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import type { DirectMode, FleetMachine } from "@goat2/contracts-rs";
 import { directModeNotes } from "@goat2/client";
+import { writeClipboardText } from "../../bot-home/useCopyFeedback.ts";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import type { FleetControlSyncResult, FleetFallbackNotice } from "../../fleet/fleetControlClient.ts";
 import { readHostDrainStates, type HostDrainState } from "../../fleet/fleetControlMeta.ts";
@@ -11,12 +12,13 @@ import { hostHttpBase } from "../../host/hostHttpBase.ts";
 import { isHostedWeb } from "../../hosted/hostedHttp.ts";
 import { isHostedBrowserOrigin } from "../../hosted/hostedRuntime.ts";
 import { useWebLocale, useWebT } from "../../i18n/index.ts";
+import { CARD_SURFACE, STRIP_SURFACE } from "../../cardSurface.ts";
 
 export const FONT = "var(--font-sans, system-ui, -apple-system, sans-serif)";
 export const INK = "var(--goat2-ink, #0D0D0D)";
 export const MUTED = "var(--goat2-muted, #5D5D5D)";
 export const FAINT = "var(--goat2-faint, #8F8F8F)";
-export const NEEDS_YOU = "var(--goat2-accent-blue, #0169CC)";
+export const NEEDS_YOU = "var(--signal-needs)";
 export const MONO = "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)";
 
 export const mText = (size: number, line: number, color: string, weight?: number): CSSProperties => ({
@@ -78,9 +80,7 @@ export function MetricCard({
   return (
     <div
       style={{
-        backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-        borderRadius: 12,
-        boxShadow: "var(--goat2-border, #EFEFEF) 0px 0px 0px 1px inset",
+        ...CARD_SURFACE,
         boxSizing: "border-box",
         display: "flex",
         flex: "1 1 0%",
@@ -335,15 +335,8 @@ function DirectModeRow({ client, lan, mode }: { readonly client: LanClient; read
             aria-label={title}
             data-machine-control="direct-mode"
             data-direct-mode={shown}
-            style={{
-              backgroundColor: "var(--goat2-surface-muted)",
-              borderRadius: 8,
-              boxShadow: "var(--goat2-border) 0px 0px 0px 1px inset",
-              boxSizing: "border-box",
-              display: "flex",
-              gap: 2,
-              padding: 2,
-            }}
+            className="goat2-segmented"
+            data-fill=""
           >
             {DIRECT_MODES.map((option) => {
               const selected = option === shown;
@@ -363,23 +356,7 @@ function DirectModeRow({ client, lan, mode }: { readonly client: LanClient; read
                   data-direct-mode-option={option}
                   onClick={() => void choose(option)}
                   onKeyDown={(event) => onKeyDown(event, option)}
-                  style={{
-                    all: "unset",
-                    ...mText(12, 16, selected ? INK : MUTED, selected ? 600 : 500),
-                    backgroundColor: selected ? "var(--goat2-surface)" : undefined,
-                    borderRadius: 6,
-                    boxShadow: selected ? "var(--goat2-border) 0px 0px 0px 1px inset" : undefined,
-                    cursor: optionLocked ? "default" : "pointer",
-                    flex: "1 1 0%",
-                    minWidth: 0,
-                    opacity: optionLocked && !selected ? 0.6 : 1,
-                    overflow: "hidden",
-                    paddingBlock: 6,
-                    paddingInline: 8,
-                    textAlign: "center",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
-                  }}
+                  className="goat2-segment"
                 >
                   {webT(DIRECT_MODE_LABEL[option])}
                 </button>
@@ -442,13 +419,12 @@ export function OnThisMachineSection() {
 function MachineSection({ id, title, children }: { readonly id?: string; readonly title: string; readonly children: ReactNode }) {
   return (
     <section id={id} aria-label={title} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-      <div style={{ alignItems: "center", display: "flex", height: 24 }}>
-        <div style={mText(13, 18, INK, 600)}>{title}</div>
+      <div style={{ alignItems: "center", display: "flex" }}>
+        <div style={{ ...mText(12, 16, MUTED, 500), paddingInline: 4 }}>{title}</div>
       </div>
       <div
         style={{
-          borderRadius: 12,
-          boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+          ...CARD_SURFACE,
           display: "flex",
           flexDirection: "column",
           overflow: "clip",
@@ -540,13 +516,12 @@ export function MachineSchedulingSection({
   const title = webT("settings.machines.scheduling.title");
   return (
     <section aria-label={title} data-machine-scheduling={known ? state : "reading"} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-      <div style={{ alignItems: "center", display: "flex", height: 24 }}>
-        <div style={mText(13, 18, INK, 600)}>{title}</div>
+      <div style={{ alignItems: "center", display: "flex" }}>
+        <div style={{ ...mText(12, 16, MUTED, 500), paddingInline: 4 }}>{title}</div>
       </div>
       <div
         style={{
-          borderRadius: 12,
-          boxShadow: "var(--goat2-border) 0px 0px 0px 1px inset",
+          ...CARD_SURFACE,
           display: "flex",
           flexDirection: "column",
           overflow: "clip",
@@ -605,10 +580,7 @@ export function MachineSchedulingSection({
   );
 }
 
-function copyText(value: string, onDone: () => void): void {
-  if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) return;
-  void navigator.clipboard.writeText(value).then(onDone).catch(() => {});
-}
+type DetailsField = "nodeId" | "mcpUrl";
 
 export function MachineDetailsDisclosure({
   machine,
@@ -620,7 +592,9 @@ export function MachineDetailsDisclosure({
   const webT = useWebT();
   const locale = useWebLocale();
   const [open, setOpen] = useState(false);
-  const [copiedField, setCopiedField] = useState<string | null>(null);
+  // Keyed by machine: this section stays mounted while another machine is selected.
+  const [copyResult, setCopyResult] = useState<{ readonly nodeId: string; readonly field: DetailsField; readonly ok: boolean } | null>(null);
+  const copyAttemptRef = useRef(0);
   const copiedTimerRef = useRef<number | null>(null);
 
   // oxlint-disable-next-line goat/react-effect-budget -- clear copy feedback timer on unmount
@@ -655,26 +629,41 @@ export function MachineDetailsDisclosure({
             ? webT("settings.machines.detailsRouteConnected")
             : "—";
 
-  const handleCopy = (field: string, value: string) => {
-    copyText(value, () => {
-      setCopiedField(field);
-      if (copiedTimerRef.current !== null) {
-        window.clearTimeout(copiedTimerRef.current);
-      }
+  const clearCopiedTimer = () => {
+    if (copiedTimerRef.current === null) return;
+    window.clearTimeout(copiedTimerRef.current);
+    copiedTimerRef.current = null;
+  };
+  const handleCopy = (field: DetailsField, value: string) => {
+    const attempt = ++copyAttemptRef.current;
+    const settle = (ok: boolean) => {
+      if (attempt !== copyAttemptRef.current) return;
+      setCopyResult({ nodeId, field, ok });
+      if (!ok) return;
       copiedTimerRef.current = window.setTimeout(() => {
-        setCopiedField((prev) => (prev === field ? null : prev));
+        setCopyResult(null);
         copiedTimerRef.current = null;
       }, 1800);
-    });
+    };
+    clearCopiedTimer();
+    setCopyResult(null);
+    writeClipboardText(value).then(() => settle(true), () => settle(false));
   };
+  const copyOf = (field: DetailsField) =>
+    copyResult?.nodeId === nodeId && copyResult.field === field ? (copyResult.ok ? "copied" : "failed") : "idle";
+  const copyFailure = (field: DetailsField) =>
+    copyOf(field) === "failed" ? (
+      <div role="alert" data-machine-copy-failed={field} style={{ ...mText(12, 16, "var(--goat2-danger-text, #B42318)"), flexBasis: "100%" }}>
+        {webT("settings.machines.detailsCopyFailed")}
+      </div>
+    ) : null;
 
   return (
     <section
       aria-label={webT("settings.machines.details")}
       data-machine-details=""
       style={{
-        borderRadius: 12,
-        boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+        ...(open ? CARD_SURFACE : STRIP_SURFACE),
         display: "flex",
         flexDirection: "column",
         overflow: "clip",
@@ -725,10 +714,11 @@ export function MachineDetailsDisclosure({
           }}
         >
           <span style={mText(12, 18, FAINT)}>{webT("settings.machines.detailsNodeId")}</span>
-          <div style={{ alignItems: "center", display: "flex", gap: 8, justifyContent: "space-between", minWidth: 0 }}>
-            <code style={{ ...mText(12, 18, INK), fontFamily: MONO, overflowWrap: "anywhere" }}>{nodeId}</code>
+          <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "space-between", minWidth: 0 }}>
+            <code style={{ ...mText(12, 18, INK), flex: "1 1 0%", fontFamily: MONO, overflowWrap: "anywhere" }}>{nodeId}</code>
             <button
               type="button"
+              data-machine-copy="nodeId"
               onClick={() => handleCopy("nodeId", nodeId)}
               style={{
                 all: "unset",
@@ -741,8 +731,9 @@ export function MachineDetailsDisclosure({
                 ...mText(12, 16, INK, 500),
               }}
             >
-              {copiedField === "nodeId" ? webT("settings.machines.detailsCopied") : webT("settings.machines.detailsCopy")}
+              {copyOf("nodeId") === "copied" ? webT("settings.machines.detailsCopied") : webT("settings.machines.detailsCopy")}
             </button>
+            {copyFailure("nodeId")}
           </div>
 
           <span style={mText(12, 18, FAINT)}>{webT("settings.machines.detailsVersion")}</span>
@@ -777,10 +768,11 @@ export function MachineDetailsDisclosure({
           {mcpUrl !== null ? (
             <>
               <span style={mText(12, 18, FAINT)}>{webT("settings.machines.detailsMcpUrl")}</span>
-              <div style={{ alignItems: "center", display: "flex", gap: 8, justifyContent: "space-between", minWidth: 0 }}>
-                <code style={{ ...mText(12, 18, INK), fontFamily: MONO, overflowWrap: "anywhere" }}>{mcpUrl}</code>
+              <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "space-between", minWidth: 0 }}>
+                <code style={{ ...mText(12, 18, INK), flex: "1 1 0%", fontFamily: MONO, overflowWrap: "anywhere" }}>{mcpUrl}</code>
                 <button
                   type="button"
+                  data-machine-copy="mcpUrl"
                   onClick={() => handleCopy("mcpUrl", mcpUrl)}
                   style={{
                     all: "unset",
@@ -793,8 +785,9 @@ export function MachineDetailsDisclosure({
                     ...mText(12, 16, INK, 500),
                   }}
                 >
-                  {copiedField === "mcpUrl" ? webT("settings.machines.detailsCopied") : webT("settings.machines.detailsCopy")}
+                  {copyOf("mcpUrl") === "copied" ? webT("settings.machines.detailsCopied") : webT("settings.machines.detailsCopy")}
                 </button>
+                {copyFailure("mcpUrl")}
               </div>
             </>
           ) : null}

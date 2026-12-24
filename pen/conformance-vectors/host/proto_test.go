@@ -1439,6 +1439,10 @@ func protoCtlReplies(t *testing.T) (out []protoCtlReplyCase) {
 	add("account_pending_empty", map[string]any{"requests": []daemon.PendingView{}})
 	add("deny", map[string]any{"denied": pend})
 	add("account_deny", map[string]any{"denied": view})
+	add("account_denied", map[string]any{"denied": []daemon.DeniedView{{ID: "ABCD EFGH", Fingerprint: "fp", Name: "n<", DeniedUntilMs: 7, Strikes: 2}, {ID: "y"}}})
+	add("account_denied_empty", map[string]any{"denied": []daemon.DeniedView{}})
+	add("account_undeny", map[string]bool{"cleared": true})
+	add("coded_error", map[string]string{"error": "why<", "code": "recovery_code_required"})
 	add("pending_watch", map[string]any{"t": "account-pending", "requests": []daemon.PendingView{view}})
 	add("pending_watch_empty", map[string]any{"t": "account-pending", "requests": []daemon.PendingView{}})
 	admit := daemon.PhoneAccountAdmitView{ID: "i", DeviceName: "iPhone <15>", Platform: "ios", Email: "e", Code: "code-secret", Fingerprint: "f", At: 1, ExpiresAt: 2}
@@ -1449,19 +1453,21 @@ func protoCtlReplies(t *testing.T) (out []protoCtlReplyCase) {
 	add("phone_answer_min", daemon.PhoneAccountAdmitAnswer{ID: "i", State: "absent"})
 	zero, two := 0, 2
 	join := &daemon.AccountMeshJoinStatus{State: "pending_approval", MeshID: "m", TargetMeshID: "t", RequestID: "r", QueuedBy: "q", Fingerprint: "f", ExpiresAt: 3,
-		MemberCount: 4, Reason: "why<", Blocker: "b", CanRetry: true, RequiresSignIn: true, RegistrationPending: true, QRRequestID: "qr", QRChallenge: "challenge-secret",
+		MemberCount: 4, Reason: "why<", Blocker: "b", CanRetry: true, RequiresSignIn: true, RegistrationPending: true, ListedHostCount: &zero, RefusalCode: "denied_by_member",
+		DeniedUntilMs: 8, FleetResetSupported: true, QRRequestID: "qr", QRChallenge: "challenge-secret",
 		QRExpiresAt: 5, QRApproverNodeID: protoCtlNodeA, QRPubKeyHash: "h", QRVerifyCode: "verify-secret"}
 	early := &daemon.AccountEarlyAccess{Status: "active", RelayAllowed: true, Tier: "pro", HostsUsed: &zero, MaxHosts: 3, PhonesUsed: &two, MaxPhones: 4, AllowProxy: true, MonthlyCapBytes: 5}
 	acct := daemon.AccountStatus{Bound: true, SignedIn: true, MeshID: "m", AcctGen: 4, AccountID: "a", Sub: "s", LoginURL: "https://l", Provider: "google", Deleting: true,
 		Identities:  []login.AccountIdentity{{Provider: "google", ProviderSub: "ps", Email: "e", DisplayName: "D<", Verified: true, LinkedAt: 5}, {Provider: "github", ProviderSub: "x"}},
-		PushDevices: []string{"d1", "d2"}, Uplink: "up", EarlyAccess: early, MeshJoin: join, MeshVouch: &daemon.MeshVouchStatus{Vouched: 1, LimitReached: 2, Pending: 3}}
+		PushDevices: []string{"d1", "d2"}, Uplink: "up", EarlyAccess: early, MeshJoin: join, MeshVouch: &daemon.MeshVouchStatus{Vouched: 1, LimitReached: 2, Pending: 3},
+		FleetResetDisplaced: &daemon.FleetDisplaced{DisplacedAtMs: 9, ActorNodeName: "new<"}}
 	add("account_status", acct)
 	add("account_status_min", daemon.AccountStatus{})
 	add("account_status_nil_count", daemon.AccountStatus{EarlyAccess: &daemon.AccountEarlyAccess{}, MeshJoin: &daemon.AccountMeshJoinStatus{}, MeshVouch: &daemon.MeshVouchStatus{}})
 	add("join_refresh", join)
 	add("join_refresh_nil", (*daemon.AccountMeshJoinStatus)(nil))
 	add("account_login", daemon.AccountLoginResult{Provider: "google", LoginURL: "https://l", VerificationURI: "https://v?a=1&b=2", UserCode: "user-secret",
-		DeviceCode: "device-secret", Interval: 5, ExpiresIn: 600, ExpiresAt: 7, NativeRequired: true, Message: "m", Account: acct, EarlyAccess: early, MeshJoin: join})
+		DeviceCode: "device-secret", Interval: 5, ExpiresIn: 600, ExpiresAt: 7, NativeRequired: true, Intent: "fleet_reset", Message: "m", Account: acct, EarlyAccess: early, MeshJoin: join})
 	add("account_login_min", daemon.AccountLoginResult{})
 	add("account_logout", daemon.AccountLogoutResult{SignedOut: true, HadAccount: true, MeshBound: true, RelayMode: "account", Account: daemon.AccountStatus{Uplink: "down"}})
 	add("account_logout_min", daemon.AccountLogoutResult{})

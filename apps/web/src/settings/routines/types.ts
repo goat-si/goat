@@ -1,3 +1,4 @@
+import "../../i18n/groups/settingsRoutines.ts";
 import type { ScheduledTaskSchedule } from "@goat2/contracts-rs";
 import { t, type WebLocale } from "../../i18n/index.ts";
 import type {
@@ -44,6 +45,8 @@ export interface RoutineWebhookSchedule {
   readonly signatureEncoding?: WebhookSignatureEncoding | null;
   readonly timestampHeader?: string | null;
   readonly webhookUrl?: string | null;
+  /** The host's own path (/v1/hooks/...) when it reported no full address. */
+  readonly webhookPath?: string | null;
   readonly webhookUrlUnavailableReason?: string | null;
   readonly secretPreview?: string | null;
   readonly secret?: string | null;
@@ -193,16 +196,6 @@ export interface RoutinesStorePort {
  */
 export function allowedNotificationPolicies(boundThreadId: string | null): readonly RoutineNotificationPolicy[] {
   return boundThreadId ? ["important_updates", "all_runs", "failed_runs_only"] : ["all_runs", "failed_runs_only"];
-}
-
-/** Active bots for the routine owner picker: the main bot first, then members by name. */
-export function routineBotOptions(
-  bots: Readonly<Record<string, { readonly botId: string; readonly name: string; readonly role: string; readonly sessionThreadId: string; readonly archivedAt?: string | undefined }>>,
-): RoutineBotOption[] {
-  return Object.values(bots)
-    .filter((bot) => !bot.archivedAt && bot.sessionThreadId.trim().length > 0)
-    .sort((a, b) => (a.role === "main") !== (b.role === "main") ? (a.role === "main" ? -1 : 1) : a.name.localeCompare(b.name))
-    .map((bot) => ({ botId: bot.botId, name: bot.name, threadId: bot.sessionThreadId }));
 }
 
 export interface RoutineBotChoice {

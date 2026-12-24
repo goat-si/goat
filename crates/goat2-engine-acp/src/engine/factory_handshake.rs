@@ -1,6 +1,30 @@
 //! The ACP `initialize`/`session/new` handshake and the sign-in step.
 
+use std::sync::{MutexGuard, PoisonError};
+
 use super::*;
+
+/// Locks one of the reasons an agent ended (its exit status, stderr tail or transport failure).
+/// Each is replaced as a whole, so a panic elsewhere never leaves half of one.
+fn locked<T>(reason: &Mutex<T>) -> MutexGuard<'_, T> {
+    reason.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether an agent could not read a version 2 `initialize`: invalid params (-32602) that name the
+/// `info` or `protocolVersion` field.
+fn refuses_offered_version(error: &agent_client_protocol::Error) -> bool {
+    const INVALID_PARAMS: i32 = -32602;
+    let names_version_field = |text: &str| {
+        text.split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| matches!(word, "info" | "protocolVersion"))
+    };
+    i32::from(error.code) == INVALID_PARAMS
+        && (names_version_field(&error.message)
+            || error
+                .data
+                .as_ref()
+                .is_some_and(|data| names_version_field(&data.to_string())))
+}
 
 impl AcpEngineFactory {
     pub(super) async fn handshake(
@@ -24,25 +48,25 @@ impl AcpEngineFactory {
                         child.wait_stderr_closed(Duration::from_secs(2)).await;
                         let exit_status = child.try_exit_status().map(|s| s.to_string());
                         if let Some(status) = &exit_status {
-                            let mut recorded = shared.last_exit.lock().expect("exit");
+                            let mut recorded = locked(&shared.last_exit);
                             if recorded.is_none() {
                                 *recorded = Some(status.clone());
                             }
                         }
                         (
                             child.stderr_tail(),
-                            exit_status.or_else(|| shared.last_exit.lock().expect("exit").clone()),
+                            exit_status.or_else(|| locked(&shared.last_exit).clone()),
                         )
                     }
                     // The exit task already took the process; it kept both stderr tail and exit.
                     None => (
-                        shared.last_stderr.lock().expect("stderr").clone(),
-                        shared.last_exit.lock().expect("exit").clone(),
+                        locked(&shared.last_stderr).clone(),
+                        locked(&shared.last_exit).clone(),
                     ),
                 }
             };
             // The flavor's reason for ending the connection goes last, so it is never cut off.
-            let stderr = match shared.transport_failure.lock().expect("failure").clone() {
+            let stderr = match locked(&shared.transport_failure).clone() {
                 Some(failure) if tail.is_empty() => failure,
                 Some(failure) => format!("{tail}\n{failure}"),
                 None => tail,
@@ -60,6 +84,7 @@ impl AcpEngineFactory {
                 .read_text_file(caps.read_text_file)
                 .write_text_file(caps.write_text_file))
             .terminal(caps.terminal || shared.terminals.is_some());
+        let offered_version = flavor.offered_protocol_version();
         let mut init_params = {
             let mut request = InitializeRequest::new(ProtocolVersion::V1).client_info(
                 Implementation::new("goat", self.client_version.clone()).title("GOAT".to_owned()),
@@ -72,7 +97,7 @@ impl AcpEngineFactory {
             // v1 AcpSessionRuntime.ts:1427 offers ACP v2; the agent answers the version it speaks
             // (1 or 2) and [InitializeInfo::protocol_version] keeps that answer. The crate's
             // `ProtocolVersion::V2` needs its preview feature, so the number is written here.
-            params["protocolVersion"] = json!(OFFERED_PROTOCOL_VERSION);
+            params["protocolVersion"] = json!(offered_version);
             params
         };
         // v1 clientCapabilitiesMeta (adapter.ts:1018): agent-specific opt-ins (Devin, Copilot).
@@ -103,14 +128,15 @@ impl AcpEngineFactory {
                 caps.insert("auth".into(), json!({"terminal": cfg!(any(unix, windows))}));
             }
         }
-        let init_value = match shared
-            .request(
-                "initialize",
-                init_params,
-                deadline.saturating_duration_since(tokio::time::Instant::now()),
-            )
-            .await
-        {
+        let time_left = || deadline.saturating_duration_since(tokio::time::Instant::now());
+        let mut answer = shared
+            .request("initialize", init_params.clone(), time_left())
+            .await;
+        if offered_version > 1 && answer.as_ref().is_err_and(refuses_offered_version) {
+            init_params["protocolVersion"] = json!(1);
+            answer = shared.request("initialize", init_params, time_left()).await;
+        }
+        let init_value = match answer {
             Ok(value) => value,
             Err(error) => {
                 if let Some(run) = &self.sign_in {
@@ -122,8 +148,7 @@ impl AcpEngineFactory {
                 }
                 let (tail, exit_status) = exit_diagnostic().await;
                 let auth_required = is_auth_required(&error);
-                let has_protocol_failure =
-                    shared.transport_failure.lock().expect("failure").is_some();
+                let has_protocol_failure = locked(&shared.transport_failure).is_some();
                 let err = handshake_error_with_exit(
                     "initialize",
                     error,
@@ -214,8 +239,7 @@ impl AcpEngineFactory {
                     }
                     AuthFailure::Plain => {
                         let (tail, exit_status) = exit_diagnostic().await;
-                        let has_protocol_failure =
-                            shared.transport_failure.lock().expect("failure").is_some();
+                        let has_protocol_failure = locked(&shared.transport_failure).is_some();
                         let err = handshake_error_with_exit(
                             "authenticate",
                             error,
@@ -419,8 +443,7 @@ impl AcpEngineFactory {
             Ok(setup) => setup,
             Err(_) if was_refused() => return Err(HandshakeFailure::permanent(refused())),
             // v1 auth.ts:294-304,320-326: the session check after sign-in.
-            Err(error) if self.sign_in.is_some() => {
-                let run = self.sign_in.as_ref().expect("checked");
+            Err(error) if let Some(run) = &self.sign_in => {
                 return Err(HandshakeFailure::permanent(run.agent_failure(
                     run.verify_failure(),
                     &error.message,
@@ -570,8 +593,7 @@ impl AcpEngineFactory {
                 let is_unsupported_resume = error.code
                     == agent_client_protocol::ErrorCode::METHOD_NOT_FOUND
                     && resume_id.is_some();
-                let has_protocol_failure =
-                    shared.transport_failure.lock().expect("failure").is_some();
+                let has_protocol_failure = locked(&shared.transport_failure).is_some();
                 let (tail, exit_status) = exit_diagnostic().await;
                 let err = handshake_error_with_exit(
                     "session setup",

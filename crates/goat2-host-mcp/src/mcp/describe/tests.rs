@@ -426,6 +426,7 @@ fn tier1_circuit_key_remote_host_paths_advertise_host_in_schema() {
         "provider.set_enabled",
         "provider.update",
         "provider.set_default",
+        "provider.use",
     ]
     .into_iter()
     .filter(|path| {
@@ -476,6 +477,7 @@ fn tier1_describe_output_schema_opt_in_and_screen_topics_work() {
         ("core", "interface TargetBase"),
         ("tab", "Tab.fillSecret"),
         ("app", "App.selectText"),
+        ("phone", "phone.batch("),
         ("errors", "Done.verdict"),
         ("all", "contract screen-target/36"),
     ] {

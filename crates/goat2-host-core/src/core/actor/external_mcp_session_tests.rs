@@ -970,5 +970,6 @@ async fn perf_r5_stdio_server_reaches_the_engine_through_the_lazy_proxy_by_defau
         env["API_KEY"], "VAULT_REVOCATION_SENTINEL",
         "secret still reaches the server by env only"
     );
-    assert!(dir.path().join("cache/mcp-lazy/key").exists());
+    assert!(!dir.path().join("cache/mcp-lazy/key").exists());
+    assert!(dir.path().join("keys/mcp-lazy.key").exists());
 }

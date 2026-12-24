@@ -1,5 +1,6 @@
 //! Extra tab operations.
 
+use super::dynamic_secrets::DynamicSecrets;
 use super::outcome::{dispatched_ok, lost_channel, refused};
 use super::redact::{lower_limits, redact_url};
 use super::tab::{
@@ -111,7 +112,7 @@ async fn clear_storage(handle: &TabHandle, request: &Map<String, Value>) -> Valu
 
 fn dialog_response_value(
     pending: &PendingDialog,
-    known: Option<Vec<String>>,
+    known: Option<DynamicSecrets>,
     seen: Option<Vec<String>>,
     same_origin_with_main_frame: bool,
 ) -> Option<Value> {
@@ -119,7 +120,7 @@ fn dialog_response_value(
     let include_url = same_origin_with_main_frame && known.is_some() && seen.is_some();
     let mut secrets = known.unwrap_or_default();
     if let Some(seen_values) = seen {
-        secrets.extend(seen_values);
+        secrets.sensitive_values.extend(seen_values);
     }
     let mut val = Map::new();
     if let Some(origin) = pending.origin.as_deref() {

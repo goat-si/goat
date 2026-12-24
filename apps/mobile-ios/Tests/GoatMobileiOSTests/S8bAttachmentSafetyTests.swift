@@ -249,8 +249,8 @@ final class S8bAttachmentSafetyTests: XCTestCase {
         XCTAssertEqual(center.activeCount, 0, "deinit must remove the draft-store NotificationCenter observer")
     }
 
-    /// P8B1-15: once a send succeeds and clears the draft, unpinned durable attachment copies are pruned immediately.
-    func testSuccessfulSendPrunesUnpinnedDurableAttachmentCopyWithoutSavingAnotherDraft() async throws {
+    /// P8B1-15: once a send succeeds and clears the draft, its durable attachment copies stay until the host's copy of the message is there (Build 27).
+    func testASentMessageReleasesItsDurableAttachmentCopyWithTheHostsCopy() async throws {
         let store = makeStore()
         let client = TestGoatCoreClient()
         let key = ComposerDraftStore.key(environmentID: "mac-studio", threadID: "thr-ios-scaffold")
@@ -264,7 +264,10 @@ final class S8bAttachmentSafetyTests: XCTestCase {
         await vm.sendDraft()
 
         XCTAssertNil(store.draft(for: key))
-        XCTAssertFalse(fileExists(durable), "Unpinned durable copy must be pruned once send finishes without needing another draft save")
+        XCTAssertTrue(fileExists(durable), "the bubble still reads it")
+        vm.settleEchoedMessages(in: vm.messages)
+        await eventually("the copy is pruned") { !fileExists(durable) }
+        XCTAssertFalse(fileExists(durable), "pruned with the host's copy, without another draft save")
     }
 
     /// P8B1-15: clearing an unpinned draft prunes its durable attachment copies immediately.

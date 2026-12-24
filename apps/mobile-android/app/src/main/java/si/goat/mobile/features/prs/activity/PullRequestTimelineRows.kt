@@ -1,5 +1,6 @@
 package si.goat.mobile.features.prs.activity
 
+import si.goat.mobile.features.prs.ui.pullRequestTranslator
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -7,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -26,6 +28,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -57,6 +60,8 @@ import si.goat.mobile.features.prs.data.PullRequestRoutes
 import si.goat.mobile.features.prs.data.PullRequestStatus
 import si.goat.mobile.features.prs.data.PullRequestTarget
 import si.goat.mobile.features.prs.data.PullRequestTime
+import si.goat.mobile.features.prs.detail.PullRequestForgeActionStrings
+import si.goat.mobile.features.prs.detail.forgeLocale
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -134,7 +139,9 @@ internal fun TimelineCommentRow(
     reactions: List<PullRequestReaction>,
     permissions: PullRequestPermissions,
     onToggleReaction: (PullRequestReactionContent, Boolean) -> Unit,
+    onDismissReview: (() -> Unit)? = null,
 ) {
+    val tr = pullRequestTranslator()
     val colors = GoatTheme.colors
     var expanded by remember(comment.id) { mutableStateOf(false) }
     val isLong = remember(comment.body) { isLongTimelineComment(comment.body) }
@@ -144,9 +151,9 @@ internal fun TimelineCommentRow(
     val approved = normalizedState == "APPROVED"
     val changes = normalizedState == "CHANGES_REQUESTED"
     val actionSuffix = when {
-        approved -> " approved"
-        changes -> " requested changes"
-        else -> " commented"
+        approved -> tr(" approved")
+        changes -> tr(" requested changes")
+        else -> tr(" commented")
     }
 
     TimelineEventRow(
@@ -172,7 +179,7 @@ internal fun TimelineCommentRow(
             Text(
                 text = buildAnnotatedString {
                     withStyle(SpanStyle(fontWeight = FontWeight.Medium, color = colors.foreground)) {
-                        append(comment.author?.login ?: "Unknown author")
+                        append(comment.author?.login ?: tr("Unknown author"))
                     }
                     withStyle(SpanStyle(color = colors.foregroundMuted)) {
                         append(actionSuffix)
@@ -232,7 +239,7 @@ internal fun TimelineCommentRow(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = if (expanded) "Show less" else "Show more",
+                            text = if (expanded) tr("Show less") else tr("Show more"),
                             style = MaterialTheme.typography.labelMedium,
                             color = colors.foreground,
                         )
@@ -258,6 +265,11 @@ internal fun TimelineCommentRow(
             permissions = permissions,
             onToggleReaction = onToggleReaction,
         )
+        if (onDismissReview != null) {
+            TextButton(onClick = onDismissReview, contentPadding = PaddingValues(horizontal = 0.dp)) {
+                Text(PullRequestForgeActionStrings.dismissReview(forgeLocale()), style = MaterialTheme.typography.labelMedium, color = colors.foregroundMuted)
+            }
+        }
     }
 }
 
@@ -267,6 +279,7 @@ internal fun TimelineDiscussionRow(
     target: PullRequestTarget,
     thread: PullRequestReviewThread,
 ) {
+    val tr = pullRequestTranslator()
     val colors = GoatTheme.colors
     val navigator = LocalGoatNavigator.current
     val route = remember(target, thread.id) { PullRequestRoutes.discussion(target, thread.id) }
@@ -274,8 +287,8 @@ internal fun TimelineDiscussionRow(
     val firstComment = thread.comments.firstOrNull()
     val commentCount = thread.commentCount ?: thread.comments.size
     val statusText = buildString {
-        append(if (thread.isResolved) "Resolved" else "Unresolved")
-        if (thread.isOutdated) append(" · Outdated")
+        append(if (thread.isResolved) tr("Resolved") else tr("Unresolved"))
+        if (thread.isOutdated) append(" · " + tr("Outdated"))
         append(" · ")
         append(discussionCommentCountLabel(commentCount))
     }
@@ -295,10 +308,10 @@ internal fun TimelineDiscussionRow(
             Text(
                 text = buildAnnotatedString {
                     withStyle(SpanStyle(fontWeight = FontWeight.Medium, color = colors.foreground)) {
-                        append(firstComment?.author?.login ?: "Unknown author")
+                        append(firstComment?.author?.login ?: tr("Unknown author"))
                     }
                     withStyle(SpanStyle(color = colors.foregroundMuted)) {
-                        append(" started a discussion")
+                        append(tr(" started a discussion"))
                     }
                 },
                 style = MaterialTheme.typography.bodyMedium,
@@ -320,10 +333,10 @@ internal fun TimelineDiscussionRow(
             .let { base ->
                 if (canOpen) {
                     val stateWord = if (thread.isResolved) "resolved" else "unresolved"
-                    val where = thread.path ?: "the overview"
+                    val where = thread.path ?: tr("the overview")
                     base
                         .semantics(mergeDescendants = true) {
-                            contentDescription = "Open $stateWord discussion in $where"
+                            contentDescription = tr("Open $stateWord discussion in $where")
                         }
                         .clickable(role = Role.Button) { navigator.navigate(route) }
                 } else {
@@ -343,7 +356,7 @@ internal fun TimelineDiscussionRow(
             ) {
                 if (thread.path == null) {
                     Text(
-                        text = "Overview",
+                        text = tr("Overview"),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foreground,
                         modifier = Modifier.weight(1f),
@@ -388,6 +401,7 @@ internal fun TimelineCommitRow(
     target: PullRequestTarget,
     commit: PullRequestCommit,
 ) {
+    val tr = pullRequestTranslator()
     val colors = GoatTheme.colors
     val navigator = LocalGoatNavigator.current
     val route = remember(target, commit.oid) {
@@ -404,7 +418,7 @@ internal fun TimelineCommitRow(
                     if (canOpen) {
                         base
                             .semantics(mergeDescendants = true) {
-                                contentDescription = "View commit $shortOid, ${commit.messageHeadline}"
+                                contentDescription = tr("View commit $shortOid, ${commit.messageHeadline}")
                             }
                             .clickable(role = Role.Button) { navigator.push(route) }
                     } else {

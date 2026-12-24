@@ -41,9 +41,9 @@ fun connectHubEntryLabel(savedEnvironmentCount: Int): String =
 /** RN `formatPenChannelMismatch` (pairingErrorCopy.ts). */
 fun formatPenChannelMismatch(mismatch: PenChannelMismatch): String =
     if (mismatch.scanned == PenChannel.DEV) {
-        "This pairing code is for GOAT 2 Dev, not GOAT 2. Open GOAT 2 on your computer, or scan with GOAT 2 Dev on this phone."
+        "This pairing code is for GOAT 2 Dev, not GOAT2. Open GOAT2 on your computer, or scan with GOAT 2 Dev on this phone."
     } else {
-        "This pairing code is for GOAT 2, not GOAT 2 Dev. Open GOAT 2 Dev on your computer, or scan with GOAT 2 on this phone."
+        "This pairing code is for GOAT2, not GOAT 2 Dev. Open GOAT 2 Dev on your computer, or scan with GOAT2 on this phone."
     }
 
 /** RN `formatRejectedPairingInput` (pairingErrorCopy.ts), for every input the page does not act on. */
@@ -68,10 +68,6 @@ fun formatRejectedPairingInput(classified: ClassifiedPairingInput): String = whe
     }
     is ClassifiedPairingInput.PenLink, is ClassifiedPairingInput.HubLink -> error("accepted input is not rejected")
 }
-
-/** RN copy of `handleSubmit` for an Address that is a GOAT 2 computer (ConnectionsNewRouteScreen.tsx:785-792). */
-const val GOAT2_ADDRESS_COPY =
-    "This looks like a GOAT 2 computer. Address and code are for GOAT 1 hubs. To pair GOAT 2, open Settings › Machines › Devices that can connect › Pair a device on the computer, then scan its QR code or paste its pairing link below."
 
 /**
  * What a scanned approval QR does. 12G's approval sheet (#6537) implements it; the page reads it from

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Beta .22 lane A6: running tool rows and generated media cards (texts from RN and web translations). -->
+<resources>
+    <string name="b22_tools_view_live">View live</string>
+    <string name="b22_tools_open_live_view">Open live view</string>
+    <string name="b22_tools_step_running">Running</string>
+    <string name="b22_tools_step_generic">Run browser step</string>
+    <string name="b22_tools_step_label">%1$s · %2$s</string>
+    <string name="b22_tools_step_claiming_control">Claiming control</string>
+    <string name="b22_tools_step_clicking">Clicking</string>
+    <string name="b22_tools_step_filling">Filling form</string>
+    <string name="b22_tools_step_focusing">Focusing</string>
+    <string name="b22_tools_step_navigating">Navigating</string>
+    <string name="b22_tools_step_observing">Observing</string>
+    <string name="b22_tools_step_opening_app">Opening app</string>
+    <string name="b22_tools_step_pressing_key">Pressing key</string>
+    <string name="b22_tools_step_reading">Reading</string>
+    <string name="b22_tools_step_reloading">Reloading</string>
+    <string name="b22_tools_step_scrolling">Scrolling</string>
+    <string name="b22_tools_step_swiping">Swiping</string>
+    <string name="b22_tools_step_tapping">Tapping</string>
+    <string name="b22_tools_step_typing">Typing</string>
+    <string name="b22_tools_step_waiting">Waiting</string>
+    <string name="b22_tools_media_failed">Generation failed</string>
+    <string name="b22_tools_media_interrupted">Generation interrupted</string>
+    <string name="b22_tools_media_generating_video">Generating video…</string>
+    <string name="b22_tools_media_editing_image">Editing image…</string>
+    <string name="b22_tools_media_generating_image">Generating image…</string>
+    <string name="b22_tools_media_generated_video">Generated video</string>
+    <string name="b22_tools_media_edited_image">Edited image</string>
+    <string name="b22_tools_media_generated_image">Generated image</string>
+    <string name="b22_tools_media_ref_one">1 ref</string>
+    <string name="b22_tools_media_refs">%1$d refs</string>
+    <string name="b22_tools_media_keyframe_one">1 keyframe</string>
+    <string name="b22_tools_media_keyframes">%1$d keyframes</string>
+    <string name="b22_tools_media_audio">Audio</string>
+    <string name="b22_tools_media_alpha">Alpha</string>
+    <string name="b22_tools_media_loading">Loading image…</string>
+    <string name="b22_tools_media_unavailable">Preview unavailable</string>
+    <string name="b22_tools_media_retry">Retry</string>
+</resources>

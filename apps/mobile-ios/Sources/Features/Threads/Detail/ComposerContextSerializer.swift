@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 import SwiftUI
 
 // MARK: - Remote Thread ID Parser (`<env>::goat2-remote:<node>:<raw>` / `goat2-remote:<node>:<raw>`)
@@ -61,6 +64,9 @@ public struct ComposerWireContextRecord: Sendable, Equatable, Hashable {
     public let threadID: String?
     public let title: String?
     public let machine: MachineRef?
+    /// The bot whose own chat this thread is, when it was picked as a bot. The host reads it for display only.
+    public var botID: String?
+    public var botName: String?
 
     public static func app(mentionID: String, appBundleID: String, name: String?) -> ComposerWireContextRecord {
         ComposerWireContextRecord(
@@ -70,11 +76,11 @@ public struct ComposerWireContextRecord: Sendable, Equatable, Hashable {
     }
 
     public static func thread(
-        mentionID: String, threadID: String, title: String?, machine: MachineRef? = nil
+        mentionID: String, threadID: String, title: String?, machine: MachineRef? = nil, botID: String? = nil, botName: String? = nil
     ) -> ComposerWireContextRecord {
         ComposerWireContextRecord(
             kind: .thread, mentionID: mentionID, appBundleID: nil, name: nil,
-            threadID: threadID, title: title, machine: machine
+            threadID: threadID, title: title, machine: machine, botID: botID, botName: botName
         )
     }
 
@@ -88,6 +94,8 @@ public struct ComposerWireContextRecord: Sendable, Equatable, Hashable {
             var dict: [String: Any] = ["kind": "thread", "mentionId": mentionID, "threadId": threadID ?? ""]
             if let title, !title.isEmpty { dict["title"] = title }
             if let machine { dict["machine"] = ["nodeId": machine.nodeID, "name": machine.name] }
+            if let botID { dict["botId"] = botID }
+            if let botName { dict["botName"] = botName }
             return dict
         }
     }
@@ -119,6 +127,8 @@ public final class ComposerThreadMentionRegistry: @unchecked Sendable {
         public let title: String
         public let machineID: String?
         public let machineName: String?
+        /// The bot whose chat the thread is, once it was offered as one.
+        public var bot: CrossThreadBot?
     }
 
     private let lock = NSLock()
@@ -136,7 +146,8 @@ public final class ComposerThreadMentionRegistry: @unchecked Sendable {
             byRawID[key] = Entry(
                 rawThreadID: key, title: title,
                 machineID: resolvedMachineID?.isEmpty == false ? resolvedMachineID : nil,
-                machineName: machineName?.trimmingCharacters(in: .whitespacesAndNewlines)
+                machineName: machineName?.trimmingCharacters(in: .whitespacesAndNewlines),
+                bot: byRawID[key]?.bot
             )
             order.removeAll { $0 == key }
             order.append(key)
@@ -144,6 +155,12 @@ public final class ComposerThreadMentionRegistry: @unchecked Sendable {
                 byRawID.removeValue(forKey: order.removeFirst())
             }
         }
+    }
+
+    /// Offers `bot` as a mention of its chat, so that the sent record names the bot.
+    func register(bot: CrossThreadBot, rawThreadID: String) {
+        register(rawThreadID: rawThreadID, title: bot.name, machineID: bot.machineID, machineName: nil)
+        lock.withLock { byRawID[ComposerRemoteThreadIDParser.parse(rawThreadID).rawThreadID]?.bot = bot }
     }
 
     public func lookup(rawThreadID: String) -> Entry? {
@@ -232,7 +249,7 @@ public enum ComposerContextSerializer {
         currentEnvironmentID: String? = nil,
         threadRegistry: ComposerThreadMentionRegistry = .shared
     ) -> PreparedComposerSendPayload {
-        guard text.contains("](goat-context://") || text.contains("](goat-thread://") || text.contains("](capability:") else {
+        guard mayHoldReferences(text) else {
             return PreparedComposerSendPayload(text: text, contextRecords: [])
         }
         let occurrences = collectOccurrencesOutsideCode(in: text)
@@ -277,34 +294,39 @@ public enum ComposerContextSerializer {
                 let parsedID = ComposerRemoteThreadIDParser.parse(rawOrRemoteID)
                 let rawThreadID = parsedID.rawThreadID
                 let registered = threadRegistry.lookup(rawThreadID: rawThreadID)
-                let title = sanitizeLabel(occ.label.isEmpty ? (registered?.title ?? rawThreadID) : occ.label) ?? rawThreadID
+                let title = sanitizeLabel(occ.label.isEmpty ? (registered?.title ?? "") : occ.label) ?? GoatThreadTitle.untitled
                 let candidateNodeID = parsedID.remoteNodeID ?? registered?.machineID
                 let remoteMachine: ComposerWireContextRecord.MachineRef? = {
                     guard let nodeID = candidateNodeID?.trimmingCharacters(in: .whitespacesAndNewlines),
                           !nodeID.isEmpty,
-                          let curEnv = currentEnvironmentID?.trimmingCharacters(in: .whitespacesAndNewlines),
-                          !curEnv.isEmpty, nodeID != curEnv,
                           MobileWireRoutingBridge.isValidHostEnvironmentID(nodeID) else { return nil }
+                    let curEnv = currentEnvironmentID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    // A link that names its machine keeps it when nobody says where the message goes.
+                    guard curEnv.isEmpty ? parsedID.remoteNodeID != nil : nodeID != curEnv else { return nil }
                     return ComposerWireContextRecord.MachineRef(nodeID: nodeID, name: sanitizeLabel(registered?.machineName) ?? nodeID)
                 }()
+                let bot = registered?.bot.map { botChatContextRecord(botId: $0.botID, name: $0.name, chatThreadId: rawThreadID) }
+                let botID = sanitizeField(bot?.botId ?? ""), botName = botID == nil ? nil : sanitizeLabel(bot?.botName)
                 if let safeThreadID = sanitizeField(rawThreadID), records.count < maxContextRecords {
                     let mentionID = makeValidMentionID(
                         raw: contextIDHint ?? "thread_\(safeThreadID)",
                         existingIndexByID: recordIndexByMentionID, records: records,
-                        candidate: { .thread(mentionID: $0, threadID: safeThreadID, title: title, machine: remoteMachine) },
+                        candidate: { .thread(mentionID: $0, threadID: safeThreadID, title: title, machine: remoteMachine, botID: botID, botName: botName) },
                         used: &usedMentionIDs, index: records.count
                     )
                     if recordIndexByMentionID[mentionID] == nil {
                         recordIndexByMentionID[mentionID] = records.count
-                        records.append(.thread(mentionID: mentionID, threadID: safeThreadID, title: title, machine: remoteMachine))
+                        records.append(.thread(
+                            mentionID: mentionID, threadID: safeThreadID, title: title, machine: remoteMachine, botID: botID, botName: botName
+                        ))
                     }
                 }
                 let escapedTitle = escapeReadableMarkdownLabel(title)
-                let encodedID = percentEncodeURIComponent(rawThreadID)
+                let encodedID = percentEncodeURIComponent(rawThreadID), noun = botID == nil ? "Thread" : "Bot"
                 if let remoteMachine {
-                    outParts.append("[Thread: \(escapedTitle)](thread:\(percentEncodeURIComponent(remoteMachine.nodeID)):\(encodedID))")
+                    outParts.append("[\(noun): \(escapedTitle)](thread:\(percentEncodeURIComponent(remoteMachine.nodeID)):\(encodedID))")
                 } else {
-                    outParts.append("[Thread: \(escapedTitle)](thread:\(encodedID))")
+                    outParts.append("[\(noun): \(escapedTitle)](thread:\(encodedID))")
                 }
             }
         }
@@ -337,7 +359,7 @@ public enum ComposerContextSerializer {
 
     /// Extracts visible composer context chips (outside closed code blocks & matched inline code spans).
     public static func extractChips(from text: String) -> [ComposerDraftContextChip] {
-        guard text.contains("](goat-context://") || text.contains("](goat-thread://") || text.contains("](capability:") else {
+        guard mayHoldReferences(text) else {
             return []
         }
         return collectOccurrencesOutsideCode(in: text).enumerated().map { index, occ in
@@ -374,9 +396,9 @@ public enum ComposerContextSerializer {
 
     // MARK: - Closed Code Fence & Matched Inline Code Ranges (`composerCapabilityContext.ts:81-165`)
 
-    private struct UTF16Span { let start: Int; let end: Int }
+    struct UTF16Span { let start: Int; let end: Int }
 
-    private static func closedCodeRanges(in text: String) -> [UTF16Span] {
+    static func closedCodeRanges(in text: String) -> [UTF16Span] {
         guard text.contains("`") || text.contains("~") else { return [] }
         let units = Array(text.utf16)
         let fences = closedFencedCodeRanges(units: units)
@@ -481,6 +503,23 @@ public enum ComposerContextSerializer {
         return ranges
     }
 
+    // MARK: - Threads as the host keeps them
+
+    /// `thread:id` and `thread:machine:id`, what `prepareForSend` writes. A message that comes back to the composer has it.
+    static let sentThreadPattern = #"thread:[^\s):/][^\s)]{0,511}"#
+
+    static func mayHoldReferences(_ text: String) -> Bool {
+        text.contains("](goat-context://") || text.contains("](goat-thread://") || text.contains("](capability:") || text.contains("](thread:")
+    }
+
+    /// The title in `[Thread: title](thread:id)`.
+    static func title(ofSentThreadLabel label: String) -> String {
+        var title = label.trimmingCharacters(in: .whitespaces)
+        for noun in ["Thread: ", "Bot: "] where title.hasPrefix(noun) { title.removeFirst(noun.count); break }
+        return title.replacingOccurrences(of: "&#91;", with: "[").replacingOccurrences(of: "&#93;", with: "]")
+            .replacingOccurrences(of: "\\\\", with: "\\")
+    }
+
     // MARK: - Parsing & Escaping Internals
 
     private enum ParsedToken {
@@ -498,7 +537,7 @@ public enum ComposerContextSerializer {
 
     /// ICU-escaped character class disallowing `[`, `]`, and `\n` in labels (`composerContextReferences.ts:44`).
     private static let linkRegex: NSRegularExpression? = try? NSRegularExpression(
-        pattern: #"(?<!!)\[([^\[\]\n]{0,512})\]\(((?:goat-context://v1/[a-z][a-z0-9-]{0,39}/[A-Za-z0-9_-]{1,128})|(?:goat-thread://v1/[^\s)]{1,256})|(?:capability:(?:browser|computer-use|phone)))\)"#,
+        pattern: #"(?<!!)\[([^\[\]\n]{0,512})\]\(((?:goat-context://v1/[a-z][a-z0-9-]{0,39}/[A-Za-z0-9_-]{1,128})|(?:goat-thread://v1/[^\s)]{1,256})|(?:\#(sentThreadPattern))|(?:capability:(?:browser|computer-use|phone)))\)"#,
         options: []
     )
 
@@ -515,8 +554,9 @@ public enum ComposerContextSerializer {
             let mEnd = mStart + match.range.length
             while spanIdx < codeSpans.count && codeSpans[spanIdx].end <= mStart { spanIdx += 1 }
             if spanIdx < codeSpans.count && mEnd > codeSpans[spanIdx].start { continue }
-            let label = ns.substring(with: match.range(at: 1))
             let href = ns.substring(with: match.range(at: 2))
+            let written = ns.substring(with: match.range(at: 1))
+            let label = href.hasPrefix("thread:") ? title(ofSentThreadLabel: written) : written
             guard let parsed = parseHref(href) else { continue }
             results.append(TokenOccurrence(startUTF16: mStart, endUTF16: mEnd, label: label, parsed: parsed))
         }
@@ -529,6 +569,12 @@ public enum ComposerContextSerializer {
         case "capability:computer-use": return .capability(id: "capability_computer-use", defaultLabel: "Computer")
         case "capability:phone": return .capability(id: "capability_phone", defaultLabel: "Phone")
         default: break
+        }
+        if href.hasPrefix("thread:") {
+            let parts = href.dropFirst("thread:".count).split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+                .map { $0.removingPercentEncoding ?? String($0) }
+            guard parts.allSatisfy({ !$0.isEmpty }) else { return nil }
+            return .thread(rawOrRemoteID: parts.count == 2 ? "goat2-remote:\(parts[0]):\(parts[1])" : parts[0], contextIDHint: nil)
         }
         if href.hasPrefix("goat-thread://v1/") {
             let rawID = String(href.dropFirst("goat-thread://v1/".count)).trimmingCharacters(in: .whitespacesAndNewlines)

@@ -7,6 +7,7 @@ import { Popover, PopoverPopup, PopoverTrigger } from "../components/ui/popover"
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { useWebT } from "../i18n/index.ts";
 import { readDevicePhysicalMeta } from "../state/device.ts";
+import { isSessionDeviceGone } from "./deviceSessionPresence.ts";
 import { AGENT_CARDS_SCROLL_ATTRIBUTE } from "./NativeBrowserPicture.tsx";
 import type { PreviewCard } from "./PreviewSessionStack.tsx";
 
@@ -180,12 +181,15 @@ export function deviceSessionsToPreviewCards(input: {
   for (const session of input.state.sessions) {
     const device = byKey.get(`${session.hostId}:${session.deviceId}`);
     const meta = device ? readDevicePhysicalMeta(device) : null;
+    // A session can outlive its device (unplugged, or a simulator quit elsewhere): that card never reads as working.
     const status: PreviewCard["status"] =
-      meta?.paused === true
-        ? "paused"
-        : meta?.waitAuth
-          ? "waiting"
-          : "working";
+      device === undefined
+        ? "stopped"
+        : meta?.paused === true
+          ? "paused"
+          : meta?.waitAuth
+            ? "waiting"
+            : "working";
     cards.push({
       id: JSON.stringify([session.threadId, "device", session.hostId, session.deviceId]),
       threadId: session.threadId,
@@ -197,6 +201,7 @@ export function deviceSessionsToPreviewCards(input: {
       deviceHostId: session.hostId,
       devicePlatform: session.platform,
       ...(device?.physical ? { devicePhysical: true } : {}),
+      ...(isSessionDeviceGone(input.state, session) ? { ended: true as const } : {}),
       ...(meta?.waitAuth?.reason ? { handoffReason: meta.waitAuth.reason } : {}),
     });
   }

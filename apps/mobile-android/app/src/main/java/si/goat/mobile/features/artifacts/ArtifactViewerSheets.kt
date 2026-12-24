@@ -126,6 +126,8 @@ internal fun ArtifactMoreSheet(
     viewer: ArtifactViewerState,
     state: ArtifactsUiState,
     writable: Boolean,
+    canEdit: Boolean,
+    onEditText: () -> Unit,
     onOpenRename: () -> Unit,
     onRenameValueChange: (String) -> Unit,
     onSaveRename: () -> Unit,
@@ -191,6 +193,11 @@ internal fun ArtifactMoreSheet(
             }
             else -> {
                 SheetActionRow(
+                    label = stringResource(R.string.b25_a4_art_edit),
+                    enabled = writable && canEdit && !state.actionBusy,
+                    onClick = onEditText,
+                )
+                SheetActionRow(
                     label = stringResource(R.string.artifacts_rename),
                     enabled = writable && !state.actionBusy,
                     onClick = onOpenRename,
@@ -229,6 +236,7 @@ internal fun ArtifactVersionsSheet(
     state: ArtifactsUiState,
     writable: Boolean,
     connected: Boolean,
+    machineLabel: String,
     onSelectVersion: (Int) -> Unit,
     onTogglePin: (Int, Boolean) -> Unit,
     onRestoreVersion: (Int) -> Unit,
@@ -263,6 +271,19 @@ internal fun ArtifactVersionsSheet(
                         onClick = { onRestoreVersion(v.version) },
                     )
                 }
+            }
+            // The details with this note are not above a full page.
+            versions.firstNotNullOfOrNull { pinToggle(versions, it.version, writable).reason }?.let { reason ->
+                val strings = ResourcesArtifactStrings(LocalContext.current.resources)
+                Text(
+                    text = when (reason) {
+                        PinDisableReason.LIMIT -> artifactPinLimitNoteMessage(strings)
+                        PinDisableReason.OFFLINE -> artifactPinOfflineNoteMessage(machineLabel, strings)
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.foregroundMuted,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
             }
             if (viewer.pinMessage != null) {
                 Text(

@@ -14,17 +14,21 @@ pub mod limits;
 pub mod linux;
 mod login_shell_script;
 pub mod macos;
+pub mod macos_vault_fence;
 pub mod permission_ceiling;
 pub mod policy;
 pub mod process_hardening;
 pub mod safety_gate;
+pub mod stream_redact;
 mod unix_paths;
+pub mod vault_fence;
 pub mod windows;
 mod windows_paths;
 #[cfg(windows)]
 mod windows_runtime;
 mod windows_token;
 mod windows_wfp;
+pub mod workspace_protect;
 
 pub use container_mounts::{
     ContainerBindMountSpec, ContainerLifecycleGate, ContainerMountError, ContainerStartGuard,
@@ -32,7 +36,8 @@ pub use container_mounts::{
 };
 pub use credentials::{
     CredentialMaskKind, CredentialMaskTarget, is_sensitive_credential_env_key,
-    unix_credential_targets_for_home, windows_credential_targets_for_profile,
+    unix_credential_targets_for_home, unix_credential_targets_for_home_os,
+    windows_credential_targets_for_profile,
 };
 pub use egress_fence::{
     MANAGED_EGRESS_NO_PROXY_KEYS, MANAGED_EGRESS_PROXY_KEYS, apply_managed_egress_env_fence,
@@ -40,8 +45,9 @@ pub use egress_fence::{
 };
 pub use error::SandboxError;
 pub use exec_approval::{
-    AllowOnceGrant, AllowOnceRegistry, DEFAULT_MAX_ALLOW_ONCE_ENTRIES, DecoupledExecDeadline,
-    ExecExecutionMode, compute_script_bytes_sha256, extract_login_shell_single_script,
+    AllowOnceGrant, AllowOnceRegistry, ApprovalDecision, DEFAULT_MAX_ALLOW_ONCE_ENTRIES,
+    DecoupledExecDeadline, ExecExecutionMode, FilesystemAskGrant, FilesystemAskOutcome,
+    compute_script_bytes_sha256, evaluate_filesystem_access, extract_login_shell_single_script,
 };
 pub use exec_guard::{
     ParsedDirectExec, ResolvedExecTarget, is_posix_env_assignment_token, parse_direct_exec_target,
@@ -59,12 +65,13 @@ pub use linux::bwrap::{
     AncestorIdentity, BubblewrapPlan, BwrapBindMode, BwrapFdBinding, BwrapFdKind,
     BwrapFileMaskCache, FileMaskCacheEntry, ParentDirIdentity, TRUSTED_BWRAP_PATHS,
     build_bwrap_plan, build_bwrap_plan_for_homes, build_bwrap_plan_for_homes_with_avoid,
-    build_bwrap_plan_for_homes_with_options, bwrap_binary_supports_bind_fd,
-    bwrap_help_supports_bind_fd, capture_ancestor_chain, encode_bwrap_args_fd,
-    encode_seccomp_bpf_bytes, probe_bwrap_bind_fd_support, proc_self_fd_path,
+    build_bwrap_plan_for_homes_with_options, build_vault_fence_bwrap_args,
+    bwrap_binary_supports_bind_fd, bwrap_help_supports_bind_fd, capture_ancestor_chain,
+    encode_bwrap_args_fd, encode_seccomp_bpf_bytes, probe_bwrap_bind_fd_support, proc_self_fd_path,
     resolve_trusted_bwrap_binary, stat_parent_dir_identity, verify_ancestor_chain,
     verify_file_mask_parent_identity,
 };
+pub use linux::vault_fence::build_vault_fence_seccomp;
 pub use linux::{
     BpfInstruction, LandlockNetPortRule, LandlockPathRule, LandlockRulesetPlan, LinuxSandboxPlan,
     SeccompArch, SeccompFilterPlan, build_linux_plan,
@@ -73,16 +80,18 @@ pub use macos::{
     SeatbeltCredentialRule, compile_seatbelt_profile, compile_seatbelt_profile_for_homes,
     escape_sbpl_string, seatbelt_credential_files,
 };
+pub use macos_vault_fence::compile_vault_fence_profile;
 pub use permission_ceiling::{
     ERR_EXEC_APPROVAL_ALREADY_CONSUMED, ERR_EXEC_APPROVAL_CWD_MISMATCH,
     ERR_EXEC_APPROVAL_SCRIPT_HASH_MISMATCH, ERR_EXEC_APPROVAL_UNSANDBOXED_RETRY_NEW_ID,
-    ERR_EXEC_APPROVAL_WAIT_TIMED_OUT, ERR_EXEC_REVIEWER_PAYLOAD_INVALID,
+    ERR_EXEC_APPROVAL_WAIT_TIMED_OUT, ERR_EXEC_REVIEWER_PAYLOAD_INVALID, ERR_FILESYSTEM_ASK_DENIED,
     ERR_TURN_CEILING_ESCALATION_DENIED, ExecApprovalError, ImmutableExecGrant, PermissionCeiling,
     TurnPermissionState,
 };
 pub use policy::{
-    EnvPolicy, MAX_POLICY_BYTES, NetworkPolicy, POLICY_VERSION, ResourceLimits, SandboxPolicy,
-    is_dangerous_env_key,
+    EnvPolicy, FilesystemAskAccess, FilesystemAskRule, MAX_ALLOW_LOCAL_PORTS,
+    MAX_FILESYSTEM_ASK_RULES, MAX_POLICY_BYTES, NetworkPolicy, POLICY_VERSION, ResourceLimits,
+    SandboxPolicy, is_dangerous_env_key,
 };
 pub use process_hardening::{
     DEFAULT_HELPER_OOM_SCORE_ADJ, HelperHardeningReport, MAX_OOM_SCORE_ADJ, MIN_OOM_SCORE_ADJ,
@@ -95,33 +104,50 @@ pub use safety_gate::{
     ERR_IMMUTABLE_SAFETY_GATE_DENIED, ImmutableSafetyGate, SafetyGateViolation,
     is_prohibited_bypass_env_key,
 };
+pub use stream_redact::{RedactText, StreamingPipeRedactor};
 pub use unix_paths::candidate_home_dirs_with_policy;
+pub use vault_fence::{
+    FENCE_CONTROL_NAMES, FENCE_READ_ONLY_DIRS, FENCE_RUNTIME_NAMES, FENCE_SECRET_NAMES,
+    FENCE_THREAD_WRITABLE_DIRS, FENCE_WRITABLE_DIRS, FenceDataDir, FenceInputs, FenceMount,
+    FencePlan, FenceRefusal, FenceStatus, FenceUnavailable, FolderIdentity, HiddenKind, HiddenPath,
+    SandboxMode, VAULT_FENCE_POLICY_VERSION, VaultFencePolicy,
+};
+#[cfg(unix)]
+pub use vault_fence::{InstallInputs, install_paths, prepare_terminal_folders, terminal_folders};
 pub use windows::{
     AppContainerPlan, CAPABILITY_INTERNET_CLIENT, CAPABILITY_PRIVATE_NETWORK_CLIENT_SERVER,
     CapabilitySid, DEFAULT_PLANNING_APP_CONTAINER_SID, JobObjectLimitsPlan, PathAccessMask,
     PathAclEntry, WFP_BLOCK_RULE_WEIGHT, WFP_ERROR_ACCESS_DENIED, WFP_ERROR_BFE_NOT_RUNNING,
     WFP_PERMIT_RULE_WEIGHT, WFP_SANDBOX_SUBLAYER_NAME, WIN32_ERROR_ACCESS_DENIED,
-    WINDOWS_TOKEN_FLAG_WRITE_RESTRICTED, WfpApplyOutcome, WfpEnforcementMode, WfpFilterRule,
-    WfpIpProtocol, WfpLayer, WfpRemoteAddr, WfpRuleAction, WfpSessionGuard,
-    WindowsEnvIsolationPlan, WindowsRestrictedTokenPlan, WindowsSandboxPlan, WindowsTokenMode,
-    WindowsWfpEgressPlan, apply_windows_wfp_egress_plan, build_windows_env_block,
-    build_windows_plan, build_windows_plan_for_profile, build_windows_plan_with_wfp,
-    build_windows_restricted_token_plan, build_windows_wfp_egress_plan, classify_wfp_open_error,
-    is_dangerous_windows_env_key, is_dangerous_windows_link_target,
-    is_windows_reserved_device_segment, scrub_windows_environment, validate_app_container_sid,
-    validate_windows_file_link_target, validate_windows_token_flags_for_deny_reads,
+    WINDOWS_DENY_DELETE_RIGHTS, WINDOWS_DENY_WRITE_RIGHTS, WINDOWS_TOKEN_FLAG_WRITE_RESTRICTED,
+    WfpApplyOutcome, WfpEnforcementMode, WfpFilterRule, WfpIpProtocol, WfpLayer, WfpRemoteAddr,
+    WfpRuleAction, WfpSessionGuard, WindowsEnvIsolationPlan, WindowsRestrictedTokenPlan,
+    WindowsSandboxPlan, WindowsTokenMode, WindowsWfpEgressPlan, apply_windows_wfp_egress_plan,
+    build_windows_env_block, build_windows_plan, build_windows_plan_for_profile,
+    build_windows_plan_with_wfp, build_windows_restricted_token_plan,
+    build_windows_wfp_egress_plan, classify_wfp_open_error, is_dangerous_windows_env_key,
+    is_dangerous_windows_link_target, is_windows_reserved_device_segment,
+    scrub_windows_environment, validate_app_container_sid, validate_windows_file_link_target,
+    validate_windows_token_flags_for_deny_reads,
 };
 
 #[cfg(unix)]
-pub use launch::LaunchStatus;
+pub use launch::{LaunchStatus, scrub_loader_env};
 #[cfg(unix)]
-pub use limits::{apply_rlimits, clear_process_environment, close_extra_fds, read_policy_from_fd};
+pub use limits::{
+    apply_rlimits, clear_process_environment, close_extra_fds, read_policy_bytes_from_fd,
+    read_policy_from_fd,
+};
 #[cfg(target_os = "linux")]
 pub use linux::apply_linux;
 #[cfg(target_os = "linux")]
 pub use linux::bwrap::exec_bwrap_sandbox;
+#[cfg(target_os = "linux")]
+pub use linux::vault_fence::{enter_vault_fence, hide_launcher_from_other_processes};
 #[cfg(target_os = "macos")]
 pub use macos::{apply_seatbelt, apply_seatbelt_for_homes};
+#[cfg(target_os = "macos")]
+pub use macos_vault_fence::enter_vault_fence;
 #[cfg(windows)]
 pub use windows::{
     IsolatedWindowsProcess, WindowsJobGuard, WindowsJobObservedLimits, apply_windows_job,

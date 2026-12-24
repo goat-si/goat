@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Terminal menu, shares that wait behind an open draft, links with no computer to ask -->
+    <string name="b23_terminal_line_wrap">Ajuste de línea</string>
+    <string name="b23_share_waiting_title">Hay contenido compartido en espera</string>
+    <string name="b23_share_waiting_detail">Se abrirá en una tarea nueva cuando salgas de esta.</string>
+    <string name="b23_share_add_here">Añadir aquí</string>
+    <string name="b23_share_discard">Descartar</string>
+    <string name="b23_share_files_lost">No se pudieron guardar algunos archivos compartidos.</string>
+    <string name="b23_share_no_room">Esta tarea no admite más archivos adjuntos.</string>
+    <string name="b23_link_no_machine_title">No hay ningún ordenador conectado</string>
+    <string name="b23_link_no_machine_detail">Este enlace se abrirá en cuanto se conecte uno de tus ordenadores.</string>
+</resources>

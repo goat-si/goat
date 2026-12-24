@@ -7,6 +7,8 @@ import SwiftUI
 public final class BotWorkController {
     public private(set) var rows: [BotWorkRowRecord] = []
     public private(set) var notices: [BotWorkStallNotice] = []
+    /// The cards of the workers the notices name. An archived worker, or one on a newer run, is no longer this stall.
+    public private(set) var workers: [String: BotWorkerState] = [:]
     public private(set) var supportsStallAlerts = false
     public private(set) var supportsStallStop = false
     public private(set) var isLoading = false
@@ -33,7 +35,7 @@ public final class BotWorkController {
             rows = try await client.listBotWork(environmentID: environmentID, botID: botID)
             errorMessage = nil
         } catch {
-            errorMessage = GoatCoreError.userFacingMessage(for: error, fallback: "Could not load bot work.")
+            errorMessage = GoatCoreError.userFacingMessage(for: error, fallback: BotL10n.chatWorkLoadFailed(GoatL10n.activeLocale))
         }
         failedStallID = nil
     }
@@ -72,10 +74,31 @@ public final class BotWorkController {
               !Task.isCancelled else { return }
         // An older stall's notice can have left the newest page; the ledger decides whether it still counts.
         notices = notices.filter { !signals.stallNotices.contains($0) } + signals.stallNotices
+        await refreshWorkers()
+    }
+
+    public func refreshWorkers() async {
+        guard !notices.isEmpty else { return }
+        let next = await client.botWorkers(environmentID: environmentID, threadIDs: Set(notices.map(\.threadID)))
+        if workers != next { workers = next }
+    }
+
+    /// Reads the workers again on every workspace change until the task ends.
+    public func followWorkers() async {
+        let changes = GoatBotWorkspaceChanges()
+        defer { withExtendedLifetime(changes) {} }
+        for await _ in changes.stream {
+            await refreshWorkers()
+        }
     }
 
     public var currentStalls: [BotWorkStallNotice] {
-        supportsStallAlerts ? visibleStalls(from: notices) : []
+        guard supportsStallAlerts else { return [] }
+        return visibleStalls(
+            from: notices,
+            archivedThreadIDs: Set(workers.filter(\.value.isArchived).keys),
+            activeRunIDByThreadID: workers.compactMapValues(\.activeRunID)
+        )
     }
 
     public func visibleStalls(
@@ -120,7 +143,7 @@ public final class BotWorkController {
                 handledStallIDs.insert(stall.id)
             }
         } catch {
-            errorMessage = GoatCoreError.userFacingMessage(for: error, fallback: "Could not update stalled work.")
+            errorMessage = GoatCoreError.userFacingMessage(for: error, fallback: BotL10n.chatStallUpdateFailed(GoatL10n.activeLocale))
             failedStallID = stall.id
         }
     }
@@ -133,15 +156,13 @@ public enum BotStallDockCopy {
                 date: Calendar.current.isDateInToday(date) ? .omitted : .abbreviated, time: .shortened
             ).locale(locale))
         } ?? stall.lastActivityAt
-        return GoatL10n.isKoreanLocale(locale)
-            ? "“\(stall.title)”: \(time) 이후 진행 없음"
-            : "“\(stall.title)”: no progress since \(time)"
+        return BotL10n.chatStallLine(stall.title, time, locale)
     }
 
-    public static func label(locale: Locale) -> String { GoatL10n.isKoreanLocale(locale) ? "멈춘 작업" : "Stalled work" }
-    public static func stop(locale: Locale) -> String { GoatL10n.isKoreanLocale(locale) ? "중지" : "Stop" }
-    public static func wait(locale: Locale) -> String { GoatL10n.isKoreanLocale(locale) ? "계속 기다리기" : "Keep waiting" }
-    public static func openTask(locale: Locale) -> String { GoatL10n.isKoreanLocale(locale) ? "작업 열기" : "Open task" }
+    public static func label(locale: Locale) -> String { BotL10n.chatStallLabel(locale) }
+    public static func stop(locale: Locale) -> String { BotL10n.chatStallStop(locale) }
+    public static func wait(locale: Locale) -> String { BotL10n.chatStallWait(locale) }
+    public static func openTask(locale: Locale) -> String { BotL10n.chatStallOpenTask(locale) }
 }
 
 /// One card per stalled worker: what stalled, Stop (Open task on a host without the fenced stop) and Keep waiting.
@@ -274,6 +295,7 @@ struct GoatBotStallDockContainerView: View {
             controller = next
             await next.follow()
         }
+        .task(id: controller.map(ObjectIdentifier.init)) { await controller?.followWorkers() }
         // The notice can land in the log after the ledger row turns stalled, so a new chat row looks again.
         .task(id: NoticeKey(missing: controller?.stallsMissingNotice ?? [], lastRowID: viewModel.rows.last?.id)) {
             guard let controller, let bot = viewModel.bot, let chatID = viewModel.chatID else { return }

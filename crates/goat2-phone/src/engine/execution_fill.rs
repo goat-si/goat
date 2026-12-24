@@ -18,6 +18,7 @@ impl CommandEngine {
         handle: SecretHandle,
         mode: FillSecretMode,
         snapshot_id: Option<SnapshotId>,
+        ref_id: Option<String>,
         secret_override: Option<Arc<dyn SecretProvider>>,
     ) -> CommandReceipt {
         let Some(obs) = last_obs.as_ref() else {
@@ -94,7 +95,14 @@ impl CommandEngine {
             "provider": provider.provider_id(),
         });
         let res = driver
-            .fill_secret(device_id, mode, &obs.snapshot_id, &secret, active_epoch)
+            .fill_secret_at(
+                device_id,
+                mode,
+                &obs.snapshot_id,
+                ref_id.as_deref(),
+                &secret,
+                active_epoch,
+            )
             .await;
         drop(secret);
         drop(_hold);

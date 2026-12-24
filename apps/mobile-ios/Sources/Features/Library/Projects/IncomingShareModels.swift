@@ -182,6 +182,11 @@ public protocol IncomingShareNativeSource: Sendable {
     func clear() async
 }
 
+/// A handoff that says which shared files it left out. Asked right after `pendingPayloads()`.
+public protocol IncomingShareOmissionReporting: Sendable {
+    func omittedFiles() async -> ShareExtensionOmittedFiles?
+}
+
 // RN: apps/mobile/src/features/sharing/incomingShareRuntime.ts:40-49
 // JSON.stringify key order is shareType, mimeType, value. mimeType null stays null. "/" is not escaped.
 public func incomingShareID(for payloads: [IncomingSharePayload]) -> String {

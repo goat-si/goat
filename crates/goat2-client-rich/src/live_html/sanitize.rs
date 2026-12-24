@@ -4,18 +4,23 @@
 //! HTML character-reference decoding for SVG link schemes, and bounded fixed-point convergence
 //! to defeat nested tag/attribute splice payloads.
 
-use super::{LiveHtmlRenderMode, MAX_FRAGMENT_BYTES};
+use super::LiveHtmlRenderMode;
 
 const MAX_SANITIZE_PASSES: usize = 4;
 
 /// Strips dangerous tags, scripts (when static/streaming), inline event handler attributes,
 /// and dangerous SVG links from untrusted HTML/SVG fragments in strict linear time.
-pub fn sanitize_fragment(
+///
+/// When scripts are stripped, every `<` followed by a letter in the output starts a tag written by
+/// [`write_reconstructed_tag`]: quoted values, stylesheets, and malformed markup cannot carry one through,
+/// whatever element the browser believes it is in.
+/// The caller checks the size first ([`super::LiveHtmlSurface::check_size`]); nothing is cut here.
+pub(super) fn sanitize_fragment(
     raw_fragment: &str,
     mode: LiveHtmlRenderMode,
     strip_scripts: bool,
 ) -> String {
-    let mut current = truncate_utf8_budget(raw_fragment, MAX_FRAGMENT_BYTES).to_owned();
+    let mut current = raw_fragment.to_owned();
     let strip_script_surface = mode == LiveHtmlRenderMode::Svg || strip_scripts;
     let is_svg = mode == LiveHtmlRenderMode::Svg;
 
@@ -27,17 +32,6 @@ pub fn sanitize_fragment(
         current = next;
     }
     current
-}
-
-fn truncate_utf8_budget(raw: &str, max_bytes: usize) -> &str {
-    if raw.len() <= max_bytes {
-        return raw;
-    }
-    let mut end = max_bytes;
-    while end > 0 && !raw.is_char_boundary(end) {
-        end -= 1;
-    }
-    &raw[..end]
 }
 
 fn fold_char(ch: char) -> char {
@@ -72,7 +66,8 @@ fn is_forbidden_element(name: &str, strip_script_surface: bool, is_svg: bool) ->
 }
 
 fn is_forbidden_void_tag(name: &str) -> bool {
-    matches!(name, "base" | "embed" | "link")
+    // A frame, like an iframe, is a fresh window without the egress lockdown.
+    matches!(name, "base" | "embed" | "link" | "frame" | "frameset")
 }
 
 #[derive(Debug)]
@@ -108,14 +103,22 @@ fn sanitize_once(input: &str, strip_script_surface: bool, is_svg: bool) -> Strin
                         || chars[name_end].is_whitespace()
                         || matches!(chars[name_end], '>' | '/'))
                 {
-                    let close_pos = scan_to_tag_end(&chars, name_end);
-                    for &c in &chars[i..close_pos] {
-                        out.push(c);
-                    }
+                    i = write_end_tag(&mut out, &chars, name_start, name_end);
                     raw_text_until = None;
-                    i = close_pos;
                     continue;
                 }
+            }
+            if chars[i] == '<' && matches!(target, "textarea" | "title") {
+                // Text to a browser, so it is written as text.
+                out.push_str("&lt;");
+                i += 1;
+                continue;
+            }
+            if strip_script_surface && chars[i] == '<' && starts_tag(&chars, i) {
+                // Only a stylesheet reaches here. The CSS escape means the same in a string or URL.
+                out.push_str("\\3C ");
+                i += 1;
+                continue;
             }
             out.push(chars[i]);
             i += 1;
@@ -136,9 +139,8 @@ fn sanitize_once(input: &str, strip_script_surface: bool, is_svg: bool) -> Strin
                         || chars[name_end].is_whitespace()
                         || matches!(chars[name_end], '>' | '/'))
                 {
-                    let close_pos = scan_to_tag_end(&chars, name_end);
                     skip_until = None;
-                    i = close_pos;
+                    i = parse_tag_attributes(&chars, name_end).3;
                     continue;
                 }
             }
@@ -175,21 +177,30 @@ fn sanitize_once(input: &str, strip_script_surface: bool, is_svg: bool) -> Strin
                 if matches!(folded.as_str(), "svg" | "math") {
                     foreign_depth = foreign_depth.saturating_sub(1);
                 }
-                let after_close = scan_to_tag_end(&chars, name_end);
                 if is_forbidden_element(&folded, strip_script_surface, is_svg)
                     || is_forbidden_void_tag(&folded)
                 {
-                    i = after_close;
+                    i = parse_tag_attributes(&chars, name_end).3;
                     continue;
                 }
-                for &c in &chars[i..after_close] {
-                    out.push(c);
-                }
-                i = after_close;
+                i = write_end_tag(&mut out, &chars, name_start, name_end);
                 continue;
             }
-            out.push('<');
-            i += 1;
+        }
+
+        // `<!doctype>`, `<?xml?>` and `</3>`: a doctype or bogus comment, which ends at the first `>` even
+        // inside quotes. The host writes the doctype, so all of them are dropped.
+        if matches!(chars.get(i + 1), Some('!' | '?'))
+            || (chars.get(i + 1) == Some(&'/') && i + 2 < len)
+        {
+            if foreign_depth > 0 && chars[i..].starts_with(CDATA_OPEN) {
+                i = write_cdata_as_text(&mut out, &chars, i + CDATA_OPEN.len());
+                continue;
+            }
+            match chars[i..].iter().position(|&c| c == '>') {
+                Some(end) => i += end + 1,
+                None => break,
+            }
             continue;
         }
 
@@ -219,9 +230,17 @@ fn sanitize_once(input: &str, strip_script_surface: bool, is_svg: bool) -> Strin
                 parse_tag_attributes(&chars, name_end);
 
             if hit_nested_lt {
-                // Re-parse from the nested `<` after neutralizing the outer unclosed `<`.
-                out.push_str("&lt;");
-                i += 1;
+                // The outer tag never closed: emit it as text and continue at the nested `<`. A `<` in
+                // its quoted values is text too; re-reading those as tags would scan the rest of the
+                // document once per hidden tag (quadratic on hostile input).
+                for &c in &chars[i..next_idx] {
+                    if c == '<' {
+                        out.push_str("&lt;");
+                    } else {
+                        out.push(c);
+                    }
+                }
+                i = next_idx;
                 continue;
             }
 
@@ -229,23 +248,7 @@ fn sanitize_once(input: &str, strip_script_surface: bool, is_svg: bool) -> Strin
                 folded_name == "meta" && attrs.iter().any(|a| a.folded_name == "http-equiv");
 
             if !closed {
-                // Unclosed tag at EOF: drop forbidden tags (including unclosed `<meta ...`) fail-closed.
-                if is_forbidden_element(&folded_name, strip_script_surface, is_svg)
-                    || is_forbidden_void_tag(&folded_name)
-                    || folded_name == "meta"
-                {
-                    break;
-                }
-                // For unclosed benign tags at EOF, also strip any dangerous attributes.
-                write_reconstructed_tag(
-                    &mut out,
-                    &raw_name,
-                    &attrs,
-                    self_closing,
-                    false,
-                    strip_script_surface,
-                    is_svg,
-                );
+                // A browser drops a tag the source ends in. Writing it would join it to the host's own markup.
                 break;
             }
 
@@ -267,7 +270,6 @@ fn sanitize_once(input: &str, strip_script_surface: bool, is_svg: bool) -> Strin
                 &raw_name,
                 &attrs,
                 self_closing,
-                true,
                 strip_script_surface,
                 is_svg,
             );
@@ -281,6 +283,10 @@ fn sanitize_once(input: &str, strip_script_surface: bool, is_svg: bool) -> Strin
                     // Only treat HTML `<style>` as raw text; inside `<svg>`/`<math>` foreign content,
                     // browsers parse `<style>` in Data state so child tags must be tokenized and stripped.
                     raw_text_until = Some("style");
+                } else if folded_name == "textarea" && !is_svg && foreign_depth == 0 {
+                    raw_text_until = Some("textarea");
+                } else if folded_name == "title" && !is_svg && foreign_depth == 0 {
+                    raw_text_until = Some("title");
                 }
             }
             i = next_idx;
@@ -324,24 +330,42 @@ fn find_comment_end(chars: &[char], from: usize) -> Option<usize> {
     None
 }
 
-/// Scans forward to the first unquoted `>` (returning the index after `>`, or `chars.len()` at EOF).
-fn scan_to_tag_end(chars: &[char], from: usize) -> usize {
+const CDATA_OPEN: &[char] = &['<', '!', '[', 'C', 'D', 'A', 'T', 'A', '['];
+
+/// Whether the `<` at `at` starts a tag or an end tag for an HTML tokenizer.
+fn starts_tag(chars: &[char], at: usize) -> bool {
+    chars
+        .get(at + 1)
+        .is_some_and(|&next| next == '/' || is_tag_name_start(next))
+}
+
+/// Writes a plain `</name>` and returns the index after the source end tag. Its attributes mean nothing,
+/// and copying them would let a stray quote hide the markup behind it.
+fn write_end_tag(out: &mut String, chars: &[char], name_start: usize, name_end: usize) -> usize {
+    let (_, _, closed, next_idx, hit_nested_lt) = parse_tag_attributes(chars, name_end);
+    if closed || hit_nested_lt {
+        out.push_str("</");
+        out.extend(&chars[name_start..name_end]);
+        out.push('>');
+    }
+    next_idx
+}
+
+/// Writes an SVG/MathML CDATA section as escaped text and returns the index after its `]]>`.
+fn write_cdata_as_text(out: &mut String, chars: &[char], from: usize) -> usize {
     let mut pos = from;
-    let mut quote: Option<char> = None;
     while pos < chars.len() {
-        let ch = chars[pos];
-        if let Some(q) = quote {
-            if ch == q {
-                quote = None;
-            }
-        } else if ch == '"' || ch == '\'' {
-            quote = Some(ch);
-        } else if ch == '>' {
-            return pos + 1;
+        if chars[pos..].starts_with(&[']', ']', '>']) {
+            return pos + 3;
+        }
+        match chars[pos] {
+            '<' => out.push_str("&lt;"),
+            '&' => out.push_str("&amp;"),
+            c => out.push(c),
         }
         pos += 1;
     }
-    chars.len()
+    pos
 }
 
 /// Quote-aware HTML5 attribute parser handling whitespace, `/` separators, and adjacent quoted attrs.
@@ -412,9 +436,6 @@ fn parse_tag_attributes(chars: &[char], from: usize) -> (Vec<ParsedAttr>, bool, 
             } else {
                 let val_start = pos;
                 while pos < len && !chars[pos].is_whitespace() && chars[pos] != '>' {
-                    if chars[pos] == '/' && pos + 1 < len && chars[pos + 1] == '>' {
-                        break;
-                    }
                     pos += 1;
                 }
                 let val: String = chars[val_start..pos].iter().collect();
@@ -440,12 +461,12 @@ fn write_reconstructed_tag(
     raw_name: &str,
     attrs: &[ParsedAttr],
     self_closing: bool,
-    closed: bool,
     strip_script_surface: bool,
     is_svg: bool,
 ) {
     out.push('<');
     out.push_str(raw_name);
+    let mut ends_unquoted = false;
     for attr in attrs {
         if strip_script_surface && attr.folded_name.len() >= 3 && attr.folded_name.starts_with("on")
         {
@@ -462,21 +483,25 @@ fn write_reconstructed_tag(
         }
         out.push(' ');
         out.push_str(&attr.raw_name);
+        ends_unquoted = attr.raw_value.is_some() && attr.quote.is_none();
         if let Some(val) = &attr.raw_value {
+            // The same value to a browser, but it can never be read as a tag.
+            let val = val.replace('<', "&lt;");
             out.push('=');
             match attr.quote {
                 Some(q) => {
                     out.push(q);
-                    out.push_str(val);
+                    out.push_str(&val);
                     out.push(q);
                 }
-                None => out.push_str(val),
+                None => out.push_str(&val),
             }
         }
     }
     if self_closing {
-        out.push_str("/>");
-    } else if closed {
+        // Right after an unquoted value the slash would become part of that value.
+        out.push_str(if ends_unquoted { " />" } else { "/>" });
+    } else {
         out.push('>');
     }
 }

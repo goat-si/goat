@@ -96,54 +96,6 @@
   "replace": "\"var(--goat2-muted, #5D5D5D)\""
  },
  {
-  "part": "TopActions",
-  "find": "\"#5D5D5D\"",
-  "nth": 0,
-  "replace": "\"var(--goat2-muted, #5D5D5D)\""
- },
- {
-  "part": "TopActions",
-  "find": "\"#5D5D5D\"",
-  "nth": 1,
-  "replace": "\"var(--goat2-muted, #5D5D5D)\""
- },
- {
-  "part": "TopActions",
-  "find": "\"#5D5D5D\"",
-  "nth": 2,
-  "replace": "\"var(--goat2-muted, #5D5D5D)\""
- },
- {
-  "part": "TopActions",
-  "find": "\"#5D5D5D\"",
-  "nth": 3,
-  "replace": "\"var(--goat2-muted, #5D5D5D)\""
- },
- {
-  "part": "TopActions",
-  "find": "\"#5D5D5D\"",
-  "nth": 4,
-  "replace": "\"var(--goat2-muted, #5D5D5D)\""
- },
- {
-  "part": "TopActions",
-  "find": "'#F3F3F3'",
-  "nth": 0,
-  "replace": "'var(--goat2-surface-muted, #F3F3F3)'"
- },
- {
-  "part": "TopActions",
-  "find": "\"#0D0D0D\"",
-  "nth": 0,
-  "replace": "\"var(--goat2-ink, #0D0D0D)\""
- },
- {
-  "part": "TopActions",
-  "find": "\"#0D0D0D\"",
-  "nth": 1,
-  "replace": "\"var(--goat2-ink, #0D0D0D)\""
- },
- {
   "part": "Rail",
   "find": "'#FFFFFF'",
   "nth": 0,
@@ -165,13 +117,13 @@
   "part": "RailBadge",
   "find": "'#0D0D0D'",
   "nth": 0,
-  "replace": "'var(--goat2-ink, #0D0D0D)'"
+  "replace": "'var(--signal-needs)'"
  },
  {
   "part": "RailBadge",
   "find": "'#FFFFFF'",
   "nth": 0,
-  "replace": "'var(--goat2-primary-ink, #FFFFFF)'"
+  "replace": "'var(--surface-well)'"
  },
  {
   "part": "RailHome",
@@ -447,7 +399,7 @@
   "part": "TileDot",
   "find": "'#0169CC'",
   "nth": 0,
-  "replace": "'var(--goat2-accent-blue, #0169CC)'"
+  "replace": "'var(--signal-needs)'"
  },
  {
   "part": "TileDot",
@@ -501,7 +453,7 @@
   "part": "BotRowNeedsSelected",
   "find": "'#ECECECB3 0px 0px 0px 1px inset, #0000000D 0px 1px 2px'",
   "nth": 0,
-  "replace": "'var(--goat2-selected-shadow, #ECECECB3 0px 0px 0px 1px inset, #0000000D 0px 1px 2px)'"
+  "replace": "'none'"
  },
  {
   "part": "BotRowNeedsSelected",
@@ -537,7 +489,7 @@
   "part": "RowDot",
   "find": "'#0169CC'",
   "nth": 0,
-  "replace": "'var(--goat2-accent-blue, #0169CC)'"
+  "replace": "'var(--signal-needs)'"
  },
  {
   "part": "RowDot",
@@ -549,7 +501,7 @@
   "part": "RowDotSelected",
   "find": "'#0169CC'",
   "nth": 0,
-  "replace": "'var(--goat2-accent-blue, #0169CC)'"
+  "replace": "'var(--signal-needs)'"
  },
  {
   "part": "RowDotSelected",
@@ -732,18 +684,6 @@
   "replace": "'var(--goat2-muted, #5D5D5D)'"
  },
  {
-  "part": "TaskRow",
-  "find": "'#0D0D0D'",
-  "nth": 0,
-  "replace": "'var(--goat2-ink, #0D0D0D)'"
- },
- {
-  "part": "TaskRow",
-  "find": "'#5D5D5D'",
-  "nth": 0,
-  "replace": "'var(--goat2-muted, #5D5D5D)'"
- },
- {
   "part": "TaskDoneIcon",
   "find": "\"#5D5D5D\"",
   "nth": 0,
@@ -879,7 +819,7 @@
   "part": "NewBotBackdrop",
   "find": "'#F2F2F3'",
   "nth": 0,
-  "replace": "'var(--goat2-backdrop, #F2F2F3)'"
+  "replace": "'var(--goat2-backdrop-scrim)'"
  },
  {
   "part": "NewBotDialog",
@@ -1359,37 +1299,37 @@
   "part": "TlsApproval",
   "find": "'#0169CC'",
   "nth": 0,
-  "replace": "'var(--goat2-accent-blue, #0169CC)'"
+  "replace": "'var(--signal-needs)'"
  },
  {
   "part": "TlsInput",
   "find": "\"#0169CC\"",
   "nth": 0,
-  "replace": "\"var(--goat2-accent-blue, #0169CC)\""
+  "replace": "\"var(--signal-needs)\""
  },
  {
   "part": "TlsInput",
   "find": "\"#0169CC\"",
   "nth": 1,
-  "replace": "\"var(--goat2-accent-blue, #0169CC)\""
+  "replace": "\"var(--signal-needs)\""
  },
  {
   "part": "TlsInput",
   "find": "\"#0169CC\"",
   "nth": 2,
-  "replace": "\"var(--goat2-accent-blue, #0169CC)\""
+  "replace": "\"var(--signal-needs)\""
  },
  {
   "part": "TlsInput",
   "find": "'#0169CC'",
   "nth": 0,
-  "replace": "'var(--goat2-accent-blue, #0169CC)'"
+  "replace": "'var(--signal-needs)'"
  },
  {
   "part": "TlsDot",
   "find": "'#0169CC'",
   "nth": 0,
-  "replace": "'var(--goat2-accent-blue, #0169CC)'"
+  "replace": "'var(--signal-unread)'"
  },
  {
   "part": "TlsMachine",
@@ -1431,7 +1371,7 @@
   "part": "UpdatingLine",
   "find": "'#0169CC'",
   "nth": 0,
-  "replace": "'var(--goat2-accent-blue, #0169CC)'"
+  "replace": "'var(--goat2-status-info)'"
  },
  {
   "part": "UpdatingLine",

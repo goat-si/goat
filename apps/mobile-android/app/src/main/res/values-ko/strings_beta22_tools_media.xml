@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Beta .22 lane A6: running tool rows and generated media cards (texts from RN and web translations). -->
+<resources>
+    <string name="b22_tools_view_live">실시간 보기</string>
+    <string name="b22_tools_open_live_view">라이브 보기 열기</string>
+    <string name="b22_tools_step_running">실행 중</string>
+    <string name="b22_tools_step_generic">브라우저 단계 실행</string>
+    <string name="b22_tools_step_label">%1$s · %2$s</string>
+    <string name="b22_tools_step_claiming_control">제어 요청 중</string>
+    <string name="b22_tools_step_clicking">클릭 중</string>
+    <string name="b22_tools_step_filling">양식 채우는 중</string>
+    <string name="b22_tools_step_focusing">창 전환 중</string>
+    <string name="b22_tools_step_navigating">이동 중</string>
+    <string name="b22_tools_step_observing">화면 확인 중</string>
+    <string name="b22_tools_step_opening_app">앱 여는 중</string>
+    <string name="b22_tools_step_pressing_key">키 입력 중</string>
+    <string name="b22_tools_step_reading">읽는 중</string>
+    <string name="b22_tools_step_reloading">새로고침 중</string>
+    <string name="b22_tools_step_scrolling">스크롤 중</string>
+    <string name="b22_tools_step_swiping">스와이프 중</string>
+    <string name="b22_tools_step_tapping">탭하는 중</string>
+    <string name="b22_tools_step_typing">입력 중</string>
+    <string name="b22_tools_step_waiting">대기 중</string>
+    <string name="b22_tools_media_failed">생성 실패</string>
+    <string name="b22_tools_media_interrupted">생성 중단됨</string>
+    <string name="b22_tools_media_generating_video">비디오 생성 중…</string>
+    <string name="b22_tools_media_editing_image">이미지 편집 중…</string>
+    <string name="b22_tools_media_generating_image">이미지 생성 중…</string>
+    <string name="b22_tools_media_generated_video">생성된 비디오</string>
+    <string name="b22_tools_media_edited_image">편집된 이미지</string>
+    <string name="b22_tools_media_generated_image">생성된 이미지</string>
+    <string name="b22_tools_media_ref_one">참조 1개</string>
+    <string name="b22_tools_media_refs">참조 %1$d개</string>
+    <string name="b22_tools_media_keyframe_one">키프레임 1개</string>
+    <string name="b22_tools_media_keyframes">키프레임 %1$d개</string>
+    <string name="b22_tools_media_audio">오디오</string>
+    <string name="b22_tools_media_alpha">투명 배경</string>
+    <string name="b22_tools_media_loading">이미지를 불러오는 중…</string>
+    <string name="b22_tools_media_unavailable">미리보기를 사용할 수 없음</string>
+    <string name="b22_tools_media_retry">다시 시도</string>
+</resources>

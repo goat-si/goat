@@ -2,6 +2,9 @@
 // check focus and scroll position, take a selection, or hand it a chat code block as a bracketed paste. A surface
 // registers while its viewport is mounted; the newest registration of a terminal wins.
 
+import type { PasteHazardReport } from "@goat2/client";
+import type { PasteChoice } from "./ghostty/surface";
+
 export interface TerminalSurfaceHandle {
   /** The viewport element (focus and visibility checks). */
   readonly element: HTMLElement;
@@ -16,6 +19,8 @@ export interface TerminalSurfaceHandle {
   setInputBlocked(blocked: boolean): void;
   /** The program enabled bracketed paste (DEC mode 2004). */
   isBracketedPaste(): boolean;
+  /** Asks the person about a hazardous paste, over this terminal. */
+  confirmPaste(report: PasteHazardReport): Promise<PasteChoice>;
   focus(): void;
   /** Fires after new output is drawn; returns the unsubscribe. */
   onOutput(listener: () => void): () => void;

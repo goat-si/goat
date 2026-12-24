@@ -138,7 +138,11 @@ struct ThreadReviewDiffContent: View {
                         contextError: viewModel.contextModel.errors[file.id],
                         onExpandContext: { gap, edge in
                             Task { await viewModel.expandContext(gap, edge: edge, file: file) }
-                        }
+                        },
+                        isLoadingPatch: viewModel.isLoadingPatch(of: file),
+                        patchError: viewModel.patchError(of: file),
+                        onLoadPatch: { Task { await viewModel.loadPatch(of: file) } },
+                        savedComments: viewModel.savedComments(in: file)
                     )
                     .id(file.id)
                 }
@@ -158,6 +162,7 @@ struct ThreadReviewDiffContent: View {
 private struct ReviewDiffFileSection: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
+    @Environment(\.colorScheme) private var colorScheme
     let file: ReviewRenderableFile
     let isExpanded: Bool
     let isViewed: Bool
@@ -179,10 +184,17 @@ private struct ReviewDiffFileSection: View {
     let loadingGapKey: String?
     let contextError: String?
     let onExpandContext: (ThreadReviewContextGap, ThreadReviewContextModel.Edge) -> Void
+    let isLoadingPatch: Bool
+    let patchError: String?
+    let onLoadPatch: () -> Void
+    let savedComments: ThreadReviewSavedComments.Placement
 
     @State private var collapsedHunkIDs: Set<String> = []
     @State private var copiedTargetID: String?
     @State private var copyResetTask: Task<Void, Never>?
+    /// Rows drawn while lines do not wrap.
+    @State private var rowLimit = ReviewDiffWindow.firstRows
+    @State private var highlight = ReviewDiffHighlight()
 
     private var hunkGroups: [ReviewDiffHunkGroup] {
         ThreadReviewDiffSectionHelper.hunkGroups(for: file)
@@ -205,6 +217,7 @@ private struct ReviewDiffFileSection: View {
                     .fill(palette.hairlineColor)
                     .frame(height: GoatTokens.Layout.hairlineWidth)
 
+                ForEach(savedComments.fileLevel) { ReviewSavedCommentCard(comment: $0, locale: effectiveLocale) }
                 fileBody
             }
         }
@@ -218,6 +231,24 @@ private struct ReviewDiffFileSection: View {
                 )
         )
         .onDisappear { copyResetTask?.cancel() }
+        .task(id: HighlightRequest(file: file, isShown: isExpanded && drawsRows)) {
+            guard isExpanded, drawsRows else { return }
+            // Colors of an earlier patch would sit on the wrong lines.
+            highlight = ReviewDiffHighlightCache.shared.cached(file) ?? ReviewDiffHighlight()
+            if let ready = await ReviewDiffHighlightCache.shared.highlight(file) { highlight = ready }
+        }
+    }
+
+    private struct HighlightRequest: Equatable {
+        let file: ReviewRenderableFile
+        let isShown: Bool
+    }
+
+    private var drawsRows: Bool {
+        switch file.previewState {
+        case .render: true
+        case .suppressed(let reason, _, _, _): reason == .large && isLargeRevealed
+        }
     }
 
     private var headerButton: some View {
@@ -240,7 +271,7 @@ private struct ReviewDiffFileSection: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
 
                         if let previousPath = file.previousPath {
-                            Text(isKorean ? "\(previousPath)에서 이름 변경" : "Renamed from \(previousPath)")
+                            Text(GoatL10n.sourceText("Renamed from \(previousPath)", ko: "\(previousPath)에서 이름 변경", locale: effectiveLocale))
                                 .font(.system(size: 12, weight: .regular))
                                 .foregroundStyle(palette.foregroundMuted.color)
                                 .lineLimit(1)
@@ -281,8 +312,8 @@ private struct ReviewDiffFileSection: View {
                 .buttonStyle(GoatPlainChromeButtonStyle())
                 .accessibilityLabel(
                     fileCopied
-                        ? (isKorean ? "복사됨" : "Copied")
-                        : (isKorean ? "\(file.path) diff 복사" : "Copy file diff, \(file.path)")
+                        ? (GoatL10n.sourceText("Copied", ko: "복사됨", locale: effectiveLocale))
+                        : (GoatL10n.sourceText("Copy file diff, \(file.path)", ko: "\(file.path) diff 복사", locale: effectiveLocale))
                 )
             }
 
@@ -290,7 +321,7 @@ private struct ReviewDiffFileSection: View {
                 HStack(spacing: 4) {
                     Image(systemName: isViewed ? "checkmark.square.fill" : "square")
                         .font(.system(size: 14, weight: .medium))
-                    Text(isKorean ? "확인함" : "Viewed")
+                    Text(GoatL10n.sourceText("Viewed", ko: "확인함", locale: effectiveLocale))
                         .font(.system(size: 12, weight: isKorean ? .semibold : .medium))
                 }
                 .foregroundStyle(isViewed ? palette.focus.color : palette.foregroundMuted.color)
@@ -301,8 +332,8 @@ private struct ReviewDiffFileSection: View {
             .buttonStyle(GoatPlainChromeButtonStyle())
             .accessibilityLabel(
                 isViewed
-                    ? (isKorean ? "확인함, \(file.path)" : "Viewed, \(file.path)")
-                    : (isKorean ? "확인 표시, \(file.path)" : "Mark viewed, \(file.path)")
+                    ? (GoatL10n.sourceText("Viewed, \(file.path)", ko: "확인함, \(file.path)", locale: effectiveLocale))
+                    : (GoatL10n.sourceText("Mark viewed, \(file.path)", ko: "확인 표시, \(file.path)", locale: effectiveLocale))
             )
             .accessibilityAddTraits(isViewed ? .isSelected : [])
         }
@@ -311,25 +342,21 @@ private struct ReviewDiffFileSection: View {
     @ViewBuilder
     private var fileBody: some View {
         switch file.previewState {
+        case .suppressed(.notLoaded, _, _, _):
+            unreadFileBody
+        case .suppressed(.tooLarge, _, _, _):
+            missingPatchText(
+                ThreadReviewSectionL10n.tooLargeTitle(locale: effectiveLocale),
+                ThreadReviewSectionL10n.tooLargeMessage(locale: effectiveLocale)
+            )
+            .padding(14)
         case .suppressed(let reason, let title, let message, let actionLabel)
             where !(reason == .large && isLargeRevealed):
-            let displayTitle: String = if isKorean {
-                reason == .nonText ? "텍스트가 아닌 파일" : "큰 diff"
-            } else {
-                title
-            }
-            let displayMessage: String = if isKorean {
-                reason == .nonText
-                    ? "이 파일 형식에서는 diff 미리보기를 사용할 수 없습니다."
-                    : "큰 diff는 기본적으로 렌더링되지 않습니다."
-            } else {
-                message
-            }
-            let displayAction: String? = if isKorean, reason == .large, actionLabel != nil {
-                "diff 불러오기"
-            } else {
-                actionLabel
-            }
+            let displayTitle = reason == .nonText ? GoatL10n.sourceText("Non-text file") : reason == .large ? GoatL10n.sourceText("Large diff") : title
+            let displayMessage = reason == .nonText
+                ? GoatL10n.sourceText("Diff preview is not available for this file format.")
+                : reason == .large ? GoatL10n.sourceText("Large diffs are not rendered by default.") : message
+            let displayAction = reason == .large && actionLabel != nil ? GoatL10n.sourceText("Load diff") : actionLabel
             VStack(alignment: .leading, spacing: 8) {
                 Text(displayTitle)
                     .font(GoatTokens.Typography.sectionTitle)
@@ -347,7 +374,7 @@ private struct ReviewDiffFileSection: View {
 
         default:
             if file.rows.isEmpty {
-                Text(isKorean ? "표시할 변경 내용이 없습니다." : "No diff lines to display.")
+                Text(GoatL10n.sourceText("No diff lines to display.", ko: "표시할 변경 내용이 없습니다.", locale: effectiveLocale))
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -363,40 +390,68 @@ private struct ReviewDiffFileSection: View {
         }
     }
 
+    private var unreadFileBody: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            missingPatchText(
+                ThreadReviewSectionL10n.notLoadedTitle(locale: effectiveLocale),
+                patchError ?? ThreadReviewSectionL10n.notLoadedMessage(locale: effectiveLocale)
+            )
+            GoatSecondaryButton(
+                isLoadingPatch
+                    ? ThreadReviewSectionL10n.loadingDiff(locale: effectiveLocale)
+                    : ThreadReviewSectionL10n.loadDiff(locale: effectiveLocale),
+                action: onLoadPatch
+            )
+            .disabled(isLoadingPatch)
+            .padding(.top, 2)
+        }
+        .padding(14)
+    }
+
+    private func missingPatchText(_ title: String, _ message: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(GoatTokens.Typography.sectionTitle)
+                .foregroundStyle(palette.foreground.color)
+            Text(message)
+                .font(GoatTokens.Typography.caption)
+                .foregroundStyle(palette.foregroundMuted.color)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     private func rowsStack(wrapped: Bool) -> some View {
         let fontSize = max(GoatTypography.minimumPointSize, codeFontSize)
-        let groups = hunkGroups
-        return VStack(alignment: .leading, spacing: 0) {
+        let entries = ReviewDiffEntry.entries(of: hunkGroups, collapsed: collapsedHunkIDs, gaps: Set(contextGaps.map(\.id)))
+        let shown = ReviewDiffWindow.shown(entries.count, limit: rowLimit, wrapped: wrapped)
+        return LazyVStack(alignment: .leading, spacing: 0) {
             if let contextError {
                 Text(contextError)
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.danger.color)
                     .padding(12)
             }
-            ForEach(Array(groups.enumerated()), id: \.element.id) { index, group in
-                let isCollapsed = group.hunk.map { collapsedHunkIDs.contains($0.id) } ?? false
-                contextGapView(index, wrapped: wrapped, fontSize: fontSize)
-                if let hunk = group.hunk {
-                    hunkRowView(
-                        hunk,
-                        lines: group.lines.map(\.line),
-                        isCollapsed: isCollapsed,
-                        wrapped: wrapped,
-                        fontSize: fontSize
-                    )
-                }
-                if !isCollapsed {
-                    ForEach(group.lines) { entry in
-                        lineRowView(
-                            entry.line,
-                            lineIndex: entry.lineIndex,
-                            wrapped: wrapped,
-                            fontSize: fontSize
-                        )
-                    }
-                }
+            ForEach(entries.prefix(shown)) { entryView($0, wrapped: wrapped, fontSize: fontSize) }
+            if shown < entries.count {
+                ReviewDiffMoreRow(remaining: entries.count - shown, locale: effectiveLocale) { rowLimit += ReviewDiffWindow.step }
             }
-            contextGapView(groups.count, wrapped: wrapped, fontSize: fontSize)
+        }
+    }
+
+    @ViewBuilder
+    private func entryView(_ entry: ReviewDiffEntry, wrapped: Bool, fontSize: CGFloat) -> some View {
+        switch entry {
+        case .gap(let index):
+            contextGapView(index, wrapped: wrapped, fontSize: fontSize)
+        case .hunk(let group, let isCollapsed):
+            if let hunk = group.hunk {
+                hunkRowView(hunk, lines: group.lines, isCollapsed: isCollapsed, wrapped: wrapped, fontSize: fontSize)
+            }
+        case .line(let entry):
+            lineRowView(entry.line, lineIndex: entry.lineIndex, wrapped: wrapped, fontSize: fontSize)
+            ForEach(savedComments.byLineIndex[entry.lineIndex] ?? []) {
+                ReviewSavedCommentCard(comment: $0, locale: effectiveLocale, fillsScrollView: !wrapped)
+            }
         }
     }
 
@@ -426,7 +481,7 @@ private struct ReviewDiffFileSection: View {
 
     private func hunkRowView(
         _ hunk: ReviewRenderableHunkRow,
-        lines: [ReviewRenderableLineRow],
+        lines: [ReviewDiffIndexedLine],
         isCollapsed: Bool,
         wrapped: Bool,
         fontSize: CGFloat
@@ -467,10 +522,10 @@ private struct ReviewDiffFileSection: View {
             }
             .buttonStyle(GoatPlainChromeButtonStyle())
             .accessibilityLabel(hunk.header)
-            .accessibilityValue(isCollapsed ? (isKorean ? "접힘" : "Collapsed") : (isKorean ? "펼쳐짐" : "Expanded"))
+            .accessibilityValue(isCollapsed ? (GoatL10n.sourceText("Collapsed", ko: "접힘", locale: effectiveLocale)) : (GoatL10n.sourceText("Expanded", ko: "펼쳐짐", locale: effectiveLocale)))
 
             Button {
-                copyDiffText(ThreadReviewDiffSectionHelper.formatHunkDiff(hunk, lines: lines), targetID: hunkCopyID)
+                copyDiffText(ThreadReviewDiffSectionHelper.formatHunkDiff(hunk, lines: lines.map(\.line)), targetID: hunkCopyID)
             } label: {
                 Image(systemName: hunkCopied ? "checkmark" : "doc.on.doc")
                     .font(.system(size: 13, weight: .medium))
@@ -481,8 +536,8 @@ private struct ReviewDiffFileSection: View {
             .buttonStyle(GoatPlainChromeButtonStyle())
             .accessibilityLabel(
                 hunkCopied
-                    ? (isKorean ? "복사됨" : "Copied")
-                    : (isKorean ? "변경 블록 복사" : "Copy hunk")
+                    ? (GoatL10n.sourceText("Copied", ko: "복사됨", locale: effectiveLocale))
+                    : (GoatL10n.sourceText("Copy hunk", ko: "변경 블록 복사", locale: effectiveLocale))
             )
 
             if let requests = hunkRequests[hunk.id], !requests.isEmpty {
@@ -529,21 +584,20 @@ private struct ReviewDiffFileSection: View {
         fontSize: CGFloat
     ) -> some View {
         let isSelected = selectedLineIDs.contains(line.id)
-        return lineContent(line, isSelected: isSelected, wrapped: wrapped, fontSize: fontSize)
+        return lineContent(line, index: lineIndex, isSelected: isSelected, wrapped: wrapped, fontSize: fontSize)
             .contentShape(Rectangle())
             .onTapGesture { onTapLine(lineIndex) }
             .onLongPressGesture(minimumDuration: 0.35) { onLongPressLine(lineIndex) }
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
             .accessibilityHint(
-                isKorean
-                    ? "탭하여 이 줄에 댓글을 남기거나 길게 눌러 범위를 선택하세요."
-                    : "Tap to comment on this line, or long press to select a range."
+                GoatL10n.sourceText("Tap to comment on this line, or long press to select a range.", ko: "탭하여 이 줄에 댓글을 남기거나 길게 눌러 범위를 선택하세요.", locale: effectiveLocale)
             )
     }
 
     private func lineContent(
         _ line: ReviewRenderableLineRow,
+        index: Int? = nil,
         isSelected: Bool,
         wrapped: Bool,
         fontSize: CGFloat
@@ -567,9 +621,8 @@ private struct ReviewDiffFileSection: View {
                 .frame(width: 14, alignment: .center)
                 .padding(.vertical, 3)
 
-            Text(line.content.isEmpty ? " " : line.content)
+            Text(lineText(line, index: index))
                 .font(.system(size: fontSize, weight: .regular, design: .monospaced))
-                .foregroundStyle(palette.foreground.color)
                 .lineLimit(wrapped ? nil : 1)
                 .fixedSize(horizontal: !wrapped, vertical: true)
                 .frame(maxWidth: wrapped ? .infinity : nil, alignment: .leading)
@@ -578,6 +631,12 @@ private struct ReviewDiffFileSection: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(rowBackgroundColor(for: line.change, isSelected: isSelected))
+    }
+
+    /// Lines shown around a hunk are not part of the file's diff, so they have no index and take no colors from it.
+    private func lineText(_ line: ReviewRenderableLineRow, index: Int?) -> AttributedString {
+        (index == nil ? ReviewDiffHighlight() : highlight)
+            .text(for: line, at: index ?? 0, palette: palette, isDark: colorScheme == .dark)
     }
 
     private func changeBarColor(for change: ReviewChangeKind, isSelected: Bool) -> Color {

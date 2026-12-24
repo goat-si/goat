@@ -7,6 +7,7 @@ import { resolveOfficialAcpRegistryIconUrl } from "@goat2/contracts";
 import { DOT_COLOR, type Dot } from "./view.ts";
 import "./focus.css";
 import { HintTooltip } from "../HintTooltip.tsx";
+import { CARD_SURFACE } from "../cardSurface.ts";
 
 export const FONT =
   'var(--font-sans, -apple-system, BlinkMacSystemFont, "Pretendard Variable", "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif)';
@@ -178,23 +179,25 @@ function RegistryIcon({ url, size, dark }: { url: string; size: number; dark?: b
   );
 }
 
-/** Provider logo: the real mark (@goat2/provider-icons) or a registry icon, on the board's grey tile when sized. */
-export function Logo({ icon, tile, size = 16, dark }: { icon: { driver: string } | { url: string }; tile?: 32 | 36; size?: number; dark?: boolean | undefined }) {
+/** Provider logo: the real mark (@goat2/provider-icons) or a registry icon, on the board's grey tile when sized.
+ * accountIndex 2 and up cuts the account's number into the mark's corner; the default account keeps the plain mark. */
+export function Logo({ icon, tile, size = 16, dark, accountIndex }: { icon: { driver: string } | { url: string }; tile?: 32 | 36; size?: number; dark?: boolean | undefined; accountIndex?: number | undefined }) {
   const fallbackColor = dark === undefined ? INK : dark ? "rgb(255 255 255)" : "rgb(0 0 0)";
   const mark = "url" in icon
     ? <RegistryIcon url={icon.url} size={size} dark={dark} />
     : icon.driver === "acpRegistry"
       ? <FallbackAgentGlyph size={size} color={fallbackColor} />
-      : <ProviderGlyph driver={icon.driver} size={size} dark={dark} />;
+      : <ProviderGlyph driver={icon.driver} size={size} dark={dark} accountIndex={accountIndex} />;
   if (!tile) return <span style={{ display: "flex", flexShrink: 0, height: size, width: size, alignItems: "center", justifyContent: "center" }}>{mark}</span>;
   return <span style={{ alignItems: "center", backgroundColor: "var(--surface-code-well, var(--goat2-surface-muted))", borderRadius: 8, display: "flex", flexShrink: 0, height: tile, width: tile, justifyContent: "center" }}>{mark}</span>;
 }
 
-export function Section({ title, children, last, label }: { title: string; children: ReactNode; last?: boolean; label?: string }) {
+/** One group of a card page: a quiet label 8px above its card, 24px below the group before it (DESIGN.md §2.1). */
+export function Section({ title, children, label }: { title: string; children: ReactNode; label?: string }) {
   return (
-    <section aria-label={label ?? title} style={{ ...(last ? {} : { borderBottom: `1px solid ${LINE}` }), display: "flex", flexDirection: "column", gap: 10, paddingBlock: 18 }}>
-      <div style={{ ...text(12, FAINT, 600), letterSpacing: "0.02em", textTransform: "uppercase" }}>{title}</div>
-      {children}
+    <section aria-label={label ?? title} style={{ display: "flex", flexDirection: "column", gap: 8, paddingTop: 24 }}>
+      <div style={{ ...text(12, MUTED, 500), paddingInline: 4 }}>{title}</div>
+      <div style={{ ...CARD_SURFACE, display: "flex", flexDirection: "column", gap: 10, padding: "14px 16px" }}>{children}</div>
     </section>
   );
 }

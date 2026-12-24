@@ -468,6 +468,10 @@ impl AppEngine for RoutingAppEngine {
         }
     }
 
+    async fn note_cell_shown(&self, thread: &ThreadId, value: &Value) {
+        self.local.note_cell_shown(thread, value).await;
+    }
+
     async fn preflight_batch(
         &self,
         calls: &[(AppCallCtx, AppMethod, Value)],
@@ -476,6 +480,19 @@ impl AppEngine for RoutingAppEngine {
         let mut local = Vec::new();
         for (ctx, method, args) in calls {
             match self.remote_target(ctx, *method, args) {
+                // Local only: the other machine answers one app call at a time, so nothing there can
+                // check all steps before the first one, which is what app.batch promises.
+                Ok(Some(_)) if super::app_port::is_step_batch(args) => {
+                    refused.push((
+                        ctx.call_id,
+                        AppError::new(
+                            "unsupported",
+                            "app.batch does not run on another machine's apps; nothing was sent.",
+                            Effect::NotSent,
+                        )
+                        .with_next_step("Send the steps as single calls, or start them together with Promise.all."),
+                    ));
+                }
                 Ok(Some(_)) => {
                     if remote_app_carries_secret(args)
                         || ctx
@@ -509,17 +526,24 @@ impl AppEngine for RoutingAppEngine {
         self.local.preflight_batch(&local).await
     }
 
-    async fn call_press_key_batch(
+    async fn call_action_batch(
         &self,
-        calls: &[(AppCallCtx, Value)],
+        calls: &[(AppCallCtx, AppMethod, Value)],
     ) -> Option<Vec<Result<AppReply, AppError>>> {
         if calls
             .iter()
-            .any(|(ctx, args)| self.is_remote_call(ctx, args))
+            .any(|(ctx, _, args)| self.is_remote_call(ctx, args))
         {
             return None;
         }
-        self.local.call_press_key_batch(calls).await
+        self.local.call_action_batch(calls).await
+    }
+
+    async fn settle_action_batch(&self, ctx: &AppCallCtx) -> Option<Value> {
+        if self.is_remote_call(ctx, &Value::Null) {
+            return None;
+        }
+        self.local.settle_action_batch(ctx).await
     }
 
     async fn emergency_stop_all(&self, reason: &str) -> Vec<ThreadId> {

@@ -14,21 +14,28 @@ import kotlinx.coroutines.sync.withLock
 import si.goat.mobile.features.settings.notifications.InMemoryLockScreenPreviewStore
 import si.goat.mobile.features.settings.memory.InMemoryUndoNoticeStore
 import si.goat.mobile.features.settings.memory.MemoryReconnectAction
+import si.goat.mobile.features.settings.memory.MemoryShrinkRule
 import si.goat.mobile.features.settings.memory.MemoryUndoController
 import si.goat.mobile.features.settings.memory.MemoryUndoNoticeStore
 import si.goat.mobile.features.settings.memory.MemoryUndoRunner
-import si.goat.mobile.features.settings.scheduledtasks.ScheduledListController
-import si.goat.mobile.core.i18n.SettingsAppLocaleStore
-import si.goat.mobile.features.settings.pages.SettingsAppThemeStore
-import si.goat.mobile.features.settings.pages.SettingsControlIds
-import si.goat.mobile.features.settings.pages.SettingsDecisionsModel
-import si.goat.mobile.features.settings.notifications.SettingsLockScreenPreviewStore
+import si.goat.mobile.features.settings.memory.NewMemoryPage
 import si.goat.mobile.features.settings.memory.SettingsMemoryPresentation
 import si.goat.mobile.features.settings.memory.SettingsMemoryV2Config
 import si.goat.mobile.features.settings.memory.SettingsMemoryV2ConfigPatch
 import si.goat.mobile.features.settings.memory.SettingsMemoryV2ControlIds
 import si.goat.mobile.features.settings.memory.SettingsMemoryV2HistoryFilter
 import si.goat.mobile.features.settings.memory.SettingsMemoryV2Tab
+import si.goat.mobile.features.settings.memory.afterPermanentForget
+import si.goat.mobile.features.settings.memory.basedOnTheirs
+import si.goat.mobile.features.settings.memory.launchCreateMemoryPageOp
+import si.goat.mobile.features.settings.memory.launchSaveMemoryV2DraftOp
+import si.goat.mobile.features.settings.memory.withTheirVersion
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledListController
+import si.goat.mobile.core.i18n.SettingsAppLocaleStore
+import si.goat.mobile.features.settings.pages.SettingsAppThemeStore
+import si.goat.mobile.features.settings.pages.SettingsControlIds
+import si.goat.mobile.features.settings.pages.SettingsDecisionsModel
+import si.goat.mobile.features.settings.notifications.SettingsLockScreenPreviewStore
 import si.goat.mobile.features.settings.pages.SettingsMicrophoneModel
 import si.goat.mobile.features.settings.pages.SettingsMutation
 import si.goat.mobile.features.settings.notifications.SettingsNotificationPrivacyController
@@ -63,10 +70,7 @@ class SettingsSuiteViewModel(
     val uiState: StateFlow<SettingsSuiteUiState> = state.asStateFlow()
     internal val scheduledList = ScheduledListController(service, viewModelScope)
     val beta16 = SettingsBeta16Controller(service, viewModelScope) { committed ->
-        state.update { current ->
-            val loaded = current.loadState as? SettingsSuiteLoadState.Loaded ?: return@update current
-            current.copy(loadState = SettingsSuiteLoadState.Loaded(loaded.snapshot.copy(server = committed)))
-        }
+        state.update { current -> current.withVisibleSnapshot { it.copy(server = committed) } }
     }
     val modelFavorites = SettingsModelFavoritesController(service, viewModelScope)
     private var cachedProviderAuthController: si.goat.mobile.features.settings.provideraccounts.ProviderAuthController? = null
@@ -91,39 +95,7 @@ class SettingsSuiteViewModel(
 
     fun load(preserveStatus: Boolean = false) {
         val generation = ++loadGeneration
-        state.update { current ->
-            current.copy(
-                loadState = if (current.loadState is SettingsSuiteLoadState.Loaded) current.loadState else SettingsSuiteLoadState.Loading,
-                actionErrorMessage = if (preserveStatus) current.actionErrorMessage else null,
-                statusBannerMessage = if (preserveStatus) current.statusBannerMessage else null,
-            )
-        }
-        viewModelScope.launch {
-            when (val result = service.loadSnapshot()) {
-                is M4CResult.Success -> {
-                    if (generation != loadGeneration) return@launch
-                    val interrupted = MemoryUndoController.takeInterruptedNotice(memoryUndoStore, state.value.memoryUndo)
-                    state.update { current ->
-                        current.copy(
-                            loadState = SettingsSuiteLoadState.Loaded(result.value),
-                            actionErrorMessage = if (preserveStatus) current.actionErrorMessage else null,
-                            interruptedMemoryUndo = interrupted ?: current.interruptedMemoryUndo,
-                        ).withReconciledScope()
-                    }
-                    reconcileQueuedMemoryUndo(result.value)
-                }
-                is M4CResult.Failure -> {
-                    if (generation != loadGeneration) return@launch
-                    state.update { current ->
-                        if (current.loadState is SettingsSuiteLoadState.Loaded) {
-                            current.copy(actionErrorMessage = result.error.message)
-                        } else {
-                            current.copy(loadState = SettingsSuiteLoadState.Failed(result.error.message))
-                        }
-                    }
-                }
-            }
-        }
+        launchSettingsLoadOp(viewModelScope, state, service, memoryUndoStore, preserveStatus, { generation == loadGeneration }, ::reconcileQueuedMemoryUndo)
     }
 
     fun setQuery(query: String) = state.update { it.copy(query = query) }
@@ -245,7 +217,7 @@ class SettingsSuiteViewModel(
         clearLinkPathOnSuccess: Boolean = false,
         operation: suspend () -> M4CResult<SettingsSuiteSnapshot>,
     ) {
-        val env = (state.value.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot?.environments?.firstOrNull { it.id == environmentId }
+        val env = state.value.visibleSnapshot?.environments?.firstOrNull { it.id == environmentId }
         if (env != null && !env.connected) {
             state.update { it.copy(voiceErrorMessage = SettingsMicrophoneModel.NOT_CONNECTED_ERROR) }
             return
@@ -272,8 +244,15 @@ class SettingsSuiteViewModel(
     fun confirm(confirmation: SettingsConfirmation) {
         if (state.value.pendingConfirmation != confirmation) return
         state.update { it.copy(pendingConfirmation = null) }
+        if (confirmation is SettingsConfirmation.ForgetMemory && confirmation.permanent) {
+            runSnapshotOp(
+                call = { service.apply(SettingsMutation.RunConfirmed(confirmation)) },
+                onSuccess = { current, snapshot -> current.afterPermanentForget(confirmation, snapshot) },
+            )
+            return
+        }
         if (confirmation is SettingsConfirmation.ForgetMemory) {
-            runMemoryUndoOp { start -> MemoryUndoRunner.forgetWithUndoTransform(service, start, confirmation.memoryId) }
+            runMemoryUndoOp { start -> MemoryUndoRunner.forgetWithUndoTransform(service, start, confirmation.memoryId, confirmation.environmentId) }
             return
         }
         if (confirmation is SettingsConfirmation.DeleteArchivedThread) {
@@ -298,14 +277,7 @@ class SettingsSuiteViewModel(
                 }
             }
             state.update { current ->
-                val nextLoadState = (current.loadState as? SettingsSuiteLoadState.Loaded)?.let { loaded ->
-                    SettingsSuiteLoadState.Loaded(
-                        loaded.snapshot.copy(
-                            notifications = loaded.snapshot.notifications.copy(lockScreenHideContent = mutation.value),
-                        ),
-                    )
-                } ?: current.loadState
-                current.copy(loadState = nextLoadState)
+                current.withVisibleSnapshot { it.copy(notifications = it.notifications.copy(lockScreenHideContent = mutation.value)) }
             }
             return
         }
@@ -354,7 +326,7 @@ class SettingsSuiteViewModel(
             return
         }
         if (mutation is SettingsMutation.Toggle && mutation.id == SettingsControlIds.NOTIFICATIONS_BOT_ALERTS && mutation.value) {
-            val loaded = (state.value.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot
+            val loaded = state.value.visibleSnapshot
             if (loaded != null && loaded.notifications.permission != SettingsNotificationPermission.ENABLED) {
                 requestNotificationPermission()
                 return
@@ -370,7 +342,7 @@ class SettingsSuiteViewModel(
         }
         if (mutation is SettingsMutation.Act) {
             SettingsMicrophoneModel.parseScopedModelId(mutation.id, SettingsMicrophoneModel.MODEL_PREFIX)?.let { (envId, modelId) ->
-                val snapshot = (state.value.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot
+                val snapshot = state.value.visibleSnapshot
                 val installed = snapshot?.voiceModelsByEnvironment?.get(envId)?.models?.firstOrNull { it.id == modelId }?.installed == true
                 activateVoiceModel(envId, modelId, installed)
                 return
@@ -410,6 +382,7 @@ class SettingsSuiteViewModel(
                 }
             }
         }
+        if (launchPhoneSettingOp(viewModelScope, state, service, mutation)) return
         val busyAction = when ((mutation as? SettingsMutation.RunConfirmed)?.confirmation) {
             is SettingsConfirmation.SignOut -> SettingsAccountBusyAction.LOGOUT
             is SettingsConfirmation.UnbindMesh -> SettingsAccountBusyAction.UNBIND
@@ -617,6 +590,7 @@ class SettingsSuiteViewModel(
                 memoryV2Editor = null,
                 memoryV2SearchHits = emptyList(),
                 memoryV2Searching = false,
+                memoryV2SearchedQuery = null,
                 memoryV2HistoryRuns = emptyList(),
                 memoryV2HistoryLoading = false,
             )
@@ -673,9 +647,14 @@ class SettingsSuiteViewModel(
         state.update { it.copy(memoryV2Editor = null) }
     }
 
-    fun saveMemoryV2Draft() {
+    /** A cut the computer would refuse is asked about first; [allowShrink] is the person's answer. */
+    fun saveMemoryV2Draft(allowShrink: Boolean = false) {
         val draft = state.value.memoryV2Editor ?: return
-        if (draft.saving) return
+        if (draft.saving || draft.conflict != null) return
+        if (!allowShrink && MemoryShrinkRule.needsConfirmation(draft.originalContent, draft.content)) {
+            state.update { it.copy(memoryV2Editor = draft.copy(confirmsShrink = true)) }
+            return
+        }
         val gen = ++memoryEditorGeneration
         launchSaveMemoryV2DraftOp(
             scope = viewModelScope,
@@ -683,6 +662,7 @@ class SettingsSuiteViewModel(
             state = state,
             service = service,
             draft = draft,
+            allowShrink = allowShrink,
             gen = gen,
             currentEditorGen = { memoryEditorGeneration },
             bumpLoadGeneration = { ++loadGeneration },
@@ -690,11 +670,29 @@ class SettingsSuiteViewModel(
         )
     }
 
+    fun dismissMemoryShrink() = state.update { it.copy(memoryV2Editor = it.memoryV2Editor?.copy(confirmsShrink = false)) }
+
+    fun loadTheirMemory() = state.update { it.copy(memoryV2Editor = it.memoryV2Editor?.withTheirVersion()) }
+
+    /** Saves this text over the version the person was just told about. A still newer one conflicts again. */
+    fun keepMyMemory() {
+        state.update { it.copy(memoryV2Editor = it.memoryV2Editor?.basedOnTheirs()) }
+        if (state.value.memoryV2Editor?.canSave == true) saveMemoryV2Draft()
+    }
+
+    fun createMemoryPage(environmentId: String, page: NewMemoryPage) {
+        if (state.value.memoryV2Editor?.dirty == true) return
+        launchCreateMemoryPageOp(
+            viewModelScope, writeMutex, state, service, environmentId, page, ++memoryEditorGeneration,
+            { memoryEditorGeneration }, { ++loadGeneration }, { it.withReconciledScope() },
+        )
+    }
+
     fun searchMemoryV2(environmentId: String, query: String) {
         val clean = query.trim()
         val gen = ++memorySearchGeneration
         if (clean.isEmpty()) {
-            state.update { it.copy(memoryV2SearchHits = emptyList(), memoryV2Searching = false) }
+            state.update { it.copy(memoryV2SearchHits = emptyList(), memoryV2Searching = false, memoryV2SearchedQuery = null) }
             return
         }
         state.update { it.copy(memoryV2Searching = true) }
@@ -702,11 +700,11 @@ class SettingsSuiteViewModel(
             when (val res = service.searchMemory(environmentId, clean)) {
                 is M4CResult.Success -> {
                     if (gen != memorySearchGeneration) return@launch
-                    state.update { it.copy(memoryV2SearchHits = res.value, memoryV2Searching = false) }
+                    state.update { it.copy(memoryV2SearchHits = res.value, memoryV2Searching = false, memoryV2SearchedQuery = clean) }
                 }
                 is M4CResult.Failure -> {
                     if (gen != memorySearchGeneration) return@launch
-                    state.update { it.copy(memoryV2Searching = false, actionErrorMessage = res.error.message) }
+                    state.update { it.copy(memoryV2Searching = false, memoryV2SearchedQuery = null, actionErrorMessage = res.error.message) }
                 }
             }
         }

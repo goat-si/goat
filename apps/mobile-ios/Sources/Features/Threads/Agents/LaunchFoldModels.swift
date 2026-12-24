@@ -44,20 +44,21 @@ public struct LaunchGroupSummary: Sendable, Equatable {
     /// without any subagent/subthread kind icon in the Threads List.
     public var soleChildKind: ThreadChildKind? { nil }
 
-    /// Strict RN `launchGroupSummaryText` (`packages/client-runtime/src/state/launchFold.ts:323-333`):
+    /// RN `launchGroupSummaryText` (`packages/client-runtime/src/state/launchFold.ts:355`), with Web's Korean
+    /// (`apps/web/src/i18n/translations/ko/sidebar.json`, `sidebar.launch.*`), since RN has English only:
     /// - EN: `"{count} thread(s) · {running} running · {attention} need(s) you"`
-    /// - KO: `"스레드 {count} · {running}개 실행 중 · {attention}건 확인 필요"`
+    /// - KO: `"스레드 {count}개 · 실행 중 {running}개 · 확인 필요 {attention}개"`
     /// Never displays subagent/subthread breakdowns in the Threads List.
     public func localizedDisplayText(locale: Locale = GoatL10n.activeLocale) -> String {
         let isKo = GoatL10n.isKoreanLocale(locale)
         var parts: [String] = [
-            isKo ? "스레드 \(count)" : "\(count) \(count == 1 ? "thread" : "threads")",
+            isKo ? "스레드 \(count)개" : "\(count) \(count == 1 ? "thread" : "threads")",
         ]
         if running > 0 {
-            parts.append(isKo ? "\(running)개 실행 중" : "\(running) running")
+            parts.append(isKo ? "실행 중 \(running)개" : "\(running) running")
         }
         if attention > 0 {
-            parts.append(isKo ? "\(attention)건 확인 필요" : "\(attention) \(attention == 1 ? "needs" : "need") you")
+            parts.append(isKo ? "확인 필요 \(attention)개" : "\(attention) \(attention == 1 ? "needs" : "need") you")
         }
         return parts.joined(separator: " · ")
     }
@@ -248,7 +249,11 @@ public func layoutLaunchGroup<Child: Sendable>(
     }
     return LaunchGroupLayout(shown: shown, hiddenCount: loadedHidden + remainingUnloaded)
 }
-public func launchMoreLabel(hidden: Int) -> (text: String, accessibility: String) {
+/// RN's "+N more" and its label. Korean is Web's `sidebar.launch.more`.
+public func launchMoreLabel(hidden: Int, locale: Locale = GoatL10n.activeLocale) -> (text: String, accessibility: String) {
     let next = min(LaunchFoldConstants.page, max(hidden, 0))
+    if GoatL10n.isKoreanLocale(locale) {
+        return ("\(next)개 더 보기", "시작한 스레드 \(hidden)개 중 \(next)개 더 보기")
+    }
     return ("+\(next) more", "Show \(next) more of \(hidden) launched threads")
 }

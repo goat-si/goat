@@ -9,6 +9,7 @@ import android.text.InputType
 import android.view.Choreographer
 import android.view.View
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
@@ -24,6 +25,9 @@ open class GoatTerminalCoreView(
   private companion object {
     /** Replay history kept under memory pressure (TerminalOutputBuffer keeps up to 512 KiB otherwise). */
     const val TRIMMED_REPLAY_BYTES = 64 * 1024
+
+    /** More rows than the scrollback can hold. */
+    const val SCROLL_TO_BOTTOM_ROWS = 1_000_000
   }
 
   private val container = FrameLayout(context)
@@ -45,22 +49,63 @@ open class GoatTerminalCoreView(
     set(value) {
       if (field == value || value <= 0) return
       field = value
-      val frame = if (terminalHandle !=
-        0L
-      ) {
-        TerminalFrame.decode(bridge.nativeSnapshot(terminalHandle))
-      } else {
-        null
-      }
-      val text = frame?.let { snapshot ->
-        (0 until snapshot.rows).joinToString("\n") { row ->
-          (0 until snapshot.cols).joinToString("") { col ->
-            snapshot.cellText(row * snapshot.cols + col)
-          }.trimEnd()
-        }
-      } ?: ""
-      onCapture?.invoke(mapOf("text" to text))
+      val frame = if (terminalHandle == 0L) null else TerminalFrame.decode(bridge.nativeSnapshot(terminalHandle))
+      onCapture?.invoke(mapOf("text" to frame?.capturedText().orEmpty()))
     }
+
+  /** What is on screen now, as plain text. */
+  fun screenText(): String =
+    if (terminalHandle == 0L) "" else TerminalFrame.decode(bridge.nativeSnapshot(terminalHandle))?.screenText().orEmpty()
+
+  /**
+   * Set by an app that reads the keyboard itself. Taps go there with what they hit, and this view never takes focus or
+   * moves the keyboard.
+   */
+  var onTap: ((TerminalTap) -> Unit)? = null
+    set(value) {
+      field = value
+      val ownsKeyboard = value == null
+      inputView.isEnabled = ownsKeyboard && !readOnly
+      inputView.isFocusable = ownsKeyboard
+      inputView.isFocusableInTouchMode = ownsKeyboard
+      terminalCanvas.isFocusable = ownsKeyboard
+      terminalCanvas.isFocusableInTouchMode = ownsKeyboard
+    }
+
+  /** Text the keyboard is still composing outside this view, drawn at the cursor. */
+  var composingText: String
+    get() = terminalCanvas.composingText
+    set(value) {
+      terminalCanvas.composingText = value
+    }
+
+  /** Text a program puts on the clipboard (OSC 52). Only new output counts, and only while the terminal is on screen. */
+  var onClipboardWrite: ((String) -> Unit)? = null
+  private val clipboardScanner = TerminalOsc52Scanner()
+  private val scrollEncoder = TerminalScrollEncoder()
+
+  /** Moves the history, or tells the program that has the screen. Positive [delta] is toward newer text. */
+  private fun scrollRows(delta: Int, col: Int, row: Int) {
+    if (terminalHandle == 0L) return
+    val cellWidth = terminalCanvas.cellWidthPx.toInt()
+    val cellHeight = terminalCanvas.cellHeightPx.toInt()
+    val sent = scrollEncoder.encode(bridge.nativeModes(terminalHandle), delta, col, row, cellWidth, cellHeight)
+    if (sent == null) {
+      bridge.nativeScroll(terminalHandle, delta)
+      renderSnapshot()
+    } else if (sent.isNotEmpty() && !readOnly) {
+      onInput?.invoke(mapOf("data" to sent))
+    }
+  }
+
+  private fun programScrolls(): Boolean =
+    terminalHandle != 0L && bridge.nativeModes(terminalHandle) and (TerminalModes.MOUSE or TerminalModes.ALTERNATE_SCREEN) != 0
+
+  fun scrollToBottom() {
+    if (terminalHandle == 0L) return
+    bridge.nativeScroll(terminalHandle, SCROLL_TO_BOTTOM_ROWS)
+    renderSnapshot()
+  }
   private var terminalHandle = 0L
   private var fedBuffer = ""
   private var streamedOutput: TerminalOutputBuffer? = null
@@ -90,7 +135,7 @@ open class GoatTerminalCoreView(
   private val memoryCallbacks = object : ComponentCallbacks2 {
     override fun onTrimMemory(level: Int) = trimMemory(level)
     override fun onConfigurationChanged(newConfig: Configuration) {}
-    @Deprecated("Deprecated in Java")
+    @Suppress("OVERRIDE_DEPRECATION")
     override fun onLowMemory() = trimMemory(TerminalTrimLevel.COMPLETE)
   }
 
@@ -149,6 +194,7 @@ open class GoatTerminalCoreView(
     set(value) {
       if (field == value) return
       field = value
+      if (onTap != null) return
       inputView.isEnabled = !value
       if (value) {
         flushComposition()
@@ -197,12 +243,13 @@ open class GoatTerminalCoreView(
   init {
     terminalCanvas.fontSizeSp = fontSize
     terminalCanvas.onRequestKeyboard = { requestKeyboardFocus() }
-    terminalCanvas.onScrollRows = { delta ->
+    terminalCanvas.onTapCell = { col, row ->
       if (terminalHandle != 0L) {
-        bridge.nativeScroll(terminalHandle, delta)
-        renderSnapshot()
+        onTap?.let { tap -> bridge.nativeTapTarget(terminalHandle, col, row)?.let(TerminalTap::decode)?.let(tap) }
       }
     }
+    terminalCanvas.onScrollRows = ::scrollRows
+    terminalCanvas.scrollsWithMomentum = { !programScrolls() }
     terminalCanvas.onCellMetricsChanged = { emitResize() }
     terminalCanvas.selectionDelegate = object : TerminalSelectionDelegate {
       override fun selectWordAt(col: Int, row: Int): Boolean {
@@ -313,6 +360,12 @@ open class GoatTerminalCoreView(
     if (action == TerminalTrimAction.RETAINED_OUTPUT) streamedOutput?.trimTo(TRIMMED_REPLAY_BYTES)
   }
 
+  /** TalkBack reads the drawn screen; the text is built only when it asks. */
+  override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+    super.onInitializeAccessibilityNodeInfo(info)
+    if (onTap != null) info.text = screenText()
+  }
+
   fun flushComposition(): String {
     inputView.clearComposingText()
     textInput.reset()
@@ -327,6 +380,7 @@ open class GoatTerminalCoreView(
     inputView.setOnEditorActionListener(null)
     terminalCanvas.onScrollRows = null
     terminalCanvas.onRequestKeyboard = null
+    terminalCanvas.onTapCell = null
     terminalCanvas.onCellMetricsChanged = null
     terminalCanvas.selectionDelegate = null
     destroyTerminal()
@@ -482,17 +536,24 @@ open class GoatTerminalCoreView(
     renderSnapshot()
   }
 
-  fun writeOutput(data: String, reset: Boolean) {
+  /** [replay]: the host repeats old output, whose questions must not be answered again. */
+  fun writeOutput(data: String, reset: Boolean, replay: Boolean = false) {
     if (isCleanedUp) return
     val output = streamedOutput ?: TerminalOutputBuffer()
     val bytes = data.toByteArray(Charsets.UTF_8)
     output.write(bytes, reset)
     streamedOutput = output
+    // What the host repeats was copied long ago. Copying it again would replace what the person copied since.
+    if (reset || replay) clipboardScanner.reset()
+    else if (onClipboardWrite != null) {
+      val copied = clipboardScanner.scan(data).lastOrNull()
+      if (copied != null && !readOnly && renderScheduler.visible) onClipboardWrite?.invoke(copied)
+    }
     if (reset) {
       recreateTerminal()
     } else if (terminalHandle != 0L) {
       // Fed at once (replies to device queries keep their timing); drawn once per frame.
-      feedOutput(bytes)
+      feedOutput(bytes, replay)
       renderScheduler.invalidate()
     }
   }
@@ -531,7 +592,7 @@ open class GoatTerminalCoreView(
   }
 
   private fun requestKeyboardFocus() {
-    if (readOnly) return
+    if (readOnly || onTap != null) return
     inputView.requestFocus()
     val inputMethodManager = context.getSystemService(
       Context.INPUT_METHOD_SERVICE

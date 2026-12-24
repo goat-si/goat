@@ -128,7 +128,6 @@ public final class SettingsAccountViewModel {
     private var meshError: String?
     private var meshNotice: String?
     private var revokingDeviceID: String?
-    private var pendingMeshID: String?
 
     private enum Busy: Equatable { case logout, unbind }
 
@@ -201,7 +200,7 @@ public final class SettingsAccountViewModel {
             } catch is CancellationError {
                 return
             } catch {
-                self.webError = SettingsHostErrorText.message(error, fallback: "Could not load active web sessions.")
+                self.webError = SettingsHostErrorText.message(error, fallback: GoatL10n.sourceText("Could not load active web sessions."))
             }
             self.publishSideData()
         }
@@ -284,7 +283,7 @@ public final class SettingsAccountViewModel {
             }
         }
         if let tier = tierLabel { return tier }
-        return "Free"
+        return GoatL10n.sourceText("Free")
     }
     public var subscriptionBillingStatus: String? {
         status?.billingStatus
@@ -304,13 +303,13 @@ public final class SettingsAccountViewModel {
     public var canOpenDelete: Bool { canOpen(.settingsAccountDelete) }
     public var showsDelete: Bool { showsDanger && !afterDeletionUnbindOnly && canOpenDelete }
     public var unbindLabel: String {
-        if busy == .unbind { return "Unbinding mesh…" }
-        return afterDeletionUnbindOnly ? "Finish unbinding mesh" : "Unbind mesh from account"
+        if busy == .unbind { return GoatL10n.sourceText("Unbinding mesh…") }
+        return afterDeletionUnbindOnly ? GoatL10n.sourceText("Finish unbinding mesh") : GoatL10n.sourceText("Unbind mesh from account")
     }
     public var unbindSubtitle: String {
         afterDeletionUnbindOnly
-            ? "Finish detaching this local mesh from the deleted cloud account."
-            : "Detach this mesh from your GOAT Cloud account without deleting local files."
+            ? GoatL10n.sourceText("Finish detaching this local mesh from the deleted cloud account.")
+            : GoatL10n.sourceText("Detach this mesh from your GOAT Cloud account without deleting local files.")
     }
 
     public func openPairing() { onOpen(SettingsRouteRequest(.settingsEnvironments)) }
@@ -342,18 +341,19 @@ public final class SettingsAccountViewModel {
         guard let machine, busy == nil, let status else { return }
         let name = signOutName(status)
         signOutPrompt = SettingsConfirm(
-            title: "Sign out",
-            message: "Sign out of \(name) on \(machine.label)? Local projects and thread history stay on that computer, while cloud relay and account sync disconnect.",
-            confirmTitle: "Sign out",
-            cancelTitle: "Cancel",
+            title: GoatL10n.sourceText("Sign out"),
+            message: GoatL10n.sourceText("Sign out of \(name) on \(machine.label)? Local projects and thread history stay on that computer, while cloud relay and account sync disconnect."),
+            confirmTitle: GoatL10n.sourceText("Sign out"),
+            cancelTitle: GoatL10n.sourceText("Cancel"),
             isDestructive: true
         )
     }
 
     public func cancelSignOut() { signOutPrompt = nil }
 
-    public func confirmSignOut() async {
-        guard let machine, let service, signOutPrompt != nil, busy == nil else { return }
+    /// Takes the prompt the alert showed: the alert clears `signOutPrompt` before its button's task runs.
+    public func confirmSignOut(_ prompt: SettingsConfirm) async {
+        guard let machine, let service, busy == nil else { return }
         signOutPrompt = nil
         busy = .logout
         actionError = nil
@@ -364,25 +364,26 @@ public final class SettingsAccountViewModel {
             phase = .ready
         } catch {
             // Preserve signed-in UI on action error (SettingsAccountRouteScreen.tsx:212).
-            actionError = SettingsHostErrorText.message(error, fallback: "Could not sign out.")
+            actionError = SettingsHostErrorText.message(error, fallback: GoatL10n.sourceText("Could not sign out."))
         }
     }
 
     public func requestUnbind() {
         guard let machine, busy == nil else { return }
         unbindPrompt = SettingsConfirm(
-            title: "Unbind mesh from account",
-            message: "Detach this mesh from your GOAT Cloud account and sign out \(machine.label)? Local files stay on each computer, but other machines will stop syncing with this account.",
-            confirmTitle: "Unbind mesh",
-            cancelTitle: "Cancel",
+            title: GoatL10n.sourceText("Unbind mesh from account"),
+            message: GoatL10n.sourceText("Detach this mesh from your GOAT Cloud account and sign out \(machine.label)? Local files stay on each computer, but other machines will stop syncing with this account."),
+            confirmTitle: GoatL10n.sourceText("Unbind mesh"),
+            cancelTitle: GoatL10n.sourceText("Cancel"),
             isDestructive: true
         )
     }
 
     public func cancelUnbind() { unbindPrompt = nil }
 
-    public func confirmUnbind() async {
-        guard let machine, let service, unbindPrompt != nil, busy == nil else { return }
+    /// Takes the prompt the alert showed, as `confirmSignOut` does.
+    public func confirmUnbind(_ prompt: SettingsConfirm) async {
+        guard let machine, let service, busy == nil else { return }
         unbindPrompt = nil
         busy = .unbind
         actionError = nil
@@ -394,7 +395,7 @@ public final class SettingsAccountViewModel {
             phase = .ready
         } catch {
             // Preserve signed-in UI on action error (SettingsAccountRouteScreen.tsx:244).
-            actionError = SettingsHostErrorText.message(error, fallback: "Could not unbind mesh.")
+            actionError = SettingsHostErrorText.message(error, fallback: GoatL10n.sourceText("Could not unbind mesh."))
         }
     }
 
@@ -422,7 +423,7 @@ public final class SettingsAccountViewModel {
         let display = status.account?.displayName.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !display.isEmpty { return display }
         let email = status.account?.email?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return email.isEmpty ? "this account" : email
+        return email.isEmpty ? GoatL10n.sourceText("this account") : email
     }
 
     private func reload(initial: Bool) async {
@@ -451,13 +452,13 @@ public final class SettingsAccountViewModel {
             webState = try await service.loadWebSessions(machineID: machineID)
             webError = nil
         } catch {
-            webError = SettingsHostErrorText.message(error, fallback: "Could not load active web sessions.")
+            webError = SettingsHostErrorText.message(error, fallback: GoatL10n.sourceText("Could not load active web sessions."))
         }
         do {
             devices = try await service.loadMeshDevices(machineID: machineID)
             meshError = nil
         } catch {
-            meshError = SettingsHostErrorText.message(error, fallback: "Could not update paired devices.")
+            meshError = SettingsHostErrorText.message(error, fallback: GoatL10n.sourceText("Could not update paired devices."))
         }
         publishSideData()
     }
@@ -476,34 +477,34 @@ public final class SettingsAccountViewModel {
             return SettingsWebSessionRow(
                 id: session.id,
                 origin: session.origin,
-                detail: browser.isEmpty ? "Temporary browser" : browser,
-                timeLabel: "\(session.connected ? "Connected" : "Idle") · \(SettingsWebSessionClock.label(expiresAt: session.expiresAt, now: now()))",
-                revokeLabel: revokingSessionID == session.id ? "Revoking…" : "Revoke",
-                revokeAccessibility: "Revoke session on \(session.origin)"
+                detail: browser.isEmpty ? GoatL10n.sourceText("Temporary browser") : browser,
+                timeLabel: "\(session.connected ? GoatL10n.sourceText("Connected") : GoatL10n.sourceText("Idle")) · \(SettingsWebSessionClock.label(expiresAt: session.expiresAt, now: now()))",
+                revokeLabel: revokingSessionID == session.id ? GoatL10n.sourceText("Revoking…") : GoatL10n.sourceText("Revoke"),
+                revokeAccessibility: GoatL10n.sourceText("Revoke session on \(session.origin)")
             )
         }
         webSessions = SettingsWebSessionsPresentation(
-            intro: "Temporary read-only browser logins approved from this phone.",
-            empty: rows.isEmpty && webError == nil ? "No active temporary web sessions." : nil,
+            intro: GoatL10n.sourceText("Temporary read-only browser logins approved from this phone."),
+            empty: rows.isEmpty && webError == nil ? GoatL10n.sourceText("No active temporary web sessions.") : nil,
             error: webError,
             notice: webNotice,
-            pendingNotice: webState.pendingRevoke ? "Revocation queued: waiting for host acknowledgement; session will stop at expiry at latest." : nil,
+            pendingNotice: webState.pendingRevoke ? GoatL10n.sourceText("Revocation queued: waiting for host acknowledgement; session will stop at expiry at latest.") : nil,
             liveAlert: liveWebAlert,
             showsRevokeAll: !rows.isEmpty,
-            revokeAllLabel: revokingAll ? "Revoking…" : "Revoke all",
+            revokeAllLabel: revokingAll ? GoatL10n.sourceText("Revoking…") : GoatL10n.sourceText("Revoke all"),
             rows: rows
         )
         let deviceRows = devices.map { device in
             SettingsMeshDeviceRow(
                 id: device.id,
-                name: device.name.isEmpty ? "Unnamed device" : device.name,
-                detail: device.kind == .computer ? "Mesh computer" : "\(SettingsMeshPlatform.label(device.platform)) · \(device.connected ? "Connected" : "Paired phone")",
-                revokeLabel: revokingDeviceID == device.id ? "Revoking…" : "Revoke"
+                name: device.name.isEmpty ? GoatL10n.sourceText("Unnamed device") : device.name,
+                detail: device.kind == .computer ? GoatL10n.sourceText("Mesh computer") : "\(SettingsMeshPlatform.label(device.platform)) · \(device.connected ? GoatL10n.sourceText("Connected") : GoatL10n.sourceText("Paired phone"))",
+                revokeLabel: revokingDeviceID == device.id ? GoatL10n.sourceText("Revoking…") : GoatL10n.sourceText("Revoke")
             )
         }
         meshDevices = SettingsMeshDevicesPresentation(
-            intro: "1-tap revocation immediately removes a device and rotates account keys.",
-            empty: deviceRows.isEmpty ? "No other paired phones or mesh computers listed." : nil,
+            intro: GoatL10n.sourceText("1-tap revocation immediately removes a device and rotates account keys."),
+            empty: deviceRows.isEmpty ? GoatL10n.sourceText("No other paired phones or mesh computers listed.") : nil,
             error: meshError,
             notice: meshNotice,
             rows: deviceRows,
@@ -521,13 +522,13 @@ public final class SettingsAccountViewModel {
             if result.pending {
                 webState.pendingRevoke = true
             } else {
-                webNotice = "Temporary web session revoked."
+                webNotice = GoatL10n.sourceText("Temporary web session revoked.")
                 webState.sessions.removeAll { $0.id == id }
                 if liveWebAlert?.sessionID == id { liveWebAlert = nil }
             }
             webError = nil
         } catch {
-            webError = SettingsHostErrorText.message(error, fallback: "Could not revoke web session.")
+            webError = SettingsHostErrorText.message(error, fallback: GoatL10n.sourceText("Could not revoke web session."))
         }
     }
 
@@ -541,63 +542,60 @@ public final class SettingsAccountViewModel {
             if result.pending {
                 webState.pendingRevoke = true
             } else {
-                webNotice = "All temporary web sessions revoked."
+                webNotice = GoatL10n.sourceText("All temporary web sessions revoked.")
                 webState.sessions = []
                 liveWebAlert = nil
             }
             webError = nil
         } catch {
-            webError = SettingsHostErrorText.message(error, fallback: "Could not revoke web sessions.")
+            webError = SettingsHostErrorText.message(error, fallback: GoatL10n.sourceText("Could not revoke web sessions."))
         }
     }
 
     public func requestRevokeMesh(_ id: String) {
         guard revokingDeviceID == nil, let device = devices.first(where: { $0.id == id }) else { return }
-        let name = device.name.isEmpty ? "Unnamed device" : device.name
-        pendingMeshID = id
+        let name = device.name.isEmpty ? GoatL10n.sourceText("Unnamed device") : device.name
         meshDevices?.confirm = SettingsConfirm(
-            title: "Revoke \(name)",
-            message: "Immediately revoke \(name)'s keys and disconnect its active sessions? You can pair it again later if needed.",
-            confirmTitle: "Revoke",
-            cancelTitle: "Cancel",
-            isDestructive: true
+            title: GoatL10n.sourceText("Revoke \(name)"),
+            message: GoatL10n.sourceText("Immediately revoke \(name)'s keys and disconnect its active sessions? You can pair it again later if needed."),
+            confirmTitle: GoatL10n.sourceText("Revoke"),
+            cancelTitle: GoatL10n.sourceText("Cancel"),
+            isDestructive: true,
+            targetID: id
         )
     }
 
-    public func cancelMeshRevoke() {
-        pendingMeshID = nil
-        publishSideData()
-    }
+    public func cancelMeshRevoke() { publishSideData() }
 
-    public func confirmMeshRevoke() async {
-        guard let service, let machine, let id = pendingMeshID, revokingDeviceID == nil else { return }
-        let name = devices.first { $0.id == id }?.name ?? "Unnamed device"
-        pendingMeshID = nil
+    /// Takes the prompt the alert showed, which names the device: closing the alert clears the shown one first.
+    public func confirmMeshRevoke(_ prompt: SettingsConfirm) async {
+        guard let service, let machine, let id = prompt.targetID, revokingDeviceID == nil else { return }
+        let name = devices.first { $0.id == id }?.name ?? GoatL10n.sourceText("Unnamed device")
         revokingDeviceID = id
         publishSideData()
         defer { revokingDeviceID = nil; publishSideData() }
         do {
             try await service.revokeMeshDevice(machineID: machine.id, deviceID: id)
             devices.removeAll { $0.id == id }
-            meshNotice = "Revoked \(name)."
+            meshNotice = GoatL10n.sourceText("Revoked \(name).")
             meshError = nil
         } catch {
-            meshError = SettingsHostErrorText.message(error, fallback: "Could not revoke device.")
+            meshError = SettingsHostErrorText.message(error, fallback: GoatL10n.sourceText("Could not revoke device."))
         }
     }
 
 }
 enum SettingsWebSessionClock {
     static func label(expiresAt: Date?, now: Date) -> String {
-        guard let expiresAt else { return "Active" }
+        guard let expiresAt else { return GoatL10n.sourceText("Active") }
         let remaining = expiresAt.timeIntervalSince(now)
-        if remaining <= 0 { return "Expired" }
-        if remaining < 60 { return "< 1m left" }
+        if remaining <= 0 { return GoatL10n.sourceText("Expired") }
+        if remaining < 60 { return GoatL10n.sourceText("< 1m left") }
         let minutes = Int(ceil(remaining / 60.0))
-        if minutes < 60 { return "\(minutes)m left" }
+        if minutes < 60 { return GoatL10n.sourceText("\(minutes)m left") }
         let hours = minutes / 60
         let rest = minutes % 60
-        return rest == 0 ? "\(hours)h left" : "\(hours)h \(rest)m left"
+        return rest == 0 ? GoatL10n.sourceText("\(hours)h left") : GoatL10n.sourceText("\(hours)h \(rest)m left")
     }
 }
 
@@ -608,7 +606,7 @@ enum SettingsMeshPlatform {
         case "android": return "Android"
         default:
             let trimmed = platform?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return trimmed.isEmpty ? "Mobile" : trimmed
+            return trimmed.isEmpty ? GoatL10n.sourceText("Mobile") : trimmed
         }
     }
 }

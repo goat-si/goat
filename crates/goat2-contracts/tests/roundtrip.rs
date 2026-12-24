@@ -1,5 +1,8 @@
 mod common;
 
+#[path = "common/secret_envelope.rs"]
+mod secret_envelope;
+
 use goat2_contracts::*;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -111,6 +114,8 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "decision_item" => roundtrip::<DecisionItem>(value),
         "decision_request_input" => roundtrip::<DecisionRequestInput>(value),
         "device_settings" => roundtrip::<DeviceSettings>(value),
+        "cloud_agent_request" => roundtrip::<CloudAgentRequest>(value),
+        "cloud_agent_result" => roundtrip::<CloudAgentResult>(value),
         "provider_probe_result" => roundtrip::<ProviderProbeResult>(value),
         "server_provider_entry" => roundtrip::<ServerProviderEntry>(value),
         "goat_project_file" => roundtrip::<GoatProjectFile>(value),
@@ -287,6 +292,11 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "session_clear_reason" => roundtrip::<SessionClearReason>(value),
         "session_cleared" => roundtrip::<SessionCleared>(value),
         "session_cleared_result" => roundtrip::<SessionClearedResult>(value),
+        "host_agent_load" => roundtrip::<HostAgentLoad>(value),
+        "host_offload_decision" => roundtrip::<HostOffloadDecision>(value),
+        "host_offload_recommendation" => roundtrip::<HostOffloadRecommendation>(value),
+        "thread_offload_phase" => roundtrip::<ThreadOffloadPhase>(value),
+        "thread_offload_result" => roundtrip::<ThreadOffloadResult>(value),
         "branch_execution_mode" => roundtrip::<BranchExecutionMode>(value),
         "pending_branch_carryover" => roundtrip::<PendingBranchCarryover>(value),
         "branch_fold_state" => roundtrip::<BranchFoldState>(value),
@@ -419,6 +429,10 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "bot_connector_bindings" => roundtrip::<BotConnectorBindings>(value),
         "standing_grant_record" => roundtrip::<StandingGrantRecord>(value),
         "starter_catalog_entry" => roundtrip::<StarterCatalogEntry>(value),
+        "google_disconnect_preview" => roundtrip::<GoogleDisconnectPreview>(value),
+        "google_disconnect_preview_request" => roundtrip::<GoogleDisconnectPreviewRequest>(value),
+        "google_disconnect_purge_request" => roundtrip::<GoogleDisconnectPurgeRequest>(value),
+        "google_disconnect_result" => roundtrip::<GoogleDisconnectResult>(value),
         "connector_failure_hint" => roundtrip::<ConnectorFailureHint>(value),
         "connector_approval_preview" => roundtrip::<ConnectorApprovalPreview>(value),
         "connectors_snapshot" => roundtrip::<ConnectorsSnapshot>(value),
@@ -476,7 +490,7 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "bot_waits_snapshot" => roundtrip::<BotWaitsSnapshot>(value),
         "bot_wait_cancel_result" => roundtrip::<BotWaitCancelResult>(value),
         "team_routines_list_result" => roundtrip::<TeamRoutinesListResult>(value),
-        _ => panic!("unknown root {root}"),
+        _ => secret_envelope::decode(root, value),
     }
 }
 
@@ -586,6 +600,8 @@ fn schema(root: &str) -> Value {
         "decision_item" => s!(DecisionItem),
         "decision_request_input" => s!(DecisionRequestInput),
         "device_settings" => s!(DeviceSettings),
+        "cloud_agent_request" => s!(CloudAgentRequest),
+        "cloud_agent_result" => s!(CloudAgentResult),
         "provider_probe_result" => s!(ProviderProbeResult),
         "server_provider_entry" => s!(ServerProviderEntry),
         "goat_project_file" => s!(GoatProjectFile),
@@ -732,6 +748,11 @@ fn schema(root: &str) -> Value {
         "session_clear_reason" => s!(SessionClearReason),
         "session_cleared" => s!(SessionCleared),
         "session_cleared_result" => s!(SessionClearedResult),
+        "host_agent_load" => s!(HostAgentLoad),
+        "host_offload_decision" => s!(HostOffloadDecision),
+        "host_offload_recommendation" => s!(HostOffloadRecommendation),
+        "thread_offload_phase" => s!(ThreadOffloadPhase),
+        "thread_offload_result" => s!(ThreadOffloadResult),
         "branch_execution_mode" => s!(BranchExecutionMode),
         "pending_branch_carryover" => s!(PendingBranchCarryover),
         "branch_fold_state" => s!(BranchFoldState),
@@ -862,6 +883,10 @@ fn schema(root: &str) -> Value {
         "bot_connector_bindings" => s!(BotConnectorBindings),
         "standing_grant_record" => s!(StandingGrantRecord),
         "starter_catalog_entry" => s!(StarterCatalogEntry),
+        "google_disconnect_preview" => s!(GoogleDisconnectPreview),
+        "google_disconnect_preview_request" => s!(GoogleDisconnectPreviewRequest),
+        "google_disconnect_purge_request" => s!(GoogleDisconnectPurgeRequest),
+        "google_disconnect_result" => s!(GoogleDisconnectResult),
         "connector_failure_hint" => s!(ConnectorFailureHint),
         "connector_approval_preview" => s!(ConnectorApprovalPreview),
         "connectors_snapshot" => s!(ConnectorsSnapshot),
@@ -915,7 +940,7 @@ fn schema(root: &str) -> Value {
         "bot_waits_snapshot" => s!(BotWaitsSnapshot),
         "bot_wait_cancel_result" => s!(BotWaitCancelResult),
         "team_routines_list_result" => s!(TeamRoutinesListResult),
-        _ => panic!("unknown root {root}"),
+        _ => secret_envelope::schema(root),
     }
 }
 fn validator(root: &str) -> jsonschema::Validator {

@@ -15,15 +15,13 @@
 //! - Strict UTF-8 output capping (`DEFAULT_READ_BYTES = 8 KiB`, `MAX_READ_BYTES = 32 KiB`) and
 //!   input capping (`MAX_WRITE_BYTES = 16 KiB`).
 
-use std::collections::BTreeMap;
-use std::path::Path;
 use std::time::Duration;
 
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use hmac::{Hmac, Mac};
-use serde::{Deserialize, Serialize};
+use goat2_host_ports::core::terminal_handles::{
+    TerminalPermit, TerminalToken, bounded_lossy_utf8, check_token_binding, denied, err, invalid,
+    is_agent_owned, issue_token, map_terminal_error, read_token, terminal_status,
+};
 use serde_json::{Value, json};
-use sha2::Sha256;
 
 use crate::api::{
     Caller, ErrorCode, SurfaceResult, TerminalHandleKeyedArgs, TerminalListArgs, TerminalOpenArgs,
@@ -31,99 +29,14 @@ use crate::api::{
 };
 use crate::core::Host;
 use crate::grants::Grant;
-use crate::terminal::{
-    HcError, TerminalError, TerminalInfo, service::TerminalCursor, ws::workspace_env,
-};
-
-type HmacSha256 = Hmac<Sha256>;
+use crate::terminal::{TerminalInfo, service::TerminalCursor, ws::workspace_env};
 
 pub(crate) const DEFAULT_READ_BYTES: usize = 8 * 1024;
 pub(crate) const MAX_READ_BYTES: usize = 32 * 1024;
 pub(crate) const MAX_WRITE_BYTES: usize = 16 * 1024;
-pub(crate) const MAX_HANDLE_BYTES: usize = 16 * 1024;
 pub(crate) const MAX_LIST_ENTRIES: usize = 100;
 const DEFAULT_TERMINAL_COLS: u16 = 80;
 const DEFAULT_TERMINAL_ROWS: u16 = 24;
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct TerminalToken {
-    thread_id: String,
-    terminal_id: String,
-    generation: u64,
-    owner: String,
-    root: String,
-    mutable: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    epoch: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    position: Option<u64>,
-}
-
-struct TerminalPermit {
-    owner: String,
-    root: String,
-    env: BTreeMap<String, String>,
-}
-
-fn err(code: ErrorCode, reason: &str, message: impl Into<String>) -> SurfaceResult {
-    SurfaceResult::err(code, reason, message, false)
-}
-
-fn denied(message: impl Into<String>) -> SurfaceResult {
-    err(ErrorCode::PermissionDenied, "capability_denied", message)
-}
-
-fn invalid(message: impl Into<String>) -> SurfaceResult {
-    err(ErrorCode::InvalidRequest, "invalid_request", message)
-}
-
-fn issue_token(secret: &[u8; 32], token: &TerminalToken) -> String {
-    let payload = serde_json::to_vec(token).expect("terminal token json");
-    let body = URL_SAFE_NO_PAD.encode(&payload);
-    let mut mac = HmacSha256::new_from_slice(secret).expect("hmac key");
-    mac.update(body.as_bytes());
-    let sig = URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes());
-    format!("{body}.{sig}")
-}
-
-#[allow(clippy::result_large_err)]
-fn read_token(secret: &[u8; 32], raw: &str) -> Result<TerminalToken, SurfaceResult> {
-    let bad = || {
-        invalid(
-            "The terminal handle or cursor is invalid or expired. Obtain a fresh handle with terminal.list.",
-        )
-    };
-    if raw.is_empty() || raw.len() > MAX_HANDLE_BYTES {
-        return Err(bad());
-    }
-    let mut parts = raw.split('.');
-    let (Some(body), Some(sig), None) = (parts.next(), parts.next(), parts.next()) else {
-        return Err(bad());
-    };
-    if body.is_empty() || sig.is_empty() {
-        return Err(bad());
-    }
-    let sig_bytes = URL_SAFE_NO_PAD.decode(sig).map_err(|_| bad())?;
-    let mut mac = HmacSha256::new_from_slice(secret).expect("hmac key");
-    mac.update(body.as_bytes());
-    mac.verify_slice(&sig_bytes).map_err(|_| bad())?;
-    let json_bytes = URL_SAFE_NO_PAD.decode(body).map_err(|_| bad())?;
-    serde_json::from_slice(&json_bytes).map_err(|_| bad())
-}
-
-fn paths_match(a: &str, b: &str) -> bool {
-    if a == b {
-        return true;
-    }
-    match (
-        std::fs::canonicalize(Path::new(a)),
-        std::fs::canonicalize(Path::new(b)),
-    ) {
-        (Ok(ca), Ok(cb)) => ca == cb,
-        _ => false,
-    }
-}
 
 #[allow(clippy::result_large_err)]
 async fn permit_for(host: &Host, caller: &Caller) -> Result<TerminalPermit, SurfaceResult> {
@@ -155,41 +68,6 @@ async fn permit_for(host: &Host, caller: &Caller) -> Result<TerminalPermit, Surf
     Ok(TerminalPermit { owner, root, env })
 }
 
-#[allow(clippy::result_large_err)]
-fn check_token_binding(
-    caller: &Caller,
-    permit: &TerminalPermit,
-    token: &TerminalToken,
-) -> Result<(), SurfaceResult> {
-    if token.thread_id == caller.thread_id.as_str()
-        && token.owner == permit.owner
-        && paths_match(&token.root, &permit.root)
-    {
-        Ok(())
-    } else {
-        Err(denied(
-            "This terminal handle belongs to another opener, binding or workspace.",
-        ))
-    }
-}
-
-fn is_agent_owned(info: &TerminalInfo, caller: &Caller, permit: &TerminalPermit) -> bool {
-    !info.is_tui
-        && info.thread_id == caller.thread_id.as_str()
-        && info.agent_owner.as_deref() == Some(permit.owner.as_str())
-        && paths_match(&info.cwd, &permit.root)
-}
-
-fn terminal_status(info: &TerminalInfo) -> &'static str {
-    if info.live {
-        "running"
-    } else if info.reason.as_deref() == Some("error") {
-        "error"
-    } else {
-        "exited"
-    }
-}
-
 fn result_json(
     host: &Host,
     caller: &Caller,
@@ -219,91 +97,6 @@ fn result_json(
         "pid": Value::Null,
         "exitCode": info.exit_code,
     })
-}
-
-fn map_terminal_error(error: TerminalError) -> SurfaceResult {
-    use TerminalError as E;
-    match error {
-        E::BrainDeadline => crate::bot::pool_brain::deadline_refusal(),
-        E::Core(HcError::BrainDeadline) => crate::bot::pool_brain::deadline_refusal(),
-        E::Core(HcError::LateWrite) => SurfaceResult::err(
-            ErrorCode::UnknownOutcome,
-            "unknown_outcome",
-            "The terminal operation may have taken effect after this machine's Pool brain permit ran out; read the terminal before retrying.",
-            false,
-        ),
-        E::NotOwned(_) | E::NotRestartable(_) => denied("Only the terminal opener may mutate it."),
-        E::NotLeaseHolder { .. } => err(ErrorCode::Conflict, "not_lease_holder", "Lease held."),
-        E::Ended(_) => err(ErrorCode::Conflict, "conflict", "Terminal has exited."),
-        E::Cwd(msg) => invalid(msg),
-        E::BadAddress(_) | E::NotAttached(_) => invalid(
-            "The terminal handle or cursor is invalid or expired. Obtain a fresh handle with terminal.list.",
-        ),
-        E::IdempotencyConflict => err(
-            ErrorCode::Conflict,
-            "idempotency_mismatch",
-            "Key already used with different arguments",
-        ),
-        E::Core(HcError::Rpc { kind, .. }) if kind == "not_found" => err(
-            ErrorCode::NotFound,
-            "not_found",
-            "Terminal is no longer retained.",
-        ),
-        E::Core(HcError::Unavailable(_) | HcError::Closed) => SurfaceResult::err(
-            ErrorCode::Unavailable,
-            "not_available",
-            "Terminal service is unavailable.",
-            true,
-        ),
-        E::RestartFailed(_, _) | E::Core(_) | E::Tui(_) => err(
-            ErrorCode::Internal,
-            "orchestration_error",
-            "The terminal operation failed. Read its status before retrying.",
-        ),
-    }
-}
-
-/// Lossy UTF-8 of `raw` capped at `max_utf8_bytes` without splitting a code point, plus the raw
-/// bytes consumed, so cursors advance without skipping or exceeding the byte budget.
-fn bounded_lossy_utf8(raw: &[u8], max_utf8_bytes: usize) -> (String, usize) {
-    const REPLACEMENT: &str = "\u{FFFD}";
-    let mut out = String::with_capacity(raw.len().min(max_utf8_bytes));
-    let mut consumed = 0usize;
-    for chunk in raw.utf8_chunks() {
-        let valid = chunk.valid();
-        if out.len() + valid.len() <= max_utf8_bytes {
-            out.push_str(valid);
-            consumed += valid.len();
-        } else {
-            let remaining = max_utf8_bytes - out.len();
-            let mut take = 0usize;
-            for ch in valid.chars() {
-                let len = ch.len_utf8();
-                if take + len > remaining {
-                    break;
-                }
-                take += len;
-            }
-            out.push_str(&valid[..take]);
-            consumed += take;
-            return (out, consumed);
-        }
-        let invalid_bytes = chunk.invalid();
-        if !invalid_bytes.is_empty() {
-            if out.len() + REPLACEMENT.len() > max_utf8_bytes {
-                // Edge case: max_utf8_bytes < 3 and the very first byte is invalid UTF-8.
-                // Consume nothing only if we already emitted data; otherwise advance past the
-                // invalid sequence with empty replacement so callers never stall forever.
-                if out.is_empty() {
-                    consumed += invalid_bytes.len();
-                }
-                return (out, consumed);
-            }
-            out.push_str(REPLACEMENT);
-            consumed += invalid_bytes.len();
-        }
-    }
-    (out, consumed)
 }
 
 async fn require_grant(

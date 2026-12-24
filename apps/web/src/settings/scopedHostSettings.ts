@@ -10,7 +10,7 @@ import type { CommandBody } from "../host/wire.ts";
 import {
   useSettingsMachineScope,
   type SettingsMachineScopeContextValue,
-} from "./settingsScope.tsx";
+} from "./settingsScopeContext.ts";
 import { emitSettingsScopeToast, type SettingsScopeToastFn } from "./settingsScopeToast.ts";
 
 // HostSettings::default() and the default text model live in @goat2/client (P3-1), shared with the phone. They are

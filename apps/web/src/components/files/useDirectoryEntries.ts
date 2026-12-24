@@ -131,6 +131,8 @@ export function useDirectoryEntries(
   const syncQueued = useRef(false);
   const [watchError, setWatchError] = useState<string | null>(null);
   const [gitStatus, setGitStatus] = useState<readonly WorkspaceGitStatusRow[]>([]);
+  // Git was too slow for the whole answer (a folder across the WSL boundary): new files are not in it.
+  const [gitStatusPartial, setGitStatusPartial] = useState(false);
   const gitStatusTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // One ask at a time (lane C review: each ask is a git run of up to 10 s): an ask while one runs is kept
@@ -145,13 +147,16 @@ export function useDirectoryEntries(
       return;
     }
     gitStatusRunning.current = true;
-    const settle = (list: { readonly entries: ReadonlyArray<{ path: string; status: string }> } | undefined) => {
+    const settle = (
+      list: { readonly entries: ReadonlyArray<{ path: string; status: string }>; readonly degradedReason?: string } | undefined,
+    ) => {
       gitStatusRunning.current = false;
       if (!active.current) return;
       if (list) {
         setGitStatus(
           list.entries.filter((entry): entry is WorkspaceGitStatusRow => TREE_GIT_STATUSES.has(entry.status)),
         );
+        setGitStatusPartial(list.degradedReason !== undefined);
       }
       if (gitStatusAgain.current) {
         gitStatusAgain.current = false;
@@ -354,6 +359,7 @@ export function useDirectoryEntries(
       setDirectories(new Map());
       setErrors(new Map());
       setGitStatus([]);
+      setGitStatusPartial(false);
       setWatchError(null);
       setPending(1);
       setLoadingDirectories(new Set([""]));
@@ -425,6 +431,7 @@ export function useDirectoryEntries(
   return {
     entries,
     gitStatus,
+    gitStatusPartial,
     load: stableLoad,
     refresh,
     revalidate,

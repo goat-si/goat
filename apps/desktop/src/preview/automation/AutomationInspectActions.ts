@@ -14,6 +14,7 @@ import type { DesktopPreviewTabState } from "../previewContracts.ts";
 import { refusal, type AgentTabRef, type AutomationReceipt, type AutomationRefusal } from "./AutomationPort.ts";
 import type { ActionContext } from "./AutomationActions.ts";
 import { EMULATION_STEP_TIMEOUT_MS, runEmulationPlan, setAgentMedia } from "./AutomationEmulation.ts";
+import type { NetworkIdleTracker } from "./AutomationNetworkIdle.ts";
 import type { HttpEntry, NetworkQuery, NetworkRecorder, WsEntry, WsQuery } from "./AutomationNetworkRecorder.ts";
 import type { AutomationLeapfrogPort } from "./AutomationLeapfrogActions.ts";
 import type { AutomationCdpSession } from "./AutomationPortsContract.ts";
@@ -59,6 +60,8 @@ export interface AutomationInspectPort extends AutomationLeapfrogPort {
   emulateTab?(requestId: string, ref: AgentTabRef, request: TabEmulationRequest, options?: { readonly deadlineAt?: number }): Promise<{ readonly receipt: AutomationReceipt; readonly emulation?: TabEmulationState | null; readonly clearPending?: true }>;
   /** The tab's recorded HTTP requests, redacted and masked (AutomationNetworkRecorder.ts). */
   networkLog?(ref: AgentTabRef, query: NetworkQuery): Promise<{ readonly value: { readonly entries: ReadonlyArray<HttpEntry>; readonly matched: number; readonly dropped: number } } | AutomationRefusal>;
+  /** Whether the page's network is idle now; content-free, so a page a secret was filled into answers too. */
+  networkIdleState?(ref: AgentTabRef): Promise<{ readonly state: "quiet" | "busy" | "incomplete" } | AutomationRefusal>;
   /** The tab's recorded WebSocket frames, redacted and masked. */
   wsFrames?(ref: AgentTabRef, query: WsQuery): Promise<{ readonly value: { readonly entries: ReadonlyArray<WsEntry>; readonly matched: number; readonly dropped: number } } | AutomationRefusal>;
   /** Page, isolated-world probe, recorded traffic and emulation in one masked snapshot. */
@@ -71,13 +74,16 @@ export interface InspectTabRecord {
   emulation?: TabEmulationState | null;
   emulationMustClear?: boolean;
   network?: NetworkRecorder | undefined;
+  networkIdle?: NetworkIdleTracker | undefined;
 }
 
 export interface InspectContext extends Pick<ActionContext, "threadKey" | "tabs" | "sessions" | "fence" | "effect"> {
+  readonly now: () => number;
   readonly live: (ref: AgentTabRef) => { readonly tab: InspectTabRecord; readonly state: DesktopPreviewTabState } | AutomationRefusal;
   /** Starts (or finds) the tab's collector, which owns its recorder. */
   readonly startRecording: (runtimeTabId: string) => Promise<true | "devtools_open" | "unavailable">;
-  readonly consoleErrorsOf: (runtimeTabId: string) => number;
+  /** Console errors and exceptions of the page so far; turns console events on for the tab when nothing has yet. */
+  readonly consoleErrorsOf: (runtimeTabId: string) => Promise<number>;
   /** Marks the tab's emulation for clearing and tries now; false while it is still pending (retried until it lands). */
   readonly requestEmulationClear: (runtimeTabId: string) => Promise<boolean>;
 }
@@ -200,7 +206,10 @@ export function createInspectActions(ctx: InspectContext) {
       if ("kind" in session) return { receipt: session };
       const dialogOpen = dialogProbe(ctx, ref.tabId);
       if (dialogOpen()) return { receipt: refusal("unavailable", "A JavaScript dialog is open; answer it with tab.dialog first.") };
-      const { tab, state } = checked;
+      // The session took a moment: the tab may have gone back to the person, and nothing would clear a plan sent now.
+      const held = ctx.live(ref);
+      if ("kind" in held) return { receipt: held };
+      const { tab, state } = held;
       const previous = tab.emulation ?? null;
       const next = mergeEmulation(previous, request);
       const steps = emulationPlan(previous, next, state.colorScheme as PreviewColorScheme);
@@ -221,6 +230,20 @@ export function createInspectActions(ctx: InspectContext) {
         true,
       );
       return receipt.kind === "dispatched" ? { receipt, emulation: next } : { receipt };
+    },
+
+    async networkIdleState(ref: AgentTabRef) {
+      const checked = ctx.live(ref);
+      if ("kind" in checked) return checked;
+      if (checked.tab.networkIdle === undefined) {
+        const started = await ctx.startRecording(ref.tabId);
+        if (started === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
+        if (started !== true) return refusal("unavailable", "The tab's network record could not be started; try again.");
+      }
+      const recheck = ctx.live(ref);
+      if ("kind" in recheck) return recheck;
+      const idle = recheck.tab.networkIdle;
+      return idle === undefined ? refusal("unavailable", "The tab's network record is not available; try again.") : { state: idle.state(ctx.now()) };
     },
 
     async networkLog(ref: AgentTabRef, query: NetworkQuery) {
@@ -257,6 +280,7 @@ export function createInspectActions(ctx: InspectContext) {
         probe = "kind" in session ? null : await runSiteProbe(session);
         if (probe === null) probeSkipped = "unavailable";
       }
+      const consoleErrors = await ctx.consoleErrorsOf(ref.tabId);
       const http = tab.network?.http({ limit: 200 });
       const ws = tab.network?.ws({ limit: 200 });
       const snapshot: SiteSnapshot = {
@@ -266,7 +290,7 @@ export function createInspectActions(ctx: InspectContext) {
         http: http?.entries ?? [],
         httpDropped: http?.dropped ?? 0,
         ws: ws?.entries ?? [],
-        consoleErrors: ctx.consoleErrorsOf(ref.tabId),
+        consoleErrors,
         emulation: tab.emulation ?? null,
       };
       return maskInspectReply(ctx.sessions, ctx.threadKey, snapshot);

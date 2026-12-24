@@ -125,7 +125,7 @@
     <string name="library_no_paired_machines">Nenhuma máquina pareada ainda. Pareie um computador para sincronizar bots e threads.</string>
 
     <!-- Pairing -->
-    <string name="pairing_title">Parear um host GOAT 2</string>
+    <string name="pairing_title">Parear um host GOAT2</string>
     <string name="pairing_add_host">Adicionar host</string>
     <string name="pairing_scan_qr">Escanear código QR</string>
     <string name="pairing_paste_link">Colar link de pareamento</string>
@@ -344,6 +344,7 @@
     <string name="notifications_generic_needs_attention">Precisa da sua atenção</string>
     <string name="notifications_generic_turn_finished">Turno concluído</string>
     <string name="notifications_generic_turn_failed">O turno falhou</string>
+    <string name="notifications_generic_sealed">Nova notificação</string>
     <string name="settings_host_setting_not_saved">O computador não salvou a configuração.</string>
 
     <!-- Diagnostics -->
@@ -397,11 +398,11 @@
     <string name="palette_hint_project">Projeto</string>
     <string name="palette_hint_environment">Ambiente</string>
     <string name="palette_hint_branch">Branch</string>
-    <string name="adaptive_copy_thread_success">Thread copied</string>
-    <string name="adaptive_copy_thread_failure">Failed to copy thread</string>
-    <string name="adaptive_copy_pr_success">PR link copied</string>
-    <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
-    <string name="adaptive_copy_try_again">Try again.</string>
+    <string name="adaptive_copy_thread_success">Conversa copiada</string>
+    <string name="adaptive_copy_thread_failure">Não foi possível copiar a conversa</string>
+    <string name="adaptive_copy_pr_success">Link do PR copiado</string>
+    <string name="adaptive_copy_pr_failure">Não foi possível copiar o link do PR</string>
+    <string name="adaptive_copy_try_again">Tente novamente.</string>
 
     <!-- Scheduled Tasks & GOAT Bot Routines (R16-17) -->
     <string name="scheduled_tasks_webhook_signing_secret_title">Segredo de assinatura do webhook</string>

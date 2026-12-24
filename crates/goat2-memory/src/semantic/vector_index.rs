@@ -32,6 +32,10 @@ pub struct VectorIndexMeta {
     pub dimension: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_built_at: Option<String>,
+    /// SHA-256 of the vector file this metadata belongs to. The two files are written one after the
+    /// other, so a crash in between can pair old metadata with new vectors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vectors_sha256: Option<String>,
     #[serde(default)]
     pub entries: Vec<VectorChunkEntry>,
 }
@@ -118,7 +122,16 @@ impl VectorIndex {
             return idx;
         }
 
-        idx.vectors = bin_bytes.into_iter().map(|b| b as i8).collect();
+        let vectors: Vec<i8> = bin_bytes.into_iter().map(|b| b as i8).collect();
+        if meta
+            .vectors_sha256
+            .as_ref()
+            .is_some_and(|expected| *expected != vectors_digest(&vectors))
+        {
+            return idx;
+        }
+
+        idx.vectors = vectors;
         idx.meta = Some(meta);
         idx
     }
@@ -183,12 +196,7 @@ impl VectorIndex {
         }
     }
 
-    /// Builds an in-memory [`VectorIndex`] from `chunks` WITHOUT writing to disk yet.
-    ///
-    /// Invokes `embed_batch` once per 16-chunk micro-batch (allowing callers to release locks
-    /// between batches) and checks `cancel` before every batch and before returning.
-    /// Call [`MemoryStore::commit_rebuilt_vector_index`] under the store lock to verify the
-    /// snapshot `mutation_epoch`, persist atomically to disk, and install the index.
+    /// [`Self::build_incremental_batched`] with nothing to reuse: embeds every chunk.
     pub fn build_in_memory_batched<F>(
         root: &Path,
         model_id: &str,
@@ -196,12 +204,45 @@ impl VectorIndex {
         dimension: usize,
         chunks: &[MemoryChunk],
         cancel: Option<&AtomicBool>,
+        embed_batch: F,
+    ) -> Result<Self, MemoryError>
+    where
+        F: FnMut(&[String]) -> Result<Vec<Vec<f32>>, MemoryError>,
+    {
+        Self::build_incremental_batched(
+            root,
+            model_id,
+            model_sha256,
+            dimension,
+            chunks,
+            &ReusableVectors::default(),
+            cancel,
+            embed_batch,
+        )
+    }
+
+    /// Builds an in-memory [`VectorIndex`] from `chunks` WITHOUT writing to disk yet: copies the
+    /// vectors `reuse` holds and embeds the other chunks.
+    ///
+    /// Invokes `embed_batch` once per small batch (callers release their locks between batches, so a
+    /// waiting search gets its turn) and checks `cancel` before every batch and before returning.
+    /// Call [`MemoryStore::commit_rebuilt_vector_index`] under the store lock to verify the
+    /// snapshot `mutation_epoch`, persist atomically to disk, and install the index.
+    #[allow(clippy::too_many_arguments)] // reason: the model identity, the chunks and the build controls are separate inputs
+    pub fn build_incremental_batched<F>(
+        root: &Path,
+        model_id: &str,
+        model_sha256: &str,
+        dimension: usize,
+        chunks: &[MemoryChunk],
+        reuse: &ReusableVectors,
+        cancel: Option<&AtomicBool>,
         mut embed_batch: F,
     ) -> Result<Self, MemoryError>
     where
         F: FnMut(&[String]) -> Result<Vec<Vec<f32>>, MemoryError>,
     {
-        const VECTOR_EMBED_BATCH_SIZE: usize = 16;
+        const VECTOR_EMBED_BATCH_SIZE: usize = 4;
 
         if dimension == 0 {
             return Err(MemoryError::IndexUnavailable(
@@ -209,10 +250,9 @@ impl VectorIndex {
             ));
         }
 
-        let mut entries = Vec::with_capacity(chunks.len());
-        let mut vectors = Vec::with_capacity(chunks.len().saturating_mul(dimension));
-
-        for chunk_batch in chunks.chunks(VECTOR_EMBED_BATCH_SIZE) {
+        let missing = reuse.missing(chunks);
+        let mut embedded = Vec::with_capacity(missing.len());
+        for chunk_batch in missing.chunks(VECTOR_EMBED_BATCH_SIZE) {
             if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
                 return Err(MemoryError::IndexUnavailable(
                     "vector index rebuild cancelled".to_owned(),
@@ -228,7 +268,7 @@ impl VectorIndex {
                 )));
             }
 
-            for (chunk, mut vec) in chunk_batch.iter().zip(raw_vecs) {
+            for mut vec in raw_vecs {
                 if vec.len() != dimension {
                     return Err(MemoryError::IndexUnavailable(format!(
                         "embedder vector dimension mismatch: expected {dimension}, got {}",
@@ -236,10 +276,7 @@ impl VectorIndex {
                     )));
                 }
                 l2_normalize(&mut vec);
-                let (quantized, scale) = quantize_i8(&vec);
-                let offset = vectors.len() as u64;
-                vectors.extend_from_slice(&quantized);
-                entries.push(entry_from_chunk(chunk, offset, scale));
+                embedded.push(quantize_i8(&vec));
             }
         }
 
@@ -249,6 +286,19 @@ impl VectorIndex {
             ));
         }
 
+        let mut entries = Vec::with_capacity(chunks.len());
+        let mut vectors = Vec::with_capacity(chunks.len().saturating_mul(dimension));
+        let mut fresh = embedded.iter();
+        for chunk in chunks {
+            let Some((vector, scale)) = reuse.get(chunk).or_else(|| fresh.next()) else {
+                return Err(MemoryError::IndexUnavailable(
+                    "a memory chunk has no vector".to_owned(),
+                ));
+            };
+            entries.push(entry_from_chunk(chunk, vectors.len() as u64, *scale));
+            vectors.extend_from_slice(vector);
+        }
+
         let meta = VectorIndexMeta {
             format_version: VECTOR_INDEX_FORMAT_VERSION,
             model_id: model_id.to_owned(),
@@ -256,6 +306,7 @@ impl VectorIndex {
             chunker_version: CHUNKER_VERSION,
             dimension,
             last_built_at: None,
+            vectors_sha256: Some(vectors_digest(&vectors)),
             entries,
         };
 

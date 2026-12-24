@@ -3,7 +3,7 @@ import type { FleetSummaryFrame } from "../fleet.ts";
 
 /**
  * One wire scenario of an unlinked busy peer's live heads (FLEET-WIRE-2 #4502, `FleetMachineSummary.liveHeads`) that
- * every client replays: @goat2/client's projection, client-runtime's fleet session, Mobile's Home and Web's sidebar must
+ * every client replays: @goat2/client's projection and Web's sidebar must
  * list `expected` after each step, so a peer's running and needs-you threads show with no card link open, a loaded card
  * always wins over its head (never two rows), and a host before #4502 lists none.
  */

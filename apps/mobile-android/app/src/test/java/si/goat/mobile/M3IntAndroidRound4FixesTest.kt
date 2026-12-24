@@ -107,6 +107,7 @@ class M3IntAndroidRound4FixesTest {
             val events = CopyOnWriteArrayList<String>()
             val threads = CopyOnWriteArrayList<String>()
             val closeLatch = CountDownLatch(1)
+            val pongLatch = CountDownLatch(1)
             val syncDuringCallback = AtomicBoolean(false)
 
             val dispatcher = UniFFIPenSocketProxy.Dispatcher(
@@ -124,6 +125,7 @@ class M3IntAndroidRound4FixesTest {
                 onSendRaw = { socketId, payload ->
                     threads.add(Thread.currentThread().name)
                     events.add("send:$socketId:$payload")
+                    if ("pong" in payload) pongLatch.countDown()
                 },
                 onClosed = { socketId, epoch, code, reason, _, _ ->
                     threads.add(Thread.currentThread().name)
@@ -151,6 +153,8 @@ class M3IntAndroidRound4FixesTest {
                 proxy.onOpen("sock-1", 1L, "/ws")
                 proxy.onTextFrame("sock-1", 1L, """{"type":"ping","at":"2026-12-19T00:00:00Z"}""")
                 proxy.onBinaryFrame("sock-1", 1L, """{"type":"cards_caught_up"}""".toByteArray(StandardCharsets.UTF_8))
+                // The pong must be on its way before the close, or the close can overtake it.
+                pongLatch.await(5, TimeUnit.SECONDS)
                 proxy.onClose(SimulatedCloseEvent("sock-1", 1000, "done", true, null, null))
                 if (threads.any { it == "rust-tokio-sim" }) syncDuringCallback.set(true)
                 jnaDone.countDown()

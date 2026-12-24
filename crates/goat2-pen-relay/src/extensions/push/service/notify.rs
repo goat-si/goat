@@ -1,6 +1,7 @@
 //! Notify (`push.go:692-989`): dedupe, coalescing, the per-host and per-device limits, the delivery queue and its
 //! workers, and the background sweep and counter log (`push.go:991-1023`).
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,6 +16,7 @@ use crate::extensions::push::provider::{
     PUSH_KIND_BOT_REPLY, PUSH_KIND_DISMISS, PUSH_KIND_NEEDS_YOU, PUSH_KIND_TURN_COMPLETED,
     PUSH_KIND_TURN_FAILED, PUSH_MAX_COLLAPSE_ID, PushMessage, PushOutcome, PushTarget,
 };
+use crate::extensions::push::sealed::SealedEnvelope;
 
 /// Fixed alert copy; hosts cannot change it (`push.go:70-81`).
 const PUSH_TITLE: &str = "GOAT";
@@ -71,6 +73,14 @@ pub struct PushNotifyResult {
     pub unavailable: u64,
 }
 
+/// What a sealed notify's answer adds (`unsealedDeviceIds`, `goneDeviceIds`): the account's registrations that got no
+/// envelope and are not another name of a phone that did, and the envelopes' devices that are not registered.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PushRoster {
+    pub(crate) unsealed: Vec<String>,
+    pub(crate) gone: Vec<String>,
+}
+
 const RESULT_FIELDS: [&str; 5] = [
     "accepted",
     "coalesced",
@@ -82,6 +92,11 @@ const RESULT_FIELDS: [&str; 5] = [
 impl PushNotifyResult {
     /// Go's `json.Marshal`: `{"accepted":..,"coalesced":..,"duplicate":..,"rateLimited":..,"unavailable":..}`.
     pub fn to_json(&self) -> Vec<u8> {
+        self.to_json_with(&PushRoster::default())
+    }
+
+    /// The same, with the roster's lists behind the counters when they are not empty.
+    pub(crate) fn to_json_with(self, roster: &PushRoster) -> Vec<u8> {
         let v = [
             self.accepted,
             self.coalesced,
@@ -89,11 +104,21 @@ impl PushNotifyResult {
             self.rate_limited,
             self.unavailable,
         ];
+        let lists = [
+            ("unsealedDeviceIds", &roster.unsealed),
+            ("goneDeviceIds", &roster.gone),
+        ];
         strictjson::encode(&Value::Object(
             RESULT_FIELDS
                 .iter()
                 .zip(v)
                 .map(|(k, n)| ((*k).to_string(), Value::int(n)))
+                .chain(
+                    lists
+                        .into_iter()
+                        .filter(|(_, l)| !l.is_empty())
+                        .map(|(k, l)| (k.to_string(), Value::strings(Some(l)))),
+                )
                 .collect(),
         ))
     }
@@ -127,6 +152,10 @@ pub(crate) struct Notify {
     pub(crate) environment_id: String,
     /// The raw signing key, for the per-host limit.
     pub(crate) host: [u8; 32],
+    /// A sealed notify: one envelope per device, and nothing above but account, event, ttl and a clear's badge.
+    pub(crate) sealed: Option<Vec<SealedEnvelope>>,
+    /// Devices the roster leaves out, with every registration that shares their token.
+    pub(crate) withheld: Vec<String>,
 }
 
 /// Why a notify was refused (`errPush*`).
@@ -146,6 +175,8 @@ pub(crate) enum NotifyError {
 pub(super) struct Job {
     account: String,
     device: String,
+    /// The registration it was queued for ([`Device::instance`]).
+    instance: u64,
     target: PushTarget,
     msg: PushMessage,
 }
@@ -161,6 +192,18 @@ pub(super) fn dedupe_key(account: &str, event_id: &str, device: &str) -> [u8; 16
     let mut k = [0u8; 16];
     k.copy_from_slice(&sum[..16]);
     k
+}
+
+/// The provider message of one device's envelope (`sealedMessage`).
+fn sealed_message(n: &Notify, e: &SealedEnvelope) -> PushMessage {
+    PushMessage {
+        event_id: n.event_id.clone(),
+        badge: n.badge.filter(|_| e.is_clear()),
+        ttl: n.ttl,
+        collapse_id: e.collapse_token.clone(),
+        sealed: Some(e.clone()),
+        ..PushMessage::default()
+    }
 }
 
 /// `message`: the provider message for a notify, with the fixed copy for its kind.
@@ -199,6 +242,7 @@ pub(super) fn message(n: &Notify) -> PushMessage {
         thread_id: n.thread_id.clone(),
         bot_id: n.bot_id.clone(),
         environment_id: n.environment_id.clone(),
+        sealed: None,
     }
 }
 
@@ -218,6 +262,39 @@ impl State {
             self.seen.remove(k);
             self.seen_order.pop_front();
         }
+    }
+
+    /// `rosterLocked`: who a sealed notify did not reach by name. A phone registered under several ids has one token, so
+    /// an id is covered when any covered or withheld id has its token.
+    fn roster(&self, n: &Notify, envelopes: &[SealedEnvelope]) -> PushRoster {
+        let named: Vec<&str> = envelopes
+            .iter()
+            .map(|e| e.device_id.as_str())
+            .chain(n.withheld.iter().map(String::as_str))
+            .collect();
+        let tokens: HashSet<(&str, &str)> = named
+            .iter()
+            .filter_map(|id| self.device(&n.account, id))
+            .map(|d| (d.platform.as_str(), d.token.as_str()))
+            .collect();
+        let mut unsealed: Vec<String> = self
+            .accounts
+            .get(&n.account)
+            .into_iter()
+            .flatten()
+            .filter(|(id, d)| {
+                !named.contains(&id.as_str())
+                    && !tokens.contains(&(d.platform.as_str(), d.token.as_str()))
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        unsealed.sort_unstable();
+        let gone = envelopes
+            .iter()
+            .filter(|e| self.device(&n.account, &e.device_id).is_none())
+            .map(|e| e.device_id.clone())
+            .collect();
+        PushRoster { unsealed, gone }
     }
 
     /// `markLocked`: records `k`; the caller has checked there is room.
@@ -244,6 +321,7 @@ fn job(d: &Device, account: &str, device: &str, msg: PushMessage) -> Job {
     Job {
         account: account.to_string(),
         device: device.to_string(),
+        instance: d.instance,
         target: PushTarget {
             platform: d.platform.clone(),
             environment: d.env.clone(),
@@ -260,10 +338,21 @@ impl Shared {
     ///
     /// The plan reserves a queue slot for every delivery before the dedupe write (Go only samples the free room): a
     /// coalescing flush running in between cannot take it, so an event durably marked seen is always queued.
-    pub(super) fn notify(self: &Arc<Self>, n: Notify) -> Result<PushNotifyResult, NotifyError> {
+    pub(super) fn notify(
+        self: &Arc<Self>,
+        n: Notify,
+    ) -> Result<(PushNotifyResult, PushRoster), NotifyError> {
         let mut res = PushNotifyResult::default();
+        let mut roster = PushRoster::default();
         let now = self.now();
-        let msg = message(&n);
+        let msg = |device: &str| match &n.sealed {
+            None => message(&n),
+            Some(envelopes) => envelopes
+                .iter()
+                .find(|e| e.device_id == device)
+                .map(|e| sealed_message(&n, e))
+                .unwrap_or_default(),
+        };
         let coalescing = n.kind == PUSH_KIND_BOT_REPLY && !self.cfg.coalesce_window.is_zero();
 
         let mut seen_io = lock(&self.seen_io);
@@ -286,13 +375,21 @@ impl Shared {
                 bump(&self.counters.host_limited);
                 return Err(NotifyError::HostLimited);
             }
-            let devices: Vec<String> = match &n.targets {
-                None => st
+            let devices: Vec<String> = match (&n.sealed, &n.targets) {
+                (Some(envelopes), _) => {
+                    roster = st.roster(&n, envelopes);
+                    envelopes
+                        .iter()
+                        .map(|e| e.device_id.clone())
+                        .filter(|id| !roster.gone.contains(id))
+                        .collect()
+                }
+                (None, None) => st
                     .accounts
                     .get(&n.account)
                     .map(|a| a.keys().cloned().collect())
                     .unwrap_or_default(),
-                Some(targets) => {
+                (None, Some(targets)) => {
                     let mut found = Vec::with_capacity(targets.len());
                     for id in targets {
                         if st.device(&n.account, id).is_some() {
@@ -382,7 +479,7 @@ impl Shared {
                     }
                 };
                 let Some(slot) = step.slot else {
-                    d.pending = Some(msg.clone());
+                    d.pending = Some(msg(&step.device));
                     if d.timer.is_none() {
                         let after = d.coalesce_until.map_or(0, |until| until - now);
                         d.timer = Some(self.arm_flush(&n.account, &step.device, after));
@@ -391,7 +488,7 @@ impl Shared {
                     bump(&self.counters.coalesced);
                     continue;
                 };
-                slot.send(job(d, &n.account, &step.device, msg.clone()));
+                slot.send(job(d, &n.account, &step.device, msg(&step.device)));
                 if coalescing {
                     d.coalesce_until = Some(now + dur_ns(self.cfg.coalesce_window));
                 }
@@ -404,7 +501,7 @@ impl Shared {
         if need_compact_seen && self.compact_seen(&mut seen_io).is_err() {
             bump(&self.counters.save_failures);
         }
-        Ok(res)
+        Ok((res, roster))
     }
 
     /// `enqueueLocked`: queues a delivery for `d`, or counts it dropped when the queue is full.
@@ -471,12 +568,24 @@ impl Shared {
         self.enqueue(d, account, device, m);
     }
 
+    /// Whether the registration `job` was queued for still exists.
+    fn is_registered(&self, job: &Job) -> bool {
+        self.state()
+            .device(&job.account, &job.device)
+            .is_some_and(|d| d.instance == job.instance)
+    }
+
     /// `deliver`: one provider call, bounded by the send timeout and cancelled by close.
     async fn deliver(self: &Arc<Self>, job: Job, stop: &mut watch::Receiver<bool>) {
         let Some(provider) = self.providers.get(&job.target.platform).cloned() else {
             bump(&self.counters.disabled);
             return;
         };
+        // Queued, then unregistered or erased: the phone no longer asked for it.
+        if !self.is_registered(&job) {
+            bump(&self.counters.dropped);
+            return;
+        }
         let send =
             tokio::time::timeout(self.cfg.send_timeout, provider.send(&job.target, &job.msg));
         // Go ignores the provider's error and reads the outcome; an error, a timeout or a cancel is a failure.
@@ -546,6 +655,11 @@ pub(super) async fn background(shared: Arc<Shared>) {
             let mut st = shared.state();
             st.tombs.retain(|_, t| now < t.until);
             st.sweep_seen(now);
+        }
+        if shared.erase_pending() {
+            let retry = Arc::clone(&shared);
+            // Awaited, so close waits for it; a panic in it was already reported by the panic hook.
+            let _ = tokio::task::spawn_blocking(move || retry.retry_erase()).await;
         }
         let Some(log) = &shared.log else {
             continue;

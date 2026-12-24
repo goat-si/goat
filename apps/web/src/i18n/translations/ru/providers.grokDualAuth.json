@@ -1,0 +1,17 @@
+{
+  "providers.grokDualAuth.legacyBinaryLabel": "Путь к устаревшему Grok CLI",
+  "providers.grokDualAuth.legacyBinaryPlaceholder": "/path/to/grok-legacy (необязательно)",
+  "providers.grokDualAuth.legacyBinarySet": "Закреплён пользовательский устаревший бинарник",
+  "providers.grokDualAuth.legacySlot": "Слот устаревшей подписки Grok",
+  "providers.grokDualAuth.legacySwitchHint": "Переключайтесь между объединённым слотом (Grok Build / Cursor) и устаревшей подпиской Grok без повторного входа. Активные потоки остаются привязаны к своему слоту.",
+  "providers.grokDualAuth.legacySwitchLabel": "Использовать устаревшую подписку Grok",
+  "providers.grokDualAuth.ocxDetected": "Обнаружен прокси OpenCodex (только чтение). GOAT 2 использует изолированные слоты и не изменяет ~/.opencodex или ~/.grok.",
+  "providers.grokDualAuth.privateInferenceHint": "Fail-closed: внешние MCP-серверы поставщиков блокируются на границе хоста.",
+  "providers.grokDualAuth.privateInferenceLabel": "Режим Private Inference / Bedrock",
+  "providers.grokDualAuth.sectionTitle": "Grok Build и устаревшая подписка",
+  "providers.grokDualAuth.signInSlot": "Войти",
+  "providers.grokDualAuth.slotActive": "Активен",
+  "providers.grokDualAuth.slotNotSignedIn": "Вход не выполнен",
+  "providers.grokDualAuth.slotSignedIn": "Выполнен вход",
+  "providers.grokDualAuth.unifiedSlot": "Объединённый слот (Grok Build / Cursor)"
+}

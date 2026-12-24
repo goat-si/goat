@@ -369,9 +369,7 @@ extension LiveGoatCoreClient {
         // Sandboxed single-file download for HTML/PDF/SVG previews (or test doubles without proxy/disk cache).
         let ext = URL(fileURLWithPath: path).pathExtension
         let fileName = ext.isEmpty ? "asset-\(UUID().uuidString)" : "asset-\(UUID().uuidString).\(ext)"
-        let assetDir = FileManager.default.temporaryDirectory.appendingPathComponent("goat-workspace-assets", isDirectory: true)
-        try FileManager.default.createDirectory(at: assetDir, withIntermediateDirectories: true)
-        let dest = assetDir.appendingPathComponent(fileName)
+        let dest = try GoatClientCacheStorage.live.makeTransientFileURL(in: .workspaceAssets, environmentID: envID, fileName: fileName)
         if let proxyBridge = bridge as? any PenMediaProxyBridgeProtocol {
             do {
                 let sinkResp = try await proxyBridge.penHttpFetchToFile(
@@ -383,6 +381,7 @@ extension LiveGoatCoreClient {
                     try? FileManager.default.removeItem(at: dest)
                     throw GoatCoreError.rpcFailure(message: "Could not download file asset (HTTP \(sinkResp.status)).")
                 }
+                try requirePairedMachine(envID)
                 return dest
             } catch {
                 try? FileManager.default.removeItem(at: dest)
@@ -393,6 +392,7 @@ extension LiveGoatCoreClient {
         guard (200..<300).contains(binary.status) else {
             throw GoatCoreError.rpcFailure(message: "Could not download file asset (HTTP \(binary.status)).")
         }
+        try requirePairedMachine(envID)
         try binary.data.write(to: dest, options: .atomic)
         return dest
     }

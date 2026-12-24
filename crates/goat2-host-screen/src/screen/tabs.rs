@@ -9,20 +9,20 @@ use super::relay::{TabPort, TabSend};
 use crate::cursor::{
     CallKey, CursorHideReason, ScreenCursorPhases, ScreenTargetKind, ScreenTargetRef,
 };
+use crate::screen::shot_options::ShotOptions;
 use base64::Engine as _;
 use goat2_contracts::AgentCursorPoint;
 use goat2_contracts::screen_relay::{
     ScreenRelayFilePath, ScreenRelayKey, ScreenRelaySecretValue, ScreenRelaySelector,
     ScreenRelayShortText, ScreenRelayTabId, ScreenRelayText, ScreenRelayUrl, ScreenTabCondition,
-    ScreenTabCoordinateSpace, ScreenTabElementRef, ScreenTabHistoryDirection, ScreenTabImageFormat,
-    ScreenTabLoadState, ScreenTabModifier, ScreenTabMouseButton, ScreenTabObserveLimits,
-    ScreenTabOutcome, ScreenTabPoint, ScreenTabReadFormat, ScreenTabReceiptKind, ScreenTabRef,
-    ScreenTabRequest, ScreenTabScreenshotRegion, ScreenTabSecretFillKind, ScreenTabTarget,
-    ScreenTabTextSelection,
+    ScreenTabCoordinateSpace, ScreenTabElementRef, ScreenTabHistoryDirection, ScreenTabLoadState,
+    ScreenTabModifier, ScreenTabMouseButton, ScreenTabObserveLimits, ScreenTabOutcome,
+    ScreenTabPoint, ScreenTabReadFormat, ScreenTabReceiptKind, ScreenTabRef, ScreenTabRequest,
+    ScreenTabSecretFillKind, ScreenTabTarget, ScreenTabTextSelection,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tokio::time::Instant;
 
 pub(in crate::screen) mod agent_url;
@@ -35,8 +35,10 @@ mod binding;
 mod blocked_host;
 mod cookie_guard;
 pub(crate) use self::cookie_guard::is_blocked_cookie_evaluate_expression;
+pub(crate) use self::leapfrog_args::route_host_blocked;
 mod cursor;
 mod images;
+pub(crate) use images::jpeg_dimensions;
 mod inspect_args;
 mod leapfrog_args;
 mod method;
@@ -46,6 +48,7 @@ mod relay_send;
 mod request_input;
 mod request_page;
 mod secret_fill;
+mod shot_map;
 mod site_note_call;
 use self::args::*;
 #[cfg(test)]
@@ -64,6 +67,8 @@ use self::relay_send::*;
 use self::request_input::input_request;
 use self::request_page::page_request;
 use self::secret_fill::*;
+pub(in crate::screen) use self::shot_map::TabScale;
+use self::shot_map::{CaptureFrame, SentCapture, ShotMap, keep_delivered, map_call_points};
 use self::site_note_call::*;
 
 const DEFAULT_CURSOR_VIEWPORT: (f64, f64) = (1280.0, 800.0);
@@ -106,7 +111,8 @@ const RELAY_TIMEOUT_GRACE: std::time::Duration = std::time::Duration::from_milli
 struct StoredTabObservationRow {
     index: usize,
     key: (Option<String>, u64),
-    rendered_body: String,
+    /// Where the row's body is in the snapshot's text.
+    body: std::ops::Range<usize>,
     metadata_sig: String,
 }
 
@@ -121,9 +127,17 @@ struct StoredTabObservation {
     scope: Option<String>,
     frames: BTreeSet<Option<String>>,
     frame_list: Option<Value>,
+    /// The numbered rows, one per line. Shared, so keeping or copying a snapshot copies no row.
+    text: Arc<String>,
     rows: Vec<StoredTabObservationRow>,
     next_index: usize,
     truncated: bool,
+}
+
+impl StoredTabObservation {
+    fn body(&self, row: &StoredTabObservationRow) -> &str {
+        &self.text[row.body.clone()]
+    }
 }
 
 /// A tab targetRef the host minted for an open or select, and the desktop tab it names.
@@ -137,6 +151,8 @@ pub(super) struct StoredTab {
     url_stale: bool,
     viewport: Option<(f64, f64)>,
     screenshot_viewport: Option<(u64, f64, f64)>,
+    /// The pictures delivered to this binding, newest last: how their pixels map to the page.
+    shots: std::collections::VecDeque<ShotMap>,
     element_centers: HashMap<(Option<String>, u64), (f64, f64)>,
     element_bounds: HashMap<(Option<String>, u64), ElementRect>,
     last_point: Option<AgentCursorPoint>,
@@ -300,11 +316,21 @@ async fn call_single_step(
             "Open the tab again with screen.openTab({url}) in this turn.",
         )
     };
+    // Pixels of a delivered screenshot become pixels of the newest capture once, before anything
+    // reads the arguments.
+    let mapped = match resolve() {
+        None => None,
+        Some((minted, tab_ref, _)) => match map_call_points(&args, tabs, &minted, &tab_ref) {
+            Ok(mapped) => mapped,
+            Err(refusal) => return (refusal, false),
+        },
+    };
+    let args = mapped.as_ref().unwrap_or(&args);
     if matches!(method, TabMethod::ReadSiteNote | TabMethod::WriteSiteNote) {
         let Some((_minted, _tab_ref, stored_url)) = resolve() else {
             return (stale(), false);
         };
-        return handle_site_note_call(ctx, method, &args, stored_url.as_deref());
+        return handle_site_note_call(ctx, method, args, stored_url.as_deref());
     }
     let Some(port) = port else {
         return (unavailable(), false);
@@ -333,6 +359,15 @@ async fn call_single_step(
     };
     let wants_observe_screenshot =
         method == TabMethod::Observe && args.get("screenshot") == Some(&Value::Bool(true));
+    let shot_options = match (method, args.get("shot")) {
+        (TabMethod::Screenshot, _) => parse_shot(args),
+        (_, Some(shot)) if wants_observe_screenshot => parse_shot(shot),
+        _ => Ok(ShotOptions::default()),
+    };
+    let shot_options = match shot_options {
+        Ok(options) => options,
+        Err(refusal) => return (refusal, false),
+    };
 
     if matches!(
         method,
@@ -360,7 +395,7 @@ async fn call_single_step(
                 Some(goat2_contracts::AgentCursorAction::Typing),
             )
         });
-        return handle_secret_fill(port, ctx, &thread, method, &args, tab_ref).await;
+        return handle_secret_fill(port, ctx, &thread, method, args, tab_ref).await;
     }
 
     let mut observe_meta: Option<ObserveMeta> = None;
@@ -400,7 +435,7 @@ async fn call_single_step(
                     }
                 },
             };
-            match (url(), open_profile(&args), requested_engine) {
+            match (url(), open_profile(args), requested_engine) {
                 (_, Err(refusal), _) => return (refusal, false),
                 (None, _, _) => return (bad_url(), false),
                 (Some(url), Ok(Some(profile)), Some(goat2_contracts::BrowserEngine::Builtin)) => {
@@ -482,21 +517,6 @@ async fn call_single_step(
             }
         }
         TabMethod::ClaimExternalTab => {
-            let engine = match args.get("engine") {
-                None => goat2_contracts::BrowserEngine::Chrome,
-                Some(v) => match parse_browser_engine_arg(v) {
-                    Some(engine) => engine,
-                    None => {
-                        return (
-                            invalid_arg(
-                                "claimTab engine must be \"chrome\" (or omitted to default to \"chrome\"); nothing was sent.",
-                                "Pass screen.claimTab({ engine: \"chrome\", tabId }) with a tabId from screen.listTabs({ engine: \"chrome\" }).",
-                            ),
-                            false,
-                        );
-                    }
-                },
-            };
             let raw_tab_id = args.get("tabId").and_then(|v| {
                 v.as_str()
                     .map(str::to_owned)
@@ -506,11 +526,36 @@ async fn call_single_step(
                 return (
                     invalid_arg(
                         "claimTab requires a valid tabId (string or positive integer); nothing was sent.",
-                        "Pass a tabId from screen.listTabs({ engine: \"chrome\" }).",
+                        "Pass a tabId from screen.listTabs(), or from screen.listTabs({ engine: \"chrome\" }) for Chrome.",
                     ),
                     false,
                 );
             };
+            // Without an engine the id says where the tab is: only Chrome's ids are "chrome:..." or a number.
+            let engine = match args.get("engine") {
+                None if super::engines::chrome::parse_external_tab_id(tab_id.as_str())
+                    .is_some() =>
+                {
+                    goat2_contracts::BrowserEngine::Chrome
+                }
+                None => goat2_contracts::BrowserEngine::Builtin,
+                Some(v) => match parse_browser_engine_arg(v) {
+                    Some(engine) => engine,
+                    None => {
+                        return (
+                            invalid_arg(
+                                "claimTab engine must be \"builtin\" or \"chrome\"; nothing was sent.",
+                                "Pass the engine and tabId of an entry from screen.listTabs() or screen.listTabs({ engine: \"chrome\" }).",
+                            ),
+                            false,
+                        );
+                    }
+                },
+            };
+            let mention_id = (engine == goat2_contracts::BrowserEngine::Builtin)
+                .then(|| ctx.binding_hints.consented_tab(tab_id.as_str()))
+                .flatten()
+                .and_then(|hint| ScreenRelayTabId::new(&hint.mention_id));
             let profile = match args.get("profile") {
                 None => None,
                 Some(v) => match v.as_str().and_then(ScreenRelayShortText::new) {
@@ -547,6 +592,7 @@ async fn call_single_step(
                     profile,
                     expected_origin,
                     expected_url,
+                    mention_id,
                 },
                 None,
             )
@@ -574,7 +620,7 @@ async fn call_single_step(
                     None => return (bad_url(), false),
                 },
             };
-            let mention_id = match args.get("mentionId") {
+            let mut mention_id = match args.get("mentionId") {
                 None => None,
                 Some(v) => match v.as_str().and_then(ScreenRelayTabId::new) {
                     Some(id) => Some(id),
@@ -605,6 +651,16 @@ async fn call_single_step(
                 },
             };
             if let Some(ref mention) = mention_id {
+                if ctx.binding_hints.is_clashing(mention.as_str()) {
+                    return (
+                        refused(
+                            "unsupported",
+                            "Two messages of this turn use this mentionId for different targets; nothing was sent.",
+                            "Pass the mentioned tab's tabId instead of the mentionId.",
+                        ),
+                        false,
+                    );
+                }
                 let Some(hint) = ctx.binding_hints.tab_by_mention_id(mention.as_str()) else {
                     return (
                         refused(
@@ -648,6 +704,12 @@ async fn call_single_step(
                     tab_id = Some(stored.tab.tab_id.clone());
                 }
             }
+            // The host alone says whether this answers the person's own mention, which lets the browser bind a tab
+            // they opened. It holds however the agent named the tab, and never for a mention an agent wrote.
+            mention_id = tab_id
+                .as_ref()
+                .and_then(|id| ctx.binding_hints.consented_tab(id.as_str()))
+                .and_then(|hint| ScreenRelayTabId::new(&hint.mention_id));
             (
                 ScreenTabRequest::SelectTab {
                     tab_id,
@@ -681,7 +743,7 @@ async fn call_single_step(
                 | TabMethod::VerifyState
                 | TabMethod::WaitFor => match input_request(
                     method,
-                    &args,
+                    args,
                     ctx,
                     &tab_ref,
                     &url,
@@ -706,6 +768,7 @@ async fn call_single_step(
                 | TabMethod::WsFrames
                 | TabMethod::Analyze
                 | TabMethod::WaitForFunction
+                | TabMethod::DomSettle
                 | TabMethod::Pdf
                 | TabMethod::ExportHar
                 | TabMethod::Route
@@ -715,7 +778,7 @@ async fn call_single_step(
                 | TabMethod::Dialog
                 | TabMethod::Upload => match page_request(
                     method,
-                    &args,
+                    args,
                     ctx,
                     &tab_ref,
                     &bad_url,
@@ -806,13 +869,6 @@ async fn call_single_step(
         _ => None,
     };
 
-    let is_region_screenshot = matches!(
-        &request,
-        ScreenTabRequest::Screenshot {
-            region: Some(_),
-            ..
-        }
-    );
     if let TabClipboardPaste::Paste(engine) = delivery.clipboard_paste {
         let still_owned = match engine {
             Some(app) => app.cell_owns_clipboard(&thread, ctx.cell_id).await,
@@ -827,6 +883,10 @@ async fn call_single_step(
     }
     let effecting = method.effecting();
     let effective_upload_roots = staged_upload_roots.as_deref().unwrap_or(ctx.upload_roots);
+    let mut sent_capture = target
+        .as_ref()
+        .filter(|_| method == TabMethod::Screenshot)
+        .map(|(_, tab_ref)| SentCapture::begin(tabs, tab_ref));
     let ok = match send_and_unwrap_with_upload_roots(
         port,
         &thread,
@@ -839,6 +899,9 @@ async fn call_single_step(
     {
         Ok(reply) => reply,
         Err(err) => {
+            if let Some(capture) = sent_capture.take() {
+                capture.failed(tabs, &err.0);
+            }
             if let (Some(phases), Some(cursor_ref)) = (ctx.cursor_phases, cursor_target.as_ref()) {
                 match err
                     .0
@@ -1046,7 +1109,8 @@ async fn call_single_step(
             });
             let observation::BuiltObservation {
                 shown: mut obs,
-                lines,
+                text,
+                rows,
                 full_elements,
                 mut snapshot,
             } = build_observation(
@@ -1058,14 +1122,25 @@ async fn call_single_step(
                 prev_obs.as_ref(),
             );
             if wants_observe_screenshot {
+                let region = shot_options.region;
+                if annotate_marks && region.is_some() {
+                    return (
+                        invalid_arg(
+                            "An annotated screenshot shows the whole viewport; no picture was taken.",
+                            "Call tab.annotatedScreenshot() without crop.",
+                        ),
+                        false,
+                    );
+                }
+                let capture = SentCapture::begin(tabs, &tab);
                 let shot_reply = match send_and_unwrap(
                     port,
                     &thread,
                     ScreenTabRequest::Screenshot {
-                        tab_ref: tab,
-                        region: None,
-                        format: None,
-                        quality: None,
+                        tab_ref: tab.clone(),
+                        region,
+                        format: shot_options.format,
+                        quality: shot_options.quality,
                     },
                     ctx.deadline,
                     false,
@@ -1073,9 +1148,15 @@ async fn call_single_step(
                 .await
                 {
                     Ok(reply) => reply,
-                    Err(err) => return err,
+                    Err(err) => {
+                        capture.failed(tabs, &err.0);
+                        return err;
+                    }
                 };
-                if let Some(id) = minted_id.as_deref() {
+                capture.replied(tabs, &shot_reply.value, region.as_ref());
+                if region.is_none()
+                    && let Some(id) = minted_id.as_deref()
+                {
                     update_stored_tab_geometry(
                         tabs,
                         id,
@@ -1102,8 +1183,18 @@ async fn call_single_step(
                 } else {
                     shot_reply.value
                 };
-                match store_screenshot_image(&shot_value, images, ctx.image_bytes, obs_id) {
-                    Ok(image_meta) => obs["image"] = image_meta,
+                match store_screenshot_image(
+                    &shot_value,
+                    images,
+                    ctx.image_bytes,
+                    obs_id,
+                    tab.generation,
+                    &shot_options,
+                ) {
+                    Ok(shot) => {
+                        obs["image"] = shot.meta;
+                        keep_delivered(tabs, minted_id.as_deref(), shot.map);
+                    }
                     Err(err) => return (err, false),
                 }
             }
@@ -1118,7 +1209,7 @@ async fn call_single_step(
             if obs["mode"] == "diff"
                 && (json_byte_len(&obs) > max_obs_bytes || exceeds_snapshot_char_cap(&obs))
             {
-                // Fall back to full mode before truncating so `lines` matches `elements`.
+                // Fall back to full mode before truncating so the rows match `elements`.
                 obs["mode"] = json!("full");
                 if let Some(obj) = obs.as_object_mut() {
                     obj.remove("baseObservationId");
@@ -1126,17 +1217,30 @@ async fn call_single_step(
                     obj.remove("removedIndices");
                     obj.remove("elementOrder");
                 }
-                let full_text = lines.join("\n");
                 let prev_total = obs.get("totalChars").and_then(Value::as_u64).unwrap_or(0);
-                obs["totalChars"] = json!(prev_total.max(full_text.chars().count() as u64));
+                obs["totalChars"] = json!(prev_total.max(text.chars().count() as u64));
                 obs["elements"] = Value::Array(full_elements);
                 obs["resetReason"] = json!("budget");
-                obs["indexedText"] = json!(full_text);
+                obs["indexedText"] = json!(text.as_str());
             }
+            let lines: Vec<&str> = rows.iter().map(|row| &text[row.clone()]).collect();
+            let whole_text_bytes = if lines.is_empty() { 0 } else { text.len() + 1 };
             let _ = truncate_observation_to_fit(&mut obs, &lines, max_obs_bytes);
+            let shown_bytes = obs["indexedText"].as_str().map_or(0, str::len);
+            if shown_bytes + 1 < whole_text_bytes
+                && obs["mode"] != "diff"
+                && let Some(id) = obs["observationId"].as_str()
+            {
+                keep_long_read(
+                    &mut tabs.lock().unwrap_or_else(|e| e.into_inner()).long_reads,
+                    id,
+                    text.as_ref().clone(),
+                );
+            }
             if obs["truncated"] == true {
                 snapshot.truncated = true;
                 snapshot.rows.clear();
+                snapshot.text = Arc::default();
             }
             if let Some(id) = minted_id.as_deref()
                 && let Some(stored) = tabs.lock().unwrap().tabs.get_mut(id)
@@ -1146,12 +1250,28 @@ async fn call_single_step(
             obs
         }
         TabMethod::Screenshot => {
-            if !is_region_screenshot && let Some(id) = minted_id.as_deref() {
+            let (_, tab) = target.expect("screenshot resolved a tab");
+            if let Some(capture) = sent_capture.take() {
+                capture.replied(tabs, &ok.value, shot_options.region.as_ref());
+            }
+            if shot_options.region.is_none()
+                && let Some(id) = minted_id.as_deref()
+            {
                 update_stored_tab_geometry(tabs, id, &ok.value, TabGeometrySource::FullScreenshot);
             }
             let obs_id = crate::util::new_id("obs");
-            match store_screenshot_image(&ok.value, images, ctx.image_bytes, obs_id) {
-                Ok(image_meta) => image_meta,
+            match store_screenshot_image(
+                &ok.value,
+                images,
+                ctx.image_bytes,
+                obs_id,
+                tab.generation,
+                &shot_options,
+            ) {
+                Ok(shot) => {
+                    keep_delivered(tabs, minted_id.as_deref(), shot.map);
+                    shot.meta
+                }
                 Err(err) => return (err, false),
             }
         }
@@ -1303,5 +1423,7 @@ async fn call_single_step(
 
 #[cfg(test)]
 mod live_retro_tests;
+#[cfg(test)]
+mod shot_browser_tests;
 #[cfg(test)]
 mod tests;

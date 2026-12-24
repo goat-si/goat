@@ -91,8 +91,10 @@ struct GoatBotFeedAnchorState: Equatable, Sendable {
 
     /// Marks the start of a disclosure expand/collapse inside the feed, suppressing mid-transition
     /// anchor jumps that trigger iOS 18/26 `LazyVStack` blank-white viewport culling.
+    /// With `keepsPlace` the reader opened something to read it from here, so the chat stops following its end.
     @discardableResult
-    mutating func beginDisclosureToggle() -> UInt64 {
+    mutating func beginDisclosureToggle(keepsPlace: Bool = false) -> UInt64 {
+        if keepsPlace { isFollowingBottom = false }
         isDisclosureSettling = true
         isProgrammaticJumpSettling = false
         consecutiveUnsettledAnchors = 0
@@ -129,6 +131,16 @@ struct GoatBotFeedAnchorState: Equatable, Sendable {
     /// unread pill) so `handleGeometryChange` does not immediately pull the user back to the bottom (`R2 P1-1`).
     mutating func releaseBottomFollowForJump() {
         isFollowingBottom = false
+        consecutiveUnsettledAnchors = 0
+    }
+
+    /// Goes back to following the end, whatever held the chat elsewhere.
+    mutating func followEnd() {
+        isFollowingBottom = true
+        isAnimatedScroll = false
+        isDisclosureSettling = false
+        isProgrammaticJumpSettling = false
+        disclosureSettleGeneration &+= 1
         consecutiveUnsettledAnchors = 0
     }
 
@@ -225,6 +237,11 @@ final class GoatBotFeedScrollTracker {
     var lastDividerFrame: CGRect?
     /// Where the chat's last row really is.
     let tail = ChatFeedTail()
+    /// Where the rows on screen are.
+    let places = ThreadFeedRowPlaces()
+    /// The rows that are not in the lazy stack, and the chat they belong to.
+    private var eagerRows = ThreadFeedEagerRows()
+    private var eagerChatID: String?
     var pastEnd = false
     var stabilizeTask: Task<Void, Never>?
     /// The chat whose follow is under way.
@@ -251,6 +268,16 @@ final class GoatBotFeedScrollTracker {
     /// Whether the chat may be moved to its end now.
     var mayMoveToEnd: Bool { (isAtRest && anchor.isFollowingBottom) || isStranded }
 
+    /// The rows in the lazy stack and the ones below it (`ThreadFeedEagerRows`): the reply being written is never in the stack.
+    func split(_ items: [GoatBotChatListItem], chatID: String) -> (lazy: ArraySlice<GoatBotChatListItem>, eager: ArraySlice<GoatBotChatListItem>) {
+        // The New divider has the same ID in every chat.
+        if eagerChatID != chatID { (eagerChatID, eagerRows) = (chatID, ThreadFeedEagerRows()) }
+        let start = eagerRows.start(in: items, isReply: \.isStreamingReply) { [self] rowID in
+            isAtRest && anchor.isFollowingBottom && places.isFarAbove(rowID)
+        }
+        return (items[..<start], items[start...])
+    }
+
     func cancelPendingScroll() {
         lastScrollWorkItem?.cancel()
         lastScrollWorkItem = nil
@@ -259,5 +286,12 @@ final class GoatBotFeedScrollTracker {
     func cancelDisclosureSettle() {
         disclosureSettleTask?.cancel()
         disclosureSettleTask = nil
+    }
+}
+
+extension GoatBotChatListItem {
+    var isStreamingReply: Bool {
+        if case .row(let row, _) = self { return row.isStreaming }
+        return false
     }
 }

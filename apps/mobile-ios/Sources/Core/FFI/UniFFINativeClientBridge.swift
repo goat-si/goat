@@ -151,6 +151,8 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
     private var parsedInboundFrameHandler: (@Sendable (String, String, String, PreParsedJSONObject?) -> Void)?
     private var socketCloseDetailHandler: (@Sendable (String, String, UInt16, String, String?) -> Void)?
     private var activeSurfaceLabel: String = "workspace"
+    /// The subscription each open thread feed got, by its scope.
+    var threadSubscriptionIDByScope: [String: String] = [:]
     var rpcRequestsSent: UInt64 = 0
     private var rpcResponsesReceived: UInt64 = 0
     private var quiesceCountTotal: UInt64 = 0

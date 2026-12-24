@@ -107,6 +107,7 @@ import {
   usePreferredEditor,
 } from "../editorPreferences";
 import { openInEditorMenuLabel } from "../editorLabels";
+import { useWebT } from "../i18n/index.ts";
 import { resolveDiffThemeName } from "../lib/diffRendering";
 import { RenderErrorBoundary } from "./RenderErrorBoundary";
 import { useRenderedAppearance } from "../hooks/useTheme";
@@ -124,7 +125,7 @@ import { isMarkdownFileLinkLabel } from "@goat2/shared/markdownLinks";
 import { contextMenuForEvent, openContextMenuFromKeyboard } from "../contextMenuSource";
 import { cn } from "../lib/utils";
 import { resolveRemoteOpenState, useRemoteOpenResolution } from "../remoteOpen";
-import { useRightPanelStore } from "../rightPanelStore";
+import { PULL_REQUESTS_PANEL_REF } from "../rightPanelStore";
 import { readThreadShell, useProjects } from "../state/entities";
 import { markdownServerConfigFieldsAtom } from "./chatMarkdownServerConfig";
 import { shellEnvironment } from "../state/shell";
@@ -142,11 +143,15 @@ import { filesystemEnvironment } from "../state/filesystem";
 import {
   claimWorkspaceBasenameLookup,
   workspaceLinkLookupQuery,
-} from "@goat2/client-runtime/workspace-basename-lookup";
+} from "@goat2/client/workspace-basename-lookup";
 import { findChatFileLinkMatch, resolveCrossProjectLocalMediaCwd } from "./chatMarkdownFileLinks";
-import { resolvePullRequestPreviewTarget } from "@goat2/client-runtime/change-request-links";
-import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
-import { useOpenChangeRequestLink } from "~/lib/openPullRequestLink";
+import { openFileAfterLookup } from "../rightPanel/openFileAfterLookup";
+import { usePanelThreadRef } from "../rightPanel/panelThreadContext";
+import { canShowRightPanel } from "../rightPanel/panelHost";
+import { openFileTab } from "../rightPanel/openPanelTab";
+import { resolvePullRequestPreviewTarget } from "@goat2/client/runtime/changeRequestLinks";
+import { sourceControlClients } from "@goat2/client/runtime/sourceControlClients";
+import { useOpenChangeRequestLink } from "~/forge/openPullRequestLink";
 import { useOpenLink } from "../browser/useOpenLink";
 import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
 import { isPreviewAvailableFor } from "../browser/previewRuntime";
@@ -217,6 +222,9 @@ import { MarkdownExternalLinkContent } from "./chat/MarkdownExternalLink";
 import { MarkdownFileLink } from "./chat/MarkdownFileLink";
 import { canUseMarkdownFileShellActions } from "./chat/MarkdownFileLink.logic";
 import { handleMarkdownFragmentClick, rehypeHeadingIds } from "./chat/markdownFragments";
+import { startMarkTheme } from "../appearance/markTheme.ts";
+import { rehypeMarkBlocks } from "../appearance/markBlocks.ts";
+import { holdBackIncompleteMark } from "@goat2/shared/inlineMarks";
 import { rehypeInProgressTaskList, rehypeTextDirection } from "./chat/markdownTextDirection";
 import {
   hastHasImage,
@@ -329,18 +337,22 @@ function rehypeLiveHtmlOrdinals() {
   };
 }
 
+startMarkTheme();
+
 const CHAT_MARKDOWN_RENDER_REHYPE_PLUGINS = [
   ...CHAT_MARKDOWN_REHYPE_PLUGINS,
   rehypeInProgressTaskList,
   rehypeHeadingIds,
   rehypeTextDirection,
   rehypeLiveHtmlOrdinals,
+  rehypeMarkBlocks,
 ] satisfies NonNullable<ReactMarkdownOptions["rehypePlugins"]>;
 const CHAT_MARKDOWN_LITERAL_HTML_REHYPE_PLUGINS = [
   rehypeInProgressTaskList,
   rehypeHeadingIds,
   rehypeTextDirection,
   rehypeLiveHtmlOrdinals,
+  rehypeMarkBlocks,
 ] satisfies NonNullable<ReactMarkdownOptions["rehypePlugins"]>;
 
 function markdownUrlTransform(href: string) {
@@ -459,7 +471,12 @@ function useChatMarkdownState({
   const openPreview = useAtomCommand(previewEnvironment.open, {
     reportFailure: false,
   });
-  const rightPanelRef = panelThreadRef ?? threadRef;
+  const mountedPanelRef = usePanelThreadRef(threadRef);
+  const rightPanelRef = panelThreadRef ?? mountedPanelRef;
+  // A pull request's text names no thread; its files open in the panel around it.
+  const filePanelRef = rightPanelRef ?? (pullRequestPanelRef === PULL_REQUESTS_PANEL_REF ? undefined : pullRequestPanelRef);
+  // Beside a Side Chat the panel is on screen, so its media links open as tabs there; elsewhere they open the lightbox.
+  const chatIsInPanel = threadRef !== undefined && rightPanelRef !== undefined && rightPanelRef.threadId !== threadRef.threadId;
   const pullRequestLinking = usePullRequestLinking(threadRef?.environmentId);
   const environmentId = threadRef?.environmentId ?? explicitEnvironmentId ?? null;
   const canOperateHost = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
@@ -499,7 +516,7 @@ function useChatMarkdownState({
         environmentId === null ? undefined : readEnvironmentMediaConnection(environmentId),
       createAssetUrl,
       onOpenFile: rightPanelRef
-        ? (path) => useRightPanelStore.getState().openFile(rightPanelRef, path)
+        ? (path) => openFileTab(rightPanelRef, path)
         : undefined,
     }).then(
       (preview) => {
@@ -588,7 +605,8 @@ function useChatMarkdownState({
   );
   const projects = useProjects();
   const [preferredEditor] = usePreferredEditor(availableEditors);
-  const preferredEditorMenuLabel = openInEditorMenuLabel(preferredEditor);
+  const t = useWebT();
+  const preferredEditorMenuLabel = openInEditorMenuLabel(preferredEditor, t);
   const openInPreferredEditor = useOpenInPreferredEditor(
     environmentId,
     availableEditors,
@@ -642,7 +660,7 @@ function useChatMarkdownState({
     );
   };
   const openChangeRequestLink = useOpenChangeRequestLink(threadRef, pullRequestPanelRef ?? rightPanelRef);
-  const openDeferredMarkdownLink = useOpenLink(threadRef);
+  const openDeferredMarkdownLink = useOpenLink(rightPanelRef);
   // Subscribe so hydrated settings apply before the anchor synchronously decides whether to intercept _blank.
   const linkTargetPreference = useClientSettings((settings) => settings.browserLinkTarget);
   const mathEnabled = useClientSettings((settings) => settings.mathRenderingEnabled);
@@ -748,40 +766,34 @@ function useChatMarkdownState({
     });
   };
   const openFileInPanel = (fileLinkMeta: MarkdownFileLinkMeta, panelPath: string) => {
-    if (!rightPanelRef) return;
+    if (!filePanelRef) return;
     // Every open supersedes pending lookups, including synchronous opens.
     const isLatestLookup = claimWorkspaceBasenameLookup();
     // The panel reads relative paths from the thread's folder. A pull request body's `cwd` is the
     // checkout of its repository, which can be another folder.
-    const shell = readThreadShell(rightPanelRef);
+    const shell = readThreadShell(filePanelRef);
     const panelRoot =
       shell?.worktreePath ??
       projects.find(
         (project) => project.environmentId === environmentId && project.id === shell?.projectId,
       )?.workspaceRoot;
-    const openAt = (path: string) =>
-      useRightPanelStore
-        .getState()
-        .openFile(
-          rightPanelRef,
-          cwd && panelRoot !== undefined && cwd !== panelRoot
-            ? resolveWorkspaceFilePath(path, cwd)
-            : path,
-          fileLinkMeta.line,
-        );
+    const inPanel = (path: string) =>
+      cwd && panelRoot !== undefined && cwd !== panelRoot ? resolveWorkspaceFilePath(path, cwd) : path;
     if (
       fileLinkMeta.workspaceLookupPath === null ||
       !cwd ||
       workspaceLinkLookupQuery(panelPath, cwd) === null
     ) {
-      openAt(panelPath);
+      openFileTab(filePanelRef, inPanel(panelPath), fileLinkMeta.line);
       return;
     }
-    void (async () => {
-      const match = await findWorkspaceFileMatch(fileLinkMeta);
-      if (!isLatestLookup()) return;
-      openAt(match ?? panelPath);
-    })();
+    void openFileAfterLookup({
+      panelRef: filePanelRef,
+      written: inPanel(panelPath),
+      line: fileLinkMeta.line,
+      lookup: findWorkspaceFileMatch(fileLinkMeta).then((match) => (match === null ? null : inPanel(match))),
+      isLatest: isLatestLookup,
+    });
   };
   const fileLinkChip = (
     fileLinkMeta: MarkdownFileLinkMeta,
@@ -853,9 +865,10 @@ function useChatMarkdownState({
               workspaceRelativeFilePath(hostPath.absolutePath, cwd) ?? fileLinkMeta.filePath,
           };
         }}
-        onOpenInPanel={(path) => openFileInPanel(fileLinkMeta, path)}
+        // Without a panel to open in, the chip is a link only where it can open in an editor.
+        onOpenInPanel={filePanelRef ? (path) => openFileInPanel(fileLinkMeta, path) : undefined}
         onOpenMedia={
-          threadRef && canPreviewMedia
+          threadRef && canPreviewMedia && !(chatIsInPanel && panelPath !== null)
             ? () => openMarkdownMedia(mediaPath, fileLinkMeta.filePath)
             : undefined
         }
@@ -1119,6 +1132,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
       imageBaseDir,
       markdownFileLinkMetaByHref,
       threadRef,
+      panelThreadRef,
       openMarkdownMedia,
       openChangeRequestLink,
       openDeferredMarkdownLink,
@@ -1201,8 +1215,11 @@ const CHAT_MARKDOWN_COMPONENTS = {
         : null;
       const isSameDocumentLink = href?.startsWith("#") ?? false;
       const onClick = props.onClick;
-      const canOpenInPreview =
+      const hasPreview =
         canOperatePreview && Boolean(threadRef && isPreviewAvailableFor(threadRef.environmentId));
+      // Asked on the click: a window without this thread's panel has no browser tab to show the page in.
+      const canOpenInPreview = () =>
+        hasPreview && threadRef !== undefined && canShowRightPanel(panelThreadRef ?? threadRef);
       const linkChildren = <MarkdownLinkContext value>{children}</MarkdownLinkContext>;
       const link = (
         <a
@@ -1259,7 +1276,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
                 url: href,
                 event,
                 preference: linkTargetPreference,
-                canOpenInApp: canOpenInPreview,
+                canOpenInApp: canOpenInPreview(),
               }) !== "app"
             ) {
               // Open desktop Alt-clicks, editor links, and remote loopback links over the bridge.
@@ -1304,7 +1321,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
                   : "link-to-thread";
             void showExternalLinkContextMenu({
               href,
-              canOpenInPreview,
+              canOpenInPreview: canOpenInPreview(),
               threadLinkAction,
               position: { x: event.clientX, y: event.clientY },
               showContextMenu,
@@ -1352,7 +1369,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
           )}
         </a>
       );
-      const openInPreview = canOpenInPreview ? openExternalLinkInPreview : undefined;
+      const openInPreview = hasPreview ? openExternalLinkInPreview : undefined;
       const withPage = (element: ReactNode) =>
         withLinkedImagePage(element, { node, environmentId, openInPreview });
       if (!faviconHost || !href) {
@@ -1520,7 +1537,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
                     ? { hostOnly: true as const }
                     : {}),
                 },
-                onOpen: () => useRightPanelStore.getState().openFile(panelThreadRef ?? threadRef, filePath),
+                onOpen: () => openFileTab(panelThreadRef ?? threadRef, filePath),
               }
             : imageSource._tag === "Direct"
               ? { src: resolveProtocolRelativeMediaUrl(imageSource.uri) }
@@ -1739,7 +1756,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
               }
               onOpenFile={(relativePath, line) => {
                 if (!panelThreadRef) return;
-                useRightPanelStore.getState().openFile(panelThreadRef, relativePath, line);
+                openFileTab(panelThreadRef, relativePath, line);
               }}
               fallback={highlightedCode}
             />
@@ -1884,7 +1901,7 @@ const MarkdownSource = memo(function MarkdownSource({
   return <ChatMarkdownTextContext value={text}>{element}</ChatMarkdownTextContext>;
 }, sameMarkdownSource);
 function ChatMarkdown({
-  text,
+  text: sourceText,
   className,
   inline = false,
   lineBreaks = false,
@@ -1895,6 +1912,8 @@ function ChatMarkdown({
   visualScopeKey,
   ...props
 }: ChatMarkdownProps) {
+  // A mark still being written shows its label; its syntax never flickers through.
+  const text = props.isStreaming === true ? holdBackIncompleteMark(sourceText) : sourceText;
   const { componentState, handleCopy, markdownRef, localMediaPreview, closeLocalMediaPreview } =
     useChatMarkdownState({ text, inline, ...props });
   const hasInsights = renderInsights && text.includes("★ Insight");

@@ -25,17 +25,3 @@ export function resolveTerminalSessionLabel(
   }
   return getTerminalLabel(terminalId);
 }
-
-/** Append a UUID when metadata is unavailable to avoid reusing unseen host sessions. */
-export function nextTerminalId(
-  existingTerminalIds: ReadonlyArray<string>,
-  uniqueSuffix?: string,
-): string {
-  const usedNumbers = new Set(existingTerminalIds.map(terminalNumber));
-  let nextIndex = 1;
-  while (usedNumbers.has(String(nextIndex))) {
-    nextIndex += 1;
-  }
-
-  return `term-${nextIndex}${uniqueSuffix === undefined ? "" : `-${uniqueSuffix}`}`;
-}

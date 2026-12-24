@@ -1,7 +1,7 @@
 package si.goat.mobile.features.liveview.remotebrowser
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 
 /**
@@ -42,9 +42,11 @@ fun RemoteBrowserDestination(
             ),
         )
     }
-    DisposableEffect(source, threadId, viewModel) {
+    // Frames arrive only while the app is on screen: in the background they would cost the machine and the phone work
+    // nobody sees. Coming back connects again, and the last frame stays until a new one arrives.
+    LifecycleStartEffect(source, threadId, viewModel) {
         val feed = source.connect(threadId, viewModel)
-        onDispose { feed.close() }
+        onStopOrDispose { feed.close() }
     }
     RemoteBrowserScreen(viewModel = viewModel, onBack = onBack)
 }

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { ProjectCardPager, ProjectPageState } from "@goat2/client";
-import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import type { SidebarThreadSortOrder } from "@goat2/contracts/settings";
 import { projectSettledLaunchShelf } from "../components/sidebar/settledLaunchShelf.ts";
 import { PAGE_STEP, PageControls, pageScope, pageWindow } from "./sidebarPaging.tsx";

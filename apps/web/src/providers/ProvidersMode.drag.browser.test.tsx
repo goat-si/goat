@@ -88,7 +88,7 @@ it("drags a provider to a new place in the list and saves the order", async () =
   root = r;
   act(() => r.render(<Harness />));
 
-  expect(rowIds()).toEqual(["codex", "codex-2", "claudeAgent", "cursor", "opencode", "antigravity", "pi", "omo", "acp-kimi-code", "acp-kilo"]);
+  expect(rowIds()).toEqual(["codex", "claudeAgent", "cursor", "opencode", "antigravity", "pi", "omo", "acp-kimi-code", "acp-kilo"]);
   const grip = document.querySelector<HTMLElement>('[data-provider-grip="omo"]')!;
   const start = center(grip);
   const target = center(document.querySelector('[data-provider-row="cursor"]')!);
@@ -107,6 +107,6 @@ it("drags a provider to a new place in the list and saves the order", async () =
   });
   const moved = ["codex", "codex-2", "claudeAgent", "omo", "cursor", "opencode", "antigravity", "pi", "acp-kimi-code", "acp-kilo"];
   await vi.waitFor(() => expect(updateSettings).toHaveBeenCalledWith({ providerOrder: moved }));
-  expect(rowIds()).toEqual(moved);
-  expect(document.querySelector("[data-providers-order-status]")?.textContent).toBe("OmO moved to position 4 of 10.");
+  expect(rowIds()).toEqual(moved.filter((id) => id !== "codex-2"));
+  expect(document.querySelector("[data-providers-order-status]")?.textContent).toBe("OmO moved to position 3 of 9.");
 });

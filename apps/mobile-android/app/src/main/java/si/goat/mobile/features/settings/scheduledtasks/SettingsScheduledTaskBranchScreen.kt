@@ -25,7 +25,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -40,6 +39,8 @@ import si.goat.mobile.designsystem.components.GoatSearchField
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.settings.SettingsActions
+import si.goat.mobile.features.settings.pages.SettingsSwitch
+import si.goat.mobile.features.settings.localizedSettingsText
 
 /**
  * Base branch picker for Scheduled Tasks (RN features/settings/ScheduledTaskPickerScreens.tsx:116-180).
@@ -72,24 +73,24 @@ fun SettingsScheduledTaskBranchScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = actions.back) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = localizedSettingsText("Back"))
             }
             Text(
-                if (draft == null) "Scheduled task" else "Base branch",
+                localizedSettingsText(if (draft == null) "Scheduled task" else "Base branch"),
                 Modifier.weight(1f),
                 style = MaterialTheme.typography.titleLarge,
                 color = colors.foreground,
             )
             if (draft != null) {
                 IconButton(onClick = { viewModel.loadBranches(state.branchQuery) }) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "Refresh branches")
+                    Icon(Icons.Rounded.Refresh, contentDescription = localizedSettingsText("Refresh branches"))
                 }
             }
         }
 
         if (draft == null) {
             Text(
-                "Open a scheduled task form first.",
+                localizedSettingsText("Open a scheduled task form first."),
                 modifier = Modifier.padding(20.dp),
                 style = MaterialTheme.typography.bodyLarge,
                 color = colors.foregroundMuted,
@@ -99,7 +100,7 @@ fun SettingsScheduledTaskBranchScreen(
 
         GoatSearchField(
             query = state.branchQuery,
-            placeholder = "Search branches",
+            placeholder = localizedSettingsText("Search branches"),
             onQueryChange = { query -> viewModel.loadBranches(query) },
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
         )
@@ -125,14 +126,14 @@ fun SettingsScheduledTaskBranchScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                            Text("Start from origin", style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+                            Text(localizedSettingsText("Start from origin"), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
                             Text(
-                                "Fetch and branch from the remote base branch before each run.",
+                                localizedSettingsText("Fetch and branch from the remote base branch before each run."),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.foregroundMuted,
                             )
                         }
-                        Switch(checked = draft.startFromOrigin, onCheckedChange = null)
+                        SettingsSwitch(checked = draft.startFromOrigin, onCheckedChange = null)
                     }
                 }
             }
@@ -145,17 +146,17 @@ fun SettingsScheduledTaskBranchScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         CircularProgressIndicator()
-                        Text("Loading branches\u2026", style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+                        Text(localizedSettingsText("Loading branches\u2026"), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
                     }
                 }
                 state.branchesError != null -> item {
-                    Text(state.branchesError!!, style = MaterialTheme.typography.bodyMedium, color = colors.danger)
+                    Text(localizedSettingsText(state.branchesError!!), style = MaterialTheme.typography.bodyMedium, color = colors.danger)
                 }
                 state.branches.isEmpty() -> item {
-                    Text("No matching branches.", style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+                    Text(localizedSettingsText("No matching branches."), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
                 }
                 else -> item {
-                    TaskSectionCard("Local branches") {
+                    TaskSectionCard(localizedSettingsText("Local branches")) {
                         state.branches.forEachIndexed { index, branch ->
                             if (index > 0) HorizontalDivider(color = colors.divider)
                             val isSelected = branch.name == selectedBranch
@@ -174,15 +175,15 @@ fun SettingsScheduledTaskBranchScreen(
                                 Column(Modifier.weight(1f)) {
                                     Text(branch.name, style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
                                     val meta = listOfNotNull(
-                                        if (branch.isDefault) "Default" else null,
-                                        if (branch.isCurrent) "Current" else null,
+                                        if (branch.isDefault) localizedSettingsText("Default") else null,
+                                        if (branch.isCurrent) localizedSettingsText("Current") else null,
                                     ).joinToString(" \u00b7 ")
                                     if (meta.isNotEmpty()) {
                                         Text(meta, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                                     }
                                 }
                                 if (isSelected) {
-                                    Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = colors.foreground)
+                                    Icon(Icons.Rounded.Check, contentDescription = localizedSettingsText("Selected"), tint = colors.foreground)
                                 }
                             }
                         }

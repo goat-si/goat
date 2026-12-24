@@ -12,14 +12,21 @@ import { needsHumanFields } from "./humanStepResult.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 
 /**
- * Cloud agents (Claude Cloud, Cursor Cloud, Devin Cloud) run on a vendor's machines under one
+ * Cloud agents (Claude, Cursor, Devin, Grok, Codex and Antigravity Cloud) run on a vendor's machines under one
  * sign-in. A credential holder is a GOAT environment, this one or a connected SSH host, whose
  * own provider instance holds a usable sign-in. Holders answer only whether they are ready and a
  * non-secret account label; launches run on the holder, so credentials never leave it.
  * See docs/internals/cloud-credential-holders.md.
  */
 
-export const CloudAgentProvider = Schema.Literals(["claudeCloud", "cursorCloud", "devinCloud"]);
+export const CloudAgentProvider = Schema.Literals([
+  "claudeCloud",
+  "cursorCloud",
+  "devinCloud",
+  "grokCloud",
+  "codexCloud",
+  "antigravityCloud",
+]);
 export type CloudAgentProvider = typeof CloudAgentProvider.Type;
 
 /**
@@ -56,6 +63,9 @@ export const CLOUD_AGENT_PROVIDERS: ReadonlyArray<CloudAgentProvider> = [
   "claudeCloud",
   "cursorCloud",
   "devinCloud",
+  "grokCloud",
+  "codexCloud",
+  "antigravityCloud",
 ];
 export const isCloudAgentProvider = Schema.is(CloudAgentProvider);
 
@@ -267,8 +277,17 @@ export const CloudRunForgetResult = Schema.Struct({
 });
 export type CloudRunForgetResult = typeof CloudRunForgetResult.Type;
 
+/**
+ * Providers whose run pages have a confirmed origin. Grok's page is confirmed with its driver, and Antigravity's
+ * remote agents have no page per run.
+ */
+export type CloudRunPageProvider = Exclude<CloudAgentProvider, "grokCloud" | "antigravityCloud">;
+
+const hasRunPage = (provider: CloudAgentProvider): provider is CloudRunPageProvider =>
+  provider in ORIGINS;
+
 const ORIGINS: Record<
-  CloudAgentProvider,
+  CloudRunPageProvider,
   { readonly hosts: ReadonlyArray<string>; readonly path: RegExp; readonly id: RegExp }
 > = {
   cursorCloud: {
@@ -279,17 +298,22 @@ const ORIGINS: Record<
   claudeCloud: {
     hosts: ["claude.ai"],
     path: /^\/code\/([^/]+)$/u,
-    id: /^session_[A-Za-z0-9]{8,128}$/u,
+    id: /^(?:session|cse|cshk)_[A-Za-z0-9]{8,128}$/u,
   },
   devinCloud: {
     hosts: ["app.devin.ai"],
     path: /^\/sessions\/([^/]+)$/u,
     id: /^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$/u,
   },
+  codexCloud: {
+    hosts: ["chatgpt.com"],
+    path: /^\/codex\/tasks\/([^/]+)$/u,
+    id: /^task_[A-Za-z0-9_]{8,128}$/u,
+  },
 };
 
 /** The page GOAT shows for a run; built from the id, never taken from the caller. */
-export function cloudRunUrl(provider: CloudAgentProvider, externalId: string): string {
+export function cloudRunUrl(provider: CloudRunPageProvider, externalId: string): string {
   switch (provider) {
     case "cursorCloud":
       return `https://cursor.com/agents/${externalId}`;
@@ -297,6 +321,8 @@ export function cloudRunUrl(provider: CloudAgentProvider, externalId: string): s
       return `https://claude.ai/code/${externalId}`;
     case "devinCloud":
       return `https://app.devin.ai/sessions/${externalId}`;
+    case "codexCloud":
+      return `https://chatgpt.com/codex/tasks/${externalId}`;
   }
 }
 
@@ -313,6 +339,8 @@ export function parseCloudRunReference(
   provider: CloudAgentProvider,
   input: { readonly externalId?: string | undefined; readonly url?: string | undefined },
 ): CloudRunReference {
+  if (!hasRunPage(provider))
+    return { ok: false, message: `GOAT knows no run page of ${provider}.` };
   const origin = ORIGINS[provider];
   let fromUrl: string | undefined;
   if (input.url !== undefined) {

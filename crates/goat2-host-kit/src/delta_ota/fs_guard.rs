@@ -129,7 +129,8 @@ pub(crate) fn open_regular_file_nofollow(path: &Path, label: &str) -> Result<Fil
     let pre_meta = fs::symlink_metadata(path)?;
     if !pre_meta.file_type().is_file() || is_reparse_or_symlink(&pre_meta) {
         return Err(DeltaError::UnsafePath(format!(
-            "{label} must be a regular non-symlink file"
+            "{label} {} must be a regular non-symlink file",
+            path.display()
         )));
     }
     #[cfg(unix)]
@@ -162,7 +163,8 @@ pub(crate) fn open_regular_file_nofollow(path: &Path, label: &str) -> Result<Fil
     let fd_meta = file.metadata()?;
     if !fd_meta.file_type().is_file() || is_reparse_or_symlink(&fd_meta) {
         return Err(DeltaError::UnsafePath(format!(
-            "{label} must be a regular non-symlink file"
+            "{label} {} must be a regular non-symlink file",
+            path.display()
         )));
     }
     Ok(file)
@@ -226,6 +228,31 @@ pub(crate) fn hash_stream_bounded<R: Read>(
         hasher.update(&buf[..n]);
     }
     Ok((total, hasher.finalize().into()))
+}
+
+/// The size and SHA-256 of the regular file at `path`, read in bounded memory. Symlinks, reparse
+/// points and special files are [DeltaError::UnsafePath].
+pub fn hash_regular_file(
+    path: &Path,
+    max_bytes: u64,
+    label: &str,
+) -> Result<(u64, [u8; 32]), DeltaError> {
+    let mut file = open_regular_file_nofollow(path, label)?;
+    hash_stream_bounded(&mut file, max_bytes, label)
+}
+
+/// Whether `dir` exists. Anything there that is not a real directory (a symlink, a reparse point, a
+/// file) is [DeltaError::UnsafePath].
+pub fn regular_dir_exists(dir: &Path, label: &str) -> Result<bool, DeltaError> {
+    match fs::symlink_metadata(dir) {
+        Ok(meta) if meta.is_dir() && !is_reparse_or_symlink(&meta) => Ok(true),
+        Ok(_) => Err(DeltaError::UnsafePath(format!(
+            "{label} {} is not a real directory",
+            dir.display()
+        ))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(DeltaError::Io(e)),
+    }
 }
 
 fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {

@@ -5,6 +5,7 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
@@ -35,6 +36,10 @@ import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.GoalControlAction
 import si.goat.mobile.features.threads.PersistenceControlAction
 import si.goat.mobile.features.threads.ThreadControlOperationsClient
+import si.goat.mobile.features.threads.agents.SubagentEntry
+import si.goat.mobile.features.threads.agents.canStopAgentSheetEntry
+import si.goat.mobile.features.threads.agents.nativeStopTarget
+import si.goat.mobile.features.threads.agents.stopNativeAgent
 import si.goat.mobile.features.threads.resolveLiveThreadRuntime
 import si.goat.mobile.features.threads.resolveThreadControlOperationsClient
 import si.goat.mobile.navigation.GoatThreadRef
@@ -50,14 +55,18 @@ internal data class ThreadOperationsPending(
     val persistenceRunId: String? = null,
     /** Tasks an accepted Stop has not ended yet. */
     val stoppingTaskIds: Set<String> = emptySet(),
-)
+    /** Agents an accepted Stop has not ended yet. */
+    val stoppingAgentIds: Set<String> = emptySet(),
+) {
+    val isStoppingWork: Boolean get() = stoppingTaskIds.isNotEmpty() || stoppingAgentIds.isNotEmpty()
+}
 
 /**
  * Reads what the host says about one thread beyond its messages (goal, wait on the model, pauses, background
  * processes, tasks) and runs the commands that go with it.
  *
  * The card comes from the live card frames. The local card store fills it when the screen opens and again when the
- * thread's list row changes, because the frame flow keeps only the newest frame. The thread log is the last resort.
+ * thread's list row changes. The thread log is the last resort.
  */
 internal class ThreadOperationsController(
     private val coreClient: GoatCoreClient,
@@ -78,6 +87,11 @@ internal class ThreadOperationsController(
 
     private var persistenceTimeout: Job? = null
     private var stopTimeout: Job? = null
+    private var agentsTimeout: Job? = null
+    private val _asksToClearGoal = MutableStateFlow(false)
+
+    /** The person chose Clear, in the sheet or in the thread menu, and has not confirmed it. */
+    val asksToClearGoal: StateFlow<Boolean> = _asksToClearGoal.asStateFlow()
     private val acceptedFrames = AtomicLong()
 
     private val controls: ThreadControlOperationsClient? get() = resolveThreadControlOperationsClient(coreClient)
@@ -85,11 +99,22 @@ internal class ThreadOperationsController(
 
     /** Collects until the caller leaves the screen. */
     suspend fun run(): Unit = coroutineScope {
-        // Unconfined: the frame flow is conflated, so each frame is read on the thread that delivers it.
-        launch(Dispatchers.Unconfined) {
-            coreClient.workspace.map { resolveLiveThreadRuntime(coreClient) }.distinctUntilChanged().collectLatest { runtime ->
-                runtime?.frames?.lastRoutedHostFrame?.collect { frame -> if (frame != null) acceptFrame(runtime, frame) }
+        // Started here, before the stored card is read, so no card sent meanwhile is missed.
+        launch(start = CoroutineStart.UNDISPATCHED) {
+            var route: AutoCloseable? = null
+            try {
+                coreClient.workspace.map { resolveLiveThreadRuntime(coreClient) }.distinctUntilChanged().collect { runtime ->
+                    route?.close()
+                    // The session outlives this screen and reads the list's metadata all the time.
+                    scope.coroutineContext[Job]?.let { runtime?.frames?.cardsStore?.listVisibility?.doNotCount(it) }
+                    route = runtime?.let { live -> live.frames.cardRoutes.register(ref.threadId) { card -> acceptHostCard(live, card) } }
+                }
+            } finally {
+                route?.close()
             }
+        }
+        launch {
+            coreClient.workspace.map { resolveLiveThreadRuntime(coreClient) }.distinctUntilChanged().collectLatest { it?.let { live -> reportRefusedAnswers(live) } }
         }
         launch {
             if (!loadLocalCard()) loadLoggedCard()
@@ -116,9 +141,23 @@ internal class ThreadOperationsController(
         val cards = root.optJSONArray("cards")
         val candidates = if (cards == null) listOfNotNull(root.optJSONObject("card")) else (0 until cards.length()).mapNotNull(cards::optJSONObject)
         // Newest last. A host republishes a card at the same sequence when only its live fields change.
-        candidates.lastOrNull { isThisThread(runtime, it) }?.let {
-            acceptedFrames.incrementAndGet()
-            acceptCard(ThreadOperationalCard.parse(it))
+        candidates.lastOrNull { isThisThread(runtime, it) }?.let { acceptHostCard(runtime, it) }
+    }
+
+    private fun acceptHostCard(runtime: LiveGoatCoreClientRuntime, card: JSONObject) {
+        if (!isThisThread(runtime, card)) return
+        acceptedFrames.incrementAndGet()
+        acceptCard(ThreadOperationalCard.parse(card))
+    }
+
+    /** Says once that the computer did not take an answer saved for this thread, and loads what is still open. */
+    private suspend fun reportRefusedAnswers(runtime: LiveGoatCoreClientRuntime) {
+        val key = HostScopedThreadId.format(ref.environmentId, ref.threadId)
+        runtime.outboxSync.notices.refused.collect { refused ->
+            val mine = refused.filter { it.scopedThreadId == key && runtime.outboxSync.notices.claim(it) }
+            if (mine.isEmpty()) return@collect
+            onFeedback(mine.last().message)
+            runtime.outboxSync.loadThreadPage(key)
         }
     }
 
@@ -172,6 +211,8 @@ internal class ThreadOperationsController(
 
     private suspend fun loadLoggedCard() {
         val rpc = coreClient as? LiveViewHostRpc ?: return
+        ThreadSyncStore.awaitFirstPage(threadKey, coreClient)
+        if (_card.value != null) return
         val params = JSONObject().put("threadId", ref.threadId).put("before", MAX_SAFE_WIRE_INTEGER).put("limit", LOG_PAGE_LIMIT)
         val result = rpc.callThread("read_page", params, clientRequestId = null)
         val logged = (result as? CoreValueResult.Success)?.let { ThreadOperationalCard.parsePage(it.value) } ?: return
@@ -185,6 +226,7 @@ internal class ThreadOperationsController(
         }
         // Another list replaces this one, so its steps must not stay while the new ones load.
         if (_tasks.value?.itemId != itemId) _tasks.value = null
+        ThreadSyncStore.awaitFirstPage(threadKey, coreClient)
         val result = try {
             controls?.getTurnItem(threadKey, itemId, runId)
         } catch (cancelled: CancellationException) {
@@ -220,6 +262,10 @@ internal class ThreadOperationsController(
                 else CoreActionResult.Rejected(result.message, reason = result.errorCode)
         }
     }
+
+    fun askToClearGoal() { _asksToClearGoal.value = true }
+
+    fun keepGoal() { _asksToClearGoal.value = false }
 
     fun controlGoal(action: GoalControlAction) = launchAction(GOAL) { control { it.goalControl(threadKey, action) } }
 
@@ -257,11 +303,50 @@ internal class ThreadOperationsController(
         }
     }
 
+    /** This thread's own turn runs. A stop of its background work must not end that. */
+    private fun isOwnTurnRunning(): Boolean =
+        _card.value?.activeRunId != null || coreClient.observeThread(threadKey).value?.isStreaming == true
+
+    /** Stops [agents] one by one. The turn that started them goes on. */
+    fun stopAgents(agents: List<SubagentEntry>) {
+        val targets = agents.filter(::canStopAgentSheetEntry).filterNot { it.id in _pending.value.stoppingAgentIds }
+        if (targets.isEmpty()) return
+        val ids = targets.mapTo(HashSet()) { it.id }
+        _pending.update { it.copy(stoppingAgentIds = it.stoppingAgentIds + ids) }
+        agentsTimeout?.cancel()
+        agentsTimeout = scope.launch {
+            delay(stopRetryAfterMs)
+            _pending.update { it.copy(stoppingAgentIds = emptySet()) }
+        }
+        scope.launch {
+            val refused = targets.mapNotNull { agent ->
+                val problem = try {
+                    stopAgent(agent)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    ""
+                } ?: return@mapNotNull null
+                _pending.update { it.copy(stoppingAgentIds = it.stoppingAgentIds - agent.id) }
+                agent.label.trim().ifEmpty { agent.id } + if (problem.isBlank()) "" else " ($problem)"
+            }
+            if (refused.isNotEmpty()) onFeedback(ThreadOperationalCopy.couldNotStop(refused))
+        }
+    }
+
+    /** Why the agent keeps running, or null. */
+    private suspend fun stopAgent(agent: SubagentEntry): String? {
+        nativeStopTarget(agent)?.let { native -> return stopNativeAgent(coreClient, threadKey, native)?.let { it.message.orEmpty() } }
+        val child = agent.childThreadId?.takeIf(String::isNotBlank) ?: return ""
+        return actionResultError(coreClient.stopThreadRun(coreClient.threadKey(agent.childEnvironmentId?.ifBlank { null } ?: ref.environmentId, child)))
+    }
+
     /**
-     * Stops every running child, then the thread, whose own stop covers its processes. An idle thread's stop does not
-     * reach its children (RN backgroundStopThreadIds, web threadComposerBanners.ts).
+     * Stops the thread, whose own stop covers its processes, and every running child. An idle thread's stop does not
+     * reach its children (RN backgroundStopThreadIds, web threadComposerBanners.ts). A turn that began meanwhile is left alone, and so are the thread's commands without [endsCommands].
+     * The thread goes first: a child that ends wakes it, and a stop after that would end the new turn.
      */
-    fun stopBackgroundWork(tasks: List<ThreadBackgroundTask>) {
+    fun stopBackgroundWork(tasks: List<ThreadBackgroundTask>, endsCommands: Boolean = true) {
         if (tasks.isEmpty() || _pending.value.stoppingTaskIds.isNotEmpty() || STOP_BACKGROUND in _pending.value.inFlight) return
         val ids = tasks.mapTo(HashSet()) { it.id }
         _pending.update { it.copy(stoppingTaskIds = ids) }
@@ -271,8 +356,8 @@ internal class ThreadOperationsController(
             _pending.update { it.copy(stoppingTaskIds = emptySet()) }
         }
         launchAction(STOP_BACKGROUND, onRefused = { _pending.update { it.copy(stoppingTaskIds = emptySet()) } }) {
-            val targets = tasks.mapNotNull { task -> task.childThreadKey?.let { it to (task.label ?: it) } }.distinct() +
-                (threadKey to ThreadOperationalCopy.thisThread())
+            val targets = listOfNotNull((threadKey to ThreadOperationalCopy.thisThread()).takeIf { endsCommands && !isOwnTurnRunning() }) +
+                tasks.mapNotNull { task -> task.childThreadKey?.let { it to (task.label ?: it) } }.distinct()
             val refused = targets.mapNotNull { (key, name) ->
                 actionResultError(coreClient.stopThreadRun(key))?.let { reason -> "$name ($reason)" }
             }
@@ -293,8 +378,8 @@ internal class ThreadOperationsController(
                     call()
                 } catch (cancelled: CancellationException) {
                     throw cancelled
-                } catch (error: Throwable) {
-                    CoreActionResult.Rejected("Action could not be completed (${error::class.simpleName ?: "ActionError"}).")
+                } catch (_: Throwable) {
+                    CoreActionResult.Rejected("Action could not be completed.")
                 }
                 if (result != CoreActionResult.Accepted) {
                     if (result !is CoreActionResult.QueuedOffline) onRefused()

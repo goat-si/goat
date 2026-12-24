@@ -256,3 +256,30 @@ it("holds a folded running thread's routine frame and takes it when its group op
   expect(shown.child?.status).toBe("needs_you");
   act(() => root.unmount());
 });
+
+it("follows a new client with a store of its own and lets go of the old one", () => {
+  const clientWith = (title: string) => {
+    const card = blankCard("t", "user", title, "2026-01-01", { botId: null, parent: null, model: "m", cwd: "/w" });
+    const listeners = new Set<() => void>();
+    const snapshot = { state: { cards: { t: card } } };
+    return { listeners, client: { getSnapshot: () => snapshot, subscribe: (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn); } } as unknown as HostClient };
+  };
+  const first = clientWith("first host");
+  const second = clientWith("second host");
+  const flushes = new Set<() => void>();
+  function Parent({ client }: { client: HostClient }) {
+    const result = useSidebarCards(client, ["a"]);
+    flushes.add(result.flush);
+    return createElement("span", null, result.cards.t?.title);
+  }
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  act(() => root.render(createElement(Parent, { client: first.client })));
+  act(() => root.render(createElement(Parent, { client: first.client })));
+  expect(flushes.size).toBe(1);
+  act(() => root.render(createElement(Parent, { client: second.client })));
+  expect(container.textContent).toBe("second host");
+  expect([first.listeners.size, second.listeners.size, flushes.size]).toEqual([0, 1, 2]);
+  act(() => root.unmount());
+  expect(second.listeners.size).toBe(0);
+});

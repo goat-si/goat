@@ -1,6 +1,12 @@
 use super::*;
 
 impl AcpFlavor for Antigravity {
+    fn remove_session(
+        &self,
+        removal: &goat2_engine_api::SessionRemoval,
+    ) -> Result<goat2_engine_api::SessionRemoved, EngineError> {
+        super::super::antigravity_removal::remove(&self.profile_key(), removal)
+    }
     fn driver(&self) -> &str {
         "antigravity"
     }
@@ -44,11 +50,25 @@ impl AcpFlavor for Antigravity {
     /// v1 drops a runtime's session state with the runtime (AntigravityAdapterV2.ts:168-172): the
     /// factory-shared flavor forgets the session's repairs when its process ends (round 7 part 5a.2).
     fn release_runtime(&self, session_id: &str) {
-        self.sessions
-            .0
-            .lock()
-            .expect("antigravity sessions")
-            .remove(session_id);
+        self.locked_sessions().remove(session_id);
+    }
+    /// The program cannot delete a session, so a mark beside its conversations hands this one to the
+    /// storage cleanup. A mark that cannot be written only leaves the session to the slower check.
+    fn session_was_one_off(&self, session_id: &str) {
+        let is_id = session_id.len() == 36
+            && session_id
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || b == b'-');
+        let Some(launch) = self.launch.as_ref().filter(|_| is_id) else {
+            return;
+        };
+        let marks = launch
+            .profile
+            .acp_directory
+            .join(goat2_engine_api::ONE_OFF_SESSIONS_DIR);
+        // Only beside a profile that exists: create_dir, not create_dir_all.
+        let _ = std::fs::create_dir(&marks);
+        let _ = std::fs::write(marks.join(session_id), b"");
     }
     /// A second account's profile lives in the instance's private home (v1 keeps one profile per
     /// instance, `instance_directories`; GOAT 2's host owns the folder): the same runtime, the

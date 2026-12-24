@@ -35,6 +35,7 @@ pub use self::guides::{
     ARTIFACTS_SKILL_MD, CODE_MODE_SKILL_MD, GOAT_DISCIPLINE_SKILL, SCREEN_CODE_SKILL_MD,
     browser_skill_md, goat_docs_skill,
 };
+pub use crate::skills::cloud_agents::{CLOUD_AGENTS_SKILL_MD, CLOUD_AGENTS_SKILL_SLUG};
 pub use crate::skills::genui::{
     GENUI_SKILL_MD, GENUI_SKILL_SLUG, genui_skill_md, materialize_genui_skill,
 };
@@ -130,11 +131,18 @@ pub const BUILT_IN_SKILL_REGISTRY: &[BuiltInSkillEntry] = &[
 /// Registered across `canonical_built_in_skill_name`, `is_registered_built_in_skill_name`,
 /// `built_in_skill_names_for_display`, `list_unified`, `skill.list`, `skill.set_enabled`, and
 /// turn resolution (`read_for_turn_with_policy`).
-pub const EXTRA_NAMED_BUILT_IN_SKILLS: &[(&str, &str, &str)] = &[(
-    GENUI_SKILL_SLUG,
-    "GenUI Cards",
-    "Built in. On a turn whose message names $genui, agents get GOAT's zero-egress interactive GenUI card authoring guide. Off keeps it out of turns.",
-)];
+pub const EXTRA_NAMED_BUILT_IN_SKILLS: &[(&str, &str, &str)] = &[
+    (
+        GENUI_SKILL_SLUG,
+        "GenUI Cards",
+        "Built in. On a turn whose message names $genui, agents get GOAT's zero-egress interactive GenUI card authoring guide. Off keeps it out of turns.",
+    ),
+    (
+        CLOUD_AGENTS_SKILL_SLUG,
+        "Cloud Agents",
+        "Built in. On a turn whose message names $cloud-agents, agents get GOAT's guide to Devin and Grok cloud sessions and their costs. Off keeps it out of turns.",
+    ),
+];
 
 /// True when `name` matches an entry in [EXTRA_NAMED_BUILT_IN_SKILLS] (exact match).
 pub fn is_extra_named_built_in_skill(name: &str) -> bool {
@@ -482,7 +490,7 @@ pub fn named_built_in_skill_body(
 }
 
 /// Returns the rendered body for any on-demand named built-in skill by kebab-case slug
-/// (`goat-discipline`, `goat-docs`, `phone-use`, `genui`).
+/// (`goat-discipline`, `goat-docs`, `phone-use`, `genui`, `cloud-agents`).
 pub fn named_built_in_skill_body_by_name(
     name: &str,
     listed: impl Fn(&str) -> bool,
@@ -492,6 +500,9 @@ pub fn named_built_in_skill_body_by_name(
     }
     if name == GENUI_SKILL_SLUG {
         return Some(genui_skill_md());
+    }
+    if name == CLOUD_AGENTS_SKILL_SLUG {
+        return Some(CLOUD_AGENTS_SKILL_MD.to_owned());
     }
     let skill = parse_built_in_skill(name)?;
     if !is_named_built_in_skill(skill) {
@@ -831,6 +842,10 @@ pub fn materialize_capability_delta_in_scope(
         sections.join("\n\n")
     ))
 }
+
+#[cfg(test)]
+#[path = "builtin/phone_contract_tests.rs"]
+mod phone_contract_tests;
 
 #[cfg(test)]
 mod skill_claim_tests;

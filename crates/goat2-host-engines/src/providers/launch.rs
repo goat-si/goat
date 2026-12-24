@@ -13,7 +13,10 @@ impl Providers {
     /// endpoint to check ([Providers::check_route]).
     pub fn set_route(&self, instance: &str, route: Option<&str>) -> bool {
         let checkable = {
-            let mut table = self.routes.lock().expect("routes");
+            let mut table = self
+                .routes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             table.set(instance, route, &crate::util::now_rfc3339());
             table.targets().iter().any(|(id, _, _)| id == instance)
         };
@@ -26,18 +29,16 @@ impl Providers {
         let target = self
             .routes
             .lock()
-            .expect("routes")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .targets()
             .into_iter()
             .find(|(id, _, _)| id == instance);
         if let Some((_, host, port)) = target {
             let result = routes::check(&host, port, routes::ROUTE_CHECK_TIMEOUT).await;
-            self.routes.lock().expect("routes").record(
-                instance,
-                &(host, port),
-                result,
-                &crate::util::now_rfc3339(),
-            );
+            self.routes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .record(instance, &(host, port), result, &crate::util::now_rfc3339());
         }
         self.publish_routes();
     }
@@ -45,7 +46,11 @@ impl Providers {
     /// Check every known route again (the host does this every minute: a proxy that comes back
     /// after the host started shows as reachable without a provider refresh).
     pub async fn check_routes(&self) {
-        let targets = self.routes.lock().expect("routes").targets();
+        let targets = self
+            .routes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .targets();
         let results = futures_util::future::join_all(targets.into_iter().map(
             |(id, host, port)| async move {
                 let result = routes::check(&host, port, routes::ROUTE_CHECK_TIMEOUT).await;
@@ -55,7 +60,10 @@ impl Providers {
         .await;
         {
             let now = crate::util::now_rfc3339();
-            let mut table = self.routes.lock().expect("routes");
+            let mut table = self
+                .routes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             for (id, checked, result) in results {
                 table.record(&id, &checked, result, &now);
             }
@@ -66,7 +74,10 @@ impl Providers {
     /// Route health for host status: listed, turned-on instances only, by instance id.
     pub fn routes(&self) -> Vec<goat2_contracts::ProviderRouteHealth> {
         let on: std::collections::HashSet<String> = {
-            let state = self.state.lock().expect("providers");
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             state
                 .instances
                 .iter()
@@ -75,7 +86,10 @@ impl Providers {
                 .collect()
         };
         let health = {
-            let mut table = self.routes.lock().expect("routes");
+            let mut table = self
+                .routes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             table.retain(&|id| on.contains(id));
             table.health()
         };
@@ -89,7 +103,11 @@ impl Providers {
     }
 
     pub(super) fn publish_routes(&self) {
-        let version = self.routes.lock().expect("routes").version();
+        let version = self
+            .routes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .version();
         self.routes_version.send_if_modified(|current| {
             let changed = *current != version;
             *current = version;
@@ -110,6 +128,37 @@ impl Providers {
         {
             state.auth.remove(&instance.instance_id);
         }
+    }
+
+    /// The factory a thread's engine starts with (the factory registry: provider instance ->
+    /// its driver) and the instance it runs as, or why it cannot start (v1 refuses a provider
+    /// that is off or unknown).
+    pub fn factory_for_start(
+        &self,
+        instance_id: &str,
+    ) -> Result<(Arc<dyn EngineFactory>, ProviderTarget, String), String> {
+        let instance = {
+            let state = self.state.lock().expect("providers");
+            state
+                .instances
+                .iter()
+                .find(|i| i.instance_id == instance_id && valid_instance_id(&i.instance_id))
+                .cloned()
+        };
+        let Some(instance) = instance else {
+            return Err(format!("provider {instance_id} is not set up in this host"));
+        };
+        if !instance.enabled {
+            return Err(format!("provider {instance_id} is turned off in settings"));
+        }
+        if let Err(violation) = self.check_instance_allowed(&instance) {
+            return Err(violation.message);
+        }
+        let factory = self
+            .factory_of(&instance)
+            .ok_or_else(|| format!("this host has no {} driver", instance.driver))?;
+        // Folder work outside the providers lock.
+        Ok((factory, self.target_of(&instance)?, instance.driver))
     }
 
     /// The instance as a driver runs it. A non-default instance gets its private home,
@@ -178,7 +227,10 @@ impl Providers {
         // halfway is never used. Secret config entries (`__config__:<key>`) are explicitly
         // excluded from child-process environment variables.
         let (mut env, server_password): (BTreeMap<String, String>, Option<String>) = {
-            let state = self.state.lock().expect("providers");
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let values = state.secrets.get(&instance.instance_id);
             let env = instance
                 .environment
@@ -217,6 +269,17 @@ impl Providers {
         } else {
             None
         };
+        if instance.own_data_home
+            && let Some(home) = &home
+        {
+            let data = home.join("data");
+            prepare_home(home, &data)
+                .map_err(|_| "Could not prepare this account's data folder.".to_owned())?;
+            env.insert(
+                cloud_accounts::DEVIN_DATA_HOME.to_owned(),
+                data.to_string_lossy().into_owned(),
+            );
+        }
         let binary = path_of(settings::BINARY_PATH);
         let args = instance
             .config
@@ -240,7 +303,10 @@ impl Providers {
     /// launch-arg folding).
     pub fn instance_launch_args_is_plan_mode(&self, instance_id: &ProviderInstanceId) -> bool {
         let raw = {
-            let state = self.state.lock().expect("providers");
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             state
                 .instances
                 .iter()
@@ -271,7 +337,10 @@ impl Providers {
         id: &ProviderInstanceId,
         enabled: bool,
     ) -> goat2_contracts::ProviderPlanMode {
-        let state = self.state.lock().expect("providers");
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let support = state
             .instances
             .iter()
@@ -307,7 +376,10 @@ impl Providers {
         let mut started_generation = None;
         loop {
             let row_generation = {
-                let state = self.state.lock().expect("providers");
+                let state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let Some(instance) = state
                     .instances
                     .iter()

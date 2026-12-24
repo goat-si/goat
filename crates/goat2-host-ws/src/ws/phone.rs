@@ -41,6 +41,8 @@ use crate::speech::{SPEECH_WS_PATH, SpeechService, SpeechSessionConfig};
 use crate::ws::peer::{PeerIo, peer_io};
 use crate::ws::{InboxWires, Tx, WsOptions, connection, error, phone_app, send};
 
+#[path = "phone_android_bridge.rs"]
+mod android_bridge;
 #[path = "phone_denial.rs"]
 mod denial;
 pub(super) use denial::{deny_frame, deny_raw_frame};
@@ -493,6 +495,7 @@ pub fn phone_router_with_services_and_mode(
     });
     let connectors_phone_routes = host_data_dir.clone().map(|dir| {
         crate::connectors_http::phone_router_with_bound_port(host.clone(), dir, host_bound_port)
+            .merge(crate::google_disconnect_http::phone_router(host.clone()))
             .route_layer(axum::middleware::from_fn_with_state(
                 auth.clone(),
                 require_owner_phone_account_access,
@@ -544,6 +547,7 @@ pub fn phone_router_with_services_and_mode(
     };
     let device_preview_routes =
         device_preview::router(host.clone(), auth.clone(), host_data_dir, host_bound_port);
+    let android_bridge_routes = android_bridge::router(auth.clone(), services.devices.clone());
     let app = PhoneApp {
         host,
         phones,
@@ -640,7 +644,8 @@ pub fn phone_router_with_services_and_mode(
         .route(PHONE_WS_PATH, axum::routing::get(upgrade))
         .with_state(app)
         .merge(speech_routes)
-        .merge(device_preview_routes);
+        .merge(device_preview_routes)
+        .merge(android_bridge_routes);
     if let Some(media_gen_read) = media_gen_read_routes {
         router = router.merge(media_gen_read);
     }
@@ -938,8 +943,16 @@ pub(super) struct PhoneSession {
     temp_web_rev: watch::Receiver<u64>,
     gate: watch::Receiver<bool>,
     mobile_live_view: MobileLiveView,
+    seal_target: Option<SealTarget>,
     _guard: Option<PhoneConnectionGuard>,
     _temp_guard: Option<TemporaryWebSessionGuard>,
+}
+
+/// What a sealed push of this host is addressed with: the relay account and the environment id the phone was told.
+#[derive(Clone)]
+pub(super) struct SealTarget {
+    pub(super) account_id: String,
+    pub(super) environment_id: String,
 }
 
 /// The client is still admitted and its Pen service session is still up.
@@ -957,6 +970,17 @@ impl PhoneSession {
     /// temporary web guest sessions are excluded so they never pin the host awake.
     pub(super) fn allows_keep_awake_lease(&self) -> bool {
         !self.client.is_temporary_web()
+    }
+
+    /// The listed phone behind this session and where its sealed pushes go; None for a verified browser, a temporary
+    /// web session and a host without a push relay.
+    pub(super) fn seal_phone(&self) -> Option<(ServiceClient, SealTarget)> {
+        match self.client.as_ref() {
+            PhoneDeliveryClient::Client(c) if !c.account_verified => {
+                Some((c.clone(), self.seal_target.clone()?))
+            }
+            _ => None,
+        }
     }
 
     /// Whether this pairing may get a host-wide phone alert (thread, bot and request ids) now, checked by the alert
@@ -1016,6 +1040,13 @@ impl PhoneSession {
                     return !c.account_verified
                         && roster::hub_relay_admitted(frame, trust_level, &scopes);
                 }
+                if matches!(
+                    frame,
+                    ClientFrame::MachineCheck { .. } | ClientFrame::SecretProviders { .. }
+                ) && c.account_verified
+                {
+                    return false;
+                }
                 if !self.mobile_live_view.admits(frame) {
                     return false;
                 }
@@ -1064,6 +1095,29 @@ impl PhoneSession {
     /// session end can never execute.
     pub(super) fn is_still_active(&self) -> bool {
         still_active(&self.gate, &self.phones, &self.temp_web, &self.client)
+    }
+
+    /// This session as the sender of a sealed secret frame. A temporary web session has no device key.
+    pub(super) fn sealed_sender(&self) -> crate::api::SealedSender {
+        match self.client.as_ref() {
+            PhoneDeliveryClient::Client(c) => crate::api::SealedSender::Phone {
+                id: c.id.clone(),
+                noise_pub: c.noise_pub.clone(),
+            },
+            PhoneDeliveryClient::TemporaryWeb(_) => crate::api::SealedSender::WebSession,
+        }
+    }
+
+    /// This session as the sender of a plain secret answer. None for a browser: it is in no list, so nobody can remove it.
+    pub(super) fn plain_sender(
+        &self,
+    ) -> Option<goat2_host_mesh::secret_intake::plain::PlainSender> {
+        match self.client.as_ref() {
+            PhoneDeliveryClient::Client(c) if !c.account_verified => Some(
+                goat2_host_mesh::secret_intake::plain::PlainSender::Phone(c.id.clone()),
+            ),
+            _ => None,
+        }
     }
 
     /// The same check as [Self::is_still_active], readable by the command while it runs.
@@ -1238,6 +1292,14 @@ async fn phone_connection(
         let _ = tokio::time::timeout(Duration::from_secs(1), socket.close()).await;
         return;
     };
+    let push = if client.is_temporary_web() {
+        None
+    } else {
+        app.services
+            .push_target
+            .as_ref()
+            .and_then(|target| target())
+    };
     let mut session = PhoneSession {
         client: client.clone(),
         phones: app.phones.clone(),
@@ -1246,18 +1308,15 @@ async fn phone_connection(
         temp_web_rev,
         gate,
         mobile_live_view: app.mobile_live_view,
+        seal_target: push.as_ref().map(|target| SealTarget {
+            account_id: target.account_id.clone(),
+            environment_id: environment_id.clone(),
+        }),
         _guard: guard,
         _temp_guard: temp_guard,
     };
     let hello = HostFrame::PhoneHello {
-        push: if client.is_temporary_web() {
-            None
-        } else {
-            app.services
-                .push_target
-                .as_ref()
-                .and_then(|target| target())
-        },
+        push,
         hello: {
             let mut hello = if client.is_temporary_web() {
                 phone_mesh_hello()
@@ -1286,6 +1345,14 @@ async fn phone_connection(
                 if app.options.phone_alerts.is_some() {
                     h.capabilities
                         .push(goat2_contracts::PHONE_ALERTS_CAPABILITY.to_owned());
+                }
+                // Only a listed phone can ask for a key (push_seal.rs).
+                let seals = app.options.phone_alerts.as_ref();
+                if session.seal_phone().is_some()
+                    && seals.is_some_and(|hub| hub.seal_store().is_some())
+                {
+                    h.capabilities
+                        .push(goat2_contracts::PUSH_SEAL_CAPABILITY.to_owned());
                 }
                 h
             };
@@ -1326,10 +1393,12 @@ async fn phone_connection(
         let _ = tokio::time::timeout(Duration::from_secs(1), socket.close()).await;
         return;
     }
+    let sender = session.sealed_sender();
     Box::pin(connection(
         socket,
         phone_app(app.host, app.options, app.inbox_wires),
         Some(session),
+        sender,
     ))
     .await;
 }

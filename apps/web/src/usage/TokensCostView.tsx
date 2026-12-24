@@ -175,7 +175,7 @@ function TopThreadRow({
       <ProviderInstanceIcon
         driverKind={asV1DriverKind(row.driver)}
         displayName={row.providerLabel}
-        indicatorBackground="var(--background)"
+        indicatorBackground="var(--surface-card)"
         className="size-5 shrink-0"
         iconClassName="size-3.5 text-foreground/80"
       />
@@ -440,7 +440,7 @@ export function TokensCostView({
         <>
           <section
             aria-label={t("usage.tokens.overview")}
-            className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,20rem)_minmax(0,1fr)] xl:grid-cols-[minmax(0,22rem)_minmax(0,1fr)] lg:items-start"
+            className="grid grid-cols-1 gap-6 rounded-(--radius-card) bg-(--surface-card) p-4 lg:grid-cols-[minmax(0,20rem)_minmax(0,1fr)] xl:grid-cols-[minmax(0,22rem)_minmax(0,1fr)] lg:items-start"
           >
             <div className="flex min-w-0 flex-col gap-4">
               <div className="flex flex-col gap-1">
@@ -511,7 +511,7 @@ export function TokensCostView({
               className="flex flex-col gap-2"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-sm font-medium text-foreground">{chartHeading}</h2>
+                <h2 className="px-1 text-xs font-medium text-muted-foreground">{chartHeading}</h2>
                 {onChartViewChange ? (
                   <ToggleGroup
                     aria-label={t("usage.chart.viewAria")}
@@ -549,7 +549,7 @@ export function TokensCostView({
 
           <section
             aria-label={t("usage.tokens.totals")}
-            className="grid grid-cols-2 gap-4 border-y border-border/60 py-4 sm:grid-cols-5"
+            className="grid grid-cols-2 gap-4 rounded-(--radius-card) bg-(--surface-card) p-4 sm:grid-cols-5"
           >
             <TotalMetricCell
               label={t("usage.tokens.processed")}
@@ -589,8 +589,8 @@ export function TokensCostView({
 
           {breakdown.models.length > 0 ? (
             <section aria-label={t("usage.tokens.modelAria")} className="flex flex-col gap-2.5">
-              <h2 className="text-sm font-medium text-foreground">{t("usage.tokens.byModel")}</h2>
-              <div className="overflow-x-auto">
+              <h2 className="px-1 text-xs font-medium text-muted-foreground">{t("usage.tokens.byModel")}</h2>
+              <div className="overflow-x-auto rounded-(--radius-card) bg-(--surface-card) px-4 py-1.5">
                 <table className="w-full border-collapse text-xs">
                   <thead>
                     <tr className="border-b border-border/60 text-left text-muted-foreground">
@@ -679,7 +679,7 @@ export function TokensCostView({
               className="flex flex-col gap-2"
             >
               <div className="flex items-baseline justify-between gap-2">
-                <h2 className="text-sm font-medium text-foreground">
+                <h2 className="px-1 text-xs font-medium text-muted-foreground">
                   {ledger ? t("usage.tokens.topSessions") : t("usage.tokens.topThreads")}
                 </h2>
                 {breakdown.topThreads.length > DEFAULT_VISIBLE_THREADS ? (
@@ -696,7 +696,7 @@ export function TokensCostView({
               </div>
               <ul
                 aria-label={ledger ? t("usage.tokens.topSessionsAria") : t("usage.tokens.topThreadsAria")}
-                className="-mx-2.5 flex flex-col gap-0.5"
+                className="flex flex-col gap-0.5 rounded-(--radius-card) bg-(--surface-card) p-1.5"
               >
                 {visibleThreads.map((row) => (
                   <TopThreadRow key={row.threadId} row={row} onOpen={onOpenThread} />

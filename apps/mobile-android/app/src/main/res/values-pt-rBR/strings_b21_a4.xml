@@ -35,7 +35,6 @@
     <string name="settings_cua_status_unavailable">Indisponível</string>
     <string name="settings_cua_status_unknown">Não verificado</string>
     <!-- About -->
-    <string name="settings_about_beta_builds">Ver versões beta</string>
     <!-- Project overview > details -->
     <string name="settings_project_loading">Carregando os detalhes do projeto…</string>
     <string name="settings_project_unavailable">Não foi possível carregar os detalhes do projeto de %1$s.</string>

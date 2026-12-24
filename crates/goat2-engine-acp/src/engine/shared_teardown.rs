@@ -1,5 +1,7 @@
 //! Process failure, stop, force-stop and exit.
 
+use std::sync::PoisonError;
+
 use super::*;
 
 impl Shared {
@@ -82,7 +84,12 @@ impl Shared {
         if let Some(bridge) = self.mcp_over_acp.get() {
             bridge.dispose().await;
         }
-        if let Some(tx) = self.shutdown_tx.lock().expect("shutdown").take() {
+        if let Some(tx) = self
+            .shutdown_tx
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
             let _ = tx.send(());
         }
         // v1 adapter.ts:380-382: the session's end ends its client terminals.
@@ -92,14 +99,20 @@ impl Shared {
         if let Some(mut child) = child {
             let summary = child.shutdown().await;
             if let Some(status) = summary.status {
-                let mut exit = self.last_exit.lock().expect("exit");
+                let mut exit = self
+                    .last_exit
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
                 if exit.is_none() {
                     *exit = Some(status.to_string());
                 }
             }
             let tail = child.stderr_tail();
             if !tail.is_empty() {
-                let mut stderr = self.last_stderr.lock().expect("stderr");
+                let mut stderr = self
+                    .last_stderr
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
                 if stderr.is_empty() {
                     *stderr = tail;
                 }
@@ -133,7 +146,12 @@ impl Shared {
         if let Some(bridge) = self.mcp_over_acp.get() {
             bridge.dispose().await;
         }
-        if let Some(tx) = self.shutdown_tx.lock().expect("shutdown").take() {
+        if let Some(tx) = self
+            .shutdown_tx
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
             let _ = tx.send(());
         }
         if let Some(terminals) = &self.terminals {
@@ -144,7 +162,10 @@ impl Shared {
                 .terminate_group_within(Duration::from_millis(300))
                 .await;
             if let Some(status) = summary.status {
-                let mut exit = self.last_exit.lock().expect("exit");
+                let mut exit = self
+                    .last_exit
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
                 if exit.is_none() {
                     *exit = Some(status.to_string());
                 }
@@ -160,7 +181,14 @@ impl Shared {
     }
 
     fn on_exit_inner(&self, reason: String, allow_idle_reclaim_marker: bool) {
-        let _gate = self.wake_gate.lock().expect("wake gate");
+        // The gate holds no data, only the order of updates and the exit: an update that panicked
+        // under it must not keep the host from hearing that the agent ended. Such an update was cut
+        // short, so this end is never recorded as a clean idle reclaim.
+        let _gate = self
+            .wake_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let allow_idle_reclaim_marker = allow_idle_reclaim_marker && !self.wake_gate.is_poisoned();
         if self.exited.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -243,5 +271,70 @@ impl Shared {
             self.flavor.release_runtime(session);
         }
         emit(self, EngineEvent::Exited { reason });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_support::{active_turn, test_shared};
+    use super::*;
+
+    /// An update that panicked under the wake gate: the exit still fails the open turn and
+    /// reports Exited once, and is not recorded as a clean idle reclaim.
+    #[tokio::test]
+    async fn an_exit_after_a_panicked_update_still_reaches_the_host() {
+        let (shared, mut events) = test_shared();
+        shared.state.lock().unwrap().turn = Some(active_turn(1, "hi"));
+        let updating = Arc::clone(&shared);
+        std::thread::spawn(move || {
+            let _gate = updating.wake_gate.lock().unwrap();
+            panic!("update failed");
+        })
+        .join()
+        .unwrap_err();
+
+        shared.on_exit_inner("gone".into(), true);
+        shared.on_exit_inner("again".into(), true);
+
+        let mut finished = 0;
+        let mut exited = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            match event {
+                EngineEvent::TurnFinished { turn_id, outcome } => {
+                    assert_eq!(turn_id, "turn-1");
+                    assert!(matches!(outcome, TurnOutcome::Failed { .. }));
+                    finished += 1;
+                }
+                EngineEvent::Exited { reason } => exited.push(reason),
+                _ => {}
+            }
+        }
+        assert_eq!(finished, 1);
+        assert_eq!(exited, ["gone"]);
+    }
+
+    /// The same panicked update on an idle session: a planned reclaim leaves no marker, while an
+    /// undisturbed one does.
+    #[tokio::test]
+    async fn a_panicked_update_leaves_no_idle_reclaim_marker() {
+        for panicked in [false, true] {
+            let (shared, _events) = test_shared();
+            if panicked {
+                let updating = Arc::clone(&shared);
+                std::thread::spawn(move || {
+                    let _gate = updating.wake_gate.lock().unwrap();
+                    panic!("update failed");
+                })
+                .join()
+                .unwrap_err();
+            }
+            shared.on_exit_inner("idle".into(), true);
+            assert_eq!(
+                shared
+                    .idle_reclaimed
+                    .take(&shared.provider_instance_key, "sess-1"),
+                !panicked
+            );
+        }
     }
 }

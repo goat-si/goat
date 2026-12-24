@@ -37,6 +37,29 @@ internal object UsageFleetHydrator {
     }
 
     /**
+     * What a load answered, with the parts the workspace follows live put on top: which machines are connected, and no
+     * threads of theirs, which the workspace lists itself.
+     */
+    fun withLiveWorkspace(fleet: UsageFleetOverview?, workspace: WorkspaceSnapshot): UsageFleetOverview? {
+        val online = workspace.hosts.associate { it.id to it.isOnline }
+        return fleet?.copy(
+            machines = fleet.machines.map { machine ->
+                val connected = online[machine.id] ?: machine.environmentId?.let(online::get) ?: return@map machine
+                machine.copy(answering = connected, threads = emptyList())
+            },
+        )
+    }
+
+    fun withLiveWorkspace(base: UsageSnapshotData, workspace: WorkspaceSnapshot): UsageSnapshotData {
+        val online = workspace.hosts.associate { it.id to it.isOnline }
+        return base.copy(
+            environments = base.environments.map { it.copy(connected = online[it.environmentId] ?: it.connected) },
+            peers = base.peers.map { it.copy(online = online[it.nodeId] ?: it.online) },
+            fleetOverview = withLiveWorkspace(base.fleetOverview, workspace) ?: base.fleetOverview,
+        )
+    }
+
+    /**
      * Hydrates a live [UsageSnapshotData] with real multi-host [UsageFleetOverview] and
      * [UsagePeerMachine] data from `loadFleetUsageSnapshot()`, [workspace], and [catalog].
      *
@@ -130,9 +153,12 @@ internal object UsageFleetHydrator {
                         environmentId = envId,
                         title = t.title.ifBlank { t.id },
                         state = if (t.needsAttention) UsageFleetThreadState.ATTENTION else UsageFleetThreadState.RUNNING,
-                        agentLabel = t.projectName.ifBlank { fallbackLabel },
+                        agentLabel = fleetAgentName(t, workspace) ?: t.projectName.ifBlank { fallbackLabel },
                     )
                 }
+
+        fun notLoadedOn(envId: String, listed: List<UsageFleetThread>): Int =
+            ((hostsById[envId]?.activeThreadCount ?: 0) - listed.count { it.state == UsageFleetThreadState.RUNNING }).coerceAtLeast(0)
 
         fun canonicalMachineKey(machine: UsageFleetMachine): String =
             canonicalKeyByAlias[machine.id]
@@ -148,6 +174,8 @@ internal object UsageFleetHydrator {
                 return
             }
             val mergedThreads = when {
+                // The workspace is live, and a loaded overview is as old as its load.
+                !preferCandidate && candidate.threads.isNotEmpty() -> candidate.threads
                 preferCandidate && candidate.threads.isNotEmpty() -> candidate.threads
                 existing.threads.isNotEmpty() -> existing.threads
                 else -> candidate.threads
@@ -163,6 +191,7 @@ internal object UsageFleetHydrator {
             } else {
                 existing.copy(
                     threads = mergedThreads,
+                    notLoadedCount = maxOf(existing.notLoadedCount, candidate.notLoadedCount),
                     connectionLabel = existing.connectionLabel.ifBlank { candidate.connectionLabel },
                     subtitle = existing.subtitle ?: candidate.subtitle,
                 )
@@ -185,6 +214,7 @@ internal object UsageFleetHydrator {
                     answering = env.connected || (host?.isOnline == true),
                     connectionLabel = host?.routeKind?.label ?: if (env.connected) "Connected" else "Offline",
                     threads = envThreads,
+                    notLoadedCount = notLoadedOn(env.environmentId, envThreads),
                 ),
                 preferCandidate = false,
             )
@@ -199,13 +229,14 @@ internal object UsageFleetHydrator {
                     answering = peer.online,
                     connectionLabel = if (peer.online) "Relay" else "Offline",
                     threads = peerThreads,
+                    notLoadedCount = notLoadedOn(peer.nodeId, peerThreads),
                 ),
                 preferCandidate = false,
             )
         }
 
         val mergedFleet = UsageFleetOverview(
-            machines = machinesById.values.toList(),
+            machines = machinesById.values.map { it.withoutStaleWork() },
             cloudRuns = base.fleetOverview.cloudRuns.ifEmpty { applicableFleet?.cloudRuns.orEmpty() },
             hubNotices = base.fleetOverview.hubNotices.ifEmpty { applicableFleet?.hubNotices.orEmpty() },
             sshLaunchCount = maxOf(base.fleetOverview.sshLaunchCount, applicableFleet?.sshLaunchCount ?: 0),

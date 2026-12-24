@@ -84,8 +84,8 @@ final class ReviewGitPRVisualParityTests: XCTestCase {
             "ThreadReviewScreen must use RN's point.topleft.down.curvedto.point.bottomright.up symbol"
         )
         XCTAssertTrue(source.contains("point.topleft.down.curvedto.point.bottomright.up"))
-        XCTAssertTrue(source.contains("Section(\"Git controls\")"))
-        XCTAssertTrue(source.contains("Section(\"Select diff\")"))
+        XCTAssertTrue(source.contains("Section(GoatL10n.sourceText(\"Git controls\"))"))
+        XCTAssertTrue(source.contains("Section(GoatL10n.sourceText(\"Select diff\"))"))
         XCTAssertTrue(source.contains("ToolbarItemGroup(placement: trailingToolbarPlacement)"))
     }
 
@@ -101,7 +101,8 @@ final class ReviewGitPRVisualParityTests: XCTestCase {
             "GitOverviewSheetView must match RN GitOverview--sheet-default without internal row hairlines"
         )
         XCTAssertTrue(source.contains("RoundedRectangle(cornerRadius: 24, style: .continuous)"))
-        XCTAssertTrue(source.contains("Text(\"Worktree\")"))
+        XCTAssertTrue(source.contains("Text(GitL10n.worktree(locale: effectiveLocale))"))
+        XCTAssertEqual(GitL10n.worktree(locale: Locale(identifier: "en")), "Worktree")
         XCTAssertTrue(source.contains("struct GitSheetActionButton"))
     }
 

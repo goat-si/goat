@@ -1,15 +1,13 @@
 import { useId, useState, type CSSProperties } from "react";
+import { useHostSettingsFeed } from "../hostSettingsFeed.ts";
 import { useWebLocale, useWebT } from "../i18n/index.ts";
 import { FAINT, INK, MUTED, text } from "../providers/ui.tsx";
 import {
   CARD_STYLE,
-  disabledStyle,
   INPUT_STYLE,
   PAGE_SHELL,
   PRIMARY_BUTTON,
   SECONDARY_BUTTON,
-  SEGMENT_TRACK,
-  segmentButtonStyle,
   SUBTLE_BOX_STYLE,
 } from "./projects/styles.tsx";
 import { getRoutinesCopy } from "./routines/copy.ts";
@@ -21,6 +19,7 @@ import {
   RoutinesGlobalSettingsMain,
   type RoutinesGlobalSettingsMainProps,
 } from "./routines/RoutinesGlobalSettingsMain.tsx";
+import { PublicWebhookBaseContext } from "./routines/publicWebhookBase.ts";
 import { RoutineRowCard } from "./routines/RoutineRowCard.tsx";
 import { TeamRoutinesPanel } from "./routines/TeamRoutinesPanel.tsx";
 import { getRoutineStarterTemplates } from "./routines/starterTemplates.ts";
@@ -176,6 +175,7 @@ function RoutinesSettingsView({
   const webT = useWebT();
   const copy = getRoutinesCopy(locale);
   const searchId = useId();
+  const publicWebhookBase = useHostSettingsFeed({ localOnly: true }).liveSettings?.publicWebhookBaseUrl ?? null;
   const [defaultsOpen, setDefaultsOpen] = useState(false);
   const [surfaceTab, setSurfaceTab] = useState<"routines" | "team">("routines");
 
@@ -294,7 +294,7 @@ function RoutinesSettingsView({
                 role="tablist"
                 aria-label={copy.pageTitle}
                 data-routines-surface-tabs=""
-                style={SEGMENT_TRACK}
+                className="goat2-segmented"
               >
                 <button
                   type="button"
@@ -302,7 +302,7 @@ function RoutinesSettingsView({
                   aria-selected={createOpen || surfaceTab === "routines"}
                   data-routines-surface-tab="routines"
                   onClick={() => setSurfaceTab("routines")}
-                  style={segmentButtonStyle(createOpen || surfaceTab === "routines")}
+                  className="goat2-segment"
                 >
                   {webT("settings.routines.team.viewTabSingle")}
                 </button>
@@ -315,7 +315,7 @@ function RoutinesSettingsView({
                   onClick={() => {
                     if (!createOpen) setSurfaceTab("team");
                   }}
-                  style={{ ...segmentButtonStyle(!createOpen && surfaceTab === "team"), ...disabledStyle(createOpen) }}
+                  className="goat2-segment"
                 >
                   {webT("settings.routines.team.viewTabTeam")}
                 </button>
@@ -455,7 +455,7 @@ function RoutinesSettingsView({
                 <div
                   role="group"
                   aria-label={copy.statusFilterLabel}
-                  style={{ ...SEGMENT_TRACK, flexWrap: "wrap" }}
+                  className="goat2-segmented" style={{ flexWrap: "wrap" }}
                 >
                   {STATUS_FILTERS.map((filterItem) => {
                     const active = statusFilter === filterItem;
@@ -466,13 +466,7 @@ function RoutinesSettingsView({
                         data-routine-filter={filterItem}
                         aria-pressed={active}
                         onClick={() => setStatusFilter(filterItem)}
-                        style={{
-                          ...segmentButtonStyle(active),
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: 5,
-                          fontVariantNumeric: "tabular-nums",
-                        }}
+                        className="goat2-segment"
                       >
                         {copy.statusFilters[filterItem]}{" "}
                         <span style={text(12, MUTED)}>
@@ -484,15 +478,17 @@ function RoutinesSettingsView({
                 </div>
 
                 {!sidebarManaged && (summary.failed > 0 || statusFilter === "failed") ? (
-                  <button
-                    type="button"
-                    aria-pressed={statusFilter === "failed"}
-                    data-routine-filter="failed"
-                    onClick={() => setStatusFilter("failed")}
-                    style={segmentButtonStyle(statusFilter === "failed")}
-                  >
-                    {copy.statusFilters.failed} ({summary.failed})
-                  </button>
+                  <div className="goat2-segmented">
+                    <button
+                      type="button"
+                      aria-pressed={statusFilter === "failed"}
+                      data-routine-filter="failed"
+                      onClick={() => setStatusFilter("failed")}
+                      className="goat2-segment"
+                    >
+                      {copy.statusFilters.failed} ({summary.failed})
+                    </button>
+                  </div>
                 ) : null}
                 {!sidebarManaged ? (
                   <div style={{ flex: "1 1 220px", maxWidth: 320, minWidth: 0 }}>
@@ -625,6 +621,7 @@ function RoutinesSettingsView({
                 data-routines-detail-view={showingSingleDetail ? selectedRoutine.id : undefined}
                 style={{ display: "flex", flexDirection: "column", gap: 10 }}
               >
+                <PublicWebhookBaseContext value={publicWebhookBase}>
                 {visibleRoutines.map((routine) => (
                   <RoutineRowCard
                     key={routine.id}
@@ -655,6 +652,7 @@ function RoutinesSettingsView({
                     {...(onOpenThread ? { onOpenThread } : {})}
                   />
                 ))}
+                </PublicWebhookBaseContext>
               </div>
             )}
           </>

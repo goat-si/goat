@@ -128,7 +128,14 @@ final class M3IntiOSRealHubTests: XCTestCase {
             ]}
             """
         )
+        // Phones may not call `list_bots` for the paired host; its bots arrive on `subscribe_cards`.
+        bridge.emitInboundFrame(
+            environmentID: "env-mbp",
+            socketID: bridge.openedSockets[0].socketID,
+            rawJSON: #"{"type":"bot_changed","bot":{"botId":"bot-1","name":"Builder","role":"main","purpose":"Helper"}}"#
+        )
         let ws = try await client.loadWorkspaceSnapshot()
+        XCTAssertFalse(bridge.recordedRPCs.contains { $0.method == "list_bots" })
         XCTAssertEqual(ws.threads.count, 1)
         XCTAssertEqual(ws.threads[0].id, "env-mbp::thr-1")
         XCTAssertEqual(ws.threads[0].machineID, "env-mbp")
@@ -161,9 +168,14 @@ final class M3IntiOSRealHubTests: XCTestCase {
             text: "queued draft",
             attachments: []
         )
+        // The host never received this message, so removing it is local.
         try await client.cancelOutboxMessage(entryID: queued.id)
+        XCTAssertTrue(bridge.outboxEntries.isEmpty)
+        XCTAssertFalse(bridge.recordedRPCs.contains { $0.method == "cancel_queued" })
+        // An input the host has queued is cancelled on the host.
+        try await client.cancelHostQueuedInput(threadID: "env-mbp::thr-1", machineID: "env-mbp", inputID: "in-host-1")
         let cancelRPC = try XCTUnwrap(bridge.recordedRPCs.first(where: { $0.method == "cancel_queued" }))
-        XCTAssertTrue(cancelRPC.paramsJSON.contains("\"inputId\":\"\(queued.id)\""))
+        XCTAssertTrue(cancelRPC.paramsJSON.contains("\"inputId\":\"in-host-1\""))
         XCTAssertTrue(cancelRPC.paramsJSON.contains("\"threadId\":\"thr-1\""))
 
         // Path 5: Inbox resolve_request (`outcome` + `threadId`), snooze_thread (RFC3339 `snoozedUntil`), mark_read (`seq`)
@@ -196,6 +208,12 @@ final class M3IntiOSRealHubTests: XCTestCase {
         _ = try await client.sendTerminalInput(sessionID: "term-1", input: "ls\n")
         XCTAssertTrue(bridge.rawFramesSent.contains(where: { $0.text.contains("\"type\":\"terminal_input\"") }))
 
+        // Pull request writes need an absolute workspace folder, which the host's project list provides.
+        bridge.emitInboundFrame(
+            environmentID: "env-mbp",
+            socketID: bridge.openedSockets[0].socketID,
+            rawJSON: #"{"type":"projects","projects":[{"id":"p1","title":"goat","workspaceRoot":"/repo/goat"}]}"#
+        )
         _ = try await client.performPullRequestAction(prID: "goat-si/goat#6558", action: .approve(expectedHeadSHA: "abc123"))
         let reviewRPC = try XCTUnwrap(bridge.recordedRPCs.first(where: { $0.method == "pull_request_submit_review" }))
         XCTAssertTrue(reviewRPC.paramsJSON.contains("\"verdict\":\"approve\""))

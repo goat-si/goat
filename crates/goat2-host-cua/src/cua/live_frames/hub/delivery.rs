@@ -141,7 +141,7 @@ impl LiveFramesHub {
             for entry in st.viewers.values_mut() {
                 let key = entry.watch.key();
                 if let Some(FrameGate::Closed(reason)) = gates.get(&key) {
-                    entry.send_unavailable(*reason, current_gen);
+                    entry.send_gate_closed(*reason, current_gen);
                 } else if update_id.is_some()
                     && matches!(gates.get(&key), Some(FrameGate::Open { .. }))
                     && !needs_retry
@@ -268,7 +268,7 @@ impl LiveFramesHub {
                     let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
                     for entry in st.viewers.values_mut() {
                         if entry.watch.key() == key {
-                            entry.send_unavailable(reason, current_gen);
+                            entry.send_gate_closed(reason, current_gen);
                         }
                     }
                     drop(st);
@@ -405,6 +405,19 @@ impl LiveFramesHub {
         drop(st);
         if revoke_for_unavail && let Some(ctrl) = &self.control {
             ctrl.state().revoke_thread(&sample_watch.thread_id);
+        }
+        // The capture path looked for exactly this window and it no longer exists: the thread's next open window takes
+        // over on the reconcile this wakes. Window 0 names no window, so nothing was confirmed about it.
+        if matches!(
+            event,
+            PreviewFrameEvent::Unavailable {
+                reason: PreviewFrameNoPicture::WindowGone
+            }
+        ) && let Some(target) = active_targets.iter().find(|t| t.key == key)
+            && target.window_id != 0
+        {
+            self.provider
+                .window_closed(&sample_watch.thread_id, target.pid, target.window_id);
         }
     }
 

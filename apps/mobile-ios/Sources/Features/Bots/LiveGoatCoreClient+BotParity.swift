@@ -54,7 +54,7 @@ extension LiveGoatCoreClient {
         }
 
         if let explicitLastVisitedAt {
-            let newestBotAt = rows.last(where: { $0.kind == .bot })?.createdAt
+            let newestBotAt = rows.last(where: \.isBotMessage)?.createdAt
             let hasUnread = newestBotAt.map {
                 $0.timeIntervalSinceReferenceDate > explicitLastVisitedAt.timeIntervalSinceReferenceDate
             } ?? false
@@ -112,7 +112,7 @@ extension LiveGoatCoreClient {
         }
 
         if let localStoreRead {
-            let newestBotAt = rows.last(where: { $0.kind == .bot })?.createdAt
+            let newestBotAt = rows.last(where: \.isBotMessage)?.createdAt
             let hasUnread = newestBotAt.map {
                 $0.timeIntervalSinceReferenceDate > localStoreRead.timeIntervalSinceReferenceDate
             } ?? false
@@ -271,10 +271,10 @@ extension LiveGoatCoreClient {
               !threadID.isEmpty, !threadID.contains("::") else {
             throw GoatCoreError.rpcFailure(message: "Host did not return a valid thread ID for the new bot chat tab.")
         }
-        let title = frames.liveThreads(environmentID: target.botEnvironmentID)
-            .first(where: { HostScopedThreadID.rawThreadID(from: $0.id) == threadID })?.title
+        let title = BotL10n.ownTitle(frames.liveThreads(environmentID: target.botEnvironmentID)
+            .first(where: { HostScopedThreadID.rawThreadID(from: $0.id) == threadID })?.title)
             ?? ((root?["bot"] as? [String: Any])?["name"] as? String)
-            ?? "New chat"
+            ?? BotL10n.newChat(GoatL10n.activeLocale)
         return GoatBotChat(id: threadID, title: title)
     }
 
@@ -303,7 +303,7 @@ extension LiveGoatCoreClient {
         applyUpdatedBotProfile(fromRawJSON: raw, target: target)
     }
 
-    func goatBotReopenChat(botID: String, chatID: String? = nil) async throws -> GoatBotChat {
+    public func goatBotReopenChat(botID: String, chatID: String?) async throws -> GoatBotChat {
         let target = try confirmedBotTarget(botID, thread: nil)
         _ = try requireOperableBotSettingsEnvironment(target.transportEnvironmentID, message: "Permission required to reopen a bot chat tab.")
         let trimmed: String?
@@ -335,10 +335,10 @@ extension LiveGoatCoreClient {
               !threadID.isEmpty, !threadID.contains("::") else {
             throw GoatCoreError.rpcFailure(message: "Host did not return a valid thread ID for the reopened bot chat tab.")
         }
-        let title = frames.liveThreads(environmentID: target.botEnvironmentID)
-            .first(where: { HostScopedThreadID.rawThreadID(from: $0.id) == threadID })?.title
+        let title = BotL10n.ownTitle(frames.liveThreads(environmentID: target.botEnvironmentID)
+            .first(where: { HostScopedThreadID.rawThreadID(from: $0.id) == threadID })?.title)
             ?? ((root?["bot"] as? [String: Any])?["name"] as? String)
-            ?? threadID
+            ?? BotL10n.newChat(GoatL10n.activeLocale)
         return GoatBotChat(id: threadID, title: title)
     }
 }
@@ -348,6 +348,30 @@ extension LiveGoatCoreClient {
 /// `goatBotAnswerQuestion`, and `goatBotDismissQuestion` reach `LiveGoatCoreClient` instead of falling
 /// back to `GoatBotClientCalls` defaults.
 extension MobileBotForwarding {
+    public func goatBotSend(
+        botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String, mode: String?
+    ) async throws {
+        try await mobileLiveClient(self).goatBotSend(
+            botID: botID, chatID: chatID, text: text, attachments: attachments, clientKey: clientKey, mode: mode
+        )
+    }
+    public func goatBotCanReach(botID: String, chatID: String) async -> Bool {
+        guard let live = try? await mobileLiveClient(self) else { return false }
+        return await live.goatBotCanReach(botID: botID, chatID: chatID)
+    }
+    public func goatBotSteerQueued(botID: String, chatID: String, inputID: String) async throws {
+        try await mobileLiveClient(self).goatBotSteerQueued(botID: botID, chatID: chatID, inputID: inputID)
+    }
+    public func goatBotCancelQueued(botID: String, chatID: String, inputID: String) async throws {
+        try await mobileLiveClient(self).goatBotCancelQueued(botID: botID, chatID: chatID, inputID: inputID)
+    }
+    public func goatBotIsSyncing(machineID: String?) -> Bool {
+        unwrapReadySyncLiveBotClient(self)?.goatBotIsSyncing(machineID: machineID) ?? false
+    }
+    public func goatBotReopenChat(botID: String, chatID: String?) async throws -> GoatBotChat {
+        try await mobileLiveClient(self).goatBotReopenChat(botID: botID, chatID: chatID)
+    }
+
     public func goatBotMarkRead(botID: String, chatID: String, visitedAt: Date?) async throws {
         try await mobileLiveClient(self).goatBotMarkRead(botID: botID, chatID: chatID, visitedAt: visitedAt)
     }

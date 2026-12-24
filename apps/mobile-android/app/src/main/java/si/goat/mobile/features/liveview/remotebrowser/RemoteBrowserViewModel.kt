@@ -12,6 +12,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import si.goat.mobile.R
 import si.goat.mobile.features.liveview.RustControlLease
 import si.goat.mobile.features.liveview.RustControlLeaseHolder
@@ -21,103 +23,6 @@ import si.goat.mobile.features.liveview.RustLiveViewSessionStatus
 import si.goat.mobile.features.liveview.RustLiveViewStoreAdapter
 import si.goat.mobile.features.liveview.RustLiveViewTargetKind
 import si.goat.mobile.features.liveview.overlay.Wave11FText
-
-data class RemoteBrowserUiState(
-    val control: RemoteBrowserControlState,
-    val liveAccess: RemoteBrowserLiveAccess = RemoteBrowserLiveAccess.CONTROL,
-    val phoneMayOperate: Boolean = true,
-    val hostAdvertisesControl: Boolean = true,
-    val hostAdvertisesStop: Boolean = false,
-    val remoteMachineName: String? = null,
-    val frame: RemoteBrowserFrame.Image? = null,
-    val streamUnavailableReason: String? = null,
-    val tabs: List<RemoteBrowserTab> = emptyList(),
-    val ownersReady: Boolean = false,
-    val selectedTabId: String? = null,
-    val addressText: String = "",
-    val addressError: Wave11FText? = null,
-    val addressOpening: Boolean = false,
-    val textDraft: String = "",
-    val stopInFlight: Boolean = false,
-    val browserStopped: Boolean = false,
-    val desktopStopped: Boolean = false,
-    val stopAckAtMs: Long? = null,
-    val pendingReleaseCount: Int = 0,
-    val takeInFlight: Boolean = false,
-    /** The tab a close is under way for; one close runs at a time (web hostBrowserTabClose.ts:7). */
-    val closingTabId: String? = null,
-    val errorMessage: Wave11FText? = null,
-) {
-    /** RN BrowserPreviewRouteScreen.tsx:323-337: stopped and OFF take precedence over stream reasons. */
-    val unavailableReason: String?
-        get() = when {
-            desktopStopped -> "stopped"
-            liveAccess == RemoteBrowserLiveAccess.OFF -> "live_access_off"
-            streamUnavailableReason != null -> streamUnavailableReason
-            control.surface == RemoteBrowserSurface.BROWSER && ownersReady && tabs.isEmpty() && frame == null -> "windowGone"
-            else -> null
-        }
-
-    val hasControlLease: Boolean
-        get() = control.controller == RemoteBrowserController.YOU && control.canOperate
-
-    val isPrivacyCurtainVisible: Boolean
-        get() = unavailableReason == REMOTE_BROWSER_PRIVACY_REASON
-
-    val takeControlBlocked: Boolean
-        get() = remoteBrowserReasonBlocksTakeControl(unavailableReason)
-
-    val canTakeControl: Boolean
-        get() = phoneMayOperate && hostAdvertisesControl && liveAccess == RemoteBrowserLiveAccess.CONTROL &&
-            control.controller != RemoteBrowserController.ANOTHER_VIEWER && !hasControlLease &&
-            !takeControlBlocked && !desktopStopped && !stopInFlight &&
-            pendingReleaseCount == 0 && !takeInFlight && !addressOpening
-
-    /** RN BrowserPreviewRouteScreen.tsx:760: Release control disables while release, open, or stop is in flight. */
-    val canReleaseControl: Boolean
-        get() = hasControlLease && pendingReleaseCount == 0 && !addressOpening && !stopInFlight
-
-    /**
-     * The host closes a tab only for a caller with live control access (Rust connection/dispatch.rs LiveViewCloseTab).
-     * A view opened without a tab id follows the thread's newest tab (headless_browser/fallback.rs:320-337), so it cannot
-     * name the one on screen and offers no close.
-     */
-    val canCloseTab: Boolean
-        get() = control.surface == RemoteBrowserSurface.BROWSER && !selectedTabId.isNullOrBlank() && closingTabId == null &&
-            phoneMayOperate && hostAdvertisesControl && liveAccess == RemoteBrowserLiveAccess.CONTROL &&
-            unavailableReason != "windowGone" && unavailableReason != "disconnected"
-
-    val canInteract: Boolean
-        get() = hasControlLease && phoneMayOperate && hostAdvertisesControl &&
-            liveAccess == RemoteBrowserLiveAccess.CONTROL && !stopInFlight && !desktopStopped && unavailableReason == null
-
-    val showsAddressBar: Boolean
-        get() = control.surface == RemoteBrowserSurface.BROWSER &&
-            phoneMayOperate && hostAdvertisesControl && liveAccess != RemoteBrowserLiveAccess.VIEW
-
-    val showStop: Boolean
-        get() = hostAdvertisesStop && phoneMayOperate &&
-            unavailableReason != "disconnected" && !desktopStopped && !browserStopped
-
-    val unavailableMessage: Wave11FText?
-        get() = unavailableReason?.let { describeRemoteBrowserUnavailable(it, control.surface) }
-
-    /** RN notice chain only. The stopped sentence is a separate line. */
-    val statusNotice: Wave11FText?
-        get() = when {
-            control.controller == RemoteBrowserController.ANOTHER_VIEWER ->
-                Wave11FText.Res(R.string.w11f_remote_another_viewer_in_control)
-            !phoneMayOperate -> Wave11FText.Res(R.string.w11f_remote_no_permission_take_control)
-            !hostAdvertisesControl && unavailableReason == null ->
-                Wave11FText.Res(R.string.w11f_remote_live_control_not_enabled)
-            liveAccess == RemoteBrowserLiveAccess.VIEW ->
-                remoteBrowserLiveAccessMessage(RemoteBrowserLiveAccess.VIEW, control.surface)
-            else -> null
-        }
-
-    val showsCursor: Boolean
-        get() = shouldDrawRemoteBrowserCursor(frame?.cursor, canInteract, unavailableReason)
-}
 
 class RemoteBrowserViewModel(
     private val client: RemoteBrowserClient,
@@ -129,6 +34,9 @@ class RemoteBrowserViewModel(
     private val nowMs: () -> Long = { System.currentTimeMillis() },
 ) : ViewModel() {
     private val liveViewStore: RustLiveViewStoreAdapter = RustLiveViewStoreAdapter.create()
+
+    /** The thread's browser card shows one tab and goes with it. The full view moves on to the next one. */
+    internal val followsTabs: Boolean get() = !viewOnly
     private val _uiState = MutableStateFlow(
         RemoteBrowserUiState(control = initialControl, selectedTabId = initialControl.tabId),
     )
@@ -162,6 +70,8 @@ class RemoteBrowserViewModel(
         if (liveViewStore.session(storeSessionId) != null) block()
     }
 
+    /** Keys and text reach the page in the order they were typed. */
+    private val typing = Mutex()
     private var controlEpoch = 0
     private var releaseGeneration = 0
     private var requestedTabId: String? = initialControl.tabId
@@ -249,7 +159,9 @@ class RemoteBrowserViewModel(
 
     fun onTabs(tabs: List<RemoteBrowserTab>, ownersReady: Boolean) {
         val snap = _uiState.value
-        val selection = selectRemoteBrowserTabs(tabs, ownersReady, requestedTabId)
+        // The tab a person asked for comes first, also when it is listed late. Else the one on screen stays.
+        val wanted = requestedTabId?.takeIf { id -> !ownersReady || tabs.any { it.tabId == id } } ?: snap.selectedTabId
+        val selection = selectRemoteBrowserTabs(tabs, ownersReady, wanted)
         val changed = selection.selectedTabId != snap.selectedTabId
         var adoptedControl: RemoteBrowserControlState? = null
         if (changed) {
@@ -318,8 +230,21 @@ class RemoteBrowserViewModel(
                         ?: it.errorMessage,
                 )
             }
-            if (failure == null) onTabClosed(tabId)
+            if (failure == null) {
+                onTabClosed(tabId)
+                if (_uiState.value.tabs.isEmpty()) _uiState.update { it.copy(leaveRequested = true) }
+            }
         }
+    }
+
+    fun consumeLeave() = _uiState.update { it.copy(leaveRequested = false) }
+
+    fun setAgentStepRunning(running: Boolean) = _uiState.update { it.copy(agentStepRunning = running) }
+
+    /** Resuming on the computer ends the stop this phone asked for, too. */
+    fun setEmergencyStopped(stopped: Boolean?) = _uiState.update {
+        val resumed = it.emergencyStopped == true && stopped == false
+        it.copy(emergencyStopped = stopped, desktopStopped = it.desktopStopped && !resumed, browserStopped = it.browserStopped && !resumed)
     }
 
     private fun onTabClosed(tabId: String) {
@@ -516,37 +441,62 @@ class RemoteBrowserViewModel(
         when (val parsed = parseRemoteBrowserAddress(snap.addressText)) {
             is RemoteBrowserAddressResult.Rejected -> _uiState.update { it.copy(addressError = parsed.error.message) }
             is RemoteBrowserAddressResult.Ok -> {
-                val threadId = snap.control.threadId
                 val tabId = snap.selectedTabId ?: snap.control.tabId
                 _uiState.update { it.copy(addressOpening = true, addressError = null, addressText = parsed.url) }
-                val epoch = controlEpoch
-                // See takeControl: the token predates any claim made while the open is in flight (RN
-                // useGoat2LiveView.ts:523-537 drops stale navigations).
-                val requestToken = controlQueue.allocateToken()
-                releaseScope.launch {
-                    try {
-                        val result = client.openAddress(threadId, tabId, parsed.url)
-                        if (epoch != controlEpoch) {
-                            if (result.control.controller == RemoteBrowserController.YOU) {
-                                enqueueUnownedRelease(
-                                    result.control.copy(tabId = result.control.tabId ?: result.openedTabId ?: tabId),
-                                    requestToken,
-                                )
-                            }
-                            return@launch
-                        }
-                        applyOpenResult(result, requestToken)
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (error: Exception) {
-                        if (epoch == controlEpoch) {
-                            _uiState.update {
-                                it.copy(
-                                    addressOpening = false,
-                                    errorMessage = userMessage(error, R.string.w11f_remote_could_not_open_address),
-                                )
-                            }
-                        }
+                open(tabId) { client.openAddress(snap.control.threadId, tabId, parsed.url) }
+            }
+        }
+    }
+
+    fun requestNewTab() {
+        if (_uiState.value.canOpenPage) _uiState.update { it.copy(askingForNewTab = true, pageAddress = "", pageError = null, errorMessage = null) }
+    }
+
+    fun dismissNewTab() = _uiState.update { it.copy(askingForNewTab = false, pageAddress = "", pageError = null) }
+
+    fun updatePageAddress(text: String) = _uiState.update { it.copy(pageAddress = text, pageError = null, errorMessage = null) }
+
+    /** Opens the typed address in a new tab. The host needs no control for that; the person takes it on the new page. */
+    fun openPage() {
+        val snap = _uiState.value
+        if (!snap.canSubmitPage) return
+        when (val parsed = parseRemoteBrowserAddress(snap.pageAddress)) {
+            is RemoteBrowserAddressResult.Rejected -> _uiState.update { it.copy(pageError = parsed.error.message) }
+            is RemoteBrowserAddressResult.Ok -> {
+                _uiState.update { it.copy(addressOpening = true, pageError = null, errorMessage = null) }
+                open(tabId = null, onOpened = ::dismissNewTab) { client.openNewTab(snap.control.threadId, parsed.url) }
+            }
+        }
+    }
+
+    private fun open(tabId: String?, onOpened: () -> Unit = {}, request: suspend () -> RemoteBrowserOpenResult) {
+        val epoch = controlEpoch
+        // See takeControl: the token predates any claim made while the open is in flight (RN
+        // useGoat2LiveView.ts:523-537 drops stale navigations).
+        val requestToken = controlQueue.allocateToken()
+        releaseScope.launch {
+            try {
+                val result = request()
+                if (epoch != controlEpoch) {
+                    if (result.control.controller == RemoteBrowserController.YOU) {
+                        enqueueUnownedRelease(
+                            result.control.copy(tabId = result.control.tabId ?: result.openedTabId ?: tabId),
+                            requestToken,
+                        )
+                    }
+                    return@launch
+                }
+                onOpened()
+                applyOpenResult(result, requestToken)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (epoch == controlEpoch) {
+                    _uiState.update {
+                        it.copy(
+                            addressOpening = false,
+                            errorMessage = userMessage(error, R.string.w11f_remote_could_not_open_address),
+                        )
                     }
                 }
             }
@@ -560,24 +510,44 @@ class RemoteBrowserViewModel(
     fun sendTextDraft() {
         val snap = _uiState.value
         if (!snap.canInteract || snap.textDraft.isEmpty()) return
+        type(snap, key = null)
+    }
+
+    /** Presses a key on the page. Text that still waits in the field was typed before it, so it goes first. */
+    fun pressKey(key: RemoteBrowserKey) {
+        val snap = _uiState.value
+        if (snap.canInteract) type(snap, key)
+    }
+
+    private fun type(snap: RemoteBrowserUiState, key: RemoteBrowserKey?) {
         val text = snap.textDraft
         val control = snap.control
+        _uiState.update { it.copy(textDraft = "") }
         viewModelScope.launch {
+            var unsent = text
             try {
-                client.sendInput(control.threadId, control.surface, control.tabId, control.generation, RemoteBrowserInput.Text(text))
-                _uiState.update { state -> if (state.textDraft == text) state.copy(textDraft = "") else state }
+                typing.withLock {
+                    if (text.isNotEmpty()) client.sendInput(control.threadId, control.surface, control.tabId, control.generation, RemoteBrowserInput.Text(text))
+                    unsent = ""
+                    if (key != null) client.pressKey(control.threadId, control.surface, control.tabId, control.generation, key)
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 val message = error.message?.trim().orEmpty()
-                if (message.isNotEmpty()) _uiState.update { it.copy(errorMessage = Wave11FText.Raw(message)) }
+                _uiState.update {
+                    it.copy(
+                        textDraft = unsent + it.textDraft,
+                        errorMessage = if (message.isNotEmpty()) Wave11FText.Raw(message) else it.errorMessage,
+                    )
+                }
             }
         }
     }
 
     fun emergencyStop() {
         val snap = _uiState.value
-        if (!snap.showStop || snap.stopInFlight) return
+        if (!snap.canStop || snap.stopInFlight) return
         val control = snap.control
         val surface = control.surface
         val reason = if (surface == RemoteBrowserSurface.DESKTOP) "Emergency stop requested from mobile live view" else "Browser control stop requested from mobile live view"
@@ -752,6 +722,8 @@ class RemoteBrowserViewModel(
     }
 
     private fun userMessage(error: Throwable, @StringRes fallback: Int): Wave11FText {
+        if (error is LiveViewProblemException) return error.text
+        if (error is RemoteBrowserSessionClosedException) return Wave11FText.Res(R.string.b26_live_unreachable)
         val message = error.message?.trim().orEmpty()
         return if (message.isNotEmpty()) Wave11FText.Raw(message) else Wave11FText.Res(fallback)
     }

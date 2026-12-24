@@ -279,6 +279,11 @@ pub(super) fn dedupe_args(frame: &Command) -> Value {
     if matches!(
         frame,
         Command::AnswerSecretRequest { .. }
+            | Command::OpenSecretIntake { .. }
+            | Command::AnswerSecretEnvelope { .. }
+            | Command::RemoteVault { .. }
+            | Command::MachineCheck { .. }
+            | Command::SecretProviders { .. }
             | Command::ListSecrets { .. }
             | Command::CreateSecret { .. }
             | Command::RotateSecret { .. }

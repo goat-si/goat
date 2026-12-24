@@ -17,16 +17,16 @@ struct BotsPairCard: View {
                     .frame(width: 36, height: 36)
                     .background(palette.groupedCard.color, in: Circle())
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Pair your GOAT machine")
+                    Text(BotL10n.pairTitle(effectiveLocale))
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(palette.foreground.color)
-                    Text("Connect with a QR code and 6-digit verification")
+                    Text(BotL10n.pairSubtitle(effectiveLocale))
                         .font(.system(size: 12))
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
             }
             .padding(.bottom, 12)
-            Text("In GOAT Desktop, open Settings › Machines › Devices that can connect › Pair a device, then scan the QR code to manage bots, threads, and approvals from your phone.")
+            Text(BotL10n.pairInstructions(effectiveLocale))
                 .font(.system(size: 14))
                 .foregroundStyle(palette.foregroundMuted.color)
                 .padding(.bottom, onScan == nil ? 0 : 16)
@@ -43,7 +43,7 @@ struct BotsPairCard: View {
                 .background(palette.primary.color, in: Capsule())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Scan pairing QR code")
+            .accessibilityLabel(BotL10n.scanPairingCode(effectiveLocale))
             }
         }
         .padding(20)

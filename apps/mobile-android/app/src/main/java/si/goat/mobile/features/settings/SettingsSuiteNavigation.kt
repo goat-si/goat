@@ -4,6 +4,8 @@ import si.goat.mobile.features.pairing.pairing.ConnectHubIntent
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatRouteParams
+import si.goat.mobile.navigation.GoatThreadRef
+import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskControlIds
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskRoutes
 import si.goat.mobile.features.settings.pages.SettingsActionEffect
@@ -26,6 +28,8 @@ sealed interface SettingsTarget {
         val routeFor: String? = null,
     ) : SettingsTarget
     data class EnvironmentDetail(val environmentId: String) : SettingsTarget
+    /** The 1Password accounts of one machine. */
+    data class SecretProviders(val environmentId: String) : SettingsTarget
     data class License(val entryKey: String) : SettingsTarget
     data object Legal : SettingsTarget
     data class Url(val url: String) : SettingsTarget
@@ -34,6 +38,8 @@ sealed interface SettingsTarget {
     data class ScheduledTaskEdit(val taskId: String, val environmentId: String? = null) : SettingsTarget
     data object ScheduledTaskBranch : SettingsTarget
     data object ScheduledTaskModel : SettingsTarget
+    /** A thread by its own id on [environmentId], such as the last run of a routine. */
+    data class Thread(val environmentId: String, val threadId: String) : SettingsTarget
 }
 
 /**
@@ -111,6 +117,9 @@ object SettingsSuiteRoutes {
         SettingsTarget.Diagnostics -> GoatRoute.settingsPageRoute(GoatRouteName.SettingsDiagnostics)
         is SettingsTarget.PairMachine -> GoatRoute.settingsPageRoute(GoatRouteName.SettingsEnvironmentNew, pairingParams(target))
         is SettingsTarget.EnvironmentDetail -> GoatRoute.SettingsEnvironmentDetail(target.environmentId)
+        is SettingsTarget.SecretProviders -> GoatRoute.settingsPageRoute(
+            GoatRouteName.SettingsSecretProviders, GoatRouteParams(mapOf(ENVIRONMENT_ID to target.environmentId)),
+        )
         is SettingsTarget.License -> GoatRoute.SettingsOpenSourceLicense(target.entryKey)
         SettingsTarget.Legal -> GoatRoute.SettingsLegal
         is SettingsTarget.Url -> null
@@ -121,6 +130,7 @@ object SettingsSuiteRoutes {
         is SettingsTarget.ScheduledTaskEdit -> ScheduledTaskRoutes.editTaskRoute(target.taskId, target.environmentId)
         SettingsTarget.ScheduledTaskBranch -> ScheduledTaskRoutes.branchPickerRoute()
         SettingsTarget.ScheduledTaskModel -> ScheduledTaskRoutes.modelPickerRoute()
+        is SettingsTarget.Thread -> GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef(target.environmentId, target.threadId)))
     }
 
     private fun pairingParams(target: SettingsTarget.PairMachine): GoatRouteParams {

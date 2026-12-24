@@ -18,7 +18,7 @@ extension Notification.Name {
     public static let goatLiveStorageCleanupDidChange = Notification.Name("si.goat.native.liveStorageCleanupDidChange")
 }
 
-// MARK: - Exhaustive 85-HostFrame Discriminants (R-19C Parity)
+// MARK: - Exhaustive 87-HostFrame Discriminants (R-19C Parity)
 
 public enum HostFrameDomain: String, Sendable, Equatable, CaseIterable {
     case projects, threadGroups = "thread_groups", providers, inbox, attention, settings, cards, handshake
@@ -30,7 +30,7 @@ public enum HostFrameDomain: String, Sendable, Equatable, CaseIterable {
     case computerUse = "computer_use", clientPreferences = "client_preferences", liveView = "live_view", board
 }
 
-/// Exhaustive 85-variant `HostFrame` route discriminant (`crates/goat2-client-core/src/ingest/types.rs`).
+/// Exhaustive 87-variant `HostFrame` route discriminant (`crates/goat2-client-core/src/ingest/types.rs`).
 public enum HostFrameRouteKind: String, Sendable, Equatable, CaseIterable {
     case projects = "projects", threadGroups = "thread_groups", providers = "providers", inbox = "inbox"
     case attention = "attention", settings = "settings", cardsReset = "cards_reset", cardChanged = "card_changed"
@@ -47,12 +47,14 @@ public enum HostFrameRouteKind: String, Sendable, Equatable, CaseIterable {
     case fleetUsageDelta = "fleet_usage_delta", memoryStatus = "memory_status", usage = "usage"
     case hostStatus = "host_status", phones = "phones", phonePairing = "phone_pairing"
     case phonePairingEnded = "phone_pairing_ended", phoneInviteEnded = "phone_invite_ended"
+    case machineCheckCode = "machine_check_code", machineCheckEnded = "machine_check_ended"
     case notificationDismissed = "notification_dismissed"
     case temporaryWebSessionAlert = "temporary_web_session_alert", phoneAlert = "phone_alert"
+    case pushSealKey = "push_seal_key"
     case vcsCommits = "vcs_commits", vcsDiff = "vcs_diff", vcsPatch = "vcs_patch"
     case vcsDiffFileContents = "vcs_diff_file_contents", checkpointRestore = "checkpoint_restore"
     case checkpointRedo = "checkpoint_redo", gitActionProgress = "git_action_progress"
-    case error = "error", ping = "ping", commandResult = "command_result"
+    case error = "error", ping = "ping", clientPong = "client_pong", commandResult = "command_result"
     case botChanged = "bot_changed", botRemoved = "bot_removed", botWorkChanged = "bot_work_changed"
     case proactiveChanged = "proactive_changed", terminalOutput = "terminal_output"
     case terminalExited = "terminal_exited", terminalResized = "terminal_resized"
@@ -81,10 +83,10 @@ public enum HostFrameRouteKind: String, Sendable, Equatable, CaseIterable {
         case .storageCleanupReport, .storageCleanupRun: .storageCleanup; case .artifactUpdated: .artifacts
         case .fleet, .fleetSummary, .fleetDelta: .fleet; case .fleetUsage, .fleetUsageDelta: .fleetUsage
         case .memoryStatus: .memory; case .usage: .usage; case .hostStatus: .hostStatus
-        case .phones, .phonePairing, .phonePairingEnded, .phoneInviteEnded: .phones
-        case .notificationDismissed, .temporaryWebSessionAlert, .phoneAlert: .notifications
+        case .phones, .phonePairing, .phonePairingEnded, .phoneInviteEnded, .machineCheckCode, .machineCheckEnded: .phones
+        case .notificationDismissed, .temporaryWebSessionAlert, .phoneAlert, .pushSealKey: .notifications
         case .vcsCommits, .vcsDiff, .vcsPatch, .vcsDiffFileContents, .gitActionProgress, .vcsStatusChanged, .vcsBranchChanged: .vcs
-        case .checkpointRestore, .checkpointRedo: .checkpoints; case .error, .ping, .commandResult: .protocolFrame
+        case .checkpointRestore, .checkpointRedo: .checkpoints; case .error, .ping, .clientPong, .commandResult: .protocolFrame
         case .botChanged, .botRemoved, .botWorkChanged: .bots; case .proactiveChanged: .proactive
         case .terminalOutput, .terminalExited, .terminalResized, .terminalStatus, .terminalResume: .terminal
         case .workspaceWatching, .workspaceChanged: .workspace
@@ -104,6 +106,8 @@ public struct NormalizedHostFrameEvent: Sendable, Equatable {
     public let terminalID: String?, cwd: String?, sequence: UInt64?, epoch: String?
     public let ok: Bool?, count: UInt32?, errorCode: String?, errorMessage: String?
     public let hasReplayGap: Bool, requiresResync: Bool, rawJSON: String
+    /// Whether the end of a browser tab list named every open tab. Nil when the computer did not say, and for other frames.
+    public let tabsComplete: Bool?
 }
 
 // MARK: - Typed U-P1-5 Live HostFrame Events (Exact `goat2-contracts` Wire Schemas)
@@ -311,7 +315,8 @@ public enum HostFrameRouter {
             boardID: str(root["boardId"]), terminalID: str(root["terminalId"]),
             cwd: str(root["cwd"]) ?? (root["directories"] as? [String])?.first,
             sequence: sequence, epoch: epoch, ok: ok, count: count, errorCode: errorCode, errorMessage: errorMessage,
-            hasReplayGap: kind == .threadCaughtUp && hasGapObj, requiresResync: requiresResync, rawJSON: rawJSON
+            hasReplayGap: kind == .threadCaughtUp && hasGapObj, requiresResync: requiresResync, rawJSON: rawJSON,
+            tabsComplete: kind == .browserTabOwnersCaughtUp ? root["tabsComplete"] as? Bool : nil
         )
     }
 
@@ -322,7 +327,7 @@ public enum HostFrameRouter {
             wireType: f.wireType, subID: f.subId, reqID: f.reqId, machineNodeID: f.machineNodeId, machineName: f.machineName,
             threadID: f.threadId, itemID: f.itemId, botID: f.botId, boardID: f.boardId, terminalID: f.terminalId, cwd: f.cwd,
             sequence: f.sequence, epoch: f.epoch, ok: f.ok, count: f.count, errorCode: f.errorCode, errorMessage: f.errorMessage,
-            hasReplayGap: f.hasReplayGap, requiresResync: f.requiresResync, rawJSON: f.rawJson
+            hasReplayGap: f.hasReplayGap, requiresResync: f.requiresResync, rawJSON: f.rawJson, tabsComplete: f.tabsComplete
         )
     }
 
@@ -358,12 +363,14 @@ public enum HostFrameRouter {
         case .fleetUsageDelta: .fleetUsageDelta; case .memoryStatus: .memoryStatus; case .usage: .usage
         case .hostStatus: .hostStatus; case .phones: .phones; case .phonePairing: .phonePairing
         case .phonePairingEnded: .phonePairingEnded; case .phoneInviteEnded: .phoneInviteEnded
+        case .machineCheckCode: .machineCheckCode; case .machineCheckEnded: .machineCheckEnded
         case .notificationDismissed: .notificationDismissed
         case .temporaryWebSessionAlert: .temporaryWebSessionAlert; case .phoneAlert: .phoneAlert
+        case .pushSealKey: .pushSealKey
         case .vcsCommits: .vcsCommits; case .vcsDiff: .vcsDiff; case .vcsPatch: .vcsPatch
         case .vcsDiffFileContents: .vcsDiffFileContents; case .checkpointRestore: .checkpointRestore
         case .checkpointRedo: .checkpointRedo; case .gitActionProgress: .gitActionProgress
-        case .error: .error; case .ping: .ping; case .commandResult: .commandResult
+        case .error: .error; case .ping: .ping; case .clientPong: .clientPong; case .commandResult: .commandResult
         case .botChanged: .botChanged; case .botRemoved: .botRemoved; case .botWorkChanged: .botWorkChanged
         case .proactiveChanged: .proactiveChanged; case .terminalOutput: .terminalOutput
         case .terminalExited: .terminalExited; case .terminalResized: .terminalResized

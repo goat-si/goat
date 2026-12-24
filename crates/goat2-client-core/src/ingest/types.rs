@@ -1,4 +1,4 @@
-//! Owned, flat, UniFFI-ready types for the exhaustive 85-`HostFrame` router.
+//! Owned, flat, UniFFI-ready types for the exhaustive 87-`HostFrame` router.
 
 use goat2_contracts::MachineRef;
 use serde::{Deserialize, Serialize};
@@ -96,9 +96,12 @@ pub enum HostFrameRouteKind {
     PhonePairing,
     PhonePairingEnded,
     PhoneInviteEnded,
+    MachineCheckCode,
+    MachineCheckEnded,
     NotificationDismissed,
     TemporaryWebSessionAlert,
     PhoneAlert,
+    PushSealKey,
     // host_frame_vcs_runtime.rs (38 variants)
     VcsCommits,
     VcsDiff,
@@ -109,6 +112,7 @@ pub enum HostFrameRouteKind {
     GitActionProgress,
     Error,
     Ping,
+    ClientPong,
     CommandResult,
     BotChanged,
     BotRemoved,
@@ -140,8 +144,8 @@ pub enum HostFrameRouteKind {
     BoardUpdate,
 }
 
-/// All 85 canonical [`HostFrameRouteKind`] variants in contract declaration order.
-pub const ALL_HOST_FRAME_ROUTE_KINDS: [HostFrameRouteKind; 85] = [
+/// All canonical [`HostFrameRouteKind`] variants in contract declaration order.
+pub const ALL_HOST_FRAME_ROUTE_KINDS: [HostFrameRouteKind; 89] = [
     HostFrameRouteKind::Projects,
     HostFrameRouteKind::ThreadGroups,
     HostFrameRouteKind::Providers,
@@ -186,9 +190,12 @@ pub const ALL_HOST_FRAME_ROUTE_KINDS: [HostFrameRouteKind; 85] = [
     HostFrameRouteKind::PhonePairing,
     HostFrameRouteKind::PhonePairingEnded,
     HostFrameRouteKind::PhoneInviteEnded,
+    HostFrameRouteKind::MachineCheckCode,
+    HostFrameRouteKind::MachineCheckEnded,
     HostFrameRouteKind::NotificationDismissed,
     HostFrameRouteKind::TemporaryWebSessionAlert,
     HostFrameRouteKind::PhoneAlert,
+    HostFrameRouteKind::PushSealKey,
     HostFrameRouteKind::VcsCommits,
     HostFrameRouteKind::VcsDiff,
     HostFrameRouteKind::VcsPatch,
@@ -198,6 +205,7 @@ pub const ALL_HOST_FRAME_ROUTE_KINDS: [HostFrameRouteKind; 85] = [
     HostFrameRouteKind::GitActionProgress,
     HostFrameRouteKind::Error,
     HostFrameRouteKind::Ping,
+    HostFrameRouteKind::ClientPong,
     HostFrameRouteKind::CommandResult,
     HostFrameRouteKind::BotChanged,
     HostFrameRouteKind::BotRemoved,
@@ -277,9 +285,12 @@ impl HostFrameRouteKind {
             Self::PhonePairing => "phone_pairing",
             Self::PhonePairingEnded => "phone_pairing_ended",
             Self::PhoneInviteEnded => "phone_invite_ended",
+            Self::MachineCheckCode => "machine_check_code",
+            Self::MachineCheckEnded => "machine_check_ended",
             Self::NotificationDismissed => "notification_dismissed",
             Self::TemporaryWebSessionAlert => "temporary_web_session_alert",
             Self::PhoneAlert => "phone_alert",
+            Self::PushSealKey => "push_seal_key",
             Self::VcsCommits => "vcs_commits",
             Self::VcsDiff => "vcs_diff",
             Self::VcsPatch => "vcs_patch",
@@ -289,6 +300,7 @@ impl HostFrameRouteKind {
             Self::GitActionProgress => "git_action_progress",
             Self::Error => "error",
             Self::Ping => "ping",
+            Self::ClientPong => "client_pong",
             Self::CommandResult => "command_result",
             Self::BotChanged => "bot_changed",
             Self::BotRemoved => "bot_removed",
@@ -360,10 +372,13 @@ impl HostFrameRouteKind {
             Self::Phones
             | Self::PhonePairing
             | Self::PhonePairingEnded
-            | Self::PhoneInviteEnded => HostFrameDomain::Phones,
-            Self::NotificationDismissed | Self::TemporaryWebSessionAlert | Self::PhoneAlert => {
-                HostFrameDomain::Notifications
-            }
+            | Self::PhoneInviteEnded
+            | Self::MachineCheckCode
+            | Self::MachineCheckEnded => HostFrameDomain::Phones,
+            Self::NotificationDismissed
+            | Self::TemporaryWebSessionAlert
+            | Self::PhoneAlert
+            | Self::PushSealKey => HostFrameDomain::Notifications,
             Self::VcsCommits
             | Self::VcsDiff
             | Self::VcsPatch
@@ -372,7 +387,9 @@ impl HostFrameRouteKind {
             | Self::VcsStatusChanged
             | Self::VcsBranchChanged => HostFrameDomain::Vcs,
             Self::CheckpointRestore | Self::CheckpointRedo => HostFrameDomain::Checkpoints,
-            Self::Error | Self::Ping | Self::CommandResult => HostFrameDomain::Protocol,
+            Self::Error | Self::Ping | Self::ClientPong | Self::CommandResult => {
+                HostFrameDomain::Protocol
+            }
             Self::BotChanged | Self::BotRemoved | Self::BotWorkChanged => HostFrameDomain::Bots,
             Self::ProactiveChanged => HostFrameDomain::Proactive,
             Self::TerminalOutput
@@ -399,7 +416,7 @@ impl HostFrameRouteKind {
     }
 }
 
-/// Owned, flat, UniFFI-ready normalized event produced by the exhaustive 85-`HostFrame` router.
+/// Owned, flat, UniFFI-ready normalized event produced by the exhaustive 87-`HostFrame` router.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NormalizedHostFrame {
@@ -423,6 +440,10 @@ pub struct NormalizedHostFrame {
     pub error_code: Option<String>,
     pub error_message: Option<String>,
     pub has_replay_gap: bool,
+    /// Whether a `browser_tab_owners_caught_up` replay named every open tab, as the host sent it. `None` when the host left
+    /// it out, and for every other frame. Only `Some(true)` allows removing a tab the replay did not name.
+    #[serde(default)]
+    pub tabs_complete: Option<bool>,
     pub requires_resync: bool,
     pub raw_json: String,
 }
@@ -450,6 +471,7 @@ impl NormalizedHostFrame {
             error_code: None,
             error_message: None,
             has_replay_gap: false,
+            tabs_complete: None,
             requires_resync: false,
             raw_json: raw_json.to_owned(),
         }

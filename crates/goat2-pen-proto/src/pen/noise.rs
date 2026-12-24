@@ -385,7 +385,12 @@ pub fn service_invite_id(channel: ChannelTag, secret: &[u8]) -> String {
 }
 
 /// RFC 5869 HKDF-SHA256 (used by Pen for JoinPSK, ServicePSK, and ML-KEM hybrid keys).
-fn hkdf_sha256(ikm: &[u8], salt: &[u8], info: &[u8], out_len: usize) -> Zeroizing<Vec<u8>> {
+pub(crate) fn hkdf_sha256(
+    ikm: &[u8],
+    salt: &[u8],
+    info: &[u8],
+    out_len: usize,
+) -> Zeroizing<Vec<u8>> {
     let salt_key = if salt.is_empty() {
         &[0u8; 32][..]
     } else {

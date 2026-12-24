@@ -427,6 +427,17 @@ final class DriverService {
     return nil
   }
 
+  /// Emits one request's result or its typed error.
+  private static func answer(_ id: String, _ work: () throws -> [String: Any]) {
+    do {
+      emit(["id": id, "result": try work()])
+    } catch let error as HelperError {
+      emit(["id": id, "error": ["code": error.code, "message": error.message]])
+    } catch {
+      emit(["id": id, "error": ["code": "internal", "message": "\(error)"]])
+    }
+  }
+
   func handle(line: Data) {
     guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
       let id = object["id"] as? String, let method = object["method"] as? String
@@ -461,43 +472,21 @@ final class DriverService {
           throw HelperError(code: "unknown_method", message: "This macOS cannot capture windows.")
         }
         result = try frames.captureEphemeralFrame(params)
+      case "findWindowText":
+        guard frameCaptureAvailable else {
+          throw HelperError(code: "unknown_method", message: "This macOS cannot capture windows.")
+        }
+        _ = try admittedAXTarget(params, method: "findWindowText")
+        // Reading takes a while; the privacy watch and stop requests share this queue and go on.
+        DispatchQueue.global(qos: .userInitiated).async { [frames] in
+          Self.answer(id) { try frames.findWindowText(params) }
+        }
+        return
       case "displayLayout":
         result = DisplayLayoutGuard.liveReport(strict: params["strict"] as? Bool == true)
           .toDictionary()
       case "readStructuredText":
-        guard let pid = params["pid"] as? Int, pid > 0, let pid32 = Int32(exactly: pid) else {
-          throw HelperError(code: "bad_request", message: "readStructuredText needs positive pid.")
-        }
-        let targetBundle = NSRunningApplication(processIdentifier: pid32)?.bundleIdentifier
-        let ownerPids = Set(
-          [
-            Int(ProcessInfo.processInfo.environment[HostIdentity.hostPidVariable] ?? ""),
-            Int(getppid()), Int(getpid()),
-          ].compactMap { $0 }.filter { $0 > 1 }.compactMap { Int32(exactly: $0) })
-        let ownership = PidOwnership.classify(
-          targetPid: pid32,
-          ownerPids: ownerPids,
-          referenceBundlePath: Bundle.main.executablePath)
-        if ownership.kind == .selfOrDescendant || ownership.kind == .sameBundleFamily
-          || targetBundle.map(HostIdentity.isGoatBundleId) == true
-          || HelperSafety.isBlockedApp(
-            bundleId: targetBundle,
-            extraBlocked: Set(DisplayMaskPolicy.defaultExcludedBundleIds))
-        {
-          throw HelperError(
-            code: "app_excluded", message: "Target app is excluded from structured text reads.")
-        }
-        guard let approved = params["apps"] as? [String], !approved.isEmpty else {
-          throw HelperError(
-            code: "app_not_approved",
-            message: "readStructuredText requires a non-empty approved apps allowlist.")
-        }
-        guard let targetBundle, !targetBundle.isEmpty,
-          approved.contains(where: { $0.caseInsensitiveCompare(targetBundle) == .orderedSame })
-        else {
-          throw HelperError(
-            code: "app_not_approved", message: "Target app is not approved for structured text.")
-        }
+        let (pid, pid32) = try admittedAXTarget(params, method: "readStructuredText")
         switch AXStructuredTextReader.readFocused(pid: pid32) {
         case .success(let text):
           var payload = text.toDictionary()
@@ -506,6 +495,9 @@ final class DriverService {
         case .failure(let err):
           throw HelperError(code: err.rawValue, message: "Structured text read refused.")
         }
+      case "selectDropdownOption": result = try selectDropdownOption(params)
+      case "pressClosedMenuItem": result = try pressClosedMenuItem(params)
+      case "axWatchdogStats": result = AXWatchdog.shared.stats().toDictionary()
       case "menubarShortcuts":
         guard let pid = params["pid"] as? Int, pid > 0, let pid32 = Int32(exactly: pid) else {
           throw HelperError(code: "bad_request", message: "menubarShortcuts needs positive pid.")
@@ -818,6 +810,7 @@ final class DriverService {
           driver: McpWire(driver.input, failure: end),
           provider: McpWire(provider, failure: end),
           manifest: manifest,
+          readManifest: { [path = attachment.session.spec.manifestPath] in readNativeManifest(path) },
           flags: McpModeFlags(
             compact: attachment.session.spec.compact,
             readOnly: attachment.session.spec.readOnly),
@@ -1127,6 +1120,10 @@ func runService() -> Never {
   guard WindowServer.connected else {
     refuse("window_server", "The helper service started without a window server connection.", 70)
   }
+  // The service works from "/", not from the host's folder: system frameworks open the working
+  // folder (Vision does so while it loads), and macOS holds that open until a person answers when
+  // the folder is on an external or protected volume. Every path it is given is absolute.
+  _ = chdir("/")
   let service = DriverService()
   for signalNumber in [SIGTERM, SIGINT, SIGHUP] {
     signal(signalNumber, SIG_IGN)
@@ -1142,6 +1139,11 @@ func runService() -> Never {
   // advertising it lets unattended turns run.
   // "overlayAck": fd-3 overlay acks carry "ok" (OverlayHideSync.ackLine); the host refuses a
   // helper without it (GOAT2_HELPER_FEATURES in crates/goat2-host-cua/src/cua/helper.rs).
+  var extraFeatures = [
+    "desktopWindows", "displayLayout", "ephemeralFrame", "axReliability", "menubarShortcuts",
+    "dropdownSelect", "closedMenuPress",
+  ]
+  if frameCaptureAvailable { extraFeatures.append("windowText") }
   emit(
     HelperSafety.helloGreeting(
       protocolVersion: protocolVersion,
@@ -1154,7 +1156,7 @@ func runService() -> Never {
       screenRecording: CGPreflightScreenCaptureAccess(),
       inputMonitoring: CGPreflightListenEventAccess(),
       nativeRecordingAvailable: NativeRecordingController.isAvailable,
-      extraFeatures: ["desktopWindows", "displayLayout", "ephemeralFrame", "axReliability", "menubarShortcuts"]))
+      extraFeatures: extraFeatures))
   // The host owns this process through stdin: EOF means the host is gone.
   Thread.detachNewThread {
     var buffer = Data()
@@ -1197,3 +1199,84 @@ WindowServer.startHelper(
   mcpServer: runMcp,
   service: runService
 )
+
+/// The app an Accessibility request names: never GOAT's own or an excluded one, and always one the host
+/// says the person approved.
+func admittedAXTarget(_ params: [String: Any], method: String) throws -> (pid: Int, pid32: Int32) {
+  guard let pid = params["pid"] as? Int, pid > 0, let pid32 = Int32(exactly: pid) else {
+    throw HelperError(code: "bad_request", message: "\(method) needs positive pid.")
+  }
+  let targetBundle = NSRunningApplication(processIdentifier: pid32)?.bundleIdentifier
+  let ownerPids = Set(
+    [
+      Int(ProcessInfo.processInfo.environment[HostIdentity.hostPidVariable] ?? ""),
+      Int(getppid()), Int(getpid()),
+    ].compactMap { $0 }.filter { $0 > 1 }.compactMap { Int32(exactly: $0) })
+  let ownership = PidOwnership.classify(
+    targetPid: pid32, ownerPids: ownerPids, referenceBundlePath: Bundle.main.executablePath)
+  if ownership.kind == .selfOrDescendant || ownership.kind == .sameBundleFamily
+    || targetBundle.map(HostIdentity.isGoatBundleId) == true
+    || HelperSafety.isBlockedApp(
+      bundleId: targetBundle, extraBlocked: Set(DisplayMaskPolicy.defaultExcludedBundleIds))
+  {
+    throw HelperError(code: "app_excluded", message: "Target app is excluded from \(method).")
+  }
+  guard let approved = params["apps"] as? [String], !approved.isEmpty else {
+    throw HelperError(
+      code: "app_not_approved", message: "\(method) requires a non-empty approved apps allowlist.")
+  }
+  guard let targetBundle, !targetBundle.isEmpty,
+    approved.contains(where: { $0.caseInsensitiveCompare(targetBundle) == .orderedSame })
+  else {
+    throw HelperError(code: "app_not_approved", message: "Target app is not approved for \(method).")
+  }
+  return (pid, pid32)
+}
+
+func selectDropdownOption(_ params: [String: Any]) throws -> [String: Any] {
+  let (_, pid) = try admittedAXTarget(params, method: "selectDropdownOption")
+  let frame = params["frame"] as? [String: Any]
+  func side(_ name: String) -> Double? {
+    (frame?[name] as? NSNumber)?.doubleValue
+  }
+  guard let window = (params["windowId"] as? NSNumber)?.uint32Value, window > 0,
+    let role = params["role"] as? String, let title = params["title"] as? String,
+    !title.isEmpty, title.utf16.count <= 512,
+    let match = AXDropdownMatch(rawValue: params["match"] as? String ?? "exact"),
+    let x = side("x"), let y = side("y"), let w = side("w"), let h = side("h"),
+    [x, y, w, h].allSatisfy({ $0.isFinite }), w > 0, h > 0,
+    let identifier = params["identifier"] as? String, let label = params["label"] as? String,
+    let value = params["value"] as? String, let budget = params["budgetMs"] as? Int,
+    (1...10_000).contains(budget)
+  else {
+    throw HelperError(
+      code: "bad_request", message: "selectDropdownOption needs windowId, role, frame, title and match.")
+  }
+  guard !AXStructuredTextReader.isOSSecureInputActive() else {
+    throw HelperError(code: "secure_input_active", message: "Secure input is active.")
+  }
+  guard
+    let control = AXLiveDropdown.find(
+      pid: pid, windowID: window, role: role, frame: CGRect(x: x, y: y, width: w, height: h),
+      identity: AXDropdownIdentity(identifier: identifier, label: label, value: value),
+      budgetMs: budget)
+  else {
+    throw HelperError(code: "control_not_found", message: "No enabled drop-down matches this element.")
+  }
+  return AXDropdownSelector.select(title, match: match, on: control).toDictionary()
+}
+
+/// Every error here is raised before any menu is touched, so the host may use its other menu route.
+func pressClosedMenuItem(_ params: [String: Any]) throws -> [String: Any] {
+  let (_, pid) = try admittedAXTarget(params, method: "pressClosedMenuItem")
+  guard let window = (params["windowId"] as? NSNumber)?.uint32Value, window > 0,
+    let path = params["path"] as? [String], (1...AXClosedMenu.maxSegments).contains(path.count),
+    path.allSatisfy({ !$0.isEmpty }), let budget = params["budgetMs"] as? Int, (1...5_000).contains(budget)
+  else {
+    throw HelperError(
+      code: "bad_request", message: "pressClosedMenuItem needs windowId, path and budgetMs.")
+  }
+  return AXClosedMenu.press(
+    path, on: AXLiveClosedMenu(pid: pid, windowID: window, budgetMs: budget)
+  ).toDictionary()
+}

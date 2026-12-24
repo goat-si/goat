@@ -20,7 +20,10 @@ impl Actor {
 
     pub(super) async fn on_engine_inner(&mut self, event: EngineEvent) {
         self.watch_engine_event(&event);
+        self.note_account_event(&event);
         match event {
+            // Recorded by [Self::note_account_event].
+            EngineEvent::AccountSignal { .. } => {}
             EngineEvent::GoalUpdated { goal } => {
                 let recorded = match self.host.inner.store.card(&self.id) {
                     Some(card) if card.goal == goal => true,
@@ -50,11 +53,13 @@ impl Actor {
                 text,
             } => self.stream_delta(&turn_id, &item_id, stream_kind, &text),
             EngineEvent::ItemStarted { turn_id, mut item } => {
+                self.note_private_tool(&item);
                 if let Phase::Running(run) = &self.phase
                     && run.turn_id == turn_id
                 {
                     item.run_id = Some(run.run_id.clone());
                     item.thread_id = self.id.clone();
+                    self.strip_google_data(&run.run_id, &mut item);
                     item.redact_screen_tool();
                     self.host.inner.mcp.cell_recovery().hydrate_started_code(
                         &self.id,
@@ -90,6 +95,7 @@ impl Actor {
                 item,
                 locator,
             } => {
+                self.note_private_tool(&item);
                 // A subagent's finished item ends its hold on its turn and on the engine, also
                 // when the item itself cannot be filed.
                 if let TurnItemBody::Subagent { subagent_id, .. } = &item.body
@@ -138,6 +144,9 @@ impl Actor {
                 let mut item = *item;
                 item.run_id = Some(run_id.clone());
                 item.thread_id = self.id.clone();
+                // Before images are ingested below: nothing a Google Workspace connector returned
+                // is written to disk or published.
+                self.strip_google_data(&run_id, &mut item);
                 item.redact_screen_tool();
                 let item_id = item.id.clone();
                 // An html.render row whose engine lost the page (Antigravity's summary results)

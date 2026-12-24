@@ -12,6 +12,7 @@ use super::{CliOutcome, CliOutput, EXIT_ERROR, EXIT_NEEDS_APPROVAL, EXIT_OK};
 
 mod connect;
 mod domains;
+pub(crate) mod provider;
 
 use connect::*;
 use domains::*;
@@ -29,12 +30,12 @@ pub fn format_outcome(
     }
 }
 
-fn redact_output_text(text: &str) -> String {
+pub(super) fn redact_output_text(text: &str) -> String {
     let redacted = crate::secrets::redact::redact_text(text);
     crate::auth::client_tokens::redact_client_tokens(&redacted)
 }
 
-fn redact_output_value(value: &mut Value) {
+pub(super) fn redact_output_value(value: &mut Value) {
     crate::control::redact_value(value, &[]);
     crate::auth::client_tokens::redact_client_tokens_value(value);
 }
@@ -255,7 +256,7 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
                 return format!("Updated {k} = {}", format_scalar_or_json(v));
             }
         }
-        Some(CliCommand::ProviderList | CliCommand::ProviderCheck { .. }) => {
+        Some(CliCommand::ProviderCheck { .. }) => {
             if let Some(providers) = value.get("providers").and_then(Value::as_array) {
                 if providers.is_empty() {
                     return "No providers found.".to_owned();
@@ -281,6 +282,11 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
                     })
                     .collect();
                 return lines.join("\n");
+            }
+        }
+        Some(CliCommand::Provider(cmd)) => {
+            if let Some(rendered) = provider::render_human(value, cmd) {
+                return rendered;
             }
         }
         Some(CliCommand::ProviderEnable { .. } | CliCommand::ProviderDisable { .. }) => {
@@ -444,6 +450,7 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
             }
             return format!("{stdout}\n{stderr}");
         }
+        Some(CliCommand::HostRestart { .. }) => return super::host_cmd::render(value),
         Some(CliCommand::ServiceInstall { .. }) => {
             let platform = value.get("platform").and_then(Value::as_str).unwrap_or("-");
             let path = value.get("unitPath").and_then(Value::as_str).unwrap_or("-");
@@ -622,6 +629,8 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
                 return rendered;
             }
         }
+        // Prints its own output (cli::domains::cloud_cmd).
+        Some(CliCommand::Cloud(_)) => {}
         Some(CliCommand::Channel(cmd)) => {
             if let Some(rendered) = render_channel_human(value, cmd) {
                 return rendered;
@@ -650,6 +659,7 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
             | CliCommand::Version
             | CliCommand::Auth(_)
             | CliCommand::Repl(_)
+            | CliCommand::Uninstall(_)
             | CliCommand::Board(BoardCommand::Watch { .. }),
         )
         | None => {}

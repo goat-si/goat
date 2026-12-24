@@ -11,6 +11,22 @@ fn eval_seccomp_bpf_args(
     arg1_low: u32,
     arg1_high: u32,
 ) -> u32 {
+    let wide = |low: u32, high: u32| u64::from(high) << 32 | u64::from(low);
+    eval_seccomp_data(
+        program,
+        audit_arch,
+        nr,
+        [wide(arg0_low, arg0_high), wide(arg1_low, arg1_high), 0, 0],
+    )
+}
+
+/// The same with the first four syscall arguments.
+pub(super) fn eval_seccomp_data(
+    program: &[BpfInstruction],
+    audit_arch: u32,
+    nr: u32,
+    args: [u64; 4],
+) -> u32 {
     let mut acc: u32 = 0;
     let mut pc: usize = 0;
     let mut steps: usize = 0;
@@ -23,10 +39,10 @@ fn eval_seccomp_bpf_args(
                 acc = match ins.k {
                     0 => nr,
                     4 => audit_arch,
-                    16 => arg0_low,
-                    20 => arg0_high,
-                    24 => arg1_low,
-                    28 => arg1_high,
+                    offset @ 16..=44 if offset % 4 == 0 => {
+                        let arg = args[(offset as usize - 16) / 8];
+                        (if offset % 8 == 0 { arg } else { arg >> 32 }) as u32
+                    }
                     other => panic!("unexpected seccomp_data offset {other}"),
                 };
                 pc += 1;
@@ -65,11 +81,29 @@ fn eval_seccomp_bpf_full(
 }
 
 #[test]
+fn every_call_that_can_change_mounts_is_denied() {
+    for (arch, own) in [
+        (SeccompArch::X86_64, [165, 166, 155, 272, 308, 304]),
+        (SeccompArch::Aarch64, [40, 39, 41, 97, 268, 265]),
+    ] {
+        let plan = build_linux_plan(&SandboxPolicy::default(), arch).unwrap();
+        // open_tree, move_mount, fsopen, fsconfig, fsmount, fspick, mount_setattr, open_tree_attr.
+        for nr in [428, 429, 430, 431, 432, 433, 442, 467]
+            .into_iter()
+            .chain(own)
+        {
+            assert!(plan.seccomp.denied_syscalls.contains(&nr), "{arch:?} {nr}");
+        }
+    }
+}
+
+#[test]
 fn proxy_only_uds_seccomp_restricts_socket_to_af_unix_sock_stream_and_tcp_fails_closed() {
     let tcp_proxy = SandboxPolicy {
         network: NetworkPolicy::ProxyOnly {
             proxy_port: Some(8080),
             proxy_socket: None,
+            allow_local_ports: Vec::new(),
         },
         ..Default::default()
     };
@@ -87,6 +121,7 @@ fn proxy_only_uds_seccomp_restricts_socket_to_af_unix_sock_stream_and_tcp_fails_
         network: NetworkPolicy::ProxyOnly {
             proxy_port: None,
             proxy_socket: Some(PathBuf::from("/run/goat2/proxy.sock")),
+            allow_local_ports: Vec::new(),
         },
         ..Default::default()
     };
@@ -370,7 +405,9 @@ fn seccomp_verifies_arch_x32_io_uring_and_denied_syscalls_on_both_arches() {
 fn landlock_read_write_clone_namespaces_and_network_fail_closed() {
     // Non-deny network modes fail closed on Linux.
     for unsupported_net in [
-        NetworkPolicy::LoopbackOnly,
+        NetworkPolicy::LoopbackOnly {
+            allow_local_ports: Vec::new(),
+        },
         NetworkPolicy::Allowlist {
             hosts: vec!["api.example.com".to_string()],
             ports: vec![443],

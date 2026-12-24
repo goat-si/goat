@@ -11,6 +11,7 @@ use goat2_pen_proto::identity::valid_node_id;
 use ipnet::IpNet;
 
 use crate::accounting::{MAX_TRAFFIC_NODES, Quota};
+use crate::webhook_ingress::{IngressSettings, WebhookListenerConfig, normalize_host};
 
 /// `defaultAdminListen`: where `--admin-token` alone puts the admin listener.
 pub const DEFAULT_ADMIN_LISTEN: &str = "127.0.0.1:9090";
@@ -376,6 +377,66 @@ pub fn validate_admin_config(
         return Err("--admin-listen on a non-loopback address requires --admin-token".to_owned());
     }
     Ok(listen)
+}
+
+/// The `--webhook-*` flags as given.
+#[derive(Clone, Debug, Default)]
+pub struct WebhookFlags {
+    pub listen: String,
+    pub host: String,
+    pub state: String,
+    pub store_deadline_ms: i64,
+    pub cert: String,
+    pub key: String,
+}
+
+/// The webhook listener the flags ask for; none without `--webhook-listen`.
+pub fn parse_webhook_flags(
+    flags: WebhookFlags,
+    entitlement_keys: bool,
+) -> Result<Option<WebhookListenerConfig>, String> {
+    if flags.listen.is_empty() {
+        let stray = [&flags.host, &flags.state, &flags.cert, &flags.key];
+        return if stray.iter().all(|v| v.is_empty()) {
+            Ok(None)
+        } else {
+            Err("--webhook-host, --webhook-state, --webhook-cert and --webhook-key need --webhook-listen".to_owned())
+        };
+    }
+    let (host, _) = split_host_port(&flags.listen).map_err(|e| {
+        format!(
+            "--webhook-listen: invalid host:port {}: {e}",
+            q(&flags.listen)
+        )
+    })?;
+    if !entitlement_keys {
+        return Err(
+            "--webhook-listen needs entitlement keys: only an entitled account may register a webhook"
+                .to_owned(),
+        );
+    }
+    let public_host = normalize_host(&flags.host)
+        .ok_or_else(|| format!("--webhook-host wants a DNS name, not {}", q(&flags.host)))?;
+    if flags.state.is_empty() {
+        return Err("--webhook-listen needs --webhook-state <file>".to_owned());
+    }
+    if flags.cert.is_empty() != flags.key.is_empty() {
+        return Err("--webhook-cert and --webhook-key go together".to_owned());
+    }
+    if flags.cert.is_empty() && !loopback_host(&host) {
+        return Err(
+            "--webhook-listen without --webhook-cert listens on loopback only (e.g. 127.0.0.1:8090)"
+                .to_owned(),
+        );
+    }
+    let store_deadline_ms = u64::try_from(flags.store_deadline_ms).unwrap_or(0);
+    IngressSettings::with_store_deadline_ms(store_deadline_ms)
+        .map_err(|_| "--webhook-store-deadline-ms must be from 2000 to 10000".to_owned())?;
+    Ok(Some(WebhookListenerConfig {
+        store_deadline_ms,
+        tls: (!flags.cert.is_empty()).then(|| (flags.cert.into(), flags.key.into())),
+        ..WebhookListenerConfig::new(flags.listen, public_host, flags.state.into())
+    }))
 }
 
 /// `ValidRoomID` = `ValidAccountID` (`entitlement.go:54-93`, P3-C's): 1 to 128 ASCII characters, the first a letter

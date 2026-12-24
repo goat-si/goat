@@ -2,7 +2,7 @@ use super::{PhysicalIosBackend, PhysicalIosError};
 use std::{
     collections::{HashMap, HashSet},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -57,6 +57,9 @@ struct Device {
     /// value lost a race with that release and must be undone.
     keep_awake_epoch: u64,
     stop_media_confirmed: bool,
+    /// Failed tunnel closes in a row, and when the next one may run.
+    close_failures: u8,
+    close_retry_after: Option<Instant>,
     session_generation: u64,
     paused: bool,
 }
@@ -75,9 +78,16 @@ impl Device {
             keep_awake_in_flight: false,
             keep_awake_epoch: 0,
             stop_media_confirmed: false,
+            close_failures: 0,
+            close_retry_after: None,
             session_generation: 0,
             paused: false,
         }
+    }
+}
+impl Device {
+    fn close_due(&self, now: Instant) -> bool {
+        self.close_retry_after.is_none_or(|at| now >= at)
     }
 }
 type Devices = Arc<Mutex<HashMap<String, Device>>>;
@@ -90,6 +100,10 @@ const KEEP_AWAKE_REVALIDATE_AFTER: Duration = Duration::from_secs(15);
 /// Bound on one keep-awake start; the daemon answers in milliseconds when healthy, and a start
 /// that does not answer must not hold anything that screenshots or control wait on.
 const KEEP_AWAKE_CALL_TIMEOUT: Duration = Duration::from_secs(5);
+/// A tunnel close needs the service to itself, so a failing one is tried at most this often. After
+/// the last try the device counts as closed, and stopping the idle daemon drops what it still holds.
+const TUNNEL_CLOSE_ATTEMPTS: u8 = 3;
+const TUNNEL_CLOSE_RETRY_BACKOFF: Duration = Duration::from_secs(30);
 pub struct ViewerGuard {
     devices: Devices,
     udid: String,
@@ -98,7 +112,11 @@ pub struct ViewerGuard {
 impl ViewerGuard {
     pub fn release(&self) {
         if !self.released.swap(true, Ordering::AcqRel)
-            && let Some(d) = self.devices.lock().unwrap().get_mut(&self.udid)
+            && let Some(d) = self
+                .devices
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get_mut(&self.udid)
         {
             d.active_viewers = d.active_viewers.saturating_sub(1);
             d.last_activity = Instant::now();
@@ -127,18 +145,22 @@ impl IdleReclaimer {
         self.config.stop_media_timeout
     }
     pub fn record_activity_at(&self, udid: &str, now: Instant) {
-        let mut all = self.devices.lock().unwrap();
+        let mut all = self.devices.lock().unwrap_or_else(PoisonError::into_inner);
         let d = all.entry(udid.into()).or_insert_with(|| Device::new(now));
         d.last_activity = now;
         d.state = DeviceIdleState::ActiveStreaming;
+        d.close_failures = 0;
+        d.close_retry_after = None;
         d.session_generation = d.session_generation.wrapping_add(1);
     }
     pub fn acquire_viewer_at(&self, udid: &str, now: Instant) -> ViewerGuard {
-        let mut all = self.devices.lock().unwrap();
+        let mut all = self.devices.lock().unwrap_or_else(PoisonError::into_inner);
         let d = all.entry(udid.into()).or_insert_with(|| Device::new(now));
         d.active_viewers += 1;
         d.last_activity = now;
         d.state = DeviceIdleState::ActiveStreaming;
+        d.close_failures = 0;
+        d.close_retry_after = None;
         d.session_generation = d.session_generation.wrapping_add(1);
         ViewerGuard {
             devices: self.devices.clone(),
@@ -147,12 +169,16 @@ impl IdleReclaimer {
         }
     }
     pub fn device_state(&self, udid: &str) -> Option<DeviceIdleState> {
-        self.devices.lock().unwrap().get(udid).map(|d| d.state)
+        self.devices
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(udid)
+            .map(|d| d.state)
     }
     pub fn active_viewers(&self, udid: &str) -> usize {
         self.devices
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .get(udid)
             .map_or(0, |d| d.active_viewers)
     }
@@ -160,7 +186,7 @@ impl IdleReclaimer {
     pub fn keep_awake_active(&self, udid: &str) -> bool {
         self.devices
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .get(udid)
             .is_some_and(|d| d.keep_awake_active)
     }
@@ -216,7 +242,7 @@ impl IdleReclaimer {
     pub fn keep_awake_targets(&self, protected: &HashSet<String>) -> Vec<String> {
         self.devices
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .iter()
             .filter(|(id, d)| {
                 d.state == DeviceIdleState::ActiveStreaming
@@ -227,7 +253,7 @@ impl IdleReclaimer {
             .collect()
     }
     pub fn set_paused(&self, udid: &str, paused: bool) {
-        let mut all = self.devices.lock().unwrap();
+        let mut all = self.devices.lock().unwrap_or_else(PoisonError::into_inner);
         let d = all
             .entry(udid.into())
             .or_insert_with(|| Device::new(Instant::now()));
@@ -237,19 +263,25 @@ impl IdleReclaimer {
     /// Whether an idle pass at `now` would sleep a device or close a tunnel: the only parts of
     /// a pass that need the device service to themselves.
     pub fn has_reclaim_work(&self, now: Instant, protected: &HashSet<String>) -> bool {
-        self.devices.lock().unwrap().iter().any(|(id, d)| {
-            let unprotected = d.paused || !protected.contains(id.as_str());
-            let idle_for = now.saturating_duration_since(d.last_activity);
-            d.active_viewers == 0
-                && unprotected
-                && match d.state {
-                    DeviceIdleState::ActiveStreaming => {
-                        d.paused || idle_for >= self.config.idle_sleep_after
+        self.devices
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|(id, d)| {
+                let unprotected = d.paused || !protected.contains(id.as_str());
+                let idle_for = now.saturating_duration_since(d.last_activity);
+                d.active_viewers == 0
+                    && unprotected
+                    && match d.state {
+                        DeviceIdleState::ActiveStreaming => {
+                            d.paused || idle_for >= self.config.idle_sleep_after
+                        }
+                        DeviceIdleState::IdleSleeping => {
+                            idle_for >= self.config.tunnel_close_after && d.close_due(now)
+                        }
+                        DeviceIdleState::TunnelClosed => false,
                     }
-                    DeviceIdleState::IdleSleeping => idle_for >= self.config.tunnel_close_after,
-                    DeviceIdleState::TunnelClosed => false,
-                }
-        })
+            })
     }
     async fn sleep_inner(
         &self,
@@ -258,7 +290,7 @@ impl IdleReclaimer {
         now: Instant,
     ) -> StopMediaOutcome {
         let (generation, release_keep_awake) = {
-            let mut all = self.devices.lock().unwrap();
+            let mut all = self.devices.lock().unwrap_or_else(PoisonError::into_inner);
             let d = all.entry(udid.into()).or_insert_with(|| Device::new(now));
             d.hid_active = false;
             let release_keep_awake =
@@ -294,7 +326,7 @@ impl IdleReclaimer {
             (_, Ok(Err(e))) | (Err(e), Ok(Ok(()))) => StopMediaOutcome::Failed(e.to_string()),
             (Ok(()), Ok(Ok(()))) => StopMediaOutcome::Stopped,
         };
-        let mut all = self.devices.lock().unwrap();
+        let mut all = self.devices.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(d) = all.get_mut(udid)
             && d.session_generation == generation
         {
@@ -330,14 +362,14 @@ impl IdleReclaimer {
         let before = {
             self.devices
                 .lock()
-                .unwrap()
+                .unwrap_or_else(PoisonError::into_inner)
                 .values()
                 .any(|d| d.state != DeviceIdleState::TunnelClosed)
         };
         let sleep: Vec<String> = {
             self.devices
                 .lock()
-                .unwrap()
+                .unwrap_or_else(PoisonError::into_inner)
                 .iter()
                 .filter(|(id, d)| {
                     d.state == DeviceIdleState::ActiveStreaming
@@ -357,7 +389,7 @@ impl IdleReclaimer {
         let close: Vec<(String, u64)> = {
             self.devices
                 .lock()
-                .unwrap()
+                .unwrap_or_else(PoisonError::into_inner)
                 .iter()
                 .filter(|(id, d)| {
                     d.state == DeviceIdleState::IdleSleeping
@@ -365,13 +397,19 @@ impl IdleReclaimer {
                         && (d.paused || !protected.contains(id.as_str()))
                         && now.saturating_duration_since(d.last_activity)
                             >= self.config.tunnel_close_after
+                        && d.close_due(now)
                 })
                 .map(|(id, d)| (id.clone(), d.session_generation))
                 .collect()
         };
         for (id, generation) in close {
             let needs_retry_stop = {
-                match self.devices.lock().unwrap().get(&id) {
+                match self
+                    .devices
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(&id)
+                {
                     Some(d)
                         if d.session_generation == generation
                             && d.active_viewers == 0
@@ -387,27 +425,46 @@ impl IdleReclaimer {
             };
             if retry_stop {
                 let _ = self.sleep_inner(&id, backend, now).await;
-                let still_valid = self.devices.lock().unwrap().get(&id).is_some_and(|d| {
-                    d.session_generation == generation
-                        && d.active_viewers == 0
-                        && d.state == DeviceIdleState::IdleSleeping
-                });
+                let still_valid = self
+                    .devices
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(&id)
+                    .is_some_and(|d| {
+                        d.session_generation == generation
+                            && d.active_viewers == 0
+                            && d.state == DeviceIdleState::IdleSleeping
+                    });
                 if !still_valid {
                     continue;
                 }
             }
-            if backend.close_tunnel(&id).await.is_ok() {
-                let mut all = self.devices.lock().unwrap();
-                if let Some(d) = all.get_mut(&id)
-                    && d.session_generation == generation
-                {
-                    d.state = DeviceIdleState::TunnelClosed;
-                    report.closed_tunnels.push(id);
+            let closed = backend.close_tunnel(&id).await;
+            let mut all = self.devices.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(d) = all.get_mut(&id)
+                && d.session_generation == generation
+            {
+                if let Err(err) = closed {
+                    d.close_failures = d.close_failures.saturating_add(1);
+                    tracing::warn!(
+                        code = err.code(),
+                        attempt = d.close_failures,
+                        "closing an idle physical iOS device failed"
+                    );
+                    if d.close_failures < TUNNEL_CLOSE_ATTEMPTS {
+                        let wait = TUNNEL_CLOSE_RETRY_BACKOFF * u32::from(d.close_failures);
+                        d.close_retry_after = Some(now + wait);
+                        continue;
+                    }
                 }
+                d.close_failures = 0;
+                d.close_retry_after = None;
+                d.state = DeviceIdleState::TunnelClosed;
+                report.closed_tunnels.push(id);
             }
         }
         let all_closed = {
-            let all = self.devices.lock().unwrap();
+            let all = self.devices.lock().unwrap_or_else(PoisonError::into_inner);
             !all.is_empty()
                 && all
                     .values()
@@ -415,7 +472,7 @@ impl IdleReclaimer {
         };
         if before && all_closed {
             let still_all_closed = {
-                let all = self.devices.lock().unwrap();
+                let all = self.devices.lock().unwrap_or_else(PoisonError::into_inner);
                 !all.is_empty()
                     && all
                         .values()
@@ -437,7 +494,7 @@ impl IdleReclaimer {
         let ids: Vec<(String, DeviceIdleState)> = {
             self.devices
                 .lock()
-                .unwrap()
+                .unwrap_or_else(PoisonError::into_inner)
                 .iter()
                 .filter(|(_, d)| d.state != DeviceIdleState::TunnelClosed)
                 .map(|(id, d)| (id.clone(), d.state))
@@ -449,7 +506,12 @@ impl IdleReclaimer {
                 report.slept.push((id.clone(), outcome));
             }
             if backend.close_tunnel(&id).await.is_ok() {
-                if let Some(d) = self.devices.lock().unwrap().get_mut(&id) {
+                if let Some(d) = self
+                    .devices
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get_mut(&id)
+                {
                     d.state = DeviceIdleState::TunnelClosed;
                 }
                 report.closed_tunnels.push(id);
@@ -463,7 +525,7 @@ impl IdleReclaimer {
 /// under, or `Err(answer)` when no start is needed or allowed now (`answer` is the known
 /// state).
 fn begin_keep_awake(devices: &Devices, udid: &str, now: Instant) -> Result<u64, bool> {
-    let mut all = devices.lock().unwrap();
+    let mut all = devices.lock().unwrap_or_else(PoisonError::into_inner);
     let d = all.entry(udid.into()).or_insert_with(|| Device::new(now));
     if d.paused || d.state != DeviceIdleState::ActiveStreaming {
         return Err(false);
@@ -536,7 +598,7 @@ async fn finish_keep_awake(
     }
     let active = matches!(result, Ok(true));
     {
-        let mut all = devices.lock().unwrap();
+        let mut all = devices.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(d) = all.get_mut(udid)
             && d.keep_awake_epoch == epoch
             && !d.paused
@@ -566,7 +628,11 @@ async fn finish_keep_awake(
                 false
             }
         };
-    if let Some(d) = devices.lock().unwrap().get_mut(udid) {
+    if let Some(d) = devices
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_mut(udid)
+    {
         flight.land(d);
         // Not known released: the next sleep or pause releases it again.
         d.keep_awake_requested |= !released;
