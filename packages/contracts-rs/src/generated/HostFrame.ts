@@ -406,25 +406,21 @@ decisionFreeText?: boolean,
  */
 push?: boolean,
 /**
- * This host pages quiet launched threads per launcher (capability
- * [crate::LAUNCH_PAGES_CAPABILITY]: `projectPage.initial.launchChildren`,
- * `projectPage.children`, `card_page.pages[].parentThreadId`). Omitted when false.
+ * This host pages quiet launched threads per launcher (capability [crate::LAUNCH_PAGES_CAPABILITY]:
+ * `launchChildren`, `projectPage.children`, `card_page.pages[].parentThreadId`). Omitted when false.
  */
 launchPages?: boolean,
 /**
- * This host rolls up and pages quiet launched threads per launcher across local and linked remote
- * machines (capability [crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]:
- * `projectPage.initial.crossMachineLaunchChildren`). Omitted when false.
+ * This host pages them across local and linked remote machines (capability
+ * [crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]: `crossMachineLaunchChildren`). Omitted when false.
  */
 crossMachineLaunchPages?: boolean,
 /**
- * This host serves the zero-idle first answer, group rows, group pages and `mark_group_read`
- * (capability [crate::ZERO_IDLE_BOOTSTRAP_CAPABILITY]). Omitted when false.
+ * This host serves [crate::ZERO_IDLE_BOOTSTRAP_CAPABILITY]. Omitted when false.
  */
 zeroIdleBootstrap?: boolean,
 /**
- * This host serves cursor-paged all-threads / per-machine listing across the fleet
- * (capability [crate::FLEET_THREAD_PAGES_CAPABILITY]: `projectPage.list`). Omitted when false.
+ * This host pages all threads of the fleet ([crate::FLEET_THREAD_PAGES_CAPABILITY]). Omitted when false.
  */
 fleetThreadPages?: boolean,
 /**
