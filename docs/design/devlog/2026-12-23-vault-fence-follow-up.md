@@ -138,6 +138,8 @@ Unfinished code for the engine start, the agent listener and the crash dump prot
 
 Failing tests that are not from this work:
 
+- On a busy Mac two `git clone` tests in `goat2-host-projects` can fail with "the stub never started". Alone they passed 6 of
+  6 runs.
 - Seven `stdio_pool` tests in `goat2-host-mcp` fail on macOS, also on `goat2` at `2634dfb309`. Their mock server uses
   `\|` in a `sed` pattern. The `sed` of macOS does not know it, so the server never answers.
 - Up to four tests in `goat2-host-engines` (`binary_identity`, `install_recipes`) fail now and then on a busy Mac. In 30
@@ -157,12 +159,19 @@ Open:
   up. For `Enforced` on Linux, the whole runtime folder and the container folders would have to be covered and signals
   limited to the session (`LANDLOCK_SCOPE_SIGNAL`). Covering the runtime folder also takes away gpg-agent and sound. And
   the tests with the real fence have to run.
-- [x] A recorded program that cannot be protected is not used any more once something started behind the fence. Before, an
-  agent could replace it, and GOAT would have started the replacement without the fence.
-- [x] The interpreters are protected from the start, an account's home only after sessions that can change it have ended,
-  and a session no longer counts as enforced after the setting goes off.
+- [x] GOAT starts a program without the fence only when it was recorded as the setting was turned on, or lies where agents
+  cannot change it. That holds for full paths too, and still after the host starts again. A recorded program that is gone
+  or cannot be protected when something starts behind the fence is dropped from the list. Shims of version managers are
+  refused, because their own settings choose the program. The same rule holds for the homes of accounts whose sessions run
+  without the fence.
+- [x] The interpreters are protected from the start, and a session no longer counts as enforced after the setting goes off.
 - [x] Links and names that an agent prepares no longer stop later sessions: a link in place of a folder it may write to
-  (macOS), the name of a container service that leads to the home or work folder, and many `wayland-*` names.
+  (macOS), and on Linux the name of a container service that leads to a folder the session needs, and many `wayland-*`
+  names. On macOS a session is refused when a container service lies in a folder that holds its work folder, because the
+  service would stay reachable.
+- [ ] **Claude on macOS runs without the fence and reads hooks from `~/.claude` and from `.claude` in the work folder.** A
+  fenced agent can write both, so it could make Claude run a command that reads the secrets. The home can be made read-only.
+  The work folder needs a decision. This has to be settled before fenced and unfenced sessions run side by side.
 
 NOT RUN: the tests with the real fence on Linux after `797c599885`. The Linux build machine blocks user namespaces
 and the machines that allow them are offline.

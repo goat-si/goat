@@ -5,16 +5,19 @@
 //! providers' programs are, and every fenced agent finds those read-only. From then on a name stands for the program that
 //! was written down, and one that somebody put earlier on `PATH` is not used. The list lies in the data folder, which the
 //! fence hides, and is kept until the setting goes off. A program that is not on it is used only from a folder that this
-//! user cannot change.
+//! user cannot change, also when it is given by its full path. The same goes for the homes of accounts whose sessions run
+//! without the fence.
 //!
-//! Limits: libraries that an interpreter loads from a folder of this user, and an interpreter that only chooses another
-//! one, as version managers have.
+//! Limits: libraries that an interpreter loads from a folder of this user, and version managers that are not in
+//! [CHOOSERS].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use serde::{Deserialize, Serialize};
 
 use goat2_engine_api::path_env;
 use goat2_host_kit::durable_fs::write_file_atomic_with_mode;
@@ -36,6 +39,16 @@ const NAMES: &[&str] = &[
     "pi",
 ];
 const INTERPRETERS: &[&str] = &["bun", "deno", "node", "python3"];
+/// Programs of version managers. Each starts another program, which its own settings name.
+const CHOOSERS: &[&str] = &[
+    "mise",
+    "rtx",
+    "volta-shim",
+    "volta",
+    "asdf",
+    "proto-shim",
+    "proto",
+];
 /// Folders of the system, for a `PATH` on which no other folder is left.
 const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 /// Longest first line of a script that is read.
@@ -51,7 +64,7 @@ pub enum ProgramRefusal {
     )]
     NotRecorded { name: String },
     #[error(
-        "GOAT cannot keep agents from changing {}, because {reason}. So it does not start it while the Vault fence is on.",
+        "GOAT cannot keep agents from changing {}, because {reason}. So it does not start it while the Vault fence is on. Once that is no longer so, turn the Vault fence off and on again.",
         .program.display()
     )]
     CannotProtect {
@@ -112,27 +125,48 @@ pub(super) struct Programs {
 
 type Names = BTreeMap<String, PathBuf>;
 
+/// What a person chose in the settings, by full path.
+#[derive(Debug, Clone, Default)]
+pub struct Chosen {
+    pub programs: Vec<PathBuf>,
+    /// The homes of accounts whose sessions run without the fence.
+    pub homes: Vec<PathBuf>,
+}
+
+/// What was there when the setting was turned on. Fenced agents find all of it read-only from their first start.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct Recorded {
+    names: Names,
+    programs: BTreeSet<PathBuf>,
+    homes: BTreeSet<PathBuf>,
+}
+
 #[derive(Default)]
 struct State {
     /// None while nothing was written down.
-    recorded: Option<Names>,
-    /// Recorded programs that went away while agents could make new ones.
+    recorded: Option<Recorded>,
+    /// Names whose program went away or could not be protected while agents could change it.
     lost: Names,
-    /// Other programs GOAT started without the fence, by full path, and those of them that went away.
-    others: BTreeSet<PathBuf>,
-    lost_others: BTreeSet<PathBuf>,
-    /// Programs that agents could change since something started behind the fence, and why. None of them counts again
-    /// before the setting goes off.
+    /// Programs that could not be protected, and why, for the message.
     exposed: BTreeMap<PathBuf, &'static str>,
-    /// The names of those that were recorded.
-    exposed_names: Names,
-    /// The homes of accounts whose sessions run without the fence.
-    homes: BTreeSet<PathBuf>,
 }
 
 impl State {
     fn name(&self, name: &str) -> Option<&PathBuf> {
-        self.recorded.as_ref()?.get(name)
+        self.recorded.as_ref()?.names.get(name)
+    }
+
+    /// What only went away has no reason, so that the message says what a person can do.
+    fn expose(&mut self, path: PathBuf, refusal: &ProgramRefusal) {
+        if look_up(&path).is_ok() {
+            self.exposed.insert(path, why_exposed(refusal));
+        }
+    }
+
+    fn knows(&self, program: &Path) -> bool {
+        (self.recorded.iter()).any(|all| {
+            all.programs.contains(program) || all.names.values().any(|known| known == program)
+        })
     }
 }
 
@@ -143,12 +177,12 @@ impl Programs {
         let recorded = match std::fs::read(data_dir.join(FILE)) {
             Ok(bytes) => Some(serde_json::from_slice(&bytes).unwrap_or_else(|error| {
                 tracing::warn!(%error, "the list of the providers' programs cannot be read");
-                Names::new()
+                Recorded::default()
             })),
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => {
                 tracing::warn!(%error, "the list of the providers' programs cannot be read");
-                Some(Names::new())
+                Some(Recorded::default())
             }
         };
         Self {
@@ -165,13 +199,13 @@ impl Programs {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn save(&self, names: &Names) -> io::Result<()> {
-        let bytes = serde_json::to_vec_pretty(names)?;
+    fn save(&self, recorded: &Recorded) -> io::Result<()> {
+        let bytes = serde_json::to_vec_pretty(recorded)?;
         write_file_atomic_with_mode(&self.data_dir.join(FILE), &bytes, 0o600)
     }
 
-    /// Write down where the programs are on `path`, unless that was done before.
-    pub(super) fn record(&self, path: &OsStr) -> io::Result<()> {
+    /// Write down where the programs are on `path` and what the person chose, unless that was done before.
+    pub(super) fn record(&self, path: &OsStr, chosen: Chosen) -> io::Result<()> {
         let mut state = self.state();
         if state.recorded.is_some() {
             return Ok(());
@@ -180,9 +214,13 @@ impl Programs {
             let mut all = path_env::executable_candidates(Path::new(name), Some(path)).into_iter();
             Some(((*name).to_owned(), all.next()?))
         });
-        let names: Names = found.collect();
-        let saved = self.save(&names);
-        state.recorded = Some(names);
+        let recorded = Recorded {
+            names: found.collect(),
+            programs: chosen.programs.into_iter().collect(),
+            homes: chosen.homes.into_iter().collect(),
+        };
+        let saved = self.save(&recorded);
+        state.recorded = Some(recorded);
         saved
     }
 
@@ -198,19 +236,20 @@ impl Programs {
 
     /// Everything a policy has to keep unchanged now. What cannot be protected is left out, and [Self::claim] refuses it.
     pub(super) fn keep(&self) -> Vec<PathBuf> {
-        let state = self.state();
+        self.keep_in(&self.state())
+    }
+
+    fn keep_in(&self, state: &State) -> Vec<PathBuf> {
         let own = own_path();
-        let recorded = state.recorded.iter().flatten();
-        // A person, or an agent before the fence was there, may have put something else in place of a home.
-        let homes = (state.homes.iter())
-            .filter(|home| home.is_dir() && self.may_keep(home, home, &own).is_ok());
-        let mut out: Vec<PathBuf> = recorded
-            .filter_map(|(name, path)| self.inspect_recorded(&state, name, path).ok())
-            .chain((state.others.iter()).filter_map(|path| {
-                let inspected = self.inspect(&state, path, &own).ok()?;
-                Some(inspected.keep)
-            }))
-            .flatten()
+        let recorded = || state.recorded.iter();
+        let names = (recorded().flat_map(|all| &all.names))
+            .filter_map(|(name, path)| self.inspect_recorded(state, name, path).ok());
+        let programs = (recorded().flat_map(|all| &all.programs))
+            .filter_map(|path| Some(self.inspect(state, path, &own).ok()?.keep));
+        // A person can put something else in place of a home while the host is not running.
+        let homes = (recorded().flat_map(|all| &all.homes))
+            .filter(|home| self.check_home(home, &own).is_ok());
+        let mut out: Vec<PathBuf> = (names.chain(programs).flatten())
             .chain(homes.cloned())
             .collect();
         out.sort();
@@ -219,57 +258,57 @@ impl Programs {
     }
 
     /// Before something starts behind the fence: what is not there, or cannot be protected, can be an agent's from now on.
-    /// So its name no longer counts.
-    pub(super) fn let_go_of_unprotected(&self) {
+    /// So it no longer counts, also not after this host starts again. Gives what the policy has to keep unchanged.
+    pub(super) fn let_go_of_unprotected(&self) -> Vec<PathBuf> {
         let mut state = self.state();
-        let is_missing = |path: &Path| look_up(path).is_err();
-        let State {
-            recorded,
-            lost,
-            others,
-            lost_others,
-            ..
-        } = &mut *state;
-        lost_others.extend(others.extract_if(.., |path| is_missing(path)));
-        let gone: Names = (recorded.iter_mut())
-            .flat_map(|names| names.extract_if(.., |_, path| is_missing(path)))
-            .collect();
-        let mut is_changed = !gone.is_empty();
-        lost.extend(gone);
-
+        let own = own_path();
+        let mut is_changed = false;
         // The interpreters first, because a script needs its own to be protected.
         for of_interpreters in [true, false] {
-            let names = state.recorded.iter().flatten();
-            let refused: Vec<(String, PathBuf, &str)> = names
+            let names = state.recorded.iter().flat_map(|all| &all.names);
+            let refused: Vec<(String, PathBuf, ProgramRefusal)> = names
                 .filter(|(name, _)| INTERPRETERS.contains(&name.as_str()) == of_interpreters)
                 .filter_map(|(name, path)| {
                     let refusal = self.inspect_recorded(&state, name, path).err()?;
-                    Some((name.clone(), path.clone(), why_exposed(&refusal)))
+                    Some((name.clone(), path.clone(), refusal))
                 })
                 .collect();
-            for (name, path, reason) in refused {
-                state.recorded.as_mut().and_then(|all| all.remove(&name));
-                state.exposed.insert(path.clone(), reason);
-                state.exposed_names.insert(name, path);
+            for (name, path, refusal) in refused {
+                if let Some(all) = &mut state.recorded {
+                    all.names.remove(&name);
+                }
+                state.lost.insert(name, path.clone());
+                state.expose(path, &refusal);
                 is_changed = true;
             }
         }
-        let own = own_path();
-        let refused: Vec<(PathBuf, &str)> = (state.others.iter())
-            .filter_map(|path| {
-                let refusal = self.inspect(&state, path, &own).err()?;
-                Some((path.clone(), why_exposed(&refusal)))
-            })
+        let programs = state.recorded.iter().flat_map(|all| &all.programs);
+        let refused: Vec<(PathBuf, ProgramRefusal)> = programs
+            .filter_map(|path| Some((path.clone(), self.inspect(&state, path, &own).err()?)))
             .collect();
-        for (path, reason) in refused {
-            state.others.remove(&path);
-            state.exposed.insert(path, reason);
+        let homes = state.recorded.iter().flat_map(|all| &all.homes);
+        let homes_lost: Vec<PathBuf> = homes
+            .filter(|home| self.check_home(home, &own).is_err())
+            .cloned()
+            .collect();
+        is_changed |= !refused.is_empty() || !homes_lost.is_empty();
+        if let Some(all) = &mut state.recorded {
+            for (path, _) in &refused {
+                all.programs.remove(path);
+            }
+            for home in &homes_lost {
+                all.homes.remove(home);
+            }
         }
-        if let (true, Some(names)) = (is_changed, &state.recorded)
-            && let Err(error) = self.save(names)
+        for (path, refusal) in refused {
+            state.expose(path, &refusal);
+        }
+        if let (true, Some(recorded)) = (is_changed, &state.recorded)
+            && let Err(error) = self.save(recorded)
         {
             tracing::warn!(%error, "the list of the providers' programs was not saved");
         }
+        self.keep_in(&state)
     }
 
     /// What has to stay unchanged for a recorded program. An interpreter is kept from the start, because a script that is
@@ -298,38 +337,49 @@ impl Programs {
         Ok(keep)
     }
 
-    /// GOAT itself updated `name`. It counts again where it was before.
-    pub(super) fn updated(&self, name: &str) -> io::Result<()> {
+    /// GOAT itself just wrote the program `name` at `written`. It counts again when it was recorded there before. At
+    /// another place, what is at the old one can still be an agent's.
+    pub(super) fn updated(&self, name: &str, written: &Path) -> io::Result<()> {
         let mut state = self.state();
-        let Some(path) = state.lost.remove(name) else {
+        if state.lost.get(name).is_none_or(|lost| lost != written) {
             return Ok(());
-        };
-        let names = state.recorded.get_or_insert_default();
-        names.insert(name.to_owned(), path);
-        self.save(names)
-    }
-
-    /// Find `program`, a name or a full path, and protect it from every start after this.
-    pub(super) fn claim(&self, program: &Path, path: &OsStr) -> Result<Inspected, ProgramRefusal> {
-        let mut state = self.state();
-        let found = locate(&state, program, path)?;
-        let inspected = self.inspect(&state, &found, path)?;
-        if !inspected.keep.is_empty() {
-            state.others.insert(found);
         }
-        Ok(inspected)
+        state.lost.remove(name);
+        state.exposed.remove(written);
+        let recorded = state.recorded.get_or_insert_default();
+        recorded
+            .names
+            .insert(name.to_owned(), written.to_path_buf());
+        self.save(recorded)
     }
 
-    /// Protect the home folder of an account whose sessions run without the fence. One in the data folder is hidden anyway.
+    /// Find `program`, a name or a full path. What agents could have changed before this is refused.
+    pub(super) fn claim(&self, program: &Path, path: &OsStr) -> Result<Inspected, ProgramRefusal> {
+        let state = self.state();
+        let found = locate(&state, program, path)?;
+        self.inspect(&state, &found, path)
+    }
+
+    /// Whether an account's sessions can run without the fence in this home. One in the data folder is hidden from agents.
     pub(super) fn claim_home(&self, home: &Path) -> Result<(), ProgramRefusal> {
         if home.starts_with(&self.data_dir) || !Fixed::default().lets_change(home) {
             return Ok(());
         }
-        if let Ok(lookup) = look_up(home) {
-            self.may_keep(home, &lookup.real, &own_path())?;
+        let state = self.state();
+        if !(state.recorded.iter()).any(|all| all.homes.contains(home)) {
+            return Err(ProgramRefusal::NotRecorded {
+                name: home.display().to_string(),
+            });
         }
-        self.state().homes.insert(home.to_path_buf());
-        Ok(())
+        self.check_home(home, &own_path())
+    }
+
+    fn check_home(&self, home: &Path, path: &OsStr) -> Result<(), ProgramRefusal> {
+        let lookup = look_up(home).map_err(|error| unusable(home, &error))?;
+        if !lookup.real.is_dir() {
+            return Err(cannot_protect(home, "it is not a folder"));
+        }
+        self.may_keep(home, &lookup.real, path)
     }
 
     fn inspect(
@@ -435,13 +485,20 @@ fn real_file(program: &Path) -> Result<PathBuf, ProgramRefusal> {
     let real = look_up(program)
         .map_err(|error| unusable(program, &error))?
         .real;
+    let is_chooser = |name: &OsStr| CHOOSERS.iter().any(|chooser| name == *chooser);
+    if real.file_name().is_some_and(is_chooser) {
+        return Err(cannot_protect(
+            program,
+            "it belongs to a version manager, which chooses another program",
+        ));
+    }
     if real.is_file() {
         return Ok(real);
     }
     Err(unusable(program, &io::Error::other("it is not a file")))
 }
 
-/// A full path as it is. A name as it was written down, or from a folder that this user cannot change.
+/// A full path or a name that was written down, or one in a folder that this user cannot change.
 fn locate(state: &State, program: &Path, path: &OsStr) -> Result<PathBuf, ProgramRefusal> {
     let unknown = || ProgramRefusal::NotRecorded {
         name: program.display().to_string(),
@@ -450,25 +507,22 @@ fn locate(state: &State, program: &Path, path: &OsStr) -> Result<PathBuf, Progra
         let reason = state.exposed.get(path)?;
         Some(cannot_protect(path, reason))
     };
+    let nothing = Fixed::default();
     if program.is_absolute() {
-        if let Some(refusal) = exposed(program) {
-            return Err(refusal);
-        }
-        let is_lost =
-            state.lost_others.contains(program) || state.lost.values().any(|lost| lost == program);
-        return (!is_lost)
-            .then(|| program.to_path_buf())
-            .ok_or_else(unknown);
+        return if state.knows(program) || !nothing.lets_change(program) {
+            Ok(program.to_path_buf())
+        } else {
+            Err(exposed(program).unwrap_or_else(unknown))
+        };
     }
     if let Some(name) = program.to_str() {
         if let Some(recorded) = state.name(name) {
             return Ok(recorded.clone());
         }
-        if let Some(refusal) = (state.exposed_names.get(name)).and_then(|path| exposed(path)) {
+        if let Some(refusal) = (state.lost.get(name)).and_then(|path| exposed(path)) {
             return Err(refusal);
         }
     }
-    let nothing = Fixed::default();
     (path_env::executable_candidates(program, Some(path)).into_iter())
         .find(|found| !nothing.lets_change(found))
         .ok_or_else(unknown)

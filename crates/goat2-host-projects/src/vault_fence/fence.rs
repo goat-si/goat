@@ -14,7 +14,7 @@ use super::eligibility::Sessions;
 use super::machine::{Machine, MachineFence, Probe};
 use super::policy::{self, Places};
 use super::programs::{
-    ProgramRefusal, Programs, SignInCheck, UnfencedStart, own_path, unchangeable_folders,
+    Chosen, ProgramRefusal, Programs, SignInCheck, UnfencedStart, own_path, unchangeable_folders,
 };
 use super::reach::Fixed;
 use super::records::{HostEnv, Records, data_folders};
@@ -27,6 +27,8 @@ pub struct FenceConfig {
     /// The running host. None when the system did not say.
     pub host_program: Option<PathBuf>,
     pub probe: Probe,
+    /// What the person chose, asked once when the setting is turned on. A choice that is missing here is refused.
+    pub chosen: Arc<dyn Fn() -> Chosen + Send + Sync>,
 }
 
 impl FenceConfig {
@@ -36,6 +38,8 @@ impl FenceConfig {
             env: HostEnv::of_this_process(),
             host_program: std::env::current_exe().ok(),
             probe: Arc::new(goat2_engine_api::vault_fence::probe_machine),
+            // The providers' settings lie above this crate, and nothing starts a program through this fence yet.
+            chosen: Arc::new(Chosen::default),
         }
     }
 }
@@ -127,7 +131,7 @@ impl VaultFence {
     /// Write down where the providers' programs are on this process's `PATH`, unless that was done since the setting was
     /// turned on.
     pub fn record_programs(&self) {
-        if let Err(error) = self.programs.record(&own_path()) {
+        if let Err(error) = self.programs.record(&own_path(), (self.config.chosen)()) {
             tracing::warn!(%error, "the list of the providers' programs was not saved");
         }
     }
@@ -187,10 +191,10 @@ impl VaultFence {
         Ok(Some(inspected.start))
     }
 
-    /// GOAT itself updated the provider's program `name`. Without this call, a program that was away for a
+    /// GOAT itself updated the provider's program `name` and wrote it to `written`. Without this call, a program that was away for a
     /// moment is not used again, because an agent could have put another one there.
-    pub fn program_updated(&self, name: &str) {
-        if let Err(error) = self.programs.updated(name) {
+    pub fn program_updated(&self, name: &str, written: &Path) {
+        if let Err(error) = self.programs.updated(name, written) {
             tracing::warn!(%error, "the list of the providers' programs was not saved");
         }
     }
@@ -272,8 +276,8 @@ impl VaultFence {
             FenceScope::Startup => {}
         }
         records.prepare_start()?;
-        self.programs.let_go_of_unprotected();
-        policy::build(records, &self.ports(), &self.programs.keep(), &places)
+        let keep = self.programs.let_go_of_unprotected();
+        policy::build(records, &self.ports(), &keep, &places)
     }
 
     /// What every agent has in common, for questions about files.

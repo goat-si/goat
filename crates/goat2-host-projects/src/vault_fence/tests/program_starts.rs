@@ -21,7 +21,7 @@ fn claude(host: &Host) -> (PathBuf, PathBuf) {
 
 fn on(host: &Host, path: &OsStr) -> Arc<VaultFence> {
     let fence = host.fence();
-    fence.programs.record(path).unwrap();
+    fence.programs.record(path, host.chosen.clone()).unwrap();
     fence
 }
 
@@ -137,12 +137,13 @@ fn a_script_starts_with_the_interpreter_that_was_there_first() {
 
 #[test]
 fn first_lines_of_scripts() {
-    let host = Host::new();
+    let mut host = Host::new();
     file(&host.home.join("bin/node"), "native");
     file(&host.home.join("bin/shim"), "#!/bin/sh\n");
     let path = host.path(&["bin"]);
-    let fence = on(&host, &path);
     let script = host.home.join("package/cli");
+    host.chosen.programs = vec![script.clone()];
+    let fence = on(&host, &path);
     file(&host.home.join("package/package.json"), "{}");
     let node = host.home.join("bin/node");
     let shim = format!("#!{}\n", host.home.join("bin/shim").display());
@@ -180,13 +181,15 @@ fn first_lines_of_scripts() {
 
 #[test]
 fn a_program_that_shares_a_folder_agents_need_is_refused_by_name() {
-    let host = Host::new();
+    let mut host = Host::new();
     // A wrapper beside other tools, and one directly in the home folder.
     for (path, folder) in [("tools/bin/claude", Some("tools/bin")), ("claude", None)] {
         let program = host.home.join(path);
         file(&program, "#!/bin/sh\nexec something else\n");
         let search = host.path(folder.as_slice());
-        let fence = host.fence();
+        host.chosen.programs = vec![program.clone()];
+        let _ = std::fs::remove_file(host.data.join("vault-fence-programs.json"));
+        let fence = on(&host, &search);
         let input = SessionInput {
             support: VaultFenceSupport::KeychainSignIn,
             program: Some(&program),
@@ -268,10 +271,13 @@ fn an_update_by_goat_itself_keeps_the_program() {
     link(&found, &versions.join("2.1.0"));
     let start = || fence.unfenced_start(Path::new("claude"), Some(&path));
     assert!(start().is_err());
-    fence.program_updated("claude");
+    // At another place GOAT wrote, and here somebody else may have.
+    fence.program_updated("claude", &host.home.join("npm/bin/claude"));
+    assert!(start().is_err());
+    fence.program_updated("claude", &found);
     assert_eq!(start().unwrap().unwrap().program, found);
     // A name that was never written down does not come in this way.
-    fence.program_updated("grok");
+    fence.program_updated("grok", &host.home.join(".local/bin/grok"));
     fence
         .unfenced_start(Path::new("grok"), Some(&path))
         .unwrap_err();
@@ -317,11 +323,12 @@ fn a_sign_in_check_gets_an_empty_folder_and_a_path_agents_cannot_change() {
 
 #[test]
 fn the_home_of_an_unfenced_account_is_only_read_by_fenced_agents() {
-    let host = Host::new();
+    let mut host = Host::new();
     claude(&host);
-    let fence = on(&host, &host.path(&[".local/bin"]));
     let account = host.home.join("accounts/claude-2");
     std::fs::create_dir_all(&account).unwrap();
+    host.chosen.homes = vec![account.clone(), host.home.clone()];
+    let fence = on(&host, &host.path(&[".local/bin"]));
     let input = |home| SessionInput {
         support: VaultFenceSupport::KeychainSignIn,
         program: Some(Path::new("claude")),
@@ -382,58 +389,128 @@ fn a_recorded_interpreter_cannot_be_changed_before_a_script_needs_it() {
     assert!(is_pinned(&plan, &node), "{:#?}", plan.mounts);
 }
 
+/// Its settings can name programs, and an agent could have written them before the first session of the account.
 #[test]
-fn an_account_waits_for_sessions_that_can_change_its_home() {
-    let host = Host::new();
+fn an_account_whose_home_was_not_recorded_does_not_start_without_the_fence() {
+    let mut host = Host::new();
     claude(&host);
+    let recorded = host.home.join("accounts/claude-2");
+    let later = host.home.join("accounts/claude-3");
+    for home in [&recorded, &later] {
+        std::fs::create_dir_all(home).unwrap();
+    }
+    host.chosen.homes = vec![recorded.clone()];
     let fence = on(&host, &host.path(&[".local/bin"]));
-    let account = host.home.join("accounts/claude-2");
-    std::fs::create_dir_all(&account).unwrap();
-    let input = SessionInput {
+    let input = |home| SessionInput {
         support: VaultFenceSupport::KeychainSignIn,
         program: Some(Path::new("claude")),
-        provider_home: Some(&account),
+        provider_home: Some(home),
         ..session("t1")
     };
-    let running = fence.for_session(&session("t2"));
-    assert!(matches!(running, SessionFence::Request { .. }));
-    let refused = fence.for_session(&input);
-    assert!(
-        matches!(
-            &refused,
-            SessionFence::Refuse(SessionRefusal::Program(ProgramRefusal::AgentsRunning { program }))
-                if *program == account
-        ),
-        "{refused:?}"
-    );
-    drop(running);
+    // Protected before any session of the account.
+    let plan = policy_of(&fence, &session("t2")).plan().unwrap();
+    assert!(plan.protects(&recorded.join("settings.json")));
     assert!(matches!(
-        fence.for_session(&input),
+        fence.for_session(&input(&recorded)),
         SessionFence::Unavailable(_)
+    ));
+    assert!(matches!(
+        fence.for_session(&input(&later)),
+        SessionFence::Refuse(SessionRefusal::Program(ProgramRefusal::NotRecorded { .. }))
     ));
 }
 
 #[test]
 fn an_account_whose_home_was_swapped_does_not_stop_other_sessions() {
-    let host = Host::new();
+    let mut host = Host::new();
     claude(&host);
-    let fence = on(&host, &host.path(&[".local/bin"]));
     let account = host.home.join("accounts/claude-2");
     std::fs::create_dir_all(&account).unwrap();
+    host.chosen.homes = vec![account.clone()];
+    let fence = on(&host, &host.path(&[".local/bin"]));
+    std::fs::remove_dir(&account).unwrap();
+    link(&account, &host.home);
+    // The launcher refuses to make the home folder read-only.
+    let policy = policy_of(&fence, &session("t2"));
+    assert!(!policy.read_only_paths.contains(&account));
+    // It stays out when somebody puts a folder there again.
+    std::fs::remove_file(&account).unwrap();
+    std::fs::create_dir(&account).unwrap();
     let input = SessionInput {
         support: VaultFenceSupport::KeychainSignIn,
         program: Some(Path::new("claude")),
         provider_home: Some(&account),
         ..session("t1")
     };
-    assert!(matches!(
-        fence.for_session(&input),
-        SessionFence::Unavailable(_)
-    ));
-    std::fs::remove_dir(&account).unwrap();
-    link(&account, &host.home);
-    // The launcher refuses to make the home folder read-only.
-    let policy = policy_of(&fence, &session("t2"));
-    assert!(!policy.read_only_paths.contains(&account));
     assert!(matches!(fence.for_session(&input), SessionFence::Refuse(_)));
+}
+
+/// A full path says nothing about who put the program there.
+#[test]
+fn a_full_path_counts_only_when_it_was_recorded() {
+    let mut host = Host::new();
+    let (chosen, later) = (host.home.join("own/claude"), host.home.join("own/later"));
+    file(&chosen, "native");
+    file(&later, "native");
+    host.chosen.programs = vec![chosen.clone()];
+    let fence = on(&host, &host.path(&[]));
+    let plan = policy_of(&fence, &session("t1")).plan().unwrap();
+    assert!(plan.protects(&chosen), "before anybody starts it");
+    // The next process of this host reads the list again.
+    for fence in [fence, host.fence()] {
+        let started = fence.unfenced_start(&chosen, None).unwrap().unwrap();
+        assert_eq!(started.program, chosen);
+        assert!(fence.unfenced_start(Path::new("/bin/ls"), None).is_ok());
+        let refused = fence.unfenced_start(&later, None).unwrap_err();
+        assert!(
+            matches!(refused, ProgramRefusal::NotRecorded { .. }),
+            "{refused:?}"
+        );
+    }
+}
+
+/// The host starts again after an update, and what an agent changed before must not count then.
+#[test]
+fn a_program_that_agents_could_change_stays_refused_when_the_host_starts_again() {
+    for by_name in [true, false] {
+        let mut host = Host::new();
+        let found = host.home.join(".local/bin/claude");
+        file(&found, "native");
+        std::fs::hard_link(&found, host.home.join("second")).unwrap();
+        let folders: &[&str] = if by_name { &[".local/bin"] } else { &[] };
+        if !by_name {
+            host.chosen.programs = vec![found.clone()];
+        }
+        let path = host.path(folders);
+        let fence = on(&host, &path);
+        // Refused at once, and nothing started yet.
+        fence.unfenced_start(&found, Some(&path)).unwrap_err();
+        drop(fence.for_session(&session("t1")));
+        std::fs::remove_file(&found).unwrap();
+        file(&found, "planted");
+        for fence in [fence, on(&host, &path)] {
+            for program in [Path::new("claude"), &found] {
+                fence.unfenced_start(program, Some(&path)).unwrap_err();
+            }
+        }
+    }
+}
+
+/// It looks like a program of its own, and its settings name the one that starts.
+#[test]
+fn a_shim_of_a_version_manager_is_refused() {
+    let host = Host::new();
+    file(&host.home.join("mise/bin/mise"), "native");
+    let shims = host.home.join("mise/shims");
+    for name in ["claude", "node"] {
+        link(&shims.join(name), &host.home.join("mise/bin/mise"));
+    }
+    let path = host.path(&["mise/shims"]);
+    let fence = on(&host, &path);
+    for name in ["claude", "node"] {
+        let refused = fence
+            .unfenced_start(Path::new(name), Some(&path))
+            .unwrap_err();
+        assert!(refused.to_string().contains("version manager"), "{refused}");
+    }
 }

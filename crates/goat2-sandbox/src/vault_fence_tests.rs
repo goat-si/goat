@@ -1013,29 +1013,37 @@ fn bubblewrap_gets_the_same_steps() {
     }
 }
 
-/// A person's container service can be reached through a link. One that leads to a folder the session needs was put there
-/// by somebody else, and must not stop it.
+/// The name of a container service can be a link. When it leads to a folder that the session needs, hiding the service
+/// would take that folder away. On Linux an agent can make such a link to stop later sessions, so only the link is hidden,
+/// and no session there counts as enforced. On macOS the session is refused, because the service would stay reachable.
 #[test]
-fn a_socket_name_that_leads_to_a_needed_folder_hides_only_the_link() {
-    for target in ["", "work", "/"] {
+fn a_socket_name_that_leads_to_a_needed_folder() {
+    for target in [
+        "",
+        "work",
+        "/",
+        ".goat2",
+        ".goat2/worktrees",
+        ".goat2/threads",
+    ] {
         let home = Home::new();
         let data = home.dir(".goat2");
         home.dir(".goat2/worktrees");
-        let work = home.dir("work");
+        home.dir(".goat2/threads");
+        let work = home.dir("work/project");
         let planted = home.path.join(".colima");
         symlink(home.path.join(target), &planted).unwrap();
         let mut policy = home.policy(&data);
         policy.workspaces = vec![work];
         policy.hidden_sockets.push(planted.clone());
-        let plan = home.plan(&policy).unwrap();
-        assert!(
-            plan.mounts
-                .contains(&hide(planted.clone(), HiddenKind::Link)),
-            "{target:?}: {:#?}",
-            plan.mounts
-        );
-        assert!(plan.denied.contains(&planted), "{target:?}");
-        assert!(!plan.denied.contains(&home.path.join(target)), "{target:?}");
+        let plan = home.plan(&policy);
+        if cfg!(target_os = "linux") {
+            let mounts = plan.unwrap().mounts;
+            let hidden = hide(planted.clone(), HiddenKind::Link);
+            assert!(mounts.contains(&hidden), "{target:?}: {mounts:#?}");
+        } else {
+            assert!(plan.is_err(), "{target:?}: {plan:#?}");
+        }
     }
 }
 

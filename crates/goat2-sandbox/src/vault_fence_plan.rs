@@ -152,12 +152,17 @@ pub(crate) fn plan_for_homes(
             Found::At(real) => (real, HiddenKind::File),
         };
         let is_needed = || {
+            let near = |other: &PathBuf| path.starts_with(other) || other.starts_with(&path);
             is_home_or_system(&path, homes)
+                || covers.iter().chain(&protected).any(near)
                 || (policy.workspaces.iter())
                     .any(|work| real_path(work).is_ok_and(|work| work.starts_with(&path)))
         };
         let entry = entry_itself(given)?;
-        let (path, kind) = if !is_secret
+        // Only on Linux, where agents can make such a name and no session counts as enforced: what the link leads to stays
+        // reachable. On macOS nobody behind the fence can make it, and the session is refused.
+        let (path, kind) = if cfg!(target_os = "linux")
+            && !is_secret
             && kind == HiddenKind::Folder
             && entry != path
             && entry.is_symlink()

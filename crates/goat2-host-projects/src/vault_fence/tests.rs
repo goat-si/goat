@@ -27,6 +27,7 @@ pub(super) struct Host {
     pub asked: Arc<AtomicUsize>,
     pub answer: Arc<Mutex<Result<(), FenceStartError>>>,
     pub env: HostEnv,
+    pub chosen: super::Chosen,
 }
 
 impl Host {
@@ -51,12 +52,14 @@ impl Host {
             install,
             asked: Arc::default(),
             answer: Arc::new(Mutex::new(Ok(()))),
+            chosen: super::Chosen::default(),
         }
     }
 
     pub fn config(&self) -> FenceConfig {
         let (asked, answer) = (self.asked.clone(), self.answer.clone());
         let launcher = self.install.join("goat2-sandbox-exec");
+        let chosen = self.chosen.clone();
         FenceConfig {
             data_dir: self.data.clone(),
             env: self.env.clone(),
@@ -66,6 +69,7 @@ impl Host {
                 asked.fetch_add(1, Ordering::SeqCst);
                 answer.lock().unwrap().clone()
             }),
+            chosen: Arc::new(move || chosen.clone()),
         }
     }
 

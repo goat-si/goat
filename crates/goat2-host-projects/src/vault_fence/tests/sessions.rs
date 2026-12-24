@@ -452,7 +452,7 @@ fn the_folder_for_mcp_servers_goes_with_the_last_session_of_the_thread() {
     assert!(!folder.exists());
 }
 
-/// A person's own program, which nobody knew when the first session started.
+/// GOAT itself updates a program while a session runs that began when it was away.
 #[tokio::test]
 async fn an_unfenced_start_waits_for_sessions_that_could_change_the_program() {
     let host = Host::new();
@@ -460,8 +460,14 @@ async fn an_unfenced_start_waits_for_sessions_that_could_change_the_program() {
     let _installed = vault_fence_for_this_thread(Some(fence.clone()));
     let program = host.home.join("own/claude");
     file(&program, "native");
+    (fence.programs)
+        .record(&host.path(&["own"]), host.chosen.clone())
+        .unwrap();
+    std::fs::remove_file(&program).unwrap();
     let (_, state) = start(&fence, "t1");
     assert!(!needs_restart(&state));
+    file(&program, "native");
+    fence.program_updated("claude", &program);
     let running = ProgramRefusal::AgentsRunning {
         program: program.clone(),
     };
@@ -527,7 +533,8 @@ fn the_real_launcher_keeps_a_recorded_program_unchanged() {
     let mut config = host.config();
     config.probe = Arc::new(goat2_engine_api::vault_fence::probe_machine);
     let fence = VaultFence::new(config);
-    fence.programs.record(&host.path(&[".local/bin"])).unwrap();
+    let path = host.path(&[".local/bin"]);
+    (fence.programs.record(&path, host.chosen.clone())).unwrap();
     file(&host.data.join("secrets/a"), "canary");
     let own = mcp_cache_folder(&host.data, "t1").unwrap();
     let other = mcp_cache_folder(&host.data, "t2").unwrap();

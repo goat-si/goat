@@ -31,7 +31,7 @@ pub use eligibility::{
 };
 pub use fence::VaultFence;
 pub use policy::mcp_cache_folder;
-pub use programs::{ProgramRefusal, SignInCheck, UnfencedStart};
+pub use programs::{Chosen, ProgramRefusal, SignInCheck, UnfencedStart};
 pub use switch::{current, serve, start_early};
 #[cfg(any(test, feature = "test-support"))]
 pub use {

@@ -215,6 +215,7 @@ fn a_server_behind_the_fence_answers_and_reads_no_other_sessions_folder() {
         },
         host_program: Some(install.join("goat2-host")),
         probe: Arc::new(probe_machine),
+        chosen: Arc::new(Default::default),
     });
     let start = |thread: &str| {
         let answer = fence.for_session(&SessionInput {

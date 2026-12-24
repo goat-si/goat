@@ -236,9 +236,8 @@ impl VaultFence {
         let installation = records.installation();
         records.prepare_start()?;
         for _ in 0..TRIES {
-            self.programs.let_go_of_unprotected();
             let (places, cache) = make_folders(input, records)?;
-            let keep = self.programs.keep();
+            let keep = self.programs.let_go_of_unprotected();
             let policy = policy::build(records, &self.ports(), &keep, &places)?;
             let lease = SessionLease {
                 entry: (self.sessions).enter(input.thread, policy::fixed(&policy), cache.clone()),
