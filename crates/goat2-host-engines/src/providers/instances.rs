@@ -48,7 +48,7 @@ impl Providers {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.ensure_secrets_wal_clear()
             .map_err(ProviderRefusal::Internal)?;
-        let (instances, secrets, secrets_changed, full_config, version) = {
+        let (instances, secrets, secrets_changed, row_stays, full_config, version) = {
             let state = self
                 .state
                 .lock()
@@ -168,6 +168,10 @@ impl Providers {
                 .into_iter()
                 .filter(|name| env_values.contains_key(name))
                 .collect();
+            let row_stays = instances
+                .iter()
+                .find(|i| i.instance_id == next.instance_id)
+                .is_some_and(|now| only_auto_compact_window_differs(now, &next));
             match instances
                 .iter_mut()
                 .find(|i| i.instance_id == next.instance_id)
@@ -190,6 +194,7 @@ impl Providers {
                 instances,
                 secrets,
                 changed,
+                row_stays && !changed,
                 full_config,
                 state.settings_version,
             )
@@ -207,7 +212,9 @@ impl Providers {
         {
             let mut state = self.locked();
             let changed = self.apply_settings(&mut state, version, instances, secrets);
-            restart_row(&mut state, &next.instance_id, &changed);
+            if !row_stays {
+                restart_row(&mut state, &next.instance_id, &changed);
+            }
             if next.driver == ACP_REGISTRY
                 && let Some(registry) = self.registry.get()
             {
@@ -727,6 +734,19 @@ fn sign_in_may_differ(
     config(now) != config(next)
         || now.environment != next.environment
         || state.secrets.get(id) != secrets.get(id)
+}
+
+/// Whether a write changes nothing but where Claude compacts. No check reads that window, so what the last one found
+/// (models, commands, sign-in) still describes the instance, and the composer that offers the window keeps reading it.
+fn only_auto_compact_window_differs(now: &ProviderInstance, next: &ProviderInstance) -> bool {
+    let without_window = |instance: &ProviderInstance| {
+        let mut instance = instance.clone();
+        instance.config.remove(settings::AUTO_COMPACT_WINDOW);
+        instance.auto_enabled = None;
+        instance
+    };
+    now.config.get(settings::AUTO_COMPACT_WINDOW) != next.config.get(settings::AUTO_COMPACT_WINDOW)
+        && without_window(now) == without_window(next)
 }
 
 /// The instance's row starts over after a settings write, and its account too when that may be another one now.
