@@ -39,11 +39,15 @@ impl McpOAuthApi for McpOAuthBroker {
         &self,
         callback: McpOAuthCallback,
     ) -> Result<String, McpOAuthErrorCode> {
+        // Consent can end while the browser is open. Asked before any token is fetched, so another
+        // account of the app stays signed in.
+        let refused = |server: &str| self.workspace_connect_refusal(server).is_some();
+        if self.drop_pending_if(callback.state.as_deref(), refused) {
+            return Err(McpOAuthErrorCode::InvalidState);
+        }
         let server = McpOAuthBroker::complete_login(self, callback).await?;
-        // A sign-in that began before the disconnect was confirmed, or before the consent was
-        // withdrawn, can end after it.
-        if self.disconnect_unfinished(&server) || self.workspace_connect_refusal(&server).is_some()
-        {
+        // A sign-in that began before the disconnect was confirmed can end after its sign-out.
+        if self.disconnect_unfinished(&server) {
             McpOAuthBroker::revoke(self, &server).await?;
             return Err(McpOAuthErrorCode::InvalidState);
         }

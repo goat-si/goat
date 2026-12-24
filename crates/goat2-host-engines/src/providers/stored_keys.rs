@@ -121,26 +121,35 @@ fn sign_ins(stored: &Map<String, Value>, literal: impl Fn(&str) -> bool) -> Stor
 fn add_pi_models(keys: &mut StoredKeys, models: &Map<String, Value>, env: Env<'_>) {
     let providers = models.get("providers").and_then(Value::as_object);
     for (provider, entry) in providers.into_iter().flatten() {
-        let (key, headers) = (entry.get("apiKey"), entry.get("headers"));
-        if provider == "google" && (key.is_some() || headers.is_some()) {
+        if !holds_credential(entry) {
+            continue;
+        }
+        if provider == "google" {
             keys.gemini = None;
         }
-        if let Some(headers) = headers {
-            // A header can carry a key too.
-            let named = Some(headers.to_string()).filter(|h| !h.contains(['$', '!']));
-            push(
-                &mut keys.identity,
-                named.map(|h| format!("{provider}:headers:{h}")),
-            );
-        }
-        let Some(key) = key else {
-            continue;
-        };
-        let key = text(key.as_str()).filter(|key| pi_literal(key, env));
+        // A header can carry a key too, also one of a single model. Commands and variables are
+        // unknown.
+        let plain = Some(entry.to_string()).filter(|entry| !entry.contains(['$', '!']));
         push(
             &mut keys.identity,
-            key.map(|key| format!("{provider}:models:{key}")),
+            plain.map(|entry| format!("{provider}:models:{entry}")),
         );
+        let Some(key) = entry.get("apiKey") else {
+            continue;
+        };
+        if text(key.as_str()).is_none_or(|key| !pi_literal(&key, env)) {
+            keys.identity = None;
+        }
+    }
+}
+
+fn holds_credential(value: &Value) -> bool {
+    match value {
+        Value::Object(fields) => fields.iter().any(|(name, value)| {
+            matches!(name.as_str(), "apiKey" | "headers") || holds_credential(value)
+        }),
+        Value::Array(items) => items.iter().any(holds_credential),
+        _ => false,
     }
 }
 

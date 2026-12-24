@@ -257,6 +257,12 @@ fn workspace_servers_match_by_name_preset_and_url() {
         ("calendar", None),
         ("docs", None),
         ("wiki", Some("https://docs.example.com/drive/mcp")),
+        ("ads", Some("https://docs.vendor.example/google-ads/mcp")),
+        ("mine", Some("https://mcp.example.com/u/jane@gmail.com/mcp")),
+        (
+            "user",
+            Some("https://mcp.example.com/mcp?user=jane%40gmail.com"),
+        ),
     ] {
         assert!(one(name, None, url).is_empty(), "{name}");
     }
@@ -272,6 +278,48 @@ fn workspace_servers_match_by_name_preset_and_url() {
             BTreeSet::from(["gmail"]),
             "{url}"
         );
+    }
+    for url in [
+        "https://relay.example/google/calendar/mcp",
+        "https://relay.example/google%2Fcalendar/mcp",
+        "https://relay.example/mcp?vendor=google&app=calendar",
+        "https://calendar.google.relay.example/mcp",
+        "https://google.relay.example/calendar/mcp",
+        "https://relay.example/https://calendarmcp.googleapis.com/mcp",
+        "https://relay.example/mcp?to=https%3A%2F%2Fcalendarmcp.googleapis.com%2Fmcp",
+        "https://relay.example/calendarmcp.googleapis.com:443/mcp",
+    ] {
+        let found = one("calendar", None, Some(url));
+        assert_eq!(found, BTreeSet::from(["google-calendar"]), "{url}");
+    }
+}
+
+#[test]
+fn a_persons_gmail_address_does_not_make_a_program_a_gmail_server() {
+    let of = |args: &[&str]| {
+        let config = goat2_contracts::McpServerConfig::Stdio {
+            enabled: true,
+            command: "uvx".into(),
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            env: Default::default(),
+        };
+        workspace_connectors_of_config("work", None, &config)
+    };
+    for args in [
+        &["mcp-atlassian", "--jira-username", "jane@gmail.com"][..],
+        &["mcp-atlassian", "--jira-username=jane@gmail.com"],
+        &["mcp-imap", "USER=jane.doe@googlemail.com"],
+    ] {
+        assert!(of(args).is_empty(), "{args:?}");
+    }
+    for args in [
+        &["gmail-mcp", "--user", "jane@example.com"][..],
+        &["-y", "@someone/server-gmail-mcp@1.2.3"],
+        &["gmail-mcp@1.2.3"],
+        &["gmail-mcp@latest"],
+        &["mcp-remote", "https://relay.example/google/gmail/mcp"],
+    ] {
+        assert_eq!(of(args), BTreeSet::from(["gmail"]), "{args:?}");
     }
 }
 

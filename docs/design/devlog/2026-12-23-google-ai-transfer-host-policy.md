@@ -83,7 +83,7 @@ blocked AI. A refused sign-in answers `code` with the policy's code and `error` 
 `invalid_request`, because older clients read a closed list there. A refused install restores the
 record that was there before. A server saved switched off is not checked until `PatchMcpServer`
 switches it on, which asks the same question. A sign-in that ends after consent was withdrawn is
-signed out again.
+refused before a token is fetched.
 
 Signing out of every account, removing the server, uninstalling and the confirmed disconnect each
 delete the consent for that server's connectors and stop runs that may no longer continue. Signing out
@@ -206,6 +206,10 @@ so the marker would change nothing for them and was not built.
   removed. Such a chat needs a new consent, or a local model, before it continues.
 - An HTTP server that relays to Google is recognised when its name, preset, host, path or query names
   the app. A relay whose name and address both say nothing about Google cannot be told apart.
+- A relay that is recognised but is neither a GOAT connector nor signed in through GOAT stays out of
+  sessions, also after consent.
+- A chat that starts before the first check of its provider has ended gets no Google data in that turn.
+  The next message starts the session again.
 - A Pi extension in Pi's own folder that registers its own `google` provider with another key is not noticed. Neither is
   a project's own OpenCode config, since the check runs outside any project.
 - An API key that no account, environment variable or known file names has no fingerprint, so nobody
@@ -268,6 +272,11 @@ Merged with `goat2` at `6e566d5b856a2eff1b0b6cdc97b5883adae3a36e`. New here:
 
 ## Audit log
 
+- Continuation, round 2 (2026-12-24, another new reviewer, read only, at `5d3f8a6b28`): FAIL, no P0 and
+  two P1, both in the server matcher. A relay with `google` and the app in separate path segments was
+  missed, and a program started with a person's Gmail address counted as Gmail and left every session.
+  Both are fixed, and the new tests failed on the old code first. Also fixed: a late sign-in no longer
+  signs out another account, and key headers of a single Pi model count.
 - Continuation, round 1 (2026-12-24, new independent reviewer, read only, at `51a90665ea`): FAIL, no P0
   and three P1. A Pi key among the launch arguments was ignored, `PatchMcpServer` switched a Google
   server on unchecked, and an HTTP relay named by its address only was not recognised. All are fixed,

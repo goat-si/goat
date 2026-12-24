@@ -925,6 +925,27 @@ impl McpOAuthBroker {
         Ok(())
     }
 
+    /// Ends the waiting sign-in with this state when its server is refused now.
+    pub(super) fn drop_pending_if(
+        &self,
+        state: Option<&str>,
+        refused: impl FnOnce(&str) -> bool,
+    ) -> bool {
+        let Some(state) = state else {
+            return false;
+        };
+        let server = {
+            let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            let waiting = pending.iter().find(|p| p.state == state);
+            waiting.map(|p| p.server.clone())
+        };
+        if !server.is_some_and(|server| refused(&server)) {
+            return false;
+        }
+        let _ended = NoteOnDrop(self);
+        self.take_pending(state).is_some()
+    }
+
     /// Whether any account of the server is still signed in here.
     pub(super) fn has_sign_in(&self, server: &str) -> Result<bool, McpOAuthErrorCode> {
         let accounts = format!("{server}#account-");

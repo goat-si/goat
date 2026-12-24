@@ -378,10 +378,29 @@ fn a_pi_key_given_at_launch_is_never_taken_for_the_stored_one() {
 #[test]
 fn a_header_in_pis_model_file_can_carry_the_key_and_a_hidden_claude_key_names_nobody() {
     let good = format!(r#"{{"google":{{"type":"api_key","key":"{KEY}"}}}}"#);
-    let headers = r#"{"providers":{"google":{"headers":{"x-goog-api-key":"other"}}}}"#;
-    let files = [(PI, good.as_str()), (".pi/agent/models.json", headers)];
-    let facts = keyed_engine("pi", &files, &[], Some(true));
-    assert!(facts.gemini_key == GeminiKey::Unreadable);
+    for (models, exact) in [
+        (
+            r#"{"providers":{"google":{"headers":{"x-goog-api-key":"other"}}}}"#,
+            false,
+        ),
+        (
+            r#"{"providers":{"google":{"modelOverrides":{"m":{"headers":{"a":"b"}}}}}}"#,
+            false,
+        ),
+        (
+            r#"{"providers":{"google":{"models":[{"id":"m","headers":{"a":"b"}}]}}}"#,
+            false,
+        ),
+        (r#"{"providers":{"google":{"models":[{"id":"m"}]}}}"#, true),
+    ] {
+        let files = [(PI, good.as_str()), (".pi/agent/models.json", models)];
+        let facts = keyed_engine("pi", &files, &[], Some(true));
+        assert_eq!(
+            facts.gemini_key == GeminiKey::Exact(KEY.into()),
+            exact,
+            "{models}"
+        );
+    }
 
     let p = probe(|a| {
         a.auth_type = Some("claude.ai".into());

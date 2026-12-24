@@ -25,34 +25,74 @@ pub fn workspace_connectors_of(
     for label in [Some(name), preset].into_iter().flatten() {
         match_name(label, &mut found);
     }
-    if let Some(url) = url.and_then(|u| url::Url::parse(u.trim()).ok())
-        && let Some(host) = url.host_str().map(str::to_ascii_lowercase)
-    {
-        let host = host.trim_end_matches('.');
-        // A relay to Google can only be told by an address that names the app.
-        match_name(host, &mut found);
-        for segment in url.path_segments().into_iter().flatten() {
-            match_name(segment, &mut found);
-        }
-        for (_, value) in url.query_pairs() {
-            match_name(&value, &mut found);
-        }
-        if let Some(service) = host.strip_suffix(".googleapis.com") {
-            match service.trim_end_matches("mcp") {
-                "gmail" => found.extend(["gmail"]),
-                "calendar" => found.extend(["google-calendar"]),
-                "drive" => found.extend(["google-drive"]),
-                "docs" => found.extend(["google-docs"]),
-                "sheets" => found.extend(["google-sheets"]),
-                "slides" => found.extend(["google-slides"]),
-                // Shared host of the REST APIs, Drive and Calendar included.
-                "www" => found.extend(WORKSPACE_CONNECTORS),
-                service if service.contains("workspace") => found.extend(WORKSPACE_CONNECTORS),
-                _ => {}
-            }
-        }
+    if let Some(url) = url.and_then(|u| url::Url::parse(u.trim()).ok()) {
+        match_address(&url, &mut found);
     }
     found
+}
+
+/// Google's own address, or a relay to it whose address names the app: in its host, in either order, or
+/// in its path or query, whole addresses included.
+fn match_address(url: &url::Url, found: &mut BTreeSet<&'static str>) {
+    let Some(host) = url.host_str() else {
+        return;
+    };
+    match_google_host(host, found);
+    match_name(host, found);
+    let labels: Vec<&str> = host.rsplit('.').collect();
+    match_name(&labels.join("."), found);
+
+    let mut words = Vec::new();
+    for segment in url.path_segments().into_iter().flatten() {
+        // Read as a form only to undo the percent signs.
+        for (name, value) in url::form_urlencoded::parse(segment.as_bytes()) {
+            words.extend([name.into_owned(), value.into_owned()]);
+        }
+    }
+    words.extend(url.query_pairs().map(|(_, value)| value.into_owned()));
+    let words: Vec<&str> = words
+        .iter()
+        .flat_map(|word| word.split(['/', '?', '&', '=']))
+        .filter(|word| !word.is_empty() && !is_email(word))
+        .collect();
+    for word in &words {
+        match_google_host(word.split(':').next().unwrap_or(word), found);
+    }
+    // The first label belongs to the path too: google.relay.example/calendar.
+    let first = labels.last().copied().unwrap_or_default();
+    match_name(&format!("{first}/{}", words.join("/")), found);
+}
+
+fn match_google_host(host: &str, found: &mut BTreeSet<&'static str>) {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let Some(service) = host.strip_suffix(".googleapis.com") else {
+        return;
+    };
+    match service.trim_end_matches("mcp") {
+        "gmail" => found.extend(["gmail"]),
+        "calendar" => found.extend(["google-calendar"]),
+        "drive" => found.extend(["google-drive"]),
+        "docs" => found.extend(["google-docs"]),
+        "sheets" => found.extend(["google-sheets"]),
+        "slides" => found.extend(["google-slides"]),
+        // Shared host of the REST APIs, Drive and Calendar included.
+        "www" => found.extend(WORKSPACE_CONNECTORS),
+        service if service.contains("workspace") => found.extend(WORKSPACE_CONNECTORS),
+        _ => {}
+    }
+}
+
+/// A person's address says who they are, not what the server reaches. A package with a version
+/// (`gmail-mcp@1.2.3`) is no address.
+fn is_email(word: &str) -> bool {
+    word.split_once('@').is_some_and(|(name, domain)| {
+        let last = domain.rsplit_once('.').map_or("", |(_, last)| last);
+        !name.is_empty()
+            && !name.contains('/')
+            && !domain.contains('@')
+            && last.len() >= 2
+            && last.chars().all(|c| c.is_ascii_alphabetic())
+    })
 }
 
 /// [workspace_connectors_of] for a server started as a program: its name, the program, and the
@@ -75,7 +115,7 @@ fn workspace_connectors_of_program(
     }
     let is_path = |arg: &str| arg.starts_with(['/', '.', '~']) || arg.contains(":\\");
     for (at, arg) in args.iter().filter(|arg| !arg.starts_with('-')).enumerate() {
-        if at == 0 || !is_path(arg) {
+        if !is_email(arg) && (at == 0 || !is_path(arg)) {
             match_name(arg, &mut found);
         }
     }
