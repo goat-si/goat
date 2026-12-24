@@ -8,7 +8,6 @@ import {
   buildOAuthCallbackAppUrl,
   classifyIncomingDeepLink,
   describeIncomingDeepLink,
-  GOAT_THREAD_LINK_PREFIX,
   validateOpenFilePath,
   type DesktopRendererDeepLink,
 } from "./app/deepLinks.ts";
@@ -211,15 +210,10 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     if (!b.trustedInvoke(event)) throw new Error("Untrusted IPC sender.");
     const ref = b.lazy().parseThreadPopoutRef(payload);
     if (ref === null) throw new Error("Invalid thread popout request.");
-    const { dock, keepOpen, tab } = b.lazy().parsePopoutDock(payload);
+    const { keepOpen, link } = b.lazy().parsePopoutDock(payload, ref);
     const closed = !keepOpen && (threadPopouts?.close(ref) ?? false);
-    if (dock) {
-      deliverDeepLink({
-        kind: "thread",
-        threadId: b.lazy().threadOpenKey(ref),
-        url: GOAT_THREAD_LINK_PREFIX + encodeURIComponent(ref.threadId),
-        ...tab,
-      });
+    if (link) {
+      deliverDeepLink(link);
       const main = b.mainWindow();
       if (main !== undefined && !main.isDestroyed()) b.reveal(main);
     }

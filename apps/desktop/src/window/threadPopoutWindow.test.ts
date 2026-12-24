@@ -624,9 +624,11 @@ describe("file windows at a line and diff windows per turn", () => {
 
 describe("handing a tab from a popout to the main window", () => {
   it("keeps the popout only while docking, and takes a tab only as bounded text", () => {
-    assert.deepEqual(parsePopoutDock({ dock: true }), { dock: true, keepOpen: false, tab: {} });
-    assert.deepEqual(parsePopoutDock({ keepOpen: true }), { dock: false, keepOpen: false, tab: {} });
-    assert.deepEqual(parsePopoutDock({ dock: true, keepOpen: true, panelTab: "{}" }), { dock: true, keepOpen: true, tab: { panelTab: "{}" } });
-    for (const panelTab of [{}, 1, "x".repeat(16_385)]) assert.deepEqual(parsePopoutDock({ dock: true, panelTab }).tab, {});
+    const ref = { threadId: "t 1", machineId: "node-b" };
+    const link = { kind: "thread", threadId: threadOpenKey(ref), url: "goat-thread://v1/t%201" };
+    assert.deepEqual(parsePopoutDock({ dock: true }, ref), { keepOpen: false, link });
+    assert.deepEqual(parsePopoutDock({ keepOpen: true, panelTab: "{}" }, ref), { keepOpen: false, link: null });
+    assert.deepEqual(parsePopoutDock({ dock: true, keepOpen: true, panelTab: "{}" }, ref), { keepOpen: true, link: { ...link, panelTab: "{}" } });
+    for (const panelTab of [{}, 1, "x".repeat(16_385)]) assert.deepEqual(parsePopoutDock({ dock: true, panelTab }, ref).link, link);
   });
 });

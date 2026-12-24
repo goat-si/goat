@@ -4,6 +4,7 @@
 // - each popout attached to idle memory reclaim and registered with SecretCaptureGuard (without holding a hidden main
 //   window unthrottled: popouts own their own host WS and outbox adoption runs over IPC),
 // - the cards key the web client uses for a thread (threadOpenKey), so a notification click finds a popped-out thread.
+import { GOAT_THREAD_LINK_PREFIX, type DesktopThreadDeepLink } from "../app/deepLinks.ts";
 import type {
   BackgroundThrottleReason,
   BackgroundThrottlingWebContentsLike,
@@ -214,14 +215,19 @@ export function parseThreadPopoutRef(raw: unknown): ThreadPopoutRef | null {
 /** A handed right panel tab is one surface's JSON; the main page checks it (apps/web rightPanel/panelHandoff.ts). */
 const MAX_PANEL_TAB_LENGTH = 16_384;
 
-/** What a popout's close request asks besides closing: dock shows the thread in the main window, keepOpen (only with it)
- * leaves the popout, and tab is the right panel tab the main window opens with the thread. */
-export function parsePopoutDock(raw: unknown): { readonly dock: boolean; readonly keepOpen: boolean; readonly tab: { readonly panelTab?: string } } {
+/** What a popout's close request asks besides closing. With dock, link shows the thread in the main window, with the right
+ * panel tab the popout handed over; keepOpen (only with it) leaves the popout. */
+export function parsePopoutDock(raw: unknown, ref: ThreadPopoutRef): { readonly keepOpen: boolean; readonly link: DesktopThreadDeepLink | null } {
   const { dock, keepOpen, panelTab } = raw as Record<string, unknown>;
+  if (dock !== true) return { keepOpen: false, link: null };
   return {
-    dock: dock === true,
-    keepOpen: dock === true && keepOpen === true,
-    tab: typeof panelTab === "string" && panelTab.length <= MAX_PANEL_TAB_LENGTH ? { panelTab } : {},
+    keepOpen: keepOpen === true,
+    link: {
+      kind: "thread",
+      threadId: threadOpenKey(ref),
+      url: GOAT_THREAD_LINK_PREFIX + encodeURIComponent(ref.threadId),
+      ...(typeof panelTab === "string" && panelTab.length <= MAX_PANEL_TAB_LENGTH ? { panelTab } : {}),
+    },
   };
 }
 
