@@ -10,8 +10,9 @@ import { useWebT } from "../i18n/index.ts";
 import { shortcutLabelForCommand } from "../keybindings.ts";
 import { useResolvedKeybindings } from "../keybindingsStore.ts";
 import { poolMainReaderFor } from "./poolMainBot.ts";
+import { runBotTabCommand } from "../ui-state/botTabCommands.ts";
 import { BotChatTabBar } from "./BotChatTabBar.tsx";
-import { botChatTabRows, chatAfterClose, hasClosedBotChat, rememberBotChat, renameShownBotChat, useActiveBotChat } from "./botChatTabs.ts";
+import { botChatTabRows, chatAfterClose, hasClosedBotChat, rememberBotChat, useActiveBotChat } from "./botChatTabs.ts";
 
 type Action =
   | { readonly op: "open" }
@@ -57,12 +58,9 @@ export function BotChatTabs({ bot, activeThreadId, target, split = false }: {
           const active = document.activeElement;
           // Never steal focus if the user moved focus outside the bot chat column (e.g. split pane, modal, another view).
           if (active && active !== document.body && !active.closest("[data-bot-chat-column]")) return;
-          const activeTabNode = document.querySelector<HTMLElement>("[data-bot-chat-column] [data-bot-chat-tab][aria-selected='true']");
-          if (activeTabNode && activeTabNode.dataset.botChatTab !== openedThreadId) return;
-          const editor =
-            document.querySelector<HTMLElement>('[data-bot-chat-column] [data-goat2-composer-editor="true"]') ??
-            document.querySelector<HTMLElement>('[data-bot-chat-column] [data-testid="composer-editor"]');
-          editor?.focus();
+          const find = (selector: string) => document.querySelector<HTMLElement>("[data-bot-chat-column] " + selector);
+          const shown = find("[data-bot-chat-tab][aria-selected='true']");
+          if (!shown || shown.dataset.botChatTab === openedThreadId) find('[data-testid="composer-editor"]')?.focus();
         });
       }
     }
@@ -107,6 +105,9 @@ function PendingHubChat({ id, machine }: { id: string; machine: MachineRef }) {
   return <div role="status">{view?.subscriptionError ?? webT("app.loading")}</div>;
 }
 
+/** Opens the name of the chat on screen for editing, in its tab (F2 does the same). */
+const renameChat = () => void runBotTabCommand("rename");
+
 export function useBotChatSelection(selected: BotRowData | null, localBots: Readonly<Record<string, BotProfile>>, split = false) {
   const client = useClient();
   const servesTabs = useHostStatusFlag(client, (c) => c.botChatTabs()) === true;
@@ -126,5 +127,5 @@ export function useBotChatSelection(selected: BotRowData | null, localBots: Read
   const tabs = show && profile && active
     ? <BotChatTabs key={JSON.stringify([profile.botId, selected?.poolKey])} bot={profile} split={split} target={target} activeThreadId={pending ? active : bot?.threadId ?? profile.sessionThreadId} />
     : null;
-  return { bot, tabs, pending, renameChat: tabs ? renameShownBotChat : undefined };
+  return { bot, tabs, pending, renameChat: tabs ? renameChat : undefined };
 }

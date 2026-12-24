@@ -8,7 +8,7 @@
 // Rename chat in the inspector's settings).
 // The botTab.* keybindings (#6310: Cmd/Ctrl+T, Cmd/Ctrl+W, F2, Ctrl+Tab, ...) reach the mounted bar through
 // ui-state/botTabCommands.ts and act on the active tab without clicking it first.
-import { useRef, useState, type KeyboardEvent } from "react";
+import { useRef, useState, type ComponentProps, type KeyboardEvent } from "react";
 import type { BotChatTabRow } from "./botChatTabs.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
 import { withShortcut } from "../split/paneChords.ts";
@@ -39,6 +39,14 @@ function Icon({ d, size = 14 }: { d: string; size?: number }) {
     <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
       <path d={d} stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
+  );
+}
+/** New chat and Reopen: an icon button that names itself and its chord. */
+function barButton(label: string, shortcut: string | null | undefined, d: string, props: ComponentProps<"button"> & Record<`data-${string}`, string>) {
+  return (
+    <HintTooltip label={withShortcut(label, shortcut)} side="bottom">
+      <button type="button" className="goat2-pane-btn" aria-label={label} {...props}><Icon d={d} /></button>
+    </HintTooltip>
   );
 }
 const PLUS = "M8 3.5v9M3.5 8h9";
@@ -174,13 +182,10 @@ export function BotChatTabBar({ tabs, activeThreadId, canReopen, busy, labels, s
                 onKeyDown={(e) => {
                   e.stopPropagation();
                   if (isImeComposingEvent(e)) return;
-                  if (e.key === "Enter") {
-                    commit();
-                    restoreFocus();
-                  } else if (e.key === "Escape") {
-                    cancelRename();
-                    restoreFocus();
-                  }
+                  if (e.key === "Enter") commit();
+                  else if (e.key === "Escape") cancelRename();
+                  else return;
+                  restoreFocus();
                 }}
               />
             ) : (
@@ -207,18 +212,8 @@ export function BotChatTabBar({ tabs, activeThreadId, canReopen, busy, labels, s
         );
       })}
       <div className="bct-actions">
-        <HintTooltip label={withShortcut(labels.newChat, shortcuts?.newChat)} side="bottom">
-          <button type="button" className="goat2-pane-btn" aria-label={labels.newChat} disabled={busy} onClick={onNew} data-bot-chat-new="">
-            <Icon d={PLUS} />
-          </button>
-        </HintTooltip>
-        {canReopen ? (
-          <HintTooltip label={withShortcut(labels.reopen, shortcuts?.reopen)} side="bottom">
-            <button type="button" className="goat2-pane-btn" aria-label={labels.reopen} disabled={busy} onClick={onReopen} data-bot-chat-reopen="">
-              <Icon d={REOPEN} />
-            </button>
-          </HintTooltip>
-        ) : null}
+        {barButton(labels.newChat, shortcuts?.newChat, PLUS, { disabled: busy, onClick: onNew, "data-bot-chat-new": "" })}
+        {canReopen ? barButton(labels.reopen, shortcuts?.reopen, REOPEN, { disabled: busy, onClick: onReopen, "data-bot-chat-reopen": "" }) : null}
       </div>
     </div>
   );
