@@ -272,6 +272,45 @@ fn a_program_that_is_installed_while_an_agent_could_change_it_does_not_count() {
     assert_eq!(ask().unwrap().unwrap().program, grok);
 }
 
+/// Everything that runs found the old file read-only. The kernel takes that cover away with the name it lies on, so the
+/// new file is open to all of them.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_protected_program_that_is_replaced_while_something_runs_does_not_count() {
+    for is_session in [true, false] {
+        let host = Host::new();
+        let program = host.home.join("own/claude");
+        file(&program, "native");
+        let fence = on(&host, &["own"]);
+        let ask = || fence.unfenced_start(Path::new("claude"), &[], None);
+        let (mut session, mut script) = (None, None);
+        if is_session {
+            session = Some(start(&fence, "t1"));
+        } else {
+            script = fence.decide(FenceScope::Startup).request().unwrap();
+        }
+        assert!(!host.running.is_empty(), "session {is_session}");
+        assert_eq!(ask().unwrap().unwrap().program, program);
+
+        let update = || {
+            let new = host.home.join("own/claude.new");
+            file(&new, "native, and newer");
+            std::fs::rename(&new, &program).unwrap();
+            fence.program_updated("claude", &program);
+        };
+        update();
+        // Its policy still names the path, so only the rule for new files can refuse.
+        assert!(!host.running.let_change(std::slice::from_ref(&program)));
+        let refused = ask().unwrap_err();
+        assert!(reason(&refused).contains("still running"), "{refused}");
+        drop((session.take(), script.take()));
+        assert!(host.running.is_empty(), "session {is_session}");
+        assert_eq!(ask().unwrap_err(), refused, "it could have changed it");
+        update();
+        assert_eq!(ask().unwrap().unwrap().program, program);
+    }
+}
+
 /// GOAT updates a program while an older session runs, and that session puts its own one there before it ends.
 #[tokio::test]
 async fn a_program_that_a_session_swaps_while_the_start_waits_does_not_start() {

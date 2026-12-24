@@ -167,8 +167,12 @@ fn an_early_start_leaves_a_port_that_was_set_by_hand_alone() {
     let early = start_early_in(&shelf.place(), host.config(), port).unwrap();
     assert!(early.listener.is_none());
     assert_eq!(early.fence.denied_ports(), [port]);
-    drop(first);
-    std::net::TcpListener::bind(("127.0.0.1", port)).expect("nobody holds it");
+    // Under the spawn lock: a child that another test starts at this moment holds the first listener until its exec.
+    let again = goat2_engine_api::spawn_guard::create_locked(|| {
+        drop(first);
+        std::net::TcpListener::bind(("127.0.0.1", port))
+    });
+    again.expect("nobody holds it");
 }
 
 #[tokio::test]
