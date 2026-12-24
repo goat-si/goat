@@ -178,7 +178,8 @@ A tap on one thread that woke up reads it up to the newest known sequence.
 | `goat/9f2efdd0` | Mobile lane 2B+3C | Rust, Android and iOS | `4af57f55fd`, not pushed (2026-12-25) |
 | `goat/916db042` | Lane 3A | Host side of external jobs, #7302 | `b16c7ba21e`. Its contract is the one used here |
 
-After #7302 lands, `HostFrameRouteKind` in the iOS app needs the case `external_jobs`, and its count test goes from 89 to 90. The iOS app reads these
+After #7302 lands and the bindings are generated again, the iOS app needs a case for `external_jobs` in both switches that list every generated
+case, `FfiHostFrameRouteKind` and `FfiHostFrameDomain`, or it does not compile with the library. Its count test goes from 89 to 90. The iOS app reads these
 frames by their type before that router, so jobs do not wait for it.
 
 ## Verification Proofs
