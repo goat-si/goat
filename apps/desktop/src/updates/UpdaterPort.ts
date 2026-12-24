@@ -9,11 +9,14 @@ export type { UpdateHostIdentity };
 export interface QuitAndInstallRequest {
   readonly automatic?: boolean;
   readonly force?: boolean;
+  /** The person chose to wait until the work finishes: a host that refuses its stop is waited for as well. */
+  readonly waited?: boolean;
   /** Internal proof captured for this verified target; never accepted from renderer IPC. */
   readonly preserveHost?: UpdateHostIdentity;
 }
-/** "deferred": an automatic install found the person back at the computer before the handoff; nothing quit. */
-export type QuitAndInstallOutcome = void | "deferred";
+/** "deferred": an automatic install found the person back at the computer before the handoff; nothing quit.
+ * busy: work began at the last moment, so the host refused its idle stop; nothing stopped and nothing quit. */
+export type QuitAndInstallOutcome = void | "deferred" | { readonly busy: number };
 export interface PrepareUpdateResult {
   readonly preStaged: boolean;
 }

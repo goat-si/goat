@@ -14,6 +14,7 @@ import {
   AlertDialogPopup,
   AlertDialogTitle,
 } from "../components/ui/alert-dialog";
+import { ChevronRightIcon } from "../components/solar";
 import { Button } from "../components/ui/button";
 import { BootBelow, BootStage } from "../shell/BootScreen.tsx";
 import { toastManager } from "../components/ui/toast";
@@ -63,10 +64,44 @@ function restartStepKey(state: DesktopUpdateState):
   }
 }
 
+type InstallAnswer = "force" | "when-work-finishes" | "ui-only";
+
+/** One answer as a 2-line row: what it is called and what it does to the work, the app and the host core. */
+function AnswerRow({
+  title,
+  body,
+  disabled = false,
+  onChoose,
+  ...marks
+}: {
+  readonly title: string;
+  readonly body: string;
+  readonly disabled?: boolean;
+  readonly onChoose: () => void;
+  readonly "data-slot"?: string;
+  readonly "data-restart-confirm": InstallAnswer;
+}) {
+  return (
+    <button
+      type="button"
+      aria-disabled={disabled || undefined}
+      onClick={disabled ? undefined : onChoose}
+      className="flex w-full items-center gap-3 px-3 py-2.5 text-left outline-none hover:bg-muted/50 focus-visible:bg-muted/50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-disabled:cursor-default aria-disabled:hover:bg-transparent"
+      {...marks}
+    >
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className={disabled ? "text-[13px] font-semibold text-muted-foreground" : "text-[13px] font-semibold text-foreground"}>{title}</span>
+        <span className="text-xs leading-[1.4] text-muted-foreground">{body}</span>
+      </span>
+      <ChevronRightIcon className={disabled ? "invisible size-3.5 shrink-0" : "size-3.5 shrink-0 text-muted-foreground"} aria-hidden />
+    </button>
+  );
+}
+
 /**
- * In-app AlertDialog for active local work confirmation (`restarting_confirm_active`).
- * Safe Focus Rule: initial focus (`data-slot="dialog-action"` + `autoFocus`) lands on
- * "Restart after runs finish", never on destructive "Stop and force restart".
+ * Asks what happens to running work before an update restarts anything ("restarting_confirm_active"). Every answer says
+ * what it does to the host core, so none leaves it on the old version unannounced.
+ * Safe Focus Rule: initial focus (data-slot="dialog-action") lands on waiting, never on an answer that stops work.
  */
 export function RestartActiveWorkDialog({
   store,
@@ -87,15 +122,13 @@ export function RestartActiveWorkDialog({
       : count === 1
         ? t("desktop.updates.confirmActiveOne")
         : t("desktop.updates.confirmActiveOther", { count });
-
-  const handleOpenChange = (nextOpen: boolean) => {
-    if (!nextOpen) {
-      void desktop.installUpdate({ mode: "cancel" });
-    }
+  const appOnly = state.restart?.uiOnlyAvailable === true;
+  const answer = (mode: InstallAnswer | "cancel") => () => {
+    void desktop.installUpdate({ mode });
   };
 
   return (
-    <AlertDialog open={open} onOpenChange={handleOpenChange}>
+    <AlertDialog open={open} onOpenChange={(nextOpen) => (nextOpen ? undefined : answer("cancel")())}>
       <AlertDialogPopup data-restart-active-work-dialog="" className="max-w-md">
         <AlertDialogHeader>
           <AlertDialogTitle className="text-base">
@@ -103,41 +136,33 @@ export function RestartActiveWorkDialog({
           </AlertDialogTitle>
           <AlertDialogDescription className="text-sm">{description}</AlertDialogDescription>
         </AlertDialogHeader>
-        <AlertDialogFooter className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-end">
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            data-restart-confirm-cancel=""
-            onClick={() => {
-              void desktop.installUpdate({ mode: "cancel" });
-            }}
-          >
+        <div className="px-5 pb-4">
+          <div className="divide-y divide-[var(--goat2-overlay-divider)] overflow-hidden rounded-[10px] border border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)]">
+            <AnswerRow
+              data-restart-confirm="force"
+              title={t("desktop.updates.choiceStopTitle")}
+              body={t("desktop.updates.choiceStopBody")}
+              onChoose={answer("force")}
+            />
+            <AnswerRow
+              data-slot="dialog-action"
+              data-restart-confirm="when-work-finishes"
+              title={t("desktop.updates.choiceWaitTitle")}
+              body={t("desktop.updates.choiceWaitBody")}
+              onChoose={answer("when-work-finishes")}
+            />
+            <AnswerRow
+              data-restart-confirm="ui-only"
+              title={t("desktop.updates.choiceAppOnlyTitle")}
+              body={t(appOnly ? "desktop.updates.choiceAppOnlyBody" : "desktop.updates.choiceAppOnlyUnavailable")}
+              disabled={!appOnly}
+              onChoose={answer("ui-only")}
+            />
+          </div>
+        </div>
+        <AlertDialogFooter>
+          <Button type="button" size="sm" variant="outline" data-restart-confirm-cancel="" onClick={answer("cancel")}>
             {t("fleetUpdates.dialog.cancel")}
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            data-restart-confirm-force=""
-            onClick={() => {
-              void desktop.installUpdate({ mode: "force" });
-            }}
-          >
-            {t("desktop.updates.stopAndForceRestart")}
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="default"
-            autoFocus
-            data-slot="dialog-action"
-            data-restart-confirm-defer=""
-            onClick={() => {
-              void desktop.installUpdate({ mode: "when-work-finishes" });
-            }}
-          >
-            {t("desktop.updates.restartAfterRuns")}
           </Button>
         </AlertDialogFooter>
       </AlertDialogPopup>

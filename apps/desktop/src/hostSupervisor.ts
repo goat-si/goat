@@ -35,27 +35,23 @@ import {
   restartDelayMs,
   type RecoveryRecord,
 } from "./backend/DesktopBackendRecoveryPolicy.ts";
-import {
-  answersAs,
-  healthOf,
-  probeHost,
-  processAlive,
-  readHostRecord,
-  readHostRecordState,
-  type HostRecord,
-} from "./hostAttach.ts";
+import { answersAs, probeHost, readHostRecord, readHostRecordState, type HostRecord } from "./hostAttach.ts";
 import type { UpdateHostIdentity } from "./updates/stagedHostCompatibility.ts";
 import { applyPasskeyBridgeEnv } from "./passkeys/passkeyBridgeEnv.ts";
-import { ALREADY_RUNNING_EXIT, parseAnnounce, type HostAnnounce, type HostState, type HostSupervisorOptions, type ReplaceOutcome } from "./hostSupervisorContract.ts";
+import { ALREADY_RUNNING_EXIT, parseAnnounce, type HostAnnounce, type HostState, type HostStopResult, type HostSupervisorOptions, type ReplaceOutcome } from "./hostSupervisorContract.ts";
+import { HostReplaceQueue } from "./hostReplaceQueue.ts";
 import { endRecordedEngineGroups, killGroup, sleep } from "./hostProcessGroup.ts";
 import { shouldEmitDesktopHostStopped } from "./app/quitTrace.ts";
 
-export { ALREADY_RUNNING_EXIT, parseAnnounce, type HostAnnounce, type HostPhase, type HostState, type HostSupervisorOptions, type ReplaceOutcome } from "./hostSupervisorContract.ts";
+export { ALREADY_RUNNING_EXIT, parseAnnounce, type HostAnnounce, type HostPhase, type HostState, type HostStopResult, type HostSupervisorOptions, type ReplaceOutcome } from "./hostSupervisorContract.ts";
 export { endRecordedEngineGroups, groupAlive, killGroup, type KillGroupOptions, type ProcessTreeOps } from "./hostProcessGroup.ts";
 
 /** leaderExited for a child this app spawned: Node sets exitCode or signalCode when it reports the exit. */
 const exitSeen = (child: ChildProcess) => () => child.exitCode !== null || child.signalCode !== null;
 const EXITED = () => true;
+
+/** What the state says about a host while there is none. */
+const NO_HOST = { pid: null, announce: null, mode: null, token: null, owner: null, updateNeeded: false, stale: null } satisfies Partial<HostState>;
 
 export class HostSupervisor {
   readonly #opts: HostSupervisorOptions;
@@ -64,8 +60,7 @@ export class HostSupervisor {
   #restartTimer: ReturnType<typeof setTimeout> | null = null;
   #record: RecoveryRecord = emptyRecoveryRecord();
   #state: HostState = {
-    phase: "stopped", pid: null, restarts: 0, lastExit: null, announce: null, stuckGroup: null,
-    mode: null, token: null, owner: null, updateNeeded: false, replaceQueued: false, blockedBy: null, lastError: null,
+    ...NO_HOST, phase: "stopped", restarts: 0, lastExit: null, stuckGroup: null, replaceQueued: false, blockedBy: null, lastError: null,
   };
   #stopping = false;
   #stopPromise: Promise<void> | null = null;
@@ -97,8 +92,21 @@ export class HostSupervisor {
   /** Wakes every stuck-group wait (restart and crash recovery can each hold one). */
   readonly #stuckWakers = new Set<() => void>();
 
+  readonly #queue: HostReplaceQueue;
+  readonly #ownerId: string;
+  /** An update stopped the host and the app is about to quit; resumeAfterUpdateStop() takes it back. */
+  #stoppedForUpdate = false;
+
   constructor(options: HostSupervisorOptions) {
     this.#opts = options;
+    this.#ownerId = options.autoReplaceOwnerId ?? "";
+    this.#queue = new HostReplaceQueue({
+      replace: (ownerId, stillWanted) => this.replaceAttached(ownerId, stillWanted),
+      attachedPid: this.#attachedPid,
+      onQueued: (replaceQueued) => this.#set({ replaceQueued }),
+      retryMs: options.idleRetryMs ?? 5_000,
+      goneMs: Math.max(options.idleRetryMs ?? 5_000, (options.attachWatchMs ?? 5_000) * 2 + 500),
+    });
   }
 
   get state(): HostState {
@@ -142,7 +150,7 @@ export class HostSupervisor {
     }
     const lookup = ++this.#lookup;
     this.#looking = true;
-    this.#set({ phase: "starting", pid: null, announce: null, mode: null, token: null, owner: null, updateNeeded: false });
+    this.#set({ ...NO_HOST, phase: "starting" });
     void (async () => {
       try {
         const probe = await probeHost(dataDir);
@@ -164,12 +172,13 @@ export class HostSupervisor {
             this.#observedRelease = probe.record.version;
             this.#observedReleaseBlocked = !canReplaceHost(this.#observedRelease, expected);
           }
-          this.#attach(probe.record, mismatch);
-          if (mismatch && canReplaceHost(probe.record.version, expected) && this.#opts.autoReplaceOwnerId && !this.#stopping && this.#state.mode === "attached") {
+          const stale = mismatch && canReplaceHost(probe.record.version, expected);
+          this.#attach(probe.record, mismatch, stale ? { running: probe.record.version, shipped: expected } : null);
+          if (stale && this.#ownerId && !this.#stopping && this.#state.mode === "attached") {
             // Slice 2: replaced without asking once proven ours and idle; both ends are logged so a
             // restart seen in host.log can be traced to this app start (lane G P3 on 1f87891225).
             this.#log(`automatic replacement of host pid=${probe.record.pid} version=${probe.record.version} queued (replaced only when proven ours and idle)`);
-            void this.replaceAttachedWhenIdle(this.#opts.autoReplaceOwnerId, false).then((outcome) => {
+            void this.replaceAttachedWhenIdle(this.#ownerId, false).then((outcome) => {
               const why = outcome.kind === "refused" ? `: ${outcome.reason}` : "";
               this.#log(`automatic replacement of host pid=${probe.record.pid}: ${outcome.kind}${why}`);
             });
@@ -205,7 +214,7 @@ export class HostSupervisor {
     }, delay);
   }
 
-  #attach(record: HostRecord, updateNeeded: boolean): void {
+  #attach(record: HostRecord, updateNeeded: boolean, stale: NonNullable<HostState["stale"]> | null): void {
     this.#log(`attached to running host pid=${record.pid} port=${record.port} owner=${record.owner}${updateNeeded ? ` version=${record.version} (update needed)` : ""}`);
     this.#blockedTries = 0;
     this.#set({
@@ -216,6 +225,7 @@ export class HostSupervisor {
       token: record.token,
       owner: record.owner,
       updateNeeded,
+      stale,
       announce: {
         ...(record.owner === "service" ? { serviceVersion: record.version } : {}),
         wsUrl: `ws://127.0.0.1:${record.port}/ws`,
@@ -458,32 +468,6 @@ export class HostSupervisor {
     return this.#detaching;
   }
 
-  /** Called only after the target is staged and the UI is committing its quit. The host
-   * closes run admission while testing idle, so a run starting after a UI count cannot be lost. */
-  async stopOwnedIfIdleForUpdate(targetVersion: string): Promise<boolean> {
-    const child = this.#child;
-    if (this.#state.mode !== "owned" || !child?.pid || !this.#opts.dataDir ||
-        this.#stopping || this.#restartInProgress || this.#detaching) return false;
-    const record = readHostRecord(this.#opts.dataDir);
-    const target = `goat2-v${targetVersion}`;
-    if (!record || record.pid !== child.pid || !record.token || record.token !== this.#state.token) return false;
-    const { canReplaceHost, hostReleaseChannel } = await import("./hostReleaseOrder.ts");
-    const sameChannel = hostReleaseChannel(record.version) !== null && hostReleaseChannel(record.version) === hostReleaseChannel(target);
-    if (sameChannel && !canReplaceHost(record.version, target)) return false;
-    const health = await healthOf(record);
-    if (health?.version !== record.version || child !== this.#child || this.#detaching ||
-        this.#stopping || this.#restartInProgress || this.#state.mode !== "owned") return false;
-    const { stopForReplacement } = await import("./hostLifecycleClient.ts");
-    // Same-channel updates prove forward order; cross-channel/preview switches already passed DesktopUpdates transition checks
-    // and only stop this app's own idle child process.
-    const replacementHeader = sameChannel ? target : record.version;
-    const { status } = await stopForReplacement(record, replacementHeader);
-    if (status !== 200 || (this.#child !== null && child !== this.#child)) return false;
-    this.#stopping = true;
-    return true;
-  }
-
-
   /**
    * Whether the app may signal the group of the child it spawned. The host decides, under the one
    * lock that also decides a detach: asked over HTTP (accepted: it stops itself, and the group
@@ -524,9 +508,6 @@ export class HostSupervisor {
     return gone ? "signal" : "leave";
   }
 
-  #idleTimer: ReturnType<typeof setTimeout> | null = null;
-  #idleCancel: (() => void) | null = null;
-
   /**
    * "Restart GOAT host" on a host this app attached to (owner rule 2026-11-29, R-L slice 1b). The
    * host is replaced only when proven started by this app (hostOwnership.ts, v1's owner log
@@ -534,7 +515,7 @@ export class HostSupervisor {
    * the lifecycle lock that also decides a detach). Then its proven group is cleaned and this app
    * starts its own host. Anything else changes nothing and says why.
    */
-  replaceAttached(ownerId: string, stillWanted: () => boolean = () => true): Promise<ReplaceOutcome> {
+  replaceAttached(ownerId: string, stillWanted: () => boolean = () => true, force = false): Promise<ReplaceOutcome> {
     if (this.#stopping || this.#restartInProgress !== null) {
       return Promise.resolve({ kind: "refused", reason: "the host is already stopping or restarting." });
     }
@@ -542,63 +523,90 @@ export class HostSupervisor {
     if (this.#state.mode !== "attached" || dataDir === undefined) {
       return Promise.resolve({ kind: "refused", reason: "this app is not attached to a host it could replace." });
     }
-    let outcome: ReplaceOutcome = { kind: "refused", reason: "the host changed meanwhile." };
+    let outcome!: ReplaceOutcome;
     this.#restartInProgress = (async () => {
-      const [{ processIdentity, proveReplaceable }, { canReplaceHost }, { stopForReplacement }] = await Promise.all([
-        import("./hostOwnership.ts"),
-        import("./hostReleaseOrder.ts"),
-        import("./hostLifecycleClient.ts"),
-      ]);
-      if (this.#stopping || this.#state.mode !== "attached" || !stillWanted()) return;
-      const proof = await proveReplaceable({ dataDir, ownerId });
-      // The proof is about the host this app is attached to; if that changed meanwhile, nothing.
-      const changed = proof.kind !== "refused" && proof.record.pid !== this.#state.pid;
-      if (this.#stopping || this.#state.mode !== "attached" || changed) return;
-      const bundled = this.#opts.expectedVersion;
-      if (proof.kind !== "refused" && !canReplaceHost(proof.record.version, bundled)) {
-        outcome = { kind: "refused", reason: "the bundled host is older, on a different release channel, or has no comparable version." };
-        return;
-      }
-      if (proof.kind !== "proven") {
-        outcome = proof;
-        return;
-      }
-      const { record } = proof;
-      // A queued restart that was cancelled while this attempt ran sends nothing.
-      if (!stillWanted()) {
-        outcome = { kind: "refused", reason: "cancelled." };
-        return;
-      }
-      const { status, busy } = await stopForReplacement(record, bundled ?? "");
-      if (status === 409 && busy > 0) {
-        outcome = { kind: "busy", record, busyThreads: busy };
-        return;
-      }
-      if (status !== 200) {
-        outcome = {
-          kind: "refused",
-          reason: status === 409 ? "the host refused: it is detached or already stopping." : "the host did not accept the stop.",
-        };
-        return;
-      }
-      // Accepted by the host: this app ends it and starts its own.
-      this.#endLookups();
-      this.#log(`replacing attached host pid=${record.pid} version=${record.version}: proven started by this app and idle`);
-      this.#set({ phase: "restarting", mode: null, pid: null, announce: null, token: null, owner: null, updateNeeded: false, intentionalRestart: true });
-      const deadline = Date.now() + (this.#opts.stopGraceMs ?? 5_000) + 5_000;
-      while (processAlive(record.pid) && Date.now() < deadline) await sleep(100);
-      // The host stops its engines (own groups) itself. Only if its leader is still running, with the
-      // identity host.json recorded (never a reused pid), is its group signalled.
-      if (processAlive(record.pid) && (await processIdentity(record.pid)) === record.identity) {
-        const empty = await (this.#opts.killGroup ?? killGroup)(record.pgid, this.#opts.stopGraceMs ?? 5_000, this.#opts.killWaitMs);
-        if (!empty) this.#log(`replaced host group ${record.pgid} still has processes after SIGKILL`);
-      }
-      outcome = { kind: "replaced", previousPid: record.pid };
-      if (!this.#stopping) this.#attachOrSpawn();
+      const { replaceAttachedHost } = await import("./hostReplacement.ts");
+      outcome = await replaceAttachedHost({
+        options: this.#opts, dataDir, ownerId, force, stillWanted, attachedPid: this.#attachedPid,
+        accepted: () => this.#letGo(),
+      });
+      if (outcome.kind === "replaced" && !this.#stopping) this.#attachOrSpawn();
     })().finally(() => {
       this.#restartInProgress = null;
     });
     return this.#restartInProgress.then(() => outcome);
+  }
+
+  /** The attached host accepted a stop: its end is expected, never looked up as a loss. */
+  #letGo(): void {
+    this.#endLookups();
+    this.#set({ ...NO_HOST, phase: "restarting", intentionalRestart: true });
+  }
+
+  readonly #attachedPid = (): number | null => (this.#stopping || this.#state.mode !== "attached" ? null : this.#state.pid);
+
+  /** Ends the wait for idle and any attempt of it in flight; true when a replacement was queued. */
+  async #settleQueue(): Promise<boolean> {
+    const queued = this.#state.replaceQueued;
+    this.cancelReplaceWhenIdle();
+    await this.#restartInProgress;
+    return queued;
+  }
+
+  /** "Restart host now" on a stale attached host. force: the person agreed to stop its running work. A host that is
+   * not replaced goes back to waiting for idle. */
+  async restartStaleHost(force: boolean): Promise<ReplaceOutcome> {
+    const previousPid = this.#attachedPid();
+    await this.#settleQueue();
+    if (previousPid !== null && this.#attachedPid() !== previousPid) return { kind: "replaced", previousPid };
+    const outcome = await this.replaceAttached(this.#ownerId, undefined, force);
+    if (outcome.kind !== "replaced") void this.replaceAttachedWhenIdle(this.#ownerId, false);
+    return outcome;
+  }
+
+  /** The host's part of a full desktop update, once the target is staged and the app is about to quit. Without force
+   * the host itself decides idle; force: the person agreed to stop its running work. */
+  async stopForUpdate(targetVersion: string, force: boolean): Promise<HostStopResult> {
+    const queued = await this.#settleQueue();
+    await this.#detaching;
+    if (this.#stopping) return { kind: "none" };
+    const child = this.#child;
+    const { stopHostForUpdate } = await import("./hostUpdateStop.ts");
+    const result = await stopHostForUpdate({
+      options: this.#opts, ownerId: this.#ownerId, target: `goat2-v${targetVersion}`, force,
+      attachedPid: this.#attachedPid,
+      looking: () => this.#looking,
+      // A host still starting runs nothing, and the quit ends it.
+      owned: child?.pid && this.#state.phase === "ready" ? { pid: child.pid, token: this.#state.token } : null,
+      stillOurs: () => this.#child === child && !this.#stopping && !this.#restartInProgress && !this.#detaching,
+      attachedWork: () => this.attachedWorkStatus(),
+      // Nothing may start or attach to a host again: the app is quitting into the update.
+      accepted: (attached) => {
+        this.#stopping = this.#stoppedForUpdate = true;
+        if (attached) this.#letGo();
+      },
+    });
+    if (result.kind !== "stopped" && queued) void this.replaceAttachedWhenIdle(this.#ownerId, false);
+    return result;
+  }
+
+  /** The update did not go on after its host stop was accepted: the app stays open, so it needs a host again. */
+  resumeAfterUpdateStop(): Promise<void> {
+    if (!this.#stoppedForUpdate || this.#stopPromise !== null) return Promise.resolve();
+    this.#stoppedForUpdate = false;
+    const child = this.#child;
+    // Its exit was asked for: not a crash.
+    this.#generation += 1;
+    this.#child = null;
+    this.#stopping = false;
+    this.#letGo();
+    // Held like a restart, so Start and Restart host leave the next spawn to it.
+    return (this.#restartInProgress = (async () => {
+      if (child?.pid) await this.#endGroup(child.pid, exitSeen(child));
+      if (!this.#stopping) this.#attachOrSpawn();
+    })().finally(() => {
+      this.#restartInProgress = null;
+    }));
   }
 
   /**
@@ -606,54 +614,11 @@ export class HostSupervisor {
    * idleRetryMs (default 5 s) while it reports busy. stop() or cancelReplaceWhenIdle() ends the wait.
    */
   replaceAttachedWhenIdle(ownerId: string, retryRefusal = true): Promise<ReplaceOutcome> {
-    this.cancelReplaceWhenIdle();
-    return new Promise((resolve) => {
-      let refusedOnce = false;
-      const cancel = () => {
-        if (this.#idleTimer !== null) clearTimeout(this.#idleTimer);
-        this.#idleTimer = null;
-        this.#idleCancel = null;
-        this.#set({ replaceQueued: false });
-        resolve({ kind: "refused", reason: "cancelled." });
-      };
-      const attempt = () => {
-        this.#idleTimer = null;
-        const waitedFor = this.#state.pid;
-        void this.replaceAttached(ownerId, () => this.#idleCancel === cancel).then((outcome) => {
-          if (this.#idleCancel !== cancel) return;
-          if (outcome.kind === "refused") {
-            if (this.#state.mode !== "attached" || this.#state.pid !== waitedFor) {
-              // The host it waited for is gone (stopped by hand, or replaced): nothing to restart.
-              cancel();
-              return;
-            }
-            if (retryRefusal && !refusedOnce && !this.#stopping) {
-              // A host on its way out fails the proof before the attached watch notices: look once
-              // more before telling the person it cannot be restarted.
-              refusedOnce = true;
-              this.#idleTimer = setTimeout(attempt, Math.max(this.#opts.idleRetryMs ?? 5_000, (this.#opts.attachWatchMs ?? 5_000) * 2 + 500));
-              return;
-            }
-          } else {
-            refusedOnce = false;
-          }
-          if (outcome.kind === "busy" && !this.#stopping) {
-            this.#idleTimer = setTimeout(attempt, this.#opts.idleRetryMs ?? 5_000);
-            return;
-          }
-          this.#idleCancel = null;
-          this.#set({ replaceQueued: false });
-          resolve(outcome);
-        });
-      };
-      this.#idleCancel = cancel;
-      this.#set({ replaceQueued: true });
-      attempt();
-    });
+    return this.#queue.queue(ownerId, retryRefusal);
   }
 
   cancelReplaceWhenIdle(): void {
-    this.#idleCancel?.();
+    this.#queue.cancel();
   }
 
   #restartInProgress: Promise<void> | null = null;
@@ -764,7 +729,7 @@ export class HostSupervisor {
     this.#healthy = false;
     this.#reachedReady = false;
     this.#healthIdentity = null;
-    this.#set({ phase: "starting", pid: null, announce: null, mode: "owned", token: null, owner: null, updateNeeded: false, lastError: null });
+    this.#set({ ...NO_HOST, phase: "starting", mode: "owned", lastError: null });
     let child: ChildProcess;
     try {
       const spawnEnv =

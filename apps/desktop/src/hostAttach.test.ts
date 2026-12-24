@@ -977,11 +977,11 @@ test("the final owned-host stop refuses a busy host before an incompatible updat
   const {supervisor} = await supervised(dir, {}, { FAKE_HOST_VERSION:"goat2-v1.0.0", FAKE_HOST_BUSY_FILE:busy, GOAT2_HOST_OWNER:"app" });
   supervisor.start();
   await until(() => supervisor.state.phase === "ready");
-  assert.equal(await supervisor.stopOwnedIfIdleForUpdate("0.9.0"),false);
-  assert.equal(await supervisor.stopOwnedIfIdleForUpdate("1.10.0"),false);
+  assert.notEqual((await supervisor.stopForUpdate("0.9.0", false)).kind, "stopped");
+  assert.notEqual((await supervisor.stopForUpdate("1.10.0", false)).kind, "stopped");
   assert.equal(alive(supervisor.state.pid!),true);
   writeFileSync(busy,"0");
-  assert.equal(await supervisor.stopOwnedIfIdleForUpdate("1.10.0"),true);
+  assert.equal((await supervisor.stopForUpdate("1.10.0", false)).kind, "stopped");
   await supervisor.stop();
   assert.equal(supervisor.state.phase,"stopped");
 });
@@ -991,8 +991,8 @@ test("the final owned-host stop allows explicit cross-channel switches when idle
   writeFileSync(busy, "1");
   const { supervisor } = await supervised(dir, {}, { FAKE_HOST_VERSION: "goat2-v0.1.0", FAKE_HOST_BUSY_FILE: busy, GOAT2_HOST_OWNER: "app" });
   supervisor.start(); await until(() => supervisor.state.phase === "ready");
-  assert.equal(await supervisor.stopOwnedIfIdleForUpdate("0.2.0-nightly.20261220.1"), false);
+  assert.notEqual((await supervisor.stopForUpdate("0.2.0-nightly.20261220.1", false)).kind, "stopped");
   writeFileSync(busy, "0");
-  assert.equal(await supervisor.stopOwnedIfIdleForUpdate("0.2.0-nightly.20261220.1"), true);
+  assert.equal((await supervisor.stopForUpdate("0.2.0-nightly.20261220.1", false)).kind, "stopped");
   await supervisor.stop(); assert.equal(supervisor.state.phase, "stopped");
 });

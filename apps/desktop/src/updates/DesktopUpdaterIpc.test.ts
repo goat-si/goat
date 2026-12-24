@@ -410,4 +410,44 @@ describe("DesktopUpdaterIpc", () => {
     controller.dispose();
     assert.equal(ipcMain.handlers.has(IPC_CHANNELS.UPDATE_CONFIRM_WORKSPACE), false);
   });
+
+  it("accepts the app-only answer and Restart host now from trusted senders only; only a true force forces", async () => {
+    const ipcMain = new FakeIpcMain();
+    const updates = new DesktopUpdates({
+      currentVersion: "1.1.0", channel: "latest", updater: new FakeUpdateFeed(), storage: new FakeUpdateStorage(),
+      runningWork: new FakeWork(), askInstall: async () => "now",
+    });
+    const trusted: UpdaterIpcEvent = { sender: {}, senderFrame: {} };
+    const untrusted: UpdaterIpcEvent = { sender: {}, senderFrame: {} };
+    const forces: boolean[] = [];
+    const controller = installDesktopUpdaterIpc({
+      ipcMain, updates, isTrustedInvoke: (event) => event === trusted, getBroadcastTargets: () => [],
+      restartHost: async (force) => { forces.push(force); return { kind: "replaced" }; },
+    });
+    const restart = (event: UpdaterIpcEvent, payload?: unknown) => ipcMain.invoke(IPC_CHANNELS.UPDATE_RESTART_HOST, event, payload);
+    await assert.rejects(() => restart(untrusted, { force: true }), /Untrusted IPC sender/);
+    for (const payload of [undefined, null, true, { force: 1 }, { force: "true" }, { force: true }]) await restart(trusted, payload);
+    assert.deepEqual(forces, [false, false, false, false, false, true]);
+    // Outside the open question the app-only answer is a known mode that does nothing.
+    const answer = await ipcMain.invoke(IPC_CHANNELS.UPDATE_INSTALL, trusted, { mode: "ui-only" }) as { accepted: boolean };
+    assert.equal(answer.accepted, false);
+    await assert.rejects(() => ipcMain.invoke(IPC_CHANNELS.UPDATE_INSTALL, trusted, { mode: "keep-host" }), /invalid update install mode/);
+    controller.dispose();
+    assert.equal(ipcMain.handlers.has(IPC_CHANNELS.UPDATE_RESTART_HOST), false);
+  });
+
+  it("answers to the open question never wait for a refresh, so a later cancel cannot be overtaken", async () => {
+    const ipcMain = new FakeIpcMain();
+    const event: UpdaterIpcEvent = { sender: {}, senderFrame: {} };
+    const modes: unknown[] = [];
+    const state = { status: "restarting_confirm_active" };
+    const controller = installDesktopUpdaterIpc({
+      ipcMain, isTrustedInvoke: () => true, getBroadcastTargets: () => [],
+      beforeInstall: () => new Promise(() => {}),
+      updates: { subscribe: () => () => {}, dispose: () => {}, install: async (request?: { mode?: string }) => { modes.push(request?.mode); return { accepted: true, completed: false, state }; } } as unknown as DesktopUpdates,
+    });
+    for (const mode of ["force", "ui-only", "when-work-finishes", "cancel"]) await ipcMain.invoke(IPC_CHANNELS.UPDATE_INSTALL, event, { mode });
+    assert.deepEqual(modes, ["force", "ui-only", "when-work-finishes", "cancel"]);
+    controller.dispose();
+  });
 });

@@ -33,6 +33,7 @@ export type {
   ConfirmUpdateWorkspaceResult,
   DesktopUpdateInstallRequest,
   DesktopUpdateState,
+  RestartHostResult,
 } from "./updates/updateMachine.ts";
 export type {
   DesktopSnapShotEvent,

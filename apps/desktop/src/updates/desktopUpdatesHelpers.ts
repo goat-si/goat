@@ -2,7 +2,7 @@ import type { UpdateStoragePort } from "./UpdateStoragePort.ts";
 import type { DesktopUpdateChannel } from "./updateChannels.ts";
 import type { PresencePort } from "./updatePresence.ts";
 import type { UpdateHostIdentity, UpdateInfo, UpdaterPort } from "./UpdaterPort.ts";
-import type { DesktopUpdateState } from "./updateMachine.ts";
+import type { DesktopHostCoreState, DesktopUpdateState } from "./updateMachine.ts";
 import { desktopText, DESKTOP_TEXT_EN, relocalizeDesktopText } from "../i18n/desktopText.ts";
 
 export interface RunningWorkPort {
@@ -13,7 +13,12 @@ export interface RunningWorkPort {
   refresh?(): Promise<number>;
 }
 
-export type InstallChoice = "now" | "when-work-finishes" | "later";
+/** "now": stop the work, update app and host. "ui-only": keep the host and its work, update only the app. */
+export type InstallChoice = "now" | "when-work-finishes" | "ui-only" | "later";
+export interface InstallQuestion {
+  /** The staged app proved it can use the running host. */
+  readonly uiOnlyAvailable: boolean;
+}
 export type DesktopUpdateInstallPolicy = DesktopUpdateState["installPolicy"];
 export interface DesktopUpdatesOptions {
   currentVersion: string;
@@ -24,10 +29,10 @@ export interface DesktopUpdatesOptions {
   storage: UpdateStoragePort;
   runtimeInfo?: { hostArch: string; appArch: string; runningUnderArm64Translation: boolean };
   installationNotice?: string;
-  askInstall: () => Promise<InstallChoice>;
+  askInstall: (question: InstallQuestion) => Promise<InstallChoice>;
   /** True when at least one trusted renderer window can display the in-app RestartActiveWorkDialog. */
   hasLiveWindow?: () => boolean;
-  /** A staged target may adopt the current host. An absent proof makes a busy install wait. */
+  /** Proves that a staged target can use the current host. Asked only while work runs, to offer the app-only choice. */
   liveHostForUpdate?: (targetVersion: string, downloadedFile: string) => Promise<UpdateHostIdentity | null>;
   /** Cancels any active handoff/helper cleanly before returning to ready. */
   cancelHandOff?: () => Promise<void>;
@@ -62,6 +67,12 @@ export async function refreshRunningWork(port: { count(): number; refresh?(): Pr
   } catch {
     return null;
   }
+}
+
+export function isSameHostCore(a: DesktopHostCoreState | null, b: DesktopHostCoreState | null): boolean {
+  if (a === null || b === null) return a === b;
+  return a.runningVersion === b.runningVersion && a.shippedVersion === b.shippedVersion &&
+    a.replaceQueued === b.replaceQueued && a.busyThreads === b.busyThreads;
 }
 
 export const INSTALLATION_NOTICE_IDS = [
@@ -213,6 +224,7 @@ export function buildRestartSnapshot(options: {
   activeWorkCount: number | null;
   preStaged: boolean;
   stoppingStep?: RestartSnapshot["stoppingStep"];
+  uiOnlyAvailable?: boolean;
 }): RestartSnapshot {
   return {
     attemptId: options.attemptId,
@@ -221,6 +233,7 @@ export function buildRestartSnapshot(options: {
     activeWorkCount: options.activeWorkCount,
     preStaged: options.preStaged,
     ...(options.stoppingStep !== undefined ? { stoppingStep: options.stoppingStep } : {}),
+    ...(options.uiOnlyAvailable !== undefined ? { uiOnlyAvailable: options.uiOnlyAvailable } : {}),
   };
 }
 
