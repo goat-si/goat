@@ -41,6 +41,7 @@ impl Broker {
 impl McpOAuthApi for Broker {
     fn status(&self) -> McpOAuthStatusResponse {
         McpOAuthStatusResponse {
+            google_data_pending_purge: Vec::new(),
             connections: vec![McpOAuthConnection {
                 server: format!("{}-server", self.name),
                 account_id: None,

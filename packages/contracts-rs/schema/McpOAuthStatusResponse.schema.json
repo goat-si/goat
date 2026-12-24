@@ -1,5 +1,22 @@
 {
   "$defs": {
+    "GoogleDataPendingPurge": {
+      "description": "A Google Workspace connector that was signed out or removed without the confirmed disconnect. Nothing\nwas deleted, and what its data reached may still be there until a confirmed disconnect runs.",
+      "properties": {
+        "connectorId": {
+          "type": "string"
+        },
+        "signedOutAt": {
+          "description": "The first time, RFC 3339.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "connectorId",
+        "signedOutAt"
+      ],
+      "type": "object"
+    },
     "McpOAuthClientKind": {
       "description": "How GOAT obtained its OAuth client id for a server.",
       "oneOf": [
@@ -225,6 +242,14 @@
     "connections": {
       "items": {
         "$ref": "#/$defs/McpOAuthConnection"
+      },
+      "type": "array"
+    },
+    "googleDataPendingPurge": {
+      "default": [],
+      "description": "Google Workspace connectors whose data stayed after a sign-out\n([crate::ConnectorsSnapshot::google_data_pending_purge]). This is also the answer to a sign-out.",
+      "items": {
+        "$ref": "#/$defs/GoogleDataPendingPurge"
       },
       "type": "array"
     }

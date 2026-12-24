@@ -49,6 +49,15 @@ const PHONE_RESULT_WRAPPER_BYTES: usize = r#"{"result":{"v":}}"#.len();
 /// Next step on a phone `image_too_large` refusal; the cell adds `limit.imageBytesRemaining`.
 pub(crate) const PHONE_IMAGE_BUDGET_NEXT_STEP: &str = "Take the next screenshot in a new cell, which starts with a fresh image budget, or raise the cell's imageBytes limit; limit.imageBytesRemaining shows what this cell has left.";
 
+/// An observation that kept the caller's snapshot instead of returning a new one.
+///
+/// An observation that only leaves out an unchanged picture (`skipUnchanged`) says `unchanged` too,
+/// but carries its own elements and snapshot, and counts as an observation.
+pub(crate) fn is_unchanged(value: &Value) -> bool {
+    value.get("unchanged") == Some(&Value::Bool(true))
+        && !value.get("elements").is_some_and(Value::is_array)
+}
+
 /// Every `screen.phone()` wire method sent by `goat2-screen-cell`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -78,10 +87,12 @@ pub enum PhoneMethod {
     PhoneRotate,
     PhoneOpenUrl,
     PhoneClipboard,
+    PhoneListApps,
+    PhoneAssert,
 }
 
 impl PhoneMethod {
-    pub const ALL: [PhoneMethod; 25] = [
+    pub const ALL: [PhoneMethod; 27] = [
         PhoneMethod::PhoneBind,
         PhoneMethod::PhoneDescribe,
         PhoneMethod::PhoneObserve,
@@ -107,6 +118,8 @@ impl PhoneMethod {
         PhoneMethod::PhoneRotate,
         PhoneMethod::PhoneOpenUrl,
         PhoneMethod::PhoneClipboard,
+        PhoneMethod::PhoneListApps,
+        PhoneMethod::PhoneAssert,
     ];
 
     pub fn wire_name(self) -> &'static str {
@@ -136,6 +149,8 @@ impl PhoneMethod {
             PhoneMethod::PhoneRotate => "phone_rotate",
             PhoneMethod::PhoneOpenUrl => "phone_open_url",
             PhoneMethod::PhoneClipboard => "phone_clipboard",
+            PhoneMethod::PhoneListApps => "phone_list_apps",
+            PhoneMethod::PhoneAssert => "phone_assert",
         }
     }
 
@@ -268,6 +283,14 @@ pub struct PhoneCandidateHint {
     pub label: String,
 }
 
+/// An installed app offered with an `ambiguous_app` or `app_not_found` refusal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhoneAppCandidate {
+    pub bundle_id: String,
+    pub name: String,
+}
+
 /// PII-safe refusal or failure returned by a [`PhoneEngine`].
 ///
 /// Static strings and bounded [`SafeRefusalCode`] tokens make it structurally impossible for
@@ -290,6 +313,7 @@ struct PhoneErrorExtra {
     recovery_action: Option<&'static str>,
     retry_after_ms: Option<std::num::NonZeroU32>,
     candidates: Vec<PhoneCandidateHint>,
+    app_candidates: Vec<PhoneAppCandidate>,
 }
 
 impl PhoneError {
@@ -409,6 +433,19 @@ impl PhoneError {
 
     pub fn candidates(&self) -> &[PhoneCandidateHint] {
         self.extra.as_ref().map_or(&[], |e| e.candidates.as_slice())
+    }
+
+    pub fn with_app_candidates(mut self, apps: Vec<PhoneAppCandidate>) -> Self {
+        if !apps.is_empty() {
+            self.extra_mut().app_candidates = apps;
+        }
+        self
+    }
+
+    pub fn app_candidates(&self) -> &[PhoneAppCandidate] {
+        self.extra
+            .as_ref()
+            .map_or(&[], |e| e.app_candidates.as_slice())
     }
 
     /// True only when the engine is certain nothing reached the phone.

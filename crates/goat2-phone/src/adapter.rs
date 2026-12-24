@@ -171,6 +171,10 @@ pub struct Goat2PhoneAdapter {
     sidecar_wait_auth: StdMutex<BTreeMap<String, crate::guards::WaitAuthController>>,
     /// Cached probe of capabilities bound to the live sidecar daemon instance identity.
     sidecar_caps: StdMutex<Option<(SidecarInstanceKey, SidecarCapabilities)>>,
+    /// Daemon generation that last attested each device's surface.
+    attested_devices: StdMutex<BTreeMap<String, u64>>,
+    /// Devices whose own taint the running daemon (by generation) named when it refused an input.
+    driver_tainted: StdMutex<BTreeMap<String, u64>>,
     /// Per-device serialization lock for mutating input admission and taint/release recovery.
     device_recovery_locks: StdMutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// When true, mutating sidecar calls fail closed unless the sidecar explicitly advertises
@@ -246,6 +250,8 @@ impl Goat2PhoneAdapter {
             pause_state_listener: StdMutex::new(None),
             sidecar_wait_auth: StdMutex::new(BTreeMap::new()),
             sidecar_caps: StdMutex::new(None),
+            attested_devices: StdMutex::new(BTreeMap::new()),
+            driver_tainted: StdMutex::new(BTreeMap::new()),
             device_recovery_locks: StdMutex::new(BTreeMap::new()),
             require_device_foreground_binding: false,
             idempotency: StdMutex::new(idempotency::IdempotencyLedger::new()),
@@ -464,6 +470,8 @@ impl Goat2PhoneAdapter {
             pause_state_listener: StdMutex::new(None),
             sidecar_wait_auth: StdMutex::new(BTreeMap::new()),
             sidecar_caps: StdMutex::new(None),
+            attested_devices: StdMutex::new(BTreeMap::new()),
+            driver_tainted: StdMutex::new(BTreeMap::new()),
             device_recovery_locks: StdMutex::new(BTreeMap::new()),
             require_device_foreground_binding: false,
             idempotency: StdMutex::new(idempotency::IdempotencyLedger::new()),
@@ -750,6 +758,9 @@ mod actions;
 mod actions_batch;
 mod actions_secret;
 mod actions_surface;
+mod apps;
+mod assert_screen;
+mod cold_start;
 mod companion;
 mod config;
 mod foreground;
@@ -758,6 +769,8 @@ mod home_escape;
 mod idempotency;
 mod input;
 mod live_evidence;
+mod observe_options;
+pub use observe_options::TAINT_CLEAR_REFUSED_CODE;
 mod open_app;
 mod resume;
 mod state;

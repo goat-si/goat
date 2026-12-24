@@ -54,6 +54,9 @@ impl CuaAppEngine {
             Some((index, size))
         });
         let grouped = batch_info.is_some_and(|(_, size)| size > 1);
+        let batch_step = batch_info
+            .filter(|_| crate::screen::app_port::is_step_batch(&args))
+            .map(|(index, _)| index);
         // A grouped input's cell marker (batch: {index, size}) is for the cell's group admission
         // only; v1 strips it before any desktop call (DesktopInputPlan.ts:56 desktopCallArgs) and
         // the pinned driver refuses unknown arguments.
@@ -180,6 +183,7 @@ impl CuaAppEngine {
         };
         let inner = &mut *inner_guard;
         inner.last_driver_resolve_ms = None;
+        inner.batch_step = batch_step;
         // Re-check after waiting for grants / acquiring inner lock so toggling Computer Use off
         // or pressing Esc mid-flight still fails closed immediately.
         if self.desk.plan_mode(&ctx.thread).await {
@@ -264,6 +268,10 @@ impl CuaAppEngine {
         if inner.unconfirmed_stop_fence {
             return Err(Self::driver_stop_unconfirmed_error());
         }
+        let args = match self.resolve_anchored_target(inner, &ctx, &args)? {
+            Some(anchored) => anchored,
+            None => args,
+        };
         if grouped {
             let group_tool = match method {
                 AppMethod::InvokeMenu => Some("invoke_menu"),

@@ -188,7 +188,13 @@ impl McpSurface {
                 }
                 if action == "remove"
                     && let Some(oauth) = self.mcp_state().oauth()
-                    && let Err(e) = oauth.revoke_account(&id, Some(&account_id)).await
+                    // Through the port, which records that the account's data stays.
+                    && let Err(e) = goat2_host_ports::mcp_oauth::McpOAuthApi::revoke_account(
+                        oauth.as_ref(),
+                        &id,
+                        Some(&account_id),
+                    )
+                    .await
                 {
                     return err(
                         ErrorCode::Conflict,

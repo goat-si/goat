@@ -61,6 +61,14 @@ pub trait McpOAuthScope: Send + Sync {
         None
     }
 
+    /// Where `thread_id` stands now: its log's last line, its engine session and its run.
+    fn access_point(
+        &self,
+        _thread_id: &str,
+    ) -> goat2_host_ports::connectors::google_ledger::AccessPoint {
+        Default::default()
+    }
+
     /// The id of the bot that owns `thread_id`, if any (per-bot read-only allows, lane W2-B12).
     fn bot_id(&self, _thread_id: &str) -> Option<String> {
         None
@@ -227,6 +235,95 @@ impl McpOAuthBroker {
             .and_then(|s| s.bot_bindings(thread_id))
     }
 
+    /// Record durably that `thread_id` is about to receive data from `server`, when that is a
+    /// Google Workspace connector. The caller must not send the request when this fails: a
+    /// disconnect could then not find what came back.
+    pub(crate) fn record_google_access(&self, server: &str, thread_id: &str) -> Result<(), String> {
+        let Some(svc) = self.connectors_service() else {
+            return Ok(());
+        };
+        let preset = svc.registry.get(server).and_then(|r| r.catalog_preset_id);
+        if svc.google_purges.blocks_sign_in(server, preset.as_deref()) {
+            return Err("this connector is being disconnected".to_owned());
+        }
+        let point = self
+            .scope
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|s| s.access_point(thread_id))
+            .unwrap_or_default();
+        svc.google_access.record(
+            preset.as_deref().unwrap_or(server),
+            &goat2_contracts::ThreadId::from(thread_id),
+            point,
+            &goat2_host_kit::util::now_rfc3339(),
+        )
+    }
+
+    /// An ordinary sign-out or removal of `server` deletes nothing. Record that its data stays, when it is a
+    /// Google Workspace connector that is installed or that a thread called. It is written before the
+    /// sign-out and stays when that fails half-way: only a confirmed disconnect clears it.
+    pub fn note_unpurged(&self, server: &str) -> Result<(), String> {
+        let Some(svc) = self.connectors_service() else {
+            return if self.connectors_init_failed()
+                && goat2_contracts::google_workspace_connector(server).is_some()
+            {
+                Err("the connector service is not available".to_owned())
+            } else {
+                Ok(())
+            };
+        };
+        let record = svc.registry.get(server);
+        let preset = record.as_ref().and_then(|r| r.catalog_preset_id.as_deref());
+        let Some(id) = goat2_contracts::google_workspace_connector(preset.unwrap_or(server)) else {
+            return Ok(());
+        };
+        if record.is_none() && svc.google_access.threads(id).is_empty() {
+            return Ok(());
+        }
+        svc.google_purges
+            .note_unpurged(id, &goat2_host_kit::util::now_rfc3339())
+    }
+
+    /// Whether `url` is a Google Workspace connector's server that `server` reaches under another name.
+    /// Its rows would not be recognised, so what they return would be stored and a disconnect would
+    /// not find it.
+    pub(crate) fn renamed_google_server(server: &str, url: &str) -> Option<&'static str> {
+        goat2_contracts::google_connector_of_url(url).filter(|id| *id != server)
+    }
+
+    /// Whether a confirmed disconnect of `server` has not finished: signing in again now would add
+    /// data to what it is removing.
+    pub(crate) fn disconnect_unfinished(&self, server: &str) -> bool {
+        self.connectors_service().is_some_and(|svc| {
+            let preset = svc.registry.get(server).and_then(|r| r.catalog_preset_id);
+            svc.google_purges.blocks_sign_in(server, preset.as_deref())
+        })
+    }
+
+    /// Whether Google refused to renew this connector's sign-in. Its answer (`invalid_grant`) does not
+    /// say whether the person revoked access or the sign-in ran out, so nothing is deleted: the person
+    /// signs in again, or disconnects and deletes the data. An access token that merely ran out does
+    /// not count.
+    pub fn needs_reauth_or_disconnect(&self, server: &str) -> bool {
+        let preset = self
+            .connectors_service()
+            .and_then(|svc| svc.registry.get(server))
+            .and_then(|r| r.catalog_preset_id);
+        if goat2_contracts::google_workspace_connector(preset.as_deref().unwrap_or(server))
+            .is_none()
+        {
+            return false;
+        }
+        let prefix = format!("{server}#account-");
+        let keys = self.store.indexed_servers().unwrap_or_default();
+        keys.iter()
+            .filter(|key| *key == server || key.starts_with(&prefix))
+            .filter_map(|key| self.store.load(key).ok().flatten())
+            .any(|rec| rec.needs_sign_in && rec.spent_refresh)
+    }
+
     pub(crate) fn bot_id_for(&self, thread_id: &str) -> Option<String> {
         self.scope
             .read()
@@ -381,6 +478,10 @@ impl McpOAuthBroker {
                 .filter(|(_, c)| matches!(c, McpServerConfig::Http { .. }))
                 .map(|(name, _)| self.connection(&settings, name))
                 .collect(),
+            google_data_pending_purge: self
+                .connectors_service()
+                .map(|svc| svc.google_purges.unpurged())
+                .unwrap_or_default(),
         }
     }
 }

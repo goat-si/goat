@@ -59,6 +59,7 @@ impl Actor {
                 {
                     item.run_id = Some(run.run_id.clone());
                     item.thread_id = self.id.clone();
+                    self.strip_google_data(&run.run_id, &mut item);
                     item.redact_screen_tool();
                     self.host.inner.mcp.cell_recovery().hydrate_started_code(
                         &self.id,
@@ -143,6 +144,9 @@ impl Actor {
                 let mut item = *item;
                 item.run_id = Some(run_id.clone());
                 item.thread_id = self.id.clone();
+                // Before images are ingested below: nothing a Google Workspace connector returned
+                // is written to disk or published.
+                self.strip_google_data(&run_id, &mut item);
                 item.redact_screen_tool();
                 let item_id = item.id.clone();
                 // An html.render row whose engine lost the page (Antigravity's summary results)

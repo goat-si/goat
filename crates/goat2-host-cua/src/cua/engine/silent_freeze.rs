@@ -368,7 +368,10 @@ impl CuaAppEngine {
         key: &FreezeKey,
         before: [u8; 32],
     ) -> Result<bool, AppError> {
-        if std::env::var(ESCALATION_ENV).is_ok_and(|v| v.trim() == "0") {
+        // A step of app.batch never brings its window to the front.
+        if inner.batch_step.is_some()
+            || std::env::var(ESCALATION_ENV).is_ok_and(|v| v.trim() == "0")
+        {
             return Ok(false);
         }
         // bring_to_front ends every lease of the run. This recovery is one step: it keeps no lease on

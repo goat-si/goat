@@ -136,6 +136,8 @@ pub enum FakeCall {
 
 #[derive(Default)]
 struct Shared {
+    /// Sessions the host asked to remove, in order.
+    removed_sessions: Vec<super::SessionRemoval>,
     /// What generate_text answers (None: Unsupported, Some(Err): a driver error) and how long
     /// it takes.
     text_answer: Option<Result<serde_json::Value, EngineError>>,

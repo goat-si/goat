@@ -302,6 +302,19 @@ impl Index {
         Ok(())
     }
 
+    /// Write the database again without the pages deleted rows left behind, empty the WAL, and
+    /// remove the copy a rebuild keeps. Returns false when SQLite reports the database busy: old
+    /// pages may then remain, and the caller tries again later.
+    pub fn scrub(&self) -> rusqlite::Result<bool> {
+        self.conn.execute_batch("VACUUM;")?;
+        let busy = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                r.get::<_, i64>(0)
+            })?;
+        Ok(busy == 0)
+    }
+
     /// One idle micro-batch. Does not reset the commit-path counter.
     pub fn idle_reclaim(&self) -> crate::sqlite_space::IdleStep {
         match crate::sqlite_space::reclaim_idle_batch(&self.conn) {

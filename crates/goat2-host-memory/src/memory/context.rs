@@ -465,6 +465,22 @@ pub fn persist_session_memory_state(
     });
 }
 
+/// Deletes a thread's session memory sidecar, if it has one.
+pub(super) fn remove_session_memory_state(
+    memory_root: &Path,
+    thread_id: &ThreadId,
+) -> Result<(), MemoryError> {
+    let _sweep = super::sidecar_gc::SESSION_SIDECARS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let path =
+        goat2_memory::paths::resolve_no_symlinks(memory_root, &session_state_rel_path(thread_id))?;
+    match std::fs::remove_file(path) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err.into()),
+        _ => Ok(()),
+    }
+}
+
 /// Records a `Provided` turn memory receipt for a frozen L1 context block.
 pub fn record_frozen_l1_receipt(
     service: &MemoryService,

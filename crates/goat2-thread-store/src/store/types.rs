@@ -66,6 +66,8 @@ pub struct Faults {
     /// `compact_cold_thread`: stop after the blob pack is written and checked, before any loose
     /// file is unlinked (as a crash there would).
     pub stop_pack_before_unlink: bool,
+    /// `purge_connector_data`: stop after this many log files were replaced (as a crash there would).
+    pub stop_purge_after_files: Option<u32>,
 }
 
 pub(super) fn injected(what: &str) -> std::io::Error {

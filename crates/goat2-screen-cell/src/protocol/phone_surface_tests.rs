@@ -151,3 +151,103 @@ fn phone_gesture_numbers_out_of_range_are_refused_unsent() {
     assert_eq!(out["status"], "completed", "{out}");
     assert_eq!(out["value"], json!([]), "{out}");
 }
+#[test]
+fn phone_app_and_assert_calls_check_their_arguments_unsent() {
+    let out = run_phone_cell(
+        r#"
+            const out = [];
+            for (const call of [
+                () => phone.listApps({ query: '' }),
+                () => phone.listApps({ filter: 'hidden' }),
+                () => phone.listApps({ limit: 3 }),
+                () => phone.openApp('  '),
+                () => phone.assert(),
+                () => phone.assert({}),
+                () => phone.assert({ contains: 'x' }),
+                () => phone.observe({ annotate: 'yes' }),
+                () => phone.observe({ ifChangedSince: '' }),
+                () => phone.batch([{ method: 'observe' }], { finalObserve: { token: 'x' } }),
+                () => phone.batch([{ method: 'openUrl' }]),
+            ]) {
+                try { await call(); out.push('accepted'); }
+                catch (e) { out.push(e.code + ':' + e.nothingSent); }
+            }
+            return out;
+        "#,
+        &[],
+    );
+    assert_eq!(out["status"], "completed", "{out}");
+    assert_eq!(
+        out["value"],
+        json!(vec!["invalid_argument:true"; 11]),
+        "{out}"
+    );
+}
+
+#[test]
+fn an_unchanged_phone_observation_keeps_the_earlier_refs() {
+    let seen = json!({ "snapshotId": "snap-1", "elements": [
+        { "elementRef": { "refId": "@e1", "snapshotId": "snap-1" }, "label": "Wi-Fi" }
+    ]});
+    let out = run_phone_cell(
+        r#"
+            const before = await phone.observe();
+            const row = before.ref(1);
+            const again = await phone.observe({ ifChangedSince: before.snapshotId });
+            let hint;
+            try { again.ref(1); } catch (e) { hint = e.message; }
+            await phone.tap(row);
+            await phone.tap(before.ref(1));
+            return { unchanged: again.unchanged, hint };
+        "#,
+        &[
+            seen,
+            json!({ "unchanged": true, "snapshotId": "snap-1" }),
+            json!({ "ok": true }),
+            json!({ "ok": true }),
+        ],
+    );
+    assert_eq!(out["status"], "completed", "{out}");
+    assert_eq!(out["value"]["unchanged"], json!(true), "{out}");
+    let hint = out["value"]["hint"].as_str().unwrap();
+    assert!(hint.contains("observation you compared with"), "{hint}");
+}
+
+#[test]
+fn a_batch_hands_out_refs_of_its_final_observation_and_retires_older_ones() {
+    let screen = |snap: &str| {
+        json!({ "snapshotId": snap, "elements": [
+            { "elementRef": { "refId": "@e1", "snapshotId": snap }, "label": "Wi-Fi" }
+        ]})
+    };
+    let out = run_phone_cell(
+        r#"
+            const before = await phone.observe();
+            const old = before.ref(1);
+            const run = await phone.batch([
+                { method: 'openApp', args: { bundleId: '설정' } },
+                { method: 'waitFor', args: { text: 'Wi-Fi' } },
+                { method: 'sleep', args: { ms: 100 } },
+                { method: 'assert', args: { text: 'Wi-Fi' } },
+            ], { finalObserve: { screenshot: true } });
+            let stale;
+            try { await phone.tap(old); } catch (e) { stale = e.code; }
+            await phone.tap(run.finalObservation.ref(1));
+            const plain = await phone.batch([{ method: 'observe' }]);
+            return { stale, halted: run.halted, plain };
+        "#,
+        &[
+            screen("snap-1"),
+            json!({ "halted": false, "finalObservation": screen("snap-2") }),
+            json!({ "ok": true }),
+            json!({ "halted": false, "finalObserve": { "skipped": "return_budget" } }),
+        ],
+    );
+    assert_eq!(out["status"], "completed", "{out}");
+    assert_eq!(out["value"]["stale"], "stale_reference", "{out}");
+    assert_eq!(out["value"]["halted"], json!(false), "{out}");
+    assert_eq!(
+        out["value"]["plain"]["finalObserve"]["skipped"], "return_budget",
+        "{out}"
+    );
+}

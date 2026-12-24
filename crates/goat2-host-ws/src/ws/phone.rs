@@ -495,6 +495,7 @@ pub fn phone_router_with_services_and_mode(
     });
     let connectors_phone_routes = host_data_dir.clone().map(|dir| {
         crate::connectors_http::phone_router_with_bound_port(host.clone(), dir, host_bound_port)
+            .merge(crate::google_disconnect_http::phone_router(host.clone()))
             .route_layer(axum::middleware::from_fn_with_state(
                 auth.clone(),
                 require_owner_phone_account_access,

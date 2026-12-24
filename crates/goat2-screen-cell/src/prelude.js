@@ -159,13 +159,21 @@ const __flush = () => {
   __queued = [];
   for (let start = 0; start < queued.length;) {
     let end = start + 1;
-    while (end < queued.length && end - start < 16 && queued[end].bindingKey === queued[start].bindingKey) end++;
+    // The steps of one app.batch form a group of their own, never split and never joined by other calls.
+    const batch = queued[start].batch;
+    const most = batch === undefined ? 16 : __APP_BATCH_MAX;
+    while (end < queued.length && end - start < most && queued[end].bindingKey === queued[start].bindingKey && queued[end].batch === batch) end++;
     const group = queued.slice(start, end);
     start = end;
     let jsons;
     try {
+      const marker = (index) => ({
+        index,
+        size: group.length,
+        ...(batch === undefined ? {} : { steps: true, ...(batch.settle && index === group.length - 1 ? { settle: true } : {}) }),
+      });
       jsons = group.map((entry, index) =>
-        __safeStringify([group.length > 1 ? { ...entry.arg, batch: { index, size: group.length } } : entry.arg]));
+        __safeStringify([group.length > 1 || batch !== undefined ? { ...entry.arg, batch: marker(index) } : entry.arg]));
     } catch (raw) { for (const entry of group) entry.reject(__error(raw)); continue; }
     if (jsons.some((json) => json !== undefined && __jsonCarriesHandle(json))) {
       for (const entry of group) entry.reject(__handleRefusal());
@@ -225,10 +233,10 @@ const __reply = (method, args) => {
   if (__queued.length > 0) __flush();
   return __send(method, args, __referenceKeys.get(args[0]?.targetRef));
 };
-const __enqueue = (method, arg) => new Promise((resolve, reject) => {
+const __enqueue = (method, arg, batch) => new Promise((resolve, reject) => {
   __refuseHandles(arg);
   if (__queued.length === 0) Promise.resolve().then(() => { if (__queued.length > 0) __flush(); });
-  __queued.push({ method, arg, resolve, reject, bindingKey: __referenceKeys.get(arg.targetRef) });
+  __queued.push({ method, arg, batch, resolve, reject, bindingKey: __referenceKeys.get(arg.targetRef) });
 });
 const __LIST_TAB_SUMMARY_KEYS = ['title', 'owner', 'loading', 'canGoBack', 'canGoForward', 'controller', 'navPhase', 'surfaceGeneration', 'kept', 'keptReason', 'isPopup', 'openerTabId', 'adopted', 'hidden'];
 // What an entry of screen.listTabs() also says about its tab: which browser holds it, and who opened it. A query cannot
@@ -362,6 +370,17 @@ const __settleWait = (given) => {
     throw new ScreenError('invalid_argument', 'waitForSettle is true or { quietMs, noisyCeilingMs, timeoutMs } in whole milliseconds; nothing was sent.', true);
   return { waitForSettle: { ...times } };
 };
+// How such a wait ended, as the agent reads it.
+const __settleShown = (wait) => ({
+  settled: wait.settled === true,
+  outcome: wait.outcome,
+  reason: wait.reason,
+  quietMs: wait.observed_quiet_ms,
+  // Without event listeners only the window list was compared, which misses its content.
+  watched: wait.settleMode === 'bounded_poll' ? 'window_list' : 'events',
+  ...(wait.pageLoading === true ? { pageLoading: true } : {}),
+  ...(typeof wait.nativeReason === 'string' ? { nativeReason: wait.nativeReason } : {}),
+});
 const __winPt = (arg) =>
   arg !== null && typeof arg === 'object' && !Array.isArray(arg) &&
   Array.isArray(arg.window) && arg.window.length === 2;
@@ -430,7 +449,15 @@ const __routeAction = (spec) => {
 };
 // An app secret fill types into an observed element the host resolves for the bound window;
 // points are refused because the host types secrets only into an element it can check.
+// Whether a target names text beside it to tell controls with the same label apart.
+const __isAnchored = (target) =>
+  target !== null && typeof target === 'object' && !__handles.has(target) && (target.rowAnchor !== undefined || target.nearLabel !== undefined);
+const __refuseAnchor = (what, target) => {
+  if (__isAnchored(target))
+    throw new ScreenError('invalid_argument', what + ' takes no rowAnchor or nearLabel; name the element by number, id or obs.ref(n). Nothing was sent.', true);
+};
 const __appFillTarget = (aim, target) => {
+  __refuseAnchor('A secret fill', target);
   if (Array.isArray(target) || __winPt(target))
     throw new ScreenError('invalid_argument', 'An app secret fill needs an observed element (number, name, role/id or obs.ref(n)), not a point; nothing was sent.', true);
   const aimed = aim(target);
@@ -1367,8 +1394,11 @@ const __target = (binding, note, owner, extraProps = {}) => {
       return value;
     });
   };
+  // While app.batch builds its steps, inputs are gathered here instead of being sent.
+  let gathered;
   const act = async (name, method, given, verify = false, throwOnRefusal = false) => {
     const arg = pinShots(given);
+    if (gathered !== undefined) { gathered.push({ method, arg }); return undefined; }
     if (tab) {
       observationDirty = true;
       if (method !== 'click' && method !== 'right_click') retire();
@@ -1448,21 +1478,8 @@ const __target = (binding, note, owner, extraProps = {}) => {
         }
       : {};
     // Only an input that asked to wait says how the wait ended.
-    const wait = !tab && isObj && arg.waitForSettle !== undefined && value.settle !== null && typeof value.settle === 'object' ? value.settle : undefined;
-    const settle = wait === undefined
-      ? {}
-      : {
-          settle: {
-            settled: wait.settled === true,
-            outcome: wait.outcome,
-            reason: wait.reason,
-            quietMs: wait.observed_quiet_ms,
-            // Without event listeners only the window list was compared, which misses its content.
-            watched: wait.settleMode === 'bounded_poll' ? 'window_list' : 'events',
-            ...(wait.pageLoading === true ? { pageLoading: true } : {}),
-            ...(typeof wait.nativeReason === 'string' ? { nativeReason: wait.nativeReason } : {}),
-          },
-        };
+    const settle = !tab && isObj && arg.waitForSettle !== undefined && value.settle !== null && typeof value.settle === 'object'
+      ? { settle: __settleShown(value.settle) } : {};
     return { ok: true, verdict, ...hover, ...settle, ...(note ? { note } : {}), ...(reply.w?.length ? { warnings: reply.w } : {}), ...(debug ? { result: { debug: { value, evidence: reply.e ?? [] } } } : {}) };
 
   };
@@ -1477,6 +1494,37 @@ const __target = (binding, note, owner, extraProps = {}) => {
           (Object.getPrototypeOf(target) === Object.prototype || Object.getPrototypeOf(target) === __guestObjectPrototype || Object.getPrototypeOf(target) === null) &&
           Reflect.ownKeys(target).length === 0))
       throw new ScreenError('invalid_argument', 'target is undefined: observe({diff:false}) for numbers', true);
+  };
+  const fitting = (observation, target) => {
+    if (typeof target === 'object' && target.id !== undefined) return observation.elements.filter((item) => item.id === String(target.id));
+    const name = typeof target === 'string' ? target : target.name;
+    const role = typeof target === 'string' ? undefined : target.role;
+    const fits = (item) => role === undefined || item.role.toLowerCase().includes(String(role).toLowerCase());
+    let found = observation.elements.filter((item) => fits(item) && (name === undefined || item.name === name));
+    if (found.length === 0 && name !== undefined)
+      found = observation.elements.filter((item) => fits(item) && item.name.toLowerCase().includes(String(name).toLowerCase()));
+    // An element with no name of its own, such as a cell or a generic box, is found by its text.
+    if (found.length === 0 && name !== undefined)
+      found = observation.elements.filter((item) => fits(item) && String(item.text ?? '').toLowerCase().includes(String(name).toLowerCase()));
+    return found;
+  };
+  // An app target tied to a label: the host picks among the elements that fit by where they sit. The
+  // reference has no id of its own, so a host that does not know anchors refuses it as stale.
+  const anchored = (target) => {
+    const observation = seen.observation;
+    if (!observation) throw new ScreenError('stale_reference', 'Observe before naming an element.', true);
+    const found = fitting(observation, target);
+    if (found.length === 0) throw new ScreenError('target_missing', 'Nothing matches ' + JSON.stringify(target) + '; use a number from observe.', true);
+    if (found.length > 64) throw new ScreenError('ambiguous_target', found.length + ' elements match ' + JSON.stringify(target) + '; name the control more closely.', true);
+    return {
+      ...found[0].ref,
+      id: '',
+      anchor: {
+        candidateIds: found.map((item) => item.ref.id),
+        ...(target.rowAnchor !== undefined ? { rowAnchor: target.rowAnchor } : {}),
+        ...(target.nearLabel !== undefined ? { nearLabel: target.nearLabel } : {}),
+      },
+    };
   };
   const element = (target) => {
     checkTarget(target);
@@ -1502,24 +1550,17 @@ const __target = (binding, note, owner, extraProps = {}) => {
     }
     // An accessibility id is exact and the same in every language.
     if (typeof target === 'object' && target !== null && target.id !== undefined) {
-      const byId = observation.elements.filter((item) => item.id === String(target.id));
+      const byId = fitting(observation, target);
       if (byId.length !== 1)
         throw new ScreenError(byId.length ? 'target_ambiguous' : 'target_missing',
           (byId.length ? byId.length + ' elements have ' : 'Nothing has ') + 'id ' + JSON.stringify(target.id) + '; use a number from observe.', true);
       return byId[0];
     }
-    const name = typeof target === 'string' ? target : target.name;
-    const role = typeof target === 'string' ? undefined : target.role;
-    const fits = (item) => role === undefined || item.role.toLowerCase().includes(String(role).toLowerCase());
-    let found = observation.elements.filter((item) => fits(item) && (name === undefined || item.name === name));
-    if (found.length === 0 && name !== undefined)
-      found = observation.elements.filter((item) => fits(item) && item.name.toLowerCase().includes(String(name).toLowerCase()));
-    // An element with no name of its own, such as a cell or a generic box, is found by its text.
-    if (found.length === 0 && name !== undefined)
-      found = observation.elements.filter((item) => fits(item) && String(item.text ?? '').toLowerCase().includes(String(name).toLowerCase()));
+    const found = fitting(observation, target);
     if (found.length !== 1)
       throw new ScreenError(found.length ? 'target_ambiguous' : 'target_missing',
-        (found.length ? found.length + ' elements match ' : 'Nothing matches ') + JSON.stringify(target) + '; use a number from observe.', true);
+        (found.length ? found.length + ' elements match ' : 'Nothing matches ') + JSON.stringify(target) + '; use a number from observe' +
+        (found.length && !tab ? ', or add rowAnchor or nearLabel with text beside the one you mean.' : '.'), true);
     return found[0];
   };
   const shot = () => {
@@ -1567,7 +1608,9 @@ const __target = (binding, note, owner, extraProps = {}) => {
     if (Array.isArray(target) && target.length === 2 && target.every(Number.isFinite)) return;
     if (target === null || typeof target !== 'object' || Array.isArray(target))
       throw new ScreenError('invalid_argument', 'Use an element, selector, observed number or point; nothing was sent.', true);
-    __only('A target', target, __winPt(target) ? ['window'] : ['role', 'name', 'id']);
+    __only('A target', target, __winPt(target) ? ['window'] : tab ? ['role', 'name', 'id'] : ['role', 'name', 'id', 'rowAnchor', 'nearLabel']);
+    if (['rowAnchor', 'nearLabel'].some((key) => target[key] !== undefined && (typeof target[key] !== 'string' || target[key].trim().length === 0 || target[key].length > 256)))
+      throw new ScreenError('invalid_argument', 'rowAnchor and nearLabel are text of 1 to 256 characters shown beside the control; nothing was sent.', true);
     if (__winPt(target) && target.window.every(Number.isFinite)) return;
     if (!__winPt(target) && ['role', 'name', 'id'].some((key) => typeof target[key] === 'string' && target[key].length > 0) &&
         ['role', 'name', 'id'].every((key) => target[key] === undefined || (typeof target[key] === 'string' && target[key].length > 0))) return;
@@ -1579,6 +1622,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
     // A tab's { x, y } is a CSS viewport point: it needs no screenshot.
     if (cssPt(target)) return { point: { ...__dragPoint(target, 'A viewport point'), coordinateSpace: 'css' } };
     if (tab && typeof target === 'string') return { selector: target };
+    if (__isAnchored(target)) return { elementRef: anchored(target) };
     const found = element(target);
     return tab ? { ref: found.ref } : { elementRef: found.ref };
   };
@@ -1994,7 +2038,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
     ...(owner === undefined ? {} : { owner }),
     capabilities: tab
       ? ['observe', 'input', 'points', 'screenshot', 'selectors', 'read', 'fetch', 'navigate', 'claim', 'batch']
-      : ['observe', 'input', 'points', 'menu', 'launch', 'screenshot'],
+      : ['observe', 'input', 'points', 'menu', 'launch', 'screenshot', 'batch'],
     targetRef: ref,
     ...(note === undefined ? {} : { note }),
     observe,
@@ -2257,6 +2301,8 @@ const __target = (binding, note, owner, extraProps = {}) => {
       }
       checkTarget(from);
       checkTarget(to);
+      __refuseAnchor('drag', from);
+      __refuseAnchor('drag', to);
       const settle = __settleWait(options.waitForSettle);
       const run = () =>
         act('drag', 'drag', {
@@ -2777,6 +2823,34 @@ const __target = (binding, note, owner, extraProps = {}) => {
         ...__settleWait(opts.waitForSettle),
       }, opts.verify === true, opts.throwOnRefusal === true);
     },
+    // Decided steps checked together and sent as one group: see app_batch.js.
+    batch: (steps, options = {}) => __appBatch(steps, options, {
+      ...common,
+      menu: (path, given) => act('menu', 'invoke_menu', { path, ...(given.send === true ? { send: true } : {}) }),
+      needsObserve: needsImplicitObserve,
+      ensureObserved,
+      done,
+      // Builds every step before any is sent. The builders run without a break, so no other call of the
+      // cell can fall in between, and one that throws leaves nothing behind.
+      collect: async (builders) => {
+        const steps = [];
+        const built = [];
+        gathered = steps;
+        try { for (const build of builders) built.push(build()); }
+        finally {
+          gathered = undefined;
+          Promise.allSettled(built);
+        }
+        await Promise.all(built);
+        if (steps.length !== builders.length) throw __batchRefusal('A step of app.batch could not be prepared');
+        return steps;
+      },
+      send: (steps, settle) => {
+        const batch = { settle };
+        return Promise.allSettled(steps.map(({ method, arg }) => __enqueue(method, { ...arg, targetRef: ref }, batch)));
+      },
+      observe: () => observe(),
+    }),
     // Chooses an option of a macOS drop-down without clicking its menu open.
     selectOption: (target, title, options = {}) => {
       if (Array.isArray(target) || __winPt(target))
@@ -2962,6 +3036,12 @@ const __target = (binding, note, owner, extraProps = {}) => {
       let checkedArgs = tab && key === 'batch' && args.length > 0
         ? [resolveTabBatchSteps(args[0]), ...args.slice(1)]
         : args;
+      let stepTargets;
+      if (!tab && key === 'batch' && args.length > 0) {
+        const lifted = __liftStepTargets(args[0]);
+        stepTargets = lifted.held;
+        checkedArgs = [lifted.steps, ...args.slice(1)];
+      }
       if (tab && key === 'scroll' && args.length === 1 && args[0] !== null && typeof args[0] === 'object' && !Array.isArray(args[0]) && !__handles.has(args[0])) {
         const proto = Object.getPrototypeOf(args[0]);
         const plainProto = proto === Object.prototype || proto === __guestObjectPrototype || proto === null;
@@ -2994,6 +3074,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
       });
       __checkArgs(plain, slots);
       if (scrollTargetHandle !== undefined) plain[0].target = scrollTargetHandle;
+      if (stepTargets !== undefined) for (const [index, target] of stepTargets) plain[0][index].target = target;
       return __publicResult(method(...plain));
     };
   }
@@ -3087,6 +3168,10 @@ const __phoneGesture = (name, options) => {
   __phoneOption(name, options, 'durationMs', __phoneWhole(1, 30000), 'an integer from 1 to 30000');
   __phoneOption(name, options, 'coordSpace', __phoneOneOf('logical', 'screenshot'), '"logical" or "screenshot"');
 };
+// Batch steps under the names of the phone methods; the wire keeps one spelling.
+const __phoneStepNames = Object.freeze({
+  __proto__: null, pressKey: 'press_key', openApp: 'open_app', waitFor: 'wait_for', waitGone: 'wait_gone', waitStable: 'wait_stable',
+});
 // Names other surfaces use, and the phone call that does the job.
 const __phoneHints = [
   ['status', 'phone.describe()', 'reads lock and control state, orientation and geometry'],
@@ -3183,23 +3268,53 @@ const __phone = (bound) => {
     }
     throw new ScreenError('invalid_argument', 'Phone target must be an @eN ref, { ref } / { refId } (el.elementRef), obs.ref(...) handle' + (allowPoint ? ', or { x, y }' : '') + '; nothing was sent.', true);
   };
+  // An observation as the cell sees it: the plain reply plus ref(n).
+  const shownObservation = (value) => {
+    if (value === null || typeof value !== 'object') return value;
+    const snapId = typeof value.snapshotId === 'string' ? value.snapshotId : currentSnapshotId;
+    const elements = Array.isArray(value.elements) ? value.elements : [];
+    const shown = { ...value };
+    if (!__debug && 'targetRef' in shown)
+      Object.defineProperty(shown, 'targetRef', { value: shown.targetRef, enumerable: false });
+    Object.defineProperty(shown, 'ref', {
+      value: (idOrIndex) => {
+        const wantedRef = Number.isInteger(idOrIndex) && idOrIndex >= 1
+          ? '@e' + idOrIndex
+          : (typeof idOrIndex === 'string' ? idOrIndex : undefined);
+        if (!wantedRef || !/^@e\d+$/.test(wantedRef))
+          throw new ScreenError('invalid_argument', 'obs.ref(id) requires a positive integer or @e<digits> ref; nothing was sent.', true);
+        const found = elements.find((item) =>
+          item && ((item.elementRef && item.elementRef.refId === wantedRef) || item.refId === wantedRef || item.ref === wantedRef));
+        if (!found && value.unchanged === true && !Array.isArray(value.elements))
+          throw new ScreenError('stale_reference', 'The screen is unchanged, so this reply lists no elements; use ref() of the observation you compared with.', true);
+        if (!found || !snapId)
+          throw new ScreenError('stale_reference', 'No ' + wantedRef + ' in this phone observation.', true);
+        const handle = Object.freeze({ elementHandle: snapId + ':' + wantedRef });
+        __handles.set(handle, Object.freeze({ targetId: ref.id, snapshotId: snapId, refId: wantedRef }));
+        return handle;
+      },
+    });
+    return shown;
+  };
   const surface = {
     kind: 'phone',
     identity: ref.id,
     ...(deviceId !== undefined ? { deviceId } : {}),
     environment: ref.environmentId,
-    capabilities: __guestValue(['describe', 'observe', 'tap', 'type', 'swipe', 'press', 'pressKey', 'openApp', 'openUrl', 'clipboard', 'fillSecret', 'waitFor', 'waitGone', 'waitStable', 'waitAuth', 'claimControl', 'releaseControl', 'releaseHid', 'emergencyStop', 'batch', 'scrollUntilVisible', 'pinch', 'rotate']),
+    capabilities: __guestValue(['describe', 'observe', 'tap', 'type', 'swipe', 'press', 'pressKey', 'listApps', 'openApp', 'openUrl', 'clipboard', 'fillSecret', 'waitFor', 'waitGone', 'waitStable', 'waitAuth', 'claimControl', 'releaseControl', 'releaseHid', 'emergencyStop', 'assert', 'batch', 'scrollUntilVisible', 'pinch', 'rotate']),
     describe: (...extra) => {
       if (extra.length > 0 && extra[0] !== undefined)
         throw new ScreenError('invalid_argument', 'phone.describe() takes no arguments; nothing was sent.', true);
       return phoneCall('phone_describe', {});
     },
     observe: async (opts = {}) => {
-      const checked = __only('phone observe options', opts, ['includeMedia', 'screenshot', 'maxElements', 'skipUnchanged']);
+      const checked = __only('phone observe options', opts, ['includeMedia', 'screenshot', 'annotate', 'ifChangedSince', 'maxElements', 'skipUnchanged']);
       if (checked.includeMedia !== undefined && typeof checked.includeMedia !== 'boolean')
         throw new ScreenError('invalid_argument', 'includeMedia must be a boolean; nothing was sent.', true);
       if (checked.screenshot !== undefined && typeof checked.screenshot !== 'boolean')
         throw new ScreenError('invalid_argument', 'screenshot must be a boolean; nothing was sent.', true);
+      __phoneOption('phone.observe', checked, 'annotate', (value) => typeof value === 'boolean', 'a boolean');
+      __phoneOption('phone.observe', checked, 'ifChangedSince', (value) => __phoneText(value) && value.length <= 128, 'the snapshotId of an earlier observation');
       if (checked.skipUnchanged !== undefined && typeof checked.skipUnchanged !== 'boolean')
         throw new ScreenError('invalid_argument', 'skipUnchanged must be a boolean; nothing was sent.', true);
       if (checked.skipUnchanged === true && checked.screenshot !== true && checked.includeMedia !== true)
@@ -3207,31 +3322,7 @@ const __phone = (bound) => {
       if (checked.maxElements !== undefined && (!Number.isInteger(checked.maxElements) || checked.maxElements < 1 || checked.maxElements > 512))
         throw new ScreenError('invalid_argument', 'maxElements must be an integer from 1 to 512; nothing was sent.', true);
       const value = await phoneCall('phone_observe', checked);
-      if (value !== null && typeof value === 'object') {
-        const snapId = typeof value.snapshotId === 'string' ? value.snapshotId : currentSnapshotId;
-        const elements = Array.isArray(value.elements) ? value.elements : [];
-        const shown = { ...value };
-        if (!__debug && 'targetRef' in shown)
-          Object.defineProperty(shown, 'targetRef', { value: shown.targetRef, enumerable: false });
-        Object.defineProperty(shown, 'ref', {
-          value: (idOrIndex) => {
-            const wantedRef = Number.isInteger(idOrIndex) && idOrIndex >= 1
-              ? '@e' + idOrIndex
-              : (typeof idOrIndex === 'string' ? idOrIndex : undefined);
-            if (!wantedRef || !/^@e\d+$/.test(wantedRef))
-              throw new ScreenError('invalid_argument', 'obs.ref(id) requires a positive integer or @e<digits> ref; nothing was sent.', true);
-            const found = elements.find((item) =>
-              item && ((item.elementRef && item.elementRef.refId === wantedRef) || item.refId === wantedRef || item.ref === wantedRef));
-            if (!found || !snapId)
-              throw new ScreenError('stale_reference', 'No ' + wantedRef + ' in this phone observation.', true);
-            const handle = Object.freeze({ elementHandle: snapId + ':' + wantedRef });
-            __handles.set(handle, Object.freeze({ targetId: ref.id, snapshotId: snapId, refId: wantedRef }));
-            return handle;
-          },
-        });
-        return shown;
-      }
-      return value;
+      return shownObservation(value);
     },
     tap: (target, opts) => {
       const base = resolvePhoneTarget(target, true);
@@ -3329,10 +3420,23 @@ const __phone = (bound) => {
         throw new ScreenError('invalid_argument', 'phone.press(button) requires a nonempty button name; nothing was sent.', true);
       return phoneCall('phone_press', { button: button.trim() });
     },
-    openApp: (bundleId) => {
-      if (typeof bundleId !== 'string' || bundleId.trim().length === 0 || bundleId.trim().length > 256)
-        throw new ScreenError('invalid_argument', 'phone.openApp(bundleId) requires a nonempty bundleId; nothing was sent.', true);
-      return phoneCall('phone_open_app', { bundleId: bundleId.trim() });
+    listApps: (opts = {}) => {
+      const checked = __only('phone listApps options', opts, ['query', 'filter']);
+      __phoneOption('phone.listApps', checked, 'query', (value) => __phoneText(value) && value.length <= 256, 'a nonempty string of at most 256 characters');
+      __phoneOption('phone.listApps', checked, 'filter', __phoneOneOf('user', 'system', 'all'), '"user", "system" or "all"');
+      return phoneCall('phone_list_apps', checked);
+    },
+    // The host resolves a display name; an ID goes through as it is.
+    openApp: (app) => {
+      if (typeof app !== 'string' || app.trim().length === 0 || app.trim().length > 256)
+        throw new ScreenError('invalid_argument', 'phone.openApp(app) requires a bundle or package ID, or the display name of an installed app; nothing was sent.', true);
+      return phoneCall('phone_open_app', { bundleId: app.trim() });
+    },
+    assert: (conditions) => {
+      const checked = __only('phone assert conditions', conditions, ['text', 'gone', 'label', 'role', 'value', 'enabled', 'foregroundBundle']);
+      if (Object.keys(checked).length === 0)
+        throw new ScreenError('invalid_argument', 'phone.assert(conditions) needs at least one condition; nothing was sent.', true);
+      return phoneCall('phone_assert', checked);
     },
     openUrl: (url, opts = {}) => {
       if (typeof url !== 'string' || url.length === 0 || url.length > 2048)
@@ -3433,14 +3537,16 @@ const __phone = (bound) => {
     batch: (steps, opts = {}) => {
       if (!Array.isArray(steps) || steps.length < 1 || steps.length > 16)
         throw new ScreenError('invalid_argument', 'phone.batch(steps, opts?) requires an array of 1 to 16 steps; nothing was sent.', true);
-      const checkedOpts = __only('phone batch options', opts, ['expectedForegroundBundle']);
+      const checkedOpts = __only('phone batch options', opts, ['expectedForegroundBundle', 'finalObserve']);
       if (checkedOpts.expectedForegroundBundle !== undefined && (typeof checkedOpts.expectedForegroundBundle !== 'string' || checkedOpts.expectedForegroundBundle.trim().length === 0 || checkedOpts.expectedForegroundBundle.trim().length > 256))
         throw new ScreenError('invalid_argument', 'phone.batch expectedForegroundBundle must be a nonempty string; nothing was sent.', true);
-      const allowedMethods = new Set(['tap', 'type', 'swipe', 'press', 'press_key', 'open_app', 'wait_for', 'wait_gone', 'wait_stable', 'observe']);
+      if (checkedOpts.finalObserve !== undefined && typeof checkedOpts.finalObserve !== 'boolean')
+        __only('phone batch finalObserve', checkedOpts.finalObserve, ['includeMedia', 'screenshot', 'annotate', 'ifChangedSince', 'maxElements']);
+      const allowedMethods = new Set(['tap', 'type', 'swipe', 'press', 'press_key', 'open_app', 'wait_for', 'wait_gone', 'wait_stable', 'observe', 'assert', 'sleep']);
       const normalized = steps.map((step) => {
         if (!step || typeof step !== 'object' || Array.isArray(step))
           throw new ScreenError('invalid_argument', 'Every phone.batch step must be an object { method, args? }; nothing was sent.', true);
-        const method = step.method;
+        const method = __phoneStepNames[step.method] ?? step.method;
         if (typeof method !== 'string' || !allowedMethods.has(method))
           throw new ScreenError('invalid_argument', 'phone.batch step method is not allowed; nothing was sent.', true);
         const rawArgs = step.args !== undefined ? step.args : {};
@@ -3451,6 +3557,12 @@ const __phone = (bound) => {
       return phoneCall('phone_batch', {
         steps: normalized,
         ...(checkedOpts.expectedForegroundBundle !== undefined ? { expectedForegroundBundle: checkedOpts.expectedForegroundBundle.trim() } : {}),
+        ...(checkedOpts.finalObserve !== undefined ? { finalObserve: checkedOpts.finalObserve } : {}),
+      }).then((run) => {
+        const last = run !== null && typeof run === 'object' ? run.finalObservation : undefined;
+        if (last === null || typeof last !== 'object') return run;
+        if (typeof last.snapshotId === 'string' && last.snapshotId.length > 0) currentSnapshotId = last.snapshotId;
+        return { ...run, finalObservation: shownObservation(last) };
       });
     },
   };
@@ -3852,6 +3964,7 @@ const __screen = { values: __values, state: __guestState, cursor: __cursor,
     'phone_release_control', 'phone_emergency_stop', 'phone_press_key', 'phone_wait_for',
     'phone_wait_gone', 'phone_wait_stable', 'phone_release_hid', 'phone_wait_auth', 'phone_batch',
     'phone_scroll_until_visible', 'phone_pinch', 'phone_rotate', 'phone_open_url', 'phone_clipboard',
+    'phone_list_apps', 'phone_assert',
   ].map(method => [method, async (...args) => {
     if (__lowTargetInputs.has(method)) {
       if (args.length !== 1 || !args[0] || typeof args[0] !== 'object' || Array.isArray(args[0]))

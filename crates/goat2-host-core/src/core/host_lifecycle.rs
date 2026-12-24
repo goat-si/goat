@@ -75,6 +75,7 @@ impl Host {
         self.spawn_fleet_work();
         self.spawn_sandbox_probe();
         self.spawn_upload_sweep();
+        self.spawn_google_purge_resume();
         crate::bot::capabilities::install_vault_policy(self);
         self.install_screen_surface_policy();
         // The MCP surface installs the live browser authorizer for both kinds of cells.
