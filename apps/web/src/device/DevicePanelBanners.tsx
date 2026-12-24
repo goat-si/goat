@@ -4,7 +4,7 @@ import { type ReactNode, useState } from "react";
 import { Button } from "~/components/ui/button";
 import { Switch } from "~/components/ui/switch";
 import { useWebT } from "~/device/webI18n";
-import { formatEnvironmentQueryError } from "~/state/query";
+import { formatDeviceError } from "~/device/deviceErrorText";
 import type { AtomCommandResult } from "~/lib/atomCommands.ts";
 import { DeviceRuntimeAuthCard } from "./DeviceAuthModal";
 
@@ -62,7 +62,7 @@ export function DeviceRuntimeAuthBanner(props: {
                 ? props.onList()
                 : props.onResumeIos()
               ).finally(() => setPendingAction(null));
-              if (result._tag === "Failure") setError(formatEnvironmentQueryError(result.cause));
+              if (result._tag === "Failure") setError(formatDeviceError(result.cause));
             }}
             onTakeOver={async () => {
               if (props.device.platform === "android") {
@@ -72,13 +72,13 @@ export function DeviceRuntimeAuthBanner(props: {
               setPendingAction("takeover");
               setError(null);
               const result = await props.onPauseIos().finally(() => setPendingAction(null));
-              if (result._tag === "Failure") setError(formatEnvironmentQueryError(result.cause));
+              if (result._tag === "Failure") setError(formatDeviceError(result.cause));
             }}
             onStop={async () => {
               setPendingAction("stop");
               setError(null);
               const result = await props.onCloseSession().finally(() => setPendingAction(null));
-              if (result._tag === "Failure") setError(formatEnvironmentQueryError(result.cause));
+              if (result._tag === "Failure") setError(formatDeviceError(result.cause));
               else props.onClosed();
             }}
           />

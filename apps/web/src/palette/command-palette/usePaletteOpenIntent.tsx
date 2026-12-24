@@ -9,6 +9,8 @@ import type { PaletteSessionBag } from "./usePaletteSession";
 import type { PaletteAddProjectStateBag } from "./usePaletteAddProjectState";
 import type { PaletteProjectRowsBag } from "./usePaletteProjectRows";
 import type { PaletteViewNavigationBag } from "./usePaletteViewNavigation";
+import "../../i18n/groups/palette.ts";
+import { webT } from "../../i18n/index.ts";
 
 /** Applies an open intent (search, add project, new thread in, change theme) after commit. */
 type PaletteOpenIntentInput = Pick<
@@ -67,7 +69,7 @@ export function usePaletteOpenIntent(ctx: PaletteOpenIntentInput) {
       case "new-thread-in":
         pushPaletteView({
           addonIcon: <SquarePenIcon className={ADDON_ICON_CLASS} />,
-          groups: [{ value: "projects", label: "Projects", items: projectThreadItems }],
+          groups: [{ value: "projects", label: webT("search.palette.group.projects"), items: projectThreadItems }],
         });
         return;
       case "change-theme":
@@ -76,7 +78,7 @@ export function usePaletteOpenIntent(ctx: PaletteOpenIntentInput) {
           groups: [
             {
               value: changeThemeItem !== null ? "themes" : "appearance",
-              label: changeThemeItem !== null ? "Change theme" : "Change appearance",
+              label: changeThemeItem !== null ? webT("palette.changeTheme") : webT("palette.changeAppearance"),
               items: [],
             },
           ],

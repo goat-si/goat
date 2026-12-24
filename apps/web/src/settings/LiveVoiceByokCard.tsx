@@ -12,6 +12,7 @@ import type {
   LiveVoiceVoiceOption,
 } from "@goat2/contracts-rs";
 import { useWebT } from "../i18n/index.ts";
+import { HostErrorText } from "../i18n/HostErrorText.tsx";
 import { FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 import {
@@ -365,7 +366,7 @@ function ProviderKeyRow({
 
       {rowError ? (
         <span role="alert" style={ERROR_TEXT}>
-          {rowError}
+          <HostErrorText message={rowError} />
         </span>
       ) : null}
     </div>
@@ -593,7 +594,7 @@ export function LiveVoiceByokCard() {
 
       {cardError ? (
         <span role="alert" style={ERROR_TEXT}>
-          {cardError}
+          <HostErrorText message={cardError} />
         </span>
       ) : null}
     </section>

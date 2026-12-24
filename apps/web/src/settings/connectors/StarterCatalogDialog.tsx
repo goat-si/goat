@@ -3,7 +3,7 @@
 // native Settings pages instead of duplicating external MCP/OAuth setup forms.
 import type { ConnectorAuthMode, StarterCatalogEntry } from "@goat2/contracts-rs";
 import { useState, type ReactNode } from "react";
-import { Badge } from "../../components/ui/badge.tsx";
+import { FactRow, StatusPill } from "../projects/styles.tsx";
 import { Button } from "../../components/ui/button.tsx";
 import {
   Dialog,
@@ -112,7 +112,7 @@ export function StarterCatalogDialog({
           />
           {groups.map((group) => (
             <div key={group.id} className="flex flex-col gap-2">
-              <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              <h4 className="text-xs font-medium text-muted-foreground">
                 {t(group.titleKey)}
               </h4>
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -133,34 +133,15 @@ export function StarterCatalogDialog({
                             <span className="truncate text-sm font-medium text-foreground">
                               {entry.displayName}
                             </span>
-                            <div className="flex min-w-0 flex-wrap items-center gap-1">
-                              <Badge
-                                variant="outline"
-                                className="h-5 max-w-[132px] shrink-0 overflow-hidden whitespace-nowrap"
-                              >
-                                <span className="truncate">{t(authModeLabelKey(entry.authMode))}</span>
-                              </Badge>
+                            <FactRow>
+                              <StatusPill label={t(authModeLabelKey(entry.authMode))} />
                               {entry.requiresDraftToSendApproval ? (
-                                <Badge
-                                  variant="warning"
-                                  className="h-5 max-w-[136px] shrink-0 overflow-hidden whitespace-nowrap"
-                                >
-                                  <span className="truncate">
-                                    {t("settings.connectors.draftSendGuardBadge")}
-                                  </span>
-                                </Badge>
+                                <StatusPill dot tone="warn" label={t("settings.connectors.draftSendGuardBadge")} />
                               ) : null}
                               {entry.macosOnly && entry.authMode !== "local_stdio" ? (
-                                <Badge
-                                  variant="outline"
-                                  className="h-5 max-w-[96px] shrink-0 overflow-hidden whitespace-nowrap"
-                                >
-                                  <span className="truncate">
-                                    {t("settings.connectors.macosBadge")}
-                                  </span>
-                                </Badge>
+                                <StatusPill label={t("settings.connectors.macosBadge")} />
                               ) : null}
-                            </div>
+                            </FactRow>
                           </div>
                         </div>
                         <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
@@ -191,23 +172,9 @@ export function StarterCatalogDialog({
                             {t("settings.connectors.openChannels")}
                           </Button>
                         ) : isPhase2 ? (
-                          <Badge
-                            variant="outline"
-                            className="h-5 max-w-[136px] shrink-0 overflow-hidden whitespace-nowrap"
-                          >
-                            <span className="truncate">
-                              {t("settings.connectors.catalog.phase2Badge")}
-                            </span>
-                          </Badge>
+                          <StatusPill label={t("settings.connectors.catalog.phase2Badge")} />
                         ) : installed ? (
-                          <Badge
-                            variant="default"
-                            className="h-5 max-w-[116px] shrink-0 overflow-hidden whitespace-nowrap"
-                          >
-                            <span className="truncate">
-                              {t("settings.connectors.catalog.installedBadge")}
-                            </span>
-                          </Badge>
+                          <StatusPill dot tone="ready" label={t("settings.connectors.catalog.installedBadge")} />
                         ) : (
                           <Button
                             size="sm"

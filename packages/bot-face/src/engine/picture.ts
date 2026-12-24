@@ -76,16 +76,13 @@ export class Layer implements FaceLayer {
     this.start = used;
   }
 
-  /** Copies the last contours of another layer. */
-  copyLast(from: Layer, contours: number): void {
-    const first = from.contours - contours;
-    for (let c = first; c < from.contours; c++) {
-      const start = c === 0 ? 0 : (from.allEnds[c - 1] ?? NaN);
-      const end = from.allEnds[c] ?? NaN;
-      // A loop, because set() would need a new view of the source each time.
-      for (let i = start; i < end; i++) this.add(from.allPoints[i * 2] ?? NaN, from.allPoints[i * 2 + 1] ?? NaN);
-      this.allEnds[this.contours++] = this.used;
-    }
+  /** Copies the last contour of another layer. */
+  copyLast(from: Layer): void {
+    const last = from.contours - 1;
+    const end = from.allEnds[last] ?? NaN;
+    // A loop, because set() would need a new view of the source each time.
+    for (let i = last === 0 ? 0 : (from.allEnds[last - 1] ?? NaN); i < end; i++) this.add(from.allPoints[i * 2] ?? NaN, from.allPoints[i * 2 + 1] ?? NaN);
+    this.allEnds[this.contours++] = this.used;
     this.start = this.used;
   }
 

@@ -6,6 +6,8 @@ import { resolveShortcutCommand } from "../keybindings";
 
 import { cn } from "~/lib/utils";
 import { Button } from "./ui/button";
+import "../i18n/groups/threadView.ts";
+import { useWebT } from "../i18n/index.ts";
 
 /** The thread pin shortcut, which pins the highlighted row in a project list. */
 export function isProjectPinShortcut(
@@ -31,7 +33,8 @@ export function ProjectPinButton(props: {
   readonly onToggle: () => void;
   readonly shortcutLabel?: string | null;
 }) {
-  const action = `${props.pinned ? "Unpin" : "Pin"} ${props.name}`;
+  const t = useWebT();
+  const action = t(props.pinned ? "threadView.unpinNamed" : "threadView.pinNamed", { name: props.name });
   return (
     <span
       className={cn(

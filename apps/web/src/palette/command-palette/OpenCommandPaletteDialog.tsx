@@ -228,7 +228,7 @@ function CommandPaletteActions(props: OpenCommandPaletteDialogProps) {
               startAddon: (
                 <button
                   type="button"
-                  className="flex size-6 cursor-pointer items-center justify-center rounded-[6px] text-muted-foreground transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-[var(--goat2-overlay-item-hover)] hover:text-foreground motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-[var(--goat2-overlay-item-hover)] hover:text-foreground motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   aria-label={gt("Back")}
                   onClick={popView}
                 >

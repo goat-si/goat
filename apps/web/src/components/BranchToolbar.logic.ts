@@ -11,7 +11,8 @@ import * as Schema from "effect/Schema";
 import { sanitizeNewRefName } from "@goat2/shared/git";
 import type { ThreadStructureRuntime } from "@goat2/client/runtime/state/models";
 import { deriveCanInterruptRunningThread } from "../session-logic";
-import type { useWebT } from "../i18n/index.ts";
+import "../i18n/groups/composerView.ts";
+import type { useWebT, WebTranslationKey } from "../i18n/index.ts";
 export {
   dedupeRemoteBranchesWithLocalMatches,
   deriveLocalBranchNameFromRemoteRef,
@@ -117,6 +118,18 @@ export function resolveContextStripLabelsCompact(input: {
  * that read the language on its own stayed English when the catalog arrived after the first render.
  */
 type WebT = ReturnType<typeof useWebT>;
+
+const CHANGE_REQUEST_NOUN_KEYS: Readonly<Record<string, WebTranslationKey>> = {
+  "pull request": "forge.prSingular",
+  "merge request": "forge.mrSingular",
+  "change request": "composerView.changeRequest",
+};
+
+/** The code host's own word for a change request, in the interface language. */
+export function changeRequestNoun(singular: string, t: WebT): string {
+  const key = CHANGE_REQUEST_NOUN_KEYS[singular];
+  return key === undefined ? singular : t(key);
+}
 
 export function resolveEnvModeLabel(mode: EnvMode, t: WebT): string {
   return mode === "worktree" ? t("details.newWorktree") : t("details.local");

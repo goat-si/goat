@@ -74,5 +74,6 @@
   "inbox.untitledThread": "Thread ohne Titel",
   "inbox.unwatchedNotice": "Die vollständigen Details dieses Threads wurden im Posteingang noch nicht geladen. Öffne den Thread, um direkt zu antworten.",
   "inbox.updateRemote": "Aktualisiere GOAT 2 auf {machine}, um Anfragen anzusehen und zu beantworten.",
-  "inbox.waitingHeader": "Wartend ({count})"
+  "inbox.waitingHeader": "Wartend ({count})",
+  "inbox.waitingLabel": "Wartend"
 }

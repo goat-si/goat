@@ -1,4 +1,4 @@
-import { webT } from "../../i18n/index";
+import { webT, useWebT } from "../../i18n/index";
 import { useTimelineThreadId } from "../../timeline/threadContext.ts";
 // Seam (lane P3-F): replaces v1 apps/web/src/components/files/useDirectoryEntries.ts @916b5cc. Same hook, same result
 // shape and the same request rules (at most 4 listings at once, a folder read once until refreshed, a refresh reads the
@@ -31,6 +31,7 @@ import type { WorkspaceWatchFrame } from "../../host/client.ts";
 import { findThreadCard, threadKeyParts } from "../../host/threadIdentity.ts";
 import { useLatestRef, useStableCallback } from "../../lib/useLatest.ts";
 import { readExpandedDirectories } from "./fileTreeExpansion";
+import "../../i18n/groups/fileView.ts";
 
 type Watch = ReturnType<ReturnType<typeof useClient>["watchWorkspace"]>;
 
@@ -84,6 +85,7 @@ export function useDirectoryEntries(
     readonly baseDirectory?: string;
   },
 ) {
+  const t = useWebT();
   const client = useClient();
   const threadId = useTimelineThreadId();
   const hostFolder = options?.hostFolder === true;
@@ -129,7 +131,7 @@ export function useDirectoryEntries(
   const watch = useRef<Watch | null>(null);
   const watched = useRef<readonly string[]>([""]);
   const syncQueued = useRef(false);
-  const [watchError, setWatchError] = useState<string | null>(null);
+  const [watchError, setWatchError] = useState<string | { readonly folders: readonly string[] } | null>(null);
   const [gitStatus, setGitStatus] = useState<readonly WorkspaceGitStatusRow[]>([]);
   // Git was too slow for the whole answer (a folder across the WSL boundary): new files are not in it.
   const [gitStatusPartial, setGitStatusPartial] = useState(false);
@@ -321,7 +323,7 @@ export function useDirectoryEntries(
       // Not watched (gone, or the OS refused): read it again whenever it shows.
       for (const path of frame.failed ?? []) stale.current.add(path);
       const failed = frame.failed ?? [];
-      setWatchError(failed.length === 0 ? null : `could not watch ${failed.map((path) => path || "the workspace root").join(", ")}`);
+      setWatchError(failed.length === 0 ? null : { folders: failed });
     }
     const reread =
       frame.type === "workspace_changed" && frame.overflow ? watched.current : frame.directories;
@@ -440,6 +442,12 @@ export function useDirectoryEntries(
     ready: directories.has(""),
     error:
       [...errors].find(([path]) => reachableDirectories.has(path))?.[1] ??
-      (watchError === null ? null : `Live updates stopped: ${watchError}`),
+      (watchError === null
+        ? null
+        : typeof watchError === "string"
+          ? t("fileView.watch.stopped", { reason: watchError })
+          : t("fileView.watch.foldersFailed", {
+              folders: watchError.folders.map((path) => path || t("fileView.watch.workspaceRoot")).join(", "),
+            })),
   };
 }

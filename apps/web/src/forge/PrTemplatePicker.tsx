@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import { useWebT } from "../i18n/index.ts";
+import { localizeHostError } from "../i18n/hostErrors.ts";
 
 export interface PrTemplateChoice {
   readonly path: string;
@@ -23,7 +24,7 @@ export function PrTemplatePicker({ base, cwd, threadId, load, value, onChange, t
     let live = true;
     void load({ cwd, ...(base ? { baseBranch: base } : {}), ...(threadId ? { threadId } : {}), ...(targetParent ? { targetParent: true } : {}) }).then(
       (choices) => { if (live) setState({ base, targetParent, choices, error: null }); },
-      (error: unknown) => { if (live) setState({ base, targetParent, choices: [], error: error instanceof Error ? error.message : "" }); },
+      (error: unknown) => { if (live) setState({ base, targetParent, choices: [], error: error instanceof Error ? localizeHostError(error.message) : "" }); },
     );
     return () => { live = false; };
   }, [base, cwd, threadId, load, targetParent]);

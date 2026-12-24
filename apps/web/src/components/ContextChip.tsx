@@ -11,7 +11,7 @@ const contextChipVariants = cva(
     defaultVariants: { kind: "neutral", appearance: "pill" },
     variants: {
       appearance: {
-        pill: "h-[1.41em] items-center gap-[0.33em] rounded-[0.5em] border px-[0.5em] align-middle text-[0.86em] leading-none [&_svg]:size-[1.17em] [button&,a&]:transition-colors [button&,a&]:motion-reduce:transition-none focus-visible:-outline-offset-2",
+        pill: "h-[1.41em] items-center gap-[0.33em] rounded-[max(0px,calc(0.5em+var(--radius-mark)-6px))] border px-[0.5em] align-middle text-[0.86em] leading-none [&_svg]:size-[1.17em] [button&,a&]:transition-colors [button&,a&]:motion-reduce:transition-none focus-visible:-outline-offset-2",
         // A reference reads as a link inside the sentence: the text's own size and
         // baseline, the link color, and an underline only where it does something.
         // The label sets the baseline; the icon centers on the label's line.
@@ -34,7 +34,7 @@ const contextChipVariants = cva(
         "pr-closed": "[--context-chip-accent:oklch(0.62_0.16_16)]",
         skill: "[--context-chip-accent:oklch(0.62_0.16_322)]",
         thread:
-          "h-[1.4em] max-w-[min(24rem,100%)] rounded-[6px] border-[var(--border-bevel-inner,var(--border))] bg-[var(--surface-code-well,var(--muted))] px-[0.42em] gap-[0.3em] align-[-0.14em] text-[0.88em] font-medium leading-none text-foreground transition-[background-color,border-color,color] duration-[90ms] ease-out hover:duration-0 [&_svg]:size-[1em] [&_svg]:text-muted-foreground [button:enabled&,a&]:hover:border-[var(--border-strong,var(--border))] [button:enabled&,a&]:hover:bg-[var(--surface-row-hover,var(--accent))] [button:enabled&,a&]:hover:[&_svg]:text-foreground",
+          "h-[1.4em] max-w-[min(24rem,100%)] rounded-md border-[var(--border-bevel-inner,var(--border))] bg-[var(--surface-code-well,var(--muted))] px-[0.42em] gap-[0.3em] align-[-0.14em] text-[0.88em] font-medium leading-none text-foreground transition-[background-color,border-color,color] duration-[90ms] ease-out hover:duration-0 [&_svg]:size-[1em] [&_svg]:text-muted-foreground [button:enabled&,a&]:hover:border-[var(--border-strong,var(--border))] [button:enabled&,a&]:hover:bg-[var(--surface-row-hover,var(--accent))] [button:enabled&,a&]:hover:[&_svg]:text-foreground",
         capability: "[--context-chip-accent:oklch(0.62_0.15_145)]",
         citation: "[--context-chip-accent:oklch(0.62_0.16_259)]",
       },

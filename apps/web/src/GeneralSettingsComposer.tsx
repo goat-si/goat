@@ -49,7 +49,7 @@ export function ComposerSettingsSection({ host }: { readonly host?: HostGeneralS
         : webT("settings.general.composer.followUpHintSingle", { modifier: modifierLabel });
 
   return (
-    <SettingsSection id="composer-settings" title={webT("settings.general.section.composer")}>
+    <SettingsSection id="composer-settings" title={webT("common.generalSectionComposer")}>
       {host ? (
         <SettingsRow
           id="prompt-suggestions"

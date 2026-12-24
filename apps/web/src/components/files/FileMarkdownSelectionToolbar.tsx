@@ -17,6 +17,8 @@ import {
 } from "~/lib/selectionActions";
 import { QuoteIcon } from "~/components/solar";
 import { Button } from "~/components/ui/button";
+import "../../i18n/groups/fileView.ts";
+import { useWebT } from "../../i18n/index.ts";
 
 type SelectionToolbarProps = {
   viewport: HTMLElement | null;
@@ -46,6 +48,7 @@ function SelectionToolbar({
   relativePath,
   composerDraftTarget,
 }: SelectionToolbarProps & { composerDraftTarget: ComposerThreadTarget }) {
+  const t = useWebT();
   const [selection, setSelection] = useState<{
     text: string;
     start: number;
@@ -146,7 +149,7 @@ function SelectionToolbar({
       className="fixed z-50 max-w-[calc(100vw-1rem)]"
       style={{ left: selection.position.x, top: selection.position.y }}
       disabled={tooLong}
-      aria-label={tooLong ? "Selection is too long to quote" : "Add selection to chat"}
+      aria-label={tooLong ? t("chat.selectionTooLong") : t("fileView.chat.addSelection")}
       onPointerDown={(event) => event.preventDefault()}
       onKeyDown={(event) => {
         event.stopPropagation();
@@ -176,7 +179,7 @@ function SelectionToolbar({
       }}
     >
       <QuoteIcon aria-hidden="true" className="size-3.5" />
-      {tooLong ? "Shorten selection" : "Add to chat"}
+      {tooLong ? t("chat.shortenSelection") : t("fileView.chat.add")}
     </Button>,
     viewport.ownerDocument.body,
   );

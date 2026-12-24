@@ -17,7 +17,7 @@ import { remoteMachineForEnvironment } from "../newThreadDraft";
 import { timelineHostAtom } from "../timeline/hostItems";
 
 /** Fallback message when no host client is connected for branch mutations. */
-export const GOAT2_REFS_UNAVAILABLE = "Not connected to GOAT host.";
+export const goat2RefsUnavailable = () => webT("thread.action.notConnected");
 
 let refsClient: HostClient | null = null;
 let stopWatchingConnection: (() => void) | null = null;
@@ -70,7 +70,7 @@ export async function listGoat2Refs(
   environmentId?: EnvironmentId | null,
 ): Promise<VcsListRefsResult> {
   const client = resolveGoat2VcsClient();
-  if (client === null) throw new Error(GOAT2_REFS_UNAVAILABLE);
+  if (client === null) throw new Error(goat2RefsUnavailable());
   const machine = environmentId ? remoteMachineForEnvironment(environmentId) : null;
   const answer = await client.listRefs({
     ...(input as unknown as Parameters<HostClient["listRefs"]>[0]),
@@ -101,7 +101,7 @@ export async function createGoat2Branch(
   input: CreateGoat2BranchInput,
 ): Promise<GitCreateBranchResult> {
   const client = resolveGoat2VcsClient();
-  if (client === null) throw new Error(GOAT2_REFS_UNAVAILABLE);
+  if (client === null) throw new Error(goat2RefsUnavailable());
   const answer = await client.gitCreateBranch({
     cwd: input.cwd,
     branch: input.branch,
@@ -112,7 +112,7 @@ export async function createGoat2Branch(
     ...(input.cwdOnlyIntent !== undefined ? { cwdOnlyIntent: input.cwdOnlyIntent } : {}),
   });
   if (!answer.ok) {
-    throw new Error(answer.error?.message ?? `Failed to create branch '${input.branch}'.`);
+    throw new Error(answer.error?.message ?? webT("appError.branchCreateFailed", { branch: input.branch }));
   }
   const created = answer.value?.gitCreateBranch;
   if (!created) {
@@ -136,7 +136,7 @@ export async function checkoutGoat2Branch(
   input: CheckoutGoat2BranchInput,
 ): Promise<GitCheckoutBranchResult> {
   const client = resolveGoat2VcsClient();
-  if (client === null) throw new Error(GOAT2_REFS_UNAVAILABLE);
+  if (client === null) throw new Error(goat2RefsUnavailable());
   const answer = await client.gitCheckoutBranch({
     cwd: input.cwd,
     branch: input.branch,
@@ -145,7 +145,7 @@ export async function checkoutGoat2Branch(
     ...(input.cwdOnlyIntent !== undefined ? { cwdOnlyIntent: input.cwdOnlyIntent } : {}),
   });
   if (!answer.ok) {
-    throw new Error(answer.error?.message ?? `Failed to switch to branch '${input.branch}'.`);
+    throw new Error(answer.error?.message ?? webT("appError.branchSwitchFailed", { branch: input.branch }));
   }
   const checkedOut = answer.value?.gitCheckoutBranch;
   if (!checkedOut) {
@@ -170,7 +170,7 @@ export async function deleteGoat2Branch(
   input: DeleteGoat2BranchInput,
 ): Promise<GitDeleteBranchResult> {
   const client = resolveGoat2VcsClient();
-  if (client === null) throw new Error(GOAT2_REFS_UNAVAILABLE);
+  if (client === null) throw new Error(goat2RefsUnavailable());
   const answer = await client.gitDeleteBranch({
     cwd: input.cwd,
     branch: input.branch,
@@ -180,7 +180,7 @@ export async function deleteGoat2Branch(
     ...(input.cwdOnlyIntent !== undefined ? { cwdOnlyIntent: input.cwdOnlyIntent } : {}),
   });
   if (!answer.ok) {
-    throw new Error(answer.error?.message ?? `Failed to delete branch '${input.branch}'.`);
+    throw new Error(answer.error?.message ?? webT("appError.branchDeleteFailed", { branch: input.branch }));
   }
   const deleted = answer.value?.gitDeleteBranch;
   if (!deleted) {

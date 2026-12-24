@@ -273,3 +273,16 @@ Newest at the bottom.
 
 - **Recessed Precision Phase 01–02 token canon supersedes the 2026-12-06 OLED deep-black & 96px merge-fade baseline** (owner, 2026-12-17; [DESIGN.md](../DESIGN.md), [Phase 01 devlog](design/devlog/2026-12-17-recessed-precision-phase01-canon-and-baseline.md), [Phase 02 devlog](design/devlog/2026-12-17-recessed-precision-phase02-tokens-and-palettes.md)).
   Desktop/Web standardizes on Recessed Precision neutral surfaces: Light Shell `#F1F2F4` -> Sidebar `#F6F6F8` -> Canvas `#FBFCFD` (Code Well `#F5F6F8`, Surface `#EFF1F5`, Composer `#FDFDFE`, 100% Opaque Overlay `#FFFFFF`, Ink `#15171B`/`#363E49`/`#555E6B`) and Dark Shell `#0B0B0D` -> Sidebar `#101013` -> Canvas `#16171A` (Recessed Code Well `#101114`, Surface `#24262C`, Composer `#2B2E35`, 100% Opaque Overlay `#363940`, Ink `#F1F2F5`/`#BCC2CF`/`#9BA3B3`), flush-dock `0px` margin with left-only `14px` seams and zero `96px` bottom merge-fade overlay, optical `0.5px` retina hairline tokens (`@media (resolution >= 1.5x)`), Korean sans fallbacks without bold-only `@font-face` hijacking, and zero `<feTurbulence>` paper grain. Web/desktop palettes live in `apps/web/src/lib/themePaletteColors.ts` while `@goat2/client/theme-palettes` stays untouched for `apps/mobile` until Phase 15. `DEFAULT_INTERFACE_FONT_SIZE` stays `16` until Phases 16–17 clear sub-`12px` `rem`-scaled utilities under `INV-07`.
+
+## 2026-12-24
+
+- **Unread is the blue dot, needs you is the amber dot** (owner, 2026-12-24; [DESIGN.md](../DESIGN.md) §2.2 and §4.3,
+  landed with #7249, 66126efff4). This replaces the "one blue dot" rule under 2026-11-28 **Color** above.
+  `--signal-unread` marks unread work, `--signal-needs` marks what waits for a person, on desktop, web, iOS and Android.
+
+## 2026-12-25
+
+- **Needs sign-in is the amber dot** (owner, 2026-12-25; [DESIGN.md](../DESIGN.md) §1.2). A provider or an account that
+  waits for a sign-in uses `--signal-needs`, the colour of "needs you", everywhere in the web app. It was red in the first
+  run and blue in Providers. It stays a step to do and no failure (#4258). Needs repair stays red, and a sign-in or an
+  install that is running stays blue. "Not installed" was not part of this decision.

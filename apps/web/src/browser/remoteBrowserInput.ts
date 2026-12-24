@@ -3,6 +3,8 @@
 // pointer-move throttling have fast deterministic unit tests.
 import type { LiveViewInputEvent, LiveViewMouseButton } from "@goat2/contracts-rs";
 import { isImeComposingEvent, type ImeKeyEventLike } from "../ui-state/ime.ts";
+import "../i18n/groups/surfaceView.ts";
+import { webT } from "../i18n/index.ts";
 
 export const MAX_LIVE_COORD = 16_384;
 export const MAX_LIVE_CLICK_COUNT = 10;
@@ -555,7 +557,7 @@ export function remoteBrowserErrorMessage(result: unknown, fallback: string): st
   if (result && typeof result === "object" && "error" in result) {
     const err = (result as { error?: { message?: string; reason?: string; code?: string } }).error;
     if (err?.reason === "bad_frame") {
-      return "Update the GOAT 2 host to open or navigate remote browser tabs.";
+      return webT("surfaceView.updateHostForTabs");
     }
     const text = err?.message?.trim() || err?.reason?.trim() || err?.code?.trim();
     if (text) return text;

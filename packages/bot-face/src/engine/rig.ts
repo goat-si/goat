@@ -42,12 +42,12 @@ export interface RigPart {
   readonly ear: boolean;
   /** Where an ear bends. */
   readonly pivot: readonly [number, number];
-  /** Flat outline at depth z. */
-  readonly points: RigPoints;
-  /** Depth as a share of the head radius, towards the viewer. */
-  readonly z: number;
-  /** x, y, z, radius of each ball that gives the part thickness. */
-  readonly balls: readonly (readonly [number, number, number, number])[];
+  /**
+   * The row of balls that fills the part, each as x, y, z, radius and how freely it hangs, 0 to 1. An ear bends down by
+   * that share, and its depth is that of what hangs free.
+   * z is a share of the head radius, towards the viewer.
+   */
+  readonly balls: readonly (readonly [number, number, number, number, number])[];
 }
 
 /** Placement shared by GOAT and the member shapes. */
@@ -61,6 +61,11 @@ export interface RigFace {
     readonly centre: readonly [number, number];
     readonly radii: readonly [number, number];
   };
+  /**
+   * How far the mouth moves up the face as the bot looks down, in units at a right angle. Only for a shape whose edge is
+   * so close below the mouth that it would cut it.
+   */
+  readonly mouthLift?: number;
   /** Roll turns around this point. */
   readonly rollCentre: readonly [number, number];
   /** Squash and zoom keep this height in place. */
@@ -72,11 +77,16 @@ export interface RigGoat extends RigFace {
   readonly radii: readonly [number, number];
   /** Points of the head ellipse, at equal angles from angle 0, clockwise on screen. */
   readonly bodyPoints: number;
-  /** Directions sampled around a part's balls. */
-  readonly ballPoints: number;
+  /** How thick the balls of the parts are from front to back, as a share of their width. */
+  readonly thickness: number;
   readonly parts: readonly RigPart[];
-  /** An ear bends fully this far from its pivot. */
+  /** An ear that swings up bends evenly over this length from its pivot, so it gets no crease. */
   readonly earReach: number;
+  /** The balls of an ear that a piece from its root reaches at rest and when the ear hangs far down. */
+  readonly fill: readonly [number, number];
+  /** It starts to reach further at this bend and gets there after so much more, in radians. */
+  readonly fillFrom: number;
+  readonly fillOver: number;
   /** A part whose balls lie at a mean depth below this is drawn behind the head. */
   readonly backDepth: number;
   /** Above this depth it is also in the near layer. Opacity is (depth - nearDepth) * nearGain, at most nearMax. */

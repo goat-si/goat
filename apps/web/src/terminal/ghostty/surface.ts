@@ -1,3 +1,4 @@
+import { prefersReducedMotion, subscribePrefersReducedMotion } from "../../lib/reducedMotion.ts";
 import type { TerminalRenderer } from "./webglRenderer";
 import type { CursorOverlay, Paint } from "./cursorOverlay";
 import type { OutputPacer } from "./outputPacer";
@@ -168,7 +169,7 @@ export class GhosttyTerminalSurface extends SurfacePointer {
   } | null = null;
   protected theme: GhosttyTheme;
   private dprMedia: MediaQueryList | null = null;
-  private readonly reducedMotionMedia = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+  private stopReducedMotion = () => {};
   private inputLeft = -1;
   private inputTop = -1;
   protected readonly predictor: TerminalPredictiveEcho | null;
@@ -235,7 +236,7 @@ export class GhosttyTerminalSurface extends SurfacePointer {
     // The input is mounted before the core loads, so focus can land before the listeners.
     this.focused = document.activeElement === input;
     this.watchDevicePixelRatio();
-    this.reducedMotionMedia?.addEventListener("change", this.onReducedMotionChange);
+    this.stopReducedMotion = subscribePrefersReducedMotion(this.onReducedMotionChange);
     document.fonts.addEventListener("loadingdone", this.onFontsLoaded);
     this.stopObservingResize = observeResize(mount, () => this.fit());
   }
@@ -697,7 +698,7 @@ export class GhosttyTerminalSurface extends SurfacePointer {
     document.fonts.removeEventListener("loadingdone", this.onFontsLoaded);
     this.dprMedia?.removeEventListener("change", this.onDevicePixelRatioChange);
     this.dprMedia = null;
-    this.reducedMotionMedia?.removeEventListener("change", this.onReducedMotionChange);
+    this.stopReducedMotion();
     if (this.selectionScrollTimer !== null) window.clearInterval(this.selectionScrollTimer);
     if (this.resizeNotifyTimer !== null) {
       window.clearTimeout(this.resizeNotifyTimer);
@@ -911,7 +912,7 @@ export class GhosttyTerminalSurface extends SurfacePointer {
       focused: this.focused && !this.inputBlocked,
       cursorBlinking: snapshot.cursorBlinking,
       cursorVisible: snapshot.cursorVisible,
-      reducedMotion: this.reducedMotionMedia?.matches ?? false,
+      reducedMotion: prefersReducedMotion(),
     });
   }
 

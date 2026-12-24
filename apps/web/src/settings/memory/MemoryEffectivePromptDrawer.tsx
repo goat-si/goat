@@ -6,6 +6,7 @@ import { Chevron, FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
 import { AlertTriangleIcon, EyeIcon, XIcon } from "./memoryIcons.tsx";
 import { attachModalFocusTrap } from "./memoryPageHelpers.ts";
 import "./memoryStyles.css";
+import "../../i18n/groups/providerSetup.ts";
 
 export interface MemoryEffectivePromptDrawerBot {
   readonly botId: string;
@@ -47,6 +48,7 @@ function promptReason(reason: string | undefined): string | undefined {
   if (reason === "excluded_shared_memory") return webT("settings.memory.prompt.excludedByBot");
   if (reason === "Not loaded or empty") return webT("settings.memory.prompt.notLoadedOrEmpty");
   if (reason === "Excluded by bot shared memory isolation") return webT("settings.memory.prompt.excludedByBot");
+  if (reason === "Filing guide only (never injected on normal turns)") return webT("providerSetup.promptFilingGuide");
   return reason;
 }
 
@@ -167,7 +169,7 @@ export function MemoryEffectivePromptDrawer({
           <button
             type="button"
             className="memory-icon-btn"
-            aria-label={webT("settings.memory.prompt.close")}
+            aria-label={webT("common.memoryPromptClose")}
             data-memory-prompt-close=""
             onClick={onClose}
             style={{
@@ -178,7 +180,7 @@ export function MemoryEffectivePromptDrawer({
               justifyContent: "center",
               width: 28,
               height: 28,
-              borderRadius: 8,
+              borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
               cursor: "pointer",
               color: MUTED,
               flexShrink: 0,
@@ -225,7 +227,7 @@ export function MemoryEffectivePromptDrawer({
                 minWidth: 0,
                 height: 32,
                 padding: "0 28px 0 10px",
-                borderRadius: 8,
+                borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                 border: "1px solid var(--goat2-border-strong, #DADADA)",
                 backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
                 ...text(12, INK, 500),
@@ -293,7 +295,7 @@ export function MemoryEffectivePromptDrawer({
               <div
                 data-memory-prompt-slots=""
                 style={{
-                  borderRadius: 10,
+                  borderRadius: "var(--radius-control)",
                   border: "1px solid var(--border-subtle, var(--goat2-border, #ECECEC))",
                   backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle, #F5F6F8))",
                   overflow: "hidden",
@@ -358,7 +360,7 @@ export function MemoryEffectivePromptDrawer({
                               whiteSpace: "nowrap",
                             }}
                           >
-                            {webT("settings.memory.prompt.excluded")}
+                            {webT("common.memoryPromptExcluded")}
                           </span>
                         )}
                       </div>
@@ -441,7 +443,7 @@ export function MemoryEffectivePromptDrawer({
                       alignItems: "center",
                       gap: 6,
                       padding: "6px 8px",
-                      borderRadius: 8,
+                      borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                       cursor: "pointer",
                     }}
                   >
@@ -458,7 +460,7 @@ export function MemoryEffectivePromptDrawer({
                       style={{
                         margin: 0,
                         padding: "10px 12px",
-                        borderRadius: 8,
+                        borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                         border: "1px solid var(--border-subtle, var(--goat2-border, #ECECEC))",
                         backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle, #F5F6F8))",
                         display: "grid",
@@ -537,7 +539,7 @@ export function MemoryEffectivePromptDrawer({
                     alignItems: "center",
                     gap: 6,
                     padding: "6px 8px",
-                    borderRadius: 8,
+                    borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                     cursor: "pointer",
                   }}
                 >
@@ -552,7 +554,7 @@ export function MemoryEffectivePromptDrawer({
                     style={{
                       margin: 0,
                       padding: "10px 12px",
-                      borderRadius: 8,
+                      borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                       border: "1px solid var(--goat2-border, #ECECEC)",
                       backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
                       fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",

@@ -18,8 +18,8 @@ import { FittedScreen } from "./PreviewSessionPicture";
  */
 const WEBVIEW_Z_INDEX = 41;
 const OVERLAY_Z_INDEX = 42;
-/** The screen's rounded-lg corners, so the webview is clipped like the screen it stands for. */
-const SCREEN_RADIUS_PX = 8;
+/** Follows the corner setting like the screen the webview stands for. */
+const SCREEN_RADIUS = "calc(var(--radius-control) - 2px)";
 /** Agent tabs open at 1280x800 (Goat2BrowserHost handleAgentTab), so a tab's screen is 16:10. */
 const BROWSER_SCREEN_ASPECT = 16 / 10;
 
@@ -113,7 +113,7 @@ export function NativeBrowserPicture(props: {
               visible={props.live && inView && overlay?.hasWebContents !== false}
               passive
               fitSourceContent
-              cornerRadius={SCREEN_RADIUS_PX}
+              cornerRadius={SCREEN_RADIUS}
               zIndex={WEBVIEW_Z_INDEX}
               layoutVersion={props.layoutVersion}
               onPresentedChange={setPresented}
@@ -134,7 +134,7 @@ export function NativeBrowserPicture(props: {
                   ? undefined
                   : (event) => element?.closest(`[${AGENT_CARDS_SCROLL_ATTRIBUTE}]`)?.scrollBy({ left: event.deltaX, top: event.deltaY })
               }
-              style={{ left: rect.x, top: rect.y, width: rect.width, height: rect.height, zIndex: OVERLAY_Z_INDEX, borderRadius: SCREEN_RADIUS_PX }}
+              style={{ left: rect.x, top: rect.y, width: rect.width, height: rect.height, zIndex: OVERLAY_Z_INDEX, borderRadius: SCREEN_RADIUS }}
             >
               {shieldActive ? (
                 <div
