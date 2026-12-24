@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use goat2_contracts::{BoardId, ThreadId};
 
 use crate::error::{BoardError, BoardResult};
+use crate::state::BoardState;
 use crate::wake::BoardWake;
 
 use super::file::{FileBoardStore, Shared, poisoned};
@@ -127,7 +128,7 @@ impl FileBoardStore {
                 }
             }
         };
-        let parked = handle.parked_elsewhere();
+        let parked = parked_elsewhere(board, &handle.state);
         self.graph()?.remove_board(board);
         // Dropping it writes the snapshot when one is due, then closes the journal and the lock.
         drop(handle);
@@ -167,4 +168,18 @@ impl FileBoardStore {
         let boards = self.boards.lock().unwrap_or_else(PoisonError::into_inner);
         boards.closed.contains_key(board) || boards.was_deleted(board)
     }
+}
+
+/// The wakes that tell every thread parked on `board`, except its owner, that the board is gone.
+fn parked_elsewhere(board: &BoardId, state: &BoardState) -> Vec<BoardWake> {
+    let owner = board.owner_thread_id();
+    let mut waiters: Vec<_> = state.waiters.values().collect();
+    waiters.sort_by(|a, b| a.waiter_id.cmp(&b.waiter_id));
+    (waiters.into_iter())
+        .filter_map(|waiter| {
+            let member = state.members.get(&waiter.member_id)?;
+            (member.active && Some(&member.thread_key) != owner.as_ref())
+                .then(|| BoardWake::board_deleted(board, waiter, &member.thread_key))
+        })
+        .collect()
 }

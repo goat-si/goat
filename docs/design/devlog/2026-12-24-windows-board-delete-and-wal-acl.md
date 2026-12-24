@@ -85,7 +85,9 @@ Every Windows permission check in the repository:
    in place would show new lines to a handle another account opened while the file was wider. The vault needs no change:
    opening it makes its whole folder exact.
 10. A recorded refusal (`mcp-keys.refused`) is never lifted automatically, as decided on 2026-12-05. A store an older
-    build refused stays refused after the update until a person resets it in Settings. The first version of this change
+    build refused does not recover by updating. A person resets it once: quit GOAT, move the `mcp-keys` folder, any
+    `mcp-keys.untrusted-*` folder and `mcp-keys.refused` out of the data folder, and start GOAT again. The saved outcomes
+    in it are not carried over. The first version of this change
     lifted a refusal when NTFS change numbers and times showed the files unchanged since the marker. The final review
     disproved that with a probe: while another handle keeps a file open, a repeated kind of change leaves the number as it
     was, and a handle with `FILE_WRITE_ATTRIBUTES` can set the change time back.
@@ -97,6 +99,13 @@ check after a restore, the board list that skips a board being deleted, counted 
 stall monitor, streamed files, and the logs that are rewritten (decision 9). `close_idle` was suggested for removal. It stays
 because dormant boards should not be held open, but runs only at start and when a board goes dormant.
 
+### Final review
+
+Independent, Opus 5.6 high, 2026-12-24. Round 1: no P0, one P1 (decision 10), two P2 (stall monitor after a restore, output
+tasks outside Windows). All fixed. Round 2: no P0, P1 or P2. After it the board steps around start, delete and restore moved
+from `goat2-host-core` to `goat2-host-ports` (`board/lifecycle.rs`), because the host core was 44 lines over its ratchet, and
+a restore now ends the retried "board was deleted" wake.
+
 ## Active Branches/SHAs
 
 | Branch | Scope | Tip |
@@ -105,8 +114,26 @@ because dormant boards should not be held open, but runs only at start and when 
 
 ## Verification Proofs
 
-Pending.
+Native Windows 11, standard user. Before the fix the delete tests failed with `os error 5`, right after a post and after a
+restart, and the key-store test was refused with "is not private to this user".
+
+| Check | Result |
+|---|---|
+| `goat2-host` `board_thread_delete` | 6 passed, five runs in a row |
+| `goat2-board`, `goat2-engine-api`, `goat2-host-kit`, `goat2-host-terminal` | 109, 193, 414 and 66 passed |
+| `goat2-host-ports` | 612 passed, 2 failed (also on the base) |
+| `goat2-host` `thread_actions`, `board_ws`, `core_behaviour` | 431 passed, 1 failed (also on the base) |
+| `goat2-host-core` library tests | 682 passed, 10 failed (known Windows failures, see Open Gaps) |
+| Clippy `--all-targets -D warnings` and `cargo fmt --check`, ten touched crates | clean |
+| `pnpm check:ratchets` | passed, host core 87,987 of 88,000 lines |
 
 ## Open Gaps
 
-Pending.
+- NOT RUN: a real elevated run of GOAT and a second Windows account. Tests build those permissions with `icacls`.
+- NOT RUN: the workspace-wide test and Clippy runs, and any run on macOS or Linux.
+- The reporter's log does not show who owns the refused file, so the elevated run as its cause is inferred.
+- The Windows test suites already fail on the base: Unix paths in `goat2-host-ports` and `goat2-host` tests, 16 tests in
+  `goat2-host-assets`, purges in `goat2-thread-store` that end in access denied (also behind the nine Google disconnect
+  failures in `goat2-host-core`), and four failures and two hangs in `goat2-host-ws`. The tenth `goat2-host-core` failure
+  compares a path with `/`.
+- `host_stall_monitor_wakes_idle_member_on_unanswered_instruction_and_caps_at_three` is flaky on the base (2 of 10 passed).

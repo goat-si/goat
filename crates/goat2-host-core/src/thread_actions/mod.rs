@@ -437,13 +437,12 @@ impl Host {
             let data_dir = data_dir.clone();
             let snapshot_dir = snapshot_dir.clone();
             let (store, thread_id) = (self.inner.store.clone(), id.clone());
-            let board = self.board().store().clone();
+            let board = self.board().clone();
             let card_clone = card.clone();
             let receipt_clone = receipt.clone();
             tokio::task::spawn_blocking(move || {
-                let closed = (board.close_for_delete(&thread_id)).map_err(|err| {
-                    format!("the thread could not be deleted: its board is still in use ({err})")
-                })?;
+                let closed = (board.close_for_delete(&thread_id))
+                    .map_err(|err| format!("the thread could not be deleted: {err}"))?;
                 persist_delete_snapshot(
                     &*store,
                     &thread_id,
@@ -742,11 +741,7 @@ impl Host {
         tokio::task::spawn_blocking(move || {
             let card =
                 host.restore_deleted_thread_blocking(&receipt_id, bot_id.as_ref(), max_bot_tabs)?;
-            // Its board came back with it: watch it for stalls, and check what it owes and when its
-            // waits end, as a start does.
-            let board = goat2_contracts::BoardId::for_owner(&card.id);
-            host.board().watch_restored(&board, now_ms().max(0) as u64);
-            host.board().effects().schedule_check(&board, 0, true);
+            host.board().thread_restored(&card.id);
             Ok(card)
         })
         .await

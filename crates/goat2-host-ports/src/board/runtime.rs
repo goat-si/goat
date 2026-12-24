@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use goat2_board::store::{BoardStore, ClosedBoard, FileBoardStore};
+use goat2_board::store::{BoardStore, FileBoardStore};
 use goat2_board::{
     AuthenticatedPrincipal, BoardEffectiveWakePolicy, BoardError, BoardResult, BoardStallTracker,
     Clock, StallDecision, StallMonitorConfig, StallSnapshot, SystemClock, diagnose_stall,
@@ -311,42 +311,6 @@ impl HostBoardRuntime {
         let enrolled = self.enrol_inbox_child(owner.clone(), child.clone(), parts);
         let post = self.post_report((owner, child), parts.0, status, summary, key);
         enrolled.await.is_ok() && post.await
-    }
-
-    /// `owner`'s thread is deleted and `closed` was its board: the stall monitor forgets it, and
-    /// the wakes for the threads that waited on it are the caller's to hand over.
-    pub fn thread_deleted(
-        &self,
-        owner: &ThreadId,
-        closed: ClosedBoard,
-    ) -> Vec<goat2_board::BoardWake> {
-        self.note_board_tombstoned(&BoardId::for_owner(owner));
-        closed.deleted()
-    }
-
-    /// A board that came back with its restored thread is watched for stalls again.
-    pub fn watch_restored(&self, board: &BoardId, now_ms: u64) {
-        if let Ok(Some(summary)) = self.store().summary(board)
-            && !summary.tombstoned
-            && summary.high_water > 0
-        {
-            self.note_board_post(board, summary.high_water, now_ms);
-        }
-    }
-
-    /// Closes the files of every open board that the stall monitor does not watch and nobody waits
-    /// on (the host's start opens them all, to find what they owe). Each opens again on use.
-    pub async fn close_idle_boards(&self) -> BoardServiceResult<()> {
-        let watched = self.active_stall_boards();
-        self.with_store(move |store| {
-            for board in store.open_boards() {
-                if !watched.contains(&board) {
-                    store.close_idle(&board)?;
-                }
-            }
-            Ok(())
-        })
-        .await
     }
 
     /// Writes every open board's snapshot (clean shutdown). The journal is already durable, so a

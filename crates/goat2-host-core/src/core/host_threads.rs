@@ -339,13 +339,10 @@ impl Host {
     /// closed first, and on Windows its files being streamed too: an open file in the thread's
     /// folder keeps the folder there (#7234).
     pub(crate) fn delete_published(&self, id: &ThreadId) -> (Option<u64>, StoreResult<()>) {
-        let board = self.board().store();
+        let board = self.board();
         let closed = match goat2_thread_store::off_async_workers(|| board.close_for_delete(id)) {
             Ok(closed) => closed,
-            Err(err) => {
-                let err = std::io::Error::other(format!("its board is still in use ({err})"));
-                return (None, Err(crate::store::StoreError::Io(err)));
-            }
+            Err(err) => return (None, Err(crate::store::StoreError::Io(err))),
         };
         let order = self.publish_order(id);
         let _ordered = goat2_thread_store::lock_off_async_workers(&order).expect("publish order");
@@ -372,14 +369,11 @@ impl Host {
                 ))),
             );
         }
-        if cfg!(windows) {
-            let folder = self.inner.opts.data_dir.join("threads").join(id.as_str());
-            goat2_host_kit::streamed_file::end_under(&folder);
-        }
+        goat2_host_kit::streamed_file::end_for_thread(&self.inner.opts.data_dir, id.as_str());
         let (seq, result) = self.inner.store.delete_seq(id);
         if seq.is_some() {
-            let parked = self.board().thread_deleted(id, closed);
-            super::actor::board_wake::board_deleted(self, parked);
+            let parked = board.thread_deleted(id, closed);
+            super::actor::board_wake::board_deleted(self, id.clone(), parked);
             if let Ok(mut qs) = self.inner.held_queues.lock() {
                 let _ = qs.forget(&self.inner.opts.data_dir, id);
             }

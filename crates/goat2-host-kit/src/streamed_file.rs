@@ -2,7 +2,7 @@
 //!
 //! A response holds its file for as long as the client takes: a paused video keeps it open. Windows
 //! cannot move or remove a folder while a file in it is open, so deleting a thread first ends the
-//! streams of the files in its folder ([end_under], #7234). The client sees its download stop.
+//! streams of the files in its folder ([end_for_thread], #7234). The client sees its download stop.
 
 use std::fs::File;
 use std::io;
@@ -50,8 +50,16 @@ impl StreamedFile {
     }
 }
 
+/// Before thread `id` is deleted: ends the streams of its files where an open file would keep the
+/// folder there (Windows). Elsewhere they go on.
+pub fn end_for_thread(data_dir: &Path, id: &str) {
+    if cfg!(windows) {
+        end_under(&data_dir.join("threads").join(id));
+    }
+}
+
 /// Closes every streamed file at or below `folder`; a read that is running ends first.
-pub fn end_under(folder: &Path) {
+fn end_under(folder: &Path) {
     let Ok(folder) = std::fs::canonicalize(folder) else {
         return;
     };
