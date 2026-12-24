@@ -62,4 +62,3 @@ appearance.theme_set description and a stream guard test. There was no separate 
   Theme Studio stay on that device. Marks set with appearance.theme_set work without it.
 - Text an agent reads (goat wait, live voice context) keeps the marks.
 - The pack has no install button. A person copies the folder.
-- goat2-host-core is over its line limit on the base (88049 of 88000 at 6cf5b5f705). This work changes no file there.
