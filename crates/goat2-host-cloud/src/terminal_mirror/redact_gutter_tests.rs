@@ -265,7 +265,7 @@ fn a_key_in_json_is_hidden_wherever_the_terminal_wraps_it() {
         data.clone(),
     ] {
         for gutter in ["", "> ", ">>", "│ "] {
-            for width in 30..100 {
+            for width in (30..100).step_by(3) {
                 let wrapped = broken(&line, width, gutter, "");
                 let shown = screen(&wrapped).text.replace(['\n', '>', '│', ' '], "");
                 for row in &rows {

@@ -142,11 +142,26 @@ impl MirrorRedactor {
                 touched: true,
             };
         }
-        let joined = keys::Joined::of(&plain.text);
-        let end = settled(&joined.text).unwrap_or(joined.text.len());
-        let text = &plain.text[..joined.original_end(end)];
+        let text = plain.text.as_str();
+        let joined = keys::Joined::of(text);
+        // All of the text tells what is hidden, also when only a part of it is shown: what tells it can be held back.
+        let mut hidden = self.hidden(text, &joined, joined.text.len());
+        let mut len = text.len();
+        if let Some(end) = settled(&joined.text) {
+            len = joined.original_end(end);
+            hidden.truncate(len);
+            let alone = self.hidden(&text[..len], &joined, end);
+            for (hidden, alone) in hidden.iter_mut().zip(alone) {
+                *hidden |= alone;
+            }
+        }
+        rows::shown(&text[..len], &hidden)
+    }
+
+    /// Which bytes of `text` are hidden, which is `joined` up to `end`.
+    fn hidden(&self, text: &str, joined: &keys::Joined, end: usize) -> Vec<bool> {
         let keys = joined.key_bytes(end, text.len());
-        rows::redact(text, &self.known.find(text), &keys)
+        rows::hidden(text, &self.known.find(text), &keys)
     }
 
     /// How much of a growing text can be shown: complete rows, without a last word that may be the start of a secret or
@@ -230,9 +245,11 @@ impl MirrorRedactor {
 fn is_open_address(text: &str) -> bool {
     let (first, below) = text.split_once('\n').unwrap_or((text, ""));
     let first = &first[..gutter::text_end(first)];
-    let is_port =
-        |rest: &str| (2..=5).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_digit());
-    if first.split_once(':').is_some_and(|(_, rest)| is_port(rest)) {
+    // The digits after a colon can be a port or the start of a password. An empty row ends both.
+    let is_over = below
+        .split_inclusive('\n')
+        .any(|row| row.ends_with('\n') && gutter::numbered_text(row).is_empty());
+    if is_over {
         return false;
     }
     let below: String = below.split('\n').map(gutter::numbered_text).collect();

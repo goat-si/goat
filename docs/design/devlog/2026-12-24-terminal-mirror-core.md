@@ -45,9 +45,10 @@ Contracts, drivers, dispatch and the apps come in the next slice (PR-H1b). Nothi
   marks characters of it as hidden. Before review round 8 a join rewrote the text for the next one, so it could take away the name
   that showed the next secret. Rounds 7 and 8 both found leaks that came from this. Known values
   and private key blocks are places in the original text too: round 9 found that replacing them first had the same effect.
-- **The shared rules know the values the CLI was started with and look for them first.** One that is a plain word, such as a
-  database's password that is also its name, would hide the name of another credential. So with such values the rules are also
-  asked without them.
+- **The shared rules look for the live values of the whole process first.** One that is a plain word, such as a database's password
+  that is also its name, would hide the name of another credential. So a text with such a value is also searched without them.
+- **What is held back of a growing text still counts.** All of the text so far tells what is hidden, and the cut only limits what is
+  shown. So a cut can never take away the end that tells what a secret is.
 - **Where a wrapped secret ends is not always certain.** The redaction then hides more: a key that ends its row can take the
   first word of the next row with it.
 - **The redaction takes drawn text only.** hc's screen reply has no escape sequences, which the real-core test checks. Output that
@@ -65,12 +66,13 @@ Contracts, drivers, dispatch and the apps come in the next slice (PR-H1b). Nothi
 - **A token that starts with `eyJ` and reaches the end of its rows is hidden from 20 characters on.** Its rule needs the last
   part, which can be any number of rows away.
 - **A mirror's window title is not in `TerminalInfo`**, because a CLI can put its task there.
-- **Residual risk:** output the CLI printed that has not reached the host cannot be seen by the writer's check. hc has no write
-  that depends on a position. A secret that is in no known value is shown in two cases. Its first characters have scrolled off the
-  screen, so it has no shape a rule could recognise (key data without a marker is found from four full rows on). Or it is
-  wrapped beside another column of text, so its parts are not next to each other. A token of exactly the
-  shortest length its rule takes can also be shown when its last character is a `-` that starts the next row before a space, where
-  it looks like a bullet.
+- **Residual risk:** output the CLI printed that has not reached the host cannot be seen by the writer's check. hc has no
+  write that depends on a position. What the shared rules do not know is shown: they have no rule for an unquoted `name:
+  value` (such as `x-api-key: ...` or `password: ...`) other than the authorization and cookie headers. A secret that they do
+  know, and that is in no known value, is shown in two cases. Its first characters have scrolled off the screen, so it has no
+  shape a rule could recognise (key data without a marker is found from four full rows on). Or it is wrapped beside another
+  column of text, so its parts are not next to each other. A token of exactly the shortest length its rule takes can also be
+  shown when its last character is a `-` that starts the next row before a space, where it looks like a bullet.
 
 ## Active Branches/SHAs
 
@@ -119,10 +121,17 @@ Contracts, drivers, dispatch and the apps come in the next slice (PR-H1b). Nothi
 - Independent review, round 9 (same model, on `fbc32ac86b`): 0 P0, 2 P1, 2 P2. P1: a known value that shares its first characters with
   another credential took them away, and the rest was shown; and a known value that wraps made its row look wider, so a later
   secret was not followed to its end. P2: a command with a broken key marker was shown with its characters moved and could be
-  approved, and the fields after a header were hidden. All are fixed with tests that failed first.
+  approved, and the fields after a header were hidden. Fixed with tests that failed
+  first, but round 10 found the first P1 and the header fix incomplete.
+- Independent review, round 10 (same model, on `db3ad8ecf3`): 0 P0, 2 P1, 4 P2. P1: the new hold-back of an address could move the cut
+  into a secret above it, which was then shown while the text grew; and a plain word registered by another part of the process still
+  hid the name of a credential. P2: quadratic time with live values, the field after a header when a request line stands above it, a
+  growing password that starts with digits, and three claims in this entry. All are fixed, with tests that failed first except for
+  the time, which was measured.
 - Layout fuzz (a throwaway program, not in the tree) on the final code. A leak is 12 letters and digits in a row of a secret that is
-  hidden when unbroken, on the full screen or at one of three random points while it grows. 229,171 texts, 0 panics, 0 leaks. In
-  62,732 of them the redactor was started with a value that shares up to 20 characters with the secret or stands beside it:
+  hidden when unbroken, on the full screen or at one of three random points while it grows. 93,541 texts, 0 panics, 0 leaks. In
+  25,091 of them the redactor was started with a value that shares up to 20 characters with the secret or stands beside it, and 1,910
+  have an address after the secret and were grown in up to 80 steps. The commit before found 0 leaks in 229,171 texts without those:
   - 32 kinds of secret and known values with and without marks, wrapped by cell width or by words at 14 to 113 columns, after
     Korean, Japanese, combining marks and joined emoji, with 28 kinds of frames, prefixes, touching marks, bullets, line numbers
     and marks at the end of a row, or on one line of a diff or a search result. Among them are cookies and other headers with
@@ -137,7 +146,8 @@ Contracts, drivers, dispatch and the apps come in the next slice (PR-H1b). Nothi
   recognized, a second token shape inside a long token took away the edge where it starts, a name that is itself broken lost its
   value, the middle of a key in JSON was shown, and a joined row looked wider to the rows below it. All are fixed.
 - 10,167 windows of 40 rows from repository files: 9 hide more than the shared rules alone.
-- Time of `screen` in a release build for 800 rows of 90 characters, 1 to 590 ms by content.
+- Time of `screen` in a release build for 800 rows of 90 characters: 1 to 580 ms by content, and 3.2 s for rows that are filled with a
+  live value. `growing` takes up to twice as long. Both grow with the length of the text, measured at 200 and 800 rows.
 - The results of the gates on the head are in the PR.
 - NOT RUN: `real_hc_older_core_*` (needs an older hc), a load proof, Windows.
 

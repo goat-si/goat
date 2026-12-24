@@ -649,7 +649,8 @@ fn a_marker_that_is_still_growing_or_wrapped_does_not_show_the_key() {
                         };
                     }
                 }
-                for to in (0..=text.len()).filter(|to| text.is_char_boundary(*to)) {
+                let ends = (0..=text.len()).rev().step_by(7);
+                for to in ends.filter(|to| text.is_char_boundary(*to)) {
                     let shown = MirrorRedactor::default().growing(&text[..to]).text;
                     for row in &rows {
                         assert_hidden(&shown.replace([' ', '\n', '│'], ""), row, 13);

@@ -8,8 +8,8 @@
 use std::ops::Range;
 
 use goat2_secret_redaction::{
-    SecretMatchScope, find_first_secret_match, redact_text, redact_text_with_replacement,
-    replacement,
+    SecretMatchScope, find_first_live_secret_offset, find_first_secret_match, redact_text,
+    redact_text_with_replacement, replacement,
 };
 
 use super::Redacted;
@@ -26,6 +26,8 @@ const MAX_FIND_ROWS: usize = 8;
 const MAX_NAME_ROWS: usize = 3;
 /// A token that starts with `eyJ` and is not complete is one from this length on.
 const MIN_OPEN_TOKEN: usize = 20;
+/// How much text is searched at first for the next secret.
+const MIN_SEARCH_BYTES: usize = 128;
 /// A longer number before a row can be the rest of a secret, and not only a line number.
 const MAX_LINE_NUMBER: usize = 4;
 
@@ -144,27 +146,28 @@ struct Screen<'a> {
     keys: &'a [bool],
     /// For each row: a header is on it, so the next field starts something new.
     header: Vec<bool>,
-    /// Whether the CLI was started with values, which the shared rules know too.
-    has_known: bool,
 }
 
-/// Applies the shared rules to `text`, across its rows, and hides what is found already: known values and private keys.
-pub(super) fn redact(text: &str, known: &[Range<usize>], keys: &[bool]) -> Redacted {
+fn rows(text: &str) -> Vec<Row<'_>> {
     let mut at = 0;
-    let rows: Vec<Row<'_>> = text
-        .split('\n')
+    text.split('\n')
         .map(|row| {
             let row = Row::of(row, at);
             at += row.text.len() + 1;
             row
         })
-        .collect();
+        .collect()
+}
+
+/// Applies the shared rules to `text`, across its rows. The answer tells for each byte whether it is hidden, together with
+/// what is found already: known values and private keys.
+pub(super) fn hidden(text: &str, known: &[Range<usize>], keys: &[bool]) -> Vec<bool> {
+    let rows = rows(text);
     let mut screen = Screen {
         hidden: keys.to_vec(),
         open: vec![None; rows.len()],
         keys,
         header: vec![false; rows.len()],
-        has_known: !known.is_empty(),
         rows,
     };
     for found in known.iter().cloned().chain(secrets(text)) {
@@ -178,11 +181,15 @@ pub(super) fn redact(text: &str, known: &[Range<usize>], keys: &[bool]) -> Redac
         screen.hidden[row.at..row.at + row.end].fill(true);
     }
     screen.follow();
-    let touched = screen.hidden.contains(&true);
+    screen.hidden
+}
+
+/// `text` without its hidden bytes.
+pub(super) fn shown(text: &str, hidden: &[bool]) -> Redacted {
     // Last, the whole text: another part of the process may have registered a value that no single row shows.
-    let shown = redact_text(&screen.shown());
+    let shown = redact_text(&with_markers(&rows(text), hidden));
     Redacted {
-        touched: touched || shown.contains(replacement()) || shown != text,
+        touched: hidden.contains(&true) || shown.contains(replacement()) || shown != text,
         text: shown,
     }
 }
@@ -251,15 +258,13 @@ impl Screen<'_> {
         }
         // The next field after a header is not a part of it.
         let rows = &self.rows[first..first + size];
-        if (1..size).any(|n| {
-            rows[n].starts_field() && (rows[0].is_header() || is_header(&text[..places[n]]))
-        }) {
+        let is_after_header = |n: usize| {
+            (0..n).any(|from| rows[from].is_header() || is_header(&text[places[from]..places[n]]))
+        };
+        if (1..size).any(|n| rows[n].starts_field() && is_after_header(n)) {
             return;
         }
         let mut found = secrets(&text);
-        if self.has_known {
-            found.extend(secrets_beside_known(&text));
-        }
         found.extend(open_token(&text));
         for part in found {
             self.hide(first, &places, reading, part);
@@ -364,60 +369,60 @@ impl Screen<'_> {
             }
         }
     }
+}
 
-    /// The text with a marker for every hidden part. One that goes on in the next row is shown once, on one row.
-    fn shown(&self) -> String {
-        let mut out = String::with_capacity(self.hidden.len());
-        // What follows a hidden part at the end of a row, until it is known whether that goes on.
-        let mut pending: Option<&str> = None;
-        for (n, row) in self.rows.iter().enumerate() {
-            let next = row.at + row.text.len();
-            if pending.is_some()
-                && row.end == 0
-                && self.hidden[row.at - 1]
-                && self.hidden.get(next) == Some(&true)
-            {
-                // An empty row inside a private key block or a known value.
-                continue;
-            }
-            let hidden = &self.hidden[row.at..row.at + row.end];
-            let run = |at: usize| {
-                hidden[at..]
-                    .iter()
-                    .take_while(|other| **other == hidden[at])
-                    .count()
-            };
-            let start = hidden
+/// The text with a marker for every hidden part. One that goes on in the next row is shown once, on one row.
+fn with_markers(rows: &[Row<'_>], is_hidden: &[bool]) -> String {
+    let mut out = String::with_capacity(is_hidden.len());
+    // What follows a hidden part at the end of a row, until it is known whether that goes on.
+    let mut pending: Option<&str> = None;
+    for (n, row) in rows.iter().enumerate() {
+        let next = row.at + row.text.len();
+        if pending.is_some()
+            && row.end == 0
+            && is_hidden[row.at - 1]
+            && is_hidden.get(next) == Some(&true)
+        {
+            // An empty row inside a private key block or a known value.
+            continue;
+        }
+        let hidden = &is_hidden[row.at..row.at + row.end];
+        let run = |at: usize| {
+            hidden[at..]
                 .iter()
-                .position(|hidden| *hidden)
-                .filter(|start| pending.is_some() && row.starts.iter().any(|own| start <= own));
-            let mut at = 0;
-            if let Some(start) = start {
-                at = start + run(start);
-            } else {
-                out.push_str(pending.unwrap_or_default());
-                if n > 0 {
-                    out.push('\n');
-                }
-            }
-            while at < row.end {
-                let len = run(at);
-                out.push_str(if hidden[at] {
-                    replacement()
-                } else {
-                    &row.text[at..at + len]
-                });
-                at += len;
-            }
-            let after = &row.text[row.end..];
-            pending = hidden.last().is_some_and(|hidden| *hidden).then_some(after);
-            if pending.is_none() {
-                out.push_str(after);
+                .take_while(|other| **other == hidden[at])
+                .count()
+        };
+        let start = hidden
+            .iter()
+            .position(|hidden| *hidden)
+            .filter(|start| pending.is_some() && row.starts.iter().any(|own| start <= own));
+        let mut at = 0;
+        if let Some(start) = start {
+            at = start + run(start);
+        } else {
+            out.push_str(pending.unwrap_or_default());
+            if n > 0 {
+                out.push('\n');
             }
         }
-        out.push_str(pending.unwrap_or_default());
-        out
+        while at < row.end {
+            let len = run(at);
+            out.push_str(if hidden[at] {
+                replacement()
+            } else {
+                &row.text[at..at + len]
+            });
+            at += len;
+        }
+        let after = &row.text[row.end..];
+        pending = hidden.last().is_some_and(|hidden| *hidden).then_some(after);
+        if pending.is_none() {
+            out.push_str(after);
+        }
     }
+    out.push_str(pending.unwrap_or_default());
+    out
 }
 
 /// What the shared rules hide in `text`.
@@ -433,19 +438,30 @@ fn secrets(text: &str) -> Vec<Range<usize>> {
         }
         found.extend(found_in(&masked, text));
     }
+    if find_first_live_secret_offset(text.as_bytes()).is_some() {
+        found.extend(secrets_beside_live(text));
+    }
     found
 }
 
-/// What the shared rules hide in `text` when they do not look for the values the CLI was started with. Those come first and can
-/// be a part of a name: a database's password is often `postgres`.
-fn secrets_beside_known(text: &str) -> Vec<Range<usize>> {
+/// What the shared rules find in `text` when they do not look for the live values of this process. Those come first and can be a
+/// part of a name: a database's password is often `postgres`.
+fn secrets_beside_live(text: &str) -> Vec<Range<usize>> {
     let mut found = Vec::new();
     let mut from = 0;
-    while let Some(rest) = text.get(from..)
-        && let Some(secret) = find_first_secret_match(rest, SecretMatchScope::AllText)
-    {
-        found.push(from + secret.start..from + secret.end);
-        from += secret.end.max(1);
+    let mut size = MIN_SEARCH_BYTES;
+    while from < text.len() {
+        // Every search goes through all of its text for each rule, so it gets no more than it needs.
+        let to = text.ceil_char_boundary(from + size);
+        match find_first_secret_match(&text[from..to], SecretMatchScope::AllText) {
+            Some(secret) if from + secret.end < to || to == text.len() => {
+                found.push(from + secret.start..from + secret.end);
+                from = text.ceil_char_boundary(from + secret.end.max(1));
+                size = MIN_SEARCH_BYTES;
+            }
+            _ if to == text.len() => break,
+            _ => size *= 2,
+        }
     }
     found
 }

@@ -149,6 +149,76 @@ fn a_growing_address_waits_for_the_end_of_its_password() {
         let shown = redactor.growing(text).text;
         assert!(shown.contains("more of it"), "{shown}");
     }
-    let port = "see http://localhost:8080\nthen\nstop\n";
+    let digits =
+        "go to\npostgres://admin:2024\nhorsehorses\ntaplebatter\nysecretcorr\nect@db.example/app\n";
+    for end in 0..=digits.len() {
+        let shown = redactor.growing(&digits[..end]).text;
+        assert!(
+            !shown.contains("horse") && !shown.contains("2024"),
+            "{shown}"
+        );
+    }
+    let port = "see http://localhost:8080\nand then stop\n";
     assert_eq!(redactor.growing(port).text, port);
+}
+
+#[test]
+fn what_is_held_back_still_tells_what_is_hidden() {
+    let value = "Pf5Jv0XeHs3Dq6Yc1Zt4Rb8";
+    let redactor = MirrorRedactor::default();
+    for text in [
+        format!(
+            "$ mysqldump --password \"{value}\" app > /tmp/out.sql && curl -s http://localhost:8080/health 2>&1"
+        ),
+        format!(
+            "DATABASE_URL=postgres://app:{value}@db.example/app\nAPP_URL=http://localhost:3000\nready\nnow"
+        ),
+        format!(
+            "the key is {} see http://localhost:3000",
+            ["gh", "p_", value, value].concat()
+        ),
+        format!("curl -H 'Authorization: Bearer {value}' https://app.example:8443"),
+    ] {
+        for width in [16, 17, 19, 22, 26, 32, 41] {
+            let rows: Vec<String> = text
+                .split('\n')
+                .map(|line| broken(line, width, "", "").replace(" \n", "\n"))
+                .collect();
+            let rows = rows.join("\n") + "\n";
+            for end in 0..=rows.len() {
+                let shown = redactor.growing(&rows[..end]).text;
+                assert_hidden(&shown.replace(['\n', ' '], ""), value, 8);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_plain_word_that_another_mirror_was_started_with_leaves_the_rules_alone() {
+    // Known values are registered for the whole process.
+    let _other = MirrorRedactor::new(["cockroachx"]);
+    let text = "connecting to cockroachx://app:Pf5Jv0XeHs3Dq6Yc1@db.example/app";
+    for redactor in [
+        MirrorRedactor::default(),
+        MirrorRedactor::new(["plumkettleorchard"]),
+    ] {
+        for shown in [
+            redactor.screen(text),
+            redactor.growing(&format!("{text}\n")),
+        ] {
+            assert!(!shown.text.contains("Pf5Jv0"), "{}", shown.text);
+        }
+    }
+}
+
+#[test]
+fn a_request_with_its_first_line_shows_the_fields_after_its_header() {
+    let value = "Zt4Rb8WnKq7Lm2Vx9Pf5Jv0XeHs3Dq6Yc1";
+    let text = format!(
+        "> GET /v1 HTTP/1.1\n> Authorization: Bearer {value}\n> Host: api.example.com\n> Accept: */*"
+    );
+    assert_eq!(
+        screen(&text).text,
+        text.replace(&format!("Bearer {value}"), HIDDEN)
+    );
 }
