@@ -57,7 +57,7 @@ enum Item {
     Call {
         id: Value,
         response: ResponseSpec,
-        outgoing: Outgoing,
+        outgoing: Box<Outgoing>,
     },
 }
 
@@ -135,7 +135,7 @@ impl DeclarativeRuntime {
                         Ok((response, outgoing)) => Item::Call {
                             id: id.clone(),
                             response,
-                            outgoing,
+                            outgoing: Box::new(outgoing),
                         },
                         Err(message) => {
                             refused.push(id);
