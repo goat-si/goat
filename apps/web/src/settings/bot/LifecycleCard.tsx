@@ -6,7 +6,7 @@ import type { BotProfile } from "@goat2/contracts-rs";
 import { Button, INK, MUTED, text } from "../../providers/ui.tsx";
 import { BORDER, BotCard, fieldStyle, InlineError, SUBTLE, useCardCommand } from "./ui.tsx";
 import { useWebT } from "../../i18n/index.ts";
-import { CARD_SURFACE } from "../../components/ui/cardSurface.ts";
+import { CARD_SURFACE } from "../../cardSurface.ts";
 
 /** A catalog sentence with a node (the bot's name in bold) where its {name} placeholder is. */
 function withNode(template: string, node: ReactNode): ReactNode {

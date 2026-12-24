@@ -21,7 +21,7 @@ import { useLatestRef } from "../lib/useLatest.ts";
 import type { HostClient } from "../host/client.ts";
 import { readLanConnections, waitForLanListener } from "./machines/lanConnectionsStore.ts";
 import { OnboardingDiagnosticsBanner } from "./onboarding/OnboardingDiagnosticsBanner.tsx";
-import { CARD_SURFACE } from "../components/ui/cardSurface.ts";
+import { CARD_SURFACE } from "../cardSurface.ts";
 
 type WebTranslate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
 

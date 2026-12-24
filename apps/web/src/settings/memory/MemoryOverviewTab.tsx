@@ -18,7 +18,7 @@ import { MemorySearchPanel, type MemorySearchBotOption } from "./MemorySearchPan
 import { type MemoryOverviewScopeFilter } from "./memoryViewModel.ts";
 import { deferredSurface } from "../../deferredSurface.ts";
 import { webT } from "../../i18n/index.ts";
-import { CARD_SURFACE } from "../../components/ui/cardSurface.ts";
+import { CARD_SURFACE } from "../../cardSurface.ts";
 
 // PR-057: the rich editor (TipTap starter kit, ProseMirror plugins, the markdown codec) is its own chunk. Opening a file
 // fetches it, and Edit waits for it with the file still shown, so the editor never opens blank; a chunk that did not

@@ -3,7 +3,7 @@ import type { Goat2FleetView } from "./fleetAdapter";
 import { shouldShowRelayCap } from "./fleetControlMeta.ts";
 import { formatRelayBytes, type FleetHostControlMode } from "./fleetHelpers";
 import { fleetText as textStyle, FLEET_FONT as FONT } from "./fleetType.ts";
-import { CARD_SURFACE } from "../components/ui/cardSurface.ts";
+import { CARD_SURFACE } from "../cardSurface.ts";
 const INK = "var(--goat2-ink, #0D0D0D)";
 const MUTED = "var(--goat2-muted, #5D5D5D)";
 const FAINT = "var(--goat2-faint, #8F8F8F)";

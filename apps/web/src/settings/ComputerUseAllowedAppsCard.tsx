@@ -11,7 +11,7 @@ import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import { threadKey } from "../host/threadIdentity.ts";
 import { useWebT, webT } from "../i18n/index.ts";
 import { FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
-import { CARD_SURFACE } from "../components/ui/cardSurface.ts";
+import { CARD_SURFACE } from "../cardSurface.ts";
 
 const SCAN_BATCH_CONCURRENCY = 8;
 

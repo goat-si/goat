@@ -3,7 +3,7 @@ import type { CSSProperties } from "react";
 import { useWebT } from "../i18n/index.ts";
 import { formatFleetErrorMessage } from "./fleetErrorFormat.ts";
 import "../motion/microMotion.css";
-import { CARD_SURFACE } from "../components/ui/cardSurface.ts";
+import { CARD_SURFACE } from "../cardSurface.ts";
 
 const FONT = '"SF Pro", system-ui, sans-serif';
 const INK = "var(--goat2-ink, #0D0D0D)";

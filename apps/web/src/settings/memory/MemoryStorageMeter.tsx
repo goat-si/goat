@@ -2,7 +2,7 @@ import type { MemoryStatusSnapshot } from "../../host/memory.ts";
 import { useWebT } from "../../i18n/index.ts";
 import { INK, MUTED, text } from "../../providers/ui.tsx";
 import { deriveStorageMeters, type MemoryStorageBarItem } from "./memoryViewModel.ts";
-import { CARD_SURFACE } from "../../components/ui/cardSurface.ts";
+import { CARD_SURFACE } from "../../cardSurface.ts";
 
 export interface MemoryStorageMeterProps {
   readonly status: MemoryStatusSnapshot;

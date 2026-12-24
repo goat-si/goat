@@ -25,7 +25,7 @@ import {
 import { HubStandbySection } from "./HubStandbySection.tsx";
 import { HubVoterSection, type SetVotersHandler } from "./HubVoterControls.tsx";
 import { ChevronRight, FAINT, INK, Laptop, MUTED, NEEDS_YOU, mText } from "./MachineControls.tsx";
-import { CARD_SURFACE } from "../../components/ui/cardSurface.ts";
+import { CARD_SURFACE } from "../../cardSurface.ts";
 
 type WebTranslate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
 
@@ -609,7 +609,7 @@ export function MachinesRelaySubpage({
           </div>
 
           <section aria-label={webT("settings.machines.relay.perMachineTitle")} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            <div style={mText(13, 18, INK, 600)}>{webT("settings.machines.relay.perMachineTitle")}</div>
+            <div style={{ ...mText(12, 16, MUTED, 500), paddingInline: 4 }}>{webT("settings.machines.relay.perMachineTitle")}</div>
             <div
               style={{
                 ...CARD_SURFACE,

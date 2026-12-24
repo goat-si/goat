@@ -973,9 +973,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
             : tl(effectiveGroupMode === "project" ? "sidebar.organize.group.project" : effectiveGroupMode === "status" ? "sidebar.organize.group.status" : "sidebar.organize.group.none")}
         />
       ) : null}
-      {cardsArrived && !isSearching && !archivedOnly && !isGroupedNonActivity && rootCount + shelf.count + snoozedRows.length === 0 ? (
-        <EmptyList style={{ flexShrink: 0, "--empty-list-inset": "14px" } as CSSProperties}>{tl("sidebar.status.empty")}</EmptyList>
-      ) : null}
+      {cardsArrived && !isSearching && !archivedOnly && !isGroupedNonActivity && rootCount + shelf.count + snoozedRows.length === 0
+        ? <EmptyList style={{ flexShrink: 0, "--empty-list-inset": "14px" } as CSSProperties}>{tl("sidebar.status.empty")}</EmptyList> : null}
       {usesOwnScroller ? (
         listContent
       ) : (

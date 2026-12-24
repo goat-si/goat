@@ -18,7 +18,7 @@ import { syncHostAgentCursorSettings } from "../surfaces.ts";
 import { useCuaCopy, type CuaLocale } from "../surfaces.ts";
 import type { HostSettingsUpdatePatch, ScopedHostSettingsSaveOutcome } from "./scopedHostSettings.ts";
 import "./computerUseCursorCard.css";
-import { CARD_SURFACE } from "../components/ui/cardSurface.ts";
+import { CARD_SURFACE } from "../cardSurface.ts";
 
 export type CursorSettingsFeedStatus = "loading" | "live" | "unavailable";
 

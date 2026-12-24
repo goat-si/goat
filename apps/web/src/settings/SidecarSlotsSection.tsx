@@ -13,7 +13,7 @@ import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 import type { BotChannelHostPort } from "./botChannelHostAdapter.ts";
 import { SIDECAR_SLOT_ID_RE, isLoopbackSidecarBaseUrl } from "./sidecarSlotRules.ts";
 import { SidecarSlotSummaryRow } from "./SidecarSlotSummaryRow.tsx";
-import { CARD_SURFACE } from "../components/ui/cardSurface.ts";
+import { CARD_SURFACE } from "../cardSurface.ts";
 
 type Mode = ContractRuntimeMode;
 

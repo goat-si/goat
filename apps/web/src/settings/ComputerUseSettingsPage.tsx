@@ -52,7 +52,7 @@ import {
 } from "./PermissionsPage.tsx";
 import { SETTINGS_COMPUTER_USE_PATH } from "./SettingsMode.tsx";
 import { ComputerUseSetupDialog } from "./setup/ComputerUseSetupDialog.tsx";
-import { CARD_SURFACE } from "../components/ui/cardSurface.ts";
+import { CARD_SURFACE } from "../cardSurface.ts";
 
 export { SETTINGS_COMPUTER_USE_PATH };
 

@@ -12,7 +12,7 @@ import { hostHttpBase } from "../../host/hostHttpBase.ts";
 import { isHostedWeb } from "../../hosted/hostedHttp.ts";
 import { isHostedBrowserOrigin } from "../../hosted/hostedRuntime.ts";
 import { useWebLocale, useWebT } from "../../i18n/index.ts";
-import { CARD_SURFACE } from "../../components/ui/cardSurface.ts";
+import { CARD_SURFACE } from "../../cardSurface.ts";
 
 export const FONT = "var(--font-sans, system-ui, -apple-system, sans-serif)";
 export const INK = "var(--goat2-ink, #0D0D0D)";
@@ -419,8 +419,8 @@ export function OnThisMachineSection() {
 function MachineSection({ id, title, children }: { readonly id?: string; readonly title: string; readonly children: ReactNode }) {
   return (
     <section id={id} aria-label={title} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-      <div style={{ alignItems: "center", display: "flex", height: 24 }}>
-        <div style={mText(13, 18, INK, 600)}>{title}</div>
+      <div style={{ alignItems: "center", display: "flex" }}>
+        <div style={{ ...mText(12, 16, MUTED, 500), paddingInline: 4 }}>{title}</div>
       </div>
       <div
         style={{
@@ -516,8 +516,8 @@ export function MachineSchedulingSection({
   const title = webT("settings.machines.scheduling.title");
   return (
     <section aria-label={title} data-machine-scheduling={known ? state : "reading"} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-      <div style={{ alignItems: "center", display: "flex", height: 24 }}>
-        <div style={mText(13, 18, INK, 600)}>{title}</div>
+      <div style={{ alignItems: "center", display: "flex" }}>
+        <div style={{ ...mText(12, 16, MUTED, 500), paddingInline: 4 }}>{title}</div>
       </div>
       <div
         style={{

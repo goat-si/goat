@@ -2,7 +2,7 @@ import type { MemoryDreamReviewState } from "./useMemoryDreamReview.ts";
 import { useWebLocale, useWebT } from "../../i18n/index.ts";
 import { INK, MUTED, text } from "../../providers/ui.tsx";
 import { SettingsSkeleton } from "../SettingsPageShell.tsx";
-import { CARD_SURFACE } from "../../components/ui/cardSurface.ts";
+import { CARD_SURFACE } from "../../cardSurface.ts";
 
 export function MemoryDreamReviewCard({ review }: { readonly review: MemoryDreamReviewState }) {
   const webT = useWebT();

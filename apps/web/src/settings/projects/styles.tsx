@@ -1,5 +1,5 @@
 import type { CSSProperties, ReactNode } from "react";
-import { CARD_SURFACE } from "../../components/ui/cardSurface.ts";
+import { CARD_SURFACE } from "../../cardSurface.ts";
 import { FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
 
 export type PillTone = "ready" | "info" | "warn" | "danger" | "muted";

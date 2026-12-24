@@ -7,7 +7,7 @@ import { resolveOfficialAcpRegistryIconUrl } from "@goat2/contracts";
 import { DOT_COLOR, type Dot } from "./view.ts";
 import "./focus.css";
 import { HintTooltip } from "../HintTooltip.tsx";
-import { CARD_SURFACE } from "../components/ui/cardSurface.ts";
+import { CARD_SURFACE } from "../cardSurface.ts";
 
 export const FONT =
   'var(--font-sans, -apple-system, BlinkMacSystemFont, "Pretendard Variable", "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif)';

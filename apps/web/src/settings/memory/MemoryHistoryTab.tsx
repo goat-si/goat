@@ -15,7 +15,7 @@ import {
   stripNoisyFrontmatterDiffLines,
   type UnifiedDiffRow,
 } from "./memoryViewModel.ts";
-import { CARD_SURFACE } from "../../components/ui/cardSurface.ts";
+import { CARD_SURFACE } from "../../cardSurface.ts";
 
 export type MemoryHistoryFilter = "all" | "dreaming" | "extraction" | "edit" | "revert";
 

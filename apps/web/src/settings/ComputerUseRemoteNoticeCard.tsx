@@ -1,7 +1,7 @@
 // Calm local-only notice card rendered on Settings > Computer use when a remote machine is selected.
 import { useWebT } from "../i18n/index.ts";
 import { INK, MUTED, text } from "../providers/ui.tsx";
-import { CARD_SURFACE } from "../components/ui/cardSurface.ts";
+import { CARD_SURFACE } from "../cardSurface.ts";
 
 export function ComputerUseRemoteNoticeCard({ targetLabel }: { readonly targetLabel: string }) {
   const t = useWebT();

@@ -13,7 +13,7 @@ import { useWebT, type WebTranslationKey, type WebTranslationVars } from "../../
 import { localizeHostError } from "../../i18n/hostErrors";
 import { SECURITY_RED } from "../../fleet/machineActions.tsx";
 import { FAINT, INK, MUTED, NEEDS_YOU, mText } from "./MachineControls.tsx";
-import { CARD_SURFACE } from "../../components/ui/cardSurface.ts";
+import { CARD_SURFACE } from "../../cardSurface.ts";
 
 type WebTranslate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
 

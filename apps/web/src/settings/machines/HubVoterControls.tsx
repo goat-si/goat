@@ -24,7 +24,7 @@ import {
 } from "./HubRoleControls.tsx";
 import { MachineAvailabilityBadge } from "./MachineAvailabilityBadge.tsx";
 import { INK, Laptop, MUTED, mText } from "./MachineControls.tsx";
-import { CARD_SURFACE } from "../../components/ui/cardSurface.ts";
+import { CARD_SURFACE } from "../../cardSurface.ts";
 
 type WebTranslate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
 

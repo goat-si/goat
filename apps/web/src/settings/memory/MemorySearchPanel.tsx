@@ -9,7 +9,7 @@ import { SearchIcon } from "./memoryIcons.tsx";
 import { formatRelativeMemoryTime, type MemoryOverviewScopeFilter } from "./memoryViewModel.ts";
 import "./memoryStyles.css";
 import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
-import { CARD_SURFACE } from "../../components/ui/cardSurface.ts";
+import { CARD_SURFACE } from "../../cardSurface.ts";
 
 export interface MemorySearchBotOption {
   readonly botId: string;

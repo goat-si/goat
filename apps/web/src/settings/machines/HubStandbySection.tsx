@@ -9,7 +9,7 @@ import { localizeHostError } from "../../i18n/hostErrors";
 import { useWebT } from "../../i18n/index.ts";
 import { homeSettingsStore } from "./homeSettingsStore.ts";
 import { FAINT, INK, MUTED, MachineSwitch, Row, mText } from "./MachineControls.tsx";
-import { CARD_SURFACE } from "../../components/ui/cardSurface.ts";
+import { CARD_SURFACE } from "../../cardSurface.ts";
 
 type StandbySettings = Pick<HostSettings, "hubStandbyReplication" | "hubStandbyMachines">;
 

@@ -5,7 +5,7 @@ import { useWebT } from "../i18n/index.ts";
 import { useCloudAccountStore, type CloudAccountStoreSnapshot } from "../auth/cloudAccountClient.ts";
 import { StatusPill } from "../settings/projects/styles.tsx";
 import { useFleetRuntimeStatus, type FleetRuntimeStoreSnapshot } from "./fleetRuntimeClient.ts";
-import { CARD_SURFACE } from "../components/ui/cardSurface.ts";
+import { CARD_SURFACE } from "../cardSurface.ts";
 
 export interface FleetControlBandProps {
   readonly onOpenAccount: () => void;

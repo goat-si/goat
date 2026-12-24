@@ -13,7 +13,7 @@ import {
   FolderOpenIcon,
   SlidersIcon,
 } from "./memoryIcons.tsx";
-import { CARD_SURFACE } from "../../components/ui/cardSurface.ts";
+import { CARD_SURFACE } from "../../cardSurface.ts";
 
 export type MemorySettingsTab = "overview" | "history" | "configure";
 

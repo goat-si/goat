@@ -7,7 +7,7 @@ import { ModelChip } from "../../providers/ModelChip.tsx";
 import { RemoteProvidersScope } from "../../providers/RemoteProvidersScope.tsx";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip.tsx";
 import { FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
-import { CARD_SURFACE } from "../../components/ui/cardSurface.ts";
+import { CARD_SURFACE } from "../../cardSurface.ts";
 
 export interface MemoryDreamingBarProps {
   readonly detail: MemoryStatusDetail;

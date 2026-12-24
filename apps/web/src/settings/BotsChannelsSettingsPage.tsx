@@ -31,7 +31,7 @@ import { SettingsDrilldownRow, SettingsPageShell, SettingsSkeleton, SettingsSubp
 import { HostErrorText } from "../i18n/HostErrorText";
 import { CARD_STYLE, CardHeader, StatusPill } from "./projects/styles.tsx";
 import type { SlackBotOption } from "./slackSettingsModel.ts";
-import { CARD_SURFACE } from "../components/ui/cardSurface.ts";
+import { CARD_SURFACE } from "../cardSurface.ts";
 
 function BotModelSection({ bot, editable, online, remoteMachine = null }: { readonly bot: BotProfile; readonly editable: boolean; readonly online: boolean; readonly remoteMachine?: MachineRef | null }) {
   const tr = useWebT();

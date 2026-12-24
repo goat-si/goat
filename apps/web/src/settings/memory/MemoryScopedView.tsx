@@ -23,7 +23,7 @@ import {
 } from "../settingsScope.tsx";
 import { emitSettingsScopeToast } from "../settingsScopeToast.ts";
 import { SettingsSkeleton } from "../SettingsPageShell.tsx";
-import { CARD_SURFACE } from "../../components/ui/cardSurface.ts";
+import { CARD_SURFACE } from "../../cardSurface.ts";
 
 export type ScopedMemorySettingsPatch = Pick<
   HostSettingsUpdatePatch,

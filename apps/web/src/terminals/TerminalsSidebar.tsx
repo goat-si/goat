@@ -6,6 +6,7 @@ import "../i18n/groups/terminals.ts";
 import { useState, type ReactNode } from "react";
 import * as P from "../paper/parts.tsx";
 import { HintTooltip } from "../HintTooltip.tsx";
+import { EmptyList } from "../components/ui/empty.tsx";
 import { Popover, PopoverPopup, PopoverTrigger } from "../surfaces.ts";
 import { useWebT } from "../i18n/index.ts";
 import { consumeEscape } from "../ui-state/escapeStack.ts";
@@ -142,8 +143,8 @@ export function TerminalsSidebar({ items, selectedKey, newShortcut, localName, o
           ))}
         </div>
         <div className="goat-terminals-list" data-terminals-list="">
-          {items.length === 0 ? <p className="goat-terminals-list-empty">{t("terminals.list.empty", { shortcut: newShortcut })}</p>
-            : groups.length === 0 ? <p className="goat-terminals-list-empty">{t("terminals.list.noMatch")}</p> : null}
+          {items.length === 0 ? <EmptyList>{t("terminals.list.empty", { shortcut: newShortcut })}</EmptyList>
+            : groups.length === 0 ? <EmptyList>{t("terminals.list.noMatch")}</EmptyList> : null}
           {groups.map((group) => (
             <section key={group.machineId} data-terminals-machine={group.machineId} aria-label={group.machineName}>
               {multiMachine ? <div className="goat-terminals-machine-label">{group.machineName}</div> : null}

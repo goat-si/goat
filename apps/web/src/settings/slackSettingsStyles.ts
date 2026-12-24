@@ -2,7 +2,7 @@
 // Neutral ink controls; color only for status dots, danger and the focus ring (dev-design FE-COLOR-RESTRAINT-01).
 import type { CSSProperties } from "react";
 import { INK, MUTED, text } from "../providers/ui.tsx";
-import { CARD_SURFACE } from "../components/ui/cardSurface.ts";
+import { CARD_SURFACE } from "../cardSurface.ts";
 
 export const MONO = '"SF Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
 export const SURFACE = "var(--goat2-surface, #FFFFFF)";

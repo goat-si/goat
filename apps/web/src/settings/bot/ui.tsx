@@ -8,7 +8,7 @@ import type { CommandBody, CommandResult } from "../../host/wire.ts";
 import { FAINT, FONT, INK, MUTED, text } from "../../providers/ui.tsx";
 import { HostErrorText } from "../../i18n/HostErrorText";
 import { webT } from "../../i18n/index.ts";
-import { CARD_SURFACE } from "../../components/ui/cardSurface.ts";
+import { CARD_SURFACE } from "../../cardSurface.ts";
 
 export const BORDER = "var(--border-subtle, var(--goat2-border, #ECECEE))";
 export const SURFACE = "var(--surface-well, var(--goat2-canvas, #FFFFFF))";

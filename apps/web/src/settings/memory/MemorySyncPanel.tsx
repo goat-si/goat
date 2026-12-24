@@ -8,7 +8,7 @@ import {
   formatRelativeMemoryTime,
   type MemoryPeerDisplay,
 } from "./memoryViewModel.ts";
-import { CARD_SURFACE } from "../../components/ui/cardSurface.ts";
+import { CARD_SURFACE } from "../../cardSurface.ts";
 
 export interface MemorySyncPanelProps {
   readonly status: MemoryStatusSnapshot;

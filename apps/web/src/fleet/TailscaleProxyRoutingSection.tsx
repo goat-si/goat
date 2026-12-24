@@ -16,7 +16,7 @@ import {
 import { RoutingMachineScope } from "./RoutingMachineScope.tsx";
 import { formatFleetErrorMessage } from "./fleetErrorFormat.ts";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
-import { CARD_SURFACE } from "../components/ui/cardSurface.ts";
+import { CARD_SURFACE } from "../cardSurface.ts";
 
 export interface TailscaleProxyRoutingSectionProps {
   /** Optional snapshot override for isolated tests. */

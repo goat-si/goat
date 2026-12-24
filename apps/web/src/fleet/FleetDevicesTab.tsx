@@ -9,7 +9,7 @@ import { useWebT } from "../i18n/index.ts";
 import { DevicesSection } from "../settings/DevicesSection.tsx";
 import { SETTINGS_DEVICES_PATH, SETTINGS_PROVIDERS_PATH } from "../settings/SettingsMode.tsx";
 import "../motion/microMotion.css";
-import { CARD_SURFACE } from "../components/ui/cardSurface.ts";
+import { CARD_SURFACE } from "../cardSurface.ts";
 
 const FONT = '"SF Pro", system-ui, sans-serif';
 const INK = "var(--goat2-ink, #0D0D0D)";

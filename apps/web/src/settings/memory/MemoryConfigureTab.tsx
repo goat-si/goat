@@ -18,7 +18,7 @@ import {
   describeSemanticStatus,
   formatRelativeMemoryTime,
 } from "./memoryViewModel.ts";
-import { CARD_SURFACE } from "../../components/ui/cardSurface.ts";
+import { CARD_SURFACE } from "../../cardSurface.ts";
 
 const VECTOR_BUILD_OUTCOMES: Record<string, WebTranslationKey> = {
   building: "settings.memory.config.vectorBuilding", committed: "settings.memory.config.vectorCompleted",

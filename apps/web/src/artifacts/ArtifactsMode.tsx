@@ -33,7 +33,7 @@ import { ArtifactQuickActions } from "./ArtifactQuickActions.tsx";
 import { Popover, PopoverPopup, PopoverTrigger } from "../surfaces.ts";
 import type { HostClient } from "../host/client.ts";
 import "./artifacts.css";
-import { EmptyState } from "../components/ui/empty.tsx";
+import { EmptyList, EmptyState } from "../components/ui/empty.tsx";
 
 
 export interface ArtifactsModeProps {
@@ -117,7 +117,7 @@ const MachineSection = memo(function MachineSection(props: MachineSectionProps) 
       {count === 0 ? (
         status === "loading" ? <LoadingArtifacts />
           : status === "unavailable" ? null
-          : <div className="artifact-list-state">{props.query || props.kind || props.project || props.starred ? webT("artifacts.list.noMatch") : webT("artifacts.list.empty")}</div>
+          : <EmptyList>{props.query || props.kind || props.project || props.starred ? webT("artifacts.list.noMatch") : webT("artifacts.list.empty")}</EmptyList>
       ) : projects.map((project) => (
         <div key={(project.projectId ?? "") + ":" + (project.artifacts[0]?.artifactId ?? "")} className="artifact-list-project" data-artifact-project={project.projectId ?? ""}>
           {project.artifacts.map((artifact) => <div className="artifact-list-select-row" key={artifact.artifactId}>

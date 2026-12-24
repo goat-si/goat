@@ -749,7 +749,7 @@ export function FleetSidebar(props: FleetSidebarProps) {
       <label
         style={{
           alignItems: "center",
-          backgroundColor: "var(--goat2-input-bg, #EDEDED)",
+          backgroundColor: "var(--surface-row-hover)",
           borderRadius: 8,
           boxSizing: "border-box",
           display: "flex",

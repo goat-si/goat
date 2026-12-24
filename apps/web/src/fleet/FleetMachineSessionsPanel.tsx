@@ -13,7 +13,7 @@ import { XIcon } from "../components/solar";
 import { formatElapsedDurationLabel, formatRelativeTimeLabel } from "../timestampFormat";
 import { machineLoadPercent } from "./hostMetrics";
 import { fleetMachineState, type Goat2FleetView } from "./fleetAdapter";
-import { CARD_SURFACE } from "../components/ui/cardSurface.ts";
+import { CARD_SURFACE } from "../cardSurface.ts";
 
 const FONT = 'var(--font-sans, -apple-system, BlinkMacSystemFont, "Pretendard Variable", "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif)';
 const INK = "var(--goat2-ink, #0D0D0D)";

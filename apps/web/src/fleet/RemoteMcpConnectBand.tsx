@@ -32,7 +32,7 @@ import {
   type RemoteMcpTtlDays,
 } from "./remoteMcpClient.ts";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
-import { CARD_SURFACE } from "../components/ui/cardSurface.ts";
+import { CARD_SURFACE } from "../cardSurface.ts";
 
 export interface RemoteMcpConnectBandProps {
   /** Optional snapshot override for isolated tests / deterministic preview scenes. */

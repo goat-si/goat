@@ -24,6 +24,7 @@ import {
   MoonIcon,
   PlusIcon,
 } from "../components/solar/index.tsx";
+import { EmptyState } from "../components/ui/empty.tsx";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip.tsx";
 import type { SidebarSection } from "../components/Sidebar.logic.ts";
 import { showContextMenuFallback } from "../contextMenuFallback.ts";
@@ -592,18 +593,17 @@ export function ThreadSidebarProjectsView({
         className="flex flex-1 flex-col items-center gap-3 text-center"
       >
         <ul className="w-full text-left">{topList}</ul>
-        <p role="status" className="mt-auto px-3 text-xs text-sidebar-muted-foreground">
-          {webT("sidebar.projects.empty")}
-        </p>
-        <button
-          type="button"
-          data-projects-empty-add=""
-          onClick={handleAddProject}
-          className="mb-auto inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-border bg-background px-3 text-xs font-medium text-sidebar-foreground transition-colors hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
-        >
-          <FolderPlusIcon aria-hidden="true" className="size-3.5 shrink-0" />
-          <span>{webT("sidebar.projects.addProject")}</span>
-        </button>
+        <EmptyState role="status" className="my-auto px-3" icon={<FolderPlusIcon aria-hidden="true" />} title={webT("sidebar.projects.empty")}>
+          <button
+            type="button"
+            data-projects-empty-add=""
+            onClick={handleAddProject}
+            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-border bg-background px-3 text-xs font-medium text-sidebar-foreground transition-colors hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+          >
+            <FolderPlusIcon aria-hidden="true" className="size-3.5 shrink-0" />
+            <span>{webT("sidebar.projects.addProject")}</span>
+          </button>
+        </EmptyState>
       </div>
     );
   }

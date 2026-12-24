@@ -15,7 +15,7 @@ import {
 import { useWebT, webT, type WebTranslationKey } from "../i18n/index.ts";
 import { INK, MUTED, text } from "../providers/ui.tsx";
 import type { Goat2DesktopBridge } from "../env.d.ts";
-import { CARD_SURFACE } from "../components/ui/cardSurface.ts";
+import { CARD_SURFACE } from "../cardSurface.ts";
 
 export const SETTINGS_PERMISSIONS_PATH = "/settings/permissions";
 type Pane = Parameters<NonNullable<Goat2DesktopBridge["openSystemSettings"]>>[0];
@@ -128,6 +128,9 @@ export function watchVisiblePermissions(
     unsubWake?.();
   };
 }
+
+/** The permissions are the rows of one card; its hairlines start at the text. */
+const ROWS_CARD = { ...CARD_SURFACE, padding: "4px 16px" } as const;
 
 const rows: ReadonlyArray<{ pane: Pane; titleKey: WebTranslationKey; descriptionKey?: WebTranslationKey }> = [
   { pane: "accessibility", titleKey: "settings.permissions.row.accessibility.title", descriptionKey: "settings.permissions.row.accessibility.description" },
@@ -399,21 +402,21 @@ export function PermissionsSettingsMain({
       {grants?.needsRestart === true && <p role="status" data-permissions-restart="" style={text(13, "var(--goat2-status-warn, #C27A0E)")}>{platform === "macos" ? t("settings.permissions.restartRequired", { app: grants.grantee?.name ?? "GOAT 2" }) : t("settings.computerUse.summary.restartGeneric")}</p>}
       {grants?.diagnosticReason?.trim() && <p role="status" data-permissions-diagnostic="" style={text(12, MUTED)}>{t("settings.permissions.helperDiagnostic", { reason: grants.diagnosticReason.trim() })}</p>}
       {grants?.nextStep?.trim() && <p style={text(13, MUTED)}>{grants.nextStep}</p>}
-      {platform === "macos" ? rows.map(({ pane, titleKey, descriptionKey }) => {
+      {platform === "macos" ? <div data-permissions-macos="" style={ROWS_CARD}>{rows.map(({ pane, titleKey, descriptionKey }, index) => {
         const title = t(titleKey);
         const description = descriptionKey ? t(descriptionKey) : null;
         const status = pane === "accessibility" ? grantLabel(grants?.accessibility) : pane === "screen-recording" ? grantLabel(grants?.screenRecording) : pane === "notifications" ? notificationLabel() : null;
         const grantee = grants?.grantee?.name && (pane === "accessibility" || pane === "screen-recording") ? grants.grantee.name : null;
-        return <div key={pane} style={{ display: "flex", alignItems: "center", gap: 16, padding: "12px 0", borderBottom: "1px solid var(--goat2-line, #eee)" }}>
+        return <div key={pane} style={{ display: "flex", alignItems: "center", gap: 16, padding: "12px 0", ...(index > 0 ? { borderTop: "1px solid var(--goat2-line, #eee)" } : {}) }}>
           <div style={{ flex: 1, minWidth: 0 }}><div style={text(13, INK, 500)}>{title}</div>{description && <div style={text(12, MUTED)}>{description}</div>}{status && <div style={text(12, MUTED)}>{grantee ? t("settings.permissions.statusWithApp", { status, app: grantee }) : status}</div>}</div>
           {(pane === "accessibility" || pane === "screen-recording") && <button type="button" aria-label={t("settings.permissions.openGuideAria", { permission: title })} disabled={!window.goat2Desktop?.openPermissionGuide} onClick={() => openGuide(pane)} style={{ background: "var(--goat2-surface, white)", border: "1px solid var(--goat2-border-strong, #dadada)", borderRadius: 6, cursor: "pointer", padding: "5px 10px", ...text(12, INK, 500) }}>{t("settings.permissions.openGuide")}</button>}
           <button type="button" aria-label={t("settings.permissions.openSettingsAria", { permission: title })} disabled={!window.goat2Desktop?.openSystemSettings} onClick={() => open(pane)} style={{ background: "var(--goat2-surface, white)", border: "1px solid var(--goat2-border-strong, #dadada)", borderRadius: 6, cursor: "pointer", padding: "5px 10px", ...text(12, INK, 500) }}>{t("settings.permissions.openSettings")}</button>
         </div>;
-      }) : platform === "windows" ? (
+      })}</div> : platform === "windows" ? (
         <div data-permissions-windows="" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
           <p style={{ ...text(12, MUTED), margin: "0 0 6px" }}>{t("settings.permissions.windows.subtitle")}</p>
-          {windowsRows.map((row) => (
-            <div key={row.id} data-permissions-row={row.id} data-os-settings-uri={row.uri} style={{ display: "flex", alignItems: "center", gap: 16, padding: "12px 0", borderBottom: "1px solid var(--goat2-line, #eee)", flexWrap: "wrap" }}>
+          <div style={ROWS_CARD}>{windowsRows.map((row, index) => (
+            <div key={row.id} data-permissions-row={row.id} data-os-settings-uri={row.uri} style={{ display: "flex", alignItems: "center", gap: 16, padding: "12px 0", ...(index > 0 ? { borderTop: "1px solid var(--goat2-line, #eee)" } : {}), flexWrap: "wrap" }}>
               <div style={{ flex: "1 1 240px", minWidth: 0, display: "flex", flexDirection: "column", gap: 3 }}>
                 <div style={text(13, INK, 500)}>{row.title}</div>
                 <div style={text(12, MUTED)}>{row.description}</div>
@@ -441,13 +444,13 @@ export function PermissionsSettingsMain({
               </div>
               {copyFailure(row.id)}
             </div>
-          ))}
+          ))}</div>
         </div>
       ) : (
         <div data-permissions-linux="" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
           <p style={{ ...text(12, MUTED), margin: "0 0 6px" }}>{t("settings.permissions.linux.subtitle")}</p>
-          {linuxRows.map((row) => (
-            <div key={row.id} data-permissions-row={row.id} style={{ display: "flex", alignItems: "center", gap: 16, padding: "12px 0", borderBottom: "1px solid var(--goat2-line, #eee)", flexWrap: "wrap" }}>
+          <div style={ROWS_CARD}>{linuxRows.map((row, index) => (
+            <div key={row.id} data-permissions-row={row.id} style={{ display: "flex", alignItems: "center", gap: 16, padding: "12px 0", ...(index > 0 ? { borderTop: "1px solid var(--goat2-line, #eee)" } : {}), flexWrap: "wrap" }}>
               <div style={{ flex: "1 1 240px", minWidth: 0, display: "flex", flexDirection: "column", gap: 3 }}>
                 <div style={text(13, INK, 500)}>{row.title}</div>
                 <div style={text(12, MUTED)}>{row.description}</div>
@@ -464,7 +467,7 @@ export function PermissionsSettingsMain({
               </button>
               {copyFailure(row.id)}
             </div>
-          ))}
+          ))}</div>
         </div>
       )}
     </div>

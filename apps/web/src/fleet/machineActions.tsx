@@ -15,7 +15,7 @@ import { useClient } from "../host/HostProvider.tsx";
 import type { HostClient } from "../host/client.ts";
 import type { CommandResult } from "../host/wire.ts";
 import { fleetText as t } from "./fleetType.ts";
-import { CARD_SURFACE } from "../components/ui/cardSurface.ts";
+import { CARD_SURFACE } from "../cardSurface.ts";
 
 export const SECURITY_RED = "var(--goat2-danger-strong, #DC2626)";
 const INK = "var(--goat2-ink, #0D0D0D)";

@@ -57,7 +57,7 @@ import {
   parseMachinesSubpage,
   type MachinesSubpage,
 } from "./machines/MachinesSubpages.tsx";
-import { CARD_SURFACE } from "../components/ui/cardSurface.ts";
+import { CARD_SURFACE } from "../cardSurface.ts";
 
 type WebTranslate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
 
@@ -646,7 +646,7 @@ function MachineList(props: {
       <label
         style={{
           alignItems: "center",
-          backgroundColor: "var(--goat2-input-bg, #EDEDED)",
+          backgroundColor: "var(--surface-row-hover)",
           borderRadius: 8,
           boxSizing: "border-box",
           display: "flex",
