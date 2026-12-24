@@ -407,7 +407,7 @@ html[data-corner-radius="sharp"] {
   --radius-row: 6px;
   --radius-menu: 6px;
   --radius-card: 8px;
-  --radius-bubble: 10px;
+  --radius-bubble: 12px;
   --radius-composer: 6px;
 }
 html[data-corner-radius="soft"] {

@@ -393,7 +393,7 @@ Threads and Bots share **one** unified composer component (`ComposerSurface` / `
 
 ### 5.2 New Chat Empty State & `NEW-CHAT-MODEL-01`
 
-- **Compact `NewThreadToolbar`:** Displays the **GOAT bot face** (`@goat2/bot-face`, `72px`) centered above `What do you need done in [project v]` (`22px / 30px`, `600`), optional `or start without a project`, the unified composer card, and the compact sub-tray (`This machine v · Local v · branch v`). The tray stays one attached strip, never a row of chips. The floating details card stays. Preserve existing project/branch/machine behavior 100%.
+- **Compact `NewThreadToolbar`:** Displays the **GOAT bot face** (`@goat2/bot-face`, `72px`) centered above `What do you need done in [project v]?` (`22px / 30px`, `600`), optional `or start without a project`, the unified composer card, and the compact sub-tray (`This machine v · Local v · branch v`). The tray stays one attached strip, never a row of chips. The floating details card stays. Preserve existing project/branch/machine behavior 100%.
 - **Last-Used Model Persistence (`NEW-CHAT-MODEL-01`):** Every send or model/effort change persists `lastUsedModelSelection` (`providerInstanceId`, `modelId`, `effort`). Opening `+ New chat` immediately selects the last-used model and effort. If that model is unavailable or disabled, fall back automatically to the default model of the first healthy connected provider. Never present a blank/unselected model picker.
 
 ---

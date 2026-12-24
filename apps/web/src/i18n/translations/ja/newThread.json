@@ -32,6 +32,8 @@
   "newThread.groups.selected": "ワークスペース: {name}",
   "newThread.groups.title": "ワークスペース",
   "newThread.groups.useProject": "プロジェクトフォルダーを使用",
+  "newThread.hero.question": "{project}で何をしましょうか？",
+  "newThread.hero.questionPlain": "何をしましょうか？",
   "newThread.machine.empty": "一致するマシンはありません。",
   "newThread.machine.heldCount": "開始待ち {count}",
   "newThread.machine.moreProjects": "他 {count} 件",

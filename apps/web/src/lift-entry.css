@@ -171,15 +171,6 @@
   --chat-rich-max-width: min(calc(100cqi - 64px), 60rem);
 }
 
-/* The scale itself moves in app.css (html[data-corner-radius]); the composer takes its step from there. */
-[data-v1]:is([data-corner-radius], [data-corner-radius] *) {
-  --goat2-composer-radius: var(--radius-composer);
-}
-
-[data-v1]:is([data-corner-radius] *) :is([data-slot="composer-host"], [data-chat-composer-main-surface], [data-chat-composer-surface]) {
-  border-radius: var(--goat2-composer-radius);
-}
-
 [data-v1]:is([data-composer-style="docked"] *) :is([data-slot="composer-host"], [data-chat-composer-main-surface], [data-chat-composer-surface]) {
   border-end-start-radius: 0;
   border-end-end-radius: 0;

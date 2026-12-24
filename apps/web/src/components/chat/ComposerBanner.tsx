@@ -47,8 +47,8 @@ function Surface({
         // without CSS mask-image or backdrop-filter, avoiding macOS Metal compositor flicker while keeping
         // Request Dock and Prompt Stash Menu free of an exposed bottom skirt.
         placement === "attached"
-          ? "[--chat-composer-attachment-overlap:calc(1rem+1px)] before:inset-x-0 before:top-0 before:bottom-4 before:rounded-t-[var(--goat2-composer-radius,var(--well-radius,14px))] before:border-b-0"
-          : "[--chat-composer-attachment-overlap:0px] before:inset-0 before:rounded-[var(--goat2-composer-radius,var(--well-radius,14px))]",
+          ? "[--chat-composer-attachment-overlap:calc(1rem+1px)] before:inset-x-0 before:top-0 before:bottom-4 before:rounded-t-(--radius-composer) before:border-b-0"
+          : "[--chat-composer-attachment-overlap:0px] before:inset-0 before:rounded-(--radius-composer)",
         "before:bg-(--chat-composer-attached-surface) before:bg-linear-to-b before:from-(--chat-composer-attached-tint) before:to-(--chat-composer-attached-tint)",
         "before:shadow-[inset_0_1px_0_var(--bevel-highlight),var(--shadow-composer)] dark:before:shadow-[inset_0_1px_0_var(--bevel-highlight),var(--shadow-composer-dark)]",
         "dark:before:bg-composer-seam-above",
@@ -79,7 +79,7 @@ function Peek({
       className={cn(
         surfaceColors,
         neutralOutline,
-        "absolute inset-x-0 bottom-0 z-0 mx-auto h-3 w-[96%] cursor-pointer rounded-t-[var(--goat2-composer-radius,var(--well-radius,14px))] border border-b-0",
+        "absolute inset-x-0 bottom-0 z-0 mx-auto h-3 w-[96%] cursor-pointer rounded-t-(--radius-composer) border border-b-0",
         "bg-(--chat-composer-attached-surface)",
         "transition-opacity duration-150 ease-out focus-visible:outline-2 focus-visible:outline-ring",
         peekBorder[variant],
@@ -145,7 +145,7 @@ function Root({
   return (
     <Surface
       className={cn(
-        "min-w-0 px-1 py-(--composer-banner-padding-block) after:block after:h-(--chat-composer-attachment-overlap) text-xs/4 [--composer-banner-corner-top:max(0px,calc(var(--goat2-composer-radius,var(--well-radius,14px))-4px))] [--composer-banner-icon-column:--spacing(7)] [--composer-banner-padding-block:--spacing(1)] sm:[--composer-banner-icon-column:--spacing(6)]",
+        "min-w-0 px-1 py-(--composer-banner-padding-block) after:block after:h-(--chat-composer-attachment-overlap) text-xs/4 [--composer-banner-corner-top:max(0px,calc(var(--radius-composer)-4px))] [--composer-banner-icon-column:--spacing(7)] [--composer-banner-padding-block:--spacing(1)] sm:[--composer-banner-icon-column:--spacing(6)]",
         density === "comfortable" && "[--composer-banner-padding-block:--spacing(1.25)]",
         density === "spacious" && "px-3 [--composer-banner-padding-block:--spacing(3)]",
         width === "content" ? "w-fit max-w-full flex-none" : "@container",
@@ -156,13 +156,13 @@ function Root({
           "[&>[data-composer-banner-row]:first-child>[data-slot=composer-banner-actions]>[data-slot=button]:last-child]:rounded-se-(--composer-banner-corner-top)",
           "[&>[data-composer-banner-row]:first-child>[data-slot=composer-banner-actions]>:last-child>[data-slot=button]:last-of-type]:rounded-se-(--composer-banner-corner-top)",
           "[&>:first-child>[data-composer-banner-row]:first-child>[data-slot=composer-banner-actions]>[data-slot=button]:last-child]:rounded-se-(--composer-banner-corner-top)",
-          "data-[composer-banner-surface=detached]:[&>[data-composer-banner-row]:only-child>[data-slot=composer-banner-actions]>[data-slot=button]:last-child]:rounded-ee-[max(0px,calc(var(--goat2-composer-radius,var(--well-radius,14px))-4px))]",
-          "data-[composer-banner-surface=detached]:[&>[data-composer-banner-row]:only-child>[data-slot=composer-banner-actions]>:last-child>[data-slot=button]:last-of-type]:rounded-ee-[max(0px,calc(var(--goat2-composer-radius,var(--well-radius,14px))-4px))]",
+          "data-[composer-banner-surface=detached]:[&>[data-composer-banner-row]:only-child>[data-slot=composer-banner-actions]>[data-slot=button]:last-child]:rounded-ee-[max(0px,calc(var(--radius-composer)-4px))]",
+          "data-[composer-banner-surface=detached]:[&>[data-composer-banner-row]:only-child>[data-slot=composer-banner-actions]>:last-child>[data-slot=button]:last-of-type]:rounded-ee-[max(0px,calc(var(--radius-composer)-4px))]",
         ],
         placement === "floating" &&
           density !== "spacious" && [
-            "[&>[data-composer-banner-row]:only-child>[data-slot=composer-banner-actions]>[data-slot=button]:last-child]:rounded-ee-[max(0px,calc(var(--goat2-composer-radius,var(--well-radius,14px))-4px))]",
-            "[&>[data-composer-banner-row]:only-child>[data-slot=composer-banner-actions]>:last-child>[data-slot=button]:last-of-type]:rounded-ee-[max(0px,calc(var(--goat2-composer-radius,var(--well-radius,14px))-4px))]",
+            "[&>[data-composer-banner-row]:only-child>[data-slot=composer-banner-actions]>[data-slot=button]:last-child]:rounded-ee-[max(0px,calc(var(--radius-composer)-4px))]",
+            "[&>[data-composer-banner-row]:only-child>[data-slot=composer-banner-actions]>:last-child>[data-slot=button]:last-of-type]:rounded-ee-[max(0px,calc(var(--radius-composer)-4px))]",
           ],
         className,
       )}

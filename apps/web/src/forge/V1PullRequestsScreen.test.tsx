@@ -67,6 +67,12 @@ async function renderScreen() {
   await flush();
 }
 
+/** Where to look, density and sort live in the toolbar's view menu. */
+async function openViewMenu() {
+  await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="View options"]')?.click(); });
+  await flush();
+}
+
 function groupHeadings(): string[] {
   return [...container.querySelectorAll("[data-pulls-group] h2")].map((node) => node.textContent ?? "");
 }
@@ -247,7 +253,7 @@ describe("V1PullRequestsScreen", () => {
     calls.length = 0;
     root = createRoot(container);
     await renderScreen();
-    const selected = container.querySelector('[role="tab"][aria-selected="true"]');
+    const selected = container.querySelector('[aria-label="Filter by state"] [role="tab"][aria-selected="true"]');
     expect(selected?.textContent).toBe("Merged");
     expect(calls.length).toBeGreaterThan(0);
     expect(calls.every((call) => call.state === "merged")).toBe(true);
@@ -365,13 +371,14 @@ describe("V1PullRequestsScreen", () => {
     expect(firstRow?.querySelectorAll("[data-pr-label-chip]").length).toBe(3);
     expect(firstRow?.querySelector("[data-pulls-row-labels]")?.textContent).toContain("+1");
 
-    const compactBtn = container.querySelector<HTMLButtonElement>('[data-pulls-density-option="compact"]');
+    await openViewMenu();
+    const compactBtn = document.body.querySelector<HTMLElement>('[data-pulls-density-option="compact"]');
     expect(compactBtn).not.toBeNull();
     await act(async () => {
       compactBtn?.click();
     });
     await flush();
-    expect(container.querySelector('[data-pulls-density="compact"]')).not.toBeNull();
+    expect(document.body.querySelector('[data-pulls-density="compact"]')).not.toBeNull();
     expect(container.querySelector("[data-pulls-row-excerpt]")).toBeNull();
     expect(window.localStorage.getItem(PULL_REQUEST_FILTERS_STORAGE_KEY)).toContain('"density":"compact"');
   });
@@ -517,7 +524,8 @@ describe("V1PullRequestsScreen GitHub-wide search", () => {
     });
     await renderScreen();
     expect(searches).toHaveLength(0);
-    const github = container.querySelector<HTMLButtonElement>('[data-pulls-scope-option="github"]');
+    await openViewMenu();
+    const github = document.body.querySelector<HTMLElement>('[data-pulls-scope-option="github"]');
     expect(github?.textContent).toBe("All of GitHub");
     await act(async () => { github?.click(); });
     await flush();
@@ -537,7 +545,7 @@ describe("V1PullRequestsScreen GitHub-wide search", () => {
     expect([...container.querySelectorAll<HTMLButtonElement>("button")].some((b) => b.textContent?.includes("Load more pull requests"))).toBe(false);
     // Back to the workspace lists.
     const listsBefore = lists.length;
-    await act(async () => { container.querySelector<HTMLButtonElement>('[data-pulls-scope-option="workspace"]')?.click(); });
+    await act(async () => { document.body.querySelector<HTMLElement>('[data-pulls-scope-option="workspace"]')?.click(); });
     await flush();
     expect(lists.length).toBeGreaterThan(listsBefore);
     expect(container.querySelector("[data-pulls-search-unresolved]")).toBeNull();
@@ -554,7 +562,8 @@ describe("V1PullRequestsScreen GitHub-wide search", () => {
       },
     });
     await renderScreen();
-    await act(async () => { container.querySelector<HTMLButtonElement>('[data-pulls-scope-option="github"]')?.click(); });
+    await openViewMenu();
+    await act(async () => { document.body.querySelector<HTMLElement>('[data-pulls-scope-option="github"]')?.click(); });
     await flush();
     expect(searches[0]?.relation).toBe("involved");
     expect(searches[0]?.query).toBeUndefined();
@@ -564,7 +573,9 @@ describe("V1PullRequestsScreen GitHub-wide search", () => {
   it("hides the scope switch when the host cannot search", async () => {
     installListPort();
     await renderScreen();
-    expect(container.querySelector("[data-pulls-scope]")).toBeNull();
+    await openViewMenu();
+    expect(document.body.querySelector("[data-pulls-density-toggle]")).not.toBeNull();
+    expect(document.body.querySelector("[data-pulls-scope]")).toBeNull();
   });
 });
 

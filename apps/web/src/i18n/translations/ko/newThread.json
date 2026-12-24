@@ -32,6 +32,8 @@
   "newThread.groups.selected": "워크스페이스: {name}",
   "newThread.groups.title": "워크스페이스",
   "newThread.groups.useProject": "프로젝트 폴더 사용",
+  "newThread.hero.question": "{project}에서 무엇을 해 드릴까요?",
+  "newThread.hero.questionPlain": "무엇을 해 드릴까요?",
   "newThread.machine.empty": "일치하는 머신이 없어요.",
   "newThread.machine.heldCount": "시작 대기 {count}",
   "newThread.machine.moreProjects": "외 {count}개",

@@ -327,7 +327,7 @@ export function BotInspector({
             }}
           >
             <span className="bh-inspector-hero-face">
-              <Face bot={bot} size={54} live />
+              <Face bot={bot} size={56} live />
             </span>
             <span className="bh-inspector-hero-edit-pill" aria-hidden="true">
               {webT("botFace.changeFace")}

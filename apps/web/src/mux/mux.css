@@ -160,7 +160,7 @@
   z-index: 40;
   box-sizing: border-box;
   border: 2px solid var(--fg-primary);
-  border-radius: var(--goat2-composer-radius, var(--radius-composer));
+  border-radius: var(--radius-composer);
   pointer-events: none;
 }
 
