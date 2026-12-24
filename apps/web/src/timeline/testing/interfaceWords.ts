@@ -21,6 +21,7 @@ const INTERFACE_WORDS: Readonly<Record<string, ReadonlyArray<readonly [now: stri
     ["        <span className=\"text-2xs text-muted-foreground\">{t(\"threadView.cutOffBySteer\")}</span>\n", "        <span className=\"text-2xs text-muted-foreground\">Cut off by a steer</span>\n"],
   ],
   "TimelineWorkEntryRow.tsx": [
+    ["formatWorkLogDuration(workEntryDurationMs(workEntry), locale);\n", "formatWorkLogDuration(workEntryDurationMs(workEntry));\n"],
     ["import { useWebLocale, useWebT, type WebLocale } from \"../../i18n/index\";\nimport { localizeWorkLabel } from \"../../i18n/workLabels.ts\";\nimport { computerUseSummaryLabel } from \"../../timeline/computerUseText.ts\";\n", "import { useWebT } from \"../../i18n/index\";\n"],
     ["  thoughtPreviewPluginsFor,\n", "  THINKING_PREVIEW_PLUGINS,\n  THOUGHT_PREVIEW_PLUGINS,\n"],
     ["import \"../../i18n/groups/threadView.ts\";\n", ""],

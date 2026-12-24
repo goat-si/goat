@@ -8,6 +8,7 @@ import { useState, useSyncExternalStore } from "react";
 import { CheckIcon, CopyIcon, DownloadIcon } from "./components/solar";
 import { StatsGrid } from "./components/settings/DiagnosticsStatsGrid";
 import { formatDuration } from "./components/settings/diagnosticsDuration";
+import { localizeDurationText } from "./durationText.ts";
 import { providerClients } from "./components/settings/providerDriverMeta";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./components/settings/settingsLayout";
 import { Button } from "./components/ui/button";
@@ -275,7 +276,7 @@ export function DeveloperSettingsScreen({ data, onSnapshotCopied }: DeveloperSet
             />
             <StatCell
               label={webT("settings.developer.viewUptime")}
-              value={formatDuration(data.sessionUptimeMs ?? elapsedMs)}
+              value={localizeDurationText(formatDuration(data.sessionUptimeMs ?? elapsedMs), locale)}
               hint={
                 data.fromCache
                   ? webT("settings.developer.showingCachedCards")
