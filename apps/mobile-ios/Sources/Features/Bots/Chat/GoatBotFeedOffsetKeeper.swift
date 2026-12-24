@@ -183,8 +183,7 @@ final class GoatBotFeedOffsetKeeper {
         if let target, let frame = frames.first(where: { $0.rowID == target.rowID }) {
             self.target = nil
             move(to: offset(for: frame, target.edge))
-        } else if !scroll.isScrollAnimating {
-            // A page of VoiceOver or a scroll to the top ends where it is when anybody else sets the offset.
+        } else {
             noteFit()
             if follows() { settle() } else { holdRow(from: old) }
         }
@@ -221,7 +220,7 @@ final class GoatBotFeedOffsetKeeper {
     /// goes up with it, as far as the room it takes.
     func settle() {
         noteFit()
-        guard let scroll, scroll.window != nil, !readerMoves, !scroll.isScrollAnimating else { return }
+        guard let scroll, scroll.window != nil, !readerMoves else { return }
         let end = end, height = scroll.contentSize.height, offset = scroll.contentOffset.y
         defer { lastEnd = (end, height) }
         if follows() {

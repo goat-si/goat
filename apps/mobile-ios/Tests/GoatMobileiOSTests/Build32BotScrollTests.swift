@@ -278,8 +278,10 @@ final class Build32BotScrollTests: XCTestCase {
         let (screen, calls) = try await pagedChat(turns: 60)
         await calls.open()
         let model = screen.model
+        // The last page is there a moment before its rows are laid out, so the top alone does not say that this is the first message.
         let strays = try await screen.drag(by: -50, times: 1_500) {
             !model.hasOlderHistory && screen.feed.map { $0.contentOffset.y <= 1 - $0.adjustedContentInset.top } ?? true
+                && model.rows.first.map { screen.look().rows[$0.id] != nil } ?? false
         }
         let far = strays.enumerated().filter { abs($0.element) > 2 }.map { "frame \($0.offset): \(Int($0.element))" }
         print("B32 to the first message frames=\(strays.count) strays=\(far.count) \(far.prefix(6))")
