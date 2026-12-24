@@ -25,6 +25,8 @@ import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
 import { TimelineRowCtx } from "./timelineRowContext";
 import { useTurnItemDetail } from "../../state/queries.ts";
 import { openPanelTab } from "../../rightPanel/openPanelTab.ts";
+import { canShowRightPanel } from "../../rightPanel/panelHost.ts";
+import { isHostedBrowserOrigin } from "../../hosted/hostedRuntime.ts";
 import { rightPanelThreadRef } from "../../rightPanel/rightPanelControls.ts";
 import { usePanelThreadId } from "../../rightPanel/panelThreadContext.ts";
 import { artifactOfResult, type TurnArtifactTarget } from "./turnArtifactTargets.ts";
@@ -243,11 +245,11 @@ export function openArtifactWhereThePersonIs(
   tab: { readonly artifactId: string; readonly machine: MachineRef | null; readonly title: string; readonly version: number | null },
   panelThreadId: string | null,
 ) {
-  if (panelThreadId === null) {
-    openInArtifacts(tab);
-    return;
+  const ref = panelThreadId === null ? null : rightPanelThreadRef(panelThreadId);
+  // Hosted web keeps its sign-in in the page (hosted/hostedAuth.ts), so a new tab could not show the artifact.
+  if (ref === null || (isHostedBrowserOrigin() && !canShowRightPanel(ref))) {
+    if (openInArtifacts(tab) || ref === null) return;
   }
-  const ref = rightPanelThreadRef(panelThreadId);
   openPanelTab(ref, (store) => store.openArtifact(ref, tab));
 }
 

@@ -163,17 +163,15 @@ async fn reach(
         Err(e) => Err(store_refusal(e)),
     })
     .await?;
-    let Some(made_by) = made_by else {
-        return Ok(Reach {
-            missing: true,
-            ..Reach::default()
-        });
-    };
-    if made_by.is_some_and(|maker| is_own_or_started(host, caller, &maker)) {
+    let missing = made_by.is_none();
+    if made_by
+        .flatten()
+        .is_some_and(|maker| is_own_or_started(host, caller, &maker))
+    {
         return Ok(Reach::default());
     }
-    if write {
-        return crate::bot::capabilities::remote_cross_thread_write_fence(
+    let fence = if write {
+        crate::bot::capabilities::remote_cross_thread_write_fence(
             host,
             caller,
             false,
@@ -181,15 +179,21 @@ async fn reach(
             "",
         )
         .await
-        .map(|fence| Reach {
+        .map_err(|_| out_of_reach())
+    } else {
+        others_readable(host, caller).await.map(|()| None)
+    };
+    match fence {
+        Ok(fence) => Ok(Reach {
+            missing: false,
             fence,
-            ..Reach::default()
-        })
-        .map_err(|_| out_of_reach());
+        }),
+        Err(_) if missing => Ok(Reach {
+            missing,
+            fence: None,
+        }),
+        Err(refused) => Err(refused),
     }
-    others_readable(host, caller)
-        .await
-        .map(|()| Reach::default())
 }
 
 /// The `thread.read` rule for a thread that is not the caller's own.

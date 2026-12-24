@@ -64,7 +64,7 @@ private val THREAD_LINK_PREFIXES = listOf("goat-thread://v1/", "t3-thread://v1/"
  */
 fun parseThreadLinkHref(href: String): String? {
     val prefix = THREAD_LINK_PREFIXES.firstOrNull { href.startsWith(it) } ?: return null
-    return href.substring(prefix.length).takeIf { id -> id.isNotEmpty() && id.none { it.isWhitespace() } }
+    return href.substring(prefix.length).takeIf { id -> id.isNotEmpty() && id.none { it.isWhitespace() || it.isISOControl() } }
 }
 
 /** The thread a thread link opens: the id in the environment of the message that holds the link (threadLinks.ts:10-12). */

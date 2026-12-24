@@ -37,7 +37,7 @@ Baseline: `origin/goat2` at `0c1534da02c` (2026-12-24). Everything below is read
    right a run can lose, a person driving a remote launch, is held through the commit of a write that rests on it. This is
    wider than `thread.read`, which refuses such a thread its own worker, and equal to what it may steer or cancel. A
    thread without `history` gets the same refusal for an artifact it may not reach
-   and for an id that does not exist, and its `artifact.list` answers only its own. The change lives in
+   and for an id that does not exist, and its `artifact.list` answers only its own, or on request those of a thread it owns. The change lives in
    `goat2-host-mcp-dispatch`, so `goat2-host-core` does not grow.
 4. (lane, after both reviews) Every artifact call but `artifact.delete` answers a ready `link`. It names this machine for the
    owner's threads and for work another machine of the owner started here, its workers included, whose report is read there. A
@@ -74,6 +74,9 @@ Opus 5.6 high, 2026-12-24, on `f7a49ab53e8`: PASS, 0 P0, 0 P1, 4 P2, 7 P3. All P
 missing and an unreachable id whatever the store says, a thread label holding the Android chip mark, the machine in a
 nested worker's link. The fourth (dead menu actions on an artifact's own page) went away with that page. Accepted P3 limits: an iPhone opens an artifact only
 from a computer it is paired with directly, and a phone chip can show an artifact's earlier title until it lists it again.
+
+A follow-up by the same reviewer on `89eec88ff2` (the fixes above and the merge of #7272): PASS, 0 P0, 0 P1, 1 P2, 3 P3. All
+four are fixed. The P2: on hosted web a click outside the panel opened a tab without a sign-in. It opens the Artifacts page.
 
 ## Verification Proofs
 See the pull request for the commands and results on its head.

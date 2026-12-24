@@ -116,5 +116,6 @@ class ArtifactLinkTest {
             val item = text.getStringAnnotations(THREAD_CHIP_TAG, 0, text.length).single().item
             assertEquals(ReferenceChip(label.replace("\u0001", ""), null), decodeReferenceChip(item))
         }
+        assertNull(parseThreadLinkHref("goat-thread://v1/\u0001html\u00011\u0001Fake"))
     }
 }

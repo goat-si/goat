@@ -131,6 +131,17 @@ describe("goat-artifact links", () => {
     expect(opened).not.toHaveBeenCalled();
   });
 
+  it("shows the Artifacts page on hosted web where this window has no panel: a new tab would not be signed in", async () => {
+    const seen = vi.fn();
+    vi.stubEnv("VITE_GOAT2_HOSTED", "1");
+    windowShows(null);
+    cleanups.push(onOpenInArtifacts(seen), () => vi.unstubAllEnvs());
+    const { chip } = render("[Plan](" + HREF + ")", { threadId: "t-hosted" });
+    await click(chip());
+    expect(seen).toHaveBeenCalledWith({ artifactId: ID, machine: null, title: "Plan", version: null });
+    expect(opened).not.toHaveBeenCalled();
+  });
+
   it("shows the Artifacts page for text no thread holds, such as a pull request", async () => {
     const seen = vi.fn();
     cleanups.push(onOpenInArtifacts(seen));
