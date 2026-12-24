@@ -57,6 +57,7 @@ final class ArtifactLinkTests: XCTestCase {
     func testANamedComputerNeverFallsBackToTheMessagesOwn() async throws {
         let workspace = try await makeWorkspace()
         XCTAssertTrue(workspace.openLink(try url(href + "?host=stranger"), context: InAppWebLinkContext(environmentID: "env-1"), openExternal: { XCTFail("left the app: \($0)") }))
+        // discipline-allow: test-fixed-sleep bounded poll of the navigator (2 s cap), no child process
         for _ in 0..<200 where opened(workspace) == nil { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertEqual(opened(workspace)?.machineID, "stranger")
     }
