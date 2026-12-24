@@ -262,13 +262,11 @@ describe("the updater behind a proxy (real Electron)", { skip, timeout: 120_000 
       ...(process.platform === "linux" ? ["--no-sandbox", "--ozone-platform=headless"] : []),
       `--user-data-dir=${join(scratch, "user-data")}`,
       ...args,
-    ], { env: cleanHostTestEnv({ ...cleared, ...systemProxy, UPDATE_PROXY_PLAN: join(scratch, "plan.json") }), stdio: ["ignore", "pipe", "pipe"] });
+    ], { env: cleanHostTestEnv({ ...cleared, ...systemProxy, UPDATE_PROXY_PLAN: join(scratch, "plan.json") }), stdio: ["ignore", "pipe", "pipe"], timeout: 60_000, killSignal: "SIGKILL" });
     let printed = "";
     child.stdout.on("data", (chunk: Buffer) => { printed += chunk.toString(); output += chunk.toString(); });
     child.stderr.on("data", (chunk: Buffer) => { output += chunk.toString(); });
-    const kill = setTimeout(() => child.kill("SIGKILL"), 60_000);
     await new Promise((resolve) => child.on("close", resolve));
-    clearTimeout(kill);
     for (const line of printed.split("\n")) {
       if (!line.startsWith("UPDATE_PROXY_RESULT ")) continue;
       const parsed = JSON.parse(line.slice("UPDATE_PROXY_RESULT ".length)) as UpdateProxyResult;

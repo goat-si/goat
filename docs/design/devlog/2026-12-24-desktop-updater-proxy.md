@@ -84,6 +84,9 @@ Node 26.12.1, Electron 45.7.0, Linux x64.
   `NODE_DISABLE_COMPILE_CACHE` this session inherited, which breaks three `compileCache.test.ts` tests on the baseline too).
 - `pnpm typecheck`, `pnpm lint:oxlint`, `pnpm check:ratchets`, `pnpm check:i18n` (9 languages, 0 problems),
   `pnpm check:regex-linear` -> exit 0.
+- After `Repo Hygiene` failed on the pull request: the two timers it named are gone from the tests (mocked timers prove the 1 s
+  bound exactly, `spawn`'s own `timeout` guards the Electron child). `node scripts/check-discipline.ts origin/goat2 HEAD` -> exit 0.
+  `updateProxy.electron.test.ts` and `updateFetch.test.ts` -> 50 of 50 runs with a busy loop on each of 4 cores.
 - NOT RUN: macOS and Windows, a real corporate proxy, PAC files, NTLM/Negotiate.
 
 ## Open Gaps

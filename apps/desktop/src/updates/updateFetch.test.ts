@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { Readable } from "node:stream";
 import { test } from "node:test";
 import type { ClientRequest, ClientRequestConstructorOptions, ProxyConfig } from "electron";
-import { createUpdateFetch, type UpdateFetchDeps, type UpdateSession } from "./updateFetch.ts";
+import { createUpdateFetch, ROUTE_ANSWER_MS, type UpdateFetchDeps, type UpdateSession } from "./updateFetch.ts";
 import { UpdateProxyError, type UpdateProxyEnv } from "./updateProxy.ts";
 
 const URL_ = "https://updates.example.com/latest.json";
@@ -31,7 +31,7 @@ class FakeRequest extends EventEmitter {
 
 interface FakeSession extends UpdateSession { readonly partition: string; readonly calls: string[] }
 
-function client(env: UpdateProxyEnv, act: (request: FakeRequest) => void, options: { resolved?: string; readonly pacNeverArrives?: boolean; readonly ready?: () => Promise<unknown> } = {}) {
+function client(env: UpdateProxyEnv, act: (request: FakeRequest) => void, options: { resolved?: string; readonly pac?: () => Promise<string>; readonly ready?: () => Promise<unknown> } = {}) {
   const requests: FakeRequest[] = [];
   const sessions: FakeSession[] = [];
   const log: string[] = [];
@@ -49,7 +49,7 @@ function client(env: UpdateProxyEnv, act: (request: FakeRequest) => void, option
         setSpellCheckerEnabled: (enabled) => void calls.push(`spellcheck ${enabled}`),
         setProxy: async (next) => { config = next; calls.push(`proxy ${next.proxyRules ?? next.mode}`); },
         forceReloadProxyConfig: async () => void calls.push("reload"),
-        resolveProxy: async () => options.pacNeverArrives === true ? new Promise<string>(() => undefined) : options.resolved ??
+        resolveProxy: async () => options.pac !== undefined ? options.pac() : options.resolved ??
           (config.mode === "fixed_servers" ? config.proxyRules!.replace("http://", "PROXY ") : "DIRECT"),
       };
       sessions.push(session);
@@ -187,12 +187,29 @@ test("the timeout ends a request that gets no answer, and the login shell cannot
   assert.equal(waiting.requests.length, 0);
 });
 
-test("a PAC file that never arrives is a proxy problem, and does not hold the timeout up", async () => {
-  const started = Date.now();
-  const error = await caught(client({}, () => undefined, { pacNeverArrives: true }).get(URL_, AbortSignal.timeout(20)));
+test("a PAC file that never arrives is a proxy problem, and holds a timed-out request for ROUTE_ANSWER_MS only", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const sent = Promise.withResolvers<void>();
+  const asked = Promise.withResolvers<void>();
+  const deadline = new AbortController();
+  const { get } = client({}, () => sent.resolve(), {
+    pac: () => {
+      asked.resolve();
+      return new Promise(() => undefined);
+    },
+  });
+  let settled = false;
+  const failure = caught(get(URL_, deadline.signal)).finally(() => { settled = true; });
+  await sent.promise;
+  deadline.abort(new DOMException("timed out", "TimeoutError"));
+  await asked.promise;
+  t.mock.timers.tick(ROUTE_ANSWER_MS - 1);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(settled, false);
+  t.mock.timers.tick(1);
+  const error = await failure;
   assert.ok(error instanceof UpdateProxyError);
   assert.equal(error.code, "ERR_TIMED_OUT");
-  assert.ok(Date.now() - started < 4_000);
 });
 
 test("a response header beyond Latin-1 reads as Node's fetch reads it", async () => {

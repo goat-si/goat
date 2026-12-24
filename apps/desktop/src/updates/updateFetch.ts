@@ -48,7 +48,7 @@ const PROXY_CODES = /PROXY|_PROXIES|TUNNEL|SOCKS|PAC_/u;
  */
 const REACH_CODES = /^ERR_(?:EMPTY_RESPONSE$|TIMED_OUT$|CONNECTION_|ADDRESS_|NAME_)/u;
 /** How long a failed request waits to learn whether this computer's settings name a proxy. */
-const ROUTE_ANSWER_MS = 1_000;
+export const ROUTE_ANSWER_MS = 1_000;
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([204, 205, 304]);
 
 const ROUTE_LOG: Readonly<Record<UpdateProxyRoute["kind"], string>> = {
