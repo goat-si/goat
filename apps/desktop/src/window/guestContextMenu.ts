@@ -314,6 +314,8 @@ export interface InstallAppWindowContextMenuOptions {
   readonly openExternal?: ((url: unknown) => Promise<boolean>) | undefined;
   readonly isAppUrl: (url: string | undefined) => boolean;
   readonly platform?: NodeJS.Platform | undefined;
+  /** Items about the window itself, below the page's own. */
+  readonly windowItems?: () => Electron.MenuItemConstructorOptions[];
 }
 
 /**
@@ -385,7 +387,9 @@ export function installAppWindowContextMenu(
     );
 
     try {
-      Menu.buildFromTemplate(menuTemplate).popup({
+      const windowItems = options.windowItems?.() ?? [];
+      const items = windowItems.length > 0 ? normalizeSeparators([...menuTemplate, { type: "separator" }, ...windowItems]) : menuTemplate;
+      Menu.buildFromTemplate(items).popup({
         window: win,
         ...(params.frame ? { frame: params.frame } : {}),
       });

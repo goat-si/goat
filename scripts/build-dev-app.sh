@@ -1142,6 +1142,13 @@ xcrun swiftc -O -gnone -target "$(uname -m)-apple-macos13.0" -framework Foundati
   -o "$OUT/goat2-update-supervisor"
 install -m 755 "$OUT/goat2-update-supervisor" "$RES/bin/goat2-update-supervisor"
 rm -f "$OUT/goat2-update-supervisor"
+# Reads the app's own notification settings inside its main process (src/notifications/macNotificationSettings.ts). A Node-API
+# add-on: its napi_* symbols come from the app that loads it.
+xcrun clang -bundle -fobjc-arc -fvisibility=hidden -O2 -Wall -Werror -target "$(uname -m)-apple-macos13.0" \
+  -framework Foundation -framework UserNotifications -framework Intents -undefined dynamic_lookup \
+  apps/desktop/native/notification-status/NotificationStatus.m -o "$OUT/goat2-notification-status.node"
+install -m 755 "$OUT/goat2-notification-status.node" "$RES/bin/goat2-notification-status.node"
+rm -f "$OUT/goat2-notification-status.node"
 # Host.app: a background-only bundle (LSBackgroundOnly) whose launcher checks in with LaunchServices and then
 # execs Contents/Resources/bin/goat2-host in place (apps/desktop/native/host-launcher/main.swift, started by
 # apps/desktop/src/backend/hostLaunch.ts). macOS 27 gives a program without a bundle of its own (an agent's
@@ -1170,6 +1177,14 @@ plist_set CFBundleVersion "$BUILD_NUMBER" "$HOST_INFO"
 install -m 755 "$HC_STAGE/herdr-core" "$RES/bin/hc"
 mkdir -p "$RES/herdr-core"
 cp "$HC_STAGE/LICENSE" "$HC_STAGE/THIRD-PARTY-NOTICES" "$RES/herdr-core/"
+# Every third-party license in one file. The release makes it once for all its packages and names it in
+# GOAT2_THIRD_PARTY_NOTICES_FILE; any other build makes its own.
+NOTICES_FILE="${GOAT2_THIRD_PARTY_NOTICES_FILE:-}"
+if [[ -z "$NOTICES_FILE" ]]; then
+  NOTICES_FILE="$OUT/THIRD-PARTY-NOTICES.txt"
+  node scripts/release/third-party-notices.ts --out "$NOTICES_FILE"
+fi
+install -m 644 "$NOTICES_FILE" "$RES/THIRD-PARTY-NOTICES.txt"
 mkdir -p "$APP/Contents/Helpers"
 ditto "$CU_HELPER" "$APP/Contents/Helpers/$CU_HELPER_NAME"
 ditto "$SPEECH_ENGINE_DEPLOY" "$RES/bin/speech-engine"
@@ -1248,6 +1263,7 @@ codesign --verify --strict "$RES/bin/goat2-host"
 codesign --verify --strict "$HOST_APP"
 codesign --verify --strict "$RES/bin/goat2-passkey-helper"
 codesign --verify --strict "$RES/bin/goat2-update-supervisor"
+codesign --verify --strict "$RES/bin/goat2-notification-status.node"
 [[ -x "$RES/bin/goat2" ]] && codesign --verify --strict "$RES/bin/goat2"
 APP_TEAM="$(codesign -dvvv "$APP" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
 if [[ "$CHANNEL" == "nightly" || "$CHANNEL" == "stable" ]]; then
@@ -1271,6 +1287,12 @@ fi
 SUPERVISOR_TEAM="$(codesign -dvvv "$RES/bin/goat2-update-supervisor" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
 if [[ -n "$APP_TEAM" && "$APP_TEAM" != "not set" && "$SUPERVISOR_TEAM" != "$APP_TEAM" ]]; then
   echo "goat2-update-supervisor TeamIdentifier '$SUPERVISOR_TEAM' does not match $APP_NAME TeamIdentifier '$APP_TEAM': not installing" >&2
+  exit 1
+fi
+# Library validation refuses an add-on of another team, and the notification status would stay unknown without an error.
+NOTIFICATION_TEAM="$(codesign -dvvv "$RES/bin/goat2-notification-status.node" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+if [[ -n "$APP_TEAM" && "$APP_TEAM" != "not set" && "$NOTIFICATION_TEAM" != "$APP_TEAM" ]]; then
+  echo "goat2-notification-status.node TeamIdentifier '$NOTIFICATION_TEAM' does not match $APP_NAME TeamIdentifier '$APP_TEAM': not installing" >&2
   exit 1
 fi
 HOST_TEAM="$(codesign -dvvv "$RES/bin/goat2-host" 2>&1 | sed -n 's/^TeamIdentifier=//p')"

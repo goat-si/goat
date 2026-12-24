@@ -312,6 +312,24 @@ describe("Cross-OS application menu hierarchy and non-macOS menu bar policy", ()
     }
   });
 
+  it("offers Keep on Top in the macOS Window menu with the state of the window in front, and only when wired", () => {
+    const { buildApplicationMenuTemplate } = loadDesktopApplicationMenu();
+    let toggles = 0;
+    const build = (platform: NodeJS.Platform, checked: boolean) =>
+      buildApplicationMenuTemplate({
+        displayName: "GOAT 2", platform, startHost() {}, restartHost() {}, zoomMain() {}, runMainContentsCommand() {},
+        keepOnTop: { state: () => ({ checked, enabled: checked }), toggle: () => { toggles += 1; } },
+      }).find((item) => item.role === "windowMenu")?.submenu?.find((item) => (item as { id?: string }).id === "keep-on-top") as
+        | { type?: string; label?: string; checked?: boolean; enabled?: boolean; click?: () => void } | undefined;
+    const on = build("darwin", true);
+    assert.deepEqual([on?.type, on?.label, on?.checked, on?.enabled], ["checkbox", "keepOnTop", true, true]);
+    const off = build("darwin", false);
+    assert.deepEqual([off?.checked, off?.enabled], [false, false]);
+    on?.click?.();
+    assert.equal(toggles, 1);
+    for (const platform of ["win32", "linux"] as const) assert.equal(build(platform, true), undefined, "the menu bar is hidden there: the window's own menu has it");
+  });
+
   it("groups File menu with separators, localizes Quit on Windows/Linux, and enables CmdOrCtrl+Shift+= zoom across all OSes", () => {
     const { buildApplicationMenuTemplate } = loadDesktopApplicationMenu();
     for (const platform of ["darwin", "win32", "linux"] as const) {

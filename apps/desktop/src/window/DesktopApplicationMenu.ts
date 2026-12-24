@@ -26,6 +26,8 @@ export interface DesktopApplicationMenuActions {
   readonly showLogs?: () => void;
   readonly showCrashReports?: () => void;
   readonly copyDiagnostics?: () => void;
+  /** Keeps the thread window in front above other apps (window/keepOnTop.ts, macOS). */
+  readonly keepOnTop?: { readonly state: () => { readonly checked: boolean; readonly enabled: boolean }; readonly toggle: () => void };
   readonly zoomMain: (direction: MainWindowZoomDirection) => void;
   readonly runMainContentsCommand: (command: MainWindowContentsCommand) => void;
 }
@@ -213,7 +215,14 @@ export function buildApplicationMenuTemplate(
       submenu: [
         { role: "minimize" },
         ...(platform === "darwin"
-          ? [{ role: "zoom" as const }, { type: "separator" as const }, { role: "front" as const }]
+          ? [
+              { role: "zoom" as const },
+              ...(actions.keepOnTop
+                ? [{ id: "keep-on-top", label: t("keepOnTop"), type: "checkbox" as const, ...actions.keepOnTop.state(), click: () => actions.keepOnTop?.toggle() }]
+                : []),
+              { type: "separator" as const },
+              { role: "front" as const },
+            ]
           : []),
       ],
     },

@@ -8,6 +8,7 @@
  */
 export const OS_SIDE_EFFECT_ALLOWLIST: Readonly<Record<string, { readonly maxMatches: number; readonly rules: string; readonly reason: string }>> = {
   "apps/desktop/native/computer-use-helper/main.swift": { maxMatches: 2, rules: "OS-TCC", reason: "AXIsProcessTrustedWithOptions / CGRequestScreenCaptureAccess run only for an explicit request with prompt=true (the person's Settings permission button); every probe passes prompt=false" },
+  "apps/desktop/native/notification-status/NotificationStatus.m": { maxMatches: 1, rules: "OS-NOTIFY", reason: "reads this app's notification settings for Settings › Notifications; it never requests authorization, posts a notification or asks for Focus access (macNotificationSettings.test.ts checks the source)" },
   "apps/desktop/native/passkey-helper/main.swift": { maxMatches: 1, rules: "OS-FOCUS", reason: "OPEN (docs/backlog/P2.md 'Passkey helper takes focus'): activates to show the system passkey sheet for a WebAuthn ceremony a page started; not yet tied to a person's gesture" },
   "apps/desktop/scripts/sign-macos-ad-hoc.ts": { maxMatches: 1, rules: "OS-KEYCHAIN", reason: "developer build script (security find-identity lists signing identities), never shipped or run by the app" },
   "apps/desktop/src/app/oauthReturn.ts": { maxMatches: 2, rules: "OS-FOCUS", reason: "Restore the existing window after a user opens the app, follows a return link or requests reveal through trusted desktop IPC during sign-in or a notification click" },
