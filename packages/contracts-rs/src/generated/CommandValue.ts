@@ -60,6 +60,7 @@ import type { GitStatusResult } from "./GitStatusResult.ts";
 import type { GlobalSkillsInventory } from "./GlobalSkillsInventory.ts";
 import type { GoalControlResult } from "./GoalControlResult.ts";
 import type { Goat1ImportReport } from "./Goat1ImportReport.ts";
+import type { GroupReadResult } from "./GroupReadResult.ts";
 import type { HandoffTakeOverResult } from "./HandoffTakeOverResult.ts";
 import type { InputId } from "./InputId.ts";
 import type { IssueCommentPage } from "./IssueCommentPage.ts";
@@ -826,4 +827,8 @@ threadOffload?: ThreadOffloadResult,
 /**
  * Result of `cloud_agent`.
  */
-cloudAgent?: CloudAgentResult, };
+cloudAgent?: CloudAgentResult,
+/**
+ * Result of `mark_group_read`.
+ */
+groupRead?: GroupReadResult, };

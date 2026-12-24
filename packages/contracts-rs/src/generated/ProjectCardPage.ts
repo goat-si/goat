@@ -11,6 +11,11 @@ export type ProjectCardPage = { projectId: string | null, nodeId?: string, befor
  */
 parentThreadId?: string,
 /**
+ * The group a `projectPage.group` read answers ([crate::ZERO_IDLE_BOOTSTRAP_CAPABILITY]).
+ * Omitted on other pages.
+ */
+groupKey?: string,
+/**
  * Cards omitted from held remote projections in scope when a peer exceeded
  * `REMOTE_CARDS_CAP`; non-zero signals partial fleet coverage (deeper history lives on the
  * owning machine). Omitted when zero.
