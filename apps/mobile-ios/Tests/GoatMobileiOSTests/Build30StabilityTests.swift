@@ -98,7 +98,7 @@ final class Build30StabilityTests: XCTestCase {
 
     // MARK: A cold start with two hubs
 
-    private static let fast = "env-fast", slow = "env-slow", peer = "node-behind-slow", other = "node-behind-fast"
+    nonisolated private static let fast = "env-fast", slow = "env-slow", peer = "node-behind-slow", other = "node-behind-fast"
 
     private func record(_ id: String) -> PersistedPairedMachineRecord {
         PersistedPairedMachineRecord(
@@ -108,14 +108,14 @@ final class Build30StabilityTests: XCTestCase {
     }
 
     /// The app as the last launch left it: two hubs, a computer behind each, and a thread on the slow hub's computer open.
-    private func coldStart() async throws -> (bridge: FakeNativeClientBridge, client: LiveGoatCoreClient, workspace: WorkspaceViewModel) {
+    private func coldStart(overrides: MachineDeviceOverridesSource = .shared) async throws -> (bridge: FakeNativeClientBridge, client: LiveGoatCoreClient, workspace: WorkspaceViewModel) {
         let bridge = FakeNativeClientBridge()
         bridge.openSocketHandler = { environmentID, request, _ in
             NativeChangeBatch(
                 changes: [.socketStateChanged(environmentID: environmentID, socketID: request.socketID, state: "connected", detail: nil)], hasMore: false
             )
         }
-        let machines = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
+        let machines = NativePairedMachineStore(backend: InMemoryKeychainForRealHub(), overridesSource: overrides)
         machines.savePairedMachines([record(Self.fast), record(Self.slow)])
         let shell = NativeHotShellSnapshotStore.inMemory()
         shell.writeSync(NativeHotShellSnapshot(
@@ -215,6 +215,43 @@ final class Build30StabilityTests: XCTestCase {
         }
         await app.workspace.refresh()
         XCTAssertNil(app.workspace.selectedThreadID)
+    }
+
+    /// The person turns the slow hub off while no connection to it is open.
+    func testAHubThatIsTurnedOffIsNotWaitedFor() async throws {
+        let suite = "build30-\(UUID().uuidString)", defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let overrides = MachineDeviceOverridesSource(defaults: defaults, notificationCenter: NotificationCenter())
+        let app = try await coldStart(overrides: overrides)
+        await list([Self.other], from: Self.fast, app)
+        XCTAssertEqual(app.workspace.selectedThreadID, "thr-1")
+        XCTAssertNil(app.client.lock.withLock { app.client.socketIDByEnv[Self.slow] })
+        defaults.set([Self.slow], forKey: overrides.disabledKey)
+        app.client.applyMachineDeviceOverrides()
+        await app.workspace.refresh()
+        XCTAssertNil(app.workspace.selectedThreadID)
+    }
+
+    /// The slow hub's list arrives while a snapshot is put together, after the computers were read.
+    func testAListThatArrivesDuringASnapshotLosesNoComputer() async throws {
+        let app = try await coldStart(), client = app.client
+        await list([Self.other], from: Self.fast, app)
+        client.lock.withLock {
+            client.cachedOfflineShellSummary = nil
+            client.connectionStatusByEnv[Self.slow] = .offline
+        }
+        let arrived = Build24Box(false)
+        app.bridge.onShellSummary = {
+            arrived.value = true
+            client.frames.catalog.updateFleetSummary(from: [
+                "seq": 1, "homeNodeId": Self.slow, "machines": [["machine": ["nodeId": Self.peer, "name": Self.peer], "state": "online", "enabled": true]],
+            ], transportEnvironmentID: Self.slow)
+        }
+        let snapshot = client.buildWorkspaceSnapshot()
+        XCTAssertTrue(arrived.value)
+        XCTAssertFalse(snapshot.machines.contains { $0.id == Self.peer }, "it was read before")
+        XCTAssertEqual(snapshot.awaitedMachineIDs, [Self.peer])
+        XCTAssertTrue(client.buildWorkspaceSnapshot().machines.contains { $0.id == Self.peer }, "the next one lists it")
     }
 
     // MARK: The settled part of a bot chat

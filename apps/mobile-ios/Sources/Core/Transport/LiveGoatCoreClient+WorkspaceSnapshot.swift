@@ -139,6 +139,8 @@ extension LiveGoatCoreClient {
             return (records, connected, activeMachineID, machineOrder, cachedBotsRawJSONByEnv, remoteBots, offline)
         }
 
+        // Read before the computers. A list that arrives in between then leaves a computer in both, and never in neither.
+        let awaited = awaitedMachineIDs()
         let rawFleetPeers = frames.catalog.liveFleetPeers(connectedTransports: connectedEnvs)
         let anyFleetOffline = rawFleetPeers.contains { !$0.isHidden && !(connectedEnvs.contains($0.transportEnvironmentID) && $0.isEnabled && $0.isOnline) }
         let cachedCountsByMachine = resolveOfflineShellCounts(anyOffline: anyPairedOffline || anyFleetOffline, allowSyncFFI: allowSyncShellSummaryFFI, prefetched: prefetchedOfflineShellSummary)
@@ -217,7 +219,7 @@ extension LiveGoatCoreClient {
             accountInitials: "G2", activeMachine: activeMachine, machines: machines, bots: bots, threads: threads, inboxItems: inbox,
             librarySections: LiveGoatCoreClientProjections.defaultLibrarySections(threadCount: threads.count, machineCount: machines.count),
             isBotsSyncing: bots.isEmpty && anyOnlineBotsPending,
-            awaitedMachineIDs: awaitedMachineIDs().subtracting(machines.map(\.id))
+            awaitedMachineIDs: awaited.subtracting(machines.map(\.id))
         )
         if !connectedEnvs.isEmpty && (!liveThreads.isEmpty || !bots.isEmpty) {
             scheduleHotShellPersist(from: snapshot, connectedEnvs: connectedEnvs, rawBotsByEnv: rawBotsByEnv)

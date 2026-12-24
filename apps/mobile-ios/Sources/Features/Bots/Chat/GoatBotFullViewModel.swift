@@ -478,6 +478,7 @@ public final class GoatBotFullViewModel {
         proposalsInFlight = []
         settledProposalStatusByID = [:]
         deferredProposalIDs = []
+        openedDetailIDs = []
         proposalErrors = [:]
         activityPlacement = .empty
         parity.resetForChatSwitch()
