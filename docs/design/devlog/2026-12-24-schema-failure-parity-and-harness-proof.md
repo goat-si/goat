@@ -193,3 +193,24 @@ restart note there (`restart_note::cut_off_summary`), and `settle.rs` is the sam
 Checks: `cargo test` for each changed crate, `cargo clippy --all-targets -- -D warnings` for the same, `cargo fmt --check`,
 `pnpm check:ratchets`, `pnpm check:parity`, `node scripts/check-discipline.ts`, `scripts/check-layers.py`, and contract code generation.
 
+## Verification
+
+Final code revision `9e97068aaf`, with `goat2` at `2dabcb1fe3` merged in. Built one job at a time on a 16 GB Linux host. A later commit changes two
+retry tests to move the paused clock directly, where they slept on it. The `goat2-engine-api` library tests were run again with that change (194 passed).
+Clippy was not.
+
+| Check | Result |
+|---|---|
+| `cargo test` for the ten changed crates' libraries (contracts, engine-api, engine-opencode, engine-sdk, host-kit, host-ports, host-engines, host-mcp, host-mcp-dispatch, host) and the integration tests `c521_decision_bounds`, `decision_tool_call`, `decision_approval_options`, `generated`, `core_behaviour`, `text_generation`, `pi_extension_titles_beta` | 18 suites, 4,295 passed, 0 failed, 3 ignored |
+| `pnpm check:ratchets` | pass, no limit changed. `host-core-src-lines` 87,235 of 88,000, net -4 lines against `goat2` |
+| `pnpm check:parity`, `node scripts/check-discipline.ts`, contracts typecheck, `cargo fmt --check` | pass |
+| `cargo clippy --all-targets -- -D warnings` for the nine of those crates below `goat2-host`, and `goat2-host-core` | pass |
+
+Red before the change was recorded for the OpenCode, Pi, redactor, titles and one-shot tests. The ledger, host-kit and host wiring tests were written with their
+code, so they have no red run.
+
+- NOT RUN: `scripts/disk-preflight.sh` stops here because kache is missing. The owner approved scoped builds, and more than 120 GB stayed free.
+- NOT RUN: `cargo test --workspace`, `goat2-host` integration tests other than `core_behaviour`, and clippy for `goat2-host` itself.
+- NOT RUN: live OpenCode, Pi or Claude traffic. The wire shapes come from the published packages.
+- NOT RUN: macOS and Windows. The packaged app and the web, desktop and native clients were not started. No client code changed.
+- NOT RUN: Fast CI. This host cannot push (HTTP 403), so the branch is delivered as a bundle.

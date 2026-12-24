@@ -59,7 +59,7 @@ async fn a_generation_that_keeps_failing_runs_four_times() {
     let result: Result<(), _> = retry_schema_failures(Duration::from_secs(10), |left| {
         seen.borrow_mut().push(left);
         async {
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            tokio::time::advance(Duration::from_secs(1)).await;
             Err(failure())
         }
     })
@@ -76,7 +76,7 @@ async fn the_deadline_ends_the_retries_and_no_attempt_gets_zero_time() {
         assert!(!left.is_zero());
         *seen.borrow_mut() += 1;
         async {
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            tokio::time::advance(Duration::from_secs(2)).await;
             Err(failure())
         }
     })
