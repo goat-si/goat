@@ -107,7 +107,7 @@ struct SettingsMemoryConfigureTab: View {
             }
             readOnlyRow(symbol: "house", label: GoatL10n.sourceText("Home leader"), value: leader)
             readOnlyRow(symbol: "clock", label: GoatL10n.sourceText("Last run"), value: SettingsMemoryV2Helpers.formatDateLabel(snapshot.dreamLastRunAt))
-            statRow(label: GoatL10n.sourceText("Pending sessions"), value: GoatL10n.sourceText("\(snapshot.dreamPendingSessions) sessions pending"))
+            statRow(label: GoatL10n.sourceText("Pending sessions"), value: GoatL10n.sourceText("\(snapshot.dreamPendingSessions.formatted()) sessions pending"))
 
             if let stage = model.dreamStage {
                 VStack(alignment: .leading, spacing: 8) {
@@ -210,7 +210,7 @@ struct SettingsMemoryConfigureTab: View {
                 }
             }
             .listRowBackground(palette.groupedCard.color)
-            statRow(label: GoatL10n.sourceText("Indexed sections"), value: GoatL10n.sourceText("\(snapshot.semantic.indexedSections) indexed sections"))
+            statRow(label: GoatL10n.sourceText("Indexed sections"), value: GoatL10n.sourceText("\(snapshot.semantic.indexedSections.formatted()) indexed sections"))
 
             if model.actions.onSemanticAction != nil,
                snapshot.semantic.state == .notDownloaded || snapshot.semantic.state == .error {

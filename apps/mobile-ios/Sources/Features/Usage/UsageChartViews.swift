@@ -320,7 +320,7 @@ struct UsageHeatmapGrid: View {
                         .fill(palette.foreground.color.opacity(gradeOpacity[grade]))
                         .frame(width: 11, height: 11)
                 }
-                Text(GoatL10n.sourceText("More"))
+                Text(GoatL10n.string(forKey: "usage_heatmap_more", defaultValue: "More"))
                     .goatFont(.badge)
                     .foregroundStyle(palette.foregroundMuted.color)
             }

@@ -43,7 +43,7 @@ final class Build30KoreanTextTests: XCTestCase {
         inLanguage("ko") {
             XCTAssertEqual(SettingsMemoryRouteViewModel.Tab.allCases.map(\.title), ["개요", "기록", "구성"])
             XCTAssertEqual(SettingsMemoryV2Helpers.retentionOptions.map(\.label), ["안 함", "30일", "90일"])
-            XCTAssertEqual(SettingsMemoryV2Helpers.formatDateLabel(nil), "안 함")
+            XCTAssertEqual(SettingsMemoryV2Helpers.formatDateLabel(nil), "없음")
         }
         inLanguage("de") { XCTAssertEqual(SettingsMemoryV2Helpers.retentionLabel(for: "30d"), "30 Tage") }
         XCTAssertEqual(SettingsMemoryV2Helpers.retentionLabel(for: "30d"), "30 days")
@@ -100,6 +100,27 @@ final class Build30KoreanTextTests: XCTestCase {
         XCTAssertEqual(ThreadHeaderLogic.boardMenuSubtitle(needsYou: 2, active: 0, locale: Locale(identifier: "fr")), "2 vous attendent")
     }
 
+    /// Found on an iPhone with Build 29: the composer of an open thread said "Ask anything".
+    func testTheComposerOfAThreadReadsEveryLanguage() {
+        func placeholder(_ language: String) -> String {
+            inLanguage(language) { ComposerPlaceholder.resolve(pendingApprovalSupportsFeedback: nil) }
+        }
+        XCTAssertEqual(placeholder("ko"), "무엇이든 물어보세요")
+        XCTAssertEqual(placeholder("en"), "Ask anything")
+        XCTAssertEqual(Set(GoatSupportedLocale.allCases.map { placeholder($0.rawValue) }).count, 9)
+        inLanguage("ko") {
+            XCTAssertEqual(ComposerPlaceholder.resolve(pendingApprovalSupportsFeedback: true), "피드백과 함께 거절")
+            XCTAssertEqual(ComposerPlaceholder.resolve(pendingApprovalSupportsFeedback: false), "메시지와 함께 거절")
+            XCTAssertEqual(ComposerAttachmentMenuModel.persistenceSubtitle, "이 스레드에서 긴 작업을 계속 이어서 합니다. 시간과 토큰을 더 사용할 수 있습니다.")
+        }
+    }
+
+    @MainActor
+    func testAnEmptyThreadReadsKorean() {
+        XCTAssertEqual(inLanguage("ko") { ThreadFeedPlaceholderView.empty.title }, "아직 대화가 없습니다")
+        XCTAssertEqual(ThreadFeedPlaceholderView.empty.title, "No conversation yet")
+    }
+
     // MARK: - Scheduled tasks and usage
 
     func testRoutineTimesReadKorean() {
@@ -123,14 +144,39 @@ final class Build30KoreanTextTests: XCTestCase {
         XCTAssertEqual(UsageResetCreditChoice.banked(count: 1, expiresIn: nil).summary, "1 reset credit banked")
     }
 
-    /// A stored constant would keep the language the app had when it was first read.
+    /// Words that need another translation than the same English elsewhere.
+    func testSameEnglishWithAnotherMeaningHasItsOwnText() {
+        func text(_ key: String, _ language: String) -> String {
+            GoatL10n.string(forKey: key, defaultValue: "", locale: Locale(identifier: language))
+        }
+        XCTAssertEqual(text("usage_cost_input", "fr"), "Entrée", "Not the answer a thread waits for")
+        XCTAssertEqual(text("usage_limits_source", "de"), "Quelle", "Not source code")
+        XCTAssertEqual(text("usage_heatmap_more", "ko"), "많음", "Not the More menu")
+        XCTAssertEqual(text("account_relay_active", "ko"), "연결됨")
+        XCTAssertEqual(text("account_deletion_step_pending", "ko"), "대기 중")
+    }
+
+    /// A stored constant would keep the language the app had when it was first read. Follows a constant over its lines.
     func testNoStoredConstantHoldsATranslation() throws {
         let files = try XCTUnwrap(FileManager.default.enumerator(at: Self.root.appendingPathComponent("Sources"), includingPropertiesForKeys: nil))
         for case let file as URL in files where file.pathExtension == "swift" {
-            for line in try String(contentsOf: file, encoding: .utf8).split(separator: "\n") where line.contains("sourceText(") {
-                let isStored = line.contains("static let ") || line.hasPrefix("let ") || line.hasPrefix("public let ")
-                XCTAssertFalse(isStored, "\(file.lastPathComponent): \(line)")
+            for constant in Self.storedConstants(in: try String(contentsOf: file, encoding: .utf8)) {
+                XCTAssertFalse(constant.contains("sourceText("), "\(file.lastPathComponent): \(constant.prefix(160))")
             }
         }
+        XCTAssertEqual(Self.storedConstants(in: "    static let a = Alert(\n        title: b\n    )\n    let c = 1\n"), ["    static let a = Alert(\n        title: b\n    )"])
+    }
+
+    private static func storedConstants(in code: String) -> [String] {
+        var found: [String] = [], current: [Substring] = [], depth = 0
+        for line in code.split(separator: "\n", omittingEmptySubsequences: false) {
+            if current.isEmpty {
+                guard line.contains("static let ") || line.hasPrefix("let ") || line.hasPrefix("public let ") else { continue }
+            }
+            current.append(line)
+            depth += line.reduce(0) { $0 + ("([{".contains($1) ? 1 : ")]}".contains($1) ? -1 : 0) }
+            if depth <= 0 { found.append(current.joined(separator: "\n")); current = []; depth = 0 }
+        }
+        return found
     }
 }

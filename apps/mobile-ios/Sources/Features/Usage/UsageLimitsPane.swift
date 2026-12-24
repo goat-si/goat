@@ -409,7 +409,7 @@ struct UsageAccountDetail: View {
                     }
                 }
             } header: {
-                Text(account.signedInLabels.isEmpty ? GoatL10n.sourceText("Source") : GoatL10n.sourceText("Signed in"))
+                Text(account.signedInLabels.isEmpty ? GoatL10n.string(forKey: "usage_limits_source", defaultValue: "Source") : GoatL10n.sourceText("Signed in"))
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(palette.foregroundMuted.color)
                     .textCase(nil)

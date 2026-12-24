@@ -99,7 +99,7 @@ public enum SettingsMemoryV2Helpers {
 
     /// MemoryV2Screen.tsx:279-289
     public static func formatDateLabel(_ value: String?, neverLabel: String? = nil, locale: Locale = .current) -> String {
-        guard let value, !value.isEmpty else { return neverLabel ?? GoatL10n.sourceText("Never") }
+        guard let value, !value.isEmpty else { return neverLabel ?? GoatL10n.string(forKey: "settings_memory_date_never", defaultValue: "Never") }
         guard let parsed = parseISO8601Date(value) else { return value }
         let formatter = DateFormatter()
         formatter.locale = locale

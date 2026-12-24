@@ -58,10 +58,12 @@ public struct ThreadChromeAlert: Identifiable, Sendable, Equatable {
     }
 
     /// RN `ThreadGitControls.tsx:273-276`.
-    public static let chooseFeatureBranch = ThreadChromeAlert(
-        title: GoatL10n.sourceText("Choose a feature branch"),
-        message: GoatL10n.sourceText("Switch branches before publishing changes from this draft.")
-    )
+    public static var chooseFeatureBranch: ThreadChromeAlert {
+        ThreadChromeAlert(
+            title: GoatL10n.sourceText("Choose a feature branch"),
+            message: GoatL10n.sourceText("Switch branches before publishing changes from this draft.")
+        )
+    }
 
     /// RN `ThreadGitControls.tsx:242-245`.
     public static func noOpenChangeRequest(_ terms: ChangeRequestTerminology) -> ThreadChromeAlert {

@@ -171135,7 +171135,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mit %1$@ verbinden, um den Speicher zu durchsuchen"
+            "value" : "Mit %1$@ verbinden, um das Gedächtnis zu durchsuchen"
           }
         },
         "en" : {
@@ -171195,7 +171195,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Speicherdateien in ~/.goat2/memory sind verfügbar, sobald dieser Computer wieder verbunden ist."
+            "value" : "Gedächtnisdateien in ~/.goat2/memory sind verfügbar, sobald dieser Computer wieder verbunden ist."
           }
         },
         "en" : {
@@ -171255,7 +171255,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Speicher wird geladen..."
+            "value" : "Gedächtnis wird geladen..."
           }
         },
         "en" : {
@@ -171315,7 +171315,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Der Speicher wird auf %1$@ verwaltet"
+            "value" : "Das Gedächtnis wird auf %1$@ verwaltet"
           }
         },
         "en" : {
@@ -171375,7 +171375,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Auf diesem Host ist das Durchsuchen des Speichers aus der Ferne nicht aktiviert. Wechsle zu „Dateien“, um Arbeitsbereichsordner anzusehen."
+            "value" : "Auf diesem Host ist das Durchsuchen des Gedächtnisses aus der Ferne nicht aktiviert. Wechsle zu „Dateien“, um Arbeitsbereichsordner anzusehen."
           }
         },
         "en" : {
@@ -171495,7 +171495,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Speicher erneut laden"
+            "value" : "Gedächtnis erneut laden"
           }
         },
         "en" : {
@@ -171555,7 +171555,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Speicher konnte nicht geladen werden"
+            "value" : "Gedächtnis konnte nicht geladen werden"
           }
         },
         "en" : {
@@ -171615,7 +171615,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Gesamter Speicher · %1$@"
+            "value" : "Gesamtes Gedächtnis · %1$@"
           }
         },
         "en" : {
@@ -171675,7 +171675,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Zurück zu allen Speicherordnern"
+            "value" : "Zurück zu allen Gedächtnisordnern"
           }
         },
         "en" : {
@@ -171735,7 +171735,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Keine passenden Speicherdateien"
+            "value" : "Keine passenden Gedächtnisdateien"
           }
         },
         "en" : {
@@ -171795,7 +171795,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Keine Speichereinträge entsprechen „%1$@“."
+            "value" : "Keine Gedächtniseinträge entsprechen „%1$@“."
           }
         },
         "en" : {
@@ -171915,7 +171915,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Noch keine Speicherdateien"
+            "value" : "Noch keine Gedächtnisdateien"
           }
         },
         "en" : {
@@ -171945,7 +171945,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "아직 메모리 파일이 없습니다"
+            "value" : "아직 메모리 파일이 없어요"
           }
         },
         "pt-BR" : {
@@ -172035,7 +172035,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Speicher"
+            "value" : "Gedächtnis"
           }
         },
         "en" : {
@@ -172095,7 +172095,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Zurück zur Speicherliste"
+            "value" : "Zurück zur Gedächtnisliste"
           }
         },
         "en" : {
@@ -172155,7 +172155,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Speicherdatei erneut öffnen"
+            "value" : "Gedächtnisdatei erneut öffnen"
           }
         },
         "en" : {
@@ -173163,7 +173163,7 @@
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "正在加载产物..."
+            "value" : "正在加载工件..."
           }
         }
       }
@@ -174735,7 +174735,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Der Speicher liegt auf deinem Computer"
+            "value" : "Das Gedächtnis liegt auf deinem Computer"
           }
         },
         "en" : {
@@ -174795,7 +174795,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Kopple einen Computer, um Arbeitsbereichsordner und Speicher anzusehen."
+            "value" : "Kopple einen Computer, um Arbeitsbereichsordner und Gedächtnis anzusehen."
           }
         },
         "en" : {
@@ -174903,7 +174903,7 @@
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "产物保存在你的电脑上"
+            "value" : "工件保存在你的电脑上"
           }
         }
       }
@@ -174975,7 +174975,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Speicherdateien konnten nicht geladen werden."
+            "value" : "Gedächtnisdateien konnten nicht geladen werden."
           }
         },
         "en" : {
@@ -175035,7 +175035,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Speicherdatei konnte nicht geöffnet werden."
+            "value" : "Gedächtnisdatei konnte nicht geöffnet werden."
           }
         },
         "en" : {
@@ -175095,7 +175095,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "1 Speicherdatei"
+            "value" : "1 Gedächtnisdatei"
           }
         },
         "en" : {
@@ -175155,7 +175155,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@ Speicherdateien"
+            "value" : "%1$@ Gedächtnisdateien"
           }
         },
         "en" : {
@@ -175515,7 +175515,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Host-Speicher konnte nicht geladen werden."
+            "value" : "Host-Gedächtnis konnte nicht geladen werden."
           }
         },
         "en" : {
@@ -175575,7 +175575,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Über diese Verbindung können keine Speicherdateien des Hosts gelesen werden."
+            "value" : "Über diese Verbindung können keine Gedächtnisdateien des Hosts gelesen werden."
           }
         },
         "en" : {
@@ -175635,7 +175635,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Speicherdatei konnte nicht gelesen werden."
+            "value" : "Gedächtnisdatei konnte nicht gelesen werden."
           }
         },
         "en" : {
@@ -175695,7 +175695,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Speicherdatei wurde nicht gefunden."
+            "value" : "Gedächtnisdatei wurde nicht gefunden."
           }
         },
         "en" : {
@@ -175755,7 +175755,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Speicherdateien filtern"
+            "value" : "Gedächtnisdateien filtern"
           }
         },
         "en" : {
@@ -175863,7 +175863,7 @@
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "按标题筛选产物"
+            "value" : "按标题筛选工件"
           }
         }
       }
@@ -175935,7 +175935,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Speicher durchsuchen"
+            "value" : "Gedächtnis durchsuchen"
           }
         },
         "en" : {
@@ -175977,7 +175977,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Поиск в памяти"
+            "value" : "Поиск по памяти"
           }
         },
         "zh" : {
@@ -176043,7 +176043,7 @@
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "搜索产物"
+            "value" : "搜索工件"
           }
         }
       }
@@ -176205,7 +176205,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "보관함 필터"
+            "value" : "라이브러리 필터"
           }
         },
         "pt-BR" : {
@@ -176265,7 +176265,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "보관함 컴퓨터, %1$@. 변경하려면 두 번 탭하세요."
+            "value" : "라이브러리 컴퓨터, %1$@. 변경하려면 두 번 탭하세요."
           }
         },
         "pt-BR" : {
@@ -176475,7 +176475,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Diese Speicherdatei ist leer."
+            "value" : "Diese Gedächtnisdatei ist leer."
           }
         },
         "en" : {
@@ -177495,7 +177495,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Bot-Speicher zurücksetzen"
+            "value" : "Bot-Gedächtnis zurücksetzen"
           }
         },
         "en" : {
@@ -177507,7 +177507,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Restablecer la memoria del bot"
+            "value" : "Restablecer memoria del bot"
           }
         },
         "fr" : {
@@ -177519,7 +177519,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ボットのメモリをリセット"
+            "value" : "ボットメモリをリセット"
           }
         },
         "ko" : {
@@ -177531,7 +177531,7 @@
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Redefinir a memória do bot"
+            "value" : "Redefinir memória do bot"
           }
         },
         "ru" : {
@@ -177675,7 +177675,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Speicher wird durchsucht..."
+            "value" : "Gedächtnis wird durchsucht..."
           }
         },
         "en" : {
@@ -177705,7 +177705,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "메모리 검색 중..."
+            "value" : "메모리를 검색하는 중..."
           }
         },
         "pt-BR" : {
@@ -177735,7 +177735,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Der Speicher konnte nicht durchsucht werden. Bitte versuche es erneut."
+            "value" : "Gedächtnis konnte nicht durchsucht werden. Bitte versuche es erneut."
           }
         },
         "en" : {
@@ -177753,7 +177753,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Impossible de rechercher dans la mémoire. Réessayez."
+            "value" : "Impossible de rechercher dans la mémoire. Veuillez réessayer."
           }
         },
         "ja" : {
@@ -177765,7 +177765,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "메모리를 검색하지 못했습니다. 다시 시도해 주세요."
+            "value" : "메모리를 검색하지 못했어요. 다시 시도해 주세요."
           }
         },
         "pt-BR" : {
@@ -177777,13 +177777,13 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Не удалось выполнить поиск в памяти. Повторите попытку."
+            "value" : "Не удалось выполнить поиск в памяти. Пожалуйста, повторите попытку."
           }
         },
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法搜索记忆。请重试。"
+            "value" : "无法搜索记忆，请重试。"
           }
         }
       }
@@ -177915,7 +177915,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Erstelle USER.md oder beginne eine Unterhaltung, um den Speicher aufzubauen."
+            "value" : "Erstelle USER.md oder beginne eine Unterhaltung, um das Gedächtnis aufzubauen."
           }
         },
         "en" : {
@@ -178155,7 +178155,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ordner kannst du auf dem Desktop unter Einstellungen > Speicher hinzufügen oder entfernen."
+            "value" : "Ordner kannst du auf dem Desktop unter Einstellungen > Gedächtnis hinzufügen oder entfernen."
           }
         },
         "en" : {
@@ -178455,7 +178455,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Diese Datei aus dem Speicher entfernen?"
+            "value" : "Diese Datei aus dem Gedächtnis entfernen?"
           }
         },
         "en" : {
@@ -178467,13 +178467,13 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "¿Quitar este archivo de la memoria?"
+            "value" : "¿Eliminar este archivo de la memoria?"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Retirer ce fichier de la mémoire ?"
+            "value" : "Supprimer ce fichier de la mémoire ?"
           }
         },
         "ja" : {
@@ -178485,7 +178485,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "이 파일을 메모리에서 제거할까요?"
+            "value" : "이 파일을 메모리에서 삭제할까요?"
           }
         },
         "pt-BR" : {
@@ -178503,7 +178503,7 @@
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "从记忆中移除此文件？"
+            "value" : "要从记忆中移除此文件吗？"
           }
         }
       }
@@ -178755,7 +178755,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Die beim Sitzungsstart geladenen Speicher-Slots und ihre jeweiligen Zeichenbudgets."
+            "value" : "Genaue Gedächtnis-Slots, die beim Sitzungsstart geladen werden, und ihre jeweiligen Zeichenbudgets."
           }
         },
         "en" : {
@@ -178767,43 +178767,43 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Espacios de memoria que se cargan al iniciar la sesión y el límite de caracteres de cada uno."
+            "value" : "Espacios de memoria exactos que se cargan al iniciar la sesión y sus límites independientes de caracteres."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Emplacements de mémoire chargés au début de la session et budget de caractères de chacun."
+            "value" : "Emplacements mémoire exacts chargés au démarrage de la session et leurs budgets de caractères indépendants."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "セッション開始時に読み込まれるメモリスロットと、それぞれの文字数の上限です。"
+            "value" : "セッション開始時に読み込まれる正確なメモリスロットと、それぞれの独立した文字数上限です。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "세션을 시작할 때 불러오는 메모리 슬롯과 각 슬롯의 글자 수 한도입니다."
+            "value" : "세션 시작 시 로드되는 정확한 메모리 슬롯과 각각의 독립된 문자 수 제한이에요."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Espaços de memória carregados no início da sessão e o limite de caracteres de cada um."
+            "value" : "Slots exatos de memória carregados no início da sessão e seus limites independentes de caracteres."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Слоты памяти, загружаемые в начале сеанса, и лимит символов каждого из них."
+            "value" : "Точные слоты памяти, загружаемые при запуске сессии, и их независимые лимиты символов."
           }
         },
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "会话开始时加载的记忆槽位，以及各自独立的字符预算。"
+            "value" : "会话启动时加载的精确记忆槽位及其各自独立的字符预算。"
           }
         }
       }
@@ -178815,7 +178815,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Speicherdateien"
+            "value" : "Gedächtnisdateien"
           }
         },
         "en" : {
@@ -178875,7 +178875,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "GOAT-Speicher in Unterhaltungen verwenden"
+            "value" : "GOAT-Gedächtnis in Unterhaltungen verwenden"
           }
         },
         "en" : {
@@ -179613,13 +179613,13 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Lancer Dreaming"
+            "value" : "Lancer le rêve"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "今すぐDreaming"
+            "value" : "今すぐ Dreaming"
           }
         },
         "ko" : {
@@ -179637,7 +179637,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Запустить Dreaming"
+            "value" : "Запустить «сон»"
           }
         },
         "zh" : {
@@ -179775,7 +179775,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@ den Empfang bereinigter Speicherinhalte erlauben"
+            "value" : "%1$@ den Empfang bereinigter Gedächtnisinhalte erlauben"
           }
         },
         "en" : {
@@ -180495,7 +180495,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Gemeinsamen Kontospeicher ausschließen"
+            "value" : "Gemeinsames Kontogedächtnis ausschließen"
           }
         },
         "en" : {
@@ -180615,7 +180615,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Bot-Speicher zurücksetzen · %1$@"
+            "value" : "Bot-Gedächtnis zurücksetzen · %1$@"
           }
         },
         "en" : {
@@ -180915,7 +180915,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Speicher und Aufbewahrung"
+            "value" : "Gedächtnis & Aufbewahrung"
           }
         },
         "en" : {
@@ -180927,7 +180927,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Memoria y conservación"
+            "value" : "Memoria y retención"
           }
         },
         "fr" : {
@@ -180939,13 +180939,13 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "メモリと保存期間"
+            "value" : "メモリと保持期間"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "메모리 및 보관"
+            "value" : "메모리 및 보관 기간"
           }
         },
         "pt-BR" : {
@@ -180975,7 +180975,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Speichernutzung und wie lange Tagesnotizen auf diesem Gerät bleiben."
+            "value" : "Gedächtnisnutzung und wie lange tägliche Notizen auf diesem Gerät aufbewahrt werden."
           }
         },
         "en" : {
@@ -180987,7 +180987,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Uso de la memoria y tiempo que se conservan las notas diarias en este dispositivo."
+            "value" : "Uso de memoria y cuánto tiempo se conservan las notas diarias en este dispositivo."
           }
         },
         "fr" : {
@@ -180999,19 +180999,19 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "メモリの使用と、このデバイスでデイリーノートを保存する期間です。"
+            "value" : "このデバイスでのメモリ使用量とデイリーノートの保持期間です。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "메모리 사용 여부와 이 기기에 일일 노트를 보관하는 기간입니다."
+            "value" : "이 기기에서 메모리를 사용하는 방식과 일일 노트 보관 기간이에요."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Uso da memória e por quanto tempo as notas diárias ficam neste dispositivo."
+            "value" : "Uso de memória e por quanto tempo as notas diárias são mantidas neste dispositivo."
           }
         },
         "ru" : {
@@ -181023,7 +181023,7 @@
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "是否使用记忆，以及每日笔记在此设备上保留多久。"
+            "value" : "记忆占用情况以及每日笔记在此设备上的保留时长。"
           }
         }
       }
@@ -181053,13 +181053,13 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Consolidation (Dreaming)"
+            "value" : "Consolidation (rêve)"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "整理（Dreaming）"
+            "value" : "統合（Dreaming）"
           }
         },
         "ko" : {
@@ -181077,13 +181077,13 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Консолидация (Dreaming)"
+            "value" : "Консолидация («Сон»)"
           }
         },
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "整理 (Dreaming)"
+            "value" : "整合（梦境整理）"
           }
         }
       }
@@ -181215,7 +181215,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Dreaming kann bereinigte Speicherinhalte dieses Computers an die von dir erlaubten Anbieter senden. Schaltest du einen Anbieter aus, nutzen künftige Läufe ihn nicht mehr."
+            "value" : "Dreaming kann bereinigte Gedächtnisinhalte dieses Computers an die von dir erlaubten Anbieter senden. Schaltest du einen Anbieter aus, nutzen künftige Läufe ihn nicht mehr."
           }
         },
         "en" : {
@@ -181575,7 +181575,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Kopiert den gemeinsamen Speicher auf deine vertrauenswürdigen Geräte. Thread-Notizen bleiben auf dem jeweiligen Gerät."
+            "value" : "Kopiert geteiltes Gedächtnis auf deine vertrauenswürdigen Geräte. Thread-Notizen bleiben auf jedem Gerät."
           }
         },
         "en" : {
@@ -181587,43 +181587,43 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Copia la memoria compartida en tus dispositivos de confianza. Las notas de los hilos permanecen en cada dispositivo."
+            "value" : "Copia la memoria compartida a tus dispositivos de confianza. Las notas de los hilos permanecen en cada dispositivo."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Copie la mémoire partagée sur vos appareils de confiance. Les notes de thread restent sur chaque appareil."
+            "value" : "Copie la mémoire partagée vers vos appareils de confiance. Les notes de fil restent sur chaque appareil."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "共有メモリを信頼済みのデバイスにコピーします。スレッドのメモは各デバイスに残ります。"
+            "value" : "共有メモリを信頼済みデバイスにコピーします。スレッドノートは各デバイスに残ります。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "공유 메모리를 신뢰하는 기기에 복사합니다. 스레드 노트는 각 기기에 남습니다."
+            "value" : "공유 메모리를 신뢰하는 기기에 복사해요. 스레드 노트는 각 기기에만 남아요."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Copia a memória compartilhada para seus dispositivos confiáveis. As notas das threads ficam em cada dispositivo."
+            "value" : "Copia a memória compartilhada para seus dispositivos confiáveis. As notas das conversas ficam em cada dispositivo."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Копирует общую память на доверенные устройства. Заметки тредов остаются на каждом устройстве."
+            "value" : "Копирует общую память на ваши доверенные устройства. Заметки тредов остаются на каждом устройстве."
           }
         },
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "将共享记忆复制到你信任的设备。线程笔记保留在各自的设备上。"
+            "value" : "将共享记忆复制到受信任的设备。线程笔记保留在各自设备上。"
           }
         }
       }
@@ -181695,7 +181695,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Speichertrennung pro Bot"
+            "value" : "Gedächtnisisolierung pro Bot"
           }
         },
         "en" : {
@@ -181755,7 +181755,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Lege fest, ob jeder Bot den gemeinsamen Kontospeicher lesen und ergänzen darf."
+            "value" : "Lege fest, ob jeder Bot das gemeinsame Kontogedächtnis lesen und ergänzen darf."
           }
         },
         "en" : {
@@ -181875,7 +181875,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Von Speicherdateien, letzten Änderungen, Suchindex und Sync-Warteschlange belegter Platz."
+            "value" : "Speicherplatz für gespeicherte Gedächtnisdateien, letzte Änderungen, Suchindex und Synchronisierungswarteschlange."
           }
         },
         "en" : {
@@ -181887,43 +181887,43 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Espacio que ocupan los archivos de memoria, los cambios recientes, el índice de búsqueda y la cola de sincronización."
+            "value" : "Espacio usado por archivos de memoria guardados, cambios recientes, índice de búsqueda y cola de sincronización."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Espace utilisé par les fichiers de mémoire, les modifications récentes, l’index de recherche et la file de synchronisation."
+            "value" : "Espace utilisé par les fichiers de mémoire enregistrés, les modifications récentes, l'index de recherche et la file de synchronisation."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "保存済みのメモリファイル、最近の変更、検索の索引、同期キューが使っている容量です。"
+            "value" : "保存済みメモリファイル、最近の変更、検索インデックス、同期キューが使用する容量です。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "저장된 메모리 파일, 최근 변경 사항, 검색 색인, 동기화 대기열이 사용하는 공간입니다."
+            "value" : "저장된 메모리 파일, 최근 변경, 검색 색인, 동기화 대기열이 사용하는 공간이에요."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Espaço usado por arquivos de memória, alterações recentes, índice de busca e fila de sincronização."
+            "value" : "Espaço usado por arquivos de memória salvos, alterações recentes, índice de busca e fila de sincronização."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Место, занятое файлами памяти, недавними изменениями, поисковым индексом и очередью синхронизации."
+            "value" : "Место, занимаемое сохранёнными файлами памяти, недавними изменениями, поисковым индексом и очередью синхронизации."
           }
         },
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已保存的记忆文件、最近更改、搜索索引和同步队列占用的空间。"
+            "value" : "已保存记忆文件、近期变更、搜索索引和同步队列占用的空间。"
           }
         }
       }
@@ -182415,7 +182415,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Speicher wird von %1$@ geladen…"
+            "value" : "Gedächtnis wird von %1$@ geladen…"
           }
         },
         "en" : {
@@ -182475,7 +182475,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Speicher · %1$@"
+            "value" : "Gedächtnis · %1$@"
           }
         },
         "en" : {
@@ -182535,7 +182535,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Speicher ist nicht verfügbar"
+            "value" : "Gedächtnis ist nicht verfügbar"
           }
         },
         "en" : {
@@ -182565,13 +182565,13 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "메모리를 사용할 수 없습니다"
+            "value" : "메모리를 사용할 수 없음"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "A memória não está disponível"
+            "value" : "A memória está indisponível"
           }
         },
         "ru" : {
@@ -182955,7 +182955,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Dieser Speicherlink ist ungültig. Öffne „Speicher“ in den Einstellungen."
+            "value" : "Dieser Gedächtnis-Link ist ungültig. Öffne Gedächtnis über die Einstellungen."
           }
         },
         "en" : {
@@ -182973,7 +182973,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ce lien de mémoire n’est pas valide. Ouvrez Mémoire depuis les Réglages."
+            "value" : "Ce lien de mémoire n'est pas valide. Ouvrez Mémoire depuis les Paramètres."
           }
         },
         "ja" : {
@@ -182985,19 +182985,19 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "이 메모리 링크가 잘못되었습니다. 설정에서 메모리를 여세요."
+            "value" : "이 메모리 링크가 올바르지 않아요. 설정에서 메모리를 여세요."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Este link de memória é inválido. Abra Memória em Ajustes."
+            "value" : "Este link de memória é inválido. Abra Memória em Configurações."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ссылка на память недействительна. Откройте «Память» в настройках."
+            "value" : "Эта ссылка на память недействительна. Откройте «Память» из настроек."
           }
         },
         "zh" : {
@@ -183015,7 +183015,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Diese Verbindung darf den Speicher nicht verwalten."
+            "value" : "Diese Verbindung darf das Gedächtnis nicht verwalten."
           }
         },
         "en" : {
@@ -183075,7 +183075,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Speicher von %1$@ zurücksetzen?"
+            "value" : "Gedächtnis von %1$@ zurücksetzen?"
           }
         },
         "en" : {
@@ -183135,7 +183135,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Löscht MEMORY.md von %1$@, botbezogene episodische und semantische Einträge, Suchindexeinträge und aktuell eingefügten Speicher.\n\nErhalten bleiben Bot-Konfiguration, Anweisungen, Routinen, gemeinsamer globaler Speicher, der Speicher anderer Bots und dein Chatverlauf."
+            "value" : "Löscht MEMORY.md von %1$@, botbezogene episodische und semantische Einträge, Suchindexeinträge und aktuell eingefügtes Gedächtnis.\n\nErhalten bleiben Bot-Konfiguration, Anweisungen, Routinen, gemeinsames globales Gedächtnis, das Gedächtnis anderer Bots und dein Chatverlauf."
           }
         },
         "en" : {
@@ -183195,7 +183195,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Wähle die Umgebung, deren Speicher du verwalten möchtest."
+            "value" : "Wähle die Umgebung, deren Gedächtnis du verwalten möchtest."
           }
         },
         "en" : {
@@ -183213,13 +183213,13 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Choisissez l’environnement dont vous voulez gérer la mémoire."
+            "value" : "Choisissez l'environnement dont vous souhaitez gérer la mémoire."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "メモリを管理する環境を選んでください。"
+            "value" : "メモリを管理する環境を選択してください。"
           }
         },
         "ko" : {
@@ -183231,7 +183231,7 @@
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Escolha o ambiente cuja memória você quer gerenciar."
+            "value" : "Escolha o ambiente cuja memória você deseja gerenciar."
           }
         },
         "ru" : {
@@ -183255,7 +183255,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Fehlt eine Umgebung? Verbinde sie oder aktualisiere ihren Server, um den Speicher zu nutzen."
+            "value" : "Fehlt eine Umgebung? Verbinde sie oder aktualisiere ihren Server, um das Gedächtnis zu nutzen."
           }
         },
         "en" : {
@@ -183315,7 +183315,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Verbinde diese Umgebung erneut, um ihren Speicher zu verwalten."
+            "value" : "Verbinde diese Umgebung erneut, um ihr Gedächtnis zu verwalten."
           }
         },
         "en" : {
@@ -183339,7 +183339,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "メモリを管理するには、この環境に再接続してください。"
+            "value" : "メモリを管理するにはこの環境に再接続してください。"
           }
         },
         "ko" : {
@@ -183357,13 +183357,13 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Подключите эту среду снова, чтобы управлять её памятью."
+            "value" : "Переподключите эту среду, чтобы управлять её памятью."
           }
         },
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "重新连接此环境以管理其记忆。"
+            "value" : "请重新连接此环境以管理其记忆。"
           }
         }
       }
@@ -183375,7 +183375,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Aktualisiere den Server dieser Umgebung und verbinde dich erneut, um den Speicher zu nutzen."
+            "value" : "Aktualisiere den Server dieser Umgebung und verbinde dich erneut, um das Gedächtnis zu nutzen."
           }
         },
         "en" : {
@@ -183435,7 +183435,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Speicher konnte nicht von %1$@ geladen werden"
+            "value" : "Gedächtnis konnte nicht von %1$@ geladen werden"
           }
         },
         "en" : {
@@ -183555,7 +183555,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Dieses Gerät hat keinen Speicherstand bereitgestellt."
+            "value" : "Dieses Gerät hat keinen Gedächtnis-Snapshot bereitgestellt."
           }
         },
         "en" : {
@@ -183567,37 +183567,37 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Este dispositivo no proporcionó una instantánea de la memoria."
+            "value" : "Este dispositivo no proporcionó una instantánea de memoria."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cet appareil n’a pas fourni d’instantané de la mémoire."
+            "value" : "Cet appareil n'a pas fourni d'instantané de mémoire."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このデバイスからメモリの情報を取得できませんでした。"
+            "value" : "このデバイスはメモリスナップショットを提供しませんでした。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "이 기기가 메모리 정보를 제공하지 않았습니다."
+            "value" : "이 기기에서 메모리 스냅샷을 제공하지 않았어요."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Este dispositivo não forneceu um instantâneo da memória."
+            "value" : "Este dispositivo não forneceu um instantâneo de memória."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Это устройство не передало снимок памяти."
+            "value" : "Это устройство не предоставило снимок памяти."
           }
         },
         "zh" : {
@@ -183795,7 +183795,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Diese Speicherdatei dauerhaft vergessen?"
+            "value" : "Diese Gedächtnisdatei endgültig vergessen?"
           }
         },
         "en" : {
@@ -183807,7 +183807,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "¿Olvidar para siempre este archivo de memoria?"
+            "value" : "¿Olvidar definitivamente este archivo de memoria?"
           }
         },
         "fr" : {
@@ -183825,19 +183825,19 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "이 메모리 파일을 영구적으로 삭제할까요?"
+            "value" : "이 메모리 파일을 영구적으로 잊을까요?"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Esquecer permanentemente este arquivo de memória?"
+            "value" : "Esquecer este arquivo de memória permanentemente?"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Навсегда забыть этот файл памяти?"
+            "value" : "Забыть этот файл памяти навсегда?"
           }
         },
         "zh" : {
@@ -183975,7 +183975,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "In deinem Speicherverzeichnis wurde ein .git-Ordner gefunden. Der Git-Verlauf kann entfernten Text enthalten, bis er separat bereinigt wird."
+            "value" : "In deinem Gedächtnisverzeichnis wurde ein .git-Ordner gefunden. Der Git-Verlauf kann entfernten Text enthalten, bis er separat bereinigt wird."
           }
         },
         "en" : {
@@ -184035,7 +184035,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Dauerhaftes Vergessen funktioniert immer, auch wenn der Speicherplatz voll ist."
+            "value" : "Endgültiges Vergessen funktioniert immer, auch wenn der Gedächtnisspeicher voll ist."
           }
         },
         "en" : {
@@ -184047,7 +184047,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Olvidar para siempre funciona aunque el almacenamiento de memoria esté lleno."
+            "value" : "Olvidar definitivamente siempre funciona, incluso cuando el almacenamiento de memoria está lleno."
           }
         },
         "fr" : {
@@ -184059,31 +184059,31 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "メモリの保存容量がいっぱいでも、完全に忘れる操作はいつでも使えます。"
+            "value" : "メモリのストレージがいっぱいでも、完全に忘れる操作は常に実行できます。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "메모리 저장 공간이 가득 차도 영구 삭제는 항상 할 수 있습니다."
+            "value" : "메모리 저장 공간이 가득 차 있어도 영구 잊기는 항상 동작해요."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Esquecer permanentemente sempre funciona, mesmo com o armazenamento da memória cheio."
+            "value" : "Esquecer permanentemente sempre funciona, mesmo com o armazenamento de memória cheio."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Забыть навсегда можно всегда, даже если хранилище памяти заполнено."
+            "value" : "Навсегда забыть можно всегда, даже если хранилище памяти заполнено."
           }
         },
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "即使记忆存储已满，永久遗忘也始终可用。"
+            "value" : "即使记忆存储已满，也始终可以永久遗忘。"
           }
         }
       }
@@ -184095,7 +184095,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Speichertext nach einer Minute ausgeblendet."
+            "value" : "Gedächtnistext nach einer Minute ausgeblendet."
           }
         },
         "en" : {
@@ -184155,7 +184155,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Speicherdetails sind gerade nicht verfügbar. Angezeigte Details wurden gelöscht."
+            "value" : "Gedächtnisdetails sind gerade nicht verfügbar. Angezeigte Details wurden gelöscht."
           }
         },
         "en" : {
@@ -184515,7 +184515,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Speicheraktualisierung fehlgeschlagen. Die Anfrage wurde abgelehnt."
+            "value" : "Gedächtnisaktualisierung fehlgeschlagen. Die Anfrage wurde abgelehnt."
           }
         },
         "en" : {
@@ -184713,7 +184713,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Modifier le souvenir"
+            "value" : "Modifier la mémoire"
           }
         },
         "ja" : {
@@ -184737,7 +184737,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Изменить запись"
+            "value" : "Редактировать память"
           }
         },
         "zh" : {
@@ -187155,7 +187155,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Der gemeinsame Kontospeicher ist für diesen Bot ausgeschlossen."
+            "value" : "Das gemeinsame Kontogedächtnis ist für diesen Bot ausgeschlossen."
           }
         },
         "en" : {
@@ -187455,7 +187455,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Der gemeinsame Kontospeicher ist für diesen Bot ausgeschlossen."
+            "value" : "Das gemeinsame Kontogedächtnis ist für diesen Bot ausgeschlossen."
           }
         },
         "en" : {
@@ -187635,7 +187635,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Speicher komprimiert, %1$@ freigegeben"
+            "value" : "Gedächtnis komprimiert, %1$@ freigegeben"
           }
         },
         "en" : {
@@ -187695,7 +187695,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Speicher ist bereits komprimiert"
+            "value" : "Gedächtnis ist bereits komprimiert"
           }
         },
         "en" : {
@@ -188715,7 +188715,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Speicher konnte nicht komprimiert werden."
+            "value" : "Gedächtnis konnte nicht komprimiert werden."
           }
         },
         "en" : {
@@ -189315,7 +189315,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Speicherwiederherstellung unterbrochen"
+            "value" : "Gedächtniswiederherstellung unterbrochen"
           }
         },
         "en" : {
@@ -189435,7 +189435,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Hinweis zur Speicherwiederherstellung nicht verfügbar"
+            "value" : "Hinweis zur Gedächtniswiederherstellung nicht verfügbar"
           }
         },
         "en" : {
@@ -189555,7 +189555,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Die Datei konnte nicht wiederhergestellt werden. Öffne die Speichereinstellungen und versuche es erneut."
+            "value" : "Die Datei konnte nicht wiederhergestellt werden. Öffne die Gedächtniseinstellungen und versuche es erneut."
           }
         },
         "en" : {
@@ -189855,7 +189855,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Der Speicherzugriff endete, bevor der Host geantwortet hat."
+            "value" : "Der Gedächtniszugriff endete, bevor der Host geantwortet hat."
           }
         },
         "en" : {
@@ -189975,7 +189975,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Verbinde diese Umgebung erneut, um Speichereinstellungen zu ändern."
+            "value" : "Verbinde diese Umgebung erneut, um Gedächtniseinstellungen zu ändern."
           }
         },
         "en" : {
@@ -190035,7 +190035,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Speichereinstellungen konnten nicht von %1$@ geladen werden."
+            "value" : "Gedächtniseinstellungen konnten nicht von %1$@ geladen werden."
           }
         },
         "en" : {
@@ -190215,7 +190215,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Speichereinstellungen werden von %1$@ geladen…"
+            "value" : "Gedächtniseinstellungen werden von %1$@ geladen…"
           }
         },
         "en" : {
@@ -196863,7 +196863,7 @@
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法加载产物"
+            "value" : "无法加载工件"
           }
         }
       }
@@ -196923,7 +196923,7 @@
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "连接到 %1$@ 以浏览产物"
+            "value" : "连接到 %1$@ 以浏览工件"
           }
         }
       }
@@ -197043,7 +197043,7 @@
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "连接时打开过的产物，离线时仍可在此阅读。"
+            "value" : "连接时打开过的工件，离线时仍可在此阅读。"
           }
         }
       }
@@ -197103,7 +197103,7 @@
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "重新加载产物"
+            "value" : "重新加载工件"
           }
         }
       }
@@ -197403,7 +197403,7 @@
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已固定 %1$@ 个版本，达到产物上限。请先取消固定一个版本。"
+            "value" : "已固定 %1$@ 个版本，达到工件上限。请先取消固定一个版本。"
           }
         }
       }
@@ -201903,7 +201903,7 @@
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "正在打开产物..."
+            "value" : "正在打开工件..."
           }
         }
       }
@@ -202503,7 +202503,7 @@
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "产物"
+            "value" : "工件"
           }
         }
       }
@@ -202743,7 +202743,7 @@
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此产物已固定 %1$@ 个版本。请先取消固定一个。"
+            "value" : "此工件已固定 %1$@ 个版本。请先取消固定一个。"
           }
         }
       }
@@ -202863,7 +202863,7 @@
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法重命名产物。"
+            "value" : "无法重命名工件。"
           }
         }
       }
@@ -202983,7 +202983,7 @@
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法删除产物。"
+            "value" : "无法删除工件。"
           }
         }
       }
@@ -203103,7 +203103,7 @@
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此产物已更改。请刷新后重试。"
+            "value" : "此工件已更改。请刷新后重试。"
           }
         }
       }
@@ -203223,7 +203223,7 @@
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法更新产物。"
+            "value" : "无法更新工件。"
           }
         }
       }
@@ -203283,7 +203283,7 @@
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "产物已删除"
+            "value" : "工件已删除"
           }
         }
       }
@@ -203343,7 +203343,7 @@
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "没有匹配的产物"
+            "value" : "没有匹配的工件"
           }
         }
       }
@@ -203403,7 +203403,7 @@
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "还没有产物"
+            "value" : "还没有工件"
           }
         }
       }
@@ -203763,7 +203763,7 @@
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "正在查找产物…"
+            "value" : "正在查找工件…"
           }
         }
       }
@@ -213375,7 +213375,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Alle %1$@"
+            "value" : "Intervall: %1$@"
           }
         },
         "en" : {
@@ -213393,7 +213393,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Toutes les %1$@"
+            "value" : "Intervalle : %1$@"
           }
         },
         "ja" : {
@@ -213417,7 +213417,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Каждые %1$@"
+            "value" : "Интервал: %1$@"
           }
         },
         "zh" : {
@@ -224655,7 +224655,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Eine andere Speichereinstellung wird noch gespeichert."
+            "value" : "Eine andere Gedächtniseinstellung wird noch gespeichert."
           }
         },
         "en" : {
@@ -224835,7 +224835,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Speicherdatei nicht gefunden: %1$@"
+            "value" : "Gedächtnisdatei nicht gefunden: %1$@"
           }
         },
         "en" : {
@@ -227884,6 +227884,2286 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "匀速使用时此刻应剩 %1$@"
+          }
+        }
+      }
+    },
+    "source:Decline with feedback" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mit Feedback ablehnen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Decline with feedback"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rechazar con comentarios"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Refuser avec un commentaire"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "フィードバックを付けて却下"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "피드백과 함께 거절"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recusar com feedback"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Отклонить с отзывом"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拒绝并附上反馈"
+          }
+        }
+      }
+    },
+    "source:Decline with a message" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mit einer Nachricht ablehnen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Decline with a message"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rechazar con un mensaje"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Refuser avec un message"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "メッセージを付けて却下"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "메시지와 함께 거절"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recusar com uma mensagem"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Отклонить с сообщением"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拒绝并附上消息"
+          }
+        }
+      }
+    },
+    "source:Choose how to send this message" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sendeart für diese Nachricht wählen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose how to send this message"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Elige cómo enviar este mensaje"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choisir comment envoyer ce message"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このメッセージの送信方法を選択"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 메시지를 보낼 방법 선택"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escolha como enviar esta mensagem"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Выберите способ отправки сообщения"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择此消息的发送方式"
+          }
+        }
+      }
+    },
+    "source:Update queued message" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nachricht in der Warteschlange aktualisieren"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Update queued message"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Actualizar mensaje en cola"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mettre à jour le message en attente"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "待機中のメッセージを更新"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "대기 중인 메시지 수정"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Atualizar mensagem na fila"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Обновить сообщение в очереди"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "更新排队的消息"
+          }
+        }
+      }
+    },
+    "source:Send" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Senden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Send"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enviar"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Envoyer"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "送信"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "보내기"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enviar"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Отправить"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "发送"
+          }
+        }
+      }
+    },
+    "source:Run after the current turn" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nach dem aktuellen Turn ausführen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Run after the current turn"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ejecutar después del turno actual"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Exécuter après le tour en cours"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "現在のターンの後に実行"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "현재 턴이 끝난 뒤 실행"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Executar após o turno atual"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Выполнить после текущего хода"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在当前轮次后运行"
+          }
+        }
+      }
+    },
+    "source:Interrupt what the agent is doing" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unterbricht, was der Agent gerade tut"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interrupt what the agent is doing"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interrumpe lo que está haciendo el agente"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interrompt ce que fait l’agent"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "エージェントの作業を中断して伝えます"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "에이전트가 하던 작업을 중단시키고 전달"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interrompe o que o agente está fazendo"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Прерывает текущую работу агента"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "中断智能体正在做的事"
+          }
+        }
+      }
+    },
+    "source:Resume thread" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thread fortsetzen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Resume thread"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reanudar hilo"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reprendre le thread"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "スレッドを再開"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "스레드 다시 시작"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Retomar thread"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Возобновить тред"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复线程"
+          }
+        }
+      }
+    },
+    "source:Stopping agent" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agent wird gestoppt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stopping agent"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deteniendo el agente"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arrêt de l’agent"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "エージェントを停止中"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "에이전트 중지 중"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Parando o agente"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Остановка агента"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在停止智能体"
+          }
+        }
+      }
+    },
+    "source:Stop agent" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agent stoppen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop agent"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Detener agente"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arrêter l’agent"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "エージェントを停止"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "에이전트 중지"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Parar agente"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Остановить агента"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停止智能体"
+          }
+        }
+      }
+    },
+    "source:Keeps working on longer tasks in this thread. May use more time and tokens." : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arbeitet in diesem Thread an längeren Aufgaben weiter. Kann mehr Zeit und Tokens verbrauchen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keeps working on longer tasks in this thread. May use more time and tokens."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sigue trabajando en tareas largas en este hilo. Puede usar más tiempo y tokens."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Continue les tâches longues dans ce thread. Peut consommer plus de temps et de tokens."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このスレッドで長い作業を続けます。時間とトークンを多く使うことがあります。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 스레드에서 긴 작업을 계속 이어서 합니다. 시간과 토큰을 더 사용할 수 있습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Continua trabalhando em tarefas longas nesta thread. Pode usar mais tempo e tokens."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Продолжает работать над долгими задачами в этом треде. Может потребовать больше времени и токенов."
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在此线程中持续处理较长的任务。可能耗费更多时间和令牌。"
+          }
+        }
+      }
+    },
+    "source:Photo Library" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fotomediathek"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Photo Library"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fototeca"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Photothèque"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "写真ライブラリ"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "사진 보관함"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fototeca"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Медиатека"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "照片图库"
+          }
+        }
+      }
+    },
+    "source:Take Photo" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Foto aufnehmen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Take Photo"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hacer foto"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Prendre une photo"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "写真を撮る"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "사진 찍기"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tirar foto"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сделать фото"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拍照"
+          }
+        }
+      }
+    },
+    "source:Choose Files" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dateien auswählen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose Files"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Elegir archivos"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choisir des fichiers"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ファイルを選択"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "파일 선택"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escolher arquivos"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Выбрать файлы"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择文件"
+          }
+        }
+      }
+    },
+    "source:Media Studio" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Medienstudio"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Media Studio"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Estudio multimedia"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Studio multimédia"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "メディアスタジオ"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "미디어 스튜디오"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Estúdio de mídia"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Медиастудия"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "媒体工作室"
+          }
+        }
+      }
+    },
+    "source:Persistence mode" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dauermodus"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Persistence mode"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Modo persistente"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mode persistant"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "継続モード"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "지속 모드"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Modo persistente"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Режим продолжения"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "持续模式"
+          }
+        }
+      }
+    },
+    "source:Could not attach photo or video" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Foto oder Video konnte nicht angehängt werden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not attach photo or video"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo adjuntar la foto o el vídeo"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de joindre la photo ou la vidéo"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "写真またはビデオを添付できませんでした"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "사진 또는 동영상을 첨부하지 못했습니다"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não foi possível anexar a foto ou o vídeo"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось прикрепить фото или видео"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法附加照片或视频"
+          }
+        }
+      }
+    },
+    "source:You can attach up to %1$@ attachments per message." : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pro Nachricht sind bis zu %1$@ Anhänge möglich."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You can attach up to %1$@ attachments per message."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Puedes adjuntar hasta %1$@ archivos por mensaje."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vous pouvez joindre jusqu’à %1$@ éléments par message."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1件のメッセージに添付できるのは%1$@件までです。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "메시지마다 최대 %1$@개까지 첨부할 수 있습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Você pode anexar até %1$@ itens por mensagem."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "К сообщению можно прикрепить не больше %1$@ вложений."
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "每条消息最多可附加 %1$@ 个附件。"
+          }
+        }
+      }
+    },
+    "source:Camera unavailable" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kamera nicht verfügbar"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Camera unavailable"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cámara no disponible"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Appareil photo indisponible"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "カメラを利用できません"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "카메라를 사용할 수 없습니다"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Câmera indisponível"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Камера недоступна"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "相机不可用"
+          }
+        }
+      }
+    },
+    "source:This device has no camera to take a photo with. Choose one from your Photo Library instead." : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieses Gerät hat keine Kamera für Fotos. Wähle stattdessen eins aus der Fotomediathek."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This device has no camera to take a photo with. Choose one from your Photo Library instead."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este dispositivo no tiene cámara. Elige una foto de tu fototeca."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cet appareil n’a pas d’appareil photo. Choisissez une image dans votre photothèque."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスには写真を撮るカメラがありません。写真ライブラリから選んでください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 기기에는 사진을 찍을 카메라가 없습니다. 사진 보관함에서 선택하세요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este dispositivo não tem câmera. Escolha uma foto da sua fototeca."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "На этом устройстве нет камеры. Выберите фото из медиатеки."
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此设备没有可用于拍照的相机。请从照片图库中选择。"
+          }
+        }
+      }
+    },
+    "source:Add attachment" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anhang hinzufügen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add attachment"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Añadir adjunto"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ajouter une pièce jointe"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "添付を追加"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "첨부 파일 추가"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Adicionar anexo"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Добавить вложение"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "添加附件"
+          }
+        }
+      }
+    },
+    "source:No conversation yet" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Noch keine Unterhaltung"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No conversation yet"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aún no hay conversación"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aucune conversation pour l’instant"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会話はまだありません"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "아직 대화가 없습니다"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ainda não há conversa"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Беседы пока нет"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "还没有对话"
+          }
+        }
+      }
+    },
+    "source:Ask the agent to inspect the repo, run a command, or continue the active thread." : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bitte den Agenten, das Repository anzusehen, einen Befehl auszuführen oder den Thread fortzusetzen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ask the agent to inspect the repo, run a command, or continue the active thread."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pide al agente que revise el repositorio, ejecute un comando o continúe el hilo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Demandez à l’agent d’examiner le dépôt, d’exécuter une commande ou de poursuivre le thread."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "エージェントに、リポジトリの確認、コマンドの実行、スレッドの続きを頼んでみましょう。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "에이전트에게 저장소 확인, 명령 실행, 진행 중인 스레드 이어 가기를 요청해 보세요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Peça ao agente para examinar o repositório, executar um comando ou continuar a thread."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Попросите агента изучить репозиторий, выполнить команду или продолжить тред."
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "让智能体检查仓库、运行命令或继续当前线程。"
+          }
+        }
+      }
+    },
+    "source:Loading earlier messages…" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Frühere Nachrichten werden geladen…"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Loading earlier messages…"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cargando mensajes anteriores…"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chargement des messages précédents…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "以前のメッセージを読み込み中…"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이전 메시지 불러오는 중…"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Carregando mensagens anteriores…"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Загрузка более ранних сообщений…"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在加载更早的消息…"
+          }
+        }
+      }
+    },
+    "source:Couldn't load earlier messages · Tap to retry" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Frühere Nachrichten konnten nicht geladen werden · Zum Wiederholen tippen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't load earlier messages · Tap to retry"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudieron cargar los mensajes anteriores · Toca para reintentar"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de charger les messages précédents · Touchez pour réessayer"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "以前のメッセージを読み込めませんでした · タップして再試行"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이전 메시지를 불러오지 못했습니다 · 탭하여 다시 시도"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não foi possível carregar as mensagens anteriores · Toque para tentar novamente"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось загрузить более ранние сообщения · Нажмите, чтобы повторить"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法加载更早的消息 · 点按重试"
+          }
+        }
+      }
+    },
+    "source:Load earlier messages" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Frühere Nachrichten laden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Load earlier messages"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cargar mensajes anteriores"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Charger les messages précédents"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "以前のメッセージを読み込む"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이전 메시지 불러오기"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Carregar mensagens anteriores"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Загрузить более ранние сообщения"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "加载更早的消息"
+          }
+        }
+      }
+    },
+    "source:Editing queued message" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nachricht in der Warteschlange wird bearbeitet"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Editing queued message"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Editando mensaje en cola"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Modification du message en attente"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "待機中のメッセージを編集中"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "대기 중인 메시지 편집 중"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Editando mensagem na fila"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Изменение сообщения в очереди"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在编辑排队的消息"
+          }
+        }
+      }
+    },
+    "source:Cancel editing queued message" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bearbeiten der Nachricht abbrechen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cancel editing queued message"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cancelar la edición del mensaje en cola"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Annuler la modification du message en attente"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "待機中のメッセージの編集をキャンセル"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "대기 중인 메시지 편집 취소"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cancelar edição da mensagem na fila"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Отменить изменение сообщения в очереди"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "取消编辑排队的消息"
+          }
+        }
+      }
+    },
+    "source:Answer the question above before sending feedback." : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Beantworte zuerst die Frage oben, bevor du Feedback sendest."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Answer the question above before sending feedback."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Responde a la pregunta de arriba antes de enviar comentarios."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Répondez à la question ci-dessus avant d’envoyer un commentaire."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "フィードバックを送る前に、上の質問に答えてください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "피드백을 보내기 전에 위 질문에 답하세요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Responda à pergunta acima antes de enviar feedback."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ответьте на вопрос выше, прежде чем отправлять отзыв."
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "发送反馈前，请先回答上面的问题。"
+          }
+        }
+      }
+    },
+    "source:Expires after 7 days" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Läuft nach 7 Tagen ab"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Expires after 7 days"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Caduca a los 7 días"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Expire après 7 jours"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "7日間保管した後に自動削除"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "7일 보관 후 자동 삭제"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Expira após 7 dias"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Удалится через 7 дней"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "7 天后过期"
+          }
+        }
+      }
+    },
+    "source:Expiring soon" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Läuft bald ab"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Expiring soon"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Caduca pronto"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Expire bientôt"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "まもなく完全に削除されます"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "곧 영구 삭제됨"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Expira em breve"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Скоро удалится"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "即将过期"
+          }
+        }
+      }
+    },
+    "source:Expires in %1$@" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Läuft ab in %1$@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Expires in %1$@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Caduca en %1$@"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Expire dans %1$@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "完全削除まで%1$@"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "영구 삭제까지 %1$@ 남음"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Expira em %1$@"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Удалится через %1$@"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@后过期"
+          }
+        }
+      }
+    },
+    "usage_cost_input" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eingabe"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Input"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Entrada"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Entrée"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "入力"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "입력"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Entrada"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ввод"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "输入"
+          }
+        }
+      }
+    },
+    "usage_limits_source" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quelle"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Source"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Origen"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Source"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "取得元"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "출처"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Origem"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Источник"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "来源"
+          }
+        }
+      }
+    },
+    "usage_heatmap_more" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mehr"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "More"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Más"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Plus"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "多"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "많음"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mais"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Больше"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "多"
+          }
+        }
+      }
+    },
+    "settings_memory_date_never" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Never"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nunca"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jamais"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "なし"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "없음"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nunca"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Никогда"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "从未"
+          }
+        }
+      }
+    },
+    "account_relay_active" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aktiv"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Active"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Activo"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Actif"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "接続中"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "연결됨"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ativo"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Активен"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已连接"
+          }
+        }
+      }
+    },
+    "account_deletion_step_pending" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ausstehend"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pending"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pendiente"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En attente"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "待機中"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "대기 중"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pendente"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ожидает"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "等待中"
           }
         }
       }

@@ -93,7 +93,7 @@ struct SettingsMemoryHistoryTab: View {
                                 } label: {
                                     Text(model.showDiffMeta
                                         ? GoatL10n.sourceText("Hide metadata")
-                                        : GoatL10n.sourceText("Hiding \(parsed.hiddenMetaCount) timestamp metadata lines · Show metadata"))
+                                        : GoatL10n.sourceText("Hiding \(parsed.hiddenMetaCount.formatted()) timestamp metadata lines · Show metadata"))
                                         .font(.footnote)
                                         .monospacedDigit()
                                         .foregroundStyle(palette.foregroundMuted.color)

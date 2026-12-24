@@ -185,7 +185,7 @@ public struct SettingsAccountPendingDeletionCard: View {
         Text(
             inFlight
                 ? (GoatL10n.sourceText("Deleting…", ko: "삭제 중…", locale: effectiveLocale))
-                : (GoatL10n.sourceText("Pending", ko: "대기 중", locale: effectiveLocale))
+                : (GoatL10n.string(forKey: "account_deletion_step_pending", defaultValue: "Pending", locale: effectiveLocale))
         )
         .font(.caption.weight(.semibold))
         .foregroundStyle(palette.danger.color)
@@ -314,7 +314,7 @@ public struct SettingsAccountSubscriptionCard: View {
             summaryRow(
                 title: GoatL10n.sourceText("Managed E2EE relay", ko: "E2EE 릴레이", locale: effectiveLocale),
                 value: meshBound
-                    ? (GoatL10n.sourceText("Active", ko: "연결됨", locale: effectiveLocale))
+                    ? (GoatL10n.string(forKey: "account_relay_active", defaultValue: "Active", locale: effectiveLocale))
                     : (GoatL10n.sourceText("Not bound", ko: "바인딩 필요", locale: effectiveLocale))
             )
 

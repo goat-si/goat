@@ -224,7 +224,7 @@ struct SettingsMemoryOverviewTab: View {
                                 .foregroundStyle(palette.foreground.color)
                             let stateText = SettingsMemoryV2Helpers.sourceStateLabel(for: source.state)
                             let dateText = SettingsMemoryV2Helpers.formatDateLabel(source.lastIndexedAt)
-                            Text(GoatL10n.sourceText("\(stateText) · \(source.fileCount) files · Last indexed \(dateText)"))
+                            Text(GoatL10n.sourceText("\(stateText) · \(source.fileCount.formatted()) files · Last indexed \(dateText)"))
                                 .font(.footnote)
                                 .foregroundStyle(palette.foregroundMuted.color)
                         }
@@ -370,7 +370,7 @@ struct SettingsMemoryOverviewTab: View {
                             .foregroundStyle(palette.foregroundMuted.color)
                     }
                     if slot.truncatedChars > 0 {
-                        Text(GoatL10n.sourceText("This preview omits \(slot.truncatedChars) characters."))
+                        Text(GoatL10n.sourceText("This preview omits \(slot.truncatedChars.formatted()) characters."))
                             .font(.footnote)
                             .monospacedDigit()
                             .foregroundStyle(palette.foregroundMuted.color)

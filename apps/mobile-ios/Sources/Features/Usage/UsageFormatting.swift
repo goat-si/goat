@@ -85,7 +85,7 @@ public enum UsageFormatting {
     }
 
     /// `usageDuration.ts:5-12`.
-    public static func formatDuration(_ ms: Double) -> String {
+    public static func formatDuration(_ ms: Double, locale: Locale? = nil) -> String {
         let remaining = max(0, ms)
         let day: Double = 86_400_000
         let hour: Double = 3_600_000
@@ -93,9 +93,9 @@ public enum UsageFormatting {
         let days = Int((remaining / day).rounded(.down))
         let hours = Int((remaining.truncatingRemainder(dividingBy: day) / hour).rounded(.down))
         let minutes = Int((remaining.truncatingRemainder(dividingBy: hour) / minute).rounded(.down))
-        if days > 0 { return GoatL10n.sourceText("\(days)d \(hours)h") }
-        if hours > 0 { return GoatL10n.sourceText("\(hours)h \(minutes)m") }
-        return GoatL10n.sourceText("\(minutes)m")
+        if days > 0 { return GoatL10n.sourceText("\(days)d \(hours)h", locale: locale) }
+        if hours > 0 { return GoatL10n.sourceText("\(hours)h \(minutes)m", locale: locale) }
+        return GoatL10n.sourceText("\(minutes)m", locale: locale)
     }
 
     /// `usageLimits.ts:629-631`.

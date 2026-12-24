@@ -236,7 +236,7 @@ struct UsageCostSection: View {
                 let category = totals.categoryCost ?? UsageCategoryCost(unsplit: totals.costUsd)
                 if category.input > 0 || category.cacheRead > 0 || category.cacheWrite > 0 || category.output > 0 || category.unsplit >= 0.005 {
                     costRows(GoatL10n.sourceText("By type"), [
-                        (GoatL10n.sourceText("Input"), category.input),
+                        (GoatL10n.string(forKey: "usage_cost_input", defaultValue: "Input"), category.input),
                         (GoatL10n.string(.usageCacheRead, locale: effectiveLocale), category.cacheRead),
                         (GoatL10n.string(.usageCacheWrite, locale: effectiveLocale), category.cacheWrite),
                         (GoatL10n.sourceText("Output"), category.output),

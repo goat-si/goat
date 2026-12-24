@@ -352,7 +352,7 @@ public struct SettingsMemoryRouteView: View {
                         Text(GoatL10n.sourceText("Removes the file, scrubs its history versions, clears it from search, and prevents it from returning."))
                             .font(.footnote)
                             .foregroundStyle(palette.foregroundMuted.color)
-                        Text(GoatL10n.sourceText("Purge scope: 1 file, \(target.historyVersionCount) history versions, search index, and \(synced)/\(total) synced devices."))
+                        Text(GoatL10n.sourceText("Purge scope: 1 file, \(target.historyVersionCount.formatted()) history versions, search index, and \(synced)/\(total) synced devices."))
                             .font(.footnote)
                             .monospacedDigit()
                             .foregroundStyle(palette.foreground.color)
