@@ -82,10 +82,16 @@ The review (Opus 5.6, high) of `3801326c27` failed on one point, and the run of 
   when nothing changed. `testAMessageAboveAGrowingReplyIsNotEvaluatedAgain` failed before.
 - **Not from this change.** `S8P11ColumnKeyboardIOSTests` fails on the base with the same numbers.
 
-`Build30StreamingFeedTests.testTheChatStaysAtTheEndOfAFastReply` stays open. While a reply grows by 600 pt per piece, the chat is
-sometimes thousands of points from its end for single frames. It depends on the load of the machine and fails on the base too. In eight
-alternating rounds on one Simulator the base passed four times and this branch, before the work per piece was taken out, never. Lane 4
-replaces the lazy stack of Bot Chat in Build 32, so the test has to be run again on the two lanes together.
+`Build30StreamingFeedTests.testTheChatStaysAtTheEndOfAFastReply` is unreliable on the base too. While a reply grows by 600 pt per piece,
+the chat is sometimes thousands of points from its end for single frames. In alternating rounds on one Simulator:
+
+| | Base passed | This branch passed |
+|---|---|---|
+| Before the work per piece was taken out, busy machine | 4 of 8 | 0 of 8 |
+| Final code, quiet machine | 3 of 5 | 3 of 5 |
+
+So this change did make it worse, and does not in the second comparison. The two rows were not measured under the same load, and five
+rounds are few. Lane 4 replaces the lazy stack of Bot Chat in Build 32, so the test has to be run again on the two lanes together.
 
 ## Tests first
 
@@ -96,3 +102,26 @@ when a reply finishes and its footer appears, at the end and scrolled up. One so
 `Build20NewTaskBotMenusW5BTests` (asks for `.contextMenu`), and `Build23CapabilityMentionTests` and
 `Build24ConversationBranchingTests` stay as they are and must pass. Existing classes: `Build27*`, `Build30*`,
 `Build31*`, `Build15SelectableMarkdown*`, `Build28LiveText*`, `ThreadMessage*`.
+
+## Result
+
+The code is final at `3fd17d60f3`. Later commits change this file only.
+
+- `swift build --build-tests`: 0 warnings. `swift test`: 6,827 XCTest tests (92 skipped) and 904 Swift Testing tests, 0 failures, without
+  the three known AppKit mouse-up tests (`testALinkInAQuestionOpensItsThread`, `testALinkInADecisionOpensItsThread`,
+  `testALinkInThePastDecisionsOpensItsThreadAndTheRowOpensItsOwn`).
+- Simulator, 100 classes with all of `Build27*`, `Build30*`, `Build31*`, `Build32*`, `Build15SelectableMarkdown*` and `ThreadMessage*`:
+  1,195 tests, 8 skipped, 1 failure (`S8P11ColumnKeyboardIOSTests`, the same on the base).
+- Ratchets and discipline: 0 findings. Touched files have at most 800 lines.
+- Real touches on the final code: a word held for 2.5 s with a trembling finger next to the upper edge of Bot Chat is selected and no row
+  moves. Quote reply puts that word into the composer.
+- Review round 2 (Opus 5.6, high) of `85b05d4f06`: PASS, 0 P0 and 0 P1. Two of its suggestions came in after it and were not reviewed: a
+  handle near the edge waits 0.3 s before the feed scrolls, and the key of a menu names the chat.
+
+Left open from the review: the menu of the reply that is being written is made anew with every piece, since its text changes.
+
+- NOT RUN: a real iPhone. All touches were on the Simulator.
+- NOT RUN: VoiceOver by ear. Tests check labels, and the actions are in the code.
+- NOT RUN: an ellipsis menu held open while a reply is being written.
+- NOT RUN: real touches on the edge scroll of a handle and on the menu in the middle of a turn since their last change. Tests cover both.
+- NOT RUN: together with lane 4.
