@@ -669,12 +669,8 @@ impl Actor {
         };
         self.settle_after_run_ended(&run_id, &outcome, &steers);
         self.last_run_end = Some((run_id.clone(), outcome.clone(), steers));
-        if goes_on {
-            self.keep_untold(run_id, status, reason_for_report);
-        } else {
-            self.after_run(Some(run_id), status, reason_for_report.as_deref())
-                .await;
-        }
+        self.tell_end(goes_on, run_id, status, reason_for_report)
+            .await;
         self.apply_deferred_bot_switch().await;
         if let Some(card) = self.host.inner.store.card(&self.id)
             && self

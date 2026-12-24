@@ -184,12 +184,19 @@ impl Actor {
         true
     }
 
-    pub(super) fn keep_untold(
+    /// Tells whoever waits for a run that it ended, or keeps that while the thread goes on.
+    pub(super) async fn tell_end(
         &mut self,
+        goes_on: bool,
         run_id: RunId,
         status: ChildResultStatus,
         reason: Option<String>,
     ) {
+        if !goes_on {
+            self.after_run(Some(run_id), status, reason.as_deref())
+                .await;
+            return;
+        }
         self.untold_end = Some(UntoldEnd {
             run_id,
             status,
