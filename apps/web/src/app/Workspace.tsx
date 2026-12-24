@@ -32,7 +32,7 @@ import { BotSidebar } from "../bot-home/BotSidebar.tsx";
 import { botThreadKey } from "../host/cardSelectors.ts";
 import { poolMainRows, usePoolMain, usePoolSelection } from "../bot-home/poolMainBot.ts";
 import { HostConnectHub } from "../bot-home/ConnectHub.tsx";
-import type { InspectorTab } from "../feature-sdk/slots.ts";
+import type { InspectorTab, InspectorView } from "../feature-sdk/slots.ts";
 import { FeatureSlot } from "../feature-slots/FeatureSlot.tsx";
 import { DeferredMount } from "../bot-home/deferredMount.tsx";
 import { BotPanelSkeleton } from "../bot-home/BotTranscriptSkeleton.tsx";
@@ -594,7 +594,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   // v1's Home); opening it shows the sheet as left. Widening with the sheet open docks it.
   const botPanelShown = responsiveRightPanel.effectiveOpen || Boolean(ui.splitThreadId && ui.panelOpen);
   const botPanelKept = (responsiveRightPanel.isNarrow && ui.panelOpen) || responsiveRightPanel.overlayHeld;
-  const [inspectorTabState, setInspectorTabState] = useState<{ readonly botId: string | null; readonly tab: InspectorTab }>({
+  const [inspectorTabState, setInspectorTabState] = useState<InspectorView>({
     botId: null,
     tab: "activity",
   });
@@ -635,8 +635,8 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
               onOpenRoutines: () => leaveBotFor({ mode: "routines", routineDraftBotId: bot.botId }),
               onOpenChannels: () => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_CHANNELS_PATH, settingsSearch: bot.card?.machine ? { channel: "slack", scopeMachine: bot.card.machine.nodeId } : { channel: "slack" } }),
               onOpenMediaStudio: () => leaveBotFor({ mode: "media" }),
-              activeTab: activeInspectorTab,
-              onTabChange: (nextTab) => setInspectorTabState({ botId: bot.botId, tab: nextTab }) }} /></DeferredMount>)
+              activeTab: activeInspectorTab, activeBucket: inspectorTabState.botId === bot.botId ? (inspectorTabState.bucket ?? null) : null, onBucketChange: (bucket) => setInspectorTabState({ botId: bot.botId, tab: "activity", bucket }),
+              onTabChange: (nextTab) => setInspectorTabState((s) => ({ botId: bot.botId, tab: nextTab, bucket: s.botId === bot.botId ? (s.bucket ?? null) : null })) }} /></DeferredMount>)
     : null;
   const botPanelSheet = botPanelShown && responsiveRightPanel.overlayOpen && !ui.splitThreadId;
   // The docked inspector and worker panel resize by their left edge (#4245); a split thread pane and the turn diff

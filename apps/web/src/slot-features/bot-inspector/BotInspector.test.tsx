@@ -323,3 +323,29 @@ function withSlackNotSetUpAndNoRoutines(client: HostClient) {
       ? Promise.resolve({ type: "command_result", reqId: "routines", ok: true, value: { scheduledTasks: [] } })
       : (real as (...args: unknown[]) => ReturnType<HostClient["command"]>)(frame, ...rest)) as HostClient["command"]);
 }
+
+describe("Activity counts filter the lists (#7221)", () => {
+  it("filters to one bucket, gives the full list back, and lets go when the bucket empties", async () => {
+    const { container, host } = await mountBotHome();
+    const panel = await waitFor(() => q(container, '[data-bot-inspector="reviewer"]'), "the inspector");
+    const bucket = (id: string) => panel.querySelector<HTMLButtonElement>('button[data-bot-activity-bucket="' + id + '"]')!;
+    const tasks = () => qa(panel, "[data-task]").map((row) => row.dataset.task);
+    const all = await waitFor(() => (tasks().length > 1 ? tasks() : null), "the task list");
+    expect(all).toContain("t-fix-empty");
+
+    await click(bucket("running"), "Running");
+    expect(bucket("running").getAttribute("aria-pressed")).toBe("true");
+    expect(tasks()).toEqual(["t-fix-empty"]);
+    await click(bucket("running"), "Running again");
+    expect(bucket("running").getAttribute("aria-pressed")).toBe("false");
+    expect(tasks()).toEqual(all);
+
+    // The one running task ends while its filter is on: the list must not stay empty behind a disabled count.
+    await click(bucket("running"), "Running");
+    const fake = host as unknown as { world: { threads: Record<string, unknown> }; touch(t: unknown, patch: unknown): void };
+    await act(async () => { fake.touch(fake.world.threads["t-fix-empty"], { status: "idle", latestRunOutcome: "completed" }); });
+    await waitFor(() => bucket("running").disabled, "the empty Running count");
+    expect(bucket("running").getAttribute("aria-pressed")).toBe("false");
+    expect(tasks().length).toBeGreaterThan(1);
+  });
+});

@@ -975,6 +975,28 @@ button.bh-group-row:focus-visible,
   gap: 4px;
   min-width: 0;
 }
+/* The answer section gives way before it is cut off: in a short window it scrolls and Activity keeps a strip. */
+.bh-worker-section[data-worker-answer] { flex-shrink: 1; min-height: 0; }
+.bh-worker-answer {
+  --goat2-chat-gutter: 0px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  overflow-y: auto;
+}
+.bh-worker-answer > * { flex-shrink: 0; }
+.bh-worker-section[data-worker-answer] ~ .bh-worker-activity-wrap { min-height: 72px; }
+.gw-track > .bh-worker-section[data-worker-answer] { flex-shrink: 0; }
+/* The options' 1-9 keys belong to the chat beside the panel, so their hints do not show here. */
+.bh-worker-answer [data-slot="kbd"] { display: none; }
+/* The dock's drawer is drawn open at the bottom, to sit on a composer. Without one it closes into a card. */
+[data-worker-answer-card] [data-slot="composer-banner"][data-composer-banner-surface="attached"] { --chat-composer-attachment-overlap: 0px; }
+[data-worker-answer-card] [data-slot="composer-banner"][data-composer-banner-surface="attached"]::before {
+  border-bottom: 1px solid var(--chat-composer-attached-outline);
+  border-radius: var(--goat2-composer-radius, var(--well-radius, 14px));
+  bottom: 0;
+}
 .bh-worker-label {
   color: var(--goat2-muted, #5D5D5D);
   font-family: var(--font-sans);
@@ -1220,19 +1242,32 @@ button.bh-group-row:focus-visible,
   margin: 0;
   padding: 0;
 }
+.bh-activity-buckets > li { display: inline-flex; }
+/* A toggle: pressing a count filters the lists to it (#7221). */
 .bh-activity-bucket {
   align-items: center;
+  appearance: none;
+  background: transparent;
   border: 1px solid var(--goat2-border, #ECECEC);
   border-radius: 999px;
+  box-sizing: border-box;
   color: var(--goat2-ink, #0D0D0D);
+  cursor: pointer;
   display: inline-flex;
+  font: inherit;
   font-size: 12px;
   gap: 5px;
   line-height: 16px;
+  min-height: 24px;
   padding: 2px 9px;
+  transition: background-color 90ms ease-out;
 }
-.bh-activity-bucket[data-empty="true"] { color: var(--goat2-faint, #8F8F8F); }
+.bh-activity-bucket:hover { background: var(--surface-row-hover); transition-duration: 0ms; }
+.bh-activity-bucket:focus-visible { outline: 2px solid var(--goat2-focus-ring, #0169CC); outline-offset: 2px; }
 .bh-activity-bucket[data-attention="true"] { border-color: var(--goat2-accent-blue, #0169CC); color: var(--goat2-accent-blue, #0169CC); }
+.bh-activity-bucket[aria-pressed="true"] { background: var(--surface-row-selected); border-color: currentColor; }
+/* Nothing to filter to: plain muted text without the pill's edge. */
+.bh-activity-bucket:disabled { background: transparent; border-color: transparent; color: var(--goat2-faint, #555E6B); cursor: default; }
 .bh-activity-bucket [data-bot-activity-count] { font-weight: 600; }
 
 /* Right-sidebar Activity live count badge ------------------------------------------------------------------- */

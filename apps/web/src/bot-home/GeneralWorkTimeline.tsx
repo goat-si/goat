@@ -18,6 +18,8 @@ export function GeneralWorkTimeline(props: {
   elapsed: string | null;
   now: number;
   notice: ReactNode;
+  /** The open request's answer controls, or null. */
+  answer: ReactNode;
   stop: ReactNode;
   open: () => void;
 }) {
@@ -71,6 +73,7 @@ export function GeneralWorkTimeline(props: {
       </div>
       {error && <div role="alert">{error}</div>}
       {props.notice}
+      {props.answer}
       <ol>
         {steps.map((s, i) => (
           <li key={s.id} data-state={s.state} data-next={steps[i + 1]?.state}>
