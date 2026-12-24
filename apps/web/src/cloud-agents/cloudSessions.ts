@@ -39,7 +39,15 @@ export function rememberHolder(machine: MachineRef | null): void {
   }
 }
 
+/** When each session was last kept, by window connection, on a clock that only counts. */
+const keptAt = new WeakMap<object, Map<string, number>>();
+let clock = 0;
+const rowKey = (machine: MachineRef | null, id: string) => (machine?.nodeId ?? "") + "\u0000" + id;
+
 export function keepCloudSession(client: object, machine: MachineRef | null, session: CloudAgentSessionState): void {
+  const kept = keptAt.get(client) ?? new Map<string, number>();
+  keptAt.set(client, kept);
+  kept.set(rowKey(machine, session.id), (clock += 1));
   const rows = store.read(client);
   const at = rows.findIndex((row) => row.session.id === session.id && sameMachine(row.machine, machine));
   store.write(client, at < 0 ? [{ machine, session }, ...rows] : rows.with(at, { machine, session }));
@@ -47,13 +55,17 @@ export function keepCloudSession(client: object, machine: MachineRef | null, ses
 
 async function readAll(client: CloudClient): Promise<void> {
   const machines = [null, ...holders()];
+  const began = (clock += 1);
   const answers = await Promise.all(machines.map(async (machine) => ({ machine, answer: await listCloudSessions(client, machine) })));
   const known = store.read(client);
   const rows = answers.flatMap(({ machine, answer }) =>
     // A machine that does not answer keeps the rows it had.
     answer.ok ? answer.value.map((session) => ({ machine, session })) : known.filter((row) => sameMachine(row.machine, machine)));
-  store.write(client, rows.sort((a, b) => b.session.createdAt.localeCompare(a.session.createdAt)));
-  await Promise.all(rows.filter((row) => asksProvider(row.session.lifecycle)).slice(0, MAX_ASKED).map(async ({ machine, session }) => {
+  // A session that was started or changed since then is newer than the list.
+  const newer = known.filter((row) => (keptAt.get(client)?.get(rowKey(row.machine, row.session.id)) ?? 0) > began);
+  const merged = [...newer, ...rows.filter((row) => !newer.some((entry) => entry.session.id === row.session.id && sameMachine(entry.machine, row.machine)))];
+  store.write(client, merged.sort((a, b) => b.session.createdAt.localeCompare(a.session.createdAt)));
+  await Promise.all(merged.filter((row) => asksProvider(row.session.lifecycle)).slice(0, MAX_ASKED).map(async ({ machine, session }) => {
     const answer = await readCloudSession(client, session.id, machine, true);
     if (answer.ok) keepCloudSession(client, machine, answer.value);
   }));

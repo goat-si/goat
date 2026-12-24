@@ -32,7 +32,7 @@ export async function loadCloudAccounts(client: CloudClient, machine: MachineRef
   if (known?.status !== "ready") put(client, { machine, providers: known?.providers ?? NO_PROVIDERS, status: "loading", message: null });
   const answer = await readCloudOverview(client, machine);
   if (asked.get(nodeOf(machine)) !== turn) return;
-  put(client, answer.ok ? { machine, providers: answer.value, status: "ready", message: null } : { machine, providers: NO_PROVIDERS, status: "failed", message: answer.message });
+  put(client, answer.ok ? { machine, providers: answer.value, status: "ready", message: null } : { machine, providers: known?.providers ?? NO_PROVIDERS, status: "failed", message: answer.message });
 }
 
 export const readCloudAccounts = (client: object | null) => store.read(client);

@@ -64,6 +64,7 @@ export class FakeCloudAgents {
   /** The files of new folders, by folder. */
   folders: Record<string, WorkspaceEntry[]> = {};
   unpushed = 0;
+  upstreamRemote = "origin";
   readonly pushed = new Set<string>(["main"]);
   readonly remoteBranchOf: Record<string, string> = {};
   private started = 0;
@@ -77,11 +78,22 @@ export class FakeCloudAgents {
       case "git_create_branch": return this.note(frame, frame.type) ?? ((this.branch = frame.branch), ok({ gitCreateBranch: { branch: frame.branch, checkedOut: true, commitSha: "c0ffee1" } }));
       case "git_checkout_branch": return this.note(frame, frame.type) ?? ((this.branch = frame.branch), ok({ gitCheckoutBranch: { branch: frame.branch, commitSha: "c0ffee1" } }));
       case "workspace_list_entries": {
-        const entries = this.folders[frame.directoryPath];
+        const entries = this.entriesOf(frame.directoryPath);
         return entries ? this.note(frame, frame.type) ?? ok({ workspaceListing: { entries, truncated: false } }) : null;
       }
       default: return null;
     }
+  }
+
+  /** What is in a folder: its own list, or what the changed paths say about it. null: not a folder of this scene. */
+  entriesOf(folder: string): WorkspaceEntry[] | null {
+    const known = this.folders[folder];
+    if (known) return known;
+    const prefix = folder === "" ? "" : folder + "/";
+    const inside = this.files.filter((file) => file.path.startsWith(prefix) && file.path !== prefix);
+    if (inside.length === 0) return null;
+    const names = [...new Set(inside.map((file) => file.path.slice(prefix.length).split("/")[0] ?? ""))];
+    return names.map((name) => ({ path: prefix + name, kind: inside.some((file) => file.path.startsWith(prefix + name + "/")) || this.folders[prefix + name] ? "directory" as const : "file" as const }));
   }
 
   private note(frame: FakeCommandFrame, kind: string): Answer | null {
@@ -95,7 +107,7 @@ export class FakeCloudAgents {
   private status(cwd: string): GitStatusResult {
     const upstream = this.branch !== null && this.pushed.has(this.branch);
     return {
-      isRepo: true, hasPrimaryRemote: true, isDefaultRef: this.branch === "main", refName: this.branch, hasUpstream: upstream, aheadCount: this.unpushed, behindCount: 0, aheadOfDefaultCount: this.unpushed,
+      isRepo: true, hasPrimaryRemote: true, isDefaultRef: this.branch === "main", refName: this.branch, hasUpstream: upstream, ...(upstream ? { upstreamRef: this.upstreamRemote + "/" + this.branch } : {}), aheadCount: this.unpushed, behindCount: 0, aheadOfDefaultCount: this.unpushed,
       hasWorkingTreeChanges: this.files.length > 0, pr: null,
       workingTree: { rootPath: cwd, files: this.files, insertions: this.files.reduce((sum, file) => sum + file.insertions, 0), deletions: this.files.reduce((sum, file) => sum + file.deletions, 0) },
     };

@@ -15,6 +15,8 @@ export interface CloudFailure {
   readonly message: string;
   /** refused: nothing happened. lost: no usable answer, and the same request asks again. unknown: the host cannot say either. */
   readonly outcome: "refused" | "lost" | "unknown";
+  /** The provider's host looked at the request and turned it down. A refusal on the way there says nothing about an earlier try. */
+  readonly judged: boolean;
 }
 export type CloudAnswer<T> = { readonly ok: true; readonly value: T } | CloudFailure;
 
@@ -32,6 +34,7 @@ export function cloudFailure(error: CommandError | undefined): CloudFailure {
     ok: false,
     reason,
     message: localizeHostError(error?.message ?? "The host did not answer."),
+    judged: error !== undefined && (error.code === "failed_precondition" || error.code === "not_found") && !NEVER_RAN.has(error.reason),
     outcome: error?.reason === "unknown_outcome" ? "unknown" : error && nothingHappened(error) ? "refused" : "lost",
   };
 }
@@ -90,7 +93,8 @@ export async function startCloudSession(client: CloudClient, input: CloudAgentSp
   const start = { key: open?.key ?? newId(), print, said: "lost" as const, at: open?.at ?? Date.now() };
   rememberStart(start);
   const answer = await expect(client, { kind: "spawn", input }, machine, "session", start.key);
-  if (answer.ok || answer.outcome === "refused") forgetStart(start.key);
+  // An earlier try with this key may have started. That this one was refused on its way does not change that.
+  if (answer.ok || (answer.outcome === "refused" && (!open || answer.judged))) forgetStart(start.key);
   else if (answer.outcome === "unknown") rememberStart({ ...start, said: "unknown" });
   return answer.ok ? { ok: true, value: answer.value.session } : answer;
 }
@@ -102,10 +106,12 @@ export async function controlCloudSession(client: CloudClient, id: string, contr
   const kept = lostMessages.get(client) ?? new Map<string, string>();
   lostMessages.set(client, kept);
   const print = requestPrint([machine?.nodeId ?? null, id, control]);
-  const key = kept.get(print) ?? newId();
+  const earlier = kept.get(print);
+  const key = earlier ?? newId();
   const answer = await expect(client, { kind: "control", id, control }, machine, "session", key);
   // Once the host says it does not know, the key tells nothing more. The screen warns before the message goes out again.
-  if (control.kind === "send" && !answer.ok && answer.outcome === "lost") kept.set(print, key);
+  const open = !answer.ok && (answer.outcome === "lost" || (answer.outcome === "refused" && earlier !== undefined && !answer.judged));
+  if (control.kind === "send" && open) kept.set(print, key);
   else kept.delete(print);
   return answer.ok ? { ok: true, value: answer.value.session } : answer;
 }

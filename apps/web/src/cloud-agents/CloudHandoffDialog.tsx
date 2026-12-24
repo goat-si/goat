@@ -10,19 +10,20 @@ import { Textarea } from "../components/ui/textarea.tsx";
 import type { HostClient } from "../host/client.ts";
 import { useWebT } from "../i18n/index.ts";
 import { HandoffFiles } from "./HandoffFiles.tsx";
-import { SwitchBack } from "./SwitchBack.tsx";
+import { SwitchBack, type HandedOver } from "./SwitchBack.tsx";
 import { isAnotherStart } from "./cloudAgentClient.ts";
 import { askGate } from "./cloudCheck.ts";
-import { openCloudDialog, type HandoffRequest } from "./cloudDialogs.ts";
-import { handoffBlock, handoffBranch, handoffId, HandoffRemoteError, pushHandoff, readHandoffPreview, safeSelection } from "./cloudHandoff.ts";
-import { loadCloudAccounts, useCloudAccounts } from "./cloudOverviews.ts";
+import { handoffStarted, openCloudDialog, type HandoffRequest } from "./cloudDialogs.ts";
+import { handoffBlock, handoffBranch, handoffId, HandoffChangedError, HandoffMissedError, HandoffRemoteError, pushHandoff, readHandoffPreview, safeSelection } from "./cloudHandoff.ts";
+import { loadCloudAccounts, readCloudAccounts, useCloudAccounts } from "./cloudOverviews.ts";
 import { useCloudRead } from "./cloudReads.ts";
 import { cloudProviderMeta } from "./cloudProviders.ts";
 import { forgetOpenStarts } from "./cloudStartKeys.ts";
 import { linkCloudThread } from "./cloudThreadLinks.ts";
-import { accountRows, canPickAccount, cloudTargetKey, defaultCloudTarget, findAccount, type CloudTarget } from "./cloudTargets.ts";
+import { limitLost } from "./cloudSpawn.ts";
+import { accountRows, canPickAccount, capabilitiesOf, cloudTargetKey, defaultCloudTarget, findAccount, type CloudTarget } from "./cloudTargets.ts";
 import { handoffPort } from "./handoffPort.ts";
-import { promptBlock, startAndShow, startRequest } from "./startCloudAgent.ts";
+import { limitMessage, promptBlock, startAndShow, startRequest } from "./startCloudAgent.ts";
 import "../i18n/groups/cloudAgents.ts";
 
 type Step = "idle" | "pushing" | "checking" | "starting" | "done";
@@ -37,7 +38,12 @@ export function CloudHandoffDialog({ client, request }: { readonly client: HostC
   const { checkout } = request;
   const accounts = useCloudAccounts(client);
   const [picked, setPicked] = useState<CloudTarget | null>(request.target);
-  const target = picked ?? defaultCloudTarget(accounts);
+  // An account can have reached its limit since the accounts were last read. Code proposes one only after reading them now.
+  const proposed = useCloudRead(request, "accounts", async () => {
+    await loadCloudAccounts(client, null);
+    return defaultCloudTarget(readCloudAccounts(client).filter((entry) => entry.status === "ready"));
+  });
+  const target = picked ?? (proposed.done ? proposed.value : null);
   const account = target ? findAccount(accounts, target) : null;
   const [prompt, setPrompt] = useState(request.prompt);
   const [branch] = useState(() => handoffBranch(request.prompt || request.title, handoffId()));
@@ -49,6 +55,12 @@ export function CloudHandoffDialog({ client, request }: { readonly client: HostC
   const [step, setStep] = useState<Step>("idle");
   const [pushed, setPushed] = useState(false);
   const [moved, setMoved] = useState(false);
+  /** The branch the folder came from, the files that were handed over and where they are now. */
+  const [home, setHome] = useState<string | null>(null);
+  const [handed, setHanded] = useState<{ readonly paths: ReadonlyArray<string>; readonly kept: HandedOver }>({ paths: [], kept: "folder" });
+  /** The person accepted that the access could not be verified. */
+  const [unverified, setUnverified] = useState(false);
+  const [asks, setAsks] = useState(0);
   const [trouble, setTrouble] = useState<Trouble | null>(null);
   const targetKey = target ? cloudTargetKey(target) : null;
 
@@ -58,17 +70,15 @@ export function CloudHandoffDialog({ client, request }: { readonly client: HostC
     const reader = handoffPort(client, checkout, () => top);
     const status = await reader.status();
     top = status.workingTree.rootPath ?? checkout.cwd;
-    return { root: top, preview: await readHandoffPreview(status, reader.list) };
+    return { root: top, preview: await readHandoffPreview(status, reader.list, checkout.remoteName) };
   });
   const read = folder.done ? folder.value : null;
   const root = read?.root ?? checkout.cwd;
   const preview = read?.preview ?? null;
   const unread = !folder.done || read ? null : folder.error instanceof Error ? folder.error.message : t("cloudAgents.handoff.gitFailed");
   const selected = chosen ?? (preview ? safeSelection(preview) : NO_PATHS);
-  // The accounts may not be loaded when the dialog opens from a thread.
-  useCloudRead(accounts.length === 0 ? client : null, "handoff-accounts", () => loadCloudAccounts(client, null));
   // Whether the shown account reaches the repository, before anything can be pushed for it.
-  const access = useCloudRead(target ? request : null, "access:" + targetKey, async () =>
+  const access = useCloudRead(target ? request : null, "access:" + targetKey + ":" + asks, async () =>
     target ? askGate(client, target, checkout.remoteUrl ? { remoteUrl: checkout.remoteUrl } : {}, false) : null);
 
   const provider = cloudProviderMeta(target?.providerId ?? "").label;
@@ -79,7 +89,8 @@ export function CloudHandoffDialog({ client, request }: { readonly client: HostC
   const reaches = known?.gate != null && known.gate.verdict !== "blocked";
   const block = preview ? handoffBlock(preview, selected, { secrets, commits }) : "commits";
   const wrongPrompt = prompt.trim() === "" ? null : promptBlock(prompt);
-  const ready = target !== null && prompt.trim() !== "" && wrongPrompt === null && !busy;
+  const overLimit = target !== null && limitLost(request.choices, capabilitiesOf(accounts, target));
+  const ready = target !== null && !overLimit && prompt.trim() !== "" && wrongPrompt === null && !busy;
   const close = () => { if (!busy) openCloudDialog(null); };
 
   const start = async (repo: CloudAgentRepoTarget, another: boolean) => {
@@ -97,25 +108,41 @@ export function CloudHandoffDialog({ client, request }: { readonly client: HostC
       return setTrouble({ message: answer.outcome === "refused" ? answer.message : t("cloudAgents.start.unknown"), offer: "retry" });
     }
     if (request.thread) linkCloudThread({ thread: request.thread, session: answer.value.id, machine: target.machine, provider: target.providerId, at: answer.value.createdAt });
-    request.done(true);
+    handoffStarted(request);
     setStep("done");
   };
 
   const run = async (offer: Trouble["offer"]) => {
-    if (!target) return;
+    if (!target || !preview) return;
+    const anyway = unverified || offer === "anyway";
+    setUnverified(anyway);
     setTrouble(null);
     if (!pushed) {
       setStep("pushing");
+      if (preview.from !== branch) setHome(preview.from);
+      const paths = [...new Set([...handed.paths, ...selected])];
       try {
         const line = (prompt.trim().split("\n")[0] ?? "").slice(0, COMMIT_TITLE_MAX);
-        await pushHandoff(port, { branch, paths: selected, message: "Hand off to a cloud agent: " + line, remoteName: checkout.remoteName });
+        await pushHandoff(port, { branch, paths: selected, message: "Hand off to a cloud agent: " + line, remoteName: checkout.remoteName, seen: preview });
+        setHanded({ paths, kept: "remote" });
         setPushed(true);
         setMoved(true);
       } catch (error) {
         // The branch may exist although a later step failed.
         const now = await port.status().catch(() => null);
         setMoved(now?.refName === branch);
+        const open = now?.workingTree.files.some((file) => paths.some((path) => path === file.path || (file.path.endsWith("/") && path.startsWith(file.path)))) ?? true;
+        const landed = error instanceof HandoffMissedError || (error instanceof HandoffRemoteError && error.landed);
+        setHanded({ paths, kept: landed ? "remote" : open ? "folder" : "local" });
         setStep("idle");
+        if (error instanceof HandoffChangedError || error instanceof HandoffMissedError) {
+          // What was chosen and confirmed was for another folder than this one.
+          setChosen(null);
+          setSecrets(false);
+          setCommits(false);
+          setReads(reads + 1);
+          return setTrouble({ message: t(error instanceof HandoffChangedError ? "cloudAgents.handoff.changed" : "cloudAgents.handoff.missed"), offer: "retry" });
+        }
         return setTrouble({
           message: error instanceof HandoffRemoteError ? t("cloudAgents.handoff.otherRemote", { remote: checkout.remoteName, actual: error.message }) : error instanceof Error ? error.message : t("cloudAgents.handoff.gitFailed"),
           offer: "retry",
@@ -126,7 +153,7 @@ export function CloudHandoffDialog({ client, request }: { readonly client: HostC
     const repo = { ...(checkout.remoteUrl ? { remoteUrl: checkout.remoteUrl } : {}), branch };
     const answer = await askGate(client, target, repo, true);
     const verdict = answer.ok ? answer.value.gate.verdict : null;
-    if (verdict !== "start" && !(verdict === "confirm" && offer === "anyway")) {
+    if (verdict !== "start" && !(verdict === "confirm" && anyway)) {
       setStep("idle");
       return setTrouble({ message: answer.ok ? t(answer.value.gate.title, { provider }) : answer.message, offer: verdict === "confirm" ? "anyway" : "retry" });
     }
@@ -138,8 +165,9 @@ export function CloudHandoffDialog({ client, request }: { readonly client: HostC
   const progress = { idle: null, done: null, pushing: t("cloudAgents.handoff.pushing"), checking: t("cloudAgents.handoff.checking"), starting: t("cloudAgents.handoff.starting", { provider }) }[step];
   const without = request.without && !pushed && !moved && request.target && targetKey === cloudTargetKey(request.target) ? request.without : null;
   const choices = accounts.flatMap(accountRows).filter((row) => canPickAccount(row.standing));
-  const back = preview?.from && moved && !busy
-    ? <SwitchBack from={preview.from} branch={branch} paths={[...selected]} checkout={port.checkout} onDone={() => setMoved(false)} /> : null;
+  // Without the push, going back ends this handoff: its branch exists already. The task text stays in the composer.
+  const back = home !== null && moved && !busy
+    ? <SwitchBack from={home} branch={branch} paths={handed.paths} kept={handed.kept} checkout={port.checkout} onDone={() => { if (pushed) setMoved(false); else openCloudDialog(null); }} /> : null;
 
   if (step === "done") {
     return (
@@ -170,9 +198,9 @@ export function CloudHandoffDialog({ client, request }: { readonly client: HostC
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-1.5 text-[13px]">
             <dt className="text-muted-foreground">{t("cloudAgents.handoff.account")}</dt>
             <dd className="min-w-0">
-              <Select value={targetKey} disabled={busy || choices.length === 0} onValueChange={(key) => { const row = choices.find((entry) => entry.key === key); if (row) { setPicked(row.target); setTrouble(null); } }}>
+              <Select value={targetKey} disabled={busy || choices.length === 0} onValueChange={(key) => { const row = choices.find((entry) => entry.key === key); if (row) { setPicked(row.target); setUnverified(false); setTrouble(null); } }}>
                 <SelectTrigger size="xs" variant="ghost" className="max-w-full" aria-label={t("cloudAgents.handoff.account")} data-cloud-handoff-account="">
-                  <SelectValue>{account ? account.provider + " · " + account.account : t("cloudAgents.handoff.noAccount")}</SelectValue>
+                  <SelectValue>{account ? account.provider + " · " + account.account : t(proposed.done ? "cloudAgents.handoff.noAccount" : "cloudAgents.session.checking")}</SelectValue>
                 </SelectTrigger>
                 <SelectPopup align="start" alignItemWithTrigger={false}>
                   {choices.map((row) => <SelectItem key={row.key} value={row.key}>{row.provider + " · " + row.account}</SelectItem>)}
@@ -181,17 +209,27 @@ export function CloudHandoffDialog({ client, request }: { readonly client: HostC
             </dd>
             <dt className="text-muted-foreground">{t("cloudAgents.handoff.branch")}</dt>
             <dd className="wrap-anywhere px-[calc(--spacing(2)-1px)] font-mono text-xs" data-cloud-handoff-branch="">{branch}</dd>
+            {request.choices.limit.trim() !== "" ? <>
+              <dt className="text-muted-foreground">{t("cloudAgents.limit.label")}</dt>
+              <dd className="px-[calc(--spacing(2)-1px)] text-xs tabular-nums" data-cloud-handoff-limit="">{request.choices.limit.trim()}</dd>
+            </> : null}
           </dl>
-          {known && !reaches ? <p role="alert" data-cloud-handoff-access="" className="text-(--signal-danger) text-xs">{known.gate ? t(known.gate.title, { provider }) : known.message}</p> : null}
+          {overLimit && target ? <p role="alert" data-cloud-limit-lost="" className="text-(--signal-danger) text-xs">{limitMessage(target)}</p> : null}
+          {known && !reaches ? (
+            <div className="flex items-center gap-2">
+              <p role="alert" data-cloud-handoff-access="" className="text-(--signal-danger) text-xs">{known.gate ? t(known.gate.title, { provider }) : known.message}</p>
+              <Button size="xs" variant="outline" disabled={busy} data-cloud-handoff-ask="" onClick={() => setAsks(asks + 1)}>{t("cloudAgents.gate.checkAgain")}</Button>
+            </div>
+          ) : null}
           {known?.visibility === "public" ? <p data-cloud-handoff-public="" className="font-semibold text-xs">{t("cloudAgents.handoff.public")}</p> : null}
           {preview ? (
-            <HandoffFiles preview={preview} selected={selected} onSelect={setChosen} locked={busy || moved} secrets={secrets} onSecrets={setSecrets} commits={commits} onCommits={setCommits} />
+            <HandoffFiles preview={preview} selected={selected} onSelect={setChosen} locked={busy || (moved && preview.from !== branch)} secrets={secrets} onSecrets={setSecrets} commits={commits} onCommits={setCommits} />
           ) : unread === null ? (
             <p role="status" className="inline-flex items-center gap-1.5 text-muted-foreground text-xs"><Spinner aria-hidden="true" className="size-3" />{t("cloudAgents.handoff.reading")}</p>
           ) : (
             <p role="alert" className="flex items-center gap-2 text-xs">{unread}<Button size="xs" variant="outline" onClick={() => setReads(reads + 1)}>{t("cloudAgents.handoff.tryAgain")}</Button></p>
           )}
-          <p className="text-muted-foreground text-xs leading-[17px]">{preview?.from ? t("cloudAgents.handoff.moves", { branch, from: preview.from }) : t("cloudAgents.handoff.movesDetached", { branch })}</p>
+          {moved ? null : <p className="text-muted-foreground text-xs leading-[17px]">{preview?.from ? t("cloudAgents.handoff.moves", { branch, from: preview.from }) : t("cloudAgents.handoff.movesDetached", { branch })}</p>}
           {trouble ? <p role="alert" data-cloud-handoff-trouble={trouble.offer} className="wrap-anywhere text-(--signal-danger) text-xs">{trouble.message}</p> : null}
           {trouble ? back : null}
         </DialogPanel>
@@ -199,7 +237,7 @@ export function CloudHandoffDialog({ client, request }: { readonly client: HostC
           {progress ? <span role="status" className="me-auto inline-flex items-center gap-1.5 text-muted-foreground text-xs"><Spinner aria-hidden="true" className="size-3" />{progress}</span> : null}
           <Button variant="ghost" disabled={busy} onClick={close}>{t("cloudAgents.handoff.cancel")}</Button>
           {without ? <Button variant="outline" disabled={!ready} data-cloud-handoff-without="" onClick={() => { setTrouble(null); void start(without, trouble?.offer === "another"); }}>{t("cloudAgents.handoff.without")}</Button> : null}
-          <Button data-slot="dialog-action" data-cloud-handoff-push="" disabled={!ready || !reaches || (!pushed && block !== null)} onClick={() => void run(trouble?.offer ?? "retry")}>{label}</Button>
+          <Button data-slot="dialog-action" data-cloud-handoff-push="" disabled={!ready || !reaches || !preview || (!pushed && block !== null)} onClick={() => void run(trouble?.offer ?? "retry")}>{label}</Button>
         </DialogFooter>
       </DialogPopup>
     </Dialog>

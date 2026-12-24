@@ -24,10 +24,10 @@ function FileRow({ file, checked, locked, onToggle }: { readonly file: HandoffFi
       <span id={id} className="min-w-0 flex-1">
         <span className="wrap-anywhere block font-mono text-xs leading-[17px]">{file.path}</span>
         {file.secret ? <span className="block font-semibold text-(--signal-danger) text-xs">{t("cloudAgents.handoff.looksSecret")}</span> : null}
-        {file.unlisted ? <span className="block text-muted-foreground text-xs">{t("cloudAgents.handoff.unlisted", { max: HANDOFF_MAX_FILES })}</span> : null}
+        {file.unlisted ? <span className="block text-muted-foreground text-xs">{file.path.endsWith("/") ? t("cloudAgents.handoff.unlisted", { max: HANDOFF_MAX_FILES }) : t("cloudAgents.handoff.nowFolder")}</span> : null}
       </span>
       <span className="shrink-0 text-muted-foreground text-xs tabular-nums">
-        {file.lines ? "+" + file.lines.added + " −" + file.lines.removed : file.unlisted ? null : t("cloudAgents.handoff.newFile")}
+        {file.lines && !file.unlisted ? "+" + file.lines.added + " −" + file.lines.removed : file.unlisted ? null : t("cloudAgents.handoff.newFile")}
       </span>
     </li>
   );

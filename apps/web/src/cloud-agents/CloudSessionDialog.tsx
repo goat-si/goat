@@ -100,7 +100,7 @@ export function CloudSessionDialog({ client, id, machine }: { readonly client: H
       <Dialog open onOpenChange={(open) => { if (!open) close(); }}>
         <DialogPopup data-cloud-session-dialog="">
           <DialogHeader>
-            <DialogTitle>{t("cloudAgents.session.missing")}</DialogTitle>
+            <DialogTitle>{t(opened.done ? "cloudAgents.session.missing" : "cloudAgents.session.checking")}</DialogTitle>
             {failure ? <DialogDescription>{failure.message}</DialogDescription> : null}
           </DialogHeader>
         </DialogPopup>

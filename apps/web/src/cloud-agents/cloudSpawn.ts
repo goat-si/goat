@@ -27,6 +27,9 @@ export function limitCents(typed: string): number | null | "invalid" {
   return cents >= 1 && cents <= MAX_CENTS ? cents : "invalid";
 }
 
+/** A person set a limit that would not reach the provider. Then nothing may start: it could cost more than they allowed. */
+export const limitLost = (choices: CloudChoices, can: CloudAgentCapabilities | null): boolean => choices.limit.trim() !== "" && can?.spendingLimit !== true;
+
 const listed = (value: string | null, options: ReadonlyArray<string>) => (value !== null && options.includes(value) ? value : null);
 
 /** The choices the provider still offers. A stale one falls back to the provider's own default. */

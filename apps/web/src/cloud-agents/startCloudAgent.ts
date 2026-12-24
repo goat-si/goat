@@ -11,7 +11,7 @@ import { changeCloudDraft, readCloudDraft, resetCloudDraft } from "./cloudDraftS
 import { loadCloudAccounts, readCloudAccounts } from "./cloudOverviews.ts";
 import { cloudProviderMeta } from "./cloudProviders.ts";
 import { keepCloudSession, refreshCloudSessions, rememberHolder } from "./cloudSessions.ts";
-import { CLOUD_PROMPT_MAX, currentChoices, limitCents, spawnInput, type CloudChoices } from "./cloudSpawn.ts";
+import { CLOUD_PROMPT_MAX, limitCents, limitLost, spawnInput, type CloudChoices } from "./cloudSpawn.ts";
 import { capabilitiesOf, type CloudTarget } from "./cloudTargets.ts";
 import { draftCheckout } from "./draftCheckout.ts";
 import "../i18n/groups/cloudAgents.ts";
@@ -42,8 +42,13 @@ export function startRequest(client: HostClient, input: { readonly target: Cloud
   return spawnInput({ ...input, capabilities: capabilitiesOf(readCloudAccounts(client), input.target) });
 }
 
+export const limitMessage = (target: CloudTarget): string => webT("cloudAgents.limit.unsupported", { provider: cloudProviderMeta(target.providerId).label });
+
 /** Starts the session and shows it. Every way to start one ends here. */
 export async function startAndShow(client: HostClient, input: Parameters<typeof startRequest>[1]): Promise<CloudAnswer<CloudAgentSessionState>> {
+  if (limitLost(input.choices, capabilitiesOf(readCloudAccounts(client), input.target))) {
+    return { ok: false, reason: "limit_unsupported", message: limitMessage(input.target), outcome: "refused", judged: false };
+  }
   const answer = await startCloudSession(client, startRequest(client, input), input.target.machine);
   if (!answer.ok) {
     // The host may list the session as unknown. The sidebar shows it, so a person can look before starting another.
@@ -69,9 +74,10 @@ export async function startCloudFromComposer(client: HostClient, input: Composer
   if (input.attachments > 0 || input.references > 0) return held(webT("cloudAgents.start.textOnly"));
   const refused = promptBlock(input.text);
   if (refused) return held(refused);
-  // The account may have changed since the panel was open: a stale choice of machine or model never goes out.
+  // The account may have changed since the panel was open: a stale choice of machine or model never goes out (spawnInput).
   await loadCloudAccounts(client, target.machine);
-  const choices = currentChoices(readCloudDraft().choices, capabilitiesOf(readCloudAccounts(client), target));
+  const { choices } = readCloudDraft();
+  if (limitLost(choices, capabilitiesOf(readCloudAccounts(client), target))) return inPanel(limitMessage(target));
   if (limitCents(choices.limit) === "invalid") return inPanel(webT("cloudAgents.limit.invalid"));
   const checkout = draftCheckout(readNewThreadDraft());
   const check = checkout && !readCloudDraft().withoutRepository ? await runCloudCheck(client, target, checkout) : null;

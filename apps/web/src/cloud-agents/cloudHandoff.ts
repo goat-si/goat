@@ -2,7 +2,7 @@
 // so the work goes to a branch of its own first. Only single files a person saw in the list are committed, never a folder: Git adds
 // everything inside one.
 import { isSensitiveLocalFilePath } from "@goat2/client";
-import type { GitActionResult, GitStatusFile, GitStatusResult, WorkspaceEntry } from "@goat2/contracts-rs";
+import type { GitActionResult, GitStatusResult, WorkspaceEntry } from "@goat2/contracts-rs";
 
 export const HANDOFF_PREFIX = "goat-handoff/";
 /** More files than a person can look through. A bigger new folder has to be committed by hand. */
@@ -33,7 +33,7 @@ export interface HandoffFile {
   readonly secret: boolean;
   /** Line counts. null for a file from a new folder, which Git has not counted. */
   readonly lines: { readonly added: number; readonly removed: number } | null;
-  /** A new folder that could not be listed in full. It cannot be selected. */
+  /** A new folder that could not be listed in full, or a file that is a folder now. It cannot be selected. */
   readonly unlisted: boolean;
 }
 
@@ -41,8 +41,9 @@ export interface HandoffPreview {
   /** The branch the folder is on now. null: on no branch, so there is none to go back to. */
   readonly from: string | null;
   readonly files: ReadonlyArray<HandoffFile>;
-  /** Commits that are not on the remote. Their files are not in the list. null: Git cannot say, because the branch has no upstream. */
+  /** Commits that are not on the remote. Their files are not in the list. null: Git cannot say, because the branch follows no branch there. */
   readonly unpushed: number | null;
+  readonly aheadOfDefault: number;
 }
 
 /** The entries of one folder below the repository's root. */
@@ -63,11 +64,57 @@ async function filesIn(folder: string, list: ListFolder, room: number): Promise<
   return files;
 }
 
-const changed = (file: GitStatusFile): HandoffFile => ({ path: file.path, secret: looksSecret(file.path), lines: { added: file.insertions, removed: file.deletions }, unlisted: false });
+const fold = (name: string) => name.normalize("NFC").toLowerCase();
+const LISTED_AT_ONCE = 8;
+
+/** Which changed files are folders on disk now, or may be. Git still names a file that a folder has replaced, and committing that name
+ * adds everything inside the folder. A disk can ignore case, so a name counts in any case. */
+async function foldersAmong(paths: ReadonlyArray<string>, list: ListFolder): Promise<ReadonlySet<string>> {
+  const listings = new Map<string, Promise<ReadonlyArray<WorkspaceEntry> | null>>();
+  const entriesOf = (folder: string) => {
+    const known = listings.get(folder);
+    if (known) return known;
+    const read = listings.size >= MAX_FOLDERS ? Promise.resolve(null) : list(folder).catch(() => null);
+    listings.set(folder, read);
+    return read;
+  };
+  const mayBeFolder = async (path: string): Promise<boolean> => {
+    const names = path.split("/");
+    let folder = "";
+    for (const [depth, name] of names.entries()) {
+      const entries = await entriesOf(folder);
+      if (!entries) return true;
+      const named = entries.filter((entry) => entry.kind === "directory" && fold(entry.path.split("/").at(-1) ?? "") === fold(name));
+      const next = named.find((entry) => entry.path.endsWith(name)) ?? named[0];
+      // Nothing there, or a file: Git finds no folder under this name.
+      if (!next) return false;
+      if (depth === names.length - 1) return true;
+      folder = next.path;
+    }
+    return true;
+  };
+  const found = new Set<string>();
+  const waiting = [...paths];
+  await Promise.all(Array.from({ length: LISTED_AT_ONCE }, async () => {
+    for (let path = waiting.shift(); path !== undefined; path = waiting.shift()) if (await mayBeFolder(path)) found.add(path);
+  }));
+  return found;
+}
+
 const fresh = (path: string): HandoffFile => ({ path, secret: looksSecret(path), lines: null, unlisted: false });
 
-export async function readHandoffPreview(status: GitStatusResult, list: ListFolder): Promise<HandoffPreview> {
-  const files = status.workingTree.files.filter((file) => !file.path.endsWith("/")).map(changed);
+/** Commits the expected remote does not have. null: not known, because the branch follows no branch of that remote. */
+function unpushedCommits(status: GitStatusResult, remoteName: string): number | null {
+  if (status.hasUpstream) return status.upstreamRef?.startsWith(remoteName + "/") ? status.aheadCount : null;
+  return status.aheadOfDefaultCount > 0 ? status.aheadOfDefaultCount : null;
+}
+
+export async function readHandoffPreview(status: GitStatusResult, list: ListFolder, remoteName: string): Promise<HandoffPreview> {
+  const named = status.workingTree.files.filter((file) => !file.path.endsWith("/"));
+  const folders = await foldersAmong(named.map((file) => file.path), list);
+  const files = named.map((file): HandoffFile => ({
+    path: file.path, secret: looksSecret(file.path), lines: { added: file.insertions, removed: file.deletions }, unlisted: folders.has(file.path),
+  }));
   for (const folder of status.workingTree.files.filter((file) => file.path.endsWith("/"))) {
     const inside = await filesIn(folder.path, list, HANDOFF_MAX_FILES - files.length).catch(() => null);
     if (inside === null || inside.length === 0) files.push({ path: folder.path, secret: false, lines: null, unlisted: true });
@@ -78,13 +125,14 @@ export async function readHandoffPreview(status: GitStatusResult, list: ListFold
   return {
     from: status.refName,
     files: files.sort((a, b) => weight(a) - weight(b) || a.path.localeCompare(b.path)),
-    unpushed: status.hasUpstream ? status.aheadCount : status.aheadOfDefaultCount > 0 ? status.aheadOfDefaultCount : null,
+    unpushed: unpushedCommits(status, remoteName),
+    aheadOfDefault: status.aheadOfDefaultCount,
   };
 }
 
-/** Local work the remote does not have, from the status alone. */
-export const hasLocalWork = (status: GitStatusResult): boolean =>
-  status.workingTree.files.length > 0 || status.aheadCount > 0 || (!status.hasUpstream && status.aheadOfDefaultCount > 0);
+/** Local work the expected remote does not have, or may not have, from the status alone. */
+export const hasLocalWork = (status: GitStatusResult, remoteName: string): boolean =>
+  status.workingTree.files.length > 0 || unpushedCommits(status, remoteName) !== 0;
 
 export const safeSelection = (preview: HandoffPreview): ReadonlySet<string> =>
   new Set(preview.files.filter((file) => !file.secret && !file.unlisted).map((file) => file.path));
@@ -113,24 +161,59 @@ export function branchIsOnRemote(result: Pick<GitActionResult, "push">, branch: 
   return (status === "pushed" || status === "skipped_up_to_date") && result.push.branch === branch && upstreamBranch === remoteName + "/" + branch;
 }
 
-/** The push went through, and not to where the agent would look. */
-export class HandoffRemoteError extends Error {}
+/** The branch is not where the agent would look. landed: it is on another remote. */
+export class HandoffRemoteError extends Error {
+  readonly landed: boolean;
+  constructor(push: GitActionResult["push"]) {
+    super(push.upstreamBranch ?? push.status);
+    this.landed = push.status === "pushed" || push.status === "skipped_up_to_date";
+  }
+}
+/** The folder is not as the person saw it. Nothing was written. */
+export class HandoffChangedError extends Error {}
+/** The branch is on the remote without some of the chosen files. */
+export class HandoffMissedError extends Error {}
 
-export interface HandoffPlan { readonly branch: string; readonly paths: ReadonlySet<string>; readonly message: string; readonly remoteName: string }
+export interface HandoffPlan {
+  readonly branch: string;
+  readonly paths: ReadonlySet<string>;
+  readonly message: string;
+  readonly remoteName: string;
+  /** What the person saw when they chose. */
+  readonly seen: HandoffPreview;
+}
+
+/** The chosen files that are still to be committed. Throws when the folder holds something the person did not see. */
+async function filesToCommit(port: HandoffPort, plan: HandoffPlan, status: GitStatusResult): Promise<string[]> {
+  const { seen } = plan;
+  const now = await readHandoffPreview(status, port.list, plan.remoteName);
+  const rows = new Map(now.files.map((file) => [file.path, file]));
+  const paths = [...plan.paths].filter((path) => rows.has(path));
+  const within = (path: string, folder: string) => path.startsWith(folder.endsWith("/") ? folder : folder + "/");
+  const turned = [...plan.paths].some((path) => now.files.some((file) => (file.path === path && file.unlisted) || within(file.path, path) || (file.unlisted && within(path, file.path))));
+  // An earlier try moved the folder and may have made its one commit.
+  const resumed = status.refName === plan.branch && seen.from !== plan.branch;
+  const same = resumed ? now.aheadOfDefault <= Math.max(seen.aheadOfDefault, seen.unpushed ?? 0) + 1
+    : status.refName === seen.from && now.unpushed === seen.unpushed && now.aheadOfDefault === seen.aheadOfDefault && paths.length === plan.paths.size;
+  if (turned || !same) throw new HandoffChangedError();
+  return paths;
+}
 
 /** Commits the chosen files on the handoff branch and pushes it. It reads where the folder is first, so trying again after a failed
  * hook, a failed push or a lost answer goes on from there and commits nothing twice. */
 export async function pushHandoff(port: HandoffPort, plan: HandoffPlan): Promise<void> {
   const status = await port.status();
   const onBranch = status.refName === plan.branch;
-  const open = status.workingTree.files.map((file) => file.path);
-  // A file of a new folder counts while Git still lists that folder.
-  const paths = [...plan.paths].filter((path) => open.some((entry) => entry === path || (entry.endsWith("/") && path.startsWith(entry))));
+  const paths = await filesToCommit(port, plan, status);
   let result: GitActionResult;
   if (paths.length > 0) result = await port.commitAndPush({ branch: plan.branch, newBranch: !onBranch, paths, message: plan.message });
   else {
     if (!onBranch) await port.createBranch(plan.branch);
     result = await port.push();
   }
-  if (!branchIsOnRemote(result, plan.branch, plan.remoteName)) throw new HandoffRemoteError(result.push.upstreamBranch ?? result.push.status);
+  if (!branchIsOnRemote(result, plan.branch, plan.remoteName)) throw new HandoffRemoteError(result.push);
+  if (paths.length === 0) return;
+  // Git skips the files of a repository inside the folder without a word, and still lists that folder.
+  const left = (await port.status()).workingTree.files.filter((file) => file.path.endsWith("/"));
+  if (result.commit.status !== "created" || paths.some((path) => left.some((folder) => path.startsWith(folder.path)))) throw new HandoffMissedError();
 }

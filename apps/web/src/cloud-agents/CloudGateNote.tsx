@@ -78,6 +78,7 @@ export function CloudGateNote({ client, target, checkout, accounts, check, check
       title={t(accepted ? "cloudAgents.gate.accepted" : gate.title, { provider })}
       help={<>
         {gate.help && !accepted ? <span className="block">{t(elsewhere ? "cloudAgents.gate.branchElsewhereHelp" : gate.help, { provider })}</span> : null}
+        {gate.verdict === "start" && !checkout.fromFolder ? <span className="block" data-cloud-from-remote="">{t("cloudAgents.gate.fromRemote")}</span> : null}
         {repository ? <span className="block" data-cloud-repository="">{[repository, seen].filter(Boolean).join(" · ")}</span> : null}
       </>}>
       {gate.actions.map((action) => (

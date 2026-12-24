@@ -150,6 +150,21 @@ Round 2 (last, same auditor): PASS, no P0 or P1. Its P2 are all taken into the b
   (cloudReads.ts). The ceiling is unchanged.
 - The provider names live in cloudProviders.ts. catalogMeta.ts did not have to change.
 
+## Code Review
+Round 1 (independent, claude-opus-5-6, on aace9d0a48): one P0 and six P1. All are fixed, each with a test. The unit tests for them failed before the fix.
+- P0: a tracked file replaced by a folder was one harmless row, and committing its name added everything in the folder. Every changed path is now looked up on disk, in any
+  letter case. One that is a folder, or cannot be looked up, cannot be selected.
+- P1, a retry that never left the window dropped the key of an earlier start: an open key now ends only with a success or a refusal by the host that judged the request.
+- P1, a typed spending limit could be dropped: nothing starts unless the limit goes along.
+- P1, commits counted against another remote or a local branch: that count is unknown now and needs the confirmation.
+- P1, the folder could change between the look and the push: the push compares the branch, the commits and the files with what was shown, and asks again when they differ.
+- P1, one handoff could take over another's confirmations: an open handoff keeps its place, and each has its own state.
+- P1, a proposed account could have reached its limit meanwhile: the accounts are read again before one is proposed.
+- P2, all seven are fixed too: text after a failed push, two questions in turn, repositories inside the folder, a way to ask again, what a remote start leaves out, a list that
+  overwrote a newer state, and "not here any more" while still reading.
+
+What stays open: between the last look and the commit there are milliseconds in which a folder can still change. Only the host can close that gap.
+
 ## Verification Proofs
 See the pull request for the head these ran on. The final numbers are added after the code review.
 

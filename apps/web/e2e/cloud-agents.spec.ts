@@ -8,7 +8,7 @@ const shotDir = process.env.GOAT2_SHOT_DIR;
 const PARTS = "[data-cloud-panel],[data-cloud-sessions],[data-cloud-session-dialog],[data-cloud-handoff],[data-new-thread-toolbar]";
 
 interface Seen { readonly type: string; readonly request?: { readonly kind: string; readonly id?: string; readonly refresh?: boolean; readonly control?: { readonly kind: string; readonly allowWake?: boolean }; readonly input?: Record<string, unknown> }; readonly action?: string; readonly filePaths?: string[]; readonly branchName?: string; readonly branch?: string }
-interface Scene { seen: Seen[]; access: Record<string, unknown>; refusals: Record<string, unknown>; branch: string | null; files: unknown[]; unpushed: number }
+interface Scene { seen: Seen[]; access: Record<string, unknown>; refusals: Record<string, unknown>; branch: string | null; files: unknown[]; folders: Record<string, unknown[]>; unpushed: number; providers: Array<{ providerId: string; accounts: Array<{ providerInstanceId: string; health?: unknown }> }> }
 
 const seen = (page: Page) => page.evaluate(() => (window as unknown as { __goat2FakeHost: { cloudAgents: Scene } }).__goat2FakeHost.cloudAgents.seen);
 const patch = (page: Page, change: Partial<Scene>) =>
@@ -180,6 +180,86 @@ test("a clean project starts at once, and a blocked account opens the panel with
   await page.getByLabel("Message", { exact: true }).press("Enter");
   await expect(page.locator('[data-cloud-session="s-new-1"]')).toBeVisible();
   expect(kinds(await seen(page)).filter((kind) => kind === "spawn")).toHaveLength(1);
+  await done();
+});
+
+async function openHandoff(page: Page, text: string) {
+  await pick(page, "devin-work");
+  await expect(page.locator('[data-cloud-gate="start"]')).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.getByLabel("Message", { exact: true }).fill(text);
+  await page.keyboard.press("Enter");
+  const dialog = page.locator("[data-cloud-handoff]");
+  await expect(dialog.locator("[data-cloud-handoff-files]")).toBeVisible();
+  return dialog;
+}
+const writes = async (page: Page) => kinds(await seen(page)).filter((kind) => ["commit_push", "push", "git_create_branch", "spawn"].includes(kind));
+
+test("a file that became a folder is never offered, and a folder that changed after the look is looked at again", async ({ browser }) => {
+  const { page, done } = await open(browser, "light");
+  await patch(page, { files: [{ path: "config", insertions: 0, deletions: 3 }, { path: "a.ts", insertions: 1, deletions: 0 }], folders: { "": [{ path: "config", kind: "directory" }, { path: "a.ts", kind: "file" }] } });
+  const dialog = await openHandoff(page, "Tidy up");
+  const config = dialog.locator('[data-cloud-handoff-file="config"]');
+  await expect(config).toContainText("May be a folder now");
+  await expect(config.getByRole("checkbox")).toBeDisabled();
+  // Someone commits in the folder while the dialog is open.
+  await patch(page, { unpushed: 1 });
+  await dialog.locator("[data-cloud-handoff-push]").click();
+  await expect(dialog.locator("[data-cloud-handoff-trouble]")).toContainText("The folder changed since you looked");
+  await expect(dialog.locator('[data-cloud-handoff-confirm="commits"]')).toContainText("(1)");
+  await expect(dialog.locator("[data-cloud-handoff-push]")).toBeDisabled();
+  expect(await writes(page)).toEqual([]);
+  await dialog.locator('[data-cloud-handoff-confirm="commits"]').getByRole("checkbox").click();
+  await dialog.locator("[data-cloud-handoff-push]").click();
+  await expect(page.locator('[data-cloud-handoff="done"]')).toBeVisible();
+  const commit = (await seen(page)).find((frame) => frame.action === "commit_push");
+  expect(commit?.filePaths).toEqual(["a.ts"]);
+  await done();
+});
+
+test("a push that failed says that the files are on this machine only, and going back keeps the task", async ({ browser }) => {
+  const { page, done } = await open(browser, "dark");
+  const dialog = await openHandoff(page, "Speed up the search");
+  await patch(page, { refusals: { after_commit: { code: "failed_precondition", reason: "git_failed", message: "The pre-push hook refused this push.", retryable: false } } });
+  await dialog.locator("[data-cloud-handoff-push]").click();
+  await expect(dialog.locator("[data-cloud-switch-back]")).toContainText("on this machine only");
+  await dialog.getByRole("button", { name: "Switch back to main" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByLabel("Message", { exact: true })).toHaveText("Speed up the search");
+  expect((await seen(page)).filter((frame) => frame.type === "git_checkout_branch")).toMatchObject([{ branch: "main" }]);
+  expect(await writes(page)).not.toContain("spawn");
+  await done();
+});
+
+test("a limit the account cannot keep stops the start", async ({ browser }) => {
+  const { page, done } = await open(browser, "light");
+  await pick(page, "devin-work");
+  await page.locator('input[data-cloud-option="limit"]').fill("5");
+  await page.keyboard.press("Escape");
+  await page.getByLabel("Message", { exact: true }).fill("Tidy up");
+  await page.keyboard.press("Enter");
+  const dialog = page.locator("[data-cloud-handoff]");
+  await expect(dialog.locator("[data-cloud-handoff-limit]")).toHaveText("5");
+  await dialog.locator("[data-cloud-handoff-account]").click();
+  await page.getByRole("option", { name: "Grok · xAI" }).click();
+  await expect(dialog.locator("[data-cloud-limit-lost]")).toContainText("Grok cannot keep the spending limit");
+  await expect(dialog.locator("[data-cloud-handoff-push]")).toBeDisabled();
+  expect(await writes(page)).toEqual([]);
+  await done();
+});
+
+test("a thread's handoff does not propose an account that reached its limit since the accounts were read", async ({ browser }) => {
+  const { page, done } = await open(browser, "light");
+  await page.evaluate(() => {
+    const scene = (window as unknown as { __goat2FakeHost: { cloudAgents: Scene } }).__goat2FakeHost.cloudAgents;
+    for (const provider of scene.providers) for (const account of provider.accounts) if (account.providerInstanceId === "devin-work") account.health = { status: "cooldown" };
+  });
+  await page.getByRole("button", { name: /^Fix flaky auth redirect/ }).first().click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Move", exact: true }).hover();
+  await page.getByRole("menuitem", { name: /Continue in the cloud/ }).click();
+  const dialog = page.locator("[data-cloud-handoff]");
+  await expect(dialog.locator("[data-cloud-handoff-account]")).toContainText("No account can take work");
+  await expect(dialog.locator("[data-cloud-handoff-push]")).toBeDisabled();
   await done();
 });
 

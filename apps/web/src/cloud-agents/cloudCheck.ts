@@ -108,7 +108,7 @@ export function startDecision(checkout: CloudCheckout | null, check: CloudCheck 
   if (!check || check.phase !== "done" || !check.gate || !check.repo || check.key !== checkKey(draft.target, checkout)) return { kind: "panel" };
   const { verdict } = check.gate;
   const reachable = verdict === "start" || (verdict === "confirm" && draft.startAnyway === check.key);
-  const local = checkout.fromFolder && check.status !== null && hasLocalWork(check.status);
+  const local = checkout.fromFolder && check.status !== null && hasLocalWork(check.status, checkout.remoteName);
   // Only the folder's own branch can be pushed from here.
   if (verdict === "handoff") return checkout.fromFolder ? { kind: "handoff", repo: check.repo, skippable: false } : { kind: "panel" };
   if (!reachable) return { kind: "panel" };

@@ -7,7 +7,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { useWebT } from "../i18n/index.ts";
 import { changeCloudChoices } from "./cloudDraftStore.ts";
 import { cloudProviderMeta } from "./cloudProviders.ts";
-import { currentChoices, limitCents, presetFacts, systemLabel, type CloudChoices } from "./cloudSpawn.ts";
+import { currentChoices, limitCents, limitLost, presetFacts, systemLabel, type CloudChoices } from "./cloudSpawn.ts";
 import type { CloudTarget } from "./cloudTargets.ts";
 import "../i18n/groups/cloudAgents.ts";
 
@@ -68,6 +68,8 @@ export function CloudSpawnControls({ target, choices, capabilities }: { readonly
   const systems = (capabilities?.operatingSystems ?? []).map((system) => ({ value: system, label: systemLabel(system) }));
   const limited = capabilities?.spendingLimit === true;
   const invalid = limitCents(now.limit) === "invalid";
+  // A limit that cannot be kept stays in view, so a person can take it out.
+  const lost = limitLost(choices, capabilities);
   return (
     <div className="flex flex-col gap-1" data-cloud-options="">
       <Choice name="model" label={t("cloudAgents.option.model")} options={models} value={now.model} fallback={byDefault(models)}
@@ -79,10 +81,11 @@ export function CloudSpawnControls({ target, choices, capabilities }: { readonly
       <Choice name="system" label={t("cloudAgents.option.system")} options={systems} value={now.operatingSystem} fallback={byDefault(systems)}
         onPick={(next) => changeCloudChoices({ operatingSystem: next })} />
       <Row label={t("cloudAgents.limit.label")} id={limitId}>
-        <Input size="compact" className="w-32" inputMode="decimal" disabled={!limited} value={limited ? now.limit : ""} aria-labelledby={limitId} aria-invalid={invalid || undefined}
+        <Input size="compact" className="w-32" inputMode="decimal" disabled={!limited && !lost} value={choices.limit} aria-labelledby={limitId} aria-invalid={invalid || lost || undefined}
           placeholder={limited ? t("cloudAgents.limit.none") : decides} data-cloud-option="limit" onChange={(event) => changeCloudChoices({ limit: event.target.value })} />
       </Row>
       {invalid ? <p role="alert" className="text-(--signal-danger) text-xs">{t("cloudAgents.limit.invalid")}</p> : null}
+      {lost ? <p role="alert" data-cloud-limit-lost="" className="text-(--signal-danger) text-xs">{t("cloudAgents.limit.unsupported", { provider })}</p> : null}
       {target.providerId === "antigravityCloud" ? (
         <p data-cloud-advisory="antigravity" className="pt-1 text-muted-foreground text-xs leading-[17px]">{t("cloudAgents.advisory.antigravity")}</p>
       ) : null}
