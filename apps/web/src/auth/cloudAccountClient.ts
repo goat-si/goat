@@ -48,6 +48,7 @@ export {
   type CloudLoginStartPayload, type CloudProviderAvailability, type CloudRedeemPayload,
 } from "./cloudAccountCodec.ts";
 import { readSkippedLocalFlag, writeSkippedLocalFlag } from "./cloudAuthGateSkipFlag.ts";
+import { webT } from "../i18n/index.ts";
 
 export { CLOUD_AUTH_GATE_SKIPPED_STORAGE_KEY } from "./cloudAuthGateSkipFlag.ts";
 
@@ -397,13 +398,13 @@ export async function refreshCloudAccountStatus(opts?: {
         return state.data;
       }
       if (state.data === null) {
-        const message = err.message || "Network service is starting up.";
+        const message = err.message || webT("appError.networkStarting");
         emit({ ...state, phase: "error", error: message, busyAction: null, nowMs: Date.now() });
       }
       return state.data;
     }
     if (!opts?.silent || (state.phase === "loading" && state.data === null)) {
-      const message = err instanceof Error ? err.message : "Could not reach host account service";
+      const message = err instanceof Error ? err.message : webT("appError.accountUnreachable");
       emit({ ...state, phase: "error", error: message, busyAction: null, nowMs: Date.now() });
     }
     return null;
@@ -639,7 +640,7 @@ export async function beginCloudSignIn(provider: CloudAuthProvider): Promise<Acc
     };
   } catch (err) {
     if (epoch !== accountEpoch) return;
-    const msg = err instanceof Error ? err.message : "Could not start sign-in";
+    const msg = err instanceof Error ? err.message : webT("appError.signInStartFailed");
     emit({ ...state, busyAction: null, loginError: msg });
     throw err;
   }
@@ -660,7 +661,7 @@ export async function submitCloudLoginHandoff(rawHandoffCode: string): Promise<C
     return signedIn.data;
   }
   const config = activeConfig();
-  if (!config) throw new Error("Local host is not connected.");
+  if (!config) throw new Error(webT("appError.localHostDisconnected"));
   const epoch = accountEpoch;
   const generation = loginGeneration;
   const deviceCode = state.pendingLogin?.deviceCode;
@@ -742,7 +743,7 @@ export async function refreshCloudMeshJoinQr(): Promise<void> {
     syncMeshJoinPolling(nextMeshJoin);
   } catch (err) {
     if (epoch !== accountEpoch) return;
-    const msg = err instanceof Error ? err.message : "Could not refresh QR code";
+    const msg = err instanceof Error ? err.message : webT("appError.qrRefreshFailed");
     emit({ ...state, busyAction: null, error: msg, nowMs: Date.now() });
   }
 }
@@ -784,7 +785,7 @@ export async function submitCloudInviteRedeem(code: string): Promise<EarlyAccess
     };
   }
   const config = activeConfig();
-  if (!config) throw new Error("Local host is not connected.");
+  if (!config) throw new Error(webT("appError.localHostDisconnected"));
   emit({ ...state, busyAction: "redeem" });
   try {
     const res = await redeemCloudInviteCode(config, code, state.data?.loginUrl, activeFetch());
@@ -850,7 +851,7 @@ export async function signOutCloudAccount(): Promise<void> {
     });
     refreshActiveMachineIdentity();
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "Could not sign out";
+    const msg = err instanceof Error ? err.message : webT("appError.signOutFailed");
     emit({ ...state, busyAction: null, error: msg });
     throw err;
   }

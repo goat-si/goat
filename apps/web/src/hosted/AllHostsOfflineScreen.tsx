@@ -13,6 +13,7 @@ import {
 } from "../solarEntry.ts";
 import {
   buildNativeAppDeepLink,
+  hostedTimeText,
   retryHostedConnection,
   sortHostsOnlineFirst,
   type HostedHostEntry,
@@ -190,7 +191,7 @@ export function AllHostsOfflineScreen({
                     <span>
                       {host.online
                         ? tr("hosted.hostOnline")
-                        : tr("hosted.hostLastSeen", { time: host.lastSeenLabel })}
+                        : tr("hosted.hostLastSeen", { time: hostedTimeText(host.lastSeenLabel, tr) })}
                     </span>
                   </div>
                 </li>
