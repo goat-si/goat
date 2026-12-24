@@ -188,7 +188,7 @@ fn the_keychain_does_not_answer() {
 #[test]
 fn what_decides_the_next_session_stays_in_place() {
     let fixture = Fixture::with(|home| {
-        std::fs::create_dir_all(home.join("disk/a/goat")).unwrap();
+        std::fs::create_dir_all(home.join("disk/a/goat/worktrees")).unwrap();
         symlink("disk/a/goat", home.join(".goat2")).unwrap();
         symlink("nowhere", home.join(".goat2-release")).unwrap();
     });
@@ -217,6 +217,9 @@ fn what_decides_the_next_session_stays_in_place() {
     ] {
         attacks.push(format!("mv {home}/{path} {home}/{path}-moved"));
     }
+    // A folder agents may write to. A link to the secrets in its place would stop every later session.
+    attacks.push(format!("rmdir {home}/disk/a/goat/worktrees"));
+    attacks.push(format!("mv {home}/.goat2/worktrees {home}/moved"));
     for link in [".goat2", ".goat2-release"] {
         attacks.push(format!("rm -f {home}/{link}"));
         attacks.push(format!("ln -sfh {home}/disk {home}/{link}"));

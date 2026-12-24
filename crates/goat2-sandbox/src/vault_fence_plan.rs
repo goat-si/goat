@@ -151,6 +151,23 @@ pub(crate) fn plan_for_homes(
             Found::At(real) if real.is_dir() => (real, HiddenKind::Folder),
             Found::At(real) => (real, HiddenKind::File),
         };
+        let is_needed = || {
+            is_home_or_system(&path, homes)
+                || (policy.workspaces.iter())
+                    .any(|work| real_path(work).is_ok_and(|work| work.starts_with(&path)))
+        };
+        let entry = entry_itself(given)?;
+        let (path, kind) = if !is_secret
+            && kind == HiddenKind::Folder
+            && entry != path
+            && entry.is_symlink()
+            && is_needed()
+        {
+            // An agent may have aimed the name of a service there, to stop later sessions.
+            (entry, HiddenKind::Link)
+        } else {
+            (path, kind)
+        };
         if kind == HiddenKind::Folder && is_home_or_system(&path, homes) {
             if is_own {
                 return Err(FenceRefusal::unsupported(format!(

@@ -147,14 +147,22 @@ Failing tests that are not from this work:
 
 Open:
 
-- [ ] Linux: a service that starts, or starts again, during a session is not hidden, because only what exists at the start
-  can be covered and a cover goes away with the name it lies on. macOS refuses the names themselves. The fix is in
-  `b143369901`: the check before each turn, MCP call and automatic use of a secret now looks at every hidden name, and
-  GOAT makes tmux's folder before the session starts. Its unit tests failed before the fix and pass on Linux. Still to do
-  is a run with the real fence.
-- [ ] Linux, what stays after that: during a turn that already runs, an agent can reach a service that starts at that
-  moment, until the next check. That holds for Docker, Podman, containerd, D-Bus, the keyring and display servers, and for
-  tmux only when its folder is replaced, could not be made, or had no parent folder. This needs a decision before a Linux
-  session reports `Enforced`.
+- [x] Linux: a service that starts, or starts again, during a session is not hidden, because only what exists at the start
+  can be covered and a cover goes away with the name it lies on. macOS refuses the names themselves. GOAT now looks at
+  every hidden name before each turn, MCP call and automatic use of a secret, and makes tmux's folder and its own terminal
+  folders before each session starts.
+- [x] That look does not stop a hostile agent. It can move the new socket to another name before GOAT looks, and may be able
+  to make a service start again itself, because the fence allows signals to other processes. So a session on Linux never
+  reports `Enforced` (`LaterServicesReachable`), and GOAT asks before it uses a saved secret there. The fence is still put
+  up. For `Enforced` on Linux, the whole runtime folder and the container folders would have to be covered and signals
+  limited to the session (`LANDLOCK_SCOPE_SIGNAL`). Covering the runtime folder also takes away gpg-agent and sound. And
+  the tests with the real fence have to run.
+- [x] A recorded program that cannot be protected is not used any more once something started behind the fence. Before, an
+  agent could replace it, and GOAT would have started the replacement without the fence.
+- [x] The interpreters are protected from the start, an account's home only after sessions that can change it have ended,
+  and a session no longer counts as enforced after the setting goes off.
+- [x] Links and names that an agent prepares no longer stop later sessions: a link in place of a folder it may write to
+  (macOS), the name of a container service that leads to the home or work folder, and many `wayland-*` names.
 
-NOT RUN: the tests with the real fence on Linux after `797c599885`. The Linux build machine blocks user namespaces.
+NOT RUN: the tests with the real fence on Linux after `797c599885`. The Linux build machine blocks user namespaces
+and the machines that allow them are offline.

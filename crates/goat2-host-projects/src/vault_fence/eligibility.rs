@@ -21,6 +21,10 @@ use super::programs::ProgramRefusal;
 use super::reach::Fixed;
 use super::records::{HiddenPlaces, Installation, Records};
 
+/// macOS refuses the names of sockets. Linux covers what exists when a session starts, so an agent can reach a service that
+/// starts later, and can move its socket to another name before anybody looks. Such a session never counts as enforced.
+const HIDES_LATER_SERVICES: bool = !cfg!(target_os = "linux");
+
 /// How often a policy is built again because the programs to protect changed meanwhile.
 const TRIES: usize = 5;
 
@@ -123,6 +127,9 @@ pub fn session_status(state: &SessionFenceState, generation: u64) -> FenceStatus
             (Some(FenceOutcome::Confirmed), Some(reason)) => reason,
             (Some(FenceOutcome::Confirmed), None) if !full => {
                 FenceUnavailable::AbstractSocketsReachable
+            }
+            (Some(FenceOutcome::Confirmed), None) if !HIDES_LATER_SERVICES => {
+                FenceUnavailable::LaterServicesReachable
             }
             (Some(FenceOutcome::Confirmed), None) => return FenceStatus::Enforced,
         },

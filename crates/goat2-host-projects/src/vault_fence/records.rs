@@ -272,7 +272,7 @@ fn make_terminal_folders(env: &HostEnv) -> Result<Vec<PathBuf>, FenceStartError>
 /// What stood at the names a session's fence hides when it started. A name that was free then is not hidden, and a
 /// service that starts again makes a new file under its old name, which takes the cover away with the old one.
 #[derive(Debug)]
-pub(super) struct HiddenPlaces(BTreeMap<PathBuf, Option<Standing>>);
+pub(super) struct HiddenPlaces(BTreeMap<PathBuf, Standing>);
 
 impl HiddenPlaces {
     /// Call it before the launcher starts, so that a change in between counts as one.
@@ -281,30 +281,42 @@ impl HiddenPlaces {
         Self(standing.collect())
     }
 
-    /// Whether something stands at one of these names, or at one of `more`, that did not stand there then.
+    /// Whether something stands at one of these names, or at one of `more`, that did not stand there then. This helps
+    /// against services that start by chance. An agent that moves a new socket away in time is not noticed.
     pub(super) fn has_new(&self, more: &[PathBuf]) -> bool {
         self.0.keys().chain(more).any(|name| {
             let now = Standing::at(name);
-            now.is_some() && self.0.get(name) != Some(&now)
+            now != Standing::Nothing && self.0.get(name) != Some(&now)
         })
     }
 }
 
 /// Which entry stands at a name, and what it leads to. A cover stays on both for as long as they are the same.
 #[derive(Debug, PartialEq, Eq)]
-struct Standing {
-    real: PathBuf,
-    entry: Made,
-    target: Made,
+enum Standing {
+    /// Also for a link that leads nowhere.
+    Nothing,
+    /// The name cannot be looked up, for example because somebody took away the permission.
+    Unknown,
+    At {
+        real: PathBuf,
+        entry: Made,
+        target: Made,
+    },
 }
 
 impl Standing {
-    /// None when nothing is there, or it leads nowhere.
-    fn at(name: &Path) -> Option<Self> {
-        Some(Self {
-            entry: Made::of(&name.symlink_metadata().ok()?),
-            target: Made::of(&name.metadata().ok()?),
-            real: std::fs::canonicalize(name).ok()?,
+    fn at(name: &Path) -> Self {
+        let look = || {
+            io::Result::Ok(Self::At {
+                entry: Made::of(&name.symlink_metadata()?),
+                target: Made::of(&name.metadata()?),
+                real: std::fs::canonicalize(name)?,
+            })
+        };
+        look().unwrap_or_else(|error| match error.kind() {
+            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => Self::Nothing,
+            _ => Self::Unknown,
         })
     }
 }

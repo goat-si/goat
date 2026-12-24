@@ -315,6 +315,17 @@ mod fenced_sessions {
         assert_eq!(bus.spools.lock().unwrap().sessions.len(), 1);
     }
 
+    /// Nobody may ask for events for a long time, and each folder is held open.
+    #[test]
+    fn folders_that_are_gone_are_let_go_when_the_next_session_starts() {
+        let (_dir, [_, t1, t2]) = folders();
+        let bus = McpEventBus::new();
+        bus.attach_session_folder(&t1);
+        std::fs::remove_dir_all(&t1).unwrap();
+        bus.attach_session_folder(&t2);
+        assert_eq!(bus.spools.lock().unwrap().sessions.len(), 1);
+    }
+
     /// The agent of the session can put anything there.
     #[test]
     fn a_session_cannot_hold_up_the_host_or_lead_it_elsewhere() {

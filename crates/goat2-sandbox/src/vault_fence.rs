@@ -145,10 +145,12 @@ pub enum FenceUnavailable {
     AbstractSocketsReachable,
     /// A service that acts for whoever connects started while the session ran, where the fence does not hide it.
     ServiceAppeared,
+    /// The fence is up, and on this system it cannot hide a service that starts while the session runs.
+    LaterServicesReachable,
 }
 
 impl FenceUnavailable {
-    const ALL: [Self; 16] = [
+    const ALL: [Self; 17] = [
         Self::UserNamespaceBlocked,
         Self::LauncherMissing,
         Self::KernelTooOld,
@@ -165,6 +167,7 @@ impl FenceUnavailable {
         Self::InstallChanged,
         Self::AbstractSocketsReachable,
         Self::ServiceAppeared,
+        Self::LaterServicesReachable,
     ];
 
     /// Whether this is something the machine, the provider or the chosen access mode cannot do, whatever the files
@@ -188,7 +191,8 @@ impl FenceUnavailable {
             | Self::SecondMount
             | Self::InstallChanged
             | Self::AbstractSocketsReachable
-            | Self::ServiceAppeared => false,
+            | Self::ServiceAppeared
+            | Self::LaterServicesReachable => false,
         }
     }
 
@@ -211,6 +215,7 @@ impl FenceUnavailable {
             Self::InstallChanged => "install_changed",
             Self::AbstractSocketsReachable => "abstract_sockets_reachable",
             Self::ServiceAppeared => "service_appeared",
+            Self::LaterServicesReachable => "later_services_reachable",
         }
     }
 
@@ -285,6 +290,10 @@ impl FenceUnavailable {
                 "A service that can act outside the Vault fence, such as a display server, tmux or Docker, \
                  started while this session ran, so the session was ended. Send the message again to go on \
                  in a new one."
+            }
+            Self::LaterServicesReachable => {
+                "The agent runs behind the Vault fence. On Linux the fence cannot hide a service, such as \
+                 Docker, that starts while the agent works. So GOAT asks you before it uses a saved secret."
             }
         }
     }

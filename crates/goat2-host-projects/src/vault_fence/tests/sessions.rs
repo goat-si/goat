@@ -32,6 +32,15 @@ fn confirm(request: &FenceRequest) {
     request.record_confirmed().unwrap();
 }
 
+/// What a session without a fault reports.
+fn fenced() -> FenceStatus {
+    if cfg!(target_os = "linux") {
+        unavailable(FenceUnavailable::LaterServicesReachable)
+    } else {
+        FenceStatus::Enforced
+    }
+}
+
 fn unavailable(reason: FenceUnavailable) -> FenceStatus {
     FenceStatus::Unavailable { reason }
 }
@@ -46,7 +55,7 @@ fn only_a_confirmed_full_and_current_session_is_enforced() {
         unavailable(FenceUnavailable::Unsupported)
     );
     confirm(&request);
-    assert_eq!(session_status(&state, 7), FenceStatus::Enforced);
+    assert_eq!(session_status(&state, 7), fenced());
     for other in [6, 8] {
         assert_eq!(
             session_status(&state, other),
@@ -132,7 +141,7 @@ fn an_update_ends_the_claim_of_a_running_session() {
         confirm(&request);
         std::fs::remove_file(host.home.join(".local/bin/goat2-pen")).unwrap();
         assert_eq!(ended_by(&state), None, "{what}");
-        assert_eq!(session_status(&state, 7), FenceStatus::Enforced, "{what}");
+        assert_eq!(session_status(&state, 7), fenced(), "{what}");
         change(&host);
         assert_eq!(
             ended_by(&state),
@@ -154,7 +163,7 @@ fn a_display_that_appears_later_ends_the_session() {
     host.env.runtime_dir = Some(runtime.clone());
     let (request, state) = start(&host.fence(), "t1");
     confirm(&request);
-    assert_eq!(session_status(&state, 7), FenceStatus::Enforced);
+    assert_eq!(session_status(&state, 7), fenced());
     file(&runtime.join("wayland-1"), "socket");
     let reason = FenceUnavailable::ServiceAppeared;
     assert_eq!(ended_by(&state), Some(reason));
@@ -172,7 +181,7 @@ fn a_display_that_starts_again_under_its_old_name_ends_the_session() {
     host.env.runtime_dir = Some(runtime.clone());
     let (request, state) = start(&host.fence(), "t1");
     confirm(&request);
-    assert_eq!(session_status(&state, 7), FenceStatus::Enforced);
+    assert_eq!(session_status(&state, 7), fenced());
     // Kept under another name, so that the new one cannot get its inode number.
     std::fs::rename(&socket, runtime.join("old")).unwrap();
     assert_eq!(
@@ -215,7 +224,7 @@ fn a_service_that_starts_later_or_again_ends_the_session() {
             }
             let (request, state) = start(&host.fence(), "t1");
             confirm(&request);
-            assert_eq!(session_status(&state, 7), FenceStatus::Enforced, "{what}");
+            assert_eq!(session_status(&state, 7), fenced(), "{what}");
             if was_there {
                 // Kept under another name, so that the new one cannot get its inode number.
                 std::fs::rename(hidden, host.home.join("old")).unwrap();
@@ -251,7 +260,7 @@ fn tmux_that_starts_during_a_session_is_hidden_from_it() {
     );
     file(&folder.join("default"), "socket");
     assert_eq!(ended_by(&state), None);
-    assert_eq!(session_status(&state, 7), FenceStatus::Enforced);
+    assert_eq!(session_status(&state, 7), fenced());
 }
 
 /// tmux passes over a `TMUX_TMPDIR` that does not exist and uses /tmp. If GOAT made it, new clients would look there and
@@ -329,7 +338,7 @@ fn a_new_modification_time_alone_does_not_end_the_session() {
     let opened = std::fs::File::options().write(true).open(&socket).unwrap();
     opened.set_modified(later).unwrap();
     assert_eq!(ended_by(&state), None);
-    assert_eq!(session_status(&state, 7), FenceStatus::Enforced);
+    assert_eq!(session_status(&state, 7), fenced());
 }
 
 /// A host that a system service starts can run before its user signs in. Sign-in then makes the runtime folder, with the
@@ -351,7 +360,7 @@ fn a_runtime_folder_that_appears_after_sign_in_ends_the_session_once() {
     allow(0o555);
     let (request, state) = start(&fence, "t1");
     confirm(&request);
-    assert_eq!(session_status(&state, 7), FenceStatus::Enforced);
+    assert_eq!(session_status(&state, 7), fenced());
     allow(0o755);
     let bus = runtime.join("bus");
     file(&bus, "socket");
@@ -589,4 +598,35 @@ fn a_folder_that_could_not_be_made_once_is_tried_again() {
     ));
     std::fs::remove_file(&parent).unwrap();
     start(&fence, "t1");
+}
+
+/// An agent can take away the permission to look before GOAT looks.
+#[test]
+fn a_name_that_cannot_be_looked_up_any_more_counts_as_a_change() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::super::records::HiddenPlaces;
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("run");
+    std::fs::create_dir(&folder).unwrap();
+    let names = [folder.join("docker.sock")];
+    let places = HiddenPlaces::of(&names);
+    assert!(!places.has_new(&[]));
+    let allow = |mode| {
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    allow(0o000);
+    let (is_new, later) = (places.has_new(&[]), HiddenPlaces::of(&names));
+    let is_new_later = later.has_new(&[]);
+    allow(0o700);
+    assert!(is_new);
+    assert!(!is_new_later, "the next session does not end for it again");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_session_on_linux_never_allows_automatic_use() {
+    let (request, state) = start(&Host::new().fence(), "t1");
+    confirm(&request);
+    assert!(!session_status(&state, 7).vault_auto_use_allowed());
 }

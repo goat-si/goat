@@ -49,6 +49,8 @@ const HOME_CONTAINER_SOCKETS: &[&str] = &[
     ".local/share/containers/podman/machine",
 ];
 
+/// The most names of Wayland servers that are looked at in the runtime folder, where an agent can make any number.
+const MAX_WAYLAND_NAMES: usize = 64;
 /// Where X11 servers put their sockets, on every system.
 const X11_FOLDER: &str = "/tmp/.X11-unix";
 /// An X11 server for display n listens on this port plus n, when it uses TCP at all.
@@ -129,6 +131,7 @@ pub fn display_sockets(
     if let Some(dir) = runtime_dir {
         match std::fs::read_dir(dir) {
             Ok(entries) => {
+                let mut found = Vec::new();
                 for entry in entries {
                     let entry = entry?;
                     if entry
@@ -136,9 +139,12 @@ pub fn display_sockets(
                         .as_encoded_bytes()
                         .starts_with(b"wayland-")
                     {
-                        out.push(entry.path());
+                        found.push(entry.path());
                     }
                 }
+                // Servers count up from wayland-0, so the short names are theirs.
+                found.sort_by_key(|path| (path.as_os_str().len(), path.clone()));
+                out.extend(found.into_iter().take(MAX_WAYLAND_NAMES));
             }
             Err(err) if err.kind() == io::ErrorKind::NotFound => {}
             Err(err) => return Err(err),

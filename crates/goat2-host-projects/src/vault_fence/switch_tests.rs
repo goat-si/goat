@@ -247,7 +247,8 @@ fn a_session_does_not_stay_enforced_when_the_setting_goes_off() {
     let mut child = started.spawn_std().unwrap().confirm_blocking().unwrap();
     child.wait().unwrap();
     request.record_confirmed().unwrap();
-    assert_eq!(session_status(&state, 7), FenceStatus::Enforced);
+    let enforced = session_status(&state, 7) == FenceStatus::Enforced;
+    assert_eq!(enforced, !cfg!(target_os = "linux"));
     switch.set(false);
     // On again makes another fence, which does not know this session.
     switch.set(true);

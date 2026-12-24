@@ -349,6 +349,7 @@ impl McpEventBus {
         };
         let cursor = SpoolCursor::new(folder.join(MCP_EVENTS_SPOOL_FILE), Some(held));
         let mut spools = self.spools.lock().unwrap_or_else(|p| p.into_inner());
+        (spools.sessions).retain(|known| known.path == cursor.path || known.has_its_folder());
         match (spools.sessions.iter_mut()).find(|known| known.path == cursor.path) {
             Some(known) if known.has_its_folder() => return,
             Some(known) => *known = cursor,

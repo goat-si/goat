@@ -1012,3 +1012,45 @@ fn bubblewrap_gets_the_same_steps() {
         assert!(build_vault_fence_bwrap_args(&plan, 9, &home.path).is_err());
     }
 }
+
+/// A person's container service can be reached through a link. One that leads to a folder the session needs was put there
+/// by somebody else, and must not stop it.
+#[test]
+fn a_socket_name_that_leads_to_a_needed_folder_hides_only_the_link() {
+    for target in ["", "work", "/"] {
+        let home = Home::new();
+        let data = home.dir(".goat2");
+        home.dir(".goat2/worktrees");
+        let work = home.dir("work");
+        let planted = home.path.join(".colima");
+        symlink(home.path.join(target), &planted).unwrap();
+        let mut policy = home.policy(&data);
+        policy.workspaces = vec![work];
+        policy.hidden_sockets.push(planted.clone());
+        let plan = home.plan(&policy).unwrap();
+        assert!(
+            plan.mounts
+                .contains(&hide(planted.clone(), HiddenKind::Link)),
+            "{target:?}: {:#?}",
+            plan.mounts
+        );
+        assert!(plan.denied.contains(&planted), "{target:?}");
+        assert!(!plan.denied.contains(&home.path.join(target)), "{target:?}");
+    }
+}
+
+#[test]
+fn many_planted_display_names_do_not_stop_a_session() {
+    let home = Home::new();
+    let runtime = home.dir("run");
+    std::fs::write(runtime.join("wayland-0"), "").unwrap();
+    for i in 0..300 {
+        std::fs::write(runtime.join(format!("wayland-!{i}")), "").unwrap();
+    }
+    std::fs::write(runtime.join("own"), "").unwrap();
+    let found = display_sockets(Some(&runtime), None, Some("own")).unwrap();
+    assert!(found.len() < MAX_VAULT_FENCE_PATHS / 2, "{}", found.len());
+    for name in ["wayland-0", "own"] {
+        assert!(found.contains(&runtime.join(name)), "{name}");
+    }
+}
