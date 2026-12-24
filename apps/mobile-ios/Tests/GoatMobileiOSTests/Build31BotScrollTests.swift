@@ -98,37 +98,41 @@ extension Build30StreamingFeedTests {
 
     // MARK: - The composers
 
-    /// With one line and with several, the button of the model picker is the provider's mark, and VoiceOver reads the rest.
-    func testTheModelButtonOfEveryComposerIsOnlyAMark() async throws {
-        let bot = await GoatBotFullTestHarness.loaded(ScriptedGoatBotService())
-        let models = [
-            ComposerModelOption(id: "neon", displayName: "Gemini Neon", providerLabel: "Antigravity", providerInstanceID: "antigravity-2", isUnavailable: false,
-                                providerDriver: "antigravity", providerAccentColor: "#DB2777", providerAccountLabel: "w•••@x.io"),
-        ]
-        bot.activeModelState = GoatBotModelState(
-            providerID: "antigravity-2",
-            configuration: ComposerConfiguration(modelID: "neon", modelLabel: "Gemini Neon", providerInstanceID: "antigravity-2", effort: .high),
-            availableModels: models, canChange: true
-        )
-        let thread = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: "mac-studio", client: PreviewGoatCoreClient())
-        await thread.load()
-        thread.composerConfig = ComposerConfiguration(modelID: "neon", modelLabel: "Gemini Neon", providerInstanceID: "antigravity-2", effort: .high)
-        for text in ["", "one\ntwo\nthree"] {
-            bot.composerText = text
-            thread.draftText = text
-            for (name, view) in [("bot", AnyView(GoatBotComposerBar(viewModel: bot, staticLayout: false))), ("thread", AnyView(ThreadComposerBarView(viewModel: thread) {}))] {
-                let screen = Build23Screen(view)
+    /// With one line the button of the model picker is the provider's mark. With several it has the model and its effort too (Build 32).
+    /// VoiceOver reads the rest at both heights.
+    func testTheModelButtonOfEveryComposerIsAMarkUntilTheTextHasSeveralLines() async throws {
+        for composer in Build32ComposerModelNameTests.Composer.allCases {
+            var widths: [CGFloat] = []
+            for text in ["", "one\ntwo\nthree"] {
+                let screen = Build23Screen(try await Build32ComposerModelNameTests.view(composer, text: text))
                 try await settle(0.5)
-                let button = try XCTUnwrap(screen.elements.first { $0.accessibilityLabel?.contains("Gemini Neon") == true }, "\(name) \(text.count)")
-                XCTAssertLessThanOrEqual(button.accessibilityFrame.width, 60, "\(name) \(text.count): \(button.accessibilityLabel ?? "")")
+                let button = try XCTUnwrap(screen.elements.first { $0.accessibilityLabel?.contains("Gemini Neon") == true }, "\(composer) \(text.count)")
                 XCTAssertGreaterThanOrEqual(button.accessibilityFrame.height, 44)
                 XCTAssertGreaterThanOrEqual(button.accessibilityFrame.width, 44)
+                widths.append(button.accessibilityFrame.width)
                 let label = button.accessibilityLabel ?? ""
-                XCTAssertTrue(label.lowercased().contains("antigravity") && label.lowercased().contains("high"), label)
+                XCTAssertTrue(label.contains("Antigravity") && label.contains("effort High"), label)
                 screen.close()
             }
+            XCTAssertLessThanOrEqual(widths[0], 60, "\(composer), one line")
+            XCTAssertGreaterThan(widths[1], 120, "\(composer), three lines")
         }
-        bot.cancelAllTasks()
+    }
+
+    /// On the narrowest phone a long name is cut before the controls on its right.
+    func testALongModelNameLeavesTheOtherControlsAlone() async throws {
+        let words = Build32ComposerModelNameTests.Words(model: "Gemini 4 Neon Experimental Preview With Thinking")
+        for composer in Build32ComposerModelNameTests.Composer.allCases {
+            let view = try await Build32ComposerModelNameTests.view(composer, text: "one\ntwo", words: words)
+            let screen = Build23Screen(view.frame(width: 320))
+            try await settle(0.5)
+            let button = try XCTUnwrap(screen.elements.first { $0.accessibilityLabel?.contains(words.model) == true }).accessibilityFrame
+            let row = screen.elements.map(\.accessibilityFrame).filter { abs($0.midY - button.midY) < 4 && $0.minX > button.minX + 1 }
+            XCTAssertFalse(row.isEmpty, "\(composer): the microphone or Send is missing")
+            for control in row { XCTAssertLessThanOrEqual(button.maxX, control.minX + 0.5, "\(composer)") }
+            XCTAssertGreaterThan(button.width, 120, "\(composer)")
+            screen.close()
+        }
     }
 }
 

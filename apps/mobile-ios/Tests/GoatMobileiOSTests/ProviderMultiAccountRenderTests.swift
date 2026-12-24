@@ -41,7 +41,7 @@ final class ProviderMultiAccountRenderTests: XCTestCase {
         try write("effort", height: 300) { self.picker(.effort) }
         let phrase = ComposerRailPhrase(config: ComposerConfiguration(modelID: "gpt-6", modelLabel: "GPT-6", providerInstanceID: "work"),
                                         supportsEffort: true, providerLabel: "work", model: models[2], models: models)
-        try write("rail", height: 80) { ComposerRailPhraseView(phrase: phrase) }
+        try write("rail", height: 80) { ComposerRailPhraseView(phrase: phrase, isExpanded: true) }
 
         func account(_ id: String, _ driver: String, _ name: String?, _ email: String, accent: String? = nil) -> SettingsProviderAccount {
             SettingsProviderAccount(instanceID: id, driver: driver, displayName: name, enabled: true, installed: true, authStatus: "authenticated",
