@@ -9,6 +9,7 @@ import {
   TriangleAlertIcon,
 } from "~/components/solar";
 import type { PullRequestState } from "@goat2/contracts";
+import { webT, type WebTranslationKey } from "../../i18n/index";
 
 export const PullRequestGlyph = {
   pullRequest: GitPullRequestArrowIcon,
@@ -25,6 +26,8 @@ export const PullRequestGlyph = {
 export type PullRequestGlyphIcon = (typeof PullRequestGlyph)[keyof typeof PullRequestGlyph];
 
 export interface PullRequestStatePresentation {
+  /** For renders: t(labelKey) follows a language change. */
+  readonly labelKey: WebTranslationKey;
   readonly label: string;
   readonly toneClassName: string;
   readonly Icon: PullRequestGlyphIcon;
@@ -32,22 +35,26 @@ export interface PullRequestStatePresentation {
 
 export const PULL_REQUEST_STATE_PRESENTATION = {
   open: {
-    label: "Open",
+    labelKey: "threadPr.state.open",
+    get label() { return webT("threadPr.state.open"); },
     toneClassName: "text-pr-open",
     Icon: PullRequestGlyph.pullRequest,
   },
   draft: {
-    label: "Draft",
+    labelKey: "threadPr.state.draft",
+    get label() { return webT("threadPr.state.draft"); },
     toneClassName: "text-muted-foreground",
     Icon: PullRequestGlyph.draft,
   },
   closed: {
-    label: "Closed",
+    labelKey: "threadPr.state.closed",
+    get label() { return webT("threadPr.state.closed"); },
     toneClassName: "text-pr-closed",
     Icon: PullRequestGlyph.closed,
   },
   merged: {
-    label: "Merged",
+    labelKey: "threadPr.state.merged",
+    get label() { return webT("threadPr.state.merged"); },
     toneClassName: "text-pr-merged",
     Icon: PullRequestGlyph.merged,
   },

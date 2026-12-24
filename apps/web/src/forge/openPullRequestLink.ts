@@ -7,6 +7,7 @@ import type { EnvironmentId, ScopedThreadRef } from "@goat2/contracts";
 import type { MouseEvent } from "react";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";
+import { localizeHostError } from "../i18n/hostErrors.ts";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { useRightPanelStore } from "../rightPanelStore";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -100,7 +101,7 @@ export function useOpenPrLink(threadRef?: ScopedThreadRef) {
         stackedThreadToast({
           type: "error",
           title: t("pullRequestPanel.openLinkFailedTitle"),
-          description: error instanceof Error ? error.message : t("pullRequestPanel.genericError"),
+          description: error instanceof Error ? localizeHostError(error.message) : t("pullRequestPanel.genericError"),
         }),
       );
     });

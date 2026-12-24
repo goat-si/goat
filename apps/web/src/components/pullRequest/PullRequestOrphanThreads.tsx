@@ -4,6 +4,8 @@ import { ChevronRightIcon } from "~/components/solar";
 import { cn } from "~/lib/utils";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { useWebT } from "../../i18n/index";
+import "../../i18n/groups/prDetail";
 
 export function PullRequestOrphanThreads({
   threads,
@@ -20,6 +22,7 @@ export function PullRequestOrphanThreads({
   readonly onOpenChange: (open: boolean) => void;
   readonly renderThreadCard: (thread: PullRequestReviewThread) => ReactNode;
 }) {
+  const t = useWebT();
   const orphanThreads = threads.filter((thread) => !placedThreadIds.has(thread.id));
   if (orphanThreads.length === 0) return null;
   const orphanFiles = new Map<string, PullRequestReviewThread[]>();
@@ -34,9 +37,7 @@ export function PullRequestOrphanThreads({
         <h2>
           <CollapsibleTrigger className="flex w-full items-center gap-1.5 px-4 py-2 text-left text-xs text-muted-foreground">
             <span>
-              {allPagesLoaded
-                ? "Conversations not on the current diff"
-                : "Conversations not on the diff loaded so far"}
+              {t(allPagesLoaded ? "prDetail.orphansCurrent" : "prDetail.orphansLoaded")}
             </span>
             <ChevronRightIcon
               aria-hidden
@@ -46,9 +47,9 @@ export function PullRequestOrphanThreads({
               {orphanThreads.length}
             </span>
             <span className="sr-only">
-              {orphanThreads.length === 1
-                ? "1 conversation"
-                : `${orphanThreads.length} conversations`}
+              {t(orphanThreads.length === 1 ? "prDetail.conversationsOne" : "prDetail.conversationsOther", {
+                count: orphanThreads.length,
+              })}
             </span>
           </CollapsibleTrigger>
         </h2>
@@ -66,7 +67,9 @@ export function PullRequestOrphanThreads({
                   {threads.map((thread) => (
                     <div key={thread.id}>
                       {thread.line === null ? null : (
-                        <p className="px-3 text-xs text-muted-foreground">Line {thread.line}</p>
+                        <p className="px-3 text-xs text-muted-foreground">
+                          {t("settings.memory.search.lineSingle", { line: thread.line })}
+                        </p>
                       )}
                       {renderThreadCard(thread)}
                     </div>
