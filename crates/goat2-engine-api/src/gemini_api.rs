@@ -48,6 +48,32 @@ pub fn uses_gemini_api<'a>(models: impl IntoIterator<Item = ListedModel<'a>>) ->
     (any && !unclear).then_some(false)
 }
 
+/// Whether the Google models of a list all come from the built-in provider named google at Google's
+/// own address. Such a model uses the key the engine stores for it, or one from the environment.
+pub fn uses_builtin_google_only<'a>(
+    models: impl IntoIterator<Item = (&'a str, ListedModel<'a>)>,
+) -> bool {
+    let mut google = false;
+    for (provider, listed) in models {
+        if uses_gemini_api([listed]) == Some(false) {
+            continue;
+        }
+        let api = listed.api.map(str::trim).unwrap_or_default();
+        let own_address = listed.url.is_none_or(|url| {
+            url.trim().is_empty()
+                || host_of(url).as_deref() == Some("generativelanguage.googleapis.com")
+        });
+        if provider != "google"
+            || !matches!(api, "google-generative-ai" | "@ai-sdk/google")
+            || !own_address
+        {
+            return false;
+        }
+        google = true;
+    }
+    google
+}
+
 fn in_domain(host: &str, domain: &str) -> bool {
     host == domain
         || host
@@ -69,6 +95,38 @@ mod tests {
 
     fn listed<'a>(model: &'a str, api: Option<&'a str>, url: Option<&'a str>) -> ListedModel<'a> {
         ListedModel { model, api, url }
+    }
+
+    #[test]
+    fn only_the_builtin_google_provider_uses_the_stored_key() {
+        const URL: &str = "https://generativelanguage.googleapis.com/v1beta";
+        let google = ("google", listed("g", Some("@ai-sdk/google"), None));
+        let pi = (
+            "google",
+            listed("g", Some("google-generative-ai"), Some(URL)),
+        );
+        let other = ("openai", listed("o", Some("@ai-sdk/openai"), None));
+        assert!(uses_builtin_google_only([google, other]));
+        assert!(uses_builtin_google_only([pi]));
+        for (provider, model) in [
+            ("work", listed("g", Some("@ai-sdk/google"), None)),
+            ("google", listed("g", Some("@ai-sdk/google-vertex"), None)),
+            (
+                "google",
+                listed("g", Some("@ai-sdk/google"), Some("https://proxy.test")),
+            ),
+            (
+                "proxy",
+                listed("gemini-4", Some("openai"), Some("https://proxy.test")),
+            ),
+            ("unknown", listed("m", None, None)),
+        ] {
+            assert!(
+                !uses_builtin_google_only([google, (provider, model)]),
+                "{provider}"
+            );
+        }
+        assert!(!uses_builtin_google_only([other]));
     }
 
     #[test]

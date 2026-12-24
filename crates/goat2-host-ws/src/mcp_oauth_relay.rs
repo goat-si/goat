@@ -36,9 +36,10 @@ use serde_json::json;
 
 use crate::account_http::{auth_ok, json_response, read_bounded_body};
 use crate::api::WsHost;
+use crate::connectors_http::transfer::login_failure;
 use crate::mcp_oauth_http::{
-    MAX_BODY_BYTES, McpOAuthHttpState, finish, oauth_error, read_json, redirect_uri, status_for,
-    unauthorized,
+    MAX_BODY_BYTES, McpOAuthHttpState, finish, login_error, oauth_error, read_json, redirect_uri,
+    status_for, unauthorized,
 };
 use crate::mcp_oauth_loopback::{ListenerRefusal, MAX_LISTENER_TTL};
 use crate::peer_http_proxy::{PeerHttpRequest, PeerProxyError, proxy_peer_http, valid_machine_id};
@@ -275,9 +276,10 @@ async fn remote_login(
             let Some(redirect) = redirect_uri(&s) else {
                 return oauth_error(&s, &headers, McpOAuthErrorCode::InvalidRequest);
             };
+            let server = login.server.clone();
             return match s.api.begin_login(login, &redirect).await {
                 Ok(started) => finish(&s, &headers, json_response(StatusCode::OK, started)),
-                Err(code) => oauth_error(&s, &headers, code),
+                Err(code) => login_error(&s, &headers, &server, code),
             };
         }
         Target::Remote(relay, machine) => (relay, machine),
@@ -443,9 +445,10 @@ async fn peer_login(
     if let Err(code) = req.validate() {
         return peer_error(code);
     }
+    let server = req.login.server.clone();
     match api.begin_login(req.login, &req.redirect_uri).await {
         Ok(started) => json_response(StatusCode::OK, started),
-        Err(code) => peer_error(code),
+        Err(code) => login_failure(&*api, &server, code, status_for(code)),
     }
 }
 

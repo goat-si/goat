@@ -142,6 +142,21 @@ impl Host {
         });
     }
 
+    /// The parent's wake for a child's end, noted when the child's words were left out.
+    pub(crate) fn child_wake(
+        &self,
+        parent: &ThreadId,
+        end: &super::ChildOutcome,
+        child_title: &str,
+        admitted: bool,
+    ) -> NewInput {
+        let wake = super::actor::wake_input(end, child_title);
+        if !admitted {
+            self.note_withheld(parent, &wake.client_request_id);
+        }
+        wake
+    }
+
     fn take_withheld(&self, receiver: &ThreadId, client_request_id: &str) -> bool {
         let mut noted = false;
         self.runtime_update(receiver, |rt| {

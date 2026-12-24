@@ -9,6 +9,8 @@ use goat2_host_ports::connectors::{
 };
 
 use super::actor::{OwningBotResolution, resolve_owning_bot_status};
+use super::google_ai_transfer::TransferRefusal;
+use super::workspace_taint::WorkspaceSet;
 use super::{Host, Inner};
 
 struct HostOAuthScope(Weak<Inner>);
@@ -94,6 +96,19 @@ impl McpOAuthScope for HostOAuthScope {
         Host { inner }
             .running_model_refusal(&ThreadId::from(thread_id), connectors, record)
             .map_or(Ok(()), |refusal| Err(refusal.into()))
+    }
+
+    fn connect_refusal(&self, connectors: &WorkspaceSet) -> Option<TransferRefusal> {
+        let Some(inner) = self.0.upgrade() else {
+            return Some(TransferRefusal::Unavailable);
+        };
+        Host { inner }.connect_refusal(connectors)
+    }
+
+    fn transfer_consent_withdrawn(&self) {
+        if let Some(inner) = self.0.upgrade() {
+            Host { inner }.stop_refused_runs();
+        }
     }
 }
 

@@ -1,7 +1,9 @@
 # Google Workspace AI-transfer policy, enforced by the host
 
 Status: CHECK. All eight slices are built. Two reviews of the finished diff failed, with ten
-and then five P1 findings. All are fixed, and a last review checks the result. Work class C4.
+and then five P1 findings, and all are fixed. The work moved to branch
+`feat/google-ai-transfer-host-policy` on 2026-12-24, which closes the gaps listed under
+"Continuation". Work class C4.
 Base: `bd137fffd7ce9f511e8278e1b5246780856409d6` (`goat2`).
 
 ## Goal
@@ -34,7 +36,7 @@ any receiver, background models, voice and media included). State fields:
 | `providerInstanceId?` | exact provider instance id, or a reserved id for voice and media keys. Clients send it back unchanged to the paid-key command |
 | `accountId?` | opaque digest of the account, never an email or a key |
 | `planTier?` | normalised plan or sign-in kind |
-| `fingerprint?` | keyed digest of provider instance, account, plan and credential |
+| `fingerprint?` | keyed digest of provider instance, account, plan, credential and paid-key statement |
 | `reason?` | stable code, listed below |
 | `canAttestPaidGeminiKey?` | the host can read the exact key, so the paid checkbox applies |
 | `paidGeminiKeyAttested?` | a matching attestation is stored |
@@ -50,7 +52,7 @@ text from `reason`, or they would call Cursor a Gemini plan.
 - `POST /api/connectors/google-ai-transfer/paid-gemini-key` with `providerInstanceId`,
   `fingerprint`, `attested`.
 
-Both are mounted only on the local UI router and the owner-phone router, refuse a remote `machine`
+Both answer 200 with the state after the change, plus `updated: true`. Both are mounted only on the local UI router and the owner-phone router, refuse a remote `machine`
 parameter, and are listed in `goat2-client-core/src/contract_verify/http.rs`. They are not client
 frames, agent tools, peer routes or host settings.
 
@@ -61,9 +63,29 @@ frames, agent tools, peer routes or host settings.
 | Fingerprint sent by the client is not the current one | 409 | `google_ai_transfer_fingerprint_stale` |
 | Blocked sign-in | 403 | `google_ai_transfer_blocked`, with `reason` |
 | No stored consent for this connector and fingerprint | 403 | `google_ai_transfer_consent_required` |
+| A stored consent is for another account, plan or key of the provider in use (install and sign-in) | 409 | `google_ai_transfer_fingerprint_stale` |
 | Policy, taint, key store or active run record unavailable | 503 | `google_ai_transfer_unavailable` |
 
 HTTP routes put the code in `code`. The MCP gateway puts it in `error`, as its other refusals do.
+
+## Connecting an app
+
+`UpsertMcpServer` is the one place every install passes, from the catalog, an approved request or a
+custom server. `begin_login` is the one place every sign-in passes: local window, phone, relay and
+peer. Both refuse a server recognised as Google Workspace by preset, name or URL, unless one of these
+is true:
+
+- a person agreed for every connector it stands for, with the current fingerprint of an AI set up here
+- an AI in use (the main bot's or another bot's) is `local_only`
+
+The refusal names what the person can settle first: a changed account, then missing consent, then a
+blocked AI. A refused sign-in answers `code` with the policy's code and `error` with
+`invalid_request`, because older clients read a closed list there. A refused install restores the
+record that was there before. A server saved switched off is not checked.
+
+Signing out of every account, removing the server, uninstalling and the confirmed disconnect each
+delete the consent for that server's connectors and stop runs that may no longer continue. Signing out
+of one of several accounts keeps it.
 
 ## Classification
 
@@ -76,8 +98,10 @@ Pure logic in `goat2-host-connectors`, for a whole provider instance. First matc
    `cached_token`, and a missing or unknown kind is blocked too.
 4. OpenCode or Pi: any unattested Gemini key in the instance blocks it, because a subagent or helper
    model can pick another provider. The probes must keep each provider's type and base URL. If they
-   cannot be listed, or a key sits where the host cannot read it, the instance is blocked with
-   `gemini_key_not_ruled_out` and the paid checkbox is not offered.
+   cannot be listed, the instance is blocked with `gemini_key_not_ruled_out`. The paid checkbox is
+   offered when the exact key is known: the engine reports that all its Google models come from its
+   built-in `google` provider at Google's own address with no key in a config file, and every key in
+   its `auth.json` and environment is a plain value. The statement covers all of those keys together.
 5. A runtime the host itself has verified as local: `local_only`. A loopback address proves nothing,
    since a local proxy can forward anywhere. Nothing sets this today, so local endpoints ask for
    confirmation until a verified local runtime exists.
@@ -173,9 +197,12 @@ so the marker would change nothing for them and was not built.
   Accepted: confirmed by the coordinator thread on 2026-12-23. The PR body must state it.
 - The first tool result that names many older threads reads each of their logs once.
 - A goal resumed after an account change is refused until a new message restarts the session.
-- After a confirmed disconnect the mark stays on a chat whose Google data was removed. The chat still
-  needs consent, or another provider than a blocked one.
-- A person's consent for a connector stays stored when that connector is disconnected.
+- After a disconnect the mark stays on every chat that held the app's data, also when that data was
+  removed. Such a chat needs a new consent, or a local model, before it continues.
+- A Pi extension that registers its own `google` provider with another key is not noticed. Neither is
+  a project's own OpenCode config, since the check runs outside any project.
+- An API key that no account, environment variable or known file names has no fingerprint, so nobody
+  can consent for it. Pi and OpenCode sign-ins without an account id are treated the same way.
 - `decision.answer` marks the asking chat before the answer is checked for validity.
 - `bot.create`, `bot.update` and `connector.set_instructions` can carry text a person approved into other
   chats. They are not screened.
@@ -219,6 +246,18 @@ refused call never makes a chat part of a later deletion.
 `apps/web`, `apps/mobile-*`, `sign_in_scopes()`, OAuth flow and discovery, memory harvester exclusions,
 `gateway_tiers.rs` log scrubbing.
 
+## Continuation (2026-12-24)
+
+Merged with `goat2` at `6e566d5b856a2eff1b0b6cdc97b5883adae3a36e`. New here:
+
+- The install and sign-in gate, and consent deleted on disconnect.
+- Paid-key statements for Pi and OpenCode, and fingerprints that follow an API key.
+- Withdrawing a paid-key statement deletes the consents given under it.
+- Both commands answer with the updated state.
+- Tests for the marks a deleted chat and its artifacts leave, and for calls during an unfinished
+  disconnect.
+- `saved_launch` moved from `goat2-host-core` to `goat2-host-worktree` unchanged, for the line budget.
+
 ## Audit log
 
 - Final diff, round 2 (2026-12-24, new independent reviewer, read only, at `fa59f9ab52`): FAIL, no P0 and
@@ -260,12 +299,8 @@ refused call never makes a chat part of a later deletion.
   `goat2-engine-sdk` 202 passed (its `--lib` tests need `cargo build -p goat2-engine-sdk --bins` first),
   `gemini_api` in `goat2-engine-api` 3 passed, `transfer_facts` in `goat2-host-engines` 7 passed.
 - Open in slice 1:
-  - OpenCode and Pi keys cannot be attested yet. A key in the environment is not proof of the key in
-    use, since the engine may prefer one from its own files. These instances stay blocked.
   - ACP registry agents do not list their model providers, so they stay blocked with
     `gemini_key_not_ruled_out`.
-  - An API-key sign-in to Codex or Claude has no readable key or account, so a key swapped outside GOAT
-    does not change the fingerprint.
   - Checked and closed: the disk cache restores model lists only, never sign-in facts.
 - There is no baseline run. It was stopped because editing started before it had finished building.
 - NOT RUN: the other `goat2-contracts` tests, `pnpm check:ratchets`, `pnpm check:parity`,

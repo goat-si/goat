@@ -3,6 +3,7 @@
 
 use goat2_contracts::{GoogleAiTransferPolicyState, ModelSelection, ThreadId};
 use goat2_host_ports::api::{TransferCommandError, TransferStates};
+use goat2_host_ports::connectors::google_ai_transfer::workspace_connectors_of_input;
 use goat2_host_ports::core::google_ai_transfer::TransferPolicy;
 pub use goat2_host_ports::core::google_ai_transfer::{TransferReceiver, TransferRefusal};
 use goat2_host_speech::realtime::byok_vault::{parse_provider_slug, resolve_byok_api_key};
@@ -77,6 +78,31 @@ impl Host {
             data.extend(self.connectors_of_server(server));
             self.transfer_refusal_for(&data, receiver).is_none()
         })
+    }
+
+    /// Why an app with data of these connectors may not be connected now.
+    pub(super) fn connect_refusal(&self, data: &WorkspaceSet) -> Option<TransferRefusal> {
+        if data.is_empty() {
+            return None;
+        }
+        goat2_thread_store::off_async_workers(|| {
+            let bots = goat2_host_ports::api::WsHost::bots(self);
+            self.with_transfer_policy(|policy| policy.connect_refusal(data, &bots))
+                .unwrap_or(Some(TransferRefusal::Unavailable))
+        })
+    }
+
+    /// [Self::connect_refusal] for a server about to be saved, whatever it is called. One that is
+    /// saved switched off reaches nothing.
+    pub(super) fn mcp_server_transfer_refusal(
+        &self,
+        name: &str,
+        server: &goat2_contracts::McpServerInput,
+    ) -> Option<TransferRefusal> {
+        let connectors = self.inner.mcp.connectors();
+        let preset = connectors.and_then(|svc| svc.registry.get(name)?.catalog_preset_id);
+        let found = workspace_connectors_of_input(name, preset.as_deref(), server);
+        self.connect_refusal(&found.into_iter().map(str::to_owned).collect())
     }
 
     pub(super) fn google_ai_transfer_all(&self) -> TransferStates {
@@ -166,7 +192,7 @@ impl Host {
 
     /// After a stricter answer was saved: ends the runs whose thread holds data that the model they
     /// run on may no longer get. A new turn is refused by its own check.
-    fn stop_refused_runs(&self) {
+    pub(super) fn stop_refused_runs(&self) {
         let host = self.clone();
         self.track(&tokio::spawn(async move {
             let live = host
@@ -201,11 +227,12 @@ impl Host {
         connector_id: &str,
         fingerprint: &str,
         consented: bool,
-    ) -> Result<(), TransferCommandError> {
-        self.with_transfer_policy(|policy| policy.consent(connector_id, fingerprint, consented))
+    ) -> Result<GoogleAiTransferPolicyState, TransferCommandError> {
+        let state = self
+            .with_transfer_policy(|policy| policy.consent(connector_id, fingerprint, consented))
             .unwrap_or(Err(TransferCommandError::Unavailable))?;
         self.stop_refused_runs();
-        Ok(())
+        Ok(state)
     }
 
     pub(super) fn google_ai_transfer_paid_key(
@@ -213,10 +240,11 @@ impl Host {
         instance_id: &str,
         fingerprint: &str,
         attested: bool,
-    ) -> Result<(), TransferCommandError> {
-        self.with_transfer_policy(|p| p.attest_paid_key(instance_id, fingerprint, attested))
+    ) -> Result<GoogleAiTransferPolicyState, TransferCommandError> {
+        let state = self
+            .with_transfer_policy(|p| p.attest_paid_key(instance_id, fingerprint, attested))
             .unwrap_or(Err(TransferCommandError::Unavailable))?;
         self.stop_refused_runs();
-        Ok(())
+        Ok(state)
     }
 }

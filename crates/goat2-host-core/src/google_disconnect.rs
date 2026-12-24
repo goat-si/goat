@@ -110,7 +110,12 @@ impl PurgeHost for Host {
 
     async fn sign_out(&self, server: &str) -> Result<(), McpOAuthErrorCode> {
         match self.inner.mcp.oauth() {
-            Some(oauth) => oauth.revoke(server).await,
+            Some(oauth) => {
+                oauth
+                    .forget_transfer_consent(server)
+                    .map_err(|_| McpOAuthErrorCode::Store)?;
+                oauth.revoke(server).await
+            }
             None => Ok(()),
         }
     }

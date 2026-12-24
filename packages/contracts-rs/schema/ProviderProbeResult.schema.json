@@ -531,6 +531,13 @@
             "null"
           ]
         },
+        "usesStoredGeminiKey": {
+          "description": "True when every Google model comes from the engine's built-in Google provider at Google's own\naddress and no config file holds its key, so the key is a stored or environment one.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "workspaceId": {
           "type": [
             "string",

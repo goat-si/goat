@@ -56,6 +56,7 @@ pub mod remove;
 pub mod remove_core;
 pub mod repack;
 pub mod restore_core;
+pub mod saved_launch;
 pub mod setup_script;
 pub mod snapshot;
 pub mod space;

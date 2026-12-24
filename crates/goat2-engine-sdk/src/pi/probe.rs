@@ -443,6 +443,7 @@ pub(super) async fn probe(
     let parsed = parse_models(&inventory, &state)?;
     let mut probe = inventory_probe(&program, profile, version, checked_at, parsed);
     probe.auth.uses_gemini_api = uses_gemini_api(&inventory);
+    probe.auth.uses_stored_gemini_key = uses_stored_gemini_key(&inventory).then_some(true);
     Ok((
         probe,
         ProbeCatalogUpdate::Listed(parse_commands(commands.as_ref())),
@@ -671,14 +672,27 @@ fn default_model(profile: PiProfile) -> ServerProviderModel {
 /// Whether a listed model uses a Google API, by its API type and base URL.
 fn uses_gemini_api(inventory: &Value) -> Option<bool> {
     let models = inventory.get("models")?.as_array()?;
-    goat2_engine_api::gemini_api::uses_gemini_api(models.iter().map(|model| {
-        let text = |key: &str| model.get(key).and_then(Value::as_str);
-        goat2_engine_api::gemini_api::ListedModel {
-            model: text("id").unwrap_or_default(),
-            api: text("api"),
-            url: text("baseUrl"),
-        }
-    }))
+    goat2_engine_api::gemini_api::uses_gemini_api(models.iter().map(listed_model))
+}
+
+/// Whether the Google models all use the key Pi stores for its own Google provider.
+fn uses_stored_gemini_key(inventory: &Value) -> bool {
+    let models = inventory.get("models").and_then(Value::as_array);
+    goat2_engine_api::gemini_api::uses_builtin_google_only(models.into_iter().flatten().map(
+        |model| {
+            let provider = model.get("provider").and_then(Value::as_str);
+            (provider.unwrap_or_default(), listed_model(model))
+        },
+    ))
+}
+
+fn listed_model(model: &Value) -> goat2_engine_api::gemini_api::ListedModel<'_> {
+    let text = |key: &str| model.get(key).and_then(Value::as_str);
+    goat2_engine_api::gemini_api::ListedModel {
+        model: text("id").unwrap_or_default(),
+        api: text("api"),
+        url: text("baseUrl"),
+    }
 }
 
 fn parse_models(inventory: &Value, state: &Value) -> Result<Vec<ServerProviderModel>, EngineError> {

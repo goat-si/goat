@@ -82,7 +82,10 @@ impl WsHost for Host {
         connector_id: &str,
         fingerprint: &str,
         consented: bool,
-    ) -> Result<(), goat2_host_ports::api::TransferCommandError> {
+    ) -> Result<
+        goat2_contracts::GoogleAiTransferPolicyState,
+        goat2_host_ports::api::TransferCommandError,
+    > {
         self.google_ai_transfer_consent(connector_id, fingerprint, consented)
     }
     fn set_google_ai_transfer_paid_key(
@@ -90,7 +93,10 @@ impl WsHost for Host {
         provider_instance_id: &str,
         fingerprint: &str,
         attested: bool,
-    ) -> Result<(), goat2_host_ports::api::TransferCommandError> {
+    ) -> Result<
+        goat2_contracts::GoogleAiTransferPolicyState,
+        goat2_host_ports::api::TransferCommandError,
+    > {
         self.google_ai_transfer_paid_key(provider_instance_id, fingerprint, attested)
     }
     fn connector_channel_summaries(&self) -> Vec<goat2_contracts::ConnectorChannelSummary> {

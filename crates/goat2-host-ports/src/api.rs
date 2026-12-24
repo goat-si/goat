@@ -806,13 +806,14 @@ pub trait WsHost: Send + Sync + 'static {
     fn google_ai_transfer_states(&self) -> TransferStates {
         TransferStates::default()
     }
-    /// Records or withdraws a person's consent for one connector and current fingerprint.
+    /// Records or withdraws a person's consent for one connector and current fingerprint. Answers with
+    /// the state after the change, as the next command does.
     fn set_google_ai_transfer_consent(
         &self,
         _connector_id: &str,
         _fingerprint: &str,
         _consented: bool,
-    ) -> Result<(), TransferCommandError> {
+    ) -> Result<goat2_contracts::GoogleAiTransferPolicyState, TransferCommandError> {
         Err(TransferCommandError::Unavailable)
     }
     /// Records or clears a person's word that an instance's current Gemini key is on paid billing.
@@ -821,7 +822,7 @@ pub trait WsHost: Send + Sync + 'static {
         _provider_instance_id: &str,
         _fingerprint: &str,
         _attested: bool,
-    ) -> Result<(), TransferCommandError> {
+    ) -> Result<goat2_contracts::GoogleAiTransferPolicyState, TransferCommandError> {
         Err(TransferCommandError::Unavailable)
     }
     /// Live 1st-party channel connection status summaries (Slack, Discord, Telegram) for Connectors Hub.

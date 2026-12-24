@@ -925,6 +925,15 @@ impl McpOAuthBroker {
         Ok(())
     }
 
+    /// Whether any account of the server is still signed in here.
+    pub(super) fn has_sign_in(&self, server: &str) -> Result<bool, McpOAuthErrorCode> {
+        let accounts = format!("{server}#account-");
+        let keys = self.store.indexed_servers().map_err(map_store_error)?;
+        Ok(keys
+            .iter()
+            .any(|key| key == server || key.starts_with(&accounts)))
+    }
+
     /// Signs out of ONE named account (`Some(id)`) or all accounts (`None`) for `server`.
     pub async fn revoke_account(
         &self,

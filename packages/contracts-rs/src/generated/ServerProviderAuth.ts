@@ -40,4 +40,9 @@ expired?: boolean,
  * Whether an engine with several model providers can reach a Google model API. False only when
  * its complete provider list has none; absent when unknown or not applicable.
  */
-usesGeminiApi?: boolean, };
+usesGeminiApi?: boolean,
+/**
+ * True when every Google model comes from the engine's built-in Google provider at Google's own
+ * address and no config file holds its key, so the key is a stored or environment one.
+ */
+usesStoredGeminiKey?: boolean, };

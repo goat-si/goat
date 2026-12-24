@@ -44,7 +44,7 @@ use crate::peer_http_proxy::{PeerHttpRequest, proxy_peer_http, valid_machine_id}
 #[path = "connectors_oauth_http.rs"]
 mod oauth;
 #[path = "google_ai_transfer_http.rs"]
-mod transfer;
+pub(crate) mod transfer;
 
 pub const PEER_CONNECTORS_SNAPSHOT_PATH: &str = "/peer/connectors/snapshot";
 pub const CONNECTORS_BOTS_PATH: &str = "/api/connectors/bots";
@@ -740,6 +740,7 @@ async fn post_install(
         Some(m) if !m.trim().is_empty() => ConnectorPlacement::MachineBound { machine_id: m },
         _ => ConnectorPlacement::RemoteUrl,
     };
+    let before = svc.registry.get(&req.preset_id);
     match svc.install_from_catalog_human(&req.preset_id, placement) {
         Ok(rec) => {
             // P1-5: Register the MCP server in host `settings.mcp_servers` synchronously; if
@@ -757,17 +758,14 @@ async fn post_install(
                     })
                     .await
                 {
-                    if let Err(rm_err) = svc.registry.remove(&rec.id) {
+                    let undone = match before {
+                        Some(before) => svc.registry.upsert(before).map(drop),
+                        None => svc.registry.remove(&rec.id).map(drop),
+                    };
+                    if let Err(rm_err) = undone {
                         tracing::error!(connector = %rec.id, %rm_err, "failed to roll back connector install after MCP upsert failure");
                     }
-                    return finish(
-                        &s,
-                        &headers,
-                        json_response(
-                            StatusCode::BAD_REQUEST,
-                            json!({ "code": "mcp_upsert_failed", "message": err.message }),
-                        ),
-                    );
+                    return finish(&s, &headers, transfer::save_failure(&err));
                 }
             }
             finish(
@@ -1417,19 +1415,10 @@ async fn post_decide_approval(
                                 if let Err(persist_err) = svc.registry.upsert(rec) {
                                     tracing::error!(connector = %connector_id, %persist_err, "failed persisting disabled fallback state after MCP upsert failure");
                                 }
-                                return finish(
-                                    &s,
-                                    &headers,
-                                    json_response(
-                                        StatusCode::BAD_REQUEST,
-                                        json!({
-                                            "code": "mcp_upsert_failed",
-                                            "message": err.message,
-                                            "decided": true,
-                                            "approved": false
-                                        }),
-                                    ),
-                                );
+                                let (status, mut body) = transfer::save_failure_body(&err);
+                                body["decided"] = json!(true);
+                                body["approved"] = json!(false);
+                                return finish(&s, &headers, json_response(status, body));
                             }
                         }
                     }

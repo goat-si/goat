@@ -39,6 +39,7 @@ pub(crate) async fn probe(launch: &MuseLaunch) -> ProviderProbeResult {
             plan_required: None,
             expired: None,
             uses_gemini_api: None,
+            uses_stored_gemini_key: None,
         },
         models: Vec::new(),
         slash_commands: None,

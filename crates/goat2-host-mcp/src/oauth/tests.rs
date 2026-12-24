@@ -2585,6 +2585,15 @@ async fn a_google_request_is_recorded_before_it_is_sent_and_never_sent_unrecorde
 
     struct AtLine41;
     impl McpOAuthScope for AtLine41 {
+        fn workspace_transfer(
+            &self,
+            _: &str,
+            _: &std::collections::BTreeSet<String>,
+            _: bool,
+        ) -> Result<(), super::TransferDenial> {
+            Ok(())
+        }
+
         fn allows(&self, _thread_id: &str, _server: &str) -> bool {
             true
         }
@@ -2755,8 +2764,23 @@ async fn an_unfinished_disconnect_refuses_a_new_sign_in_and_every_request() {
     use goat2_host_ports::connectors::google_purge::{PurgeJournal, PurgePhase};
     use goat2_host_ports::mcp_oauth::McpOAuthApi;
 
+    /// The person agreed to everything.
+    struct Agreed;
+    impl McpOAuthScope for Agreed {
+        fn allows(&self, _: &str, _: &str) -> bool {
+            true
+        }
+        fn connect_refusal(
+            &self,
+            _: &std::collections::BTreeSet<String>,
+        ) -> Option<goat2_host_ports::core::google_ai_transfer::TransferRefusal> {
+            None
+        }
+    }
+
     let e = env().await;
     let svc = gmail_signed_in(&e).await;
+    e.broker.set_scope(Arc::new(Agreed));
     let journal = PurgeJournal {
         connector_id: "gmail".into(),
         servers: vec!["gmail".into()],

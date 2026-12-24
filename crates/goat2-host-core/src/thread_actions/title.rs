@@ -22,16 +22,13 @@
 use std::time::Duration;
 
 use goat2_contracts::{
-    LastTitleRegeneration, LogEvent, RequestId, ThreadChanged, ThreadId,
-    TitleRegeneration, TitleRegenerationOutcome, TitleSource,
+    LastTitleRegeneration, LogEvent, RequestId, ThreadChanged, ThreadId, TitleRegeneration,
+    TitleRegenerationOutcome, TitleSource,
 };
 use goat2_engine_api::TextGenerationRequest;
 
 use super::rules::{format_ms, now_ms};
 pub use super::title_prompt::title_set_before_first_message;
-pub(crate) use goat2_host_ports::core::first_title::{
-    initial_title_request, never_used, trivial_seed,
-};
 use super::title_prompt::{
     TitlePromptInput, build_thread_title_prompt, format_thread_title_context, output_schema,
     read_title,
@@ -40,6 +37,9 @@ use crate::api::Reason;
 use crate::core::Host;
 use crate::core::actor::Refusal;
 pub use goat2_host_kit::title_messages::title_messages;
+pub(crate) use goat2_host_ports::core::first_title::{
+    initial_title_request, never_used, trivial_seed,
+};
 
 /// v1 `OwnedEffectDeadline.generateTitle`.
 pub const TITLE_DEADLINE: Duration = Duration::from_secs(120);

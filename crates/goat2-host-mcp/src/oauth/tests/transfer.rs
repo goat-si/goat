@@ -9,6 +9,8 @@ use goat2_contracts::{GOOGLE_AI_TRANSFER_BLOCKED, GOOGLE_AI_TRANSFER_CONSENT_REQ
 use goat2_host_ports::connectors::ConnectorService;
 use goat2_host_ports::connectors::auto_review::{AutoReviewClassifier, AutoReviewRequest};
 use goat2_host_ports::connectors::registry::ToolSurfaceDescriptor;
+use goat2_host_ports::core::google_ai_transfer::TransferRefusal;
+use goat2_host_ports::mcp_oauth::McpOAuthApi;
 
 use super::*;
 use crate::oauth::TransferDenial;
@@ -409,7 +411,96 @@ async fn workspace_servers_the_gateway_does_not_carry_stay_out_of_sessions() {
             },
         )
         .await;
-        let names: Vec<_> = bundle.servers.iter().map(|s| s.name.as_str()).collect();
+        // Google's own address goes through the gateway, which checks it. It never mounts directly.
+        let direct = bundle.servers.iter().filter(|server| {
+            !matches!(&server.transport, goat2_engine_api::ExternalMcpTransport::Http { url, .. }
+                if url.starts_with("http://127.0.0.1:1/mcp/gateway/"))
+        });
+        let names: Vec<_> = direct.map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["fake", "notes"]);
+        let carried = bundle.servers.iter().any(|s| s.name == "work");
+        assert_eq!(carried, broker.is_some());
     }
+}
+
+/// Answers whether an app may be connected, and counts withdrawals.
+struct Connects {
+    refusal: Mutex<Option<TransferRefusal>>,
+    withdrawn: AtomicUsize,
+}
+
+impl McpOAuthScope for Connects {
+    fn allows(&self, _thread_id: &str, _server: &str) -> bool {
+        true
+    }
+
+    fn connect_refusal(&self, connectors: &BTreeSet<String>) -> Option<TransferRefusal> {
+        assert_eq!(connectors, &BTreeSet::from(["gmail".to_owned()]));
+        self.refusal.lock().unwrap().clone()
+    }
+
+    fn transfer_consent_withdrawn(&self) {
+        self.withdrawn.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[tokio::test]
+async fn a_google_sign_in_waits_for_consent_and_a_sign_out_forgets_it() {
+    let r = rig(Some("gmail"), 0, GOOGLE_AI_TRANSFER_BLOCKED).await;
+    let api: &dyn McpOAuthApi = &*r.e.broker;
+    // A host that does not answer refuses.
+    let unanswered = api.connect_refusal("fake").unwrap();
+    assert_eq!(unanswered, TransferRefusal::Unavailable);
+
+    let missing = TransferRefusal::ConsentRequired {
+        connectors: BTreeSet::from(["gmail".to_owned()]),
+    };
+    let scope = Arc::new(Connects {
+        refusal: Mutex::new(Some(missing.clone())),
+        withdrawn: AtomicUsize::new(0),
+    });
+    r.e.broker.set_scope(scope.clone());
+    let refused = api.begin_login(login("fake"), REDIRECT).await;
+    assert_eq!(refused.unwrap_err(), McpOAuthErrorCode::InvalidRequest);
+    assert_eq!(api.connect_refusal("fake"), Some(missing));
+
+    *scope.refusal.lock().unwrap() = None;
+    api.begin_login(login("fake"), REDIRECT).await.unwrap();
+
+    let svc = r.e.broker.connectors_service().unwrap();
+    let consents = &svc.transfer_consents;
+    for app in ["gmail", "google-drive"] {
+        consents
+            .set_consent(app, "codex", "print", true, 1)
+            .unwrap();
+    }
+    // One of several accounts signs out: the app stays connected.
+    api.revoke_account("fake", Some("other")).await.unwrap();
+    assert!(consents.has_consent("gmail", "print"));
+    api.revoke_account("fake", None).await.unwrap();
+    assert!(!consents.has_consent("gmail", "print"));
+    assert!(consents.has_consent("google-drive", "print"));
+    assert_eq!(scope.withdrawn.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_call_during_an_unfinished_disconnect_is_refused_before_it_marks_the_chat() {
+    use goat2_host_ports::connectors::google_purge::{PurgeJournal, PurgePhase};
+    let r = rig(Some("gmail"), 9, GOOGLE_AI_TRANSFER_BLOCKED).await;
+    let svc = r.e.broker.connectors_service().unwrap();
+    let journal = PurgeJournal {
+        connector_id: "gmail".into(),
+        servers: vec!["fake".into()],
+        confirmed_at: "2026-12-24T00:00:00Z".into(),
+        phase: PurgePhase::Confirmed,
+        threads: BTreeMap::new(),
+        deleted: BTreeMap::new(),
+        uncertain: BTreeSet::new(),
+    };
+    svc.google_purges.put(journal).unwrap();
+    let (status, text) = r.post(&call("list_messages")).await;
+    assert_eq!(status, 503, "{text}");
+    assert_eq!(answer_json(&text)["error"], "connector_access_not_recorded");
+    assert!(!r.marks().contains(&true), "the chat got nothing");
+    assert_eq!(r.upstream(), 0);
 }

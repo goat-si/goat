@@ -173,6 +173,7 @@ pub mod routes;
 mod secrets_wal;
 pub mod settings;
 mod sign_in_check;
+mod stored_keys;
 pub mod transfer_facts;
 use secrets_wal::{SECRETS_WAL_FILE, SecretsWal, recover_secrets_wal, sha256_hex};
 mod usage;

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use goat2_contracts::McpServerConfig;
+use goat2_contracts::{McpServerConfig, McpServerInput};
 
 /// The connectors whose data this policy covers.
 pub const WORKSPACE_CONNECTORS: [&str; 6] = [
@@ -86,6 +86,26 @@ pub fn workspace_connectors_of_config(
         McpServerConfig::Stdio { command, args, .. } => {
             workspace_connectors_of_program(name, preset, command, args)
         }
+    }
+}
+
+/// [workspace_connectors_of_config] for a server about to be saved. Empty when it is switched off.
+pub fn workspace_connectors_of_input(
+    name: &str,
+    preset: Option<&str>,
+    input: &McpServerInput,
+) -> BTreeSet<&'static str> {
+    match input {
+        McpServerInput::Http {
+            enabled: true, url, ..
+        } => workspace_connectors_of(name, preset, Some(url)),
+        McpServerInput::Stdio {
+            enabled: true,
+            command,
+            args,
+            ..
+        } => workspace_connectors_of_program(name, preset, command, args),
+        _ => BTreeSet::new(),
     }
 }
 

@@ -14,6 +14,7 @@
 //! PKCE verifier is ever logged, put in an error, a `Debug` output or a wire shape.
 
 pub mod challenge;
+mod connect_gate;
 pub mod discovery;
 mod fetch;
 mod flow;
@@ -87,6 +88,18 @@ pub trait McpOAuthScope: Send + Sync {
     ) -> Result<(), TransferDenial> {
         Err(TransferDenial::unavailable())
     }
+
+    /// Why an app with data of these Google Workspace connectors may not be connected now. A host
+    /// that does not answer refuses.
+    fn connect_refusal(
+        &self,
+        _connectors: &std::collections::BTreeSet<String>,
+    ) -> Option<goat2_host_ports::core::google_ai_transfer::TransferRefusal> {
+        Some(goat2_host_ports::core::google_ai_transfer::TransferRefusal::Unavailable)
+    }
+
+    /// Stored consent became stricter, so a running turn may no longer be allowed.
+    fn transfer_consent_withdrawn(&self) {}
 }
 
 /// Current time in Unix milliseconds.

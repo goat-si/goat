@@ -3,19 +3,18 @@
 
 use std::path::{Path, PathBuf};
 
-use goat2_contracts::{
-    EngineConfig, ItemCompleted, ItemId, LogEvent, RunId, ThreadCard, ThreadChanged, ThreadId,
-    ThreadWorkspace, TurnItem, TurnItemBody, TurnItemStatus, WorkspaceStrategy,
-    WorktreePreparation,
-};
+use goat2_contracts::{EngineConfig, ThreadCard, ThreadId, ThreadWorkspace, WorkspaceStrategy};
 
 use super::prepare::{
-    CreatedCheckout, PreparationFailure, PrepareExtras, PrepareProgress, PrepareRequest, Prepared,
-    strategy_of,
+    CreatedCheckout, PreparationFailure, PrepareExtras, PrepareRequest, strategy_of,
 };
 use crate::core::HostOptions;
 
 // Moved to goat2-host-worktree (PART_HOT Wave 2 W2-ports): ws, mcp and core read it without the host.
+pub use goat2_host_worktree::saved_launch::{
+    ForkAdmission, StoredLaunch, forget_launch, load_launch, prepared_events, record_progress,
+    register_snapshot_repository, save_launch, with_created, workspace_changed,
+};
 pub use goat2_host_worktree::thread_cwd::{
     WorktreeCwdError, resolve_existing_thread_cwd, resolve_thread_cwd, thread_cwd_candidate,
     thread_cwd_on_card,
@@ -57,14 +56,6 @@ pub fn engine_in_workspace(card: &ThreadCard) -> EngineConfig {
     let mut engine = card.engine.clone();
     engine.cwd = card.resolved_cwd().to_owned();
     engine
-}
-
-/// `thread.changed {workspace}`: the workspace is replaced whole.
-pub fn workspace_changed(workspace: ThreadWorkspace) -> LogEvent {
-    LogEvent::ThreadChanged(Box::new(ThreadChanged {
-        workspace: Some(Some(workspace)),
-        ..Default::default()
-    }))
 }
 
 /// Stages a new thread's workspace before `host.create`, saving its launch record first so the
@@ -171,188 +162,12 @@ pub(crate) fn record_workspace_with(
     Ok(())
 }
 
-/// The launch a thread's preparation was started with, kept on disk until its workspace is
-/// ready, so a Retry after a restart prepares what was asked (start from origin, submodules, a
-/// fork's snapshot), not defaults, and finds the worktree an interrupted attempt made.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StoredLaunch {
-    pub strategy: WorkspaceStrategy,
-    #[serde(default)]
-    pub extras: PrepareExtras,
-    /// The branch an attempt chose, recorded before git was asked for the worktree.
-    #[serde(default)]
-    pub planned_branch: Option<String>,
-    /// The worktree git made for it.
-    #[serde(default)]
-    pub created: Option<CreatedCheckout>,
-    #[serde(default)]
-    pub fork_admission: Option<ForkAdmission>,
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ForkAdmission {
-    pub created: goat2_contracts::ThreadCreated,
-    pub source_root: PathBuf,
-    pub snapshot_oid: Option<String>,
-}
-
-/// Persist a repository location before publishing a snapshot, so a crash before launch
-/// admission cannot make the repository undiscoverable after its source thread is deleted.
-pub fn register_snapshot_repository(data_dir: &Path, root: &Path) -> std::io::Result<()> {
-    use sha2::{Digest, Sha256};
-    use std::io::Write;
-    let root = std::fs::canonicalize(root)?;
-    let bytes = serde_json::to_vec(&root)?;
-    let digest = Sha256::digest(&bytes);
-    let name: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-    let dir = data_dir.join("fork-snapshot-repositories");
-    let new_dir = !dir.exists();
-    std::fs::create_dir_all(&dir)?;
-    #[cfg(unix)]
-    if new_dir {
-        std::fs::File::open(data_dir)?.sync_all()?;
-    }
-    #[cfg(not(unix))]
-    let _ = new_dir;
-    let final_path = dir.join(format!("{name}.json"));
-    match std::fs::read(&final_path) {
-        Ok(existing) if existing == bytes => return Ok(()),
-        Ok(_) => {
-            return Err(std::io::Error::other(
-                "snapshot repository record does not match",
-            ));
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
-    }
-    let tmp = dir.join(format!("{name}.{}.partial", uuid::Uuid::new_v4()));
-    let result = (|| {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        std::fs::rename(&tmp, &final_path)?;
-        #[cfg(unix)]
-        std::fs::File::open(&dir)?.sync_all()?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result
-}
-
 /// Keep interrupted admissions available for retry for a day. Startup removes only expired,
 /// cardless fork admissions whose snapshot still has the object the admission published.
 pub async fn cleanup_orphan_forks(host: &crate::core::Host) {
     if let Some(rt) = &host.inner.opts.worktree_runtime {
         rt.cleanup_orphan_forks(host).await;
     }
-}
-
-fn launch_file(data_dir: &Path, id: &ThreadId) -> PathBuf {
-    // Thread ids are already 1-128 of A-Z a-z 0-9 . _ - (store rule); map anything else anyway.
-    let name: String = id
-        .as_str()
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    data_dir
-        .join("worktree-launch")
-        .join(format!("{name}.json"))
-}
-
-/// Writes the launch durably (synced temp file, renamed over the old one).
-pub fn save_launch(data_dir: &Path, id: &ThreadId, launch: &StoredLaunch) -> std::io::Result<()> {
-    use std::io::Write;
-    let path = launch_file(data_dir, id);
-    let dir = path.parent().expect("launch file has a folder");
-    let new_dir = !dir.exists();
-    std::fs::create_dir_all(dir)?;
-    // A new folder's own entry is durable only once its parent is synced.
-    #[cfg(unix)]
-    if new_dir && let Some(parent) = dir.parent() {
-        std::fs::File::open(parent)?.sync_all()?;
-    }
-    #[cfg(not(unix))]
-    let _ = new_dir;
-    let tmp = path.with_extension("json.partial");
-    let mut file = std::fs::File::create(&tmp)?;
-    file.write_all(&serde_json::to_vec(launch)?)?;
-    file.sync_all()?;
-    std::fs::rename(&tmp, &path)?;
-    // The rename is durable only once the folder is synced (Unix; Windows has no folder sync).
-    #[cfg(unix)]
-    std::fs::File::open(dir)?.sync_all()?;
-    Ok(())
-}
-
-/// The saved launch: `Ok(None)` when there is none, an error when it cannot be read.
-pub fn load_launch(data_dir: &Path, id: &ThreadId) -> Result<Option<StoredLaunch>, String> {
-    let path = launch_file(data_dir, id);
-    let bytes = match std::fs::read(&path) {
-        Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
-    };
-    serde_json::from_slice(&bytes)
-        .map(Some)
-        .map_err(|e| format!("{}: {e}", path.display()))
-}
-
-/// Records a running preparation's progress in its saved launch.
-pub fn record_progress(
-    data_dir: &Path,
-    id: &ThreadId,
-    progress: &PrepareProgress,
-) -> std::io::Result<()> {
-    let mut launch = load_launch(data_dir, id)
-        .map_err(std::io::Error::other)?
-        .ok_or_else(|| std::io::Error::other("the thread's saved worktree launch is missing"))?;
-    match progress {
-        PrepareProgress::Planned { branch } => launch.planned_branch = Some(branch.clone()),
-        PrepareProgress::Created(created) => {
-            launch.planned_branch = Some(created.branch.clone());
-            launch.created = Some(created.clone());
-        }
-        PrepareProgress::SnapshotConsumed { reference, oid } => {
-            let recorded_oid = launch.extras.carry_snapshot_oid.as_ref().or_else(|| {
-                launch
-                    .fork_admission
-                    .as_ref()
-                    .and_then(|a| a.snapshot_oid.as_ref())
-            });
-            if launch.created.is_none()
-                || launch.extras.carry_snapshot.as_ref() != Some(reference)
-                || recorded_oid != Some(oid)
-            {
-                return Err(std::io::Error::other(
-                    "snapshot consumption does not match the recorded checkout",
-                ));
-            }
-            launch.extras.carry_snapshot = None;
-            launch.extras.carry_snapshot_oid = None;
-            if let Some(admission) = &mut launch.fork_admission {
-                admission.snapshot_oid = None;
-            }
-        }
-    }
-    save_launch(data_dir, id, &launch)
-}
-
-/// Drops the saved launch once the ready workspace is in the log.
-pub fn forget_launch(data_dir: &Path, id: &ThreadId) {
-    let _ = std::fs::remove_file(launch_file(data_dir, id));
 }
 
 /// The preparation request for a thread's stored workspace. The strategy kept at
@@ -423,67 +238,6 @@ pub fn request(
         resume,
         planned_branch,
     })
-}
-
-/// The workspace with the worktree a running preparation just made, still `preparing`.
-pub fn with_created(mut workspace: ThreadWorkspace, created: &CreatedCheckout) -> ThreadWorkspace {
-    workspace.worktree_path = Some(created.path.clone());
-    workspace.branch = Some(created.branch.clone());
-    workspace
-}
-
-/// The log events of a finished preparation: the ready workspace, or the failure item (kind
-/// `workspace_preparation`, under its own run id with no `run.started`: nothing was sent) and the
-/// workspace marked failed.
-pub fn prepared_events(
-    thread_id: &ThreadId,
-    previous: Option<ThreadWorkspace>,
-    result: Result<Prepared, PreparationFailure>,
-) -> Vec<LogEvent> {
-    match result {
-        Ok(prepared) => vec![workspace_changed(prepared.workspace)],
-        Err(failure) => {
-            let failure_created = failure.created.clone();
-            let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-            let run_id = RunId::new(crate::util::new_id("prep"));
-            let item = TurnItem {
-                id: ItemId::new(crate::util::new_id("item")),
-                thread_id: thread_id.clone(),
-                run_id: Some(run_id.clone()),
-                provider_thread_id: None,
-                provider_turn_id: None,
-                native_item_ref: None,
-                parent_item_id: None,
-                ordinal: 0,
-                status: TurnItemStatus::Failed,
-                title: Some("Workspace preparation failed".into()),
-                started_at: None,
-                completed_at: Some(now.clone()),
-                updated_at: now,
-                body: TurnItemBody::WorkspacePreparation {
-                    error: failure.error,
-                    can_retry: failure.can_retry,
-                    log: failure.log,
-                    reason: Some(failure.reason),
-                    setup_script_approval: failure.setup_script_approval.map(|details| *details),
-                },
-            };
-            let mut events = vec![LogEvent::ItemCompleted(Box::new(ItemCompleted {
-                run_id,
-                item,
-                engine_locator: None,
-                blob: None,
-            }))];
-            if let Some(mut workspace) = previous {
-                if let Some(created) = &failure_created {
-                    workspace = with_created(workspace, created);
-                }
-                workspace.preparation = Some(WorktreePreparation::Failed);
-                events.push(workspace_changed(workspace));
-            }
-            events
-        }
-    }
 }
 
 #[cfg(any(test, feature = "test-support"))]

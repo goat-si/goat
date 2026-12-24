@@ -21,7 +21,7 @@ pub(in crate::core) struct Rig {
 fn probe(kind: &str) -> goat2_contracts::ProviderProbeResult {
     serde_json::from_value(serde_json::json!({
         "installed": true, "version": "1", "status": "ready",
-        "auth": {"status": "authenticated", "type": kind},
+        "auth": {"status": "authenticated", "type": kind, "email": "person@example.com"},
         "models": [], "checkedAt": "2026-12-02T00:00:00Z"
     }))
     .unwrap()
@@ -52,7 +52,7 @@ pub(in crate::core) async fn rig(hook: Option<StartDispatchHook>) -> Rig {
     }
 }
 
-fn sign_in(host: &Host, kind: &str) {
+pub(crate) fn sign_in(host: &Host, kind: &str) {
     let mut state = host.inner.providers.state.lock().unwrap();
     state.probes.insert("codex".into(), probe(kind));
 }
@@ -110,7 +110,7 @@ fn session_starts(fake: &FakeEngine, id: &ThreadId) -> usize {
     fake.calls().iter().filter(|call| start(call)).count()
 }
 
-pub(in crate::core) fn consent(host: &Host, connector: &str, on: bool) {
+pub(crate) fn consent(host: &Host, connector: &str, on: bool) {
     let print = host.transfer_fingerprint("codex").expect("fingerprint");
     host.google_ai_transfer_consent(connector, &print, on)
         .unwrap();
@@ -313,5 +313,123 @@ async fn a_connector_call_asks_about_the_model_the_session_really_runs() {
         session_starts(&r.fake, &id) > starts && ask(false).is_none()
     })
     .await;
+    r.host.shutdown().await;
+}
+
+async fn save_server(host: &Host, name: &str, url: &str) -> Result<(), String> {
+    let frame = serde_json::json!({
+        "type": "upsert_mcp_server", "reqId": "r", "name": name,
+        "clientRequestId": format!("save-{}", uuid::Uuid::new_v4()),
+        "server": {"transport": "http", "url": url}
+    });
+    let saved = host.command(serde_json::from_value(frame).unwrap()).await;
+    saved.map(drop).map_err(|error| error.reason)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_google_server_is_saved_only_after_consent_whatever_it_is_called() {
+    const GMAIL: &str = "https://gmailmcp.googleapis.com/mcp/v1";
+    let r = rig(None).await;
+    let servers = || r.host.settings_store().get().mcp_servers;
+    save_server(&r.host, "notes", "https://mcp.notion.com/mcp")
+        .await
+        .unwrap();
+    for (name, url) in [
+        ("gmail", GMAIL),
+        ("work", GMAIL),
+        ("api", "https://www.googleapis.com/drive/v3"),
+    ] {
+        assert_eq!(
+            save_server(&r.host, name, url).await.unwrap_err(),
+            goat2_contracts::GOOGLE_AI_TRANSFER_CONSENT_REQUIRED,
+            "{name}"
+        );
+        assert!(!servers().contains_key(name));
+    }
+    consent(&r.host, "gmail", true);
+    save_server(&r.host, "work", GMAIL).await.unwrap();
+    // The shared address also serves Drive and Calendar, which nobody agreed to.
+    assert!(
+        save_server(&r.host, "api", "https://www.googleapis.com/drive/v3")
+            .await
+            .is_err()
+    );
+
+    // Another account of the same provider needs its own answer.
+    sign_in(&r.host, "chatgpt");
+    assert!(save_server(&r.host, "gmail", GMAIL).await.is_err());
+    sign_in(&r.host, "apiKey");
+
+    // Removing the server is a disconnect: connecting it again asks again.
+    let print = r.host.transfer_fingerprint("codex").unwrap();
+    let kept = || {
+        let connectors = r.host.inner.mcp.connectors().unwrap();
+        connectors.transfer_consents.has_consent("gmail", &print)
+    };
+    assert!(kept());
+    let frame = serde_json::json!({
+        "type": "remove_mcp_server", "reqId": "x", "clientRequestId": "x", "name": "work"
+    });
+    r.host
+        .command(serde_json::from_value(frame).unwrap())
+        .await
+        .unwrap();
+    assert!(!kept());
+    assert_eq!(
+        save_server(&r.host, "work", GMAIL).await.unwrap_err(),
+        goat2_contracts::GOOGLE_AI_TRANSFER_CONSENT_REQUIRED
+    );
+    r.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_consent_answers_with_the_state_it_was_given_for() {
+    let r = rig(None).await;
+    let print = r.host.transfer_fingerprint("codex").unwrap();
+    let state = r
+        .host
+        .google_ai_transfer_consent("gmail", &print, true)
+        .unwrap();
+    assert_eq!(state.fingerprint.as_deref(), Some(print.as_str()));
+    assert_eq!(state.provider_instance_id.as_deref(), Some("codex"));
+    r.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_chat_and_the_artifact_it_leaves_keep_their_mark() {
+    use goat2_host_store::artifacts::CreateArtifact;
+    let r = rig(None).await;
+    let data = thread(&r.host, "thr_data", &["gmail"], None);
+    let plain = thread(&r.host, "thr_plain", &[], None);
+    let store = r.host.artifact_store().expect("artifact store");
+    let artifact = |id: &ThreadId| {
+        let created = store.create(CreateArtifact {
+            request: None,
+            title: "Notes".into(),
+            kind: serde_json::from_value("markdown".into()).unwrap(),
+            project_id: None,
+            project_from_thread: false,
+            thread_id: Some(id.clone()),
+            origin: Default::default(),
+            capabilities: Default::default(),
+            text: "text".into(),
+        });
+        created.unwrap();
+        store.artifacts_of(id).unwrap().remove(0)
+    };
+    let (marked, clean) = (artifact(&data), artifact(&plain));
+    for id in [&data, &plain] {
+        r.host.delete_published(id).1.unwrap();
+        assert!(r.host.inner.store.card(id).is_none());
+    }
+    assert!(r.host.may_hold_workspace_data(&data));
+    assert!(!r.host.may_hold_workspace_data(&plain));
+
+    assert_eq!(r.host.detach_gone_artifact_threads_locked(), 2);
+    assert!(store.artifacts_of(&data).unwrap().is_empty());
+    let held =
+        |id: &goat2_contracts::ArtifactId| r.host.left_workspace_data(&ThreadId::new(id.as_str()));
+    assert_eq!(held(&marked), Some(WorkspaceSet::from(["gmail".into()])));
+    assert_eq!(held(&clean), None);
     r.host.shutdown().await;
 }

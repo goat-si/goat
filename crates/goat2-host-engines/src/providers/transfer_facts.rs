@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use goat2_contracts::{ProviderAuthSource, ProviderProbeResult, ServerProviderAuthStatus};
 
 use super::instances::merged_config;
-use super::{ProviderInstance, Providers, settings, usage, usage_account};
+use super::{ProviderInstance, Providers, settings, stored_keys, usage, usage_account};
 
 /// Variables that carry a Gemini API key.
 pub const GEMINI_KEY_ENV: [&str; 3] = [
@@ -18,13 +18,33 @@ pub const GEMINI_KEY_ENV: [&str; 3] = [
     "GOOGLE_GENERATIVE_AI_API_KEY",
 ];
 
+/// Variables that carry another vendor's credential, with the drivers that read them. An engine with
+/// several vendors reads them all.
+const CREDENTIAL_ENV: [(&str, &[&str]); 14] = [
+    ("OPENAI_API_KEY", &["codex"]),
+    ("CODEX_API_KEY", &["codex"]),
+    ("ANTHROPIC_API_KEY", &["claudeAgent"]),
+    ("ANTHROPIC_AUTH_TOKEN", &["claudeAgent"]),
+    ("CLAUDE_CODE_OAUTH_TOKEN", &["claudeAgent"]),
+    ("XAI_API_KEY", &["grok"]),
+    ("OPENROUTER_API_KEY", &[]),
+    ("GROQ_API_KEY", &[]),
+    ("MISTRAL_API_KEY", &[]),
+    ("DEEPSEEK_API_KEY", &[]),
+    ("CEREBRAS_API_KEY", &[]),
+    ("AZURE_OPENAI_API_KEY", &[]),
+    ("AI_GATEWAY_API_KEY", &[]),
+    ("OPENCODE_API_KEY", &[]),
+];
+
 /// Drivers that talk to one vendor, which is not Google.
 const SINGLE_VENDOR: [&str; 5] = ["codex", "claudeAgent", "cursor", "grok", "muse"];
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum GeminiKey {
     None,
-    /// The exact key the instance uses.
+    /// The exact key the instance uses. With several candidates it holds all of them, so replacing
+    /// any one is a change.
     Exact(String),
     /// A Gemini key or API is in use, but not one this host can name exactly.
     Unreadable,
@@ -86,19 +106,25 @@ impl std::fmt::Debug for TransferFacts {
 impl Providers {
     /// The transfer facts of a saved instance, from its settings and its last finished check.
     pub fn transfer_facts(&self, instance_id: &str) -> Option<TransferFacts> {
-        let state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let instance = state
-            .instances
-            .iter()
-            .find(|i| i.instance_id == instance_id)?;
+        // The engine's own files are read below, so the lock is let go first.
+        let (instance, secrets, probe, account) = {
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut instances = state.instances.iter();
+            (
+                instances.find(|i| i.instance_id == instance_id)?.clone(),
+                state.secrets.get(instance_id).cloned(),
+                state.probes.get(instance_id).cloned(),
+                usage::reported_account_id(&state, instance_id).map(str::to_owned),
+            )
+        };
         Some(facts_of(
-            instance,
-            state.secrets.get(instance_id),
-            state.probes.get(instance_id),
-            usage::reported_account_id(&state, instance_id),
+            &instance,
+            secrets.as_ref(),
+            probe.as_ref(),
+            account.as_deref(),
             |name| std::env::var(name).ok(),
         ))
     }
@@ -161,17 +187,41 @@ fn facts_of(
     }
 
     let single_vendor = SINGLE_VENDOR.contains(&driver);
-    let key_in_env = GEMINI_KEY_ENV.iter().any(|name| {
-        let own_value = own(name);
+    // What the engine sees: a variable the instance sets, blank or not, hides the inherited one.
+    let env = |name: &str| own(name).or_else(|| inherited(name));
+    let env_keys: Vec<String> = GEMINI_KEY_ENV
+        .iter()
         // Single-vendor drivers drop inherited keys of other vendors before they start.
-        let value = own_value.or_else(|| (!single_vendor).then(|| inherited(name)).flatten());
-        text(value.as_deref()).is_some()
-    });
+        .filter_map(|name| text(if single_vendor { own(name) } else { env(name) }.as_deref()))
+        .collect();
     let lists_gemini = auth.and_then(|a| a.uses_gemini_api);
-    let gemini_key = if key_in_env || lists_gemini == Some(true) {
-        // The engine may prefer a key from its own files, so the one seen here is not proven to be
-        // the one in use.
-        GeminiKey::Unreadable
+    let own_server = instance.config.contains_key(settings::SERVER_URL);
+    let stored = if own_server {
+        None
+    } else {
+        stored_keys::read(driver, &env)
+    };
+    let gemini_key = if !env_keys.is_empty() || lists_gemini == Some(true) {
+        // The engine may prefer a key from its own files, so every candidate counts. It must also have
+        // said that no other Google key is in use.
+        let says_stored =
+            lists_gemini == Some(true) && auth.and_then(|a| a.uses_stored_gemini_key) == Some(true);
+        let mut keys = stored
+            .as_ref()
+            .filter(|_| says_stored)
+            .and_then(|s| s.gemini.clone())
+            .map(|keys| [keys, env_keys].concat())
+            .unwrap_or_default();
+        keys.sort();
+        keys.dedup();
+        if keys.is_empty() {
+            GeminiKey::Unreadable
+        } else {
+            GeminiKey::Exact(keys.join(
+                "
+",
+            ))
+        }
     } else if single_vendor || lists_gemini == Some(false) {
         GeminiKey::None
     } else {
@@ -180,8 +230,40 @@ fn facts_of(
 
     let auth_kind = auth.and_then(|a| text(a.auth_type.as_deref()));
     let api_key_kind = auth_kind.as_deref().is_some_and(is_api_key_kind);
+    let key_override =
+        !api_key_kind && auth.is_some_and(|a| a.source == Some(ProviderAuthSource::ByokApiKey));
+    // Every credential value that can be read: replacing one is another identity.
+    let credentials = || {
+        let several = matches!(driver, "pi" | "opencode");
+        let mut found: Vec<String> = CREDENTIAL_ENV
+            .iter()
+            .filter(|(_, drivers)| several || drivers.contains(&driver))
+            .filter(|(name, _)| own(name).is_none())
+            .filter_map(|(name, _)| Some(format!("{name}={}", text(inherited(name).as_deref())?)))
+            .collect();
+        found.extend(
+            secrets.into_iter().flatten().filter_map(|(name, value)| {
+                Some(format!("{name}={}", text(Some(value.as_str()))?))
+            }),
+        );
+        if driver == "codex" {
+            let home = [settings::SHADOW_HOME_PATH, settings::HOME_PATH]
+                .iter()
+                .find_map(|key| text(instance.config.get(*key).map(String::as_str)));
+            found.extend(stored_keys::codex_api_key(home.as_deref(), &env));
+        }
+        found
+    };
     let account = text(reported_account);
     let identity = auth.and_then(|a| {
+        if let Some(stored) = &stored {
+            let mut named = stored.identity.clone()?;
+            if let GeminiKey::Exact(keys) = &gemini_key {
+                named.push(format!("gemini:{keys}"));
+            }
+            named.extend(credentials());
+            return (!named.is_empty()).then_some(named);
+        }
         if usage_account::needs_account_id(driver) && !api_key_kind {
             // One email can hold several accounts, so wait for the account id.
             return account.clone().map(|id| vec!["account".to_owned(), id]);
@@ -189,22 +271,28 @@ fn facts_of(
         let email = text(a.email.as_deref()).map(|e| e.to_lowercase());
         let workspace = text(a.workspace_id.as_deref());
         if api_key_kind {
-            return Some(vec![
-                "api-key".to_owned(),
-                email.unwrap_or_default(),
-                workspace.unwrap_or_default(),
-            ]);
+            let keys = credentials();
+            // Nothing tells this key from the next one, so nothing can be bound to it.
+            if email.is_none() && workspace.is_none() && keys.is_empty() {
+                return None;
+            }
+            let named = [email, workspace].map(Option::unwrap_or_default);
+            return Some([vec!["api-key".to_owned()], named.to_vec(), keys].concat());
         }
-        email.map(|email| vec!["email".to_owned(), email, workspace.unwrap_or_default()])
+        let named = vec!["email".to_owned(), email?, workspace.unwrap_or_default()];
+        let keys = if key_override {
+            credentials()
+        } else {
+            Vec::new()
+        };
+        Some([named, keys].concat())
     });
     TransferFacts {
         driver: driver.to_owned(),
         vendor: None,
         plan: auth.and_then(|a| text(a.plan_tier.as_deref())),
-        custom_endpoint: auth.is_some_and(|a| a.endpoint.is_some())
-            || instance.config.contains_key(settings::SERVER_URL),
-        key_override: !api_key_kind
-            && auth.is_some_and(|a| a.source == Some(ProviderAuthSource::ByokApiKey)),
+        custom_endpoint: auth.is_some_and(|a| a.endpoint.is_some()) || own_server,
+        key_override,
         auth_kind,
         gemini_key,
         identity,
@@ -220,7 +308,7 @@ fn is_api_key_kind(kind: &str) -> bool {
     plain == "apikey"
 }
 
-fn text(value: Option<&str>) -> Option<String> {
+pub(super) fn text(value: Option<&str>) -> Option<String> {
     value
         .map(str::trim)
         .filter(|v| !v.is_empty())

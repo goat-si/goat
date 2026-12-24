@@ -886,7 +886,7 @@ impl Actor {
         // P0-01: a routine result the parent's board takes is posted there instead of waking it.
         let routed = super::board_wake::route_child(&self.host, &self.id, &outcome, false).await;
         let wakes = wakes && !routed;
-        let child_title = child
+        let title = child
             .filter(|_| admitted)
             .map(|c| c.title)
             .unwrap_or_default();
@@ -914,17 +914,13 @@ impl Actor {
                 }
                 return;
             }
-            let wake = wake_input(&outcome, &child_title);
-            if !admitted {
-                self.host.note_withheld(&self.id, &wake.client_request_id);
-            }
             let _ = self
                 .accept_with_ceiling(
-                    wake,
+                    self.host.child_wake(&self.id, &outcome, &title, admitted),
                     Vec::new(),
                     false,
                     None,
-                    Some((&outcome, &child_title)),
+                    Some((&outcome, &title)),
                     None,
                 )
                 .await;
@@ -945,17 +941,13 @@ impl Actor {
             let _ = self.append(vec![LogEvent::ChildReported(reported)]);
             return;
         }
-        let wake = wake_input(&outcome, &child_title);
-        if !admitted {
-            self.host.note_withheld(&self.id, &wake.client_request_id);
-        }
         let _ = self
             .accept_with_ceiling(
-                wake,
+                self.host.child_wake(&self.id, &outcome, &title, admitted),
                 vec![LogEvent::ChildReported(reported)],
                 false,
                 None,
-                Some((&outcome, &child_title)),
+                Some((&outcome, &title)),
                 None,
             )
             .await;

@@ -179,3 +179,161 @@ fn debug_output_never_shows_a_key_or_an_account() {
     let shown = format!("{:?}", antigravity(Some("gemini-api-key"), Some(KEY)));
     assert!(!shown.contains(KEY), "{shown}");
 }
+
+/// The facts of an engine whose own files are in the returned home folder.
+fn keyed_engine(
+    driver: &str,
+    files: &[(&str, &str)],
+    env: &[(&str, &str)],
+    stored: Option<bool>,
+) -> TransferFacts {
+    let home = tempfile::tempdir().unwrap();
+    for (name, text) in files {
+        let path = home.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let p = probe(|a| {
+        a.uses_gemini_api = Some(true);
+        a.uses_stored_gemini_key = stored;
+    });
+    let read = |name: &str| match name {
+        "HOME" => Some(home.path().display().to_string()),
+        name => env
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| (*v).to_owned()),
+    };
+    facts_of(&instance(driver), None, Some(&p), None, read)
+}
+
+const PI: &str = ".pi/agent/auth.json";
+const OPENCODE: &str = ".local/share/opencode/auth.json";
+
+#[test]
+fn a_stored_gemini_key_is_exact_and_rotating_it_changes_both_key_and_identity() {
+    let pi = |key: &str| {
+        let text = format!(r#"{{"google":{{"type":"api_key","key":"{key}"}}}}"#);
+        keyed_engine("pi", &[(PI, &text)], &[], Some(true))
+    };
+    let opencode = |key: &str| {
+        let text = format!(r#"{{"google":{{"type":"api","key":"{key}"}}}}"#);
+        keyed_engine("opencode", &[(OPENCODE, &text)], &[], Some(true))
+    };
+    for facts in [&pi as &dyn Fn(&str) -> TransferFacts, &opencode] {
+        let (one, two) = (facts(KEY), facts("AIza-test-key-two"));
+        assert!(one.gemini_key == GeminiKey::Exact(KEY.into()));
+        assert!(one.gemini_key != two.gemini_key);
+        assert!(one.identity.is_some() && one.identity != two.identity);
+    }
+    // Every key that could be the one in use is covered, so a second one changes the answer.
+    let env = [("GEMINI_API_KEY", "AIza-from-env")];
+    let only_env = keyed_engine("pi", &[], &env, Some(true));
+    assert!(only_env.gemini_key == GeminiKey::Exact("AIza-from-env".into()));
+    let text = format!(r#"{{"google":{{"type":"api_key","key":"{KEY}"}}}}"#);
+    let both = keyed_engine("pi", &[(PI, &text)], &env, Some(true));
+    assert!(
+        matches!(&both.gemini_key, GeminiKey::Exact(k) if k.contains(KEY) && k.contains("AIza-from-env"))
+    );
+}
+
+#[test]
+fn a_gemini_key_that_cannot_be_named_is_never_attested() {
+    let good = format!(r#"{{"google":{{"type":"api_key","key":"{KEY}"}}}}"#);
+    for (files, stored) in [
+        // The engine did not say that its stored key is the one in use.
+        (vec![(PI, good.as_str())], None),
+        (vec![], Some(true)),
+        (vec![(PI, "not json")], Some(true)),
+        (
+            vec![(PI, r#"{"google":{"type":"api_key","key":"!op read x"}}"#)],
+            Some(true),
+        ),
+        (
+            vec![(PI, r#"{"google":{"type":"api_key","key":"$WORK_KEY"}}"#)],
+            Some(true),
+        ),
+        (
+            vec![(
+                PI,
+                r#"{"google":{"type":"api_key","key":"k","env":{"A":"b"}}}"#,
+            )],
+            Some(true),
+        ),
+        (
+            vec![(PI, r#"{"google":{"type":"oauth","access":"a"}}"#)],
+            Some(true),
+        ),
+        (
+            vec![
+                (PI, good.as_str()),
+                (
+                    ".pi/agent/models.json",
+                    r#"{"providers":{"google":{"apiKey":"other"}}}"#,
+                ),
+            ],
+            Some(true),
+        ),
+    ] {
+        let facts = keyed_engine("pi", &files, &[], stored);
+        assert!(facts.gemini_key == GeminiKey::Unreadable, "{files:?}");
+    }
+    // Only the engines whose key store is known here.
+    let omo = keyed_engine(
+        "omo",
+        &[(PI, &good)],
+        &[("GEMINI_API_KEY", KEY)],
+        Some(true),
+    );
+    assert!(omo.gemini_key == GeminiKey::Unreadable);
+}
+
+#[test]
+fn an_engine_with_its_own_key_store_is_named_by_every_sign_in_in_it() {
+    let store = |text: &str| keyed_engine("opencode", &[(OPENCODE, text)], &[], None).identity;
+    let one = store(r#"{"openai":{"type":"oauth","refresh":"r","accountId":"acct-1"}}"#);
+    assert!(one.is_some());
+    // A renewed token is the same account.
+    assert_eq!(
+        one,
+        store(r#"{"openai":{"type":"oauth","refresh":"r2","accountId":"acct-1"}}"#)
+    );
+    assert_ne!(
+        one,
+        store(r#"{"openai":{"type":"oauth","refresh":"r","accountId":"acct-2"}}"#)
+    );
+    assert_ne!(one, store(r#"{"openai":{"type":"api","key":"sk-1"}}"#));
+    assert!(store(r#"{"anthropic":{"type":"oauth","refresh":"r"}}"#).is_none());
+    assert!(store("{}").is_none());
+}
+
+#[test]
+fn another_api_key_is_another_identity() {
+    let p = probe(|a| a.auth_type = Some("apikey".into()));
+    let codex = |key: Option<&str>| {
+        let env = |name: &str| {
+            (name == "OPENAI_API_KEY")
+                .then(|| key.map(str::to_owned))
+                .flatten()
+        };
+        facts_of(&instance("codex"), None, Some(&p), None, env).identity
+    };
+    assert!(codex(Some("sk-1")).is_some() && codex(Some("sk-1")) != codex(Some("sk-2")));
+    assert!(codex(None).is_none(), "nothing names this key");
+
+    let home = tempfile::tempdir().unwrap();
+    let from_file = |key: &str| {
+        std::fs::write(
+            home.path().join("auth.json"),
+            format!(r#"{{"OPENAI_API_KEY":"{key}"}}"#),
+        )
+        .unwrap();
+        let mut i = instance("codex");
+        i.config.insert(
+            settings::HOME_PATH.into(),
+            home.path().display().to_string(),
+        );
+        facts_of(&i, None, Some(&p), None, no_env).identity
+    };
+    assert!(from_file("sk-1").is_some() && from_file("sk-1") != from_file("sk-2"));
+}

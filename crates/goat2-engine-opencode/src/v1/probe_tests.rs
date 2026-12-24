@@ -62,6 +62,21 @@ fn a_gemini_api_is_found_in_connected_providers_only() {
 }
 
 #[test]
+fn a_gemini_key_from_a_config_file_is_not_the_stored_one() {
+    let stored = |source: &str, options: Value, connected: Value| {
+        let model = json!({"id":"m","name":"M","api":{"id":"m","npm":"@ai-sdk/google","url":""}});
+        uses_stored_gemini_key(&json!({"connected": connected, "all": [
+            {"id":"google","source":source,"options":options,"models":{"m":model}}
+        ]}))
+    };
+    assert!(stored("api", json!({}), json!(["google"])));
+    assert!(stored("env", json!({}), json!(["google"])));
+    assert!(!stored("config", json!({}), json!(["google"])));
+    assert!(!stored("api", json!({"apiKey": "k"}), json!(["google"])));
+    assert!(!stored("api", json!({}), json!(["google", "missing"])));
+}
+
+#[test]
 fn variant_default_rules_follow_provider() {
     let variants = ["low".into(), "high".into()];
     let caps = variant_capabilities("anthropic", &variants).unwrap();

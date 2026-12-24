@@ -155,6 +155,11 @@ pub struct ServerProviderAuth {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub uses_gemini_api: Option<bool>,
+    /// True when every Google model comes from the engine's built-in Google provider at Google's own
+    /// address and no config file holds its key, so the key is a stored or environment one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub uses_stored_gemini_key: Option<bool>,
 }
 
 impl ServerProviderAuth {
@@ -176,6 +181,7 @@ impl ServerProviderAuth {
             plan_required: None,
             expired: None,
             uses_gemini_api: None,
+            uses_stored_gemini_key: None,
         }
     }
 }

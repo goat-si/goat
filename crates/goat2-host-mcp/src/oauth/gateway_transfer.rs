@@ -405,6 +405,12 @@ impl From<goat2_host_ports::core::google_ai_transfer::TransferRefusal> for Trans
         let (code, message) = (refusal.code(), refusal.message());
         match refusal {
             TransferRefusal::Unavailable => Self::unavailable(),
+            TransferRefusal::FingerprintStale => Self {
+                status: axum::http::StatusCode::CONFLICT,
+                code,
+                message,
+                reason: None,
+            },
             TransferRefusal::ConsentRequired { .. } => Self {
                 status: axum::http::StatusCode::FORBIDDEN,
                 code,

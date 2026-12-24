@@ -650,6 +650,9 @@ pub(super) async fn execute_9(
             Ok(CommandValue::default())
         }
         Command::UpsertMcpServer { name, server, .. } => {
+            if let Some(refusal) = host.mcp_server_transfer_refusal(&name, &server) {
+                return Err(goat2_contracts::CommandError::from(refusal).into());
+            }
             let mcp_servers = match host.inner.mcp.mcp_servers() {
                 Ok(store) => store.clone(),
                 Err(why) => return Err(command_error(Reason::NotAvailable, why.clone()).into()),
@@ -676,6 +679,7 @@ pub(super) async fn execute_9(
             if let Some(oauth) = host.inner.mcp.oauth() {
                 oauth
                     .note_unpurged(&name)
+                    .and_then(|()| oauth.forget_transfer_consent(&name))
                     .map_err(|e| command_error(Reason::Internal, e))?;
             }
             tokio::task::spawn_blocking(move || mcp_servers.remove(&inner.settings, &name))

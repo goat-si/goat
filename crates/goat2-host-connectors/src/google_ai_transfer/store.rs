@@ -107,6 +107,37 @@ impl TransferConsentStore {
         })
     }
 
+    /// Whether a person agreed for this connector and provider, but for another account, plan or key.
+    pub fn has_stale_consent(
+        &self,
+        connector_id: &str,
+        provider_instance_id: &str,
+        fingerprint: &str,
+    ) -> bool {
+        self.lock().consents.iter().any(|c| {
+            c.connector_id == connector_id
+                && c.provider_instance_id == provider_instance_id
+                && c.fingerprint != fingerprint
+        })
+    }
+
+    /// Forgets every consent for these connectors, so connecting them again asks again.
+    pub fn forget_consents(&self, connectors: &BTreeSet<String>) -> Result<(), TransferStoreError> {
+        if !self
+            .lock()
+            .consents
+            .iter()
+            .any(|c| connectors.contains(&c.connector_id))
+        {
+            return Ok(());
+        }
+        self.update(|records| {
+            records
+                .consents
+                .retain(|c| !connectors.contains(&c.connector_id));
+        })
+    }
+
     pub fn is_paid_key(&self, provider_instance_id: &str, key_digest: &str) -> bool {
         !key_digest.is_empty()
             && self.lock().paid_keys.iter().any(|k| {
@@ -114,7 +145,8 @@ impl TransferConsentStore {
             })
     }
 
-    /// Records or clears the paid attestation of an instance's current key.
+    /// Records or clears the paid attestation of an instance's current key. A cleared one takes the
+    /// consents given under it along, so a later attestation does not bring them back.
     pub fn set_paid_key(
         &self,
         provider_instance_id: &str,
@@ -134,6 +166,10 @@ impl TransferConsentStore {
                     key_digest: key_digest.to_owned(),
                     recorded_at_ms: now_ms,
                 });
+            } else {
+                records
+                    .consents
+                    .retain(|c| c.provider_instance_id != provider_instance_id);
             }
         })
     }

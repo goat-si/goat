@@ -95,8 +95,17 @@ fn a_paid_attestation_covers_one_exact_key_and_still_needs_consent() {
         state(&keyed("another-key")).policy,
         Policy::FreeGeminiBlocked
     );
-    attest(&keyed(KEY), &print, false).unwrap();
-    assert_eq!(state(&keyed(KEY)).policy, Policy::FreeGeminiBlocked);
+    // The statement is part of what a person agrees to, so the print moves with it.
+    let paid_print = after.fingerprint.clone().unwrap();
+    assert_ne!(paid_print, print);
+    assert_eq!(
+        attest(&keyed(KEY), &print, false),
+        Err(TransferCommandError::FingerprintStale)
+    );
+    attest(&keyed(KEY), &paid_print, false).unwrap();
+    let withdrawn = state(&keyed(KEY));
+    assert_eq!(withdrawn.policy, Policy::FreeGeminiBlocked);
+    assert_eq!(withdrawn.fingerprint.as_deref(), Some(print.as_str()));
 
     let unreadable = TransferFacts {
         gemini_key: GeminiKey::Unreadable,
@@ -150,5 +159,84 @@ fn the_state_never_carries_a_key_or_an_account_name() {
     for facts in [keyed(KEY), named] {
         let sent = serde_json::to_string(&state_of("x", None, &facts, &digest, &store)).unwrap();
         assert!(!sent.contains(KEY) && !sent.contains("person@example.com"));
+    }
+}
+
+fn connect(
+    store: &TransferConsentStore,
+    in_use: &[GoogleAiTransferPolicyState],
+    set_up: &[GoogleAiTransferPolicyState],
+) -> Option<&'static str> {
+    let data = WorkspaceSet::from(["gmail".to_owned()]);
+    connect_refusal(&data, in_use, set_up, store).map(|refusal| refusal.code())
+}
+
+#[test]
+fn connecting_a_google_app_needs_an_agreement_for_an_ai_in_use() {
+    let (_dir, store) = store();
+    let of =
+        |instance: &str, facts: &TransferFacts| state_of(instance, None, facts, &digest, &store);
+    let codex = of("codex", &facts("codex", "chatgpt", Some("pro"), Some("a")));
+    let other = of("codex", &facts("codex", "chatgpt", Some("pro"), Some("b")));
+    let gemini = of("antigravity", &keyed(KEY));
+    let local = GoogleAiTransferPolicyState {
+        policy: Policy::LocalOnly,
+        ..codex.clone()
+    };
+    let agree = |state: &GoogleAiTransferPolicyState| {
+        let print = state.fingerprint.as_deref().unwrap();
+        store.set_consent("gmail", "codex", print, true, 1).unwrap();
+    };
+
+    assert_eq!(
+        connect(&store, &[], &[]),
+        Some("google_ai_transfer_unavailable")
+    );
+    assert_eq!(
+        connect(&store, &[codex.clone()], &[]),
+        Some("google_ai_transfer_consent_required")
+    );
+    assert_eq!(
+        connect(&store, &[gemini.clone()], &[gemini.clone()]),
+        Some("google_ai_transfer_blocked")
+    );
+    assert_eq!(connect(&store, &[local.clone()], &[]), None);
+    assert_eq!(
+        connect(&store, &[codex.clone()], &[local]),
+        Some("google_ai_transfer_consent_required"),
+        "a local model nobody uses opens nothing"
+    );
+
+    agree(&codex);
+    assert_eq!(connect(&store, &[codex.clone()], &[]), None);
+    // A bot on another provider does not close the app for the one the person agreed to.
+    assert_eq!(connect(&store, &[gemini.clone(), codex.clone()], &[]), None);
+    assert_eq!(connect(&store, &[gemini.clone()], &[codex]), None);
+    assert_eq!(
+        connect(&store, &[other], &[]),
+        Some("google_ai_transfer_fingerprint_stale")
+    );
+    let drive = WorkspaceSet::from(["gmail".to_owned(), "google-drive".to_owned()]);
+    assert_eq!(
+        connect_refusal(&drive, &[gemini], &[], &store).map(|r| r.code()),
+        Some("google_ai_transfer_blocked")
+    );
+}
+
+#[test]
+fn a_disconnect_forgets_the_agreements_of_that_app_only() {
+    let (dir, store) = store();
+    for app in ["gmail", "google-drive"] {
+        store.set_consent(app, "codex", "print", true, 1).unwrap();
+        store
+            .set_consent(app, "claudeAgent", "print-2", true, 1)
+            .unwrap();
+    }
+    store
+        .forget_consents(&WorkspaceSet::from(["gmail".to_owned()]))
+        .unwrap();
+    for store in [&store, &TransferConsentStore::open(dir.path()).unwrap()] {
+        assert!(!store.has_consent("gmail", "print") && !store.has_consent("gmail", "print-2"));
+        assert!(store.has_consent("google-drive", "print"));
     }
 }

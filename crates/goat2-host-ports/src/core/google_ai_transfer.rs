@@ -4,8 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use goat2_contracts::{
-    BotProfile, BotRole, GoogleAiTransferPolicyState, GoogleWorkspaceData, HostSettings, LogEvent,
-    ModelSelection, ThreadId,
+    BotProfile, BotRole, GoogleAiTransferPolicy, GoogleAiTransferPolicyState, GoogleWorkspaceData,
+    HostSettings, LogEvent, ModelSelection, ThreadId,
 };
 use goat2_host_connectors::ConnectorService;
 use goat2_host_connectors::google_ai_transfer::{
@@ -40,6 +40,8 @@ pub enum TransferRefusal {
     ConsentRequired {
         connectors: BTreeSet<String>,
     },
+    /// The person agreed for another account, plan or key of this provider.
+    FingerprintStale,
     /// The host could not check, so it does not send.
     Unavailable,
 }
@@ -49,6 +51,7 @@ impl TransferRefusal {
         match self {
             Self::Blocked { .. } => goat2_contracts::GOOGLE_AI_TRANSFER_BLOCKED,
             Self::ConsentRequired { .. } => goat2_contracts::GOOGLE_AI_TRANSFER_CONSENT_REQUIRED,
+            Self::FingerprintStale => goat2_contracts::GOOGLE_AI_TRANSFER_FINGERPRINT_STALE,
             Self::Unavailable => goat2_contracts::GOOGLE_AI_TRANSFER_UNAVAILABLE,
         }
     }
@@ -57,6 +60,7 @@ impl TransferRefusal {
         match self {
             Self::Blocked { .. } => "This AI account cannot receive Google Workspace data. Choose another provider for this chat.".into(),
             Self::ConsentRequired { .. } => "Allow Google Workspace data for this AI account in Settings > Connectors, then try again.".into(),
+            Self::FingerprintStale => "The AI account, plan or key changed since you allowed Google Workspace data. Review it in Settings > Connectors, then try again.".into(),
             Self::Unavailable => "GOAT could not check whether Google Workspace data may go to this AI account. Try again.".into(),
         }
     }
@@ -80,6 +84,28 @@ impl From<TransferRefusal> for crate::api::SurfaceResult {
         };
         let retry = refusal == TransferRefusal::Unavailable;
         Self::err(code, refusal.code(), refusal.message(), retry)
+    }
+}
+
+impl From<TransferRefusal> for goat2_contracts::CommandError {
+    fn from(refusal: TransferRefusal) -> Self {
+        use goat2_contracts::AgentSurfaceErrorCode as Code;
+        Self {
+            code: match refusal {
+                TransferRefusal::Unavailable => Code::Unavailable,
+                TransferRefusal::FingerprintStale => Code::Conflict,
+                _ => Code::PermissionDenied,
+            },
+            reason: refusal.code().to_owned(),
+            message: refusal.message(),
+            retryable: refusal == TransferRefusal::Unavailable,
+            details: match &refusal {
+                TransferRefusal::Blocked {
+                    reason: Some(reason),
+                } => Some(json!({ "reason": reason })),
+                _ => None,
+            },
+        }
     }
 }
 
@@ -126,6 +152,7 @@ fn state_of(
         },
         verified_local_runtime: false,
     });
+    let attested = class.paid_gemini_key_attested;
     let account_id = facts.identity.as_ref().and_then(|identity| {
         digest(&json!([
             "google-ai-transfer/account/v1",
@@ -143,9 +170,12 @@ fn state_of(
             facts.auth_kind,
             facts.plan,
             facts.custom_endpoint,
-            facts.key_override
+            facts.key_override,
+            attested
         ]))
     });
+    // The statement names a fingerprint, so without one it cannot be made.
+    let can_attest = class.can_attest_paid_gemini_key && fingerprint.is_some();
     GoogleAiTransferPolicyState {
         policy: class.policy,
         provider_id: Some(facts.driver.clone()),
@@ -154,11 +184,54 @@ fn state_of(
         plan_tier: facts.plan.clone().or_else(|| facts.auth_kind.clone()),
         fingerprint,
         reason: class.reason.map(str::to_owned),
-        can_attest_paid_gemini_key: class.can_attest_paid_gemini_key.then_some(true),
-        paid_gemini_key_attested: class
-            .can_attest_paid_gemini_key
-            .then_some(class.paid_gemini_key_attested),
+        can_attest_paid_gemini_key: can_attest.then_some(true),
+        paid_gemini_key_attested: can_attest.then_some(attested),
     }
+}
+
+/// Why a Google Workspace app may not be connected now. The person must have agreed for an AI set up
+/// here. A local model counts only when it is in use, since nobody agreed to anything for it.
+fn connect_refusal(
+    data: &WorkspaceSet,
+    in_use: &[GoogleAiTransferPolicyState],
+    set_up: &[GoogleAiTransferPolicyState],
+    store: &TransferConsentStore,
+) -> Option<TransferRefusal> {
+    let refusal = |state: &GoogleAiTransferPolicyState| match decide(state, data, store) {
+        TransferDecision::Allowed => None,
+        TransferDecision::Blocked { reason } => Some(TransferRefusal::Blocked { reason }),
+        TransferDecision::ConsentRequired { connectors } => {
+            let instance = state.provider_instance_id.as_deref().unwrap_or_default();
+            let print = state.fingerprint.as_deref().unwrap_or_default();
+            let stale = connectors
+                .iter()
+                .any(|c| store.has_stale_consent(c, instance, print));
+            Some(if stale {
+                TransferRefusal::FingerprintStale
+            } else {
+                TransferRefusal::ConsentRequired { connectors }
+            })
+        }
+    };
+    let agreed = |state: &GoogleAiTransferPolicyState| {
+        state.policy != GoogleAiTransferPolicy::LocalOnly && refusal(state).is_none()
+    };
+    if set_up.iter().any(agreed) {
+        return None;
+    }
+    let mut refusals = Vec::new();
+    for state in in_use {
+        refusals.push(refusal(state)?);
+    }
+    // The one the person can settle comes first.
+    refusals
+        .into_iter()
+        .min_by_key(|refusal| match refusal {
+            TransferRefusal::FingerprintStale => 0,
+            TransferRefusal::ConsentRequired { .. } => 1,
+            _ => 2,
+        })
+        .or(Some(TransferRefusal::Unavailable))
 }
 
 fn set_consent(
@@ -168,7 +241,7 @@ fn set_consent(
     fingerprint: &str,
     consented: bool,
     now_ms: i64,
-) -> Result<(), TransferCommandError> {
+) -> Result<GoogleAiTransferPolicyState, TransferCommandError> {
     if !WORKSPACE_CONNECTORS.contains(&connector_id) {
         return Err(TransferCommandError::InvalidConnector);
     }
@@ -176,12 +249,13 @@ fn set_consent(
         .iter()
         .find(|(_, s)| s.fingerprint.as_deref() == Some(fingerprint) && !fingerprint.is_empty())
         .ok_or(TransferCommandError::FingerprintStale)?;
-    if consented && state.policy == goat2_contracts::GoogleAiTransferPolicy::FreeGeminiBlocked {
+    if consented && state.policy == GoogleAiTransferPolicy::FreeGeminiBlocked {
         return Err(TransferCommandError::Blocked(state.reason.clone()));
     }
     store
         .set_consent(connector_id, instance_id, fingerprint, consented, now_ms)
-        .map_err(store_error)
+        .map_err(store_error)?;
+    Ok(state.clone())
 }
 
 fn store_error(error: TransferStoreError) -> TransferCommandError {
@@ -275,12 +349,29 @@ impl TransferPolicy<'_> {
         }
     }
 
+    /// Why an app with data of these connectors may not be connected now.
+    pub fn connect_refusal(
+        &self,
+        data: &WorkspaceSet,
+        bots: &[BotProfile],
+    ) -> Option<TransferRefusal> {
+        let states = self.states(bots);
+        let in_use: Vec<_> = states
+            .default
+            .into_iter()
+            .chain(states.per_bot.into_values())
+            .collect();
+        let set_up: Vec<_> = states.per_provider.into_values().collect();
+        connect_refusal(data, &in_use, &set_up, &self.connectors.transfer_consents)
+    }
+
+    /// Answers with the state after the change, as the next command does.
     pub fn consent(
         &self,
         connector_id: &str,
         fingerprint: &str,
         consented: bool,
-    ) -> Result<(), TransferCommandError> {
+    ) -> Result<GoogleAiTransferPolicyState, TransferCommandError> {
         set_consent(
             &self.per_provider(),
             &self.connectors.transfer_consents,
@@ -296,7 +387,7 @@ impl TransferPolicy<'_> {
         instance_id: &str,
         fingerprint: &str,
         attested: bool,
-    ) -> Result<(), TransferCommandError> {
+    ) -> Result<GoogleAiTransferPolicyState, TransferCommandError> {
         // One read of the settings: the fingerprint checked and the key saved are the same key.
         let facts = self
             .facts(instance_id)
@@ -323,7 +414,7 @@ fn set_paid_key(
     fingerprint: &str,
     attested: bool,
     now_ms: i64,
-) -> Result<(), TransferCommandError> {
+) -> Result<GoogleAiTransferPolicyState, TransferCommandError> {
     let key = paid_key_digest(digest, instance_id, facts)
         .ok_or(TransferCommandError::KeyNotAttestable)?;
     let current = state_of(instance_id, None, facts, digest, store).fingerprint;
@@ -332,7 +423,8 @@ fn set_paid_key(
     }
     store
         .set_paid_key(instance_id, &key, attested, now_ms)
-        .map_err(store_error)
+        .map_err(store_error)?;
+    Ok(state_of(instance_id, None, facts, digest, store))
 }
 
 /// The set could not be read or saved. Callers refuse the transfer, never assume it is clean.

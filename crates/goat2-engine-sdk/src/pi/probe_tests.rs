@@ -81,6 +81,14 @@ fn a_gemini_api_is_found_by_type_and_url_and_an_unlisted_type_is_unknown() {
     );
     assert_eq!(one(json!({"provider":"p","id":"m"})), None);
     assert_eq!(uses_gemini_api(&json!({"models": []})), None);
+
+    let stored = |provider: &str| {
+        uses_stored_gemini_key(&json!({"models": [
+            {"provider":provider,"id":"m","api":"google-generative-ai",
+             "baseUrl":"https://generativelanguage.googleapis.com/v1beta"}
+        ]}))
+    };
+    assert!(stored("google") && !stored("work"));
 }
 
 #[test]

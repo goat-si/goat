@@ -42,6 +42,14 @@ pub trait McpOAuthApi: Send + Sync + 'static {
         req: McpOAuthLoginRequest,
         redirect_uri: &str,
     ) -> Result<McpOAuthLoginResponse, McpOAuthErrorCode>;
+    /// Why nobody may sign in to this Google Workspace server now: the AI-transfer policy, which
+    /// begin_login applies too. None for every other server.
+    fn connect_refusal(
+        &self,
+        _server: &str,
+    ) -> Option<crate::core::google_ai_transfer::TransferRefusal> {
+        None
+    }
     /// Finishes a sign-in from the callback; returns the server name.
     async fn complete_login(&self, callback: McpOAuthCallback)
     -> Result<String, McpOAuthErrorCode>;
