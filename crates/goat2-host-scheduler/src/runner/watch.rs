@@ -29,6 +29,8 @@ impl Runner {
             // later turn, even if we saw this firing's RunStarted.
             let settle_from_store = async |input_id: &InputId, tracked: Option<&RunId>| {
                 let log = watch_host.store().clone();
+                let providers = watch_host.providers_service();
+                providers.failover_decided(&thread_id).await;
                 if check_already_settled(log.as_ref(), &thread_id, input_id, tracked).is_none() {
                     return false;
                 }
@@ -120,17 +122,22 @@ impl Runner {
                                         .await;
                                         return;
                                     }
-                                    // Moved to another account: the firing ends with the run that carries it on.
-                                    LogEvent::RunFinished(finished)
-                                        if tracked_run_id.as_ref() == Some(&finished.run_id)
-                                            && account_move::ended(finished) =>
-                                    {
-                                        input_id = account_move::continue_input_id(&finished.run_id);
-                                        tracked_run_id = None;
-                                    }
                                     LogEvent::RunFinished(finished)
                                         if tracked_run_id.as_ref() == Some(&finished.run_id) =>
                                     {
+                                        // With another account the firing ends with the run that carries it on.
+                                        let ended = (&finished.run_id, &finished.outcome);
+                                        let next = watch_host.providers_service().carried_on(
+                                            watch_host.store(),
+                                            &thread_id,
+                                            ended,
+                                            Some(&input_id),
+                                        );
+                                        if let Some(next) = next.await {
+                                            input_id = next;
+                                            tracked_run_id = None;
+                                            continue;
+                                        }
                                         let outcome = finish_outcome(finished);
                                         finish_watched_run(
                                             &watch_host,
@@ -241,6 +248,24 @@ fn recover_settlement(
     input: &InputId,
     tracked: Option<&RunId>,
 ) -> goat2_host_store::StoreResult<Option<Settlement>> {
+    let settled = own_settlement(store, thread, input, tracked)?;
+    let Some((Some(run), FiringOutcome::Failed(_))) = &settled else {
+        return Ok(settled);
+    };
+    // The run failed or was stopped. When its thread moved to another account, the firing ends with the run there.
+    let lines = store.read_after(thread, 0)?;
+    match account_move::carried_on(&lines, run, Some(input)) {
+        Some(next) => recover_settlement(store, thread, &next, None),
+        None => Ok(settled),
+    }
+}
+
+fn own_settlement(
+    store: &dyn goat2_host_store::ThreadStore,
+    thread: &ThreadId,
+    input: &InputId,
+    tracked: Option<&RunId>,
+) -> goat2_host_store::StoreResult<Option<Settlement>> {
     use goat2_host_ports::scheduled_tasks::run_log::RUN_READ_PAGE;
     let Some(head) = store.last_seq(thread) else {
         return Ok(Some((
@@ -252,22 +277,11 @@ fn recover_settlement(
     // Runs on one thread do not overlap. Scanning backwards, the last finish
     // seen before the matching start must belong to that start.
     let mut finished = None;
-    let mut moved: Option<RunId> = None;
     loop {
         let (lines, more, first) = store.read_page_cursor(thread, before, RUN_READ_PAGE)?;
         for line in lines.into_iter().rev() {
             let run = match line.event {
-                LogEvent::RunFinished(end) if account_move::ended(&end) => {
-                    if tracked == Some(&end.run_id) {
-                        let next = account_move::continue_input_id(&end.run_id);
-                        return recover_settlement(store, thread, &next, None);
-                    }
-                    finished = None;
-                    moved = Some(end.run_id);
-                    continue;
-                }
                 LogEvent::RunFinished(end) => {
-                    moved = None;
                     let outcome = finish_outcome(&end);
                     if tracked == Some(&end.run_id) {
                         return Ok(Some((Some(end.run_id), outcome)));
@@ -291,10 +305,6 @@ fn recover_settlement(
                 LogEvent::InputAccepted(a) if &a.input_id == input => return Ok(None),
                 _ => continue,
             };
-            if moved.as_ref() == Some(&run) {
-                let next = account_move::continue_input_id(&run);
-                return recover_settlement(store, thread, &next, None);
-            }
             return Ok(finished
                 .filter(|(id, _)| id.as_ref() == Some(&run) && tracked.is_none_or(|r| r == &run)));
         }

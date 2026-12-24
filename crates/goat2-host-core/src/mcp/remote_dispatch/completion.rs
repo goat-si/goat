@@ -80,6 +80,14 @@ pub(super) fn spawn_remote_completion_watcher(host: Host, binding: RemoteOriginB
                         }
                         true
                     }
+                    LogEvent::RequestOpened(request)
+                        if watched_host
+                            .follow(&watched_tid)
+                            .limit_passes(request)
+                            .await =>
+                    {
+                        true
+                    }
                     LogEvent::RequestOpened(request) => {
                         deliver_remote_wake(
                             &watched_host,
@@ -578,30 +586,10 @@ pub(super) async fn deliver_local_question(
     correlation_id: &str,
     request: &goat2_contracts::RequestOpened,
 ) -> bool {
-    let open = host.inner.store.fold(thread_id).is_some_and(|fold| {
-        fold.open_requests
-            .iter()
-            .any(|open| open.request_id == request.request_id)
-    });
-    if !open {
+    if !host.follow(thread_id).needs_person(request).await {
         return true;
     }
-    let summary = format!(
-        "Request {} needs input: {}",
-        request.request_id, request.summary
-    );
-    let request_hash = format!("{:x}", Sha256::digest(request.request_id.as_str()));
-    let legacy_client_request_id = format!("local-question:{correlation_id}:{request_hash}");
-    let (client_request_id, legacy_dedupe_key) = match request.run_id.as_ref() {
-        Some(run_id) if !run_id.as_str().is_empty() => (
-            format!(
-                "local-question:{correlation_id}:{}:{request_hash}",
-                run_id.as_str()
-            ),
-            Some(legacy_client_request_id),
-        ),
-        _ => (legacy_client_request_id, None),
-    };
+    let (summary, client_request_id, legacy_dedupe_key) = local_question(correlation_id, request);
     deliver_local_wake(
         host,
         thread_id,

@@ -14,7 +14,7 @@ use goat2_contracts::{
     RequestKind, RequestOutcome, RunOutcome, RunningSessionSwitchPolicy, ThreadId, ThreadKind,
 };
 use goat2_engine_api::{AccountErrorCode, AccountSignal, EngineEvent, TurnOutcome};
-use goat2_host::api::{McpHost, SurfaceResult, WsHost};
+use goat2_host::api::{Caller, McpHost, SurfaceResult, WsHost};
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use goat2_host::stall::StallRecorder;
@@ -202,8 +202,8 @@ impl T {
         id
     }
 
-    /// A child that the agent of the running parent starts on this account.
-    async fn child(&self, parent: &ThreadId, account: &str) -> ThreadId {
+    /// The agent of a thread that runs, as its tools see it.
+    async fn caller(&self, parent: &ThreadId) -> Caller {
         let token = self
             .fake
             .calls()
@@ -223,7 +223,62 @@ impl T {
             fold.active_run_id.is_some()
         })
         .await;
-        let caller = self.host.mcp().caller(&grant).await.unwrap();
+        self.host.mcp().caller(&grant).await.unwrap()
+    }
+
+    async fn launch(&self, launcher: &ThreadId, account: &str) -> ThreadId {
+        let caller = self.caller(launcher).await;
+        let args = json!({
+            "title": "launched", "message": "work of the launch", "cwd": "/tmp",
+            "modelSelection": {"instanceId": account, "model": "gpt-6.1-terra"},
+        });
+        let started = (self.host.mcp())
+            .thread_launch(&caller, serde_json::from_value(args).unwrap())
+            .await;
+        let SurfaceResult::Ok { value, .. } = started else {
+            panic!("not launched: {started:?}")
+        };
+        let id = value["threadId"]
+            .as_str()
+            .or(value["started"]["threadId"].as_str());
+        let id = ThreadId::new(id.unwrap_or_else(|| panic!("{value}")));
+        self.runs(&id, "the launch runs").await;
+        id
+    }
+
+    /// What a launcher was woken with.
+    fn wakes(&self, launcher: &ThreadId) -> Vec<String> {
+        let log = self.log(launcher).into_iter();
+        log.filter_map(|e| match e {
+            LogEvent::InputAccepted(input) if input.client_request_id.starts_with("local-") => {
+                Some(input.text)
+            }
+            _ => None,
+        })
+        .collect()
+    }
+
+    fn first_input(&self, id: &ThreadId) -> goat2_contracts::InputId {
+        let mut log = self.log(id).into_iter();
+        log.find_map(|e| match e {
+            LogEvent::InputAccepted(input) => Some(input.input_id),
+            _ => None,
+        })
+        .unwrap()
+    }
+
+    async fn send(&self, id: &ThreadId, text: &str) {
+        let frame = json!({"type": "send_input", "reqId": "r", "clientRequestId": text, "threadId": id,
+            "text": text, "mode": "followup"});
+        self.host
+            .command(serde_json::from_value(frame).unwrap())
+            .await
+            .unwrap();
+    }
+
+    /// A child that the agent of the running parent starts on this account.
+    async fn child(&self, parent: &ThreadId, account: &str) -> ThreadId {
+        let caller = self.caller(parent).await;
         let input = json!({
             "task": "work of the child",
             "target": {"providerInstanceId": account, "model": "gpt-6.1-terra"},
@@ -738,11 +793,192 @@ async fn threads_follow_a_default_that_changes_twice() {
     let t = setup().await;
     let id = t.thread("mine", "codex").await;
     t.set_default("codex-2").await;
+    t.runs_on(&id, "codex-2").await;
     t.set_default("codex").await;
-    eventually("the thread is back on the default and runs", || {
-        t.account(&id) == "codex" && t.fake.active_turn(&id).is_some()
+    t.runs_on(&id, "codex").await;
+    assert_eq!(t.switches(&id), ["codex-2", "codex"]);
+}
+
+#[tokio::test]
+async fn whoever_waits_for_a_limited_thread_gets_the_end_of_its_work() {
+    let t = setup().await;
+    let caller = t.thread("caller", "codex-2").await;
+    let caller = t.caller(&caller).await;
+    let id = t.thread("mine", "codex").await;
+    let input = t.first_input(&id);
+    let (host, target) = (t.host.clone(), id.clone());
+    let wait = Duration::from_secs(20);
+    let ends = tokio::spawn(async move {
+        host.wait_run_end(&caller, &target, None, Some(20_000))
+            .await
+    });
+    let (host, target) = (t.host.clone(), id.clone());
+    let replies =
+        tokio::spawn(async move { host.wait_reply(&target, 0, Some(input), true, wait).await });
+    settle().await;
+    t.hit_limit(&id, None).await;
+    t.runs_on(&id, "codex-2").await;
+    settle().await;
+    assert!(
+        !ends.is_finished() && !replies.is_finished(),
+        "the work goes on"
+    );
+    assert!(t.fake.finish_turn(&id, "all done"));
+    let SurfaceResult::Ok { value, .. } = ends.await.unwrap() else {
+        panic!("the wait failed")
+    };
+    assert!(value.to_string().contains("completed"), "{value}");
+    let reply = replies.await.unwrap().unwrap();
+    assert_eq!(reply.run_outcome, Some(RunOutcome::Completed), "{reply:?}");
+    assert_eq!(reply.reply_text.as_deref(), Some("all done"));
+}
+
+#[tokio::test]
+async fn a_launcher_hears_only_the_end_of_a_limited_thread() {
+    let t = setup().await;
+    let launcher = t.thread("launcher", "codex-2").await;
+    let id = t.launch(&launcher, "codex").await;
+    t.hit_limit(&id, None).await;
+    t.runs_on(&id, "codex-2").await;
+    settle().await;
+    assert_eq!(t.wakes(&launcher), Vec::<String>::new(), "the work goes on");
+    assert!(t.fake.finish_turn(&id, "all done"));
+    eventually("the launcher hears the end", || {
+        t.wakes(&launcher).len() == 1
     })
     .await;
     settle().await;
+    let wakes = t.wakes(&launcher);
+    assert!(
+        wakes.len() == 1 && wakes[0].contains("all done"),
+        "{wakes:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_launcher_hears_of_a_limit_nobody_takes_over() {
+    let t = setup().await;
+    t.policy(RunningSessionSwitchPolicy::Keep).await;
+    let launcher = t.thread("launcher", "codex-2").await;
+    let id = t.launch(&launcher, "codex").await;
+    t.hit_limit(&id, None).await;
+    eventually("the launcher hears of the limit", || {
+        !t.wakes(&launcher).is_empty()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_goal_goes_on_with_the_new_account() {
+    for status in ["active", "usage_limited"] {
+        let t = setup().await;
+        let id = t.thread("mine", "codex").await;
+        let goal = json!({"objective": "ship the parser", "status": status});
+        let goal = Some(serde_json::from_value(goal).unwrap());
+        assert!(t.fake.emit(&id, EngineEvent::GoalUpdated { goal }));
+        eventually("the goal is known", || {
+            t.host.store().card(&id).unwrap().goal.is_some()
+        })
+        .await;
+        t.hit_limit(&id, None).await;
+        t.runs_on(&id, "codex-2").await;
+        let prompt = t.last_prompt(&id);
+        assert!(prompt.contains("ship the parser"), "{status}: {prompt}");
+    }
+}
+
+#[tokio::test]
+async fn a_thread_the_person_stopped_stays() {
+    let t = setup().await;
+    let id = t.thread("mine", "codex").await;
+    t.send(&id, "and then this").await;
+    let stop =
+        json!({"type": "stop_thread", "reqId": "r", "clientRequestId": "stop", "threadId": id});
+    t.host
+        .command(serde_json::from_value(stop).unwrap())
+        .await
+        .unwrap();
+    eventually("the turn is asked to stop", || t.host.is_queue_held(&id)).await;
+    if let Some(turn) = t.fake.active_turn(&id) {
+        let outcome = TurnOutcome::Interrupted;
+        t.fake.emit(
+            &id,
+            EngineEvent::TurnFinished {
+                turn_id: turn,
+                outcome,
+            },
+        );
+    }
+    eventually("the thread is stopped", || {
+        t.host.store().fold(&id).unwrap().active_run_id.is_none()
+    })
+    .await;
+    t.set_default("codex-2").await;
+    settle().await;
     assert_eq!(t.account(&id), "codex");
+    assert!(t.fake.active_turn(&id).is_none() && t.host.is_queue_held(&id));
+}
+
+#[tokio::test]
+async fn the_children_of_a_moved_thread_keep_running() {
+    let t = setup().await;
+    let parent = t.thread("parent", "codex").await;
+    let child = t.child(&parent, "codex-2").await;
+    let run = t.host.store().fold(&child).unwrap().active_run_id;
+    t.set_default("codex-2").await;
+    t.runs_on(&parent, "codex-2").await;
+    settle().await;
+    assert_eq!(t.host.store().fold(&child).unwrap().active_run_id, run);
+    assert!(t.switches(&child).is_empty());
+}
+
+#[tokio::test]
+async fn a_dismissed_limit_still_tells_the_parent() {
+    let t = setup().await;
+    let parent = t.thread("parent", "codex-2").await;
+    let child = t.child(&parent, "codex").await;
+    let turn = t.fake.active_turn(&child).unwrap();
+    let limited = EngineEvent::UsageLimited {
+        turn_id: Some(turn.clone()),
+        message: "limit".into(),
+        reset_at: None,
+    };
+    assert!(t.fake.emit(&child, limited));
+    let open = || t.host.store().fold(&child).unwrap().open_requests;
+    eventually("the limit is open", || !open().is_empty()).await;
+    let dismiss = json!({"type": "resolve_request", "reqId": "r", "clientRequestId": "no", "threadId": child,
+        "requestId": open()[0].request_id, "outcome": "cancel"});
+    t.host
+        .command(serde_json::from_value(dismiss).unwrap())
+        .await
+        .unwrap();
+    let outcome = TurnOutcome::Failed {
+        reason: "limit".into(),
+    };
+    assert!(t.fake.emit(
+        &child,
+        EngineEvent::TurnFinished {
+            turn_id: turn,
+            outcome
+        }
+    ));
+    eventually("the parent hears that it failed", || {
+        t.reported(&parent) == 1
+    })
+    .await;
+    assert_eq!(t.account(&child), "codex");
+}
+
+#[tokio::test]
+async fn a_bot_goes_on_with_another_account_at_its_limit() {
+    let t = setup().await;
+    let bot = t.host.bots_snapshot()[0].session_thread_id.clone();
+    t.send(&bot, "plan the week").await;
+    t.runs(&bot, "the bot answers").await;
+    if t.account(&bot) != "codex" {
+        panic!("the bot starts on {}", t.account(&bot));
+    }
+    t.hit_limit(&bot, None).await;
+    t.runs_on(&bot, "codex-2").await;
+    assert!(t.last_prompt(&bot).contains("plan the week"));
 }

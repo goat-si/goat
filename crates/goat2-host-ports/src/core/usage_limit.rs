@@ -11,7 +11,7 @@ use goat2_contracts::{
 use crate::thread_rules::parse_ms;
 
 pub const USAGE_LIMIT_REQ_PREFIX: &str = "usage_limit:";
-pub const RETRY_INPUT_PREFIX: &str = "retry:";
+pub use goat2_contracts::account_move::RETRY_INPUT_PREFIX;
 pub const DEFAULT_USAGE_LIMIT_SUMMARY: &str = "Usage limit reached.";
 /// `RequestOpened.context` of a usage limit whose reset the provider did not name: its
 /// `expires_at` is GOAT's next look, never a reset time (no snooze, no `resumeAt`). Durable in

@@ -228,10 +228,7 @@ pub(super) async fn gate_run_end(
         };
     let mut decision = decide_run_end(&finished.outcome, reported, busy);
     // The thread goes on with another account, so this is not its last word.
-    if decision == RunEndDecision::Deliver
-        && (goat2_contracts::account_move::ended(finished)
-            || host.inner.providers.is_failing_over(thread_id))
-    {
+    if decision == RunEndDecision::Deliver && host.follow(thread_id).goes_on(finished).await {
         decision = RunEndDecision::Hold;
     }
     let held = (decision == RunEndDecision::Hold).then(|| finished.clone());

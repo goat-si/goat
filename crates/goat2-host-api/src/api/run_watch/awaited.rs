@@ -33,17 +33,31 @@ impl RunWatch {
         }
     }
 
+    /// The work of the awaited run goes on in the next one.
+    pub fn follow(&mut self) {
+        self.run = None;
+    }
+
     /// The awaited run's finish in a thread's log, when a run is pinned and it has finished: for a
     /// finish written before the watch began or dropped by a lagging broadcast.
     pub fn in_log(&self, lines: Vec<LogLine>) -> Option<RunFinished> {
-        let mut watch = self.clone();
-        watch.run.as_ref()?;
-        let mut started = false;
-        lines.into_iter().find_map(|line| {
-            // Runs before the awaited one never stand in for it, also once a move cleared the pin.
-            started |= matches!(&line.event, LogEvent::RunStarted(s) if Some(&s.run_id) == self.run.as_ref())
-                || matches!(&line.event, LogEvent::RunFinished(f) if Some(&f.run_id) == self.run.as_ref());
-            started.then(|| watch.line(&line.event)).flatten()
-        })
+        let mut run = self.run.clone()?;
+        let mut left = &lines[..];
+        loop {
+            let at = left.iter().position(
+                |line| matches!(&line.event, LogEvent::RunFinished(f) if f.run_id == run),
+            )?;
+            if account_move::carried_on(left, &run, None).is_none() {
+                let LogEvent::RunFinished(finished) = &left[at].event else {
+                    return None;
+                };
+                return Some(finished.clone());
+            }
+            left = &left[at + 1..];
+            run = left.iter().find_map(|line| match &line.event {
+                LogEvent::RunStarted(started) => Some(started.run_id.clone()),
+                _ => None,
+            })?;
+        }
     }
 }

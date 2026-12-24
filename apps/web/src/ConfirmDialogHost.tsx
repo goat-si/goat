@@ -62,10 +62,11 @@ export function ConfirmDialogHost() {
   );
 
   const t = useWebT();
-  const copy = resolveConfirmDialogCopy(state.status === "idle" ? "" : state.message);
-  const confirmVariant = state.status === "idle" ? "default" : state.variant;
-  const focusConfirm = state.status !== "idle" && state.initialFocus === "confirm";
-  const labels = state.status === "idle" ? undefined : state.labels;
+  const asked = state.status === "idle" ? undefined : state;
+  const copy = resolveConfirmDialogCopy(asked?.message ?? "");
+  const confirmVariant = asked?.variant ?? "default";
+  const focusConfirm = asked?.initialFocus === "confirm";
+  const labels = asked?.labels;
   const onCancel = () => respondToConfirmDialog(false);
   const onConfirm = () => respondToConfirmDialog(true);
 

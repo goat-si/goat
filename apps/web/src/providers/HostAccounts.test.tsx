@@ -354,6 +354,20 @@ describe("rate-limit bar", () => {
     expect($("[data-rate-limit-recovery]")).toBeNull();
   });
 
+  it("moves one stopped thread with its work, and only changes the model of one that is not stopped", async () => {
+    const onChange = vi.fn();
+    host.cards.current = { a: { id: "a", needsYou: { kind: "usage_limit", summary: "Limit" }, engine: { providerInstanceId: "codex" } } };
+    const bar = (threadId: string, detail: string) => host.render(<ThreadRateLimitRecovery label="Limit" detail={detail} threadId={threadId} selection={{ instanceId: "codex", model: "gpt-6.1-sol" }} entries={host.fake.entries} machine={null} running={false} onDefer={vi.fn()} onChange={onChange} onOtherProvider={vi.fn()} />);
+    bar("a", "first");
+    expect($('[data-limit-choice="all"]')).toBeNull();
+    await click($('[data-limit-choice="account"]'));
+    expect(edits()).toEqual([{ kind: "move_threads", instanceId: "codex-2", threadIds: ["a"] }]);
+    expect(onChange).not.toHaveBeenCalled();
+    bar("b", "second");
+    await click($('[data-limit-choice="account"]'));
+    expect(onChange).toHaveBeenCalledExactlyOnceWith({ instanceId: "codex-2", model: "gpt-6.1-sol" });
+  });
+
   it("offers an API key account as the paid way, never as the next account", async () => {
     const entries = host.fake.entries.map((e) => (e.instanceId === "codex-2" ? { ...e, probe: { ...e.probe, auth: { ...e.probe.auth, type: "apiKey" } } } : e));
     const onChange = vi.fn();

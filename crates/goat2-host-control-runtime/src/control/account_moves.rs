@@ -96,7 +96,14 @@ pub fn start(host: &Host) {
     // Subscribed before the cards are read: no change falls between the two.
     let cards = host.cards_tx().subscribe();
     let runner = Runner::new(host);
-    let task = tokio::spawn(runner.run(moves, cards));
+    let weak = host.downgrade();
+    let task = tokio::spawn(async move {
+        runner.run(moves, cards).await;
+        // Whoever waits for a decision hears that there is none.
+        if let Some(host) = weak.upgrade() {
+            host.providers_service().end_failovers();
+        }
+    });
     host.track(&task);
 }
 
@@ -237,11 +244,7 @@ impl Runner {
                 later.push_back(thread);
                 continue;
             }
-            let tried = self
-                .tried
-                .get(&thread)
-                .filter(|tried| tried.read.elapsed() < TRIED_FOR)
-                .cloned();
+            let tried = self.tried.get(&thread).cloned();
             let host = host.clone();
             self.jobs.spawn(async move {
                 let outcome = match &goal {
@@ -300,10 +303,9 @@ impl Runner {
                 return;
             }
         }
-        // A move that could not happen leaves a thread at its limit: another account may still take over.
-        if !outcome.moved && matches!(goal, Goal::Move { .. }) {
-            self.card_changed(&card);
-        }
+        // A thread that is at a limit now can still go on with another account: its move could not happen, or it
+        // reached the next limit before this job was settled.
+        self.card_changed(&card);
     }
 
     /// Checks an account nobody looked at since the host started, so that it can take over.
@@ -402,7 +404,10 @@ async fn move_thread(host: &Host, thread: &ThreadId, goal: &Goal) -> Outcome {
         if host.is_queue_held(thread) {
             return Outcome::done();
         }
-        return move_stopped(host, thread, &now, to).await;
+        let mut outcome = move_stopped(host, thread, &now, to).await;
+        // This account cannot take it, so another one may.
+        outcome.wait &= selection_on(host, &now, to).is_some();
+        return outcome;
     }
     move_running(host, thread, &now, to).await
 }
@@ -418,7 +423,20 @@ async fn fail_over(host: &Host, thread: &ThreadId, tried: Option<Tried>) -> Outc
     if now.unsettled() || host.is_queue_held(thread) {
         return Outcome::wait();
     }
-    let known = tried.filter(|tried| tried.request == limit.request_id);
+    let settings = host.settings_store().get();
+    let old = limit
+        .opened_at
+        .as_deref()
+        .and_then(parse_ms)
+        .is_none_or(|at| goat2_engine_api::now_ms().saturating_sub(at) > FAILOVER_FOR_MS);
+    let may = !old
+        && settings.automatic_account_switching
+        && settings.effective_running_session_switch_policy()
+            == RunningSessionSwitchPolicy::Restart;
+    // The log is read again only for a thread that may go on.
+    let known = tried.filter(|tried| {
+        tried.request == limit.request_id && (!may || tried.read.elapsed() < TRIED_FOR)
+    });
     let tried = match known {
         Some(tried) => tried,
         None => {
@@ -451,16 +469,8 @@ async fn fail_over(host: &Host, thread: &ThreadId, tried: Option<Tried>) -> Outc
         // An earlier move got as far as the switch: the thread is on its new account and only has to go on.
         return move_to(host, thread, now.card.engine.model_selection.clone()).await;
     }
-    let settings = host.settings_store().get();
-    let old = limit
-        .opened_at
-        .as_deref()
-        .and_then(parse_ms)
-        .is_none_or(|at| goat2_engine_api::now_ms().saturating_sub(at) > FAILOVER_FOR_MS);
     let mut found = Default::default();
-    if !old
-        && settings.effective_running_session_switch_policy() == RunningSessionSwitchPolicy::Restart
-    {
+    if may {
         found = host.providers_service().failover_account(
             now.account(),
             Some(now.model()),

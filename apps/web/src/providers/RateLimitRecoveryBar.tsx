@@ -57,11 +57,13 @@ const stoppedOn = (cards: Readonly<Record<string, ThreadCard>> | undefined, acco
     .map((c) => c.id).slice(0, 256);
 
 /** The bar for one thread: finds the next account with room and moves only this thread to it. */
-export function ThreadRateLimitRecovery({ label, detail, selection, entries, machine, running, onChange, onDefer, onOtherProvider }: {
+export function ThreadRateLimitRecovery({ label, detail, selection, entries, threadId = null, machine, running, onChange, onDefer, onOtherProvider }: {
   readonly label: string;
   readonly detail: string;
   readonly selection: Selection | null;
   readonly entries: ReadonlyArray<ServerProviderEntry> | null;
+  /** This thread, when the host can move it with its stopped work; without it the pick only changes its model. */
+  readonly threadId?: string | null;
   /** The other machine the thread runs on, whose accounts these are; null for this one. */
   readonly machine: MachineRef | null;
   /** A turn is running: the switch waits for the next one, as a pick in the model picker does. */
@@ -88,10 +90,10 @@ export function ThreadRateLimitRecovery({ label, detail, selection, entries, mac
   const nextName = next ? titleParts(next).account ?? t("providers.detail.accountN", { count: accounts.indexOf(next) + 1 }) : "";
   // This machine's threads only: the list says little about what another machine's threads wait for.
   const stopped = client && edit && next && selection && machine === null ? stoppedOn(client.getSnapshot().state?.cards, selection.instanceId) : [];
-  const moveAll = async () => {
+  const move = async (threadIds: string[]) => {
     if (!edit || !next) return;
     setWaitingFor(key);
-    const why = await edit(next.driver, [{ kind: "move_threads", instanceId: next.instanceId, threadIds: stopped }]);
+    const why = await edit(next.driver, [{ kind: "move_threads", instanceId: next.instanceId, threadIds }]);
     if (why === null) return;
     setRefused(why);
     setWaitingFor(null);
@@ -100,11 +102,12 @@ export function ThreadRateLimitRecovery({ label, detail, selection, entries, mac
     <RateLimitRecoveryBar
       label={label}
       detail={refused ?? detail}
-      all={next && stopped.length > 1 ? { name: nextName, count: stopped.length, onUse: () => void moveAll() } : null}
+      all={next && stopped.length > 1 ? { name: nextName, count: stopped.length, onUse: () => void move(stopped) } : null}
       nextAccount={accounts.length < 2 || !onChange ? null : next && selection
         ? {
             name: nextName,
-            onUse: () => moveTo(next.instanceId),
+            // The host sends the stopped messages again there. A plain model change would leave the thread idle.
+            onUse: () => { if (threadId !== null && stopped.includes(threadId)) void move([threadId]); else moveTo(next.instanceId); },
           }
         : "none"}
       paid={paid ? { kind: "paid-api", onUse: () => moveTo(paid.instanceId) } : null}

@@ -4,7 +4,8 @@
 use std::collections::{BTreeSet, HashMap};
 
 use goat2_contracts::{
-    InputSource, LogEvent, LogLine, RequestKind, RequestOpened, RunId, RunOutcome,
+    InputSource, LogEvent, LogLine, ProviderGoal, ProviderGoalStatus, RequestKind, RequestOpened,
+    RunId, RunOutcome,
 };
 
 use super::usage_limit::{
@@ -23,6 +24,18 @@ pub fn continue_text(objective: Option<&str>) -> String {
         ));
     }
     text
+}
+
+/// What a thread still works toward when it moves. A usage limit itself stops a Codex goal, which then goes on too.
+pub fn open_objective(goal: Option<&ProviderGoal>) -> Option<&str> {
+    goal.filter(|goal| {
+        matches!(
+            goal.status,
+            ProviderGoalStatus::Active | ProviderGoalStatus::UsageLimited
+        )
+    })
+    .map(|goal| goal.objective.trim())
+    .filter(|objective| !objective.is_empty())
 }
 
 /// An account is not tried again before this much time after its limit, whatever reset it stated.

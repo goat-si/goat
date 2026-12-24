@@ -3,7 +3,7 @@
 //! decided here in one step, so no turn starts on the old account in between.
 
 use goat2_contracts::account_move::{REASON, continue_input_id};
-use goat2_host_ports::core::account_move::continue_text;
+use goat2_host_ports::core::account_move::{continue_text, open_objective};
 
 use super::*;
 
@@ -46,11 +46,8 @@ impl Actor {
         if fold.open_requests.iter().any(asks) || !fold.steered_inputs.is_empty() {
             return stays("The thread waits for an answer or has an unread message.");
         }
-        let goal = card.goal.as_ref().filter(|goal| {
-            goal.status == goat2_contracts::ProviderGoalStatus::Active
-                && !goal.objective.trim().is_empty()
-        });
-        let text = continue_text(goal.map(|goal| goal.objective.as_str()));
+        let goal = open_objective(card.goal.as_ref());
+        let text = continue_text(goal);
         match &self.phase {
             Phase::Running(run) if run.stopping || !run.steered.is_empty() => {
                 return stays("The turn is stopping or has an unread message.");
@@ -70,7 +67,9 @@ impl Actor {
             }
             // Its messages are still queued and start on the new account.
             Phase::WaitingPermit | Phase::Starting(_) => {
+                let only = self.start_only.clone();
                 self.stop_for_reset(REASON, false).await?;
+                self.start_only = only;
                 self.write_switch(selection, None, None).await?;
             }
         }
@@ -158,12 +157,12 @@ impl Actor {
     /// ready. Its parent, launcher and wait-mode children then hear nothing yet.
     pub(super) fn goes_on(&self, limited: bool, reason: Option<&str>) -> bool {
         let next = || {
-            let card = self.host.inner.store.card(&self.id)?;
-            self.host
-                .inner
-                .providers
-                .expect_failover(&card)
-                .then_some(())
+            let (card, fold) = self.host.inner.store.card_and_fold(&self.id)?;
+            let limit = |r: &RequestOpened| r.kind == RequestKind::UsageLimit;
+            // Without its request the runner has nothing to move: a person dismissed it.
+            (fold.open_requests.iter().any(limit)
+                && self.host.inner.providers.expect_failover(&card))
+            .then_some(())
         };
         // A result the agent already reported stands, whatever comes after it.
         let reported = self
@@ -189,6 +188,9 @@ impl Actor {
     /// Runs after every message of the actor. The thread does not go on after all (its next message was cancelled, it
     /// was stopped, signed out or deleted, or no account took over), so its last run end is told now.
     pub(super) async fn tell_untold(&mut self) {
+        if self.is_fenced() {
+            self.host.inner.providers.end_failover(&self.id);
+        }
         if self.untold_end.is_none() || matches!(self.phase, Phase::Running(_)) {
             return;
         }

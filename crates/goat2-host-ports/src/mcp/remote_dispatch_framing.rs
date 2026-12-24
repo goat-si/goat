@@ -12,6 +12,7 @@ use goat2_host_peer::rpc::{
 
 use crate::api::{OriginReportArgs, OriginReportStatus, ReportDeliveryMode, SurfaceResult};
 use crate::pen_links::PenLinks;
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
 /// Maximum characters kept in a quoted remote report summary before truncating (v1 `reportFrame.ts`).
@@ -176,6 +177,32 @@ pub fn reserve_report(
         },
     );
     Ok(sequence)
+}
+
+/// The wake a question of a launched thread sends its launcher: the text, its request key, and the key such a wake had
+/// before it named the run.
+pub fn local_question(
+    correlation_id: &str,
+    request: &goat2_contracts::RequestOpened,
+) -> (String, String, Option<String>) {
+    let summary = format!(
+        "Request {} needs input: {}",
+        request.request_id, request.summary
+    );
+    let hash = format!("{:x}", Sha256::digest(request.request_id.as_str()));
+    let legacy = format!("local-question:{correlation_id}:{hash}");
+    match request
+        .run_id
+        .as_ref()
+        .filter(|run| !run.as_str().is_empty())
+    {
+        Some(run) => (
+            summary,
+            format!("local-question:{correlation_id}:{run}:{hash}"),
+            Some(legacy),
+        ),
+        None => (summary, legacy, None),
+    }
 }
 
 /// What the origin reads when a delegated task's workspace preparation failed on this machine: the

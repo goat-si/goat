@@ -305,6 +305,20 @@ impl ReplyWatch {
         None
     }
 
+    pub fn input(&self) -> Option<&InputId> {
+        self.input.as_ref()
+    }
+
+    /// The run that ended is not the last word: next carries its work on with another account.
+    pub fn follow(&mut self, run: &RunId, next: InputId) {
+        if self.input.is_some() {
+            self.input = Some(next);
+            self.run = None;
+        }
+        self.replies.remove(run);
+        self.finished.insert(run.clone());
+    }
+
     /// The open request the reply waits on, if any. With an input: one on the run that carries
     /// it; while it is held, its resend request; while it waits in the queue (or in a steer's
     /// send window), one on the active run it waits behind or any resend request, which holds the

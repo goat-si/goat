@@ -515,6 +515,7 @@ impl Actor {
                 usage,
             );
         }
+        let goes_on = self.goes_on(keep_usage_limit, reason_for_report.as_deref());
         let appended = self
             .host
             .append_with(&self.id, events, pause_selection, true)
@@ -646,7 +647,6 @@ impl Actor {
             }
         }
         crate::bot::guards::schedule_finished(&self.host, &run.run_id);
-        let goes_on = self.goes_on(keep_usage_limit, reason_for_report.as_deref());
         if run.no_cascade || goes_on {
             // Interrupted on its own: the waits on its children end with it, the children run on.
             self.host.drop_waiters_of(&run.run_id);

@@ -4,13 +4,19 @@
 use std::collections::BTreeSet;
 
 use goat2_contracts::{
-    HostSettings, RequestKind, RunningSessionSwitchPolicy, ServerProviderAuthStatus, ThreadCard,
-    ThreadId, ThreadStatus,
+    HostSettings, InputId, RequestKind, RequestOpened, RunId, RunOutcome,
+    RunningSessionSwitchPolicy, ServerProviderAuthStatus, ThreadCard, ThreadId, ThreadStatus,
+    account_move,
 };
+
+use goat2_host_store::ThreadStore;
 
 use super::account_health::{choose, takes_work};
 use super::account_select::same_provider;
 use super::*;
+
+/// How often a waiter looks whether a failover is decided.
+const DECIDED_CHECK: std::time::Duration = std::time::Duration::from_millis(20);
 
 /// Threads to move to one account, handed to the runner that moves them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,15 +88,15 @@ impl Providers {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// A turn of this thread just ended at a limit. True when another account is ready, so the runner is about to
-    /// move it. It then counts as failing over until [Self::end_failover].
-    pub fn expect_failover(&self, card: &ThreadCard) -> bool {
+    /// Whether a thread at its limit would go on by itself: the person lets it and another account is ready.
+    fn can_fail_over(&self, card: &ThreadCard) -> bool {
         let policy = self
             .listing_settings()
             .effective_running_session_switch_policy();
-        let ready = self.moves_threads()
+        self.moves_threads()
             && policy == RunningSessionSwitchPolicy::Restart
             && card.archived_at.is_none()
+            && card.settled_at.is_none()
             && self
                 .failover_account(
                     card.engine.provider_instance_id.as_str(),
@@ -98,11 +104,85 @@ impl Providers {
                     &BTreeSet::new(),
                 )
                 .account
-                .is_some();
+                .is_some()
+    }
+
+    /// A turn of this thread ends at a limit. True when another account is ready, so the runner is about to move it.
+    /// It then counts as failing over until [Self::end_failover]. Called before the end is in the log, so whoever
+    /// reads it there finds the mark.
+    pub fn expect_failover(&self, card: &ThreadCard) -> bool {
+        let ready = self.can_fail_over(card);
         if ready {
             self.failing_over().insert(card.id.clone());
         }
         ready
+    }
+
+    /// The runner stopped: nothing moves any more.
+    pub fn end_failovers(&self) {
+        self.failing_over().clear();
+    }
+
+    /// Waits until the thread moved or stays stopped. The runner decides that in one try.
+    pub async fn failover_decided(&self, thread: &ThreadId) {
+        while self.is_failing_over(thread) {
+            tokio::time::sleep(DECIDED_CHECK).await;
+        }
+    }
+
+    /// The message that carries on a run that just ended, once it is decided whether its thread goes on with another
+    /// account. Everyone who waits for a run asks this before calling its end the last word.
+    pub async fn carried_on(
+        &self,
+        store: &Arc<dyn ThreadStore>,
+        thread: &ThreadId,
+        ended: (&RunId, &RunOutcome),
+        input: Option<&InputId>,
+    ) -> Option<InputId> {
+        if !matches!(ended.1, RunOutcome::Failed | RunOutcome::Interrupted) {
+            return None;
+        }
+        self.failover_decided(thread).await;
+        let (store, thread) = (store.clone(), thread.clone());
+        let (run, input) = (ended.0.clone(), input.cloned());
+        tokio::task::spawn_blocking(move || {
+            let lines = store.read_after(&thread, 0).ok()?;
+            account_move::carried_on(&lines, &run, input.as_ref())
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
+    /// Whether a usage limit is settled without a person: its thread went on with another account. Waits while that
+    /// is not decided. Every other request needs one.
+    pub async fn limit_passes(
+        &self,
+        store: &Arc<dyn ThreadStore>,
+        thread: &ThreadId,
+        request: &RequestOpened,
+    ) -> bool {
+        if request.kind != RequestKind::UsageLimit {
+            return false;
+        }
+        loop {
+            let Some((card, fold)) = store.card_and_fold(thread) else {
+                return true;
+            };
+            let open = fold.open_requests.iter();
+            if !open
+                .map(|r| &r.request_id)
+                .any(|id| id == &request.request_id)
+            {
+                return true;
+            }
+            let undecided = self.is_failing_over(thread)
+                || (fold.active_run_id.is_some() && self.can_fail_over(&card));
+            if !undecided {
+                return false;
+            }
+            tokio::time::sleep(DECIDED_CHECK).await;
+        }
     }
 
     pub fn is_failing_over(&self, thread: &ThreadId) -> bool {
