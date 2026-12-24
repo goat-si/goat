@@ -28,15 +28,16 @@ const USAGE = { usedTokens: 275_000, maxTokens: 1_000_000, autoCompactThreshold:
 function fakePort(first: ServerProviderEntry[] | null, answer: (payload: unknown) => Promise<unknown> = async () => undefined) {
   const listeners = new Set<(list: ServerProviderEntry[]) => void>();
   let list = first;
+  const dispose = vi.fn();
   const call = vi.fn((_method: string, payload: unknown) => answer(payload));
   const port = {
     subscribe: (listener: (next: ServerProviderEntry[]) => void) => { listeners.add(listener); if (list) listener(list); return () => listeners.delete(listener); },
     onRefused: () => () => {},
     watchState: () => () => {},
-    dispose: () => {},
+    dispose,
     call,
   } as unknown as HostProviderPort;
-  return { port, call, publish: (next: ServerProviderEntry[]) => { list = next; for (const listener of listeners) listener(next); } };
+  return { port, call, dispose, publish: (next: ServerProviderEntry[]) => { list = next; for (const listener of listeners) listener(next); } };
 }
 
 let cleanup = () => {};
@@ -96,8 +97,7 @@ describe("the popover's auto-compact control", () => {
   it("saves only this setting and says when the running chat picks it up", async () => {
     const entry = claude();
     const { port, call, publish } = fakePort([entry]);
-    const props = { usage: USAGE, provider: entry };
-    const render = mount(port, props);
+    mount(port, { usage: USAGE, provider: entry });
     expect(note()).toBe("For all chats on this Claude account");
     await act(async () => preset("200000").click());
     expect(call).toHaveBeenCalledExactlyOnceWith("goat2.setProviderInstance", {
@@ -108,12 +108,22 @@ describe("the popover's auto-compact control", () => {
     act(() => publish([claude({ config: ["autoCompactWindow"], autoCompactWindow: 200_000 })]));
     expect(pressed()).toEqual(["200k"]);
     expect(note()).toContain("the next time Claude starts");
-    // Closing keeps the note; a new threshold from a new Claude process ends it.
+    // Closing keeps the note.
     act(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
     act(() => ring().click());
     expect(note()).toContain("the next time Claude starts");
-    render({ ...props, usage: { ...USAGE, autoCompactThreshold: 167_000 } });
-    expect(note()).toBe("For all chats on this Claude account");
+  });
+
+  it("trusts a newer list over the pick, also from an older host that only names the setting", async () => {
+    const { port, publish } = fakePort([claude()]);
+    mount(port, { usage: USAGE, provider: claude() });
+    await act(async () => preset("400000").click());
+    expect(pressed()).toEqual(["400k"]);
+    act(() => publish([claude({ config: ["autoCompactWindow"] })]));
+    expect(pressed()).toEqual([]);
+    expect(document.querySelector("[data-context-auto-compact-custom]")?.textContent).toBe("Configured");
+    act(() => publish([codex]));
+    expect(note()).toBe("This account is no longer available.");
   });
 
   it("shows a custom value as text, clears it with Auto, and promises nothing to a chat that has not run", async () => {
@@ -149,5 +159,21 @@ describe("the popover's auto-compact control", () => {
     await act(async () => preset("400000").click());
     expect(there.call.mock.calls[0]![1]).toMatchObject({ enabled: true, displayName: "Studio account", config: { autoCompactWindow: "400000" } });
     expect(local.call).not.toHaveBeenCalled();
+  });
+
+  it("keeps the other machine's connection until its answer, although the popover closed", async () => {
+    let refuse = (_error: Error) => {};
+    const there = fakePort([claude()], () => new Promise((_resolve, reject) => { refuse = reject; }));
+    remote.port = there.port;
+    mount(fakePort([]).port, { usage: USAGE, provider: claude(), machine: { nodeId: "node-b", name: "Studio" } });
+    await act(async () => preset("400000").click());
+    act(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(popover()).toBeNull();
+    expect(there.dispose).not.toHaveBeenCalled();
+    await act(async () => refuse(new Error("The settings file is read-only.")));
+    expect(there.dispose).toHaveBeenCalled();
+    act(() => ring().click());
+    expect(popover()?.querySelector('[role="alert"]')?.textContent).toContain("read-only");
+    expect(pressed()).toEqual(["Auto"]);
   });
 });

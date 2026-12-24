@@ -37,6 +37,8 @@ it("keeps the composer footer and input position fixed when usage updates and th
 
 const claude = { ...demoProviderEntries("2026-12-24T00:00:00Z").find((entry) => entry.driver === "claudeAgent")!, config: ["autoCompactWindow"], autoCompactWindow: 400_000 };
 const popover = () => document.querySelector<HTMLElement>("[data-context-usage-popover]");
+// The popover closes on a 150 ms timer; proving that it stayed open needs that time to pass.
+// discipline-allow: test-fixed-sleep waits out the ring's own 150 ms close timer, no child process or deadline
 const settle = (ms = 260) => act(async () => { await new Promise((resolve) => setTimeout(resolve, ms)); });
 
 async function claudeRing(run: (call: ReturnType<typeof vi.fn>) => Promise<void>, props: Partial<Parameters<typeof ContextUsageRing>[0]> = {}) {
@@ -66,11 +68,12 @@ async function claudeRing(run: (call: ReturnType<typeof vi.fn>) => Promise<void>
 it("stays open while a preset or plain text in the popover is pressed, and closes once the pointer leaves", async () => {
   await page.viewport(800, 600);
   await claudeRing(async (call) => {
-    await act(async () => userEvent.hover(document.querySelector("[data-context-usage-btn]")!));
+    const ring = document.querySelector<HTMLButtonElement>("[data-context-usage-btn]")!;
+    await act(async () => ring.focus());
     expect(popover()).not.toBeNull();
-    // A browser that does not focus pressed buttons: the press only moves focus away.
+    // A browser that does not focus pressed buttons (Safari): the press only takes focus from the ring.
     const preset = document.querySelector<HTMLButtonElement>('[data-auto-compact-preset="200000"]')!;
-    preset.addEventListener("mousedown", (event) => event.preventDefault());
+    preset.addEventListener("mousedown", (event) => { event.preventDefault(); ring.blur(); });
     await act(async () => userEvent.click(preset));
     await settle();
     expect(call).toHaveBeenCalledTimes(1);

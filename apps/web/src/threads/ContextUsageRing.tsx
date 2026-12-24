@@ -16,7 +16,8 @@ import { useWebLocale, useWebT } from "../i18n/index.ts";
 import { AnchoredPopup } from "../popup/AnchoredPopup.tsx";
 import type { ThreadTokenUsageSnapshot } from "../host/wire.ts";
 import type { ServerProviderEntry } from "../providers/wire.ts";
-import { ContextAutoCompact } from "./ContextAutoCompact.tsx";
+import { ContextAutoCompact, ContextProviderScope, NO_AUTO_COMPACT_CHANGE } from "./ContextAutoCompact.tsx";
+import { observeVisibleAnimation } from "../uiHelpersEntry.ts";
 
 const RING_POPOVER_PLACEMENT = { side: "top", align: "end", gap: 6 } as const;
 
@@ -153,9 +154,7 @@ export function ContextUsageRing(props: {
   const locale = useWebLocale();
   const id = useId();
   const [open, setOpen] = useState(false);
-  // The threshold the running Claude process reported when a new window was saved: until it reports another one, the
-  // process still uses the old window. Kept here, so closing the popover does not lose it.
-  const [savedAtThreshold, setSavedAtThreshold] = useState<{ readonly threshold: number | null } | null>(null);
+  const [windowChange, setWindowChange] = useState(NO_AUTO_COMPACT_CHANGE);
   const anchor = useRef<HTMLSpanElement | null>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
   const popover = useRef<HTMLDivElement | null>(null);
@@ -308,7 +307,10 @@ export function ContextUsageRing(props: {
           ) : null}
         </svg>
       </button>
-      {open ? (
+      {open || windowChange.busy ? (
+        // The machine's connection outlives the popover while a change is on its way, so its answer still arrives.
+        <ContextProviderScope machine={claude ? props.machine : null}>
+        {open ? (
         // Gap G33: the shared popup root, so the chat column's overflow clip never cuts the popover off.
         <AnchoredPopup anchor={anchor} placement={RING_POPOVER_PLACEMENT} zIndex={50}>
         <div
@@ -372,8 +374,9 @@ export function ContextUsageRing(props: {
             <ContextAutoCompact
               provider={claude}
               machine={props.machine}
-              pendingRestart={summary !== null && savedAtThreshold !== null && savedAtThreshold.threshold === threshold}
-              onSaved={() => setSavedAtThreshold({ threshold })}
+              hasRun={summary !== null}
+              change={windowChange}
+              onChange={setWindowChange}
             />
           ) : null}
           {props.onCompact ? (
@@ -416,6 +419,8 @@ export function ContextUsageRing(props: {
           ) : null}
         </div>
         </AnchoredPopup>
+        ) : null}
+        </ContextProviderScope>
       ) : null}
     </span>
   );
@@ -435,7 +440,7 @@ function ActionGlyph({ path }: { readonly path: string }) {
 
 function BusyGlyph() {
   return (
-    <svg width="13" height="13" viewBox="0 0 24 24" aria-hidden="true">
+    <svg ref={observeVisibleAnimation} data-context-busy="" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true">
       <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeDasharray="40 57" />
     </svg>
   );

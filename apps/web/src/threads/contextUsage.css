@@ -150,8 +150,9 @@
   cursor: default;
 }
 
-.context-usage-action[aria-busy="true"] > svg {
+[data-context-busy] {
   animation: context-usage-busy 960ms steps(12) infinite;
+  animation-play-state: var(--visible-animation-state, paused);
 }
 
 @keyframes context-usage-busy {
@@ -166,7 +167,7 @@
     transition: none;
   }
 
-  .context-usage-action[aria-busy="true"] > svg {
+  [data-context-busy] {
     animation: none;
   }
 }

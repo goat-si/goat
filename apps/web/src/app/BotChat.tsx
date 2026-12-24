@@ -68,7 +68,7 @@ import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
 import { useProviderUsage } from "../agents/useProviderUsage.ts";
 import { DEFAULT_SELECTION, ModelChip, modelChangePending, useBotModelChange, useThreadModelChange, type Selection } from "../providers/ModelChip.tsx";
 import { useProviderEntries } from "../providers/context.tsx";
-import { useMachineProviders, useThreadProvider } from "../providers/machineProviders.ts";
+import { useMachineProviders, type MachineProviders } from "../providers/machineProviders.ts";
 import { followUpModeOf, followUpSendButtonLabels } from "../host/followUpMode.ts";
 import { appendSnapShotContextToMessage } from "../desktop/snapShot.ts";
 import { t as webTForLocale, useWebLocale } from "../i18n/index.ts";
@@ -80,14 +80,13 @@ import { useDeferredMount } from "../bot-home/deferredMount.tsx";
 import { BotTranscriptSkeleton } from "../bot-home/BotTranscriptSkeleton.tsx";
 import { btn } from "./rail.tsx";
 
-function BotModelPicker({ bot, running, openRequestNonce, welcome }: { bot: BotRowData; running: boolean; openRequestNonce?: number; welcome: ReturnType<typeof useWelcomeBotModel> }) {
+function BotModelPicker({ bot, running, openRequestNonce, welcome, machineProviders }: { machineProviders: MachineProviders; bot: BotRowData; running: boolean; openRequestNonce?: number; welcome: ReturnType<typeof useWelcomeBotModel> }) {
   const client = useClient();
   const profileSelection = useHostSelector((s) => (bot.poolProfile ?? s.state.bots[bot.botId])?.defaultModelSelection, Object.is);
   // A bot on another machine (a synced Hub bot): that machine's catalog; every change names it (update_bot via remoteBots,
   // change_thread/stop_thread via remoteThreadCommands), then the Hub roster (bot.poolProfile) is read again. Locked with
   // the reason when this host cannot forward it or the machine cannot be reached.
   const machine = bot.card?.machine ?? null;
-  const machineProviders = useMachineProviders(machine);
   const remoteBots = useHostCapability(client, "remoteBots");
   const remoteThreadCommands = useRemoteThreadCommandsFlag();
   const lockedReason = remoteBotModelLock(
@@ -298,7 +297,8 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
   const explicitModelSelection = bot.card?.engine.modelSelection ?? profileSelection ?? null;
   const modelSelection = explicitModelSelection ?? DEFAULT_SELECTION;
   const engineProvider = providerEntries?.find((p) => p.instanceId === modelSelection.instanceId) ?? null;
-  const contextProvider = useThreadProvider(bot.card?.machine, modelSelection.instanceId, engineProvider);
+  const machineProviders = useMachineProviders(bot.card?.machine);
+  const contextProvider = bot.card?.machine ? machineProviders.entries?.find((p) => p.instanceId === modelSelection.instanceId) ?? null : engineProvider;
   const contextFallbackMaxTokens = resolveContextWindowFallbackMaxTokens(modelSelection, providerEntries);
   const contextModelName = resolveContextWindowModelDisplayName(modelSelection, providerEntries);
   const activeProvider = providerEntries?.find((p) => p.instanceId === modelSelection.instanceId);
@@ -981,7 +981,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
           editorRef={canDropThreadContext ? inputRef : undefined} folderDropRemote={bot.card?.machine !== undefined} workspaceCwd={providerCwd}
           onDropThreadContext={canDropThreadContext ? handleDropThreadContext : null}
           attachments={editing === null && dock.active !== "question" ? uploads : null}
-          picker={<div data-composer-model-phrase="" style={{ display: "flex", alignItems: "center", gap: 0, minWidth: 0, flexShrink: 1 }}><BotModelPicker welcome={welcome} bot={bot} running={running || (!fenced && bot.card?.status === "running")} openRequestNonce={modelPickerNonce} /><ContextUsageRing key={chatKey ?? bot.botId} provider={contextProvider} machine={bot.card?.machine} usage={contextUsage} fallbackMaxTokens={contextFallbackMaxTokens} modelName={contextModelName} onCompact={compaction.onCompact} compactDisabled={compaction.compactDisabled} compactBusy={compaction.compacting} compactDisabledReason={compaction.compactDisabledReason} compactError={compaction.compactError} /></div>}
+          picker={<div data-composer-model-phrase="" style={{ display: "flex", alignItems: "center", gap: 0, minWidth: 0, flexShrink: 1 }}><BotModelPicker machineProviders={machineProviders} welcome={welcome} bot={bot} running={running || (!fenced && bot.card?.status === "running")} openRequestNonce={modelPickerNonce} /><ContextUsageRing key={chatKey ?? bot.botId} provider={contextProvider} machine={bot.card?.machine} usage={contextUsage} fallbackMaxTokens={contextFallbackMaxTokens} modelName={contextModelName} onCompact={compaction.onCompact} compactDisabled={compaction.compactDisabled} compactBusy={compaction.compacting} compactDisabledReason={compaction.compactDisabledReason} compactError={compaction.compactError} /></div>}
           voice={{ scopeKey: bot.threadId ?? `bot:${bot.botId}`, disabled: dock.inputDisabled || editing !== null, onTranscript: (text) => inputRef.current?.insertTextAtCursor(text) }}
           send={dock.primary ?? stopAndSend}
         />
