@@ -9,6 +9,7 @@ import "../index.css";
 import { BotFacePicker } from "../bot-home/BotFacePicker.tsx";
 import { NewBotDialog } from "../bot-home/NewBot.tsx";
 import { Dialog, DialogPopup } from "../components/ui/dialog.tsx";
+import { Sheet, SheetPopup } from "../components/ui/sheet.tsx";
 import { demoWorld } from "../host/demoWorld.ts";
 import { HostClient } from "../host/client.ts";
 import { FakeHost } from "../host/fakeHost.ts";
@@ -62,6 +63,20 @@ async function most(frames: number): Promise<number> {
   return count;
 }
 
+// First in this file, because the engine loads once: the person touches a face that has none yet.
+it("gives a dialog's face the slot when the face behind it was touched while the engine still loads", async () => {
+  show();
+  const header = host.querySelector('[data-at="header"] [data-bot-face]')!;
+  // Later than the stage's own observer, in the same frame.
+  await new Promise<void>((seen) => new IntersectionObserver((entries) => entries.some((entry) => entry.isIntersecting) && seen()).observe(header));
+  expect(document.querySelector("canvas"), "no engine yet").toBeNull();
+  playFace(host, "nod");
+  show(<NewBotDialog onClose={() => {}} onCreated={() => {}} />);
+  const opened = performance.now();
+  await only("preview");
+  expect(performance.now() - opened, "before the touch would have run out").toBeLessThan(2500);
+});
+
 it("moves only the preview while New bot is open, and the page's face again after it", async () => {
   show();
   await only("row");
@@ -108,16 +123,42 @@ it("rests every face behind a dialog that shows none, and under a second one", a
 
   show(dialog(<span data-at="inside"><BotFaceDrawing shape="star" color="wheat" main={false} size={40} place="list" state="idle" seed="inside" /></span>));
   await only("inside");
-  show(<>{dialog(<span data-at="inside"><BotFaceDrawing shape="star" color="wheat" main={false} size={40} place="list" state="idle" seed="inside" /></span>)}<div role="alertdialog" aria-modal="true" aria-label="Discard" /></>);
+  show(<>{dialog(<span data-at="inside"><BotFaceDrawing shape="star" color="wheat" main={false} size={40} place="list" state="idle" seed="inside" /></span>)}<div role="alertdialog" aria-modal="true" aria-label="Discard" style={{ position: "fixed" }} /></>);
   await vi.waitFor(() => expect(moving()).toEqual([]), { timeout: 5000 });
   show();
   await only("row");
 });
 
-it("keeps faces moving beside a panel or popover that covers nothing", async () => {
+it.each([
+  ["a panel", <div key="a" role="dialog" aria-label="Details" style={{ position: "fixed" }} />],
+  ["a card in a panel that calls itself modal", <div key="b" role="dialog" aria-modal="true" aria-label="Device" />],
+])("keeps faces moving beside %s, which covers nothing", async (_, over) => {
   show();
   await only("row");
-  show(<div role="dialog" aria-label="Details" />);
+  show(over);
   await most(5);
   expect(moving()).toEqual(["row"]);
+});
+
+it("rests faces behind a sheet only while it is open, also when it stays on the page", async () => {
+  const sheet = (open: boolean) => <Sheet open={open}><SheetPopup keepMounted><p>Panel</p></SheetPopup></Sheet>;
+  show(sheet(false));
+  expect(document.querySelector('[data-slot="sheet-popup"]')).not.toBeNull();
+  await only("row");
+  for (let i = 0; i < 2; i++) {
+    show(sheet(true));
+    await vi.waitFor(() => expect(moving()).toEqual([]), { timeout: 5000 });
+    show(sheet(false));
+    await only("row");
+  }
+});
+
+it("rests faces behind a dialog of the browser's own", async () => {
+  show(<dialog aria-label="Step" />);
+  await only("row");
+  const dialog = document.querySelector("dialog")!;
+  dialog.showModal();
+  await vi.waitFor(() => expect(moving()).toEqual([]), { timeout: 5000 });
+  dialog.close();
+  await only("row");
 });

@@ -209,11 +209,13 @@ export class FaceSeat {
       return;
     }
     const { covered } = this;
-    // The page's rest can last for hours, so the face goes back to its still picture. A hidden tab only pauses it.
-    if (this.face !== null && (covered || (pageVisible() && !this.awake))) {
+    // The page's rest can last for hours, so the face goes back to its still picture. A hidden tab only pauses it. Under a
+    // dialog a touch ends also when the engine still loads, or it would hold the slot against the dialog's own face.
+    if (covered || (this.face !== null && pageVisible() && !this.awake)) {
       this.endTouch();
       this.stop(true);
     }
+    if (covered) this.requests.length = 0;
     const hero = subject.size >= HERO_MIN_PX;
     if (!hero) {
       if (this.unwire !== null) {

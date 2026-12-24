@@ -16,6 +16,9 @@ interface Part {
   readonly pivotY: number;
 }
 
+/** Two points this close to equally far in a direction count as equal and the first one wins, so rounding decides nothing. */
+const TIE = 1e-9;
+
 /** Cosine and sine of count equal angles from 0. */
 export function directions(count: number): Float64Array {
   const out = new Float64Array(count * 2);
@@ -130,7 +133,7 @@ export class GoatHead {
       let reach = -Infinity;
       for (let i = 0; i < radii.length; i++) {
         const far = (drawn[i * 2] ?? NaN) * dx + (drawn[i * 2 + 1] ?? NaN) * dy + (radii[i] ?? NaN);
-        if (far > reach) {
+        if (far > reach + TIE) {
           reach = far;
           best = i;
         }

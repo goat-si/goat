@@ -19,6 +19,9 @@ pub(crate) fn directions(count: usize) -> Vec<[f64; 2]> {
         .collect()
 }
 
+/// Two points this close to equally far in a direction count as equal and the first one wins, so rounding decides nothing.
+const TIE: f64 = 1e-9;
+
 /// A point of a part's flat outline, or a ball that gives the part thickness.
 struct Ball {
     at: [f64; 2],
@@ -168,7 +171,7 @@ impl Turned {
             let mut best = [0.0; 3];
             for ball in drawn.iter() {
                 let far = ball[0] * dx + ball[1] * dy + ball[2];
-                if far > reach {
+                if far > reach + TIE {
                     reach = far;
                     best = *ball;
                 }
