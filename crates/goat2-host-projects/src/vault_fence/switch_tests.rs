@@ -223,3 +223,38 @@ fn a_file_that_cannot_be_used_whole_still_turns_the_fence_on() {
         assert_eq!(shelf.fence().is_some(), on, "{text}");
     }
 }
+
+#[test]
+fn a_session_does_not_stay_enforced_when_the_setting_goes_off() {
+    use goat2_sandbox::{FenceStatus, FenceUnavailable};
+
+    use super::super::{SessionFence, ended_by, session_status};
+    let host = Host::new();
+    let mut switch = Switch {
+        place: Arc::new(|_| {}),
+        config: host.config(),
+        port: 1,
+        fence: None,
+    };
+    switch.set(true);
+    let fence = switch.fence.clone().unwrap();
+    let answer = fence.for_session(&super::super::tests::session("t1"));
+    let state = answer.state(7).unwrap();
+    let SessionFence::Request { request, .. } = answer else {
+        panic!("{answer:?}");
+    };
+    let started = goat2_engine_api::vault_fence::FencedCommand::new(request.clone(), "/bin/sh");
+    let mut child = started.spawn_std().unwrap().confirm_blocking().unwrap();
+    child.wait().unwrap();
+    request.record_confirmed().unwrap();
+    assert_eq!(session_status(&state, 7), FenceStatus::Enforced);
+    switch.set(false);
+    // On again makes another fence, which does not know this session.
+    switch.set(true);
+    let reason = FenceUnavailable::ModeChanged;
+    assert_eq!(ended_by(&state), Some(reason));
+    assert_eq!(
+        session_status(&state, 7),
+        FenceStatus::Unavailable { reason }
+    );
+}

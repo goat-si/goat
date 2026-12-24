@@ -1,7 +1,7 @@
 //! The fence of this host while the setting is on.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use goat2_engine_api::private_fs::create_private_dir_all;
@@ -45,7 +45,8 @@ impl FenceConfig {
 pub struct VaultFence {
     config: FenceConfig,
     pub(super) machine: Machine,
-    records: OnceLock<Result<Arc<Records>, FenceStartError>>,
+    /// None until they could be made. What stood in the way once can be gone at the next start.
+    records: Mutex<Option<Arc<Records>>>,
     ports: RwLock<Vec<u16>>,
     pub(super) programs: Programs,
     pub(super) sessions: Arc<Sessions>,
@@ -71,7 +72,7 @@ impl VaultFence {
             (config.host_program.as_deref()).and_then(crate::sandbox::launcher_beside_host);
         Arc::new(Self {
             machine: Machine::new(launcher, config.probe.clone()),
-            records: OnceLock::new(),
+            records: Mutex::default(),
             ports: RwLock::default(),
             programs: Programs::load(&config.data_dir, config.env.home.as_deref()),
             sessions: Sessions::new(),
@@ -87,6 +88,12 @@ impl VaultFence {
     pub fn set_port(&self, port: u16) {
         *self.ports.write().unwrap_or_else(PoisonError::into_inner) =
             (port != 0).then_some(port).into_iter().collect();
+    }
+
+    /// The setting went off. From now on GOAT starts programs without the fence again, so no session of this one counts as
+    /// protected.
+    pub(super) fn retire(&self) {
+        self.sessions.retire();
     }
 
     pub(super) fn ports(&self) -> Vec<u16> {
@@ -147,11 +154,14 @@ impl VaultFence {
     }
 
     fn records(&self, launcher: &Path) -> Result<Arc<Records>, FenceStartError> {
-        let make = || {
-            let host = self.config.host_program.as_deref().unwrap_or(Path::new(""));
-            Records::make(&self.config.data_dir, &self.config.env, host, launcher).map(Arc::new)
-        };
-        self.records.get_or_init(make).clone()
+        let mut made = self.records.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(records) = &*made {
+            return Ok(records.clone());
+        }
+        let host = self.config.host_program.as_deref().unwrap_or(Path::new(""));
+        let records =
+            Records::make(&self.config.data_dir, &self.config.env, host, launcher).map(Arc::new)?;
+        Ok(made.insert(records).clone())
     }
 
     /// How to start `program`, a name or a full path, without the fence. None = as without the setting, because no agent is
@@ -261,7 +271,8 @@ impl VaultFence {
             }
             FenceScope::Startup => {}
         }
-        self.programs.let_go_of_missing();
+        records.prepare_start()?;
+        self.programs.let_go_of_unprotected();
         policy::build(records, &self.ports(), &self.programs.keep(), &places)
     }
 

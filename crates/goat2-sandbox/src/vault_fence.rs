@@ -235,8 +235,8 @@ impl FenceUnavailable {
                  step or path that failed."
             }
             Self::ModeChanged => {
-                "This session started in another access mode. It gets the Vault fence after its running \
-                 work is finished or stopped and the session restarts."
+                "This session started in another access mode, or before the Vault fence was turned on or off. \
+                 The change applies after its running work is finished or stopped and the session restarts."
             }
             Self::HardLinkedSecret => {
                 "A secret file in GOAT's data folder has a second name (a hard link) outside the hidden \

@@ -127,6 +127,14 @@ fn the_last_matching_rule_hides_everything_but_the_visible_folders() {
             "/Users/a/.goat2/provider-homes/c2/x",
             "allow",
         ),
+        // A link in its place would lead a later session, or the host, somewhere else.
+        ("file-write-unlink", "/Users/a/.goat2/worktrees", "deny"),
+        ("file-write-unlink", "/Users/a/.goat2/worktrees/w", "allow"),
+        (
+            "file-write-unlink",
+            "/Users/a/.goat2/provider-homes/c2",
+            "deny",
+        ),
         ("network-outbound", "/private/var/run/bus", "deny"),
         ("file-write-unlink", "/Users/a", "deny"),
         ("file-write-unlink", "/Users/a/project", "allow"),

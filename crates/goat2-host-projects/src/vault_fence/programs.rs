@@ -121,6 +121,11 @@ struct State {
     /// Other programs GOAT started without the fence, by full path, and those of them that went away.
     others: BTreeSet<PathBuf>,
     lost_others: BTreeSet<PathBuf>,
+    /// Programs that agents could change since something started behind the fence, and why. None of them counts again
+    /// before the setting goes off.
+    exposed: BTreeMap<PathBuf, &'static str>,
+    /// The names of those that were recorded.
+    exposed_names: Names,
     /// The homes of accounts whose sessions run without the fence.
     homes: BTreeSet<PathBuf>,
 }
@@ -194,21 +199,28 @@ impl Programs {
     /// Everything a policy has to keep unchanged now. What cannot be protected is left out, and [Self::claim] refuses it.
     pub(super) fn keep(&self) -> Vec<PathBuf> {
         let state = self.state();
+        let own = own_path();
         let recorded = state.recorded.iter().flatten();
-        let providers = recorded.filter(|(name, _)| NAMES.contains(&name.as_str()));
-        let mut out: Vec<PathBuf> = (providers.map(|(_, path)| path).chain(&state.others))
-            .filter_map(|program| self.inspect(&state, program, &own_path()).ok())
-            .flat_map(|inspected| inspected.keep)
-            .chain(state.homes.iter().filter(|home| home.is_dir()).cloned())
+        // A person, or an agent before the fence was there, may have put something else in place of a home.
+        let homes = (state.homes.iter())
+            .filter(|home| home.is_dir() && self.may_keep(home, home, &own).is_ok());
+        let mut out: Vec<PathBuf> = recorded
+            .filter_map(|(name, path)| self.inspect_recorded(&state, name, path).ok())
+            .chain((state.others.iter()).filter_map(|path| {
+                let inspected = self.inspect(&state, path, &own).ok()?;
+                Some(inspected.keep)
+            }))
+            .flatten()
+            .chain(homes.cloned())
             .collect();
         out.sort();
         out.dedup();
         out
     }
 
-    /// Before something starts behind the fence: a program that is not there cannot be protected, and what is there later
-    /// can be an agent's. So its name no longer counts.
-    pub(super) fn let_go_of_missing(&self) {
+    /// Before something starts behind the fence: what is not there, or cannot be protected, can be an agent's from now on.
+    /// So its name no longer counts.
+    pub(super) fn let_go_of_unprotected(&self) {
         let mut state = self.state();
         let is_missing = |path: &Path| look_up(path).is_err();
         let State {
@@ -219,17 +231,71 @@ impl Programs {
             ..
         } = &mut *state;
         lost_others.extend(others.extract_if(.., |path| is_missing(path)));
-        let Some(names) = recorded else {
-            return;
-        };
-        let gone: Names = names.extract_if(.., |_, path| is_missing(path)).collect();
-        if gone.is_empty() {
-            return;
-        }
+        let gone: Names = (recorded.iter_mut())
+            .flat_map(|names| names.extract_if(.., |_, path| is_missing(path)))
+            .collect();
+        let mut is_changed = !gone.is_empty();
         lost.extend(gone);
-        if let Err(error) = self.save(names) {
+
+        // The interpreters first, because a script needs its own to be protected.
+        for of_interpreters in [true, false] {
+            let names = state.recorded.iter().flatten();
+            let refused: Vec<(String, PathBuf, &str)> = names
+                .filter(|(name, _)| INTERPRETERS.contains(&name.as_str()) == of_interpreters)
+                .filter_map(|(name, path)| {
+                    let refusal = self.inspect_recorded(&state, name, path).err()?;
+                    Some((name.clone(), path.clone(), why_exposed(&refusal)))
+                })
+                .collect();
+            for (name, path, reason) in refused {
+                state.recorded.as_mut().and_then(|all| all.remove(&name));
+                state.exposed.insert(path.clone(), reason);
+                state.exposed_names.insert(name, path);
+                is_changed = true;
+            }
+        }
+        let own = own_path();
+        let refused: Vec<(PathBuf, &str)> = (state.others.iter())
+            .filter_map(|path| {
+                let refusal = self.inspect(&state, path, &own).err()?;
+                Some((path.clone(), why_exposed(&refusal)))
+            })
+            .collect();
+        for (path, reason) in refused {
+            state.others.remove(&path);
+            state.exposed.insert(path, reason);
+        }
+        if let (true, Some(names)) = (is_changed, &state.recorded)
+            && let Err(error) = self.save(names)
+        {
             tracing::warn!(%error, "the list of the providers' programs was not saved");
         }
+    }
+
+    /// What has to stay unchanged for a recorded program. An interpreter is kept from the start, because a script that is
+    /// claimed later starts with it.
+    fn inspect_recorded(
+        &self,
+        state: &State,
+        name: &str,
+        path: &Path,
+    ) -> Result<Vec<PathBuf>, ProgramRefusal> {
+        if !INTERPRETERS.contains(&name) {
+            return Ok(self.inspect(state, path, &own_path())?.keep);
+        }
+        let real = real_file(path)?;
+        if first_line(path, &real)?.is_some() {
+            return Err(cannot_protect(
+                path,
+                "it is a script that chooses another program",
+            ));
+        }
+        let keep: Vec<PathBuf> = (Fixed::default().lets_change(path))
+            .then(|| path.to_path_buf())
+            .into_iter()
+            .collect();
+        check_kept(path, &keep)?;
+        Ok(keep)
     }
 
     /// GOAT itself updated `name`. It counts again where it was before.
@@ -303,10 +369,7 @@ impl Programs {
             };
             start.args.push(program.into());
         }
-        let kept = Fixed::new(&keep, &[], &[]);
-        if keep.iter().any(|entry| kept.lets_change(entry)) {
-            return Err(cannot_protect(program, "the file has a second name"));
-        }
+        check_kept(program, &keep)?;
         Ok(Inspected { start, keep })
     }
 
@@ -334,6 +397,23 @@ impl Programs {
             ));
         }
         Ok(())
+    }
+}
+
+/// Read-only names do not help when the file has another one elsewhere.
+fn check_kept(program: &Path, keep: &[PathBuf]) -> Result<(), ProgramRefusal> {
+    let kept = Fixed::new(keep, &[], &[]);
+    if keep.iter().any(|entry| kept.lets_change(entry)) {
+        return Err(cannot_protect(program, "the file has a second name"));
+    }
+    Ok(())
+}
+
+fn why_exposed(refusal: &ProgramRefusal) -> &'static str {
+    match refusal {
+        ProgramRefusal::CannotProtect { reason, .. } => reason,
+        ProgramRefusal::NotRecorded { .. } => "it needs a program that GOAT does not know",
+        _ => "it could not be read when an agent started",
     }
 }
 
@@ -366,15 +446,27 @@ fn locate(state: &State, program: &Path, path: &OsStr) -> Result<PathBuf, Progra
     let unknown = || ProgramRefusal::NotRecorded {
         name: program.display().to_string(),
     };
+    let exposed = |path: &Path| {
+        let reason = state.exposed.get(path)?;
+        Some(cannot_protect(path, reason))
+    };
     if program.is_absolute() {
+        if let Some(refusal) = exposed(program) {
+            return Err(refusal);
+        }
         let is_lost =
             state.lost_others.contains(program) || state.lost.values().any(|lost| lost == program);
         return (!is_lost)
             .then(|| program.to_path_buf())
             .ok_or_else(unknown);
     }
-    if let Some(recorded) = program.to_str().and_then(|name| state.name(name)) {
-        return Ok(recorded.clone());
+    if let Some(name) = program.to_str() {
+        if let Some(recorded) = state.name(name) {
+            return Ok(recorded.clone());
+        }
+        if let Some(refusal) = (state.exposed_names.get(name)).and_then(|path| exposed(path)) {
+            return Err(refusal);
+        }
     }
     let nothing = Fixed::default();
     (path_env::executable_candidates(program, Some(path)).into_iter())

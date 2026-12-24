@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use goat2_contracts::{RuntimeMode, RuntimeModeKnown};
@@ -129,12 +130,16 @@ pub fn session_status(state: &SessionFenceState, generation: u64) -> FenceStatus
     FenceStatus::Unavailable { reason }
 }
 
-/// Why a fenced session has to end now: GOAT was updated under it, or a service started that its fence does not hide.
+/// Why a fenced session has to end now: the setting went off, GOAT was updated under it, or a service started that its
+/// fence does not hide.
 /// Asked before every turn, every MCP call and every automatic use of a secret.
 pub fn ended_by(state: &SessionFenceState) -> Option<FenceUnavailable> {
     let Start::Fenced { lease, .. } = &state.start else {
         return None;
     };
+    if lease.entry.sessions.is_retired() {
+        return Some(FenceUnavailable::ModeChanged);
+    }
     if lease.records.installation() != lease.installation {
         return Some(FenceUnavailable::InstallChanged);
     }
@@ -201,6 +206,13 @@ impl VaultFence {
     fn claim_for(&self, input: &SessionInput<'_>) -> Result<(), ProgramRefusal> {
         if let Some(home) = input.provider_home {
             self.programs.claim_home(home)?;
+            if self.programs.keep().iter().any(|kept| kept == home)
+                && self.sessions.let_change(&[home.to_path_buf()])
+            {
+                return Err(ProgramRefusal::AgentsRunning {
+                    program: home.to_path_buf(),
+                });
+            }
         }
         match input.program {
             Some(program) => self.unfenced_start(program, None).map(drop),
@@ -215,9 +227,9 @@ impl VaultFence {
     ) -> Result<(FenceRequest, Arc<SessionLease>), FenceStartError> {
         // Taken first, so that an update in between counts as a change.
         let installation = records.installation();
-        records.make_tmux_folders();
+        records.prepare_start()?;
         for _ in 0..TRIES {
-            self.programs.let_go_of_missing();
+            self.programs.let_go_of_unprotected();
             let (places, cache) = make_folders(input, records)?;
             let keep = self.programs.keep();
             let policy = policy::build(records, &self.ports(), &keep, &places)?;
@@ -322,6 +334,7 @@ pub(super) struct Sessions {
     running: Mutex<Running>,
     /// Moves whenever a session leaves.
     left: watch::Sender<u64>,
+    retired: AtomicBool,
 }
 
 #[derive(Debug, Default)]
@@ -344,7 +357,16 @@ impl Sessions {
         Arc::new(Self {
             running: Mutex::default(),
             left: watch::Sender::new(0),
+            retired: AtomicBool::new(false),
         })
+    }
+
+    pub(super) fn retire(&self) {
+        self.retired.store(true, Ordering::SeqCst);
+    }
+
+    fn is_retired(&self) -> bool {
+        self.retired.load(Ordering::SeqCst)
     }
 
     fn running(&self) -> MutexGuard<'_, Running> {

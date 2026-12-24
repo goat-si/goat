@@ -552,3 +552,41 @@ fn the_real_launcher_keeps_a_recorded_program_unchanged() {
         FenceDecision::Fenced(_)
     ));
 }
+
+/// The host can start before its user signs in, and GOAT's terminals use the runtime folder as soon as it is there.
+#[test]
+fn the_terminal_folder_in_a_later_runtime_folder_is_required_too() {
+    let mut host = Host::new();
+    let runtime = host.home.join("run");
+    host.env.runtime_dir = Some(runtime.clone());
+    let fence = host.fence();
+    policy_of(&fence, &session("t1"));
+    assert!(!runtime.exists(), "only the system makes it");
+    std::fs::create_dir(&runtime).unwrap();
+    let policy = policy_of(&fence, &session("t2"));
+    let folder = runtime.join("herdr-core");
+    assert!(folder.is_dir());
+    assert!(
+        policy.required_folders.contains(&folder),
+        "{:?}",
+        policy.required_folders
+    );
+}
+
+#[test]
+fn a_folder_that_could_not_be_made_once_is_tried_again() {
+    let host = Host::new();
+    let parent = host.home.join(if cfg!(target_os = "macos") {
+        "Library"
+    } else {
+        ".config"
+    });
+    file(&parent, "in the way");
+    let fence = host.fence();
+    assert!(matches!(
+        fence.for_session(&session("t1")),
+        SessionFence::Refuse(_)
+    ));
+    std::fs::remove_file(&parent).unwrap();
+    start(&fence, "t1");
+}

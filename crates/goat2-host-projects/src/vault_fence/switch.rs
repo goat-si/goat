@@ -234,6 +234,7 @@ impl Switch {
 
     fn clear(&mut self) {
         if let Some(fence) = self.fence.take() {
+            fence.retire();
             (self.place)(Change::Clear(&fence));
         }
     }

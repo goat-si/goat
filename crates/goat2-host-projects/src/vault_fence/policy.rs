@@ -50,7 +50,7 @@ pub(super) fn build(
         data_dirs: &records.data_dirs,
         install_paths: &read_only,
         host_program: &records.host_program,
-        terminal_folders: &records.terminal_folders,
+        terminal_folders: &records.terminal_folders(),
         home: env.home.as_deref(),
         runtime_dir: env.runtime_dir.as_deref(),
         state_home: env.state_home.as_deref(),

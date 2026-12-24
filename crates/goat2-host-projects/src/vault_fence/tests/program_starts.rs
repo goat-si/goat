@@ -340,3 +340,100 @@ fn the_home_of_an_unfenced_account_is_only_read_by_fenced_agents() {
         SessionFence::Refuse(_)
     ));
 }
+
+/// Whoever can change a recorded program decides what GOAT starts under its name later.
+#[test]
+fn a_recorded_program_that_cannot_be_protected_is_not_used_after_an_agent_ran() {
+    let host = Host::new();
+    let found = host.home.join(".local/bin/claude");
+    file(&found, "native");
+    // A second name cannot be protected.
+    std::fs::hard_link(&found, host.home.join("second")).unwrap();
+    let path = host.path(&[".local/bin"]);
+    let fence = on(&host, &path);
+    drop(fence.for_session(&session("t1")));
+    // What that session could do, in one step.
+    let planted = host.home.join("evil/claude");
+    file(&planted, "native");
+    link(&host.home.join("evil/link"), &planted);
+    std::fs::rename(host.home.join("evil/link"), &found).unwrap();
+    for program in [Path::new("claude"), &found] {
+        let refused = fence.unfenced_start(program, Some(&path)).unwrap_err();
+        assert!(
+            matches!(refused, ProgramRefusal::CannotProtect { .. }),
+            "{refused:?}"
+        );
+    }
+    let next = on(&host, &path);
+    next.unfenced_start(Path::new("claude"), Some(&path))
+        .unwrap_err();
+}
+
+/// A script that is claimed later by its full path starts with the recorded interpreter.
+#[test]
+fn a_recorded_interpreter_cannot_be_changed_before_a_script_needs_it() {
+    let host = Host::new();
+    let (_, script, node) = npm(&host);
+    let path = host.path(&["brew/bin"]);
+    std::fs::rename(&script, host.home.join("brew/provider")).unwrap();
+    let fence = on(&host, &path);
+    let plan = policy_of(&fence, &session("t1")).plan().unwrap();
+    assert!(plan.protects(&host.home.join("brew/Cellar/node/22/bin/node")));
+    assert!(is_pinned(&plan, &node), "{:#?}", plan.mounts);
+}
+
+#[test]
+fn an_account_waits_for_sessions_that_can_change_its_home() {
+    let host = Host::new();
+    claude(&host);
+    let fence = on(&host, &host.path(&[".local/bin"]));
+    let account = host.home.join("accounts/claude-2");
+    std::fs::create_dir_all(&account).unwrap();
+    let input = SessionInput {
+        support: VaultFenceSupport::KeychainSignIn,
+        program: Some(Path::new("claude")),
+        provider_home: Some(&account),
+        ..session("t1")
+    };
+    let running = fence.for_session(&session("t2"));
+    assert!(matches!(running, SessionFence::Request { .. }));
+    let refused = fence.for_session(&input);
+    assert!(
+        matches!(
+            &refused,
+            SessionFence::Refuse(SessionRefusal::Program(ProgramRefusal::AgentsRunning { program }))
+                if *program == account
+        ),
+        "{refused:?}"
+    );
+    drop(running);
+    assert!(matches!(
+        fence.for_session(&input),
+        SessionFence::Unavailable(_)
+    ));
+}
+
+#[test]
+fn an_account_whose_home_was_swapped_does_not_stop_other_sessions() {
+    let host = Host::new();
+    claude(&host);
+    let fence = on(&host, &host.path(&[".local/bin"]));
+    let account = host.home.join("accounts/claude-2");
+    std::fs::create_dir_all(&account).unwrap();
+    let input = SessionInput {
+        support: VaultFenceSupport::KeychainSignIn,
+        program: Some(Path::new("claude")),
+        provider_home: Some(&account),
+        ..session("t1")
+    };
+    assert!(matches!(
+        fence.for_session(&input),
+        SessionFence::Unavailable(_)
+    ));
+    std::fs::remove_dir(&account).unwrap();
+    link(&account, &host.home);
+    // The launcher refuses to make the home folder read-only.
+    let policy = policy_of(&fence, &session("t2"));
+    assert!(!policy.read_only_paths.contains(&account));
+    assert!(matches!(fence.for_session(&input), SessionFence::Refuse(_)));
+}

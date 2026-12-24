@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{PoisonError, RwLock};
 
 use goat2_engine_api::vault_fence::FenceStartError;
 use goat2_sandbox::FenceDataDir;
@@ -78,7 +79,8 @@ pub(super) fn data_folders(data_dir: &Path, home: Option<&Path>) -> Vec<PathBuf>
 pub(super) struct Records {
     /// This host's own data folder comes first.
     pub(super) data_dirs: Vec<FenceDataDir>,
-    pub(super) terminal_folders: Vec<PathBuf>,
+    /// Of the last start, because the runtime folder can appear later.
+    terminal_folders: RwLock<Vec<PathBuf>>,
     /// The real path of the running program.
     pub(super) host_program: PathBuf,
     pub(super) launcher: PathBuf,
@@ -110,18 +112,12 @@ impl Records {
             home.join(".config/systemd/user")
         };
         make_missing(&sign_in, 0o755).map_err(failed("startup_folder_unusable"))?;
-        let terminal_folders = goat2_sandbox::prepare_terminal_folders(
-            home,
-            // Only the system makes this one. The policy names the terminal's folder in it anyway.
-            env.runtime_dir.as_deref().filter(|dir| dir.is_dir()),
-            env.state_home.as_deref(),
-        )
-        .map_err(failed("terminal_folder_unusable"))?;
+        let terminal_folders = make_terminal_folders(env)?;
         check_terminal_socket(env.terminal_socket.as_deref(), &terminal_folders)?;
         let records = Self {
             data_dirs: FenceDataDir::record_all(data_dir, Some(home))
                 .map_err(failed("data_folder_unusable"))?,
-            terminal_folders,
+            terminal_folders: RwLock::new(terminal_folders),
             host_program: std::fs::canonicalize(host_program)
                 .map_err(failed("installation_unusable"))?,
             launcher: launcher.to_path_buf(),
@@ -140,6 +136,23 @@ impl Records {
         _launcher: &Path,
     ) -> Result<Self, FenceStartError> {
         Err(FenceStartError::refused("system_unsupported", ""))
+    }
+
+    /// Before each start: make the folders of sockets that people's terminals open later. The fence on Linux can hide only
+    /// what exists.
+    pub(super) fn prepare_start(&self) -> Result<(), FenceStartError> {
+        #[cfg(unix)]
+        {
+            let folders = make_terminal_folders(&self.env)?;
+            *(self.terminal_folders.write()).unwrap_or_else(PoisonError::into_inner) = folders;
+        }
+        self.make_tmux_folders();
+        Ok(())
+    }
+
+    pub(super) fn terminal_folders(&self) -> Vec<PathBuf> {
+        let folders = self.terminal_folders.read();
+        folders.unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// The running host's own data folder.
@@ -229,9 +242,9 @@ impl Records {
         .ok()
     }
 
-    /// The fence on Linux can hide only what exists, and people start tmux at any time. Without the folder the check in
-    /// [super::ended_by] still notices tmux, but only at the next turn.
-    pub(super) fn make_tmux_folders(&self) {
+    /// People start tmux at any time. Without the folder the check in [super::ended_by] still notices it, but only at the
+    /// next turn.
+    fn make_tmux_folders(&self) {
         #[cfg(target_os = "linux")]
         for folder in goat2_sandbox::tmux_folders(self.env.tmux_tmpdir.as_deref()) {
             // tmux uses /tmp instead of a parent that does not exist. Making the parent would hide a server that runs
@@ -245,6 +258,15 @@ impl Records {
             }
         }
     }
+}
+
+#[cfg(unix)]
+fn make_terminal_folders(env: &HostEnv) -> Result<Vec<PathBuf>, FenceStartError> {
+    let home = env.home.as_deref().unwrap_or(Path::new(""));
+    // Only the system makes the runtime folder. The policy names the terminal's folder in it anyway.
+    let runtime = env.runtime_dir.as_deref().filter(|dir| dir.is_dir());
+    goat2_sandbox::prepare_terminal_folders(home, runtime, env.state_home.as_deref())
+        .map_err(|err| FenceStartError::refused("terminal_folder_unusable", err.to_string()))
 }
 
 /// What stood at the names a session's fence hides when it started. A name that was free then is not hidden, and a

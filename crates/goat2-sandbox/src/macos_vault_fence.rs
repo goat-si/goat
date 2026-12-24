@@ -86,6 +86,7 @@ pub fn compile_vault_fence_profile(plan: &FencePlan) -> Result<String, SandboxEr
                     for operation in &everything[1..] {
                         rule("allow", operation, "subpath", path)?;
                     }
+                    pinned.insert(path);
                 }
                 allow_lookup(plan, path, &mut rule)?;
             }
