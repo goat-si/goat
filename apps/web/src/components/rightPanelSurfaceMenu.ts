@@ -95,8 +95,7 @@ export function surfaceTitle(
       );
     case "terminal":
       const customLabel = terminalLabelsById.get(surface.activeTerminalId);
-      if (customLabel !== undefined) return customLabel;
-      const fallback = getTerminalLabel(surface.activeTerminalId);
+      const fallback = customLabel ?? getTerminalLabel(surface.activeTerminalId);
       const terminalNumber = /^Terminal (\d+)$/.exec(fallback)?.[1];
       return terminalNumber ? webT("rightPanel.terminalNumber", { number: terminalNumber }) : fallback;
     case "pull-request":

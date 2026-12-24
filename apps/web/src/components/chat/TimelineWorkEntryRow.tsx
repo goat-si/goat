@@ -267,7 +267,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
   const locale = useWebLocale();
   const audit = decoration?.autoReview;
   const auditLabel = audit ? tr(`timeline.autoReview.${audit}`) : null;
-  const screenPresentation = screenMeta ? screenRunPresentation(screenMeta) : undefined;
+  const screenPresentation = screenMeta ? screenRunPresentation(screenMeta, locale) : undefined;
   const { threadRef, onImageExpand, timestampFormat } = ctx;
   const { retryableWorkspacePreparationRunIds, onRetryWorkspacePreparation } = ctx;
   const threadTarget = useThreadReadTarget(workEntry, ctx.activeThreadEnvironmentId);

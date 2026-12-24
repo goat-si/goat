@@ -546,16 +546,16 @@ function useChatMarkdownState({
               toastManager.add(
                 stackedThreadToast({
                   type: "info",
-                  title: "Opened outside workspace",
-                  description: `File is outside the current workspace. Revealed ${localFallbackPath} in ${revealInFileManagerLabel}.`,
+                  title: webT("threadView.outsideOpened"),
+                  description: webT("threadView.outsideOpenedDetail", { path: localFallbackPath, label: String(revealInFileManagerLabel) }),
                 }),
               );
             } else {
               toastManager.add(
                 stackedThreadToast({
                   type: "error",
-                  title: "Media unavailable",
-                  description: `File is outside the current workspace (${localFallbackPath}) and could not be opened in ${revealInFileManagerLabel}.`,
+                  title: webT("threadView.mediaUnavailable"),
+                  description: webT("threadView.outsideNotOpened", { path: localFallbackPath, label: String(revealInFileManagerLabel) }),
                 }),
               );
             }
@@ -565,9 +565,11 @@ function useChatMarkdownState({
         let description =
           error instanceof Error
             ? error.message
-            : "The file could not be loaded. It may have been moved or deleted.";
+            : webT("threadView.mediaLoadFailed");
         if (!remoteThread && outsideWorkspace && localFallbackPath) {
-          description = `This file (${localFallbackPath}) is outside the current workspace${effectiveMediaCwd ? ` (${effectiveMediaCwd})` : ""} and cannot be previewed inline.`;
+          description = effectiveMediaCwd
+            ? webT("threadView.outsideNotPreviewedIn", { path: localFallbackPath, workspace: effectiveMediaCwd })
+            : webT("threadView.outsideNotPreviewed", { path: localFallbackPath });
         } else if (
           isAssetNotFoundError(error) &&
           error.resource._tag === "media-file" &&
@@ -584,13 +586,13 @@ function useChatMarkdownState({
               isDesktopRenderer: isElectronRenderer(),
             }).mode !== "local-exec"
           ) {
-            description = `The file was not found on ${target.label} at ${error.checkedPath ?? error.resource.path}.`;
+            description = webT("threadView.fileNotFoundOn", { machine: target.label, path: error.checkedPath ?? error.resource.path });
           }
         }
         toastManager.add(
           stackedThreadToast({
             type: "error",
-            title: "Media unavailable",
+            title: webT("threadView.mediaUnavailable"),
             description,
           }),
         );

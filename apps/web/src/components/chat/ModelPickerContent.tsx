@@ -12,6 +12,7 @@ import {
 import { resolveSelectableModel } from "@goat2/client/runtime/shared/model";
 import { useAtomValue } from "@effect/atom-react";
 import { formatProviderUpdateRequiredNotice } from "@goat2/client/runtime/providerUpdateRequiredModels";
+import { providerUpdateNoticeText } from "./providerUpdateNoticeText.ts";
 import { providerUpdateChannelLags } from "@goat2/client/provider-update-required-models";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import {
@@ -67,7 +68,7 @@ import {
 import { providerModelKey, sortProviderModelItems } from "../../modelOrdering";
 import { shouldOfferModelPickerSetup } from "./modelPickerSetupOffer.ts";
 import "../../i18n/groups/composerView.ts";
-import { useWebT, webT } from "../../i18n/index.ts";
+import { useWebLocale, useWebT, webT } from "../../i18n/index.ts";
 
 type ModelPickerItem = {
   slug: string;
@@ -264,6 +265,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   searchInputRef: RefObject<HTMLInputElement | null>;
 }) {
   const t = useWebT();
+  const webLocale = useWebLocale();
   const {
     searchInputRef,
     keybindings: providedKeybindings,
@@ -668,7 +670,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       ? [
           {
             instanceId: entry.instanceId,
-            notice,
+            notice: providerUpdateNoticeText(notice, webLocale),
             canUpdateInSettings: !providerUpdateChannelLags(entry.snapshot, searchQuery),
           },
         ]
