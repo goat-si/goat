@@ -4,7 +4,7 @@
     "name": "goat_cloud_capabilities",
     "summary": "List cloud agent providers, their abilities and accounts",
     "description": "Show which providers can run an agent in their cloud from this machine, what each can do, and the accounts that can start one. Reads only.",
-    "guide": "available false means this GOAT version cannot start that provider's agents. An empty accounts list means a person has to connect the provider first. selectedInstanceId is the account a start without providerInstanceId gets. Models, machine sizes and effort levels are the values cloud.start takes.",
+    "guide": "available false means this GOAT version cannot start that provider's agents. An empty accounts list means a person has to connect the provider first. selectedInstanceId is the account a start without providerInstanceId gets. Models, machine sizes and effort levels are the values cloud.start takes. An account with its own capabilities can do only that. send false or stop false means the session takes no message or stop from here: use its url.",
     "effect": "read",
     "requires": "thread",
     "hostRoutable": false,

@@ -51,6 +51,8 @@ pub struct CloudRuntimeDispatch {
     preflight: PreflightCache,
     book: OnceCell<Arc<SessionBook>>,
     turns: Turns,
+    /// How long a whole request may take.
+    time: Duration,
 }
 
 fn precondition(reason: &str, message: impl Into<String>) -> CommandError {
@@ -69,14 +71,8 @@ fn account_refused(refusal: AccountRefusal) -> CommandError {
     }
 }
 
-fn credential_missing(driver: &Driver, account: &str) -> CommandError {
-    let name = driver.credential_variable().unwrap_or_default();
-    precondition(
-        "credential_missing",
-        format!(
-            "Account {account} has no {name} variable. Create an API key on the provider's dashboard and add it to the account's variables."
-        ),
-    )
+fn credential_missing(account: &str, lacks: &str) -> CommandError {
+    precondition("credential_missing", format!("Account {account} {lacks}"))
 }
 
 fn after(wait: Duration) -> String {
@@ -167,13 +163,25 @@ async fn driven<T>(
     (result, redactor)
 }
 
-/// Why a control cannot be sent to this provider or to a session in this state.
+/// Why a control cannot be sent to this provider or to a session in this state. instead is what to do when the account takes no
+/// messages or stops.
 fn control_refusal(
     can: &CloudAgentCapabilities,
+    instead: Option<&str>,
     state: &CloudAgentSessionState,
     control: &CloudAgentControl,
 ) -> Option<CommandError> {
     use CloudAgentControl as C;
+    let never = match control {
+        C::Send { .. } => can.send == Some(false),
+        C::Stop {} => can.stop == Some(false),
+        _ => false,
+    };
+    if never {
+        let text = instead
+            .unwrap_or("GOAT cannot send this step to the provider. Use the session's page there.");
+        return Some(precondition("not_supported", text));
+    }
     let supported = match control {
         C::Send { .. } => can.steer || state.lifecycle != CloudAgentLifecycle::Running,
         C::Sleep {} | C::Wake {} => can.sleep,
@@ -240,7 +248,15 @@ impl CloudRuntimeDispatch {
             preflight: PreflightCache::default(),
             book: OnceCell::new(),
             turns: Turns::default(),
+            time: REQUEST_TIME,
         }
+    }
+
+    /// For tests with real programs, which start slowly on a busy machine.
+    #[cfg(test)]
+    pub(crate) fn taking(mut self, time: Duration) -> Self {
+        self.time = time;
+        self
     }
 
     /// The driver of a provider this build can use.
@@ -280,27 +296,42 @@ impl CloudRuntimeDispatch {
         Ok((book, row))
     }
 
-    /// Whether the account holds what the driver needs beyond the rule of its accounts.
-    fn holds_credential(call: &CloudCall<'_>, driver: &Driver, account: &str) -> bool {
-        let Some(name) = driver.credential_variable() else {
-            return true;
-        };
-        let target = call.accounts.target(account);
-        target.is_ok_and(|target| drivers::variable(&target, name).is_some())
+    /// What the account lacks beyond the rule of its driver's accounts.
+    fn lacks(call: &CloudCall<'_>, driver: &Driver, account: &str) -> Option<&'static str> {
+        match call.accounts.target(account) {
+            Ok(target) => driver.missing(&target),
+            Err(_) => Some("cannot be used, because its program or folder is not set up."),
+        }
+    }
+
+    /// What the provider offers this account, and what to do instead of a step it cannot take.
+    fn offers(
+        call: &CloudCall<'_>,
+        driver: &Driver,
+        account: &str,
+        can: CloudAgentCapabilities,
+    ) -> (CloudAgentCapabilities, Option<&'static str>) {
+        match call.accounts.target(account) {
+            Ok(target) => (
+                driver.capabilities_of(&target).unwrap_or(can),
+                driver.instead(&target),
+            ),
+            Err(_) => (can, None),
+        }
     }
 
     /// The account a start that names none gets.
     fn default_account(call: &CloudCall<'_>, driver: &Driver) -> Answer<String> {
         let rule = driver.credential_rule();
         let chosen = call.accounts.select(&rule).map_err(account_refused)?;
-        if Self::holds_credential(call, driver, &chosen) {
+        let Some(lacks) = Self::lacks(call, driver, &chosen) else {
             return Ok(chosen);
-        }
+        };
         (call.accounts.accounts(&rule).into_iter())
             .filter(|row| row.takes_work())
             .map(|row| row.instance_id)
-            .find(|id| Self::holds_credential(call, driver, id))
-            .ok_or_else(|| credential_missing(driver, &chosen))
+            .find(|id| Self::lacks(call, driver, id).is_none())
+            .ok_or_else(|| credential_missing(&chosen, lacks))
     }
 
     fn account(
@@ -314,8 +345,8 @@ impl CloudRuntimeDispatch {
             call.accounts
                 .check(&rule, id.as_str())
                 .map_err(account_refused)?;
-            if !Self::holds_credential(call, driver, id.as_str()) {
-                return Err(credential_missing(driver, id.as_str()));
+            if let Some(lacks) = Self::lacks(call, driver, id.as_str()) {
+                return Err(credential_missing(id.as_str(), lacks));
             }
             return Ok(id.as_str().to_owned());
         }
@@ -355,21 +386,26 @@ impl CloudRuntimeDispatch {
             let rule = driver.credential_rule();
             let capabilities = driver.capabilities();
             let accounts = call.accounts.accounts(&rule).into_iter();
+            let own = |account: &str| {
+                let can = capabilities.clone()?;
+                let (own, _) = Self::offers(call, driver, account, can.clone());
+                (own != can).then_some(own)
+            };
             CloudAgentProviderOverview {
                 provider_id: driver.provider().into(),
                 available: capabilities.is_some(),
-                capabilities,
                 accounts: accounts
                     .map(|row| CloudAgentAccountAccess {
                         state: match (
                             row.has_credential
-                                && Self::holds_credential(call, driver, &row.instance_id),
+                                && Self::lacks(call, driver, &row.instance_id).is_none(),
                             row.takes_work(),
                         ) {
                             (false, _) => CloudAgentAccountState::CredentialMissing,
                             (true, true) => CloudAgentAccountState::Ready,
                             (true, false) => CloudAgentAccountState::Closed,
                         },
+                        capabilities: own(&row.instance_id),
                         provider_instance_id: ProviderInstanceId::new(row.instance_id),
                         display_name: row.display_name,
                         health: Some(row.health),
@@ -377,6 +413,7 @@ impl CloudRuntimeDispatch {
                     .collect(),
                 selected_instance_id: (Self::default_account(call, driver).ok())
                     .map(ProviderInstanceId::new),
+                capabilities,
             }
         };
         self.drivers.iter().map(overview).collect()
@@ -438,7 +475,7 @@ impl CloudRuntimeDispatch {
         call: &CloudCall<'_>,
         input: &CloudAgentPreflightRequest,
     ) -> Answer<CloudAgentRepoPreflight> {
-        let deadline = Instant::now() + REQUEST_TIME;
+        let deadline = Instant::now() + self.time;
         let (driver, _) = self.driver(input.provider_id)?;
         let account = self.account(call, driver, input.provider_instance_id.as_ref())?;
         let targets: Vec<Target> = input.repos.iter().map(repos::read).collect();
@@ -532,7 +569,7 @@ impl CloudRuntimeDispatch {
         let siblings: Vec<String> = (rows.into_iter())
             .filter(|row| row.takes_work() && row.instance_id != account)
             .map(|row| row.instance_id)
-            .filter(|id| Self::holds_credential(call, driver, id))
+            .filter(|id| Self::lacks(call, driver, id).is_none())
             .take(MAX_SIBLINGS)
             .collect();
         let checks = siblings.iter().map(|sibling| async move {
@@ -569,7 +606,7 @@ impl CloudRuntimeDispatch {
         call: &CloudCall<'_>,
         input: &CloudAgentSpawnRequest,
     ) -> Answer<SessionRow> {
-        let deadline = Instant::now() + REQUEST_TIME;
+        let deadline = Instant::now() + self.time;
         let (driver, can) = self.driver(input.provider_id)?;
         if input.max_cost_cents.is_some() && !can.spending_limit {
             return Err(precondition(
@@ -673,14 +710,16 @@ impl CloudRuntimeDispatch {
         id: &str,
         control: Option<&CloudAgentControl>,
     ) -> Answer<SessionRow> {
-        let deadline = Instant::now() + REQUEST_TIME;
+        let deadline = Instant::now() + self.time;
         let (book, mut known) = self.known(id).await?;
         let provider = Option::<CloudAgentProviderIdKnown>::from(known.state.provider_id.clone())
             .ok_or_else(not_available)?;
         let (driver, can) = self.driver(provider)?;
         // Refused before its turn, so a step the provider does not know ends no other step.
-        if let Some(refusal) =
-            (control.filter(|c| ends_work(c))).and_then(|c| control_refusal(&can, &known.state, c))
+        let holder = known.state.provider_instance_id.as_str().to_owned();
+        let (can, instead) = Self::offers(call, driver, &holder, can);
+        if let Some(refusal) = (control.filter(|c| ends_work(c)))
+            .and_then(|c| control_refusal(&can, instead, &known.state, c))
         {
             return Err(refusal);
         }
@@ -701,11 +740,12 @@ impl CloudRuntimeDispatch {
                 )),
             };
         }
-        if let Some(refusal) = control.and_then(|c| control_refusal(&can, &known.state, c)) {
+        if let Some(refusal) = control.and_then(|c| control_refusal(&can, instead, &known.state, c))
+        {
             return Err(refusal);
         }
         // A pause ends new work only. This session costs money until a person can stop it.
-        let account = known.state.provider_instance_id.as_str().to_owned();
+        let account = holder;
         (call
             .accounts
             .check_session(&driver.credential_rule(), &account))

@@ -4,6 +4,7 @@
   "cloudAgents.account.limited": "Am Limit. Du kannst es trotzdem versuchen.",
   "cloudAgents.account.limitedUntil": "Am Limit bis {time}. Du kannst es trotzdem versuchen.",
   "cloudAgents.account.manage": "Verwalten",
+  "cloudAgents.account.noGrokSignIn": "Bei Grok Build anmelden oder eine Variable CURSOR_API_KEY hinzufügen.",
   "cloudAgents.account.noKey": "Braucht einen API-Schlüssel.",
   "cloudAgents.account.ready": "Bereit",
   "cloudAgents.advisory.antigravity": "Antigravity läuft mit einem persönlichen Gemini-API-Schlüssel. Google rechnet die Nutzung über diesen Schlüssel ab.",

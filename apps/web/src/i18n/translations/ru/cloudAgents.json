@@ -4,6 +4,7 @@
   "cloudAgents.account.limited": "Лимит исчерпан. Всё равно можно попробовать.",
   "cloudAgents.account.limitedUntil": "Лимит исчерпан до {time}. Всё равно можно попробовать.",
   "cloudAgents.account.manage": "Управлять",
+  "cloudAgents.account.noGrokSignIn": "Войдите в Grok Build или добавьте переменную CURSOR_API_KEY.",
   "cloudAgents.account.noKey": "Нужен API-ключ.",
   "cloudAgents.account.ready": "Готов",
   "cloudAgents.advisory.antigravity": "Antigravity работает с личным API-ключом Gemini. Google списывает оплату за использование по этому ключу.",

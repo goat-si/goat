@@ -1,6 +1,7 @@
 //! The accounts a provider's cloud agents may start on, and the data folder of an added Devin account.
 
 use goat2_contracts::{HostSettings, ProviderAccountHealth};
+use goat2_engine_acp::agents::grok_slots::{GrokAuthSlot, GrokSlotStore, scrub_and_pin_env_map};
 use goat2_engine_acp::registry::agents::{AgentKind, agent_kind};
 use goat2_engine_acp::registry::settings::Source;
 
@@ -219,7 +220,48 @@ impl Providers {
     pub fn cloud_target(&self, instance_id: &str) -> Result<ProviderTarget, String> {
         let instance = (self.instance(instance_id))
             .ok_or_else(|| format!("provider {instance_id} is not set up in this host"))?;
-        self.target_of(&instance)
+        let mut target = self.target_of(&instance)?;
+        if instance.driver == crate::engine::acp::GROK {
+            self.pin_grok_sign_in(&instance, &mut target);
+        }
+        Ok(target)
+    }
+
+    /// Adds the Grok Build sign-in of exactly this account, as a thread of it would get it: `GROK_HOME` is the account's own
+    /// slot. A target without `GROK_HOME` has no such sign-in, and nothing may take the terminal's in its place. Changes no
+    /// folder: a slot that is signed in was prepared by its sign-in, and one that is a link is refused.
+    fn pin_grok_sign_in(&self, instance: &ProviderInstance, target: &mut ProviderTarget) {
+        let config = crate::engine::acp::grok_slot_config(&instance.config);
+        // The older subscription signs in to xAI, which runs no cloud agents.
+        let slot = GrokAuthSlot::Unified;
+        if config.active_slot != slot {
+            return;
+        }
+        let id = instance.instance_id.as_str();
+        let slots = GrokSlotStore::under_data_dir(&self.data_dir);
+        let status = slots.slot_status(slot, id);
+        if !(status.signed_in || self.found_grok_signed_in(id, slot))
+            || slots.verify_ancestors_no_symlink(slot, id, true).is_err()
+        {
+            return;
+        }
+        let checked = (self.locked().probes.get(id)).and_then(|row| row.binary_path.clone());
+        let launch = target.launch.get_or_insert_default();
+        scrub_and_pin_env_map(&mut launch.env, &status.grok_home, &config);
+        // Without a program of its own the account runs the one its last check found, which knows the host's own setting too.
+        if launch.binary.is_none() {
+            launch.binary = checked.map(PathBuf::from);
+        }
+    }
+
+    /// Whether the last check of the account's program, which runs in the slot, found the slot signed in. The program may keep
+    /// its sign-in outside the slot's files.
+    fn found_grok_signed_in(&self, instance_id: &str, slot: GrokAuthSlot) -> bool {
+        self.locked().probes.get(instance_id).is_some_and(|row| {
+            row.auth.status == ServerProviderAuthStatus::Authenticated
+                && row.auth.auth_type.as_deref() == Some("cached_token")
+                && row.auth.profile_id.as_deref() == Some(slot.id())
+        })
     }
 
     /// The account of cloud work that names none, chosen as for other new work, among the accounts that hold the
