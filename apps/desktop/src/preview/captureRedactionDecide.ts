@@ -1,6 +1,6 @@
 // Pure host-side frame redaction decision logic shared by CaptureRedaction.ts and RecordingRedaction.ts.
 import { isSensitiveField, redactText } from "@goat2/secret-redaction";
-import type { CollectedFrame, CollectedText, FrameDecision } from "./captureRedactionTypes.ts";
+import type { CollectedField, CollectedFrame, CollectedText, FrameDecision, FrameVerification } from "./captureRedactionTypes.ts";
 
 export const matchesFilledSecret = (text: string, filledSecrets: ReadonlyArray<string> | undefined): boolean => {
   if (!filledSecrets || filledSecrets.length === 0 || text.length === 0) return false;
@@ -123,27 +123,71 @@ export const decideFrame = (
   }
   flushRun();
 
+  const isPlain = (field: CollectedField): boolean =>
+    field.maskedByCss !== true &&
+    !isSensitiveField({
+      type: field.type,
+      autocomplete: field.autocomplete,
+      name: field.name,
+      id: field.id,
+      ariaLabel: field.ariaLabel ?? null,
+      placeholder: field.placeholder ?? null,
+      title: field.title ?? null,
+      label: field.label ?? null,
+    }) &&
+    redactText(field.value) === field.value &&
+    !matchesFilledSecret(field.value, options?.filledSecrets);
+  const isHiddenEmpty = (field: CollectedField): boolean => field.hiddenEmpty === true && field.value === "";
+  const plain = collected.fields.filter((field) => isHiddenEmpty(field) && isPlain(field)).map((field) => field.index);
+
   return {
-    show: collected.fields
-      .filter(
-        (field) =>
-          (field.hiddenEmpty === true && field.value === "") ||
-          (field.maskedByCss !== true &&
-            !isSensitiveField({
-              type: field.type,
-              autocomplete: field.autocomplete,
-              name: field.name,
-              id: field.id,
-              ariaLabel: field.ariaLabel ?? null,
-              placeholder: field.placeholder ?? null,
-              title: field.title ?? null,
-              label: field.label ?? null,
-            }) &&
-            redactText(field.value) === field.value &&
-            !matchesFilledSecret(field.value, options?.filledSecrets)),
-      )
-      .map((field) => field.index),
+    show: collected.fields.filter((field) => isHiddenEmpty(field) || isPlain(field)).map((field) => field.index),
     mask: collected.texts.filter((text) => maskedTexts.has(text.index)).map((text) => text.index),
     maskAllText: collected.overflow,
+    ...(plain.length > 0 ? { plain } : {}),
   };
+};
+
+/** Key-like endings, to see whether text that stops here would go on into a secret. */
+const KEY_ENDINGS = ["A1b2C3d4E5f6G7h8I9j0K1l2M3n4P5q6R7s8T9u0", "A1B2C3D4E5F6G7H8"];
+
+/** Whether `text` ends inside a secret: a page that types one out shows all but its end before any rule matches. */
+export const endsInsideSecret = (text: string, filledSecrets?: ReadonlyArray<string>): boolean => {
+  // Without the cursor such a page draws.
+  const typed = text.replace(/[\s|\u2580-\u259F\u25AE]+$/, "").slice(-4_096);
+  const reachesInto = (whole: string): boolean => {
+    const redacted = redactText(whole);
+    return redacted !== whole && !redacted.startsWith(typed);
+  };
+  if (KEY_ENDINGS.some((ending) => reachesInto(typed + ending))) return true;
+  // A card number, ungrouped or in groups of four: complete it to 16 digits with every possible check digit.
+  const card = /[0-9][0-9 -]{6,17}$/.exec(typed)?.[0];
+  const digits = card?.replace(/[ -]/g, "") ?? "";
+  if (card !== undefined && digits.length >= 8 && digits.length < 16) {
+    const separator = /[ -]/.exec(card)?.[0] ?? "";
+    const before = typed.slice(0, typed.length - card.length);
+    for (let check = 0; check < 10; check += 1) {
+      const whole = (digits.padEnd(15, "0") + String(check)).replace(/(.{4})(?=.)/g, `$1${separator}`);
+      const redacted = redactText(before + whole);
+      if (redacted !== before + whole && redacted.startsWith(before)) return true;
+    }
+  }
+  return (filledSecrets ?? []).some((secret) => {
+    for (let length = Math.min(secret.length - 1, typed.length); length >= 4; length -= 1)
+      if (typed.endsWith(secret.slice(0, length))) return true;
+    return false;
+  });
+};
+
+/** Whether everything a page changed after it was read may be shown, whichever of its states the pixels caught. */
+export const changesAreHarmless = (
+  changed: NonNullable<FrameVerification["changed"]>,
+  options?: { readonly filledSecrets?: ReadonlyArray<string> },
+): boolean => {
+  const decision = decideFrame({ ...changed, used: 0, overflow: false }, options);
+  if (decision.mask.length > 0 || decision.show.length !== changed.fields.length) return false;
+  const runs = new Map<number | undefined, string>();
+  for (const { groupId, leadingSep, text } of changed.texts) runs.set(groupId, (runs.get(groupId) ?? "") + (leadingSep ?? "") + text);
+  const shown = [...changed.texts.map((item) => item.text), ...runs.values(), ...changed.fields.map((field) => field.value)];
+  return !shown.some((text) => endsInsideSecret(text, options?.filledSecrets));
 };

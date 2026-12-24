@@ -44,6 +44,8 @@ export interface FrameDecision {
   readonly show: ReadonlyArray<number>;
   readonly mask: ReadonlyArray<number>;
   readonly maskAllText: boolean;
+  /** Of show: hidden empty fields that would be shown in sight too, so that they may come into view. */
+  readonly plain?: ReadonlyArray<number>;
 }
 
 export interface FrameVerification {
@@ -62,6 +64,14 @@ export interface FrameVerification {
   readonly sweptRects?: ReadonlyArray<RedactionRect>;
   /** Screenshots: how far an edge of each child iframe's box was since then, at most, from where it is now (CSS pixels). */
   readonly childFrameDrift?: Readonly<Record<string, number>>;
+  /** Screenshots: something moved, or may have, further than sweptRects covers. Fine only where nothing is masked. */
+  readonly drifted?: boolean;
+  /** Screenshots: the frame masks something, rendered or not. Absent counts as true. */
+  readonly masked?: boolean;
+  /** Screenshots: every text run and shown field the page changed since the masks were first verified, to be judged. */
+  readonly changed?: { readonly texts: ReadonlyArray<CollectedText>; readonly fields: ReadonlyArray<CollectedField> };
+  /** Screenshots: how many elements that may have shown a shadow root were taken out of the page (helper takeOut). */
+  readonly takenOut?: number;
   /** Frame devicePixelRatio at verification time. */
   readonly dpr?: number;
   /** Frame CSS viewport width at verification time. */
