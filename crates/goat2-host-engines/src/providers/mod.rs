@@ -164,6 +164,7 @@ pub mod cloud_accounts;
 pub mod codex_hooks;
 mod entries;
 pub mod install_recipes;
+mod installer_output;
 mod instances;
 mod launch;
 mod lifecycle;

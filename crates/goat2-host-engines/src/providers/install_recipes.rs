@@ -24,7 +24,8 @@
 //!
 //! A missing prerequisite (no npm for an npm-distributed CLI, no curl) fails with a sentence naming
 //! it. The installer's raw output never leaves this process (GOAT 1 `describeInstallFailure`,
-//! ProviderHostSyncRecipes.ts:160-170): the state carries a summary.
+//! ProviderHostSyncRecipes.ts:160-170): the state carries a summary and a short tail without secrets,
+//! which the host log gets too (`installer_output.rs`, #7237).
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -35,6 +36,8 @@ use std::time::Duration;
 use goat2_contracts::{ProviderInstallPhase, ProviderInstallState};
 use tokio::io::AsyncReadExt;
 use tokio::sync::{Semaphore, mpsc, watch};
+
+use super::installer_output::{Failed, Output, drain, report};
 
 /// GOAT 1's installer bound (ProviderHostSyncRecipes.ts:161, "within 10 minutes").
 pub const INSTALL_TIMEOUT: Duration = Duration::from_secs(600);
@@ -47,8 +50,6 @@ const FINISHED_KEPT: usize = 16;
 pub const WAITING: &str = "Waiting for another install to finish.";
 /// How long removing a CLI with npm may take.
 pub const REMOVE_TIMEOUT: Duration = Duration::from_secs(300);
-/// The tail of the installer's output kept in memory to classify a failure (never sent).
-const OUTPUT_TAIL: usize = 16 * 1024;
 
 /// How a recipe installs its CLI.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -447,26 +448,29 @@ impl RecipeInstalls {
         let mut command = tokio::process::Command::from(command);
         command.kill_on_drop(true);
         let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
-            .map_err(|_| format!("Could not start removing {name}."))?;
+            .map_err(|e| format!("Could not start removing {name}: {e}."))?;
         #[cfg(windows)]
         let _job = windows::windows_own_and_resume(&mut child, name).await?;
         #[cfg(unix)]
         let mut group = child.id().map(group::Group::new);
         let mut stderr = child.stderr.take();
+        let mut output = Output::default();
         let ran = tokio::time::timeout(timeout, async {
             let read = async {
-                let mut out = Vec::new();
-                if let Some(pipe) = stderr.as_mut() {
-                    let _ = pipe.read_to_end(&mut out).await;
+                let mut buf = [0u8; 4096];
+                while let Some(pipe) = stderr.as_mut()
+                    && let Ok(n) = pipe.read(&mut buf).await
+                    && n > 0
+                {
+                    output.stderr.push(&buf[..n]);
                 }
-                out
             };
-            tokio::join!(child.wait(), read)
+            tokio::join!(child.wait(), read).0
         })
         .await;
         let ended = match ran {
-            Ok((Ok(status), out)) => Ok((status.code(), out)),
-            Ok((Err(_), _)) => Err(format!("Could not remove {name}.")),
+            Ok(Ok(status)) => Ok(status.code()),
+            Ok(Err(e)) => Err(format!("Could not remove {name}: {e}.")),
             Err(_) => {
                 #[cfg(unix)]
                 if let Some(group) = &group {
@@ -477,7 +481,7 @@ impl RecipeInstalls {
                     let _ = child.start_kill();
                 }
                 let _ = child.wait().await;
-                Ok((None, Vec::new()))
+                Ok(None)
             }
         };
         #[cfg(unix)]
@@ -485,11 +489,16 @@ impl RecipeInstalls {
             group.reaped();
         }
         match ended? {
-            (Some(0), _) => Ok(()),
-            (code, out) => Err(describe_remove_failure(
-                recipe,
-                code,
-                &String::from_utf8_lossy(&out),
+            Some(0) => Ok(()),
+            code => Err(report(
+                &Failed {
+                    driver: recipe.driver,
+                    operation: None,
+                    action: "remove",
+                    exit: code,
+                },
+                describe_remove_failure(recipe, code, &output.raw()),
+                &output,
             )),
         }
     }
@@ -518,9 +527,12 @@ impl RecipeInstalls {
                 use std::os::unix::fs::DirBuilderExt;
                 builder.mode(0o700);
             }
-            builder
-                .create(&work)
-                .map_err(|_| format!("Could not start the {} installer.", recipe.display_name))?;
+            builder.create(&work).map_err(|e| {
+                format!(
+                    "Could not start the {} installer: {e}.",
+                    recipe.display_name
+                )
+            })?;
         }
         let (cancel_tx, cancel_rx) = watch::channel(false);
         self.running
@@ -564,7 +576,9 @@ impl RecipeInstalls {
         };
         let first_message = first.message.clone();
         tokio::spawn(async move {
-            let next = run.go(&installs, &state, first_message).await;
+            let next = run
+                .go(&installs, &state, first_message, &operation_id)
+                .await;
             let mut finished = installs.finished.lock().unwrap_or_else(|p| p.into_inner());
             finished.push_back(next.clone());
             while finished.len() > FINISHED_KEPT {
@@ -602,8 +616,21 @@ impl Run {
         installs: &RecipeInstalls,
         state: &(impl Fn(ProviderInstallPhase, Option<String>) -> ProviderInstallState + Sync),
         first_message: Option<String>,
+        operation_id: &str,
     ) -> ProviderInstallState {
         let recipe = self.recipe;
+        let failed = |exit: Option<i32>, summary: String, output: &Output| {
+            let run = Failed {
+                driver: recipe.driver,
+                operation: Some(operation_id),
+                action: "install",
+                exit,
+            };
+            state(
+                ProviderInstallPhase::Failed,
+                Some(report(&run, summary, output)),
+            )
+        };
         // GOAT owns only a CLI it put on a machine that had none: a repair or update of an existing
         // install (any copy the search finds before) never becomes GOAT's to remove.
         let fresh = self.repair_prefix.is_none()
@@ -623,19 +650,17 @@ impl Run {
                 ProviderInstallPhase::Cancelled,
                 Some("Install cancelled.".into()),
             ),
-            Ended::TimedOut => state(
-                ProviderInstallPhase::Failed,
-                Some(describe_failure(recipe, None, "")),
-            ),
-            Ended::NotStarted => state(
-                ProviderInstallPhase::Failed,
-                Some(format!(
-                    "Could not start the {} installer.",
+            Ended::TimedOut(output) => failed(None, describe_failure(recipe, None, ""), &output),
+            Ended::NotStarted(why) => failed(
+                None,
+                format!(
+                    "Could not start the {} installer: {why}.",
                     recipe.display_name
-                )),
+                ),
+                &Output::default(),
             ),
-            Ended::Refused(why) => state(ProviderInstallPhase::Failed, Some(why)),
-            Ended::Exited(Some(0), _) => {
+            Ended::Refused(why) => failed(None, why, &Output::default()),
+            Ended::Exited(Some(0), output) => {
                 let _ = self.updates.send(state(
                     ProviderInstallPhase::Verifying,
                     Some(format!("Checking {}.", recipe.display_name)),
@@ -665,22 +690,20 @@ impl Run {
                         }
                         done
                     }
-                    None => state(
-                        ProviderInstallPhase::Failed,
-                        Some(format!(
+                    None => failed(
+                        Some(0),
+                        format!(
                             "The installer finished, but GOAT cannot find {} on its PATH here. Add the install folder to PATH and restart GOAT.",
                             recipe.binary
-                        )),
+                        ),
+                        &output,
                     ),
                 }
             }
-            Ended::Exited(code, tail) => state(
-                ProviderInstallPhase::Failed,
-                Some(describe_failure(
-                    recipe,
-                    Some(code.unwrap_or(-1)),
-                    &String::from_utf8_lossy(&tail),
-                )),
+            Ended::Exited(code, output) => failed(
+                code,
+                describe_failure(recipe, Some(code.unwrap_or(-1)), &output.raw()),
+                &output,
             ),
         }
     }
@@ -707,7 +730,7 @@ impl Run {
                         let permit = tokio::select! {
                             permit = gate.acquire_owned() => match permit {
                                 Ok(permit) => permit,
-                                Err(_) => return Ended::NotStarted,
+                                Err(e) => return Ended::NotStarted(e.to_string()),
                             },
                             _ = cancel.wait_for(|c| *c) => return Ended::Cancelled,
                         };
@@ -765,8 +788,8 @@ impl Run {
             let mut ps_args = self.args.clone();
             if ps_args.len() >= 2 && ps_args[ps_args.len() - 2] == "-File" {
                 let wrapper = self.work.join("wrapper.ps1");
-                if std::fs::write(&wrapper, &ps_args[ps_args.len() - 1]).is_err() {
-                    return Ended::NotStarted;
+                if let Err(e) = std::fs::write(&wrapper, &ps_args[ps_args.len() - 1]) {
+                    return Ended::NotStarted(e.to_string());
                 }
                 let last = ps_args.len() - 1;
                 ps_args[last] = wrapper.display().to_string();
@@ -804,56 +827,29 @@ impl Run {
         let mut command = tokio::process::Command::from(command);
         command.kill_on_drop(true);
         // Spawned under the guard every host child uses (no pipe end leaks into another child).
-        let Ok(mut child) = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()) else {
-            return Ended::NotStarted;
+        let mut child = match goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()) {
+            Ok(child) => child,
+            Err(e) => return Ended::NotStarted(e.to_string()),
         };
         #[cfg(windows)]
         let _win_job = match goat2_engine_api::windows_job::own(&child)
             .and_then(|job| goat2_engine_api::windows_job::resume_suspended(&child).map(|()| job))
         {
             Ok(job) => job,
-            Err(_) => {
+            Err(e) => {
                 let _ = child.start_kill();
                 let _ = child.wait().await;
-                return Ended::NotStarted;
+                return Ended::NotStarted(e.to_string());
             }
         };
         #[cfg(unix)]
         let mut group = child.id().map(group::Group::new);
-        // Both pipes drain at once into one bounded tail, so an installer that fills one pipe
+        // Both pipes drain at once into bounded tails, so an installer that fills one pipe
         // while the other stays open never blocks (review R1 P1).
-        let tail = Arc::new(Mutex::new(Vec::<u8>::new()));
-        let drain = |pipe: Option<Box<dyn tokio::io::AsyncRead + Send + Unpin>>| {
-            let tail = tail.clone();
-            tokio::spawn(async move {
-                let Some(mut pipe) = pipe else { return };
-                let mut buf = [0u8; 4096];
-                while let Ok(n) = pipe.read(&mut buf).await {
-                    if n == 0 {
-                        break;
-                    }
-                    let mut out = tail.lock().unwrap_or_else(|p| p.into_inner());
-                    out.extend_from_slice(&buf[..n]);
-                    if out.len() > OUTPUT_TAIL * 2 {
-                        let cut = out.len() - OUTPUT_TAIL;
-                        out.drain(..cut);
-                    }
-                }
-            })
-        };
+        let output = Arc::new(Mutex::new(Output::default()));
         let readers = [
-            drain(
-                child
-                    .stdout
-                    .take()
-                    .map(|p| Box::new(p) as Box<dyn tokio::io::AsyncRead + Send + Unpin>),
-            ),
-            drain(
-                child
-                    .stderr
-                    .take()
-                    .map(|p| Box::new(p) as Box<dyn tokio::io::AsyncRead + Send + Unpin>),
-            ),
+            drain(child.stdout.take(), &output, |o| &mut o.stdout),
+            drain(child.stderr.take(), &output, |o| &mut o.stderr),
         ];
         let deadline = tokio::time::sleep(self.timeout);
         tokio::pin!(deadline);
@@ -870,8 +866,8 @@ impl Run {
             }
             tokio::select! {
                 _ = tokio::time::sleep(POLL) => {}
-                _ = &mut deadline => break Some(Ended::TimedOut),
-                _ = cancel.wait_for(|c| *c) => break Some(Ended::Cancelled),
+                _ = &mut deadline => break Some(Stopped::TimedOut),
+                _ = cancel.wait_for(|c| *c) => break Some(Stopped::Cancelled),
             }
         };
         // An installer GOAT stops is asked first: npm then puts back the copy it was replacing.
@@ -913,8 +909,12 @@ impl Run {
                 let _ = reader.await;
             }
         }
-        let tail = std::mem::take(&mut *tail.lock().unwrap_or_else(|p| p.into_inner()));
-        stopped.unwrap_or_else(|| Ended::Exited(status.ok().and_then(|s| s.code()), tail))
+        let output = std::mem::take(&mut *output.lock().unwrap_or_else(|p| p.into_inner()));
+        match stopped {
+            Some(Stopped::Cancelled) => Ended::Cancelled,
+            Some(Stopped::TimedOut) => Ended::TimedOut(output),
+            None => Ended::Exited(status.ok().and_then(|s| s.code()), output),
+        }
     }
 }
 
@@ -927,12 +927,19 @@ const STOP_GRACE: Duration = Duration::from_secs(5);
 
 /// How an installer ended.
 enum Ended {
-    Exited(Option<i32>, Vec<u8>),
+    Exited(Option<i32>, Output),
     Cancelled,
-    TimedOut,
-    NotStarted,
+    TimedOut(Output),
+    /// The system's reason.
+    NotStarted(String),
     /// Not started, with what a person can do about it.
     Refused(String),
+}
+
+/// Why this host ended an installer that still ran.
+enum Stopped {
+    Cancelled,
+    TimedOut,
 }
 
 pub use windows::{describe_failure, describe_remove_failure, remove_for_host, start_for_host};

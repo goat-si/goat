@@ -15,6 +15,7 @@ private final class AttributedMarkdownLRUCache: @unchecked Sendable {
         let focus: GoatHexColor
         let groupedCard: GoatHexColor
         let mdCodeBg: GoatHexColor
+        let marks: GoatMarkKey
         /// The font itself: its description names neither its size nor its weight.
         let font: Font
         let baseColorKey: String
@@ -120,6 +121,7 @@ public enum ThreadInlineMarkdownRenderer {
             focus: palette.focus,
             groupedCard: palette.groupedCard,
             mdCodeBg: ThreadRNFeedStyle.mdCodeBg(for: palette),
+            marks: GoatMarkKey(palette),
             font: baseFont,
             baseColorKey: baseColor.map { String(describing: $0) } ?? "default",
             codeBgKey: inlineCodeBackground.map { String(describing: $0) } ?? "default",
@@ -129,9 +131,10 @@ public enum ThreadInlineMarkdownRenderer {
         if let cached = attributedCache.get(key) {
             return cached
         }
-        let spans = RustRichMarkdownBridge.parseInlineSpansCached(source)
+        let parsed = RustRichMarkdownBridge.parseInlineTextCached(source)
         let built = attributedString(
-            from: spans,
+            from: parsed.spans,
+            styles: parsed.styles,
             palette: palette,
             baseFont: baseFont,
             baseColor: baseColor,
@@ -146,6 +149,7 @@ public enum ThreadInlineMarkdownRenderer {
     /// Builds `AttributedString` directly from already-parsed spans so views never parse a block more than once.
     public static func attributedString(
         from spans: [MarkdownInlineSpan],
+        styles: MarkdownSpanStyles = [:],
         palette: GoatColorPalette,
         baseFont: Font = ThreadRNFeedStyle.bodyFont,
         baseColor: Color? = nil,
@@ -157,38 +161,41 @@ public enum ThreadInlineMarkdownRenderer {
         let resolvedCodeBg = inlineCodeBackground ?? ThreadRNFeedStyle.mdCodeBg(for: palette).color
         var result = AttributedString()
 
-        for span in spans {
+        for (index, span) in spans.enumerated() {
+            let mark = styles[index].flatMap(InlineMark.init(styleBits:))
+            let baseFont = mark.flatMap(palette.look)?.isBold == true ? baseFont.weight(.semibold) : baseFont
+            func append(_ part: AttributedString) { result.append(mark?.applied(to: part, palette: palette) ?? part) }
             switch span {
             case .text(let value):
                 var part = AttributedString(value)
                 part.font = baseFont
                 part.foregroundColor = resolvedBaseColor
-                result.append(part)
+                append(part)
 
             case .bold(let value):
                 var part = AttributedString(value)
                 part.font = baseFont.weight(.semibold)
                 part.foregroundColor = resolvedBaseColor
-                result.append(part)
+                append(part)
 
             case .italic(let value):
                 var part = AttributedString(value)
                 part.font = baseFont.italic()
                 part.foregroundColor = resolvedBaseColor
-                result.append(part)
+                append(part)
 
             case .boldItalic(let value):
                 var part = AttributedString(value)
                 part.font = baseFont.weight(.semibold).italic()
                 part.foregroundColor = resolvedBaseColor
-                result.append(part)
+                append(part)
 
             case .strikethrough(let value):
                 var part = AttributedString(value)
                 part.font = baseFont
                 part.foregroundColor = palette.foregroundMuted.color
                 part.strikethroughStyle = .single
-                result.append(part)
+                append(part)
 
             case .inlineCode(let value):
                 var part = AttributedString(value)
@@ -196,7 +203,7 @@ public enum ThreadInlineMarkdownRenderer {
                 part.foregroundColor = palette.foreground.color
                 part.backgroundColor = resolvedCodeBg
                 if canOpenFeedFile { part.link = ThreadInlineCodePath.href(value).flatMap(URL.init(string:)) }
-                result.append(part)
+                append(part)
 
             case .inlineMath(let value):
                 // SwiftUI draws no images from an attributed string, so this is the source. text(from:) sets the formula.
@@ -204,7 +211,7 @@ public enum ThreadInlineMarkdownRenderer {
                 part.font = ThreadRNFeedStyle.inlineCodeFont
                 part.foregroundColor = palette.foreground.color
                 part.backgroundColor = resolvedCodeBg
-                result.append(part)
+                append(part)
 
             case .link(let label, let urlString), .boldLink(let label, let urlString):
                 let isBoldLink: Bool = if case .boldLink = span { true } else { false }
@@ -230,7 +237,7 @@ public enum ThreadInlineMarkdownRenderer {
                     if let url = URL(string: urlString) {
                         part.link = url
                     }
-                    result.append(part)
+                    append(part)
                 } else {
                     var part = AttributedString(label)
                     part.font = isBoldLink ? baseFont.weight(.semibold) : baseFont
@@ -239,7 +246,7 @@ public enum ThreadInlineMarkdownRenderer {
                     if !inertFile, let url = URL(string: urlString) {
                         part.link = url
                     }
-                    result.append(part)
+                    append(part)
                 }
 
             case .threadReference(let label, let urlString):
@@ -251,7 +258,7 @@ public enum ThreadInlineMarkdownRenderer {
                 if let url = URL(string: urlString) {
                     part.link = url
                 }
-                result.append(part)
+                append(part)
             }
         }
 

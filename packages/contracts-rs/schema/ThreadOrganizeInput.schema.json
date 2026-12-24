@@ -78,6 +78,38 @@
     },
     {
       "additionalProperties": false,
+      "description": "Cut the thread off its parent or launcher for good: a top-level thread of its own that no\nlonger wakes it or keeps it from being deleted.",
+      "properties": {
+        "action": {
+          "const": "detach",
+          "type": "string"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "host": {
+          "maxLength": 255,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "threadId": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "properties": {
         "action": {
           "const": "pin",

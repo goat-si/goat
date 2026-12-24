@@ -6,14 +6,14 @@ terminal, and `goat2 doctor` tells a person what is wrong with this machine and 
 Class C3 (host-kit, engine-api, host-engines, host-diagnostics, host-cli, host main).
 
 ## Baseline & Audit Evidence
-Baseline `b27963d2f4` (2026-12-24). PR #7250 (`c408dbf64a`, open) already keeps the installer's output tail and
+Baseline `b27963d2f4` (2026-12-24). PR #7250 (landed as a959804146, merged in here) keeps the installer's output tail and
 relaxes `$ErrorActionPreference` around `npm prefix -g`. This work does not repeat either.
 
 | # | Root cause | Where (baseline) | Source |
 |---|---|---|---|
 | R1 | An update of a Codex found through its npm shim asks npm for a verbatim prefix (`\\?\C:\...`): the check resolves `codex.cmd` to the native exe in `node_modules`, and `fs::canonicalize` returns that spelling | `install_recipes_windows.rs:314-321`, `windows_program.rs:355-358` | observed: npm 10.9.11, 11.17.0 and 12.2.3 end every install into such a prefix with 'Maximum call stack size exceeded', exit 1; the plain spelling works |
-| R2 | A stopped npm install leaves `.<name>-<8 characters>` beside the package. npm derives that name from the path, so every later install fails with ENOTEMPTY. GOAT's own cancel and timeout stop npm that way | `install_recipes.rs:257-268` | observed: npm 10.9.9 exits 217 on Linux and npm 10.9.4 exits 190 on macOS until the folder is gone |
-| R3 | `[ -w "$prefix/lib" ]` misses a root-owned `lib/node_modules` or `bin` (left by one `sudo npm install -g`), so npm fails with EACCES where `~/.local` would have worked | `install_recipes.rs:266-268` | inferred from code |
+| R2 | An npm that was stopped leaves `.<name>-<8 characters>` beside the package. npm derives that name from the path, so every later install fails with ENOTEMPTY. GOAT's own cancel and timeout stop npm that way | `install_recipes.rs:257-268` | observed: npm 10.9.9 exits 217 on Linux and npm 10.9.4 exits 190 on macOS until the folder is gone |
+| R3 | `[ -w "$prefix/lib" ]` misses a root-owned `lib/node_modules` or `bin` (left by one npm run with sudo), so npm fails with EACCES where `~/.local` would have worked | `install_recipes.rs:266-268` | inferred from code |
 | R4 | AppImage variables (`LD_LIBRARY_PATH`, `PYTHONHOME`, `ARGV0`, ... under `$APPDIR`) reach installers and CLIs. Only the ACP registry's sign-in hash drops them | `env_scrub.rs:149-163`, `auth_state.rs:41-86` | inferred from code |
 | R5 | A Windows PowerShell child inherits PowerShell 7's `PSModulePath`, and its own cmdlets then fail to load | `install_recipes.rs:829-864` | observed: `Get-FileHash` is gone (CommandNotFoundException), which vendor scripts check downloads with |
 | R6 | The host's PATH is fixed at start. Node installed afterwards is not found, though the failure says "Install Node.js, then Install again" | `install_recipes_windows.rs:182-186` | observed: npm.cmd is not found until the registry's PATH is added |
@@ -75,7 +75,7 @@ relaxes `$ErrorActionPreference` around `npm prefix -g`. This work does not repe
 ### Checks
 Each root cause gets a test that fails on the baseline. Affected crates: `cargo test` and `cargo clippy --all-targets -- -D warnings` for
 `goat2-engine-api`, `-host-kit`, `-host-engines`, `-host-diagnostics`, `-host-cli`, and `goat2-host`; `cargo fmt --check`; ratchets, parity, layers, discipline.
-Windows: the same unit tests on a Windows machine, and an update of a scratch npm install through the real script.
+Windows: the same unit tests on a Windows machine, and an update of a scratch copy through the real script.
 
 ## Reviews
 Plan audit (independent, before the code): no P0, six P1, all taken into the decisions above.

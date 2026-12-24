@@ -70,6 +70,15 @@ fn decode<T: DeserializeOwned>(args: Value) -> Result<T, String> {
 }
 
 impl RemoteQueueCall {
+    /// Whether this call can start a queued run: a start, a resume or a released hold.
+    pub fn starts_queue(&self) -> bool {
+        match self {
+            Self::Start(_) | Self::Resume(_) => true,
+            Self::Hold(args) => args.held == Some(false),
+            _ => false,
+        }
+    }
+
     /// Whether `path` is a remote queue path, and a write (`Some(true)`) or a read.
     pub fn path_is_write(path: &str) -> Option<bool> {
         match path {

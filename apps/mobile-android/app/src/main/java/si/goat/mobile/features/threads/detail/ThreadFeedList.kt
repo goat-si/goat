@@ -1,6 +1,7 @@
 package si.goat.mobile.features.threads.detail
 
 import androidx.compose.runtime.DisposableEffect
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 import si.goat.mobile.features.richcontent.rememberMessageLinkHandler
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -467,7 +468,7 @@ private fun ThreadFeedRowView(
                             ThreadRemoteReportsParser.visibleAssistantReply(row.responseText, streaming = false)
                         }
                         ThreadAssistantFooter(
-                            onCopy = { onCopy(row.key, sanitizedResponse) },
+                            onCopy = { onCopy(row.key, InlineMarkScanner.strip(sanitizedResponse)) },
                             onFork = actions.onFork?.let { fork ->
                                 (row.message.runId ?: item.runId)?.takeIf(String::isNotBlank)?.let { runId -> { fork(runId) } }
                             },

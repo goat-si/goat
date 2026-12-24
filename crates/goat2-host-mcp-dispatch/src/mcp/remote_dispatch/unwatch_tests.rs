@@ -968,6 +968,41 @@ async fn hold_in_a_run(
     )
 }
 
+/// #7242: a report on its way when its thread is detached no longer reaches the old launcher.
+#[tokio::test]
+async fn a_local_report_in_flight_when_its_thread_is_detached_wakes_nobody() {
+    let (host, dir) = make_host().await;
+    let (caller, worker, correlation) = launched(&host, dir.path(), "detach-report").await;
+    let run = RunId::new("run-reporting");
+    host.runtime_update(&worker, |rt| rt.active_run = Some(run.clone()));
+    let me = Caller {
+        thread_id: worker.clone(),
+        run_id: run,
+        process_generation: host.runtime_of(&worker).unwrap().process_generation,
+        kind: ThreadKind::User,
+    };
+    let (reporting, release) = host
+        .mesh_state()
+        .remote_dispatch()
+        .pause_at(&format!("local-report-admit:{correlation}"));
+    let report = {
+        let host = host.clone();
+        tokio::spawn(async move {
+            let args = serde_json::from_value(json!({"status": "failed", "summary": "late"}));
+            host.mcp().origin_report(&me, args.unwrap()).await
+        })
+    };
+    reached(reporting).await;
+    let card = host.detach_thread(&worker, None).await.unwrap();
+    assert!(card.launched_by.is_none(), "{card:?}");
+    release.send(()).unwrap();
+    let (_, reason) = refusal(report.await.unwrap());
+    assert_eq!(reason, "thread_not_found");
+    let prefix = format!("local-report:{correlation}:");
+    assert!(wakes(&host, &caller.thread_id, &prefix).is_empty());
+    host.shutdown().await;
+}
+
 fn plain_thread(host: &Host, dir: &Path, name: &str) -> ThreadId {
     create_thread(
         host,

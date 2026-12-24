@@ -18,8 +18,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
@@ -27,44 +27,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatPillButton
 import si.goat.mobile.designsystem.components.GoatPrimaryButton
+import si.goat.mobile.designsystem.l10n.appCopy
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
-import java.util.Locale
-
-internal data class UnconfirmedResendCopy(
-    val title: String,
-    val fallbackSummary: String,
-    val resendLabel: String,
-    val resendingLabel: String,
-    val dropLabel: String,
-    val droppingLabel: String,
-    val moreCountFormat: (Int) -> String,
-)
-
-internal fun unconfirmedResendCopy(locale: Locale): UnconfirmedResendCopy =
-    if (locale.language.equals("ko", ignoreCase = true)) {
-        UnconfirmedResendCopy(
-            title = "확인되지 않은 메시지",
-            fallbackSummary = "이전 메시지가 에이전트에 전달되었는지 확인되지 않았습니다. 제공자를 전환하기 전에 다시 보내거나 버려주세요.",
-            resendLabel = "다시 보내기",
-            resendingLabel = "다시 보내는 중…",
-            dropLabel = "버리기",
-            droppingLabel = "버리는 중…",
-            moreCountFormat = { extra -> "외 ${extra}건의 메시지" },
-        )
-    } else {
-        UnconfirmedResendCopy(
-            title = "Unconfirmed message",
-            fallbackSummary = "Not sure this message reached the agent. Resend or drop it before switching providers.",
-            resendLabel = "Resend",
-            resendingLabel = "Resending…",
-            dropLabel = "Drop",
-            droppingLabel = "Dropping…",
-            moreCountFormat = { extra -> "+$extra more" },
-        )
-    }
 
 internal const val RESEND_BANNER_TEST_TAG = "thread_unconfirmed_resend_banner"
 internal const val RESEND_BUTTON_TEST_TAG = "thread_unconfirmed_resend_btn"
@@ -90,9 +58,6 @@ fun ThreadUnconfirmedResendBanner(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    val config = LocalConfiguration.current
-    val locale = if (config.locales.size() > 0) config.locales[0] else Locale.getDefault()
-    val copy = unconfirmedResendCopy(locale)
     val enabled = canOperateThread && request.canRespond && !responding
 
     Surface(
@@ -120,7 +85,7 @@ fun ThreadUnconfirmedResendBanner(
                     modifier = Modifier.size(16.dp),
                 )
                 Text(
-                    text = copy.title,
+                    text = stringResource(R.string.b30_resend_title),
                     style = PendingBodyStyle.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.foreground,
                     modifier = Modifier.semantics { heading() },
@@ -128,7 +93,7 @@ fun ThreadUnconfirmedResendBanner(
             }
 
             Text(
-                text = ComposerContextDisplay.forReading(request.summary).trim().ifEmpty { copy.fallbackSummary },
+                text = appCopy().message(ComposerContextDisplay.forReading(request.summary).trim()).ifEmpty { stringResource(R.string.b30_resend_detail) },
                 style = PendingNoteStyle,
                 color = colors.foregroundMuted,
             )
@@ -156,7 +121,7 @@ fun ThreadUnconfirmedResendBanner(
                         )
                         if (previewTexts.size > 1) {
                             Text(
-                                text = copy.moreCountFormat(previewTexts.size - 1),
+                                text = stringResource(R.string.b30_resend_more, previewTexts.size - 1),
                                 style = PendingNoteStyle,
                                 color = colors.foregroundMuted,
                             )
@@ -172,13 +137,13 @@ fun ThreadUnconfirmedResendBanner(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 GoatPrimaryButton(
-                    text = if (resending) copy.resendingLabel else copy.resendLabel,
+                    text = stringResource(if (resending) R.string.b30_resend_sending else R.string.b30_resend_send),
                     enabled = enabled,
                     onClick = onResend,
                     modifier = Modifier.testTag(RESEND_BUTTON_TEST_TAG),
                 )
                 GoatPillButton(
-                    text = if (dropping) copy.droppingLabel else copy.dropLabel,
+                    text = stringResource(if (dropping) R.string.b30_resend_dropping else R.string.b30_resend_drop),
                     enabled = enabled,
                     onClick = onDrop,
                     modifier = Modifier.testTag(DROP_BUTTON_TEST_TAG),

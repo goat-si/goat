@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b30_account_change">切换账号</string>
+    <string name="b30_picker_favorites">收藏</string>
+    <string name="b30_picker_default">默认</string>
+    <string name="b30_picker_legacy">旧版</string>
+    <string name="b30_picker_hidden">已隐藏</string>
+    <string name="b30_picker_unavailable">不可用</string>
+    <string name="b30_picker_options">选项</string>
+    <string name="b30_picker_speed">速度，%1$s</string>
+    <string name="b30_picker_persistent">持续模式</string>
+    <string name="b30_picker_persistence_mode">持续模式</string>
+    <string name="b30_picker_on">开启</string>
+    <string name="b30_picker_off">关闭</string>
+    <string name="b30_picker_show_model">显示 %1$s</string>
+    <string name="b30_picker_hide_model">隐藏 %1$s</string>
+    <string name="b30_picker_favorite_add">添加到收藏：%1$s</string>
+    <string name="b30_picker_favorite_remove">从收藏中移除：%1$s</string>
+    <string name="b30_picker_change_model">更换模型，当前为 %1$s</string>
+    <string name="b30_picker_effort">推理强度</string>
+    <string name="b30_picker_effort_none">推理强度。没有可选的级别</string>
+    <string name="b30_resend_title">未确认的消息</string>
+    <string name="b30_resend_detail">无法确认这条消息是否已送达智能体。切换提供商之前，请重新发送或丢弃它。</string>
+    <string name="b30_resend_send">重新发送</string>
+    <string name="b30_resend_sending">正在重新发送…</string>
+    <string name="b30_resend_drop">丢弃</string>
+    <string name="b30_resend_dropping">正在丢弃…</string>
+    <string name="b30_resend_more">另有 %1$d 条</string>
+    <string name="b30_op_title">1Password 账号</string>
+    <string name="b30_op_manage">管理账号</string>
+    <string name="b30_op_this_computer">这台电脑</string>
+    <string name="b30_op_intro">用于读取 op:// 引用的账号。这里不会保存密码或密钥。</string>
+    <string name="b30_op_empty">%1$s 还没有 1Password 账号。</string>
+    <string name="b30_op_loading">正在加载…</string>
+    <string name="b30_op_add">添加账号</string>
+    <string name="b30_op_remove">移除账号</string>
+    <string name="b30_op_remove_anyway">仍然移除</string>
+    <string name="b30_op_cancel">取消</string>
+    <string name="b30_op_save">保存</string>
+    <string name="b30_op_saving">正在保存…</string>
+    <string name="b30_op_retry">重试</string>
+    <string name="b30_op_test">测试连接</string>
+    <string name="b30_op_testing">正在测试。如果电脑上出现提示，请解锁 1Password。</string>
+    <string name="b30_op_id_field">名称（例如 work）</string>
+    <string name="b30_op_label_field">显示名称（可选）</string>
+    <string name="b30_op_account_field">登录地址（例如 team.1password.com）</string>
+    <string name="b30_op_vault_field">默认保险库（可选）</string>
+    <string name="b30_op_id_hint">引用通过这个名称查找账号。可以使用字母、数字、- 和 _，之后无法更改。</string>
+    <string name="b30_op_used_by">使用位置</string>
+    <string name="b30_op_unused">没有任何地方使用它。</string>
+    <string name="b30_op_use_project">项目 · %1$s</string>
+    <string name="b30_op_use_mcp">MCP 服务器 · %1$s</string>
+    <string name="b30_op_remove_title">要移除 %1$s 吗？</string>
+    <string name="b30_op_remove_unused">1Password 中的项目会保持不变。</string>
+    <string name="b30_op_remove_used">这些地方仍在使用它。\n%1$s\n\n移除后，它们将无法读取值，或改用电脑的默认 1Password 账号。</string>
+    <string name="b30_op_result_ok">已连接。</string>
+    <string name="b30_op_result_cli_missing">这台电脑未安装 1Password CLI（op）。请安装后重新测试。</string>
+    <string name="b30_op_result_signed_out">1Password 未登录。请在电脑上登录。</string>
+    <string name="b30_op_result_no_vault">此账号没有该保险库。请检查保险库名称。</string>
+    <string name="b30_op_result_timeout">未能及时收到响应。请在电脑上解锁 1Password 后重新测试。</string>
+    <string name="b30_op_result_busy">另一个测试正在进行。请稍后重试。</string>
+    <string name="b30_op_result_failed">无法连接。请检查登录地址。</string>
+    <string name="b30_op_problem_offline">%1$s 未连接。</string>
+    <string name="b30_op_problem_old">请更新 %1$s 上的 GOAT2，以便在这里管理其账号。</string>
+    <string name="b30_op_problem_denied">这部手机无权更改 %1$s 的设置。</string>
+    <string name="b30_op_problem_changed">账号已在别处更改，或该名称已被使用。请查看新列表后重试。</string>
+    <string name="b30_op_problem_damaged">无法读取 %1$s 的账号。请检查那台电脑上的 secret-providers.json。</string>
+    <string name="b30_op_problem_id">名称最多 64 个字符，可包含字母、数字、- 和 _，且不能与其他账号相同。</string>
+    <string name="b30_op_problem_label">显示名称过长或包含不可用的字符。</string>
+    <string name="b30_op_problem_account">登录地址或账号 ID 无效。</string>
+    <string name="b30_op_problem_vault">保险库名称无效。</string>
+    <string name="b30_op_problem_refused">电脑未接受此内容。请检查登录地址和保险库名称。</string>
+    <string name="b30_op_problem_failed">更改失败。请重试。</string>
+    <string name="b30_picker_no_reasoning">%1$s 没有可选的推理级别。</string>
+    <string name="b30_picker_choose_model">选择模型以设置推理级别。</string>
+    <string-array name="b30_picker_text">
+        <item>模型与推理</item>
+        <item>搜索 {0} 的模型</item>
+        <item>搜索所有模型</item>
+        <item>暂无收藏模型</item>
+        <item>没有匹配的模型</item>
+        <item>没有可用模型</item>
+        <item>模型筛选</item>
+        <item>显示旧版模型</item>
+        <item>管理已隐藏模型</item>
+        <item>返回推理设置</item>
+        <item>清除模型搜索</item>
+        <item>筛选模型</item>
+        <item>运行 {0} 可能未送达引擎。请重新发送或丢弃。</item>
+    </string-array>
+</resources>

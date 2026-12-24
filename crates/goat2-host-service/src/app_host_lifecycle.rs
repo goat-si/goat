@@ -129,8 +129,24 @@ impl Lifecycle {
     /// while the host is app-owned and `busy` reports no running work, decided under the lock
     /// that also decides a detach. A run that starts after this is fenced by shutdown.
     pub fn stop_if_owned_and_idle(&self, busy: impl FnOnce() -> usize) -> Result<(), Refused> {
+        self.stop_idle(false, busy)
+    }
+
+    /// An explicit stop that never interrupts work (`goat2 host restart`, #7237): accepted from every owner,
+    /// decided under the same lock.
+    pub fn stop_if_idle(&self, busy: impl FnOnce() -> usize) -> Result<(), Refused> {
+        self.stop_idle(true, busy)
+    }
+
+    /// Whether `instance` names this start of the host.
+    pub fn is_instance(&self, instance: &str) -> bool {
+        self.snapshots.matches_instance(instance)
+    }
+
+    fn stop_idle(&self, any_owner: bool, busy: impl FnOnce() -> usize) -> Result<(), Refused> {
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        if self.detached.load(Ordering::SeqCst) || *state == Ownership::Detached {
+        let detached = self.detached.load(Ordering::SeqCst) || *state == Ownership::Detached;
+        if detached && !any_owner {
             return Err(Refused::Detached);
         }
         if *state == Ownership::Stopping {

@@ -184,18 +184,24 @@ async fn stop_if_idle(State(app): State<App>, headers: HeaderMap) -> Response {
     if !authorized(&app, &headers) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    if !app.lifecycle.accepts_replacement(
-        request_header(&headers, "x-goat-host-instance"),
-        request_header(&headers, "x-goat-replacement-version"),
-    ) {
+    let instance = request_header(&headers, "x-goat-host-instance");
+    // `goat2 host restart` (#7237): a person's stop, for every owner, that never interrupts work.
+    let explicit = request_header(&headers, "x-goat-explicit-stop") == "1";
+    let refused = if explicit {
+        (!app.lifecycle.is_instance(instance)).then_some("other_instance")
+    } else {
+        let target = request_header(&headers, "x-goat-replacement-version");
+        (!app.lifecycle.accepts_replacement(instance, target)).then_some("incompatible_replacement")
+    };
+    if let Some(refused) = refused {
         return (
             StatusCode::CONFLICT,
-            axum::Json(json!({"refused": "incompatible_replacement"})),
+            axum::Json(json!({ "refused": refused })),
         )
             .into_response();
     }
     let host = app.host.clone();
-    match stop_if_idle_fenced(&app.lifecycle, &host) {
+    match stop_if_idle_fenced(&app.lifecycle, &host, explicit) {
         Ok(()) => axum::Json(json!({ "stopping": true })).into_response(),
         Err(Refused::Busy(n)) => (
             StatusCode::CONFLICT,
@@ -220,9 +226,18 @@ async fn stop_if_idle(State(app): State<App>, headers: HeaderMap) -> Response {
 /// read (threads with work, runs, engine starts not settled yet), so no run is admitted between the
 /// read and the stop. An accepted stop keeps admission closed until this process exits (a stop is
 /// final); a refused one reopens it.
-pub(crate) fn stop_if_idle_fenced(lifecycle: &Lifecycle, host: &Host) -> Result<(), Refused> {
+pub(crate) fn stop_if_idle_fenced(
+    lifecycle: &Lifecycle,
+    host: &Host,
+    explicit: bool,
+) -> Result<(), Refused> {
     let hold = host.inner.sched.hold_new_runs();
-    let decided = lifecycle.stop_if_owned_and_idle(|| crate::auto_update::work_in_flight(host));
+    let busy = || crate::auto_update::work_in_flight(host);
+    let decided = if explicit {
+        lifecycle.stop_if_idle(busy)
+    } else {
+        lifecycle.stop_if_owned_and_idle(busy)
+    };
     if decided.is_ok() {
         std::mem::forget(hold);
     }
@@ -497,7 +512,7 @@ mod tests {
 
         // An engine start admitted before the check: busy, and the hold it took is gone again.
         let start = host.admit_start().unwrap();
-        assert_eq!(stop_if_idle_fenced(&l, &host), Err(Refused::Busy(1)));
+        assert_eq!(stop_if_idle_fenced(&l, &host, false), Err(Refused::Busy(1)));
         assert!(
             !host.inner.sched.holds_new_runs(),
             "a refused stop reopens admission"
@@ -512,7 +527,7 @@ mod tests {
             !host.inner.sched.holds_new_runs(),
             "the dropped hold reopened admission"
         );
-        stop_if_idle_fenced(&l, &host).unwrap();
+        stop_if_idle_fenced(&l, &host, false).unwrap();
         assert!(
             host.inner.sched.holds_new_runs(),
             "an accepted stop keeps new runs out until this process exits"

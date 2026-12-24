@@ -254,7 +254,7 @@ public struct HostPhoneAlertEvent: Sendable, Equatable {
         var inCodeFence = false
         var nonFenceLines: [String] = []
         var fencedContentLines: [String] = []
-        for rawLine in raw.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+        for rawLine in InlineMarkScanner.strip(raw).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
             let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
                 inCodeFence.toggle()
