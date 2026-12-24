@@ -516,6 +516,7 @@ impl PhysicalIosBackend for FakePhysicalIosBackend {
             url: self.state.lock().unwrap().stream_ws_url.clone(),
             bearer_token: "sidecar-secret".into(),
             wifi_host: Some("192.168.1.42".into()),
+            tailnet_port: None,
         })
     }
 
@@ -539,6 +540,7 @@ impl PhysicalIosBackend for FakePhysicalIosBackend {
             url: format!("ws://127.0.0.1:1/devices/{udid}/input"),
             bearer_token: "sidecar-secret".into(),
             wifi_host: Some("192.168.1.42".into()),
+            tailnet_port: None,
         })
     }
 }

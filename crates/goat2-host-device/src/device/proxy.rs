@@ -483,6 +483,7 @@ struct ConfigureRequestBody {
     device_onboarding_completed: Option<bool>,
     block_sensitive_apps: Option<bool>,
     phone_secure_screen_curtain: Option<bool>,
+    protected_apps: Option<goat2_contracts::PhoneProtectedApps>,
     project_agent_access: Option<std::collections::BTreeMap<String, Option<bool>>>,
     /// Agents on other machines may use this machine's physical phones (local UI only: the remote
     /// `device_settings` configure has no such field).
@@ -507,6 +508,7 @@ async fn post_configure(
             .or(body.device_onboarding_completed),
         block_sensitive_apps: body.block_sensitive_apps,
         phone_secure_screen_curtain: body.phone_secure_screen_curtain,
+        protected_apps: body.protected_apps,
         project_agent_access: body.project_agent_access,
     };
     if let Some(allowed) = body.remote_agent_physical_devices

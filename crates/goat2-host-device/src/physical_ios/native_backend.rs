@@ -449,7 +449,10 @@ impl NativeRustIosBackend {
     /// is shutting down (`sidecar_unavailable`) or a privacy curtain is up
     /// (`privacy_curtain_active`, retryable). Never `control_disabled`: control is a separate
     /// setting the person owns.
-    pub(super) fn pixel_epoch(&self, dev_id: &str) -> Result<u64, PhysicalIosError> {
+    pub(super) fn pixel_epoch(
+        &self,
+        dev_id: &str,
+    ) -> Result<goat2_phone::CurtainEpoch, PhysicalIosError> {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(PhysicalIosError::SidecarUnavailable("shutting down".into()));
         }
@@ -460,11 +463,16 @@ impl NativeRustIosBackend {
         Ok(snap.epoch)
     }
 
-    /// `true` when no curtain transition (raise, clear, or both) and no shutdown happened since
+    /// `true` when no curtain transition of this device or of all (raise, clear, or both) and no
+    /// shutdown happened since
     /// [`Self::pixel_epoch`] returned `epoch`, so pixels captured meanwhile may be released.
     /// The snapshot is atomic with every curtain transition and is the release's linearization
     /// point; shutdown also raises the global curtain (`seal_shutdown`), so it moves the epoch.
-    pub(super) fn pixels_still_allowed(&self, dev_id: &str, epoch: u64) -> bool {
+    pub(super) fn pixels_still_allowed(
+        &self,
+        dev_id: &str,
+        epoch: goat2_phone::CurtainEpoch,
+    ) -> bool {
         let snap = self.adapter.privacy_curtain().snapshot(dev_id);
         !self.shutting_down.load(Ordering::Acquire) && !snap.active && snap.epoch == epoch
     }
@@ -975,7 +983,16 @@ impl PhysicalIosBackend for NativeRustIosBackend {
         udid: &str,
         wifi_host: Option<&str>,
     ) -> Result<PairWifiResult, PhysicalIosError> {
-        self.native_pair_wifi(udid, wifi_host).await
+        let host = wifi_host.map(super::VerifiedWifiHost::lan).transpose()?;
+        self.native_pair_wifi(udid, host.as_ref()).await
+    }
+    async fn pair_verified_wifi(
+        &self,
+        udid: &str,
+        host: Option<&super::VerifiedWifiHost>,
+        _renew_trust: bool,
+    ) -> Result<PairWifiResult, PhysicalIosError> {
+        self.native_pair_wifi(udid, host).await
     }
 
     async fn list_apps(&self, udid: &str) -> Result<Vec<InstalledAppInfo>, PhysicalIosError> {
@@ -1322,6 +1339,14 @@ impl PhysicalIosBackend for NativeRustIosBackend {
         failed.map_or(Ok(()), Err)
     }
 
+    fn set_protected_apps(&self, apps: goat2_contracts::PhoneProtectedApps) {
+        let toggles = self.adapter.guard_toggles();
+        toggles.set_protected_apps(goat2_phone::ProtectedAppsConfig {
+            added: apps.added,
+            excluded: apps.excluded,
+            ..Default::default()
+        });
+    }
     fn set_block_sensitive_apps(&self, enabled: bool) {
         self.block_sensitive_apps.store(enabled, Ordering::Release);
     }

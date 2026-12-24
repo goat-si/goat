@@ -33,7 +33,7 @@ pub enum DeviceSettingsRequest {
         update_tool: Option<DeviceSettingsTool>,
     },
     /// Device support, agent device access, onboarding, sensitive apps, the Android `FLAG_SECURE`
-    /// privacy curtain and per-project agent access (`POST /api/device/configure`).
+    /// privacy curtain, per-project agent access and the person's protected apps (`POST /api/device/configure`).
     Configure {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
@@ -53,6 +53,10 @@ pub enum DeviceSettingsRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         project_agent_access: Option<BTreeMap<String, Option<bool>>>,
+        /// Replaces the person's whole list of protected apps.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        protected_apps: Option<crate::PhoneProtectedApps>,
     },
     /// The physical iPhones and iPads connected to that machine
     /// (`GET /api/device/physical-ios/devices`).

@@ -27,6 +27,17 @@ pub(crate) struct CoverElement {
     pub mirrored_text: bool,
 }
 
+impl CoverElement {
+    pub(crate) fn contains(&self, x: f64, y: f64) -> bool {
+        contains_point(&self.bounds, x, y)
+    }
+
+    /// The role without prefix, separators and case.
+    pub(crate) fn plain_role(&self) -> String {
+        norm(&self.role)
+    }
+}
+
 /// GOAT's verdict on a ref tap the sidecar refused with an AX cover/occlusion error.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CoverRecheck {
@@ -73,7 +84,13 @@ pub(crate) fn parse_cover_elements(detail: &Value) -> Option<Vec<CoverElement>> 
             return None;
         }
     }
-    let raw = detail.get("elements")?.as_array()?;
+    // Kept as one list, so every element stays next to the entry it was read from.
+    let raw: Vec<&Value> = detail
+        .get("elements")?
+        .as_array()?
+        .iter()
+        .filter(|el| !is_boundless_picker_host(detail, el))
+        .collect();
     let mut elements: Vec<CoverElement> = raw
         .iter()
         .map(|el| {
@@ -110,14 +127,14 @@ pub(crate) fn parse_cover_elements(detail: &Value) -> Option<Vec<CoverElement>> 
             })
         })
         .collect::<Option<Vec<_>>>()?;
-    mark_mirrored_texts(&mut elements, raw);
+    mark_mirrored_texts(&mut elements, &raw);
     if is_truncated && elements.iter().any(is_secure_element) {
         return None;
     }
     Some(elements)
 }
 
-fn mark_mirrored_texts(elements: &mut [CoverElement], raw: &[Value]) {
+fn mark_mirrored_texts(elements: &mut [CoverElement], raw: &[&Value]) {
     const SLACK: f64 = 2.0;
     let texts: Vec<(usize, &str, &str)> = elements
         .iter()
@@ -150,6 +167,44 @@ fn mark_mirrored_texts(elements: &mut [CoverElement], raw: &[Value]) {
     for i in mirrored {
         elements[i].mirrored_text = true;
     }
+}
+
+/// The view a photo picker draws in: the remote picker itself, or the Metal canvas that shows its
+/// grid. Its cells are listed on their own.
+fn is_picker_host(role: &str) -> bool {
+    !is_secure_role(role) && (role == "mtkview" || role.starts_with("phpicker"))
+}
+
+/// A picker host that reports no bounds. It says where nothing is, so it is left out instead of
+/// making the whole screen unreadable. This holds only when the host is explicitly not secure and
+/// nothing on the screen is locked, secure or a password field.
+fn is_boundless_picker_host(detail: &Value, el: &Value) -> bool {
+    let clear = |from: &Value, key: &str| from.get(key).is_none_or(|v| v == &Value::Bool(false));
+    el.get("role")
+        .and_then(Value::as_str)
+        .is_some_and(|role| is_picker_host(&norm(role)))
+        && el.get("bounds").is_none_or(Value::is_null)
+        && el.get("isSecure") == Some(&Value::Bool(false))
+        && clear(el, "is_secure")
+        && [
+            "locked",
+            "secureScreenDetected",
+            "hasPasswordField",
+            "secureOverlay",
+            "secureOverlayDetected",
+        ]
+        .iter()
+        .all(|key| clear(detail, key))
+}
+
+/// A cell that a picker draws. A cell at the edge juts out of the picker, and the part outside lies
+/// under other controls, so the picker must not count as covering it. A larger target, such as the
+/// dismiss area behind the picker, is really covered.
+fn is_drawn_by_picker(t: &BoundingBox, host: &CoverElement) -> bool {
+    is_picker_host(&norm(&host.role))
+        && !host.is_secure
+        && box_area(t) < box_area(&host.bounds)
+        && overlap_area(t, &host.bounds) >= box_area(t) * 0.5
 }
 
 fn positive(b: &BoundingBox) -> bool {
@@ -191,7 +246,7 @@ fn is_passive_label_or_icon(role: &str) -> bool {
 /// covering part of a dismiss scrim while leaving an exposed strip). Enclosing ancestors and small
 /// contained children (button labels/icons, nested switches inside a row) return `false`.
 fn is_partial_occluder(t: &BoundingBox, o: &CoverElement) -> bool {
-    if !positive(&o.bounds) || encloses(&o.bounds, t) {
+    if !positive(&o.bounds) || encloses(&o.bounds, t) || is_drawn_by_picker(t, o) {
         return false;
     }
     if !encloses(t, &o.bounds) {
@@ -582,6 +637,11 @@ pub(crate) struct KeyboardView {
 }
 
 impl KeyboardView {
+    /// The height `y` is known to belong to the keyboard.
+    pub(crate) fn reaches(&self, y: f64) -> bool {
+        self.top.is_some_and(|top| y >= top)
+    }
+
     pub(crate) fn read(detail: &Value, elements: &[CoverElement]) -> Self {
         let summary = ["keyboardSummary", "keyboard_summary"]
             .iter()

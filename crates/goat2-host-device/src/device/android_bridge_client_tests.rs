@@ -3,7 +3,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
 
 use super::super::android_bridge_protocol::{
     BridgeBounds, BridgeResponse, BridgeText, NotificationReplyResult, NotificationsResult,
-    ObserveResult, ScreenshotResult,
+    ObserveResult, ResolveUrlResult, ScreenshotResult,
 };
 use super::*;
 
@@ -54,7 +54,7 @@ fn every_shared_vector_reads_and_writes_the_same() {
         assert_eq!(&serde_json::to_value(&request).unwrap(), frame);
         ops.insert(frame["op"].as_str().unwrap().to_owned());
     }
-    assert_eq!(ops.len(), 11, "every operation has a vector: {ops:?}");
+    assert_eq!(ops.len(), 12, "every operation has a vector: {ops:?}");
     for entry in v["responses"].as_array().unwrap() {
         let raw = entry["frame"].to_string();
         let Some(BridgeInbound::Response(response)) = BridgeInbound::parse(raw.as_bytes()) else {
@@ -73,6 +73,7 @@ fn every_shared_vector_reads_and_writes_the_same() {
                 serde_json::from_value::<NotificationReplyResult>(result).is_ok()
             }
             "control_state" => serde_json::from_value::<ControlStateResult>(result).is_ok(),
+            "resolve_url" => serde_json::from_value::<ResolveUrlResult>(result).is_ok(),
             _ => false,
         };
         assert!(read, "{op}");

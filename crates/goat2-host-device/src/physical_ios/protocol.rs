@@ -234,8 +234,10 @@ pub fn validate_lan_wifi_host(host: &str) -> Result<String, PhysicalIosError> {
         std::net::IpAddr::V4(v4) => v4.is_private() || v4.is_link_local(),
         std::net::IpAddr::V6(v6) => {
             let seg0 = v6.segments()[0];
+            // The IPv6 block of a tailnet lies inside the unique-local range.
+            let tailnet = v6.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0];
             // fe80::/10 link-local or fc00::/7 unique-local (ULA)
-            (seg0 & 0xffc0) == 0xfe80 || (seg0 & 0xfe00) == 0xfc00
+            !tailnet && ((seg0 & 0xffc0) == 0xfe80 || (seg0 & 0xfe00) == 0xfc00)
         }
     };
     if is_lan {

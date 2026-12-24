@@ -1,7 +1,7 @@
 //! Host settings a person changes from the UI (docs/structure/71 I-2), kept in
 //! `<dataDir>/settings.json` as [HostSettingsFile].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -254,9 +254,31 @@ impl HostSettings {
     }
 }
 
+/// The apps a person adds to, or takes out of, the list of apps agents may not see or use on phones.
+/// Bundle or package identifiers in lowercase. Only a person changes it (`SETTINGS_ACCESS`
+/// `protectedPhoneApps`); it is no part of any settings patch.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PhoneProtectedApps {
+    /// Always protected, also while `blockSensitiveApps` is off.
+    #[serde(default)]
+    pub added: BTreeSet<String>,
+    /// Built-in sensitive apps the person allows while `blockSensitiveApps` is on. Password
+    /// managers, authenticators, wallets and sign-in prompts of the system can not be allowed. A
+    /// device driven by the `agent-iphone` helper keeps the helper's own whole list.
+    #[serde(default)]
+    pub excluded: BTreeSet<String>,
+}
+
+impl PhoneProtectedApps {
+    pub fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.excluded.is_empty()
+    }
+}
+
 /// Policy settings for mobile and physical device automation (`Settings -> Devices`). Every guard
 /// here is opt-in and defaults to `false`, so agent device control works hands-free by default.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceSettings {
     /// Opt-in guard that blocks sensitive banking, wallet, and password apps during device
@@ -266,6 +288,10 @@ pub struct DeviceSettings {
     /// Opt-in privacy curtain on Android `FLAG_SECURE` screens during Phone Use (default `false`).
     #[serde(default)]
     pub phone_secure_screen_curtain: bool,
+    /// The person's own changes to the list of protected apps. Absent while there are none.
+    #[serde(default, skip_serializing_if = "PhoneProtectedApps::is_empty")]
+    #[ts(as = "Option<PhoneProtectedApps>", optional)]
+    pub protected_apps: PhoneProtectedApps,
 }
 
 /// Settings the host applies. Each field has a default, so a file written by an older build reads.

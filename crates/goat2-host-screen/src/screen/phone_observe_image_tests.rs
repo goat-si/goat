@@ -54,7 +54,10 @@ fn phone_observe_image_allows_tier_b_redacted_png_and_blocks_tier_a_curtain() {
     let b64 = make_red_png_base64(200, 400);
     let clear = CurtainSnapshot {
         active: false,
-        epoch: 7,
+        epoch: goat2_phone::CurtainEpoch {
+            device_epoch: 7,
+            ..Default::default()
+        },
     };
 
     let mut ok_reply = base_reply(&b64);
@@ -89,7 +92,10 @@ fn phone_observe_image_allows_tier_b_redacted_png_and_blocks_tier_a_curtain() {
         clear,
         CurtainSnapshot {
             active: true,
-            epoch: 8,
+            epoch: goat2_phone::CurtainEpoch {
+                device_epoch: 8,
+                ..Default::default()
+            },
         },
         512 * 1024,
     )
@@ -185,7 +191,10 @@ fn tier_b_android_premasked_gray_png_requires_trusted_viewport_contract_and_pres
 {
     let clear = CurtainSnapshot {
         active: false,
-        epoch: 3,
+        epoch: goat2_phone::CurtainEpoch {
+            device_epoch: 3,
+            ..Default::default()
+        },
     };
     let b64_premasked = make_android_premasked_png_base64(200, 400, (10, 50, 90, 70));
 
@@ -330,7 +339,10 @@ fn tier_b_android_premasked_gray_png_requires_trusted_viewport_contract_and_pres
 fn attach_observe_coordinate_metadata_surfaces_logical_viewport_and_resized_image_dims() {
     let clear = CurtainSnapshot {
         active: false,
-        epoch: 1,
+        epoch: goat2_phone::CurtainEpoch {
+            device_epoch: 1,
+            ..Default::default()
+        },
     };
 
     // 1. Explicit logical viewport (393x852) + full-res 3x screenshot (1179x2556).
@@ -436,7 +448,10 @@ fn attach_observe_coordinate_metadata_surfaces_logical_viewport_and_resized_imag
 
 const CLEAR: CurtainSnapshot = CurtainSnapshot {
     active: false,
-    epoch: 1,
+    epoch: goat2_phone::CurtainEpoch {
+        device_epoch: 1,
+        global_epoch: 0,
+    },
 };
 
 fn observe_with(

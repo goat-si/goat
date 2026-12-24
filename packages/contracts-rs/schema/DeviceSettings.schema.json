@@ -1,4 +1,31 @@
 {
+  "$defs": {
+    "PhoneProtectedApps": {
+      "additionalProperties": false,
+      "description": "The apps a person adds to, or takes out of, the list of apps agents may not see or use on phones.\nBundle or package identifiers in lowercase. Only a person changes it (`SETTINGS_ACCESS`\n`protectedPhoneApps`); it is no part of any settings patch.",
+      "properties": {
+        "added": {
+          "default": [],
+          "description": "Always protected, also while `blockSensitiveApps` is off.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "excluded": {
+          "default": [],
+          "description": "Built-in sensitive apps the person allows while `blockSensitiveApps` is on. Password\nmanagers, authenticators, wallets and sign-in prompts of the system can not be allowed. A\ndevice driven by the `agent-iphone` helper keeps the helper's own whole list.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "type": "object"
+    }
+  },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "Policy settings for mobile and physical device automation (`Settings -> Devices`). Every guard\nhere is opt-in and defaults to `false`, so agent device control works hands-free by default.",
   "properties": {
@@ -11,6 +38,10 @@
       "default": false,
       "description": "Opt-in privacy curtain on Android `FLAG_SECURE` screens during Phone Use (default `false`).",
       "type": "boolean"
+    },
+    "protectedApps": {
+      "$ref": "#/$defs/PhoneProtectedApps",
+      "description": "The person's own changes to the list of protected apps. Absent while there are none."
     }
   },
   "title": "DeviceSettings",

@@ -462,6 +462,68 @@ class BridgeRpcDispatcherTest {
     }
 
     @Test
+    fun aPauseWhileTheFingerIsDownEndsTheTouchAndSaysThatItMayHaveLanded() = runTest {
+        val calls = listOf(
+            "tap" to arrayOf<Pair<String, Any>>("x" to 5, "y" to 500),
+            "swipe" to arrayOf<Pair<String, Any>>("x1" to 5, "y1" to 900, "x2" to 5, "y2" to 500, "durationMs" to 300),
+        )
+        for ((call, params) in calls) {
+            for (resumed in listOf(false, true)) {
+                val rig = Rig()
+                rig.device.onTouch = {
+                    rig.control.pause(Origin.PERSON)
+                    if (resumed) rig.control.resume(Origin.PERSON)
+                }
+                val answer = rig.call(call, *params)
+                assertEquals("gesture_failed", answer.code)
+                assertFalse("the host must look first", answer.getJSONObject("error").getBoolean("retryable"))
+            }
+        }
+    }
+
+    @Test
+    fun aWebAddressNamesItsAppUnlessThePersonWouldChooseOrTheAppIsProtected() = runTest {
+        val rig = Rig()
+        suspend fun ask(url: String) = rig.call("resolve_url", "url" to url)
+        assertEquals("com.example.notes", ask("https://example.com/a").result.getString("packageName"))
+        rig.device.handler = null
+        assertEquals("app_not_found", ask("https://example.com").code)
+        rig.device.handler = "com.android.settings"
+        val refused = ask("https://example.com")
+        assertEquals("sensitive_app_blocked", refused.code)
+        assertFalse(refused.toString().contains("com.android.settings"))
+        for (url in listOf("intent://x", "javascript:alert(1)", "file:///sdcard/x", "https://a b")) {
+            assertEquals(url, "invalid_params", ask(url).code)
+        }
+        rig.control.pause(Origin.PERSON)
+        assertEquals("paused", ask("https://example.com").code)
+        assertTrue(rig.touches.isEmpty())
+    }
+
+    @Test
+    fun aListenerAndroidDroppedIsToldFromAccessThatIsOff() = runTest {
+        val rig = Rig()
+        rig.hasListener = false
+        val unbound = rig.call("notifications_list")
+        assertEquals("notification_listener_unbound", unbound.code)
+        assertTrue(unbound.getJSONObject("error").getBoolean("retryable"))
+        assertEquals("notification_listener_unbound", rig.call("health").result.getString("notificationDisconnectReason"))
+        rig.notificationsAllowed = false
+        val off = rig.call("notifications_list")
+        assertEquals("notification_access_unavailable", off.code)
+        assertFalse(off.getJSONObject("error").getBoolean("retryable"))
+        assertEquals("notification_access_off", rig.call("health").result.getString("notificationDisconnectReason"))
+    }
+
+    @Test
+    fun healthSaysWhyScreenControlIsAway() = runTest {
+        val rig = Rig()
+        assertFalse(rig.call("health").result.has("accessibilityDisconnectReason"))
+        rig.hasDevice = false
+        assertEquals("service_unbound", rig.call("health").result.getString("accessibilityDisconnectReason"))
+    }
+
+    @Test
     fun swipesKeepTheirPointsOnTheScreen() = runTest {
         val rig = Rig()
         assertTrue(rig.call("swipe", "x1" to 0, "y1" to 0, "x2" to SCREEN.width - 1, "y2" to SCREEN.height - 1, "durationMs" to 300).getBoolean("ok"))
