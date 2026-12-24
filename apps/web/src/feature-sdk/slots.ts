@@ -29,6 +29,7 @@ export interface ThreadSidePanelSlotProps {
   /** A task row's context menu; a list without it offers none. */
   readonly onTaskMenu?: TaskRowMenu | undefined;
   readonly onEdit: () => void;
+  readonly onRenameChat?: (() => void) | undefined;
   readonly onOpenMemory: () => void;
   readonly onOpenMachines: () => void;
   readonly onOpenRoutines: () => void;

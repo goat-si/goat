@@ -51,8 +51,6 @@ import { taskListState } from "../../bot-home/taskListState.ts";
 import "../../bot-home/botHome.css";
 import { HintTooltip } from "../../HintTooltip.tsx";
 import { useStableCallback } from "../../hooks/useStableCallback.ts";
-import { useHostStatusFlag } from "../../host/hostStatusFlag.ts";
-import { renameShownBotChat } from "../../bot-home/botChatTabs.ts";
 
 const TAB_ORDER: readonly InspectorTab[] = ["activity", "library", "settings"];
 
@@ -66,6 +64,8 @@ export interface BotInspectorProps {
   /** A task row's context menu (#5893: Open, Archive, Delete), from the shell. */
   readonly onTaskMenu?: TaskRowMenu | undefined;
   readonly onEdit: () => void;
+  /** Edits the name of the chat on screen, in its tab; none for a bot whose host keeps no chat tabs. */
+  readonly onRenameChat?: (() => void) | undefined;
   readonly onOpenMemory: () => void;
   readonly onOpenMachines: () => void;
   readonly onOpenRoutines: () => void;
@@ -148,6 +148,7 @@ export function BotInspector({
   onOpenTask,
   onTaskMenu,
   onEdit,
+  onRenameChat,
   onOpenMemory,
   onOpenMachines,
   onOpenRoutines,
@@ -210,8 +211,6 @@ export function BotInspector({
   // goat2_p7_host_events S5: the work ledger's rows name queued, stalled and usage-limited work and deliverables; only
   // from a host that keeps the ledger (host_status.botWorkLedger, GOAT2_BOT_WATCHDOG).
   const ledgerSupport = useHostCapability(client, "botWorkLedger");
-  // The same rule as the chat's tab bar (useBotChatSelection), which carries out the rename.
-  const canRenameChat = useHostStatusFlag(client, (c) => c.botChatTabs()) === true && (!bot.card?.machine || bot.expectedPoolOwner !== undefined);
   const recoveryEnabled = useSyncExternalStore(
     (notify) => client.watchHostStatus(notify),
     () => client.softDeleteReceipts() === true,
@@ -571,8 +570,8 @@ export function BotInspector({
                     <span className="bh-row-chevron" aria-hidden="true"><ChevronRightIcon size={13} /></span>
                   </button>
                   {/* A lone chat draws no tab to double-click, so its name is edited from here too. */}
-                  {canRenameChat ? (
-                    <button type="button" className="bh-group-row" data-divider="true" data-settings-row="rename-chat" onClick={renameShownBotChat}>
+                  {onRenameChat ? (
+                    <button type="button" className="bh-group-row" data-divider="true" data-settings-row="rename-chat" onClick={onRenameChat}>
                       <span className="bh-settings-icon"><EditChromeIcon size={14} /></span>
                       <span className="bh-settings-row-label">{webT("app.botChatTabs.rename")}</span>
                     </button>

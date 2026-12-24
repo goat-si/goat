@@ -11,7 +11,7 @@ import { shortcutLabelForCommand } from "../keybindings.ts";
 import { useResolvedKeybindings } from "../keybindingsStore.ts";
 import { poolMainReaderFor } from "./poolMainBot.ts";
 import { BotChatTabBar } from "./BotChatTabBar.tsx";
-import { botChatTabRows, chatAfterClose, hasClosedBotChat, rememberBotChat, useActiveBotChat } from "./botChatTabs.ts";
+import { botChatTabRows, chatAfterClose, hasClosedBotChat, rememberBotChat, renameShownBotChat, useActiveBotChat } from "./botChatTabs.ts";
 
 type Action =
   | { readonly op: "open" }
@@ -126,5 +126,5 @@ export function useBotChatSelection(selected: BotRowData | null, localBots: Read
   const tabs = show && profile && active
     ? <BotChatTabs key={JSON.stringify([profile.botId, selected?.poolKey])} bot={profile} split={split} target={target} activeThreadId={pending ? active : bot?.threadId ?? profile.sessionThreadId} />
     : null;
-  return { bot, tabs, pending };
+  return { bot, tabs, pending, renameChat: tabs ? renameShownBotChat : undefined };
 }
