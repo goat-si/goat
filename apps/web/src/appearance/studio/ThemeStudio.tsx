@@ -585,7 +585,8 @@ function ImageTab({ theme, webT, onChange }: TabProps) {
             value={Math.round(opacity * 100)}
             onChange={(event) => onChange({ ...theme, backgroundImage: { ...image, opacity: event.currentTarget.valueAsNumber / 100 } })}
             className="settings-slider min-w-0 flex-1"
-            style={{ ["--settings-slider-progress" as string]: `${Math.round(opacity * 100)}%` }}
+            // The fill ends under the thumb, which travels from 5 to 100 and stops half its 1rem before each end.
+            style={{ ["--settings-slider-progress" as string]: `calc((100% - 1rem) * ${(Math.round(opacity * 100) - 5) / 95})` }}
           />
           <output className="w-10 text-end text-xs tabular-nums">{Math.round(opacity * 100)}%</output>
         </label>
