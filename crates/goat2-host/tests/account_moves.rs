@@ -982,3 +982,93 @@ async fn a_bot_goes_on_with_another_account_at_its_limit() {
     t.runs_on(&bot, "codex-2").await;
     assert!(t.last_prompt(&bot).contains("plan the week"));
 }
+
+/// The queued message waits for the move, so it does not start on the account that is used up.
+#[tokio::test]
+async fn a_message_queued_at_the_limit_runs_after_the_move_and_the_launcher_hears_the_end() {
+    let t = setup().await;
+    let launcher = t.thread("launcher", "codex-2").await;
+    let id = t.launch(&launcher, "codex").await;
+    t.send(&id, "and then this").await;
+    t.hit_limit(&id, None).await;
+    t.runs_on(&id, "codex-2").await;
+    let started = t
+        .log(&id)
+        .into_iter()
+        .filter(|e| matches!(e, LogEvent::RunStarted(_)));
+    assert_eq!(started.count(), 2, "nothing ran in between");
+    assert!(!t.host.providers_service().is_failing_over(&id));
+    while let Some(turn) = t.fake.active_turn(&id) {
+        assert!(t.fake.finish_turn(&id, "all done"));
+        eventually("the turn is over", || {
+            t.fake.active_turn(&id).as_ref() != Some(&turn)
+        })
+        .await;
+        settle().await;
+    }
+    eventually("the launcher hears the end", || {
+        t.wakes(&launcher)
+            .iter()
+            .any(|wake| wake.contains("all done"))
+    })
+    .await;
+    assert!(
+        t.wakes(&launcher)
+            .iter()
+            .all(|wake| !wake.contains("limit"))
+    );
+    let sent = t.fake.calls().into_iter().any(|call| {
+        matches!(call, FakeCall::Turn { texts, .. } if texts.iter().any(|x| x.contains("and then this")))
+    });
+    assert!(sent, "the queued message ran too");
+}
+
+/// With no other account the queued message does not wait for ever.
+#[tokio::test]
+async fn a_queued_message_goes_on_when_no_account_takes_over() {
+    let t = setup().await;
+    t.settings("automaticAccountSwitching", json!(false)).await;
+    let id = t.thread("mine", "codex").await;
+    t.send(&id, "and then this").await;
+    t.hit_limit(&id, None).await;
+    eventually("the message runs", || {
+        t.fake.active_turn(&id).is_some() && t.last_prompt(&id).contains("and then this")
+    })
+    .await;
+    assert_eq!(t.account(&id), "codex");
+}
+
+/// A question to the person that opens with the limit is what the thread waits for, so nobody takes it over.
+#[tokio::test]
+async fn a_limit_behind_another_question_is_told_at_once() {
+    let t = setup().await;
+    let parent = t.thread("parent", "codex-2").await;
+    let child = t.child(&parent, "codex").await;
+    let steer = json!({"type": "send_input", "reqId": "r", "clientRequestId": "steer", "threadId": child,
+        "text": "also this", "mode": "steer"});
+    t.host
+        .command(serde_json::from_value(steer).unwrap())
+        .await
+        .unwrap();
+    eventually("the engine has the steer", || {
+        !t.host
+            .store()
+            .fold(&child)
+            .unwrap()
+            .steered_inputs
+            .is_empty()
+    })
+    .await;
+    t.hit_limit(&child, None).await;
+    eventually("the parent hears that it stopped", || {
+        t.reported(&parent) == 1
+    })
+    .await;
+    let open = t.host.store().fold(&child).unwrap().open_requests;
+    assert!(
+        open.iter().any(|r| r.kind == RequestKind::Resend),
+        "{open:?}"
+    );
+    assert!(!t.host.providers_service().is_failing_over(&child));
+    assert_eq!(t.account(&child), "codex");
+}

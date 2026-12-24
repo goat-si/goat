@@ -24,7 +24,9 @@ use crate::api::{CardUpdate, WsHost};
 use crate::core::actor::Msg;
 use crate::core::commands::{ask, provider_switch};
 use crate::core::{Host, WeakHost};
-use crate::providers::account_moves::{AccountMove, default_account, has_work, stopped_at_limit};
+use crate::providers::account_moves::{
+    AccountMove, default_account, has_work, stopped_at_limit, waits_at_limit,
+};
 
 /// Threads moved at the same time. Each one stops an engine session and starts another.
 const AT_ONCE: usize = 4;
@@ -219,7 +221,7 @@ impl Runner {
 
     fn card_changed(&mut self, card: &ThreadCard) {
         if !self.goals.contains_key(&card.id) {
-            if !stopped_at_limit(card) || !has_work(card) {
+            if !waits_at_limit(card) {
                 return;
             }
             self.goals.insert(card.id.clone(), Goal::Failover);
@@ -406,7 +408,7 @@ async fn move_thread(host: &Host, thread: &ThreadId, goal: &Goal) -> Outcome {
         }
         let mut outcome = move_stopped(host, thread, &now, to).await;
         // This account cannot take it, so another one may.
-        outcome.wait &= selection_on(host, &now, to).is_some();
+        outcome.wait = outcome.wait && selection_on(host, &now, to).is_some();
         return outcome;
     }
     move_running(host, thread, &now, to).await

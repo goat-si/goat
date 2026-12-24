@@ -3,6 +3,7 @@
 //! decided here in one step, so no turn starts on the old account in between.
 
 use goat2_contracts::account_move::{REASON, continue_input_id};
+use goat2_host_engines::providers::account_moves::waits_at_limit;
 use goat2_host_ports::core::account_move::{continue_text, open_objective};
 
 use super::*;
@@ -59,12 +60,7 @@ impl Actor {
             Phase::Idle if fold.open_requests.is_empty() || self.held => {
                 return stays("The thread has no work to go on with.");
             }
-            Phase::Idle => {
-                self.move_limited(selection, text, goal.is_some()).await?;
-                // Its messages are in the queue now, which says by itself that it goes on.
-                self.host.inner.providers.end_failover(&self.id);
-                return Ok(());
-            }
+            Phase::Idle => self.move_limited(selection, text, goal.is_some()).await?,
             // Its messages are still queued and start on the new account.
             Phase::WaitingPermit | Phase::Starting(_) => {
                 let only = self.start_only.clone();
@@ -73,8 +69,15 @@ impl Actor {
                 self.write_switch(selection, None, None).await?;
             }
         }
-        self.maybe_start();
+        // Its messages are in the queue now, which says by itself that it goes on.
+        self.failover_ended();
         Ok(())
+    }
+
+    /// The thread moved or stays: its queue, which waited for that, goes on.
+    pub(super) fn failover_ended(&mut self) {
+        self.host.inner.providers.end_failover(&self.id);
+        self.maybe_start();
     }
 
     /// The turn stops and its work continues first in the queue. The message is stored before the turn stops.
@@ -172,6 +175,17 @@ impl Actor {
         !reported && (reason == Some(REASON) || (limited && !self.held && next().is_some()))
     }
 
+    /// The runner reads the stored card. When that asks a person something else first, nobody takes the thread over.
+    pub(super) fn taken_over(&self) -> bool {
+        let providers = &self.host.inner.providers;
+        let seen = (self.host.inner.store.card(&self.id)).is_some_and(|card| waits_at_limit(&card));
+        if providers.is_failing_over(&self.id) && !seen {
+            providers.end_failover(&self.id);
+            return false;
+        }
+        true
+    }
+
     pub(super) fn keep_untold(
         &mut self,
         run_id: RunId,
@@ -188,7 +202,7 @@ impl Actor {
     /// Runs after every message of the actor. The thread does not go on after all (its next message was cancelled, it
     /// was stopped, signed out or deleted, or no account took over), so its last run end is told now.
     pub(super) async fn tell_untold(&mut self) {
-        if self.is_fenced() {
+        if self.is_fenced() || self.deleted {
             self.host.inner.providers.end_failover(&self.id);
         }
         if self.untold_end.is_none() || matches!(self.phase, Phase::Running(_)) {

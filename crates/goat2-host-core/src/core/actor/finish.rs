@@ -647,6 +647,7 @@ impl Actor {
             }
         }
         crate::bot::guards::schedule_finished(&self.host, &run.run_id);
+        let goes_on = goes_on && self.taken_over();
         if run.no_cascade || goes_on {
             // Interrupted on its own: the waits on its children end with it, the children run on.
             self.host.drop_waiters_of(&run.run_id);

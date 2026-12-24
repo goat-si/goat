@@ -763,7 +763,7 @@ impl Actor {
                 Msg::MoveAccount(selection, reply) => {
                     let _ = reply.send(self.move_account(selection).await);
                 }
-                Msg::TellUntold => self.host.inner.providers.end_failover(&self.id),
+                Msg::TellUntold => self.failover_ended(),
                 Msg::ReconcileBotProvider {
                     bot_id,
                     selection,

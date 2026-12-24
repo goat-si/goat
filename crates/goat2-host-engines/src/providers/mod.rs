@@ -524,7 +524,7 @@ pub struct Providers {
     /// Moves threads to another account ([account_moves]).
     account_moves: OnceLock<tokio::sync::mpsc::UnboundedSender<account_moves::AccountMove>>,
     /// Threads that stopped at a limit and are about to go on with another account.
-    failing_over: Mutex<std::collections::HashSet<goat2_contracts::ThreadId>>,
+    failing_over: Mutex<std::collections::HashMap<goat2_contracts::ThreadId, std::time::Instant>>,
     /// Host-side Codex hooks cache, single-flight table, and per-home write locks.
     codex_hooks: Arc<codex_hooks::CodexHooksState>,
     /// Background catalog auto-refresh loop state and shutdown signal.

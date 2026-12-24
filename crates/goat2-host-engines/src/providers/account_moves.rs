@@ -1,7 +1,8 @@
 //! Threads that follow a driver's default account, and where a thread stopped at a limit can go on
 //! (goat-si/goat#7245). This decides; goat2-host-control-runtime moves the threads.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::time::{Duration, Instant};
 
 use goat2_contracts::{
     HostSettings, InputId, RequestKind, RequestOpened, RunId, RunOutcome,
@@ -16,7 +17,11 @@ use super::account_select::same_provider;
 use super::*;
 
 /// How often a waiter looks whether a failover is decided.
-const DECIDED_CHECK: std::time::Duration = std::time::Duration::from_millis(20);
+const DECIDED_CHECK: Duration = Duration::from_millis(20);
+/// How often it looks while the turn that reached the limit still runs: its provider may retry for minutes.
+const RUNNING_CHECK: Duration = Duration::from_millis(500);
+/// The runner decides within one try. A mark this old is a leftover, and nobody waits for it.
+const DECIDED_WITHIN: Duration = Duration::from_secs(120);
 
 /// Threads to move to one account, handed to the runner that moves them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +67,11 @@ pub fn has_work(card: &ThreadCard) -> bool {
             || (stopped_at_limit(card) && card.settled_at.is_none()))
 }
 
+/// Whether automatic failover may take the thread: stopped at a limit, with work to go on with.
+pub fn waits_at_limit(card: &ThreadCard) -> bool {
+    stopped_at_limit(card) && has_work(card)
+}
+
 impl Providers {
     /// The runner that moves threads. Without one no thread moves and no edit counts any.
     pub fn set_account_moves(&self, moves: tokio::sync::mpsc::UnboundedSender<AccountMove>) {
@@ -82,7 +92,7 @@ impl Providers {
         }
     }
 
-    fn failing_over(&self) -> std::sync::MutexGuard<'_, std::collections::HashSet<ThreadId>> {
+    fn failing_over(&self) -> std::sync::MutexGuard<'_, HashMap<ThreadId, Instant>> {
         self.failing_over
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -113,7 +123,7 @@ impl Providers {
     pub fn expect_failover(&self, card: &ThreadCard) -> bool {
         let ready = self.can_fail_over(card);
         if ready {
-            self.failing_over().insert(card.id.clone());
+            self.failing_over().insert(card.id.clone(), Instant::now());
         }
         ready
     }
@@ -166,6 +176,8 @@ impl Providers {
             return false;
         }
         loop {
+            // Read before the log: a move that ends in between has closed the request by then.
+            let deciding = self.is_failing_over(thread);
             let Some((card, fold)) = store.card_and_fold(thread) else {
                 return true;
             };
@@ -176,17 +188,22 @@ impl Providers {
             {
                 return true;
             }
-            let undecided = self.is_failing_over(thread)
-                || (fold.active_run_id.is_some() && self.can_fail_over(&card));
-            if !undecided {
+            let runs = fold.active_run_id.is_some();
+            if !(deciding || runs && self.can_fail_over(&card)) {
                 return false;
             }
-            tokio::time::sleep(DECIDED_CHECK).await;
+            let check = if deciding {
+                DECIDED_CHECK
+            } else {
+                RUNNING_CHECK
+            };
+            tokio::time::sleep(check).await;
         }
     }
 
     pub fn is_failing_over(&self, thread: &ThreadId) -> bool {
-        self.failing_over().contains(thread)
+        let since = self.failing_over().get(thread).copied();
+        since.is_some_and(|since| since.elapsed() < DECIDED_WITHIN)
     }
 
     /// The thread moved, or it stays stopped after all.

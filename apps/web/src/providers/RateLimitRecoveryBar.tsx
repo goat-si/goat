@@ -89,28 +89,29 @@ export function ThreadRateLimitRecovery({ label, detail, selection, entries, thr
   const moveTo = (instanceId: string) => { if (!selection || !onChange) return; setWaitingFor(key); (running ? onDefer : onChange)({ ...selection, instanceId }); };
   const nextName = next ? titleParts(next).account ?? t("providers.detail.accountN", { count: accounts.indexOf(next) + 1 }) : "";
   // This machine's threads only: the list says little about what another machine's threads wait for.
-  const stopped = client && edit && next && selection && machine === null ? stoppedOn(client.getSnapshot().state?.cards, selection.instanceId) : [];
-  const move = async (threadIds: string[]) => {
-    if (!edit || !next) return;
+  const stopped = client && edit && selection && machine === null ? stoppedOn(client.getSnapshot().state?.cards, selection.instanceId) : [];
+  const move = async (to: ServerProviderEntry, threadIds: string[]) => {
+    if (!edit) return;
     setWaitingFor(key);
-    const why = await edit(next.driver, [{ kind: "move_threads", instanceId: next.instanceId, threadIds }]);
+    const why = await edit(to.driver, [{ kind: "move_threads", instanceId: to.instanceId, threadIds }]);
     if (why === null) return;
     setRefused(why);
     setWaitingFor(null);
   };
+  // The host sends the stopped messages again there. A plain model change would leave the thread idle.
+  const goOnWith = (to: ServerProviderEntry) => { if (edit && threadId !== null && stopped.includes(threadId)) void move(to, [threadId]); else moveTo(to.instanceId); };
   return (
     <RateLimitRecoveryBar
       label={label}
       detail={refused ?? detail}
-      all={next && stopped.length > 1 ? { name: nextName, count: stopped.length, onUse: () => void move(stopped) } : null}
+      all={next && stopped.length > 1 ? { name: nextName, count: stopped.length, onUse: () => void move(next, stopped) } : null}
       nextAccount={accounts.length < 2 || !onChange ? null : next && selection
         ? {
             name: nextName,
-            // The host sends the stopped messages again there. A plain model change would leave the thread idle.
-            onUse: () => { if (threadId !== null && stopped.includes(threadId)) void move([threadId]); else moveTo(next.instanceId); },
+            onUse: () => goOnWith(next),
           }
         : "none"}
-      paid={paid ? { kind: "paid-api", onUse: () => moveTo(paid.instanceId) } : null}
+      paid={paid ? { kind: "paid-api", onUse: () => goOnWith(paid) } : null}
       onOtherProvider={onChange ? onOtherProvider : null}
       onWait={() => setWaitingFor(key)}
     />
