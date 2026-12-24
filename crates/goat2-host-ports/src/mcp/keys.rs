@@ -748,8 +748,7 @@ fn private_dir(dir: &Path) -> std::io::Result<()> {
 /// purpose (quit GOAT, move mcp-keys, any mcp-keys.untrusted-* and mcp-keys.refused out of the
 /// data folder, start again; its saved outcomes are not carried over). Every refusal caused by
 /// the store's ACL or identity checks is recorded in mcp-keys.refused (or reported as
-/// unrecorded), which keeps it refused even if its permissions read as exact again (only a
-/// refusal proven to be an older build's mistake, of a store unchanged since, is lifted); later
+/// unrecorded), which keeps it refused even if its permissions read as exact again; later
 /// open/init failures on a verified owner-only store (SQLite open, WAL/schema init, pin
 /// re-check, prune) and the data-folder pin / marker lookup itself are transient, are not
 /// recorded, and are retried on the next start: the marker exists for handles kept while the

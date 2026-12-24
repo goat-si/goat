@@ -255,11 +255,17 @@ async fn a_restored_board_ends_the_wait_that_ran_out_meanwhile() {
     park(&host, &owner, &owner, 1_500).await;
     let receipt = host.delete_thread_with_receipt(&owner).await.unwrap();
     assert!(!folder(dir.path(), &owner).exists());
+    let board = BoardId::for_owner(&owner);
+    assert!(!host.board().active_stall_boards().contains(&board));
     // discipline-allow: test-fixed-sleep the wait's own deadline has to pass while there is no board
     tokio::time::sleep(Duration::from_millis(2_500)).await;
     host.restore_deleted_thread(&receipt.receipt_id)
         .await
         .unwrap();
+    assert!(
+        host.board().active_stall_boards().contains(&board),
+        "the restored board is not watched for stalls"
+    );
     eventually("the wait timed out", || {
         (board_wakes(&host, &owner).iter()).any(|wake| wake.text.contains("timed out"))
     })
@@ -286,8 +292,12 @@ async fn a_dormant_board_is_not_kept_open_after_a_restart() {
     }
     let host = open(dir.path(), 2, true).await;
     let kept = [BoardId::for_owner(&waited_on)];
+    // For a while without a break: the start opens the boards one by one before it closes any.
+    let steady = std::cell::Cell::new(0);
     eventually("only the board with a wait stays open", || {
-        host.board().store().open_boards() == kept
+        let settled = host.board().store().open_boards() == kept;
+        steady.set(if settled { steady.get() + 1 } else { 0 });
+        steady.get() == 50
     })
     .await;
     assert_deletes(&host, dir.path(), &dormant).await;

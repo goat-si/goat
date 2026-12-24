@@ -767,41 +767,24 @@ fn a_file_of_an_elevated_process_that_names_only_this_user_is_owner_only() {
     }
 }
 
-/// The change number rises with every change of the object, a repaired permission included, and a
-/// folder shows in its times that something in it was removed.
+/// A file made in the private folder without any descriptor of its own, as SQLite makes its side
+/// files, passes whoever the process's default owner is (this user, or Administrators when it runs
+/// elevated) and can be made exact, owner included.
 #[test]
-fn a_change_shows_in_the_change_number_or_the_times() {
+fn a_file_made_with_the_default_owner_in_a_private_folder_is_taken_over() {
     let root = tempfile::tempdir().unwrap();
-    let dir = root.path().join("dir");
+    let dir = root.path().join("private");
     drop(Pinned::create(&dir, Kind::Dir).unwrap());
-    let (file, other) = (dir.join("file"), dir.join("other"));
-    drop(Pinned::create(&other, Kind::File).unwrap());
-    drop(Pinned::create(&file, Kind::File).unwrap());
-    let pin = |path: &Path, kind| Pinned::open_readonly(path, kind).unwrap();
-    let number = |path: &Path, kind| pin(path, kind).change_number().unwrap();
-    let Some(made) = number(&file, Kind::File) else {
-        eprintln!("NOT RUN: this volume keeps no change journal");
-        return;
-    };
-    let (created, changed) = pin(&file, Kind::File).times().unwrap();
-    assert_eq!(
-        created, changed,
-        "a new file is unchanged since it was made"
+    let file = dir.join("side");
+    std::fs::write(&file, b"x").unwrap();
+    let pinned = Pinned::open(&file, Kind::File).unwrap();
+    let line = pinned.describe_acl().unwrap();
+    assert!(
+        pinned.is_owner_only_file_of_user_or_admins().unwrap(),
+        "{line}"
     );
-    assert_eq!(
-        number(&file, Kind::File),
-        Some(made),
-        "reading is no change"
-    );
-    icacls(&file, &["/grant", "*S-1-1-0:R"]);
-    let exposed = number(&file, Kind::File).unwrap();
-    assert!(exposed > made);
-    icacls(&file, &["/remove:g", "*S-1-1-0"]);
-    assert!(number(&file, Kind::File).unwrap() > exposed);
-    assert!(number(&other, Kind::File).unwrap() < made, "not changed");
-    let before = pin(&dir, Kind::Dir).times().unwrap().1;
-    std::fs::remove_file(&other).unwrap();
-    assert!(pin(&dir, Kind::Dir).times().unwrap().1 > before);
+    pinned.make_exact().unwrap();
+    assert_eq!(pinned.verdict().unwrap(), Verdict::Exact, "was {line}");
 }
 
 /// A file another program holds is told apart from a path that holds something else.

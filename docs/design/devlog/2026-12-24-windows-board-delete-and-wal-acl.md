@@ -61,12 +61,14 @@ Every Windows permission check in the repository:
    holds one from before its snapshot copy, so the copy has the board's final state. Guards are counted.
 3. After the delete, threads parked in `board.wait` on that board get one wake that says the board is gone, tried until each
    takes it. The stall monitor forgets the board, a deadline check that finds no board stops, and a late `create_board`
-   does not bring the thread's folder back. A restore checks the restored board's waits as a start does.
+   does not bring the thread's folder back. A restore checks the restored board's waits as a start does, and the stall
+   monitor watches the board again.
 4. `FileBoardStore::close_idle(board)` closes a board that no call uses and nobody waits on. The host calls it at the end of
    start-up for boards the stall monitor does not watch, and once when a watched board goes dormant. A board whose
    snapshot cannot be written stays open.
 5. The store's folder rename uses `rename_durable`, which retries short locks (a scanner, a read that is ending).
-6. The background-process supervisor ends output tasks that do not finish in time, which closes the log.
+6. On Windows the background-process supervisor ends output tasks that do not finish in time, which closes the log.
+   Elsewhere it leaves them running as before: a process that left the group may still write to its pipe.
 7. A file of the thread that is being downloaded over HTTP (asset route, media library) is held in
    `goat2_host_kit::streamed_file`. On Windows a delete ends those downloads first. A paused video would hold the folder
    for as long as it is paused.
@@ -82,17 +84,11 @@ Every Windows permission check in the repository:
    the form GOAT makes (`private_fs::is_private_as_made`) into a new private file, as they did for wider files. Appending
    in place would show new lines to a handle another account opened while the file was wider. The vault needs no change:
    opening it makes its whole folder exact.
-10. A recorded refusal is lifted only when it is proven false. All of these must hold:
-    - the marker is exact and unchanged since it was made,
-    - the folder is exact, and the database and every side file pass today's checks,
-    - one of those files has a shape older builds refused, which explains the marker,
-    - the NTFS change number (USN) of the folder and every file is below the marker's, and none of their change times is
-      later than the marker. What is checked now is then what was refused.
-
-    The file system raises that number on every write and every permission, attribute and timestamp change, and no program
-    can set it. A folder's number does not move when a file in it is removed, but its change time does. A store that was
-    exposed and repaired later has changed, so it stays refused, as decided on 2026-12-05. So does a store on a volume
-    without change numbers.
+10. A recorded refusal (`mcp-keys.refused`) is never lifted automatically, as decided on 2026-12-05. A store an older
+    build refused stays refused after the update until a person resets it in Settings. The first version of this change
+    lifted a refusal when NTFS change numbers and times showed the files unchanged since the marker. The final review
+    disproved that with a probe: while another handle keeps a file open, a repeated kind of change leaves the number as it
+    was, and a handle with `FILE_WRITE_ATTRIBUTES` can set the change time back.
 
 ### Plan audit
 

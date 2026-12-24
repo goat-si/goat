@@ -742,8 +742,10 @@ impl Host {
         tokio::task::spawn_blocking(move || {
             let card =
                 host.restore_deleted_thread_blocking(&receipt_id, bot_id.as_ref(), max_bot_tabs)?;
-            // Its board came back with it: check what it owes and when its waits end, as a start does.
+            // Its board came back with it: watch it for stalls, and check what it owes and when its
+            // waits end, as a start does.
             let board = goat2_contracts::BoardId::for_owner(&card.id);
+            host.board().watch_restored(&board, now_ms().max(0) as u64);
             host.board().effects().schedule_check(&board, 0, true);
             Ok(card)
         })

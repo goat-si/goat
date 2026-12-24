@@ -324,6 +324,16 @@ impl HostBoardRuntime {
         closed.deleted()
     }
 
+    /// A board that came back with its restored thread is watched for stalls again.
+    pub fn watch_restored(&self, board: &BoardId, now_ms: u64) {
+        if let Ok(Some(summary)) = self.store().summary(board)
+            && !summary.tombstoned
+            && summary.high_water > 0
+        {
+            self.note_board_post(board, summary.high_water, now_ms);
+        }
+    }
+
     /// Closes the files of every open board that the stall monitor does not watch and nobody waits
     /// on (the host's start opens them all, to find what they owe). Each opens again on use.
     pub async fn close_idle_boards(&self) -> BoardServiceResult<()> {

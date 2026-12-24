@@ -132,10 +132,10 @@ impl FileBoardStore {
     /// The open handle of a board, loading it on first use. None when the board was never created.
     fn handle(&self, board: &BoardId) -> BoardResult<Option<Shared>> {
         let mut boards = self.boards.lock().map_err(poisoned)?;
+        boards.refuse_closed(board)?;
         if let Some(handle) = boards.open.get(board) {
             return Ok(Some(Arc::clone(handle)));
         }
-        boards.refuse_closed(board)?;
         let layout = BoardLayout::for_board(&self.root, board)?;
         if !layout.journal.is_file() {
             return Ok(None);

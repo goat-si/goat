@@ -1,6 +1,8 @@
 //! A background process's log is closed when the process is reported as ended, so its thread can be
 //! deleted on Windows (#7234).
 
+#![cfg(windows)]
+
 use std::sync::Arc;
 
 use super::supervisor::end_output;
@@ -19,7 +21,6 @@ async fn an_output_task_that_never_ends_is_ended_with_its_log_closed() {
 }
 
 /// Ending a thread's running process, as a delete does, leaves nothing open in the thread's folder.
-#[cfg(windows)]
 #[tokio::test]
 async fn the_folder_of_a_thread_can_be_moved_once_its_process_was_ended() {
     use super::{BgProcessManager, BgProcessStartParams, BgProcessWakeSink, WakeFuture};

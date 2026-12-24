@@ -24,8 +24,10 @@ fn exists(path: &Path) -> std::io::Result<bool> {
 
 /// The refusal marker in the data folder (decision (b) + refusal marker, coordinator
 /// 2026-12-05): written owner-only on the first refusal of an existing store; while it
-/// exists the store is refused even if its permissions read as exact again. The one exception is a
-/// refusal that is proven false ([refusal_was_false]).
+/// exists the store is refused even if its permissions read as exact again, also when this build
+/// would accept what an older one refused: nothing on disk proves that no other account opened the
+/// store before. (NTFS change numbers do not: while another handle keeps a file open, a change of a
+/// kind already recorded leaves the number as it was, and that handle can set the times back.)
 const MARKER: &str = "mcp-keys.refused";
 
 /// Why the store is refused, with the one thing the person can do: reset it on purpose
@@ -75,10 +77,9 @@ pub(super) fn private_store(data_dir: &Path) -> std::io::Result<Pins> {
     let dir = data_dir.join(DIR);
     // A recorded refusal holds before anything in mcp-keys is opened, whatever the store's
     // permissions read now, and also with no mcp-keys folder (it may have been moved while
-    // the marker stayed): only the full reset clears it, or the proof that nobody else could ever
-    // reach the store that was refused.
+    // the marker stayed): only the full reset clears it.
     let marker = data_dir.join(MARKER);
-    if exists(&marker)? && !lift_false_refusal(&marker, &dir) {
+    if exists(&marker)? {
         let missing = if exists(&dir)? {
             ""
         } else {
@@ -120,73 +121,6 @@ pub(super) fn private_store(data_dir: &Path) -> std::io::Result<Pins> {
         Ok(Err(why)) => Err(refused(why, "")),
         Err(err) => Err(err),
     }
-}
-
-/// Removes the marker of a refusal that is proven false; false when the refusal holds.
-fn lift_false_refusal(marker: &Path, dir: &Path) -> bool {
-    match refusal_was_false(marker, dir) {
-        Ok(true) => {}
-        Ok(false) => return false,
-        Err(err) => {
-            tracing::warn!(%err, "a recorded refusal of the key store could not be checked again");
-            return false;
-        }
-    }
-    // Before anything in the store changes: once a file is made exact the proof is gone.
-    if let Err(err) = std::fs::remove_file(marker) {
-        tracing::warn!(%err, "a false refusal of the key store could not be removed");
-        return false;
-    }
-    tracing::info!("the key store was refused by mistake and is used again: it was always private");
-    true
-}
-
-/// Whether the recorded refusal was a mistake of an older build (#7004), which refused side files
-/// that only this user could reach. True only when all of this holds:
-/// - the store passes today's checks, and one of its files has a shape older builds refused, so
-///   the marker is explained;
-/// - nothing in the store changed since the marker was written, so what is checked now is what was
-///   refused then. A store that others could reach and whose permissions were repaired later did
-///   change: handles opened while it was open to them may survive, so it stays refused. The proof
-///   is the volume's change numbers, which nobody can set back ([Pinned::change_number]), and the
-///   change times, which also show a file removed from the folder. Those times move in ticks of a
-///   few milliseconds, so a change in the marker's own tick counts as a later one;
-/// - the marker itself is private and unchanged since it was made.
-fn refusal_was_false(marker: &Path, dir: &Path) -> std::io::Result<bool> {
-    let marker = Pinned::open_readonly(marker, Kind::File)?;
-    let (refused_at, marker_changed) = marker.times()?;
-    let Some(refused_number) = marker.change_number()? else {
-        return Ok(false);
-    };
-    if marker.verdict()? != Verdict::Exact || marker_changed != refused_at {
-        return Ok(false);
-    }
-    let unchanged = |pinned: &Pinned| -> std::io::Result<bool> {
-        let number = pinned.change_number()?;
-        Ok(number.is_some_and(|number| number < refused_number) && pinned.times()?.1 < refused_at)
-    };
-    // Every pin is held until the end, so no file is swapped for one that was looked at before.
-    let folder = Pinned::open_readonly(dir, Kind::Dir)?;
-    if folder.verdict()? != Verdict::Exact || !unchanged(&folder)? {
-        return Ok(false);
-    }
-    let path = dir.join(FILE);
-    let mut files = vec![Pinned::open_readonly(&path, Kind::File)?];
-    for suffix in SIDE_FILES {
-        match Pinned::open_readonly(&side(&path, suffix), Kind::File) {
-            Ok(pinned) => files.push(pinned),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => return Err(err),
-        }
-    }
-    let mut explained = false;
-    for (index, pinned) in files.iter().enumerate() {
-        if !is_private(pinned, index > 0)? || !unchanged(pinned)? {
-            return Ok(false);
-        }
-        explained |= pinned.verdict()? == Verdict::Other;
-    }
-    Ok(explained)
 }
 
 /// Open and check the store folder, its database and its side files, then make the files exact
