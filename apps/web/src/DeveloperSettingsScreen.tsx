@@ -30,7 +30,7 @@ import {
   type DeveloperDiagnosticsData,
 } from "./developerDiagnostics";
 
-type StatTone = "default" | "warning" | "danger";
+type StatTone = "default" | "needs" | "warning" | "danger";
 
 const CONNECTION_META: Readonly<
   Record<
@@ -91,7 +91,7 @@ function StatCell({
             data-stat-dot={tone}
             className={cn(
               "mr-1.5 inline-block size-1.5 rounded-full align-middle",
-              tone === "danger" ? "bg-(--goat2-danger)" : "bg-(--goat2-status-warn)",
+              tone === "danger" ? "bg-(--goat2-danger)" : tone === "needs" ? "bg-(--signal-needs)" : "bg-(--goat2-status-warn)",
             )}
           />
         )}
@@ -415,7 +415,7 @@ export function DeveloperSettingsScreen({ data, onSnapshotCopied }: DeveloperSet
               label={webT("settings.developer.needsSignIn")}
               value={providerSummary.status === "loaded" ? formatCount(providerSummary.totals.needsSignIn) : "—"}
               hint={webT("settings.developer.unauthenticated")}
-              tone={providerSummary.totals.needsSignIn > 0 ? "warning" : "default"}
+              tone={providerSummary.totals.needsSignIn > 0 ? "needs" : "default"}
               testId="stat-providers-signin"
             />
             <StatCell
@@ -482,7 +482,7 @@ export function DeveloperSettingsScreen({ data, onSnapshotCopied }: DeveloperSet
                         <ProviderCount value={formatCount(row.ready)} tone={row.ready > 0 ? "ready" : null} />
                       </td>
                       <td className="px-3 py-2.5 text-right align-middle tabular-nums">
-                        <ProviderCount value={formatCount(row.needsSignIn)} tone={row.needsSignIn > 0 ? "warn" : null} />
+                        <ProviderCount value={formatCount(row.needsSignIn)} tone={row.needsSignIn > 0 ? "needs" : null} />
                       </td>
                       <td className="px-3 py-2.5 text-right align-middle tabular-nums">
                         <ProviderCount value={formatCount(row.warning)} tone={row.warning > 0 ? "warn" : null} />

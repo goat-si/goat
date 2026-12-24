@@ -2,7 +2,7 @@
 // the board's jpg, written to e2e/out/<id>-sbs.png, plus screen-level assertions and click-throughs.
 // Bot home, sidebar rows, read state and history; thread view and new thread are in boards-thread*.spec.ts.
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { item } from "../src/host/fakeHost.ts";
+import { item } from "../src/host/fake-host/helpers.ts";
 import { size, open, drawer, choice, primary, T0, fakeAppend, received, sideBySide, addChildCard, standInBoxes } from "./testing/boards.ts";
 
 test("2R-1 bot home", async ({ page }) => {

@@ -99,7 +99,7 @@ export function WorktreeHandoffResult({ result, onDismiss }: { result: WorktreeM
   const t = useWebT();
   const setup = result.setupScript;
   const failed = isKnownWorktreeMcpSetupScriptStatus(setup) && (setup.status === "failed" || (setup.status === "completed" && setup.exitCode !== 0));
-  return <div role={failed ? "alert" : "status"} data-worktree-handoff-result="" className={cn("flex items-start justify-between gap-2.5 rounded-(--radius-composer) border bg-muted/40 px-3.5 py-2 text-xs text-foreground", failed ? "border-destructive/40" : "border-border")}>
+  return <div role={failed ? "alert" : "status"} data-worktree-handoff-result="" className={cn("flex items-start justify-between gap-2.5 rounded-(--radius-card) border bg-muted/40 px-3.5 py-2 text-xs text-foreground", failed ? "border-destructive/40" : "border-border")}>
     <div className="flex min-w-0 flex-1 flex-col gap-1.5">
       <span className="font-medium">{t("handoff.worktreeCreated")}</span>
       {failed && <div className="flex flex-col gap-1">

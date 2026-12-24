@@ -35,7 +35,7 @@ function providerPill(provider: ForgeProviderStatus): {
 } {
   if (provider.status === "missing") return { tone: "muted", key: "missing" };
   if (provider.auth.status === "authenticated") return { tone: "ready", key: "authenticated" };
-  if (provider.auth.status === "unauthenticated") return { tone: "warn", key: "signedOut" };
+  if (provider.auth.status === "unauthenticated") return { tone: "needs", key: "signedOut" };
   return { tone: "muted", key: "unknown" };
 }
 

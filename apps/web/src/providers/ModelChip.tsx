@@ -29,7 +29,7 @@ import { cycleSpeed, persisted, resolveEffortTrack, resolveSpeed } from "./effor
 import { ComposerEffortPopover, ModelPicker } from "./deferredModelPicker.ts";
 import { accountIndexOf } from "./accounts.ts";
 import { useDefaultAccounts } from "./accountView.ts";
-import { StatusDot, needsYou } from "./modelPickerStatus.tsx";
+import { StatusDot, setupUnderWay, needsYou } from "./modelPickerStatus.tsx";
 import { InfinityGlyph, SpeedGlyph } from "./composerGlyphs.tsx";
 import "./composerControls.css";
 
@@ -315,7 +315,7 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
   const logo = (
     <span data-model-chip-logo="" style={{ alignItems: "center", display: "flex", flexShrink: 0, height: logoSize, justifyContent: "center", position: "relative", width: logoSize }}>
       <Logo icon={entry ? iconOf(entry) : { driver }} size={logoSize} accountIndex={accountIndex} />
-      {chipNeed ? <StatusDot ring={bg} need={chipNeed} /> : null}
+      {chipNeed ? <StatusDot ring={bg} need={chipNeed} underWay={setupUnderWay(entry)} /> : null}
     </span>
   );
   const align = popupAlign ?? (composer ? "end" : "start");

@@ -19,6 +19,7 @@ import {
   resolveInboxItemMeta,
   type InboxFilter,
 } from "./inboxModel";
+import { InboxRowsLoading } from "./InboxSidebarLoading";
 import { inboxSourceAtom } from "./source";
 import "./inbox.css";
 import "../motion/microMotion.css";
@@ -32,38 +33,6 @@ export interface InboxSidebarProps {
   readonly filter: InboxFilter;
   readonly onFilterChange: (filter: InboxFilter) => void;
   readonly skipOrder?: ReadonlyArray<string>;
-}
-
-function SidebarLoadingSkeleton() {
-  const t = useWebT();
-  return (
-    <div
-      role="status"
-      aria-busy="true"
-      aria-label={t("inbox.loadingAria")}
-      data-inbox-loading=""
-      className="flex flex-col"
-    >
-      <span className="sr-only">{t("inbox.loadingSr")}</span>
-      <div data-goat-skeleton-delay="" aria-hidden="true" className="flex flex-col gap-0.5">
-        {[0, 1, 2].map((row) => (
-          <div
-            key={row}
-            className="flex h-[57px] flex-col justify-center gap-2 px-2.5"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="goat2-skeleton-bar h-3.5 w-32" />
-              <span className="goat2-skeleton-bar h-3 w-10" />
-            </div>
-            <div className="flex items-center gap-1.5">
-              <span className="goat2-skeleton-bar h-3 w-14 shrink-0" />
-              <span className="goat2-skeleton-bar h-3 w-28 max-w-full" />
-            </div>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
 }
 
 function InboxSidebarItemRow({
@@ -271,7 +240,7 @@ export function InboxSidebar({
 
       <div className="goat2-inbox-section-bar">
         <div className="goat2-inbox-section-heading">
-          <span data-inbox-waiting-count="">{t("inbox.waitingHeader", { count: totalRequests })}</span>
+          <span data-inbox-waiting-count="">{loading && totalRequests === 0 ? t("inbox.waitingLabel") : t("inbox.waitingHeader", { count: totalRequests })}</span>
           {totalRequests > 0 ? (
             <span className="text-xs text-muted-foreground tabular-nums">
               {totalRequests === 1
@@ -307,7 +276,7 @@ export function InboxSidebar({
       </div>
 
       <div className="goat2-inbox-list-scroll">
-        {loading && entries.length === 0 ? <SidebarLoadingSkeleton /> : null}
+        {loading && entries.length === 0 ? <InboxRowsLoading /> : null}
         {entries.length > 0 ? (
           <ul aria-label={t("inbox.listAria")} className="m-0 flex flex-col gap-0.5 p-0">
             {entries.map((entry) =>

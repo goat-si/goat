@@ -293,7 +293,7 @@ function Banner({ e }: { e: ServerProviderEntry }) {
     ?? tr("providers.banner.signInWhy", { name: titleParts(e).name });
   return (
     <div style={{ alignItems: "center", backgroundColor: "var(--goat2-banner-info-bg, #F4F7FE)", borderRadius: "var(--radius-control)", display: "flex", gap: 10, marginTop: 10, paddingBlock: 12, paddingInline: 14 }}>
-      <DotMark dot="blue" />
+      <DotMark dot={s.busy === null ? "needs" : "blue"} />
       <span style={text(13)}>{why}</span>
     </div>
   );

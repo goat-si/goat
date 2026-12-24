@@ -93,12 +93,11 @@ function statusTone(
   health: ConnectorHealthStatus,
 ): PillTone {
   if (health === "refused" || state === "failed") return "danger";
+  if (statusLabelKey(state, health) === "settings.connectors.status.needsAuth") return "needs";
   if (
     state === "pending_approval" ||
-    state === "needs_auth" ||
     state === "needs_reconsent" ||
     state === "expired" ||
-    health === "needs_auth" ||
     health === "degraded" ||
     health === "unreachable" ||
     health === "needs_reconsent"

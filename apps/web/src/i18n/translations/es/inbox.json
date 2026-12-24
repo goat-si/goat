@@ -74,5 +74,6 @@
   "inbox.untitledThread": "Hilo sin título",
   "inbox.unwatchedNotice": "Los detalles completos de este hilo aún no se cargaron en la bandeja de entrada. Abre el hilo para inspeccionarlo y responder.",
   "inbox.updateRemote": "Actualiza GOAT 2 en {machine} para ver y responder sus solicitudes.",
-  "inbox.waitingHeader": "Pendientes ({count})"
+  "inbox.waitingHeader": "Pendientes ({count})",
+  "inbox.waitingLabel": "Pendientes"
 }

@@ -2,6 +2,7 @@
 import { useRef, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { CARD_SURFACE } from "../cardSurface.ts";
 import { useWebT } from "../i18n/index.ts";
+import { settleKoreanDirection } from "../i18n/koreanParticles.ts";
 import "../motion/microMotion.css";
 import { FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
@@ -96,6 +97,11 @@ export function SettingsSkeleton({
   );
 }
 
+/** "Back to Memory", with the Korean ending that fits the page's name. */
+export function subpageBackLabel(webT: ReturnType<typeof useWebT>, page: string): string {
+  return settleKoreanDirection(webT("settings.subpage.backTo", { page }));
+}
+
 export function SettingsSubpageBackButton({
   pageLabel,
   onBack,
@@ -122,7 +128,7 @@ export function SettingsSubpageBackButton({
         }}
       >
         <SettingsArrowLeftSvg size={13} />
-        <span>{webT("settings.subpage.backTo", { page: pageLabel })}</span>
+        <span>{subpageBackLabel(webT, pageLabel)}</span>
       </button>
     </div>
   );

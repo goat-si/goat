@@ -349,7 +349,6 @@ export function SettingsRouteContent({
             flexDirection: "column",
             minWidth: 0,
             overflow: "auto",
-            paddingBlock: 28,
           }}
         >
           <SkillsMcpSettingsScreen

@@ -218,7 +218,7 @@ async function mountThreadColumn(opts: MountOptions = {}) {
   };
 }
 
-it("gives the disconnected banner the width and the corner of a banner attached to the composer", async () => {
+it("gives the disconnected banner the width of a banner attached to the composer and the corner of a card", async () => {
   const todoItem = item("t-banner-test", "run-parent-1", "todo-1", AT, {
     type: "todo_list",
     planId: "plan-1",
@@ -250,7 +250,8 @@ it("gives the disconnected banner the width and the corner of a banner attached 
     }
     for (const corner of ["", "sharp", "soft"]) {
       document.documentElement.setAttribute("data-corner-radius", corner);
-      expect(getComputedStyle(banner).borderTopLeftRadius).toBe(getComputedStyle(attached, "::before").borderTopLeftRadius);
+      // The card's corner: the composer's own makes a banner of two lines look like a capsule.
+      expect(getComputedStyle(banner).borderTopLeftRadius).toBe(getComputedStyle(document.documentElement).getPropertyValue("--radius-card").trim());
     }
   } finally {
     document.documentElement.removeAttribute("data-corner-radius");

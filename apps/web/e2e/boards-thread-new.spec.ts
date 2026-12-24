@@ -1,7 +1,7 @@
 // Paper board checks for new thread (BranchToolbar, worktrees, refs), the row menu, fenced threads, answer
 // rendering and sidebar paging (split from boards.spec.ts; shared helpers in testing/boards.ts).
 import { expect, test } from "@playwright/test";
-import { defaultFakeHostSettings, item } from "../src/host/fakeHost.ts";
+import { defaultFakeHostSettings, item } from "../src/host/fake-host/helpers.ts";
 import { open, T0, fakeAppend, received, addChildCard } from "./testing/boards.ts";
 
 test("new thread has v1's BranchToolbar and details card: New worktree goes out as a worktree strategy and the host makes the worktree (P5-W), refs and scripts answer from the host (owner brief 2026-11-29)", async ({ page }) => {

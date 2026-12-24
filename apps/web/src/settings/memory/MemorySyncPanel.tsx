@@ -218,7 +218,7 @@ export function MemorySyncPanel({
               gap: 8,
             }}
           >
-            <div style={{ ...text(12, FAINT, 600), letterSpacing: "0.02em", textTransform: "uppercase" }}>
+            <div style={text(12, FAINT, 600)}>
               {webT("settings.memory.sync.pairedDevices")}
             </div>
 

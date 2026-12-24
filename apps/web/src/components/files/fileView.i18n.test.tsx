@@ -80,7 +80,7 @@ it("names the file surfaces in Korean and follows a language change", async () =
     </>,
   );
   expect(labels(view)).toEqual(expect.arrayContaining([
-    "파일 불러오는 중",
+    "파일을 불러오는 중…",
     "줄로 이동",
     "파일 단축키",
     "오디오를 사용할 수 없어요. a.mp3 다시 시도",
@@ -94,7 +94,7 @@ it("names the file surfaces in Korean and follows a language change", async () =
   expect(view.textContent).toContain("이 다이어그램에는 리소스 URL");
 
   await act(async () => setWebLocaleForTest("en"));
-  expect(labels(view)).toEqual(expect.arrayContaining(["Loading file", "Audio unavailable. Retry a.mp3", "Browse src", "3 pages"]));
+  expect(labels(view)).toEqual(expect.arrayContaining(["Loading file…", "Audio unavailable. Retry a.mp3", "Browse src", "3 pages"]));
   expect(view.querySelector('[aria-label="Go to line"]')?.getAttribute("placeholder")).toBe("Line 1–3 (⌃G)");
 });
 
