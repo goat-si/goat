@@ -626,7 +626,8 @@ fn a_name_that_cannot_be_looked_up_any_more_counts_as_a_change() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_session_on_linux_never_allows_automatic_use() {
-    let (request, state) = start(&Host::new().fence(), "t1");
+    let host = Host::new();
+    let (request, state) = start(&host.fence(), "t1");
     confirm(&request);
     assert!(!session_status(&state, 7).vault_auto_use_allowed());
 }
