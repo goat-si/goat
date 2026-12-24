@@ -45,7 +45,7 @@ pub use probe::MachineProbe;
 /// The only [VaultFencePolicy::version] this build accepts.
 pub const VAULT_FENCE_POLICY_VERSION: u32 = 4;
 /// Most entries in one list of a policy.
-pub const MAX_VAULT_FENCE_PATHS: usize = 256;
+pub const MAX_VAULT_FENCE_PATHS: usize = 512;
 
 /// Data subfolders an agent works in: managed worktrees, title-only projects, the bare repositories managed
 /// worktrees commit into, and files its browser downloaded.

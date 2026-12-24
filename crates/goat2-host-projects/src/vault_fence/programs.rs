@@ -39,6 +39,7 @@ use super::running::Running;
 use super::tools::Tool;
 
 mod recording;
+mod settings;
 
 /// The interpreters that the providers' programs are written for. The names of those programs come with [Chosen].
 const INTERPRETERS: &[&str] = &["bun", "deno", "node", "python3"];

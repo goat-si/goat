@@ -1,6 +1,8 @@
 //! Session start: launch, initialize, external MCP and skill roots, and thread start or resume.
 
+use super::fence::Purpose;
 use super::*;
+use goat2_engine_api::vault_fence::{FenceFailure, FenceStartError};
 
 /// GOAT's instructions go into Codex's developer instructions (its system slot) on thread/start
 /// and thread/resume. Codex has a system slot, so a first-message preamble goes there too.
@@ -62,7 +64,7 @@ pub(super) async fn start_codex_session(
     let hooks_gen = hooks_generations.counter(&config_home);
     let spawn_hooks_gen = hooks_gen.load(std::sync::atomic::Ordering::Acquire);
     let hook_trust = super::hook_trust::HookTrust::new(hooks_generations, &config_home);
-    let (mut launch, redact) = launch_for(&options, &spec)?;
+    let (mut launch, redact) = launch_for(&options, &spec, Purpose::Session)?;
     let compaction_home = crate::compaction::resolved_codex_home(&launch, &config_home);
     // B-14: a narrowed skill scope starts its own app-server with the other skills off (a warm
     // one was started without them).
@@ -163,11 +165,13 @@ pub(super) async fn start_launched_codex(
         {
             child
         } else {
-            match ChildProcess::spawn(&candidate) {
+            match ChildProcess::start(&candidate).await {
                 Ok(child) => child,
                 Err(error) => {
                     attempts.failed("could not start");
-                    if attempts.has_more() {
+                    // Another program would get the same answer.
+                    let is_refused = FenceStartError::of(&error).is_some();
+                    if !is_refused && attempts.has_more() {
                         continue;
                     }
                     return Err(EngineError::StartFailed(format!(
@@ -201,16 +205,21 @@ pub(super) async fn start_launched_codex(
         let opened = match init {
             Ok(initialized) => {
                 attempts.started();
-                open_initialized_thread(
-                    &conn,
-                    initialized,
-                    &options,
-                    &spec,
-                    strict_mcp_only_tools.as_deref(),
-                    bot_api_confined,
-                    Some(&compaction),
-                )
-                .await
+                match serves_session(&child, &conn, &spec, &candidate).await {
+                    Ok(()) => {
+                        open_initialized_thread(
+                            &conn,
+                            initialized,
+                            &options,
+                            &spec,
+                            strict_mcp_only_tools.as_deref(),
+                            bot_api_confined,
+                            Some(&compaction),
+                        )
+                        .await
+                    }
+                    Err(error) => Err(error),
+                }
             }
             Err(error) => Err(("initialize", error.to_string())),
         };
@@ -222,6 +231,9 @@ pub(super) async fn start_launched_codex(
             Err((stage, error)) => {
                 conn.close_input();
                 let summary = child.terminate_group().await;
+                if !closed && let Some(session) = &spec.vault_fence {
+                    session.record_failed(FenceFailure::Closed.code());
+                }
                 let stderr = child.stderr_tail();
                 let brief = crate::state_volume::brief_stderr_cause(&redact, &stderr);
                 if closed {
@@ -622,6 +634,23 @@ pub(super) async fn initialize(
         &InitializeParams::goat(&options.client_version),
     )
     .await
+}
+
+/// The fence of a session counts from here on: this process did its handshake, and nothing was sent to it that a session needs.
+async fn serves_session(
+    child: &ChildProcess,
+    conn: &Connection,
+    spec: &SessionSpec,
+    launch: &Launch,
+) -> Result<(), (&'static str, String)> {
+    if let Some(session) = &spec.vault_fence {
+        // Without a request of its own the process was not started behind the fence.
+        let attempt = child.fence().cloned().unwrap_or_else(|| session.attempt());
+        return (attempt.record_confirmed())
+            .and_then(|()| session.adopt(&attempt))
+            .map_err(|error| ("vault fence", error.to_string()));
+    }
+    super::fence::check_project_is_off(conn, launch, &spec.engine.cwd).await
 }
 
 async fn open_initialized_thread(

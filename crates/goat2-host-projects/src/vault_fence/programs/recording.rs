@@ -26,7 +26,12 @@ use super::{INTERPRETERS, Kind, Look, Programs, State};
 impl State {
     fn note_sources(&mut self, chosen: &Chosen) {
         let sources = &mut self.recorded.get_or_insert_default().sources;
-        let all = [&chosen.programs, &chosen.arguments, &chosen.homes];
+        let all = [
+            &chosen.programs,
+            &chosen.arguments,
+            &chosen.homes,
+            &chosen.settings,
+        ];
         for Choice { path, source, .. } in all.into_iter().flatten() {
             let known = sources.entry(path.clone()).or_default();
             if known.is_empty() {
@@ -56,6 +61,7 @@ impl Programs {
             return;
         }
         state.note_sources(chosen);
+        self.write_settings(&mut state, &chosen.settings);
         let mut done = Vec::new();
         for (kind, path) in self.with_full_path(chosen) {
             let refusal = self.write_down(&mut state, kind.clone(), path.clone());
@@ -78,6 +84,7 @@ impl Programs {
         }
         state.note_sources(&chosen);
         state.is_saved = false;
+        self.write_settings(&mut state, &chosen.settings);
         // A script needs its interpreter to be on the list.
         let known = (INTERPRETERS.iter().copied()).chain(Tool::ALL.map(Tool::name));
         let bare = (chosen.programs.iter()).filter_map(|choice| bare_name(&choice.path));
@@ -132,6 +139,7 @@ impl Programs {
         if let Some(chosen) = &change.chosen {
             state.note_sources(chosen);
             state.is_saved = false;
+            self.write_settings(&mut state, &chosen.settings);
             let names: Vec<&str> = (chosen.programs.iter())
                 .filter_map(|choice| bare_name(&choice.path))
                 .filter(|name| state.name(name).is_none() && !state.lost.contains_key(*name))

@@ -131,7 +131,15 @@ pub(super) async fn run_output_detailed(
     } else {
         None
     };
-    let mut child = crate::process::ChildProcess::spawn(&launch).map_err(|error| {
+    crate::fence::outside_projects(&mut launch.cwd);
+    let started = match crate::fence::kind(options).await {
+        Ok(kind) => {
+            launch.fence = kind;
+            crate::process::ChildProcess::start(&launch).await
+        }
+        Err(error) => Err(error),
+    };
+    let mut child = started.map_err(|error| {
         let msg = error.to_string();
         match error.kind() {
             std::io::ErrorKind::NotFound => ProbeRunError::NotFound(msg),

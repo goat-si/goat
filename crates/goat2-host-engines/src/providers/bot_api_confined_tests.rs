@@ -166,6 +166,8 @@ impl EngineFactory for Fenceable {
 
     fn account_files(&self, target: &ProviderTarget) -> Result<AccountFiles, String> {
         Ok(AccountFiles {
+            settings: Vec::new(),
+            settings_unknown: None,
             paths: target.home.iter().cloned().collect(),
             runs_fenced: false,
         })

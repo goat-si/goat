@@ -35,6 +35,9 @@ pub(super) struct Recorded {
     pub(super) programs: BTreeMap<PathBuf, Covers>,
     pub(super) arguments: BTreeMap<PathBuf, Covers>,
     pub(super) homes: BTreeMap<PathBuf, Covers>,
+    /// Files and folders with settings in homes that fenced sessions write to.
+    #[serde(default)]
+    pub(super) settings: BTreeMap<PathBuf, Covers>,
     /// The settings that chose a path, in words for a person. Also for a path that no longer counts.
     pub(super) sources: BTreeMap<PathBuf, String>,
 }

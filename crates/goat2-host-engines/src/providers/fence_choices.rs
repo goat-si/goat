@@ -131,6 +131,11 @@ pub(super) fn by_account(
     each.collect()
 }
 
+/// Of all accounts together. See [goat2_sandbox::MAX_VAULT_FENCE_PATHS].
+const MOST_SETTINGS: usize = 300;
+const TOO_MANY_SETTINGS: &str =
+    "its home folder and those of the other accounts hold too many files with settings";
+
 /// The drivers this host is built with, which all have a default account.
 fn built_in_drivers() -> [&'static str; 11] {
     [
@@ -191,6 +196,8 @@ struct Account {
     programs: Vec<(PathBuf, String)>,
     arguments: Vec<(PathBuf, String)>,
     homes: Vec<(PathBuf, String)>,
+    /// Settings in those of [Self::fenced_homes].
+    settings: Vec<PathBuf>,
     /// The homes that it writes to behind the fence. Empty when it does not run there.
     fenced_homes: Vec<PathBuf>,
     /// Its driver knows its files and says that it cannot run behind the fence.
@@ -212,6 +219,7 @@ impl Account {
             programs: Vec::new(),
             arguments: Vec::new(),
             homes: Vec::new(),
+            settings: Vec::new(),
             fenced_homes: Vec::new(),
             needs_system_store: false,
             refused: Vec::new(),
@@ -245,6 +253,7 @@ impl Account {
             Ok(files) if files.runs_fenced => {
                 account.homes.clear();
                 account.fenced_homes = files.paths;
+                account.settings = files.settings;
             }
             Ok(files) => {
                 account.needs_system_store = instance.driver == EngineDriver::Codex.driver_kind();
@@ -372,7 +381,8 @@ impl Account {
             programs,
             arguments,
             homes,
-            refused,
+            settings,
+            mut refused,
             ..
         } = self;
         let choices = |list: Vec<(PathBuf, String)>| {
@@ -386,6 +396,18 @@ impl Account {
         chosen.programs.extend(choices(programs));
         chosen.arguments.extend(choices(arguments));
         chosen.homes.extend(choices(homes));
+        let words = "the settings in the home folder".to_owned();
+        let settings: Vec<_> = settings
+            .into_iter()
+            .filter(|path| !chosen.settings.iter().any(|known| known.path == *path))
+            .map(|path| (path, words.clone()))
+            .collect();
+        if chosen.settings.len() + settings.len() <= MOST_SETTINGS {
+            chosen.settings.extend(choices(settings));
+        } else {
+            // A policy can name only so many, and what agents make in a home must not keep others from starting.
+            refused.push(TOO_MANY_SETTINGS.to_owned());
+        }
         chosen
             .refused
             .extend(refused.into_iter().map(|reason| RefusedAccount {

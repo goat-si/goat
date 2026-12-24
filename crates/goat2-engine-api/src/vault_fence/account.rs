@@ -28,6 +28,9 @@ pub struct Chosen {
     pub arguments: Vec<Choice>,
     /// The homes of accounts whose sessions run without the fence, and files with settings beside them.
     pub homes: Vec<Choice>,
+    /// Single settings in the homes of accounts whose sessions run behind the fence, also ones that are not there. The same
+    /// account reads them without the fence in another access mode.
+    pub settings: Vec<Choice>,
     pub refused: Vec<RefusedAccount>,
 }
 
@@ -65,6 +68,11 @@ pub const FILES_UNKNOWN: &str =
 pub struct AccountFiles {
     /// Folders, with everything in them, and single files. What a link in one of the folders leads to is here as well.
     pub paths: Vec<PathBuf>,
+    /// For an account that runs behind the fence: what in its homes can name commands or tells the model something. Agents
+    /// never change it, although they write to the home. Names that are not there count too.
+    pub settings: Vec<PathBuf>,
+    /// Why [Self::settings] is not complete, as a clause for a person. Then only a start without the fence is refused.
+    pub settings_unknown: Option<String>,
     /// The account's sessions can run behind the fence. They write to its homes, so nobody can keep those from agents.
     pub runs_fenced: bool,
 }

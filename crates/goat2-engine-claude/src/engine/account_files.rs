@@ -39,6 +39,14 @@ pub(super) fn account_files(
     target: &ProviderTarget,
 ) -> Result<AccountFiles, String> {
     let (launch, _) = instance_launch(options, Some(target));
+    Ok(AccountFiles {
+        paths: settings_of(&launch)?,
+        ..AccountFiles::default()
+    })
+}
+
+/// The same for the launch of one account.
+pub(crate) fn settings_of(launch: &LaunchOptions) -> Result<Vec<PathBuf>, String> {
     let home = resolve_home_dir(&launch.env);
     let mut paths = match resolve_claude_config_dir_override(&launch.env, None) {
         Some(home) => vec![home],
@@ -55,10 +63,7 @@ pub(super) fn account_files(
     let managed = DiscoveryOptions::new(PathBuf::new(), PathBuf::new()).managed_dir;
     paths.extend(managed.filter(|folder| folder.exists()));
     paths.extend(leads_to(&paths, DATA)?);
-    Ok(AccountFiles {
-        paths,
-        runs_fenced: false,
-    })
+    Ok(paths)
 }
 
 /// The files and folders with settings that launch arguments name. Settings written out in an argument need none.

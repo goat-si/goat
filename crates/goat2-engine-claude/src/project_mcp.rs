@@ -126,6 +126,10 @@ fn project_gate(
     if names.is_empty() {
         return ProjectMcpGate::Open;
     }
+    // A person approves a name, and an agent behind a Vault fence can change what it starts.
+    if crate::fence::is_on() {
+        return ProjectMcpGate::Disable(names.into_iter().collect());
+    }
     if let Some(settings) = launch_settings {
         approved.add(settings);
     }

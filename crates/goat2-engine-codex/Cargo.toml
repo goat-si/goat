@@ -29,6 +29,8 @@ libc = "0.2"
 windows = { version = "0.62", features = ["ApplicationModel"] }
 
 [dev-dependencies]
+# A Vault fence with fixed answers (vault_fence::FixedFence).
+goat2-engine-api = { path = "../goat2-engine-api", features = ["test-support"] }
 jsonschema = { version = "0.63", default-features = false }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

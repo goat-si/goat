@@ -19,6 +19,32 @@ const MANAGED_SETTINGS: &str = "managed_config.toml";
 const STORE: &str = "cli_auth_credentials_store";
 /// Folders of a home in which Codex keeps what it did, and names nothing that it runs.
 const DATA: &[&str] = &["sessions", "archived_sessions", "worktrees", "log", "logs"];
+/// What in a home names commands or tells the model something, as measured with Codex 0.179.0. The session works without
+/// changing any of it (docs/design/devlog/2026-12-23-vault-fence-follow-up.md).
+const SETTINGS_FILES: &[&str] = &[
+    SETTINGS,
+    ".env",
+    "environments.toml",
+    "hooks.json",
+    "AGENTS.md",
+    "AGENTS.override.md",
+    "cloud-config-bundle-cache.json",
+    ".sandbox_migration",
+    "models_cache.json",
+];
+const SETTINGS_FOLDERS: &[&str] = &[
+    "rules",
+    "agents",
+    "skills",
+    "plugins",
+    ".tmp",
+    "packages",
+    "app-server-daemon",
+    "prompts",
+    "shell_snapshots",
+    "tmp",
+    "hooks",
+];
 
 const UNREADABLE: &str =
     "GOAT cannot read the Codex settings (config.toml) to see where its sign-in is";
@@ -64,10 +90,65 @@ pub(super) fn account_files(
         paths.extend(system.exists().then(|| system.to_path_buf()));
         paths.extend(leads_to(&paths, DATA)?);
     }
+    let settings = if is_in_store {
+        Vec::new()
+    } else {
+        settings_in(&paths)?
+    };
+    let (settings, settings_unknown) = add_links(settings);
     Ok(AccountFiles {
         paths,
+        settings,
+        settings_unknown,
         runs_fenced: !is_in_store,
     })
+}
+
+/// The settings in `homes`, there or not. Files that only a pattern
+/// names count when they are there. A new one makes the next start without the fence fail, because nobody wrote it down.
+fn settings_in(homes: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for home in homes {
+        let names = SETTINGS_FILES.iter().chain(SETTINGS_FOLDERS);
+        out.extend(names.map(|name| home.join(name)));
+        let entries = match std::fs::read_dir(home) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(UNREADABLE.into()),
+        };
+        for entry in entries {
+            let name = entry.map_err(|_| UNREADABLE)?.file_name();
+            let text = name.to_string_lossy();
+            let is_managed = text.starts_with("managed-config-") && text.ends_with(".json");
+            if is_managed || text.ends_with(".config.toml") {
+                out.push(home.join(&name));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// `settings` and what links among them and in their folders lead to, or why nobody can tell.
+fn add_links(mut settings: Vec<PathBuf>) -> (Vec<PathBuf>, Option<String>) {
+    let folders: Vec<PathBuf> = (settings.iter())
+        .filter(|path| path.is_dir())
+        .cloned()
+        .collect();
+    let real: Vec<PathBuf> = (settings.iter())
+        .filter(|path| path.is_symlink())
+        .filter_map(|path| path.canonicalize().ok())
+        .collect();
+    settings.extend(real);
+    let unknown = match leads_to(&folders, &[]) {
+        Ok(links) => {
+            settings.extend(links);
+            None
+        }
+        Err(reason) => Some(reason.to_owned()),
+    };
+    settings.sort();
+    settings.dedup();
+    (settings, unknown)
 }
 
 /// The place for the sign-in that the settings name. The last one that names it wins.

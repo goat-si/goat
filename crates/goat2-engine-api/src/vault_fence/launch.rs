@@ -1,0 +1,240 @@
+//! How a driver starts a provider's program: as without a fence, behind it, or without it although others run behind it.
+
+use std::ffi::{OsStr, OsString};
+use std::io;
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::Arc;
+
+use tokio::process::{Child, Command};
+
+use super::{
+    FenceRequest, FenceScope, FencedCommand, HostFence, UnfencedStart, installed,
+    is_loader_variable,
+};
+use crate::spawn_guard::ProcessTree;
+
+/// What a start is for. Without an installed fence only [Self::Session] differs from an ordinary start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProgramFence {
+    /// No session: version, sign-in and model checks, text, voice and image generation. Behind the fence.
+    Helper {
+        /// The account's own folder, when it has one.
+        home: Option<PathBuf>,
+        /// The project it is asked about, when there is one.
+        folder: Option<PathBuf>,
+    },
+    /// A session that the host fenced, and what helps it to start. Each process gets a [FenceRequest::attempt] of its own.
+    Session(FenceRequest),
+    /// For an account or access mode that works only without the fence. Refused when agents could have changed what it runs.
+    Unfenced {
+        /// The id of the provider instance.
+        account: Option<String>,
+        /// Its arguments that name a script or program, by full path.
+        arguments: Vec<PathBuf>,
+        /// Folders and files it reads its settings from.
+        homes: Vec<PathBuf>,
+        /// The same, in a home that fenced sessions of this account write to.
+        settings: Vec<PathBuf>,
+    },
+}
+
+impl Default for ProgramFence {
+    fn default() -> Self {
+        Self::Helper {
+            home: None,
+            folder: None,
+        }
+    }
+}
+
+/// The host's answer for one start.
+enum Way {
+    Plain,
+    Unfenced(UnfencedStart),
+    Fenced(FenceRequest),
+}
+
+impl ProgramFence {
+    async fn way(&self, program: PathBuf) -> io::Result<Way> {
+        // Taken here, because a fence of a test is only seen on its own thread.
+        let fence = installed();
+        if fence.is_none() || matches!(self, Self::Session(_)) {
+            return self.clone().way_blocking(program, fence);
+        }
+        let kind = self.clone();
+        let asked = tokio::task::spawn_blocking(move || kind.way_blocking(program, fence));
+        asked.await.map_err(io::Error::other)?
+    }
+
+    fn way_blocking(self, program: PathBuf, fence: Option<Arc<dyn HostFence>>) -> io::Result<Way> {
+        if let Self::Session(request) = &self {
+            return Ok(Way::Fenced(request.attempt()));
+        }
+        let Some(fence) = fence else {
+            return Ok(Way::Plain);
+        };
+        match self {
+            Self::Session(request) => Ok(Way::Fenced(request.attempt())),
+            Self::Helper { home, folder } => {
+                let scope = FenceScope::Provider {
+                    home: home.as_deref(),
+                    folder: folder.as_deref(),
+                };
+                let request = fence.decide(scope).request()?;
+                Ok(request.map_or(Way::Plain, Way::Fenced))
+            }
+            Self::Unfenced {
+                account,
+                arguments,
+                homes,
+                settings,
+            } => {
+                let refused = account.and_then(|account| fence.account_refusal(&account));
+                let start = refused
+                    .map_or(Ok(()), Err)
+                    .and_then(|()| fence.claim_account(&homes, &settings))
+                    .and_then(|()| fence.unfenced_start(&program, &arguments));
+                let start = start.map_err(io::Error::other)?;
+                Ok(start.map_or(Way::Plain, Way::Unfenced))
+            }
+        }
+    }
+}
+
+impl Way {
+    /// `command` for a start without the fence. An error for one behind it.
+    fn open(self, command: std::process::Command) -> io::Result<std::process::Command> {
+        match self {
+            Self::Plain => Ok(command),
+            Self::Unfenced(start) => {
+                let mut other = std::process::Command::new(&start.program);
+                crate::spawn_guard::NoConsoleWindow::no_console_window(&mut other);
+                other.args(&start.args);
+                copy(&command, &mut other);
+                let inherited = std::env::vars_os().map(|(name, _)| name);
+                forget_inherited(&mut other, inherited);
+                Ok(other)
+            }
+            Self::Fenced(_) => Err(io::Error::other(
+                "this program cannot start behind the Vault fence",
+            )),
+        }
+    }
+}
+
+/// `command`, which has everything except its pipes and process group, as it may start now. For a driver that starts it itself and
+/// never behind the fence.
+pub async fn open_program(kind: &ProgramFence, command: Command) -> io::Result<Command> {
+    let command = command.into_std();
+    let way = kind.way(command.get_program().into()).await?;
+    way.open(command).map(Command::from)
+}
+
+/// [open_program] where files may be read.
+pub fn open_program_blocking(
+    kind: &ProgramFence,
+    command: std::process::Command,
+) -> io::Result<std::process::Command> {
+    let way = (kind.clone()).way_blocking(command.get_program().into(), installed())?;
+    way.open(command)
+}
+
+/// A provider's program that was started.
+pub struct StartedProgram {
+    pub child: Child,
+    pub tree: ProcessTree,
+    /// What it was started with, when it runs behind the fence. The driver confirms it after its own handshake.
+    pub fence: Option<FenceRequest>,
+}
+
+/// Start `command`, which has everything except its pipes: all three get one, and it leads a process group of its own. `plain` starts
+/// it in the driver's own way when it does not run behind the fence.
+///
+/// The environment of `command` must not have been cleared, because nobody can read that from it.
+pub async fn start_program(
+    kind: &ProgramFence,
+    command: Command,
+    plain: impl FnOnce(&mut Command) -> io::Result<(Child, ProcessTree)>,
+) -> io::Result<StartedProgram> {
+    let program = PathBuf::from(command.as_std().get_program());
+    let mut command = match kind.way(program.clone()).await? {
+        Way::Fenced(request) => {
+            let mut fenced = FencedCommand::new(request.clone(), program).keep_stdin();
+            copy(command.as_std(), fenced.as_std_mut());
+            return Ok(StartedProgram {
+                child: fenced.spawn()?.confirm().await?,
+                tree: ProcessTree::default(),
+                fence: Some(request),
+            });
+        }
+        way => Command::from(way.open(command.into_std())?),
+    };
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    command.process_group(0);
+    let (child, tree) = plain(&mut command)?;
+    Ok(StartedProgram {
+        child,
+        tree,
+        fence: None,
+    })
+}
+
+/// Give `to` the arguments, the changes of the environment and the working folder of `from`.
+pub fn copy(from: &std::process::Command, to: &mut std::process::Command) {
+    to.args(from.get_args());
+    for (name, value) in from.get_envs() {
+        match value {
+            Some(value) => to.env(name, value),
+            None => to.env_remove(name),
+        };
+    }
+    if let Some(folder) = from.get_current_dir() {
+        to.current_dir(folder);
+    }
+}
+
+/// Whether a loader or an interpreter takes code from what this variable names.
+fn names_code(name: &OsStr) -> bool {
+    let is_interpreter = name.to_str().is_some_and(|name| {
+        matches!(name, "NODE_OPTIONS" | "NODE_PATH")
+            || name.starts_with("PYTHON")
+            || name.starts_with("BUN_")
+    });
+    is_interpreter || is_loader_variable(name)
+}
+
+/// Remove those variables that GOAT itself was started with. The account's own ones were looked at with its settings.
+fn forget_inherited(
+    command: &mut std::process::Command,
+    inherited: impl IntoIterator<Item = OsString>,
+) {
+    let own: Vec<OsString> = (command.get_envs())
+        .filter(|(_, value)| value.is_some())
+        .map(|(name, _)| name.to_owned())
+        .collect();
+    for name in inherited {
+        if names_code(&name) && !own.contains(&name) {
+            command.env_remove(name);
+        }
+    }
+}
+
+/// For a driver's start that cannot ask. An error while a fence is installed, so that a forgotten one starts nothing.
+pub fn refuse_unasked() -> io::Result<()> {
+    match installed() {
+        None => Ok(()),
+        Some(_) => Err(io::Error::other(
+            "this start does not know the Vault fence, so nothing was started",
+        )),
+    }
+}
+
+#[cfg(all(test, unix))]
+#[path = "launch_tests.rs"]
+mod tests;

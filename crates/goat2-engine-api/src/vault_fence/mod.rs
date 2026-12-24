@@ -5,6 +5,7 @@
 //! does not know what a policy says or what a refusal code means.
 //!
 //! - [FencedCommand] starts one program behind the fence.
+//! - [start_program] starts a provider's program for a driver, and [ProgramFence] says what the start is for.
 //! - [FenceRequest] carries the policy of one start and what became of it.
 //! - [StartWatch] says when the program of such a start has ended.
 //! - [HostFence] is what the host knows. It is installed only while the fence is turned on. Without it, every question
@@ -23,6 +24,7 @@
 mod account;
 mod command;
 mod error;
+mod launch;
 mod links;
 mod own_device;
 pub mod program;
@@ -40,6 +42,10 @@ pub use command::{
     is_loader_variable, probe_machine,
 };
 pub use error::{FenceFailure, FenceStartError};
+pub use launch::{
+    ProgramFence, StartedProgram, copy, open_program, open_program_blocking, refuse_unasked,
+    start_program,
+};
 pub use links::leads_to;
 pub use own_device::{Sender, is_from_own_device, run_as_own_device};
 pub use registry::{

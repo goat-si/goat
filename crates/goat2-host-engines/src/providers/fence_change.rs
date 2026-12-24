@@ -236,6 +236,7 @@ fn only_new(
         programs: new(|chosen| &chosen.programs),
         arguments: new(|chosen| &chosen.arguments),
         homes: new(|chosen| &chosen.homes),
+        settings: new(|chosen| &chosen.settings),
         ..Chosen::default()
     }
 }

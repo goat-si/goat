@@ -228,9 +228,9 @@ impl VaultFence {
         // Taken first, so that an update in between counts as a change.
         let installation = records.installation();
         records.prepare_start()?;
-        self.while_programs_stay(input.workspaces, |keep| {
+        self.while_programs_stay(input.workspaces, |keep, settings| {
             let (places, cache) = make_folders(input, records, &self.programs)?;
-            let policy = policy::build(records, &self.ports(), keep, &places)?;
+            let policy = policy::build(records, &self.ports(), keep, settings, &places)?;
             let fixed = policy::fixed(&policy, &[]);
             let lease = SessionLease {
                 entry: (self.running).enter_session(input.thread, fixed, cache.clone())?,

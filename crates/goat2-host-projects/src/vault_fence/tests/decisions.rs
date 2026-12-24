@@ -379,7 +379,7 @@ fn other_starts_get_a_policy_for_their_own_folder() {
         folder: &work,
         private_folders: &[&private],
     };
-    let policy = fence.policy_for(&records, scope, &[]).unwrap();
+    let policy = fence.policy_for(&records, scope, &[], &[]).unwrap();
     assert_eq!(policy.workspaces, [work]);
     assert_eq!(policy.denied_loopback_ports, [4100]);
     assert!(policy.visible_subdirs.contains(&private));

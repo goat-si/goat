@@ -41,6 +41,14 @@ impl HostFence for Fence {
     fn private_folder(&self) -> std::io::Result<Option<PrivateFolder>> {
         Ok(None)
     }
+    fn claim_account(
+        &self,
+        _homes: &[PathBuf],
+        _settings: &[PathBuf],
+    ) -> Result<(), ProgramRefusal> {
+        unreachable!()
+    }
+
     fn account_refusal(&self, _: &str) -> Option<ProgramRefusal> {
         None
     }

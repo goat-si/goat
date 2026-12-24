@@ -11,6 +11,7 @@ use goat2_sandbox::{FenceMount, FencePlan, VaultFencePolicy};
 use super::records::HostEnv;
 use super::{FenceConfig, Running, SessionFence, SessionInput, VaultFence};
 
+mod account_settings;
 pub(super) mod binaries;
 mod changes;
 mod decisions;

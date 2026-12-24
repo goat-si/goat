@@ -199,6 +199,14 @@ impl HostFence for FakeFence {
         Ok(Some(PrivateFolder::new(folder.keep())))
     }
 
+    fn claim_account(
+        &self,
+        _homes: &[PathBuf],
+        _settings: &[PathBuf],
+    ) -> Result<(), ProgramRefusal> {
+        Ok(())
+    }
+
     fn account_refusal(&self, _account: &str) -> Option<ProgramRefusal> {
         None
     }

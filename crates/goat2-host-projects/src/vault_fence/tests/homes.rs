@@ -281,6 +281,7 @@ fn what_the_list_looks_like() {
             "programs": { (program.to_str().unwrap()): [program] },
             "arguments": {},
             "homes": { (account.to_str().unwrap()): [account] },
+            "settings": {},
             "sources": {
                 (program.to_str().unwrap()): "the setting for claude",
                 (account.to_str().unwrap()): "the setting for claude-2",

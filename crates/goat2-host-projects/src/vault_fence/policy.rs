@@ -69,11 +69,13 @@ pub(super) struct Places {
     pub(super) workspaces: Vec<PathBuf>,
 }
 
-/// `programs` are the paths that must stay as they are because GOAT starts something from them without the fence.
+/// `programs` are the paths that must stay as they are because GOAT starts something from them without the fence, and
+/// `account_settings` those that such a program reads in the home of a fenced account. Not all of these need to be there.
 pub(super) fn build(
     records: &Records,
     ports: &[u16],
     programs: &[PathBuf],
+    account_settings: &[PathBuf],
     places: &Places,
 ) -> Result<VaultFencePolicy, FenceStartError> {
     let mut read_only = records.install_paths()?;
@@ -93,6 +95,7 @@ pub(super) fn build(
     session_dirs.extend_from_slice(places.homes.paths());
     let settings: Vec<PathBuf> = (Tool::ALL.into_iter())
         .flat_map(|tool| env.settings_of(tool))
+        .chain(account_settings.iter().cloned())
         .collect();
     let mut policy = VaultFencePolicy::for_host(&FenceInputs {
         data_dirs: &records.data_dirs,
@@ -173,7 +176,12 @@ pub(super) fn fixed(policy: &VaultFencePolicy, opened: &[PathBuf]) -> Fixed {
     let mut open: Vec<PathBuf> = data.iter().flat_map(|dir| open_folders(dir)).collect();
     open.extend_from_slice(&policy.visible_subdirs);
     open.extend_from_slice(opened);
-    let fixed = Fixed::new(&policy.read_only_paths, &data, &open);
+    // A startup file or setting that is there stays as it is too.
+    let kept: Vec<PathBuf> = (policy.read_only_paths.iter())
+        .chain(&policy.startup_paths)
+        .cloned()
+        .collect();
+    let fixed = Fixed::new(&kept, &data, &open);
     // The fence on macOS refuses these names whether or not something is there.
     if cfg!(target_os = "macos") {
         fixed.with_free_names(&policy.startup_paths)

@@ -80,7 +80,9 @@ pub(super) async fn disallowed_paths(
     let refused = |e: String| {
         EngineError::StartFailed(format!("the bot's skill limits could not be read: {e}"))
     };
-    let mut child = ChildProcess::spawn(launch).map_err(|e| refused(e.to_string()))?;
+    let mut child = ChildProcess::start(launch)
+        .await
+        .map_err(|e| refused(e.to_string()))?;
     let (Some(stdin), Some(stdout)) = (child.take_stdin(), child.take_stdout()) else {
         child.kill_group();
         return Err(refused("codex stdio unavailable".into()));

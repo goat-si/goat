@@ -288,7 +288,7 @@ impl VaultFence {
         }
     }
 
-    /// Run `start` with the programs to protect, again when they changed meanwhile. It builds a policy and then enters it in
+    /// Run `start` with the programs and the settings to protect, again when they changed meanwhile. It builds a policy and then enters it in
     /// the list of what runs. None from it is another reason to try again.
     ///
     /// The programs are compared after that. So whoever claims one later sees the entry, and an earlier claim is in the
@@ -296,7 +296,7 @@ impl VaultFence {
     pub(super) fn while_programs_stay<T>(
         &self,
         work: &[PathBuf],
-        mut start: impl FnMut(&[PathBuf]) -> Result<Option<T>, FenceStartError>,
+        mut start: impl FnMut(&[PathBuf], &[PathBuf]) -> Result<Option<T>, FenceStartError>,
     ) -> Result<T, FenceStartError> {
         self.running.check_no_install()?;
         for _ in 0..TRIES {
@@ -306,8 +306,10 @@ impl VaultFence {
                     format!("the list of the providers' programs was not saved: {error}"),
                 )
             })?;
-            if let Some(started) = start(&keep)?
+            let settings = self.programs.account_settings();
+            if let Some(started) = start(&keep, &settings)?
                 && self.programs.keep() == keep
+                && self.programs.account_settings() == settings
             {
                 return Ok(started);
             }
@@ -332,8 +334,8 @@ impl VaultFence {
             FenceScope::Startup => None,
         };
         let work: Vec<PathBuf> = work.map(Path::to_path_buf).into_iter().collect();
-        self.while_programs_stay(&work, |keep| {
-            let policy = self.policy_for(records, scope, keep)?;
+        self.while_programs_stay(&work, |keep, settings| {
+            let policy = self.policy_for(records, scope, keep, settings)?;
             let bytes = policy::to_bytes(&policy)?;
             let compiled = self.compiled.for_start(&records.launcher, &policy);
             let (request, watch) = FenceRequest::new(records.launcher.clone(), bytes)
@@ -350,6 +352,7 @@ impl VaultFence {
         records: &Records,
         scope: FenceScope<'_>,
         keep: &[PathBuf],
+        settings: &[PathBuf],
     ) -> Result<VaultFencePolicy, FenceStartError> {
         let mut places = Places::default();
         match scope {
@@ -391,7 +394,7 @@ impl VaultFence {
             }
             FenceScope::Startup => {}
         }
-        policy::build(records, &self.ports(), keep, &places)
+        policy::build(records, &self.ports(), keep, settings, &places)
     }
 
     /// What every agent has in common, for questions about files.
@@ -400,7 +403,17 @@ impl VaultFence {
             return None;
         };
         let keep = self.programs.keep();
-        policy::build(&records, &self.ports(), &keep, &Places::default()).ok()
+        {
+            let settings = self.programs.account_settings();
+            policy::build(
+                &records,
+                &self.ports(),
+                &keep,
+                &settings,
+                &Places::default(),
+            )
+            .ok()
+        }
     }
 
     fn cannot(&self) -> bool {
@@ -495,6 +508,16 @@ impl HostFence for VaultFence {
             .join(name);
         create_private_dir_all(&folder)?;
         Ok(Some(PrivateFolder::new(folder)))
+    }
+
+    fn claim_account(&self, homes: &[PathBuf], settings: &[PathBuf]) -> Result<(), ProgramRefusal> {
+        if self.holds_nobody_back() {
+            return Ok(());
+        }
+        for home in homes {
+            self.programs.claim_home(home)?;
+        }
+        self.programs.claim_settings(settings)
     }
 
     fn account_refusal(&self, account: &str) -> Option<ProgramRefusal> {

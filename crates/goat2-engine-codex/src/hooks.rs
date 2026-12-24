@@ -33,6 +33,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::engine::fence::{self, Purpose};
 use crate::engine::{
     CodexEngineOptions, base_launch, instance_layout, instance_options, materialize,
 };
@@ -705,6 +706,7 @@ async fn run_with_app_server<F, Fut>(
     options: &CodexEngineOptions,
     target: &ProviderTarget,
     cwds: &[String],
+    purpose: Purpose,
     f: F,
 ) -> Result<CodexHooksResult, EngineError>
 where
@@ -732,6 +734,8 @@ where
         layout.as_ref(),
     );
     launch.kill_grace = FORCE_KILL_AFTER;
+    fence::set(&mut launch, options, Some(target), purpose)
+        .map_err(|reason| EngineError::Unavailable(redactor.diagnostic(&reason)))?;
 
     // The same startup retry as sessions and the workspace probe (#6136): a broken PATH shim (the
     // Codex npm launcher without its platform package, seen on Windows) must not hide hooks while
@@ -748,7 +752,7 @@ where
                 attempts.tried_suffix()
             )));
         };
-        let mut child = match ChildProcess::spawn(&candidate) {
+        let mut child = match ChildProcess::start(&candidate).await {
             Ok(child) => child,
             Err(_) => {
                 attempts.failed("could not start");
@@ -841,6 +845,7 @@ pub async fn list_hooks(
         options,
         target,
         cwds,
+        Purpose::Helper,
         move |conn, redactor, bypass, _| async move {
             list_hooks_on_conn(&conn, &cwds_owned, bypass, &gens, &redactor).await
         },
@@ -864,6 +869,7 @@ pub async fn update_hooks(
         options,
         target,
         cwds,
+        Purpose::Settings,
         move |conn, redactor, bypass, config_home| async move {
             update_hooks_on_conn(
                 &conn,

@@ -127,16 +127,7 @@ pub fn fenced_like(
     command: &Command,
 ) -> FencedCommand {
     fenced_command(request, program, keep_stdin, |fenced| {
-        fenced.args(command.get_args());
-        for (name, value) in command.get_envs() {
-            match value {
-                Some(value) => fenced.env(name, value),
-                None => fenced.env_remove(name),
-            };
-        }
-        if let Some(folder) = command.get_current_dir() {
-            fenced.current_dir(folder);
-        }
+        goat2_engine_api::vault_fence::copy(command, fenced);
     })
 }
 

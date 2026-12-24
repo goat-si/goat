@@ -35,7 +35,7 @@ fn policy(fence: &Arc<VaultFence>, scope: FenceScope<'_>) -> VaultFencePolicy {
     let Able::Ready { records, .. } = fence.able() else {
         panic!("the fence is ready");
     };
-    fence.policy_for(&records, scope, &[]).unwrap()
+    fence.policy_for(&records, scope, &[], &[]).unwrap()
 }
 
 #[test]

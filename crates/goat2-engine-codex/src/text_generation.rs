@@ -10,9 +10,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use goat2_engine_api::vault_fence::{ProgramFence, installed};
 use goat2_engine_api::{EngineError, ProviderTarget, TextGenerationRequest};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+use crate::engine::fence::{self, Purpose};
 use crate::engine::{CodexEngineOptions, instance_layout, instance_options, materialize};
 use crate::home_layout::Redactor;
 use crate::process::{ChildProcess, Launch};
@@ -222,7 +224,7 @@ async fn enabled_mcp_servers(base: &Launch, exec_args: &[String]) -> McpList {
         .args
         .extend(["mcp", "list", "--json"].map(OsString::from));
     let run = async {
-        let mut child = match ChildProcess::spawn(&launch) {
+        let mut child = match ChildProcess::start(&launch).await {
             Ok(child) => child,
             Err(error) => return McpList::StartFailed(launch.spawn_error_detail(&error)),
         };
@@ -318,6 +320,20 @@ async fn run(
     if let Some(home) = layout.and_then(crate::home_layout::HomeLayout::codex_home) {
         base.env_set
             .push(("CODEX_HOME".into(), home.as_os_str().to_owned()));
+    }
+    fence::set(&mut base, options, Some(target), Purpose::Text)
+        .map_err(EngineError::StartFailed)?;
+    let own_folder = match installed() {
+        Some(fence) if matches!(base.fence, ProgramFence::Unfenced { .. }) => {
+            // Agents write to the project folder, and the program would read its settings there.
+            let made = tokio::task::spawn_blocking(move || fence.private_folder()).await;
+            let made = made.map_err(std::io::Error::other).and_then(|made| made);
+            made.map_err(|e| EngineError::StartFailed(format!("Failed to make a folder: {e}")))?
+        }
+        _ => None,
+    };
+    if let Some(folder) = &own_folder {
+        base.cwd = Some(folder.path().to_path_buf());
     }
     let launch_args: Vec<String> = instance
         .extra_args
@@ -437,7 +453,7 @@ async fn run(
             OsString::from("-"),
         ]);
 
-        let mut child = match ChildProcess::spawn(&launch) {
+        let mut child = match ChildProcess::start(&launch).await {
             Ok(child) => child,
             Err(e) => {
                 attempts.failed("could not start");

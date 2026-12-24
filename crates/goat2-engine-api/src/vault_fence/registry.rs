@@ -110,6 +110,10 @@ pub trait HostFence: Send + Sync {
     /// runtime.
     fn private_folder(&self) -> std::io::Result<Option<PrivateFolder>>;
 
+    /// Whether an account can run without the fence with these homes, and with single `settings` in a home that its fenced
+    /// sessions write to. Refused when an agent could have changed one of them. Reads files.
+    fn claim_account(&self, homes: &[PathBuf], settings: &[PathBuf]) -> Result<(), ProgramRefusal>;
+
     /// Why GOAT does not start `account`, the id of a provider instance, without the fence. The reason lies in its settings,
     /// as they were when the fence was turned on or this host started. Ask before [Self::unfenced_start] and
     /// [Self::sign_in_check], which know nothing about accounts.

@@ -88,6 +88,14 @@ impl HostFence for FixedFence {
         Ok(None)
     }
 
+    fn claim_account(&self, homes: &[PathBuf], settings: &[PathBuf]) -> Result<(), ProgramRefusal> {
+        let program = (homes.iter().chain(settings)).find(|path| self.agent_writable(path));
+        match program.cloned() {
+            Some(program) => Err(ProgramRefusal::AgentsRunning { program }),
+            None => Ok(()),
+        }
+    }
+
     fn account_refusal(&self, account: &str) -> Option<ProgramRefusal> {
         (account == "refused").then(|| ProgramRefusal::Account {
             account: account.to_owned(),
