@@ -393,6 +393,7 @@ async fn resolve_exec_ctx(
             runtime_mode: goat2_contracts::RuntimeMode::FullAccess,
             is_plan_mode: false,
             is_phone_caller: state.is_phone_caller,
+            fenced: None,
         });
     };
     let thread_id = ThreadId::new(raw_thread_id.to_owned());
@@ -408,6 +409,7 @@ async fn resolve_exec_ctx(
         runtime_mode: ctx.runtime_mode,
         is_plan_mode: ctx.is_plan_mode,
         is_phone_caller: state.is_phone_caller,
+        fenced: None,
     })
 }
 

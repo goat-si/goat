@@ -1,6 +1,8 @@
 //! Shared transport and attachment boundary for Discord and Telegram agent tools.
 use crate::bridge_client::BridgeError;
+use crate::fenced_upload;
 use goat2_contracts::ChannelConnectionConfig;
+use goat2_host_kit::fenced_files::FencedCaller;
 use serde_json::Value;
 
 #[async_trait::async_trait]
@@ -21,11 +23,15 @@ pub(crate) struct Upload {
 
 /// Only called after owner, mode and destination checks. Scan the same bounded bytes
 /// handed to multipart so replacing the file after validation cannot swap the payload.
-pub(crate) async fn read_upload(path: &str) -> Result<Upload, &'static str> {
+pub(crate) async fn read_upload(
+    path: &str,
+    fenced: Option<&FencedCaller>,
+) -> Result<Upload, &'static str> {
     use goat2_host_secrets::{check_outbound_upload_bytes, check_outbound_upload_path};
     use std::{io::Read, path::PathBuf};
     const MAX: u64 = 10 * 1024 * 1024;
     let path = PathBuf::from(path);
+    let fenced = fenced.cloned();
     tokio::task::spawn_blocking(move || {
         if !path.is_absolute() {
             return Err("Use an absolute path to a local file.");
@@ -37,12 +43,22 @@ pub(crate) async fn read_upload(path: &str) -> Result<Upload, &'static str> {
             .filter(|v| !v.chars().any(char::is_control))
             .ok_or("Invalid file name.")?
             .to_owned();
-        let canonical = path.canonicalize().map_err(|_| "Cannot locate file.")?;
-        check_outbound_upload_path(&canonical).map_err(|_| "Protected file.")?;
-        if !canonical.is_file() {
-            return Err("Expected a regular file.");
-        }
-        let file = std::fs::File::open(&canonical).map_err(|_| "Cannot open file.")?;
+        let file = if let Some(caller) = fenced {
+            let opened = fenced_upload::open(&caller, &path);
+            let (real, file) = opened.map_err(|refused| match refused {
+                fenced_upload::Refused::Fence(rule) => rule.text(),
+                fenced_upload::Refused::Unreadable => "Cannot open file.",
+            })?;
+            check_outbound_upload_path(&real).map_err(|_| "Protected file.")?;
+            file
+        } else {
+            let canonical = path.canonicalize().map_err(|_| "Cannot locate file.")?;
+            check_outbound_upload_path(&canonical).map_err(|_| "Protected file.")?;
+            if !canonical.is_file() {
+                return Err("Expected a regular file.");
+            }
+            std::fs::File::open(&canonical).map_err(|_| "Cannot open file.")?
+        };
         let meta = file.metadata().map_err(|_| "Cannot inspect file.")?;
         if !meta.is_file() || meta.len() > MAX {
             return Err("Expected a regular file up to 10 MiB.");
@@ -100,16 +116,19 @@ mod tests {
         let file = dir.path().join("image.png");
         let path = file.to_str().unwrap();
         std::fs::write(&file, b"\x89PNG\r\n\x1a\nimage").unwrap();
-        assert_eq!(read_upload(path).await.unwrap().content_type, "image/png");
+        assert_eq!(
+            read_upload(path, None).await.unwrap().content_type,
+            "image/png"
+        );
         std::fs::write(&file, b"-----BEGIN PRIVATE KEY-----").unwrap();
-        assert!(read_upload(path).await.is_err());
+        assert!(read_upload(path, None).await.is_err());
         std::fs::File::create(&file)
             .unwrap()
             .set_len(10 * 1024 * 1024 + 1)
             .unwrap();
-        assert!(read_upload(path).await.is_err());
+        assert!(read_upload(path, None).await.is_err());
         let secret = dir.path().join(".env");
         std::fs::write(&secret, "content").unwrap();
-        assert!(read_upload(secret.to_str().unwrap()).await.is_err());
+        assert!(read_upload(secret.to_str().unwrap(), None).await.is_err());
     }
 }

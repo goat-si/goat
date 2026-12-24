@@ -78,6 +78,7 @@ fn call<'a>(target: Option<&'a Target>, opt_ins: &'a SlackToolOptIns) -> SlackTo
         owner: false,
         search_ok: false,
         user_token: None,
+        fenced: None,
     }
 }
 

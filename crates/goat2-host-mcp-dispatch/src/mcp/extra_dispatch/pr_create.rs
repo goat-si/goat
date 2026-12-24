@@ -9,6 +9,7 @@ use crate::forge::host::{
     PR_CREATE_UNSUPPORTED,
 };
 use goat2_contracts::{PullRequestCreateMcpInput as Input, PullRequestCreateMcpResult as Output};
+use goat2_host_kit::fenced_files::FencedCaller;
 use sha2::{Digest, Sha256};
 
 const PATH: &str = "pull_request.create";
@@ -330,6 +331,7 @@ async fn resolve_pr_cwd(
     host: &Host,
     card: &ThreadCard,
     requested: Option<&str>,
+    fenced: Option<&FencedCaller>,
 ) -> Result<PathBuf, SurfaceResult> {
     let thread_cwd = crate::worktree::wiring::resolve_thread_cwd(card)
         .await
@@ -351,13 +353,15 @@ async fn resolve_pr_cwd(
     );
     let ws = PathBuf::from(thread_cwd);
     let raw_owned = raw.to_owned();
+    let fenced = fenced.cloned();
     let probed = goat2_host_worktree::fs_gate::probe("pull_request.create.cwd", move || {
-        goat2_host_ports::mcp::pr_cwd::resolve_bounded_pr_cwd(
+        goat2_host_ports::mcp::pr_cwd::resolve_bounded_pr_cwd_for(
             &data_dir,
             home.as_deref(),
             &ws,
             scratch_dir.as_deref(),
             &raw_owned,
+            fenced.as_ref(),
         )
     })
     .await
@@ -377,6 +381,9 @@ async fn resolve_pr_cwd(
             "cwd must stay inside the target thread's workspace or scratch directory.",
             false,
         ),
+        goat2_host_ports::mcp::pr_cwd::PrCwdError::Fence(rule) => {
+            crate::mcp::fenced_paths::rule_refusal(rule)
+        }
         goat2_host_ports::mcp::pr_cwd::PrCwdError::NotDirectory => {
             local_error(TargetError::NotCheckout)
         }
@@ -385,7 +392,8 @@ async fn resolve_pr_cwd(
 
 async fn create(host: &Host, caller: &Caller, args: Value) -> Result<Output, SurfaceResult> {
     let (input, card) = validate(host, caller, &args).map_err(|r| *r)?;
-    let cwd = resolve_pr_cwd(host, &card, input.cwd.as_deref()).await?;
+    let fenced = crate::mcp::fenced_paths::fenced(caller);
+    let cwd = resolve_pr_cwd(host, &card, input.cwd.as_deref(), fenced.as_ref()).await?;
     let forge = host.forge();
     let resolve =
         || forge.resolve_pr_create_target(&cwd, input.head.as_deref(), input.base.as_deref());
@@ -395,7 +403,7 @@ async fn create(host: &Host, caller: &Caller, args: Value) -> Result<Output, Sur
     let guard = forge.lock_pr_create(&pair).await;
     extra_write_check_preconditions(host, caller)?;
     let locked_card = target(host, caller, &input).map_err(|e| *e)?;
-    if resolve_pr_cwd(host, &locked_card, input.cwd.as_deref())
+    if resolve_pr_cwd(host, &locked_card, input.cwd.as_deref(), fenced.as_ref())
         .await
         .ok()
         .as_ref()
@@ -418,7 +426,7 @@ async fn create(host: &Host, caller: &Caller, args: Value) -> Result<Output, Sur
     }
     session.revalidate(&forge).await.map_err(read_error)?;
     let current = target(host, caller, &input).map_err(|e| *e)?;
-    if resolve_pr_cwd(host, &current, input.cwd.as_deref())
+    if resolve_pr_cwd(host, &current, input.cwd.as_deref(), fenced.as_ref())
         .await
         .ok()
         .as_ref()

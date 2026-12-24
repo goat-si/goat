@@ -23,6 +23,8 @@ use std::path::{Component, Path, PathBuf};
 use goat2_contracts::ChatAttachmentTypeKnown;
 use goat2_contracts::attachment_upload::{AttachmentImageMimeType, AttachmentUploadRequest};
 use goat2_contracts::limits::{ATTACHMENT_FILE_MAX_BYTES, ATTACHMENT_IMAGE_MAX_BYTES};
+use goat2_host_kit::data_folders::FolderRefusal;
+use goat2_host_kit::fenced_files::{FenceRule, FencedFiles, FencedFolder, VAULT_FENCE_REASON};
 use sha2::{Digest, Sha256};
 
 #[path = "agent_workspace_save.rs"]
@@ -106,8 +108,18 @@ struct HeldRoot {
     /// A thread folder root: its first segment must not name host state.
     thread_folder: bool,
     workspace: bool,
+    guarded: Guarded,
     #[cfg(unix)]
     fd: std::os::fd::OwnedFd,
+}
+
+/// Who opens the files of a root.
+enum Guarded {
+    /// This module, because the sender runs without the Vault fence, or can read the root itself: a thread's own folder.
+    No,
+    /// The fence's guard.
+    By(Box<FencedFolder>),
+    Refused(FenceRule),
 }
 
 /// A thread's roots, resolved, checked and (on Unix) held open.
@@ -133,6 +145,8 @@ pub enum AdmitError {
     },
     /// The file could not be read, or changed while it was read.
     Unreadable,
+    /// The sender runs behind the Vault fence, which hides the file.
+    Fence(FenceRule),
 }
 
 impl AdmitError {
@@ -149,6 +163,7 @@ impl AdmitError {
             Self::Empty => "empty_file",
             Self::TooLarge { .. } => "payload_too_large",
             Self::Unreadable => "attachment_unreadable",
+            Self::Fence(_) => VAULT_FENCE_REASON,
         }
     }
 
@@ -179,6 +194,7 @@ impl AdmitError {
             Self::Unreadable => {
                 format!("'{name}' could not be read (or changed while it was read)")
             }
+            Self::Fence(rule) => format!("'{name}' is not sent: {rule}"),
         }
     }
 }
@@ -377,6 +393,7 @@ impl Roots {
                     real,
                     thread_folder,
                     workspace,
+                    guarded: Guarded::No,
                     fd,
                 });
             }
@@ -386,9 +403,24 @@ impl Roots {
                 real,
                 thread_folder,
                 workspace,
+                guarded: Guarded::No,
             });
         }
         Self { held }
+    }
+
+    /// The same roots for a sender behind the Vault fence. The fence's guard then opens every file, except in the thread's
+    /// own folder, which the sender can read itself and whose host files are never sent.
+    pub fn behind_fence(mut self, files: &FencedFiles) -> Self {
+        for root in self.held.iter_mut().filter(|root| !root.thread_folder) {
+            root.guarded = match files.work_folder(&root.real) {
+                Ok(folder) => Guarded::By(Box::new(folder)),
+                Err(refusal) => {
+                    Guarded::Refused(FenceRule::of(&refusal).unwrap_or(FenceRule::NotChecked))
+                }
+            };
+        }
+        self
     }
 
     /// Whether no root survived.
@@ -701,8 +733,24 @@ fn read_up_to(file: &mut File, buf: &mut [u8]) -> Result<usize, AdmitError> {
     Ok(filled)
 }
 
-#[cfg(unix)]
 fn open_below(root: &HeldRoot, rest: &[std::ffi::OsString]) -> Result<File, AdmitError> {
+    let folder = match &root.guarded {
+        Guarded::No => return open_unguarded(root, rest),
+        Guarded::Refused(rule) => return Err(AdmitError::Fence(*rule)),
+        Guarded::By(folder) => folder,
+    };
+    let relative: PathBuf = rest.iter().collect();
+    folder.read(&relative).map_err(|refusal| match refusal {
+        // Said as for every sender, because no link is followed here.
+        FolderRefusal::Link => AdmitError::Symlink,
+        FolderRefusal::Missing | FolderRefusal::NotAFolder => AdmitError::NotFound,
+        FolderRefusal::NotAFile => AdmitError::NotAFile,
+        refusal => FenceRule::of(&refusal).map_or(AdmitError::Unreadable, AdmitError::Fence),
+    })
+}
+
+#[cfg(unix)]
+fn open_unguarded(root: &HeldRoot, rest: &[std::ffi::OsString]) -> Result<File, AdmitError> {
     use crate::files::anchored::{self, EntryKind};
     use std::os::fd::OwnedFd;
     let refusal = |dir: &OwnedFd, segment: &OsStr, error: std::io::Error| match anchored::kind_at(
@@ -730,7 +778,7 @@ fn open_below(root: &HeldRoot, rest: &[std::ffi::OsString]) -> Result<File, Admi
 }
 
 #[cfg(windows)]
-fn open_below(root: &HeldRoot, rest: &[std::ffi::OsString]) -> Result<File, AdmitError> {
+fn open_unguarded(root: &HeldRoot, rest: &[std::ffi::OsString]) -> Result<File, AdmitError> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
@@ -802,10 +850,14 @@ fn opened_path(file: &File) -> std::io::Result<PathBuf> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn open_below(_root: &HeldRoot, _rest: &[std::ffi::OsString]) -> Result<File, AdmitError> {
+fn open_unguarded(_root: &HeldRoot, _rest: &[std::ffi::OsString]) -> Result<File, AdmitError> {
     Err(AdmitError::Unreadable)
 }
 
 #[cfg(test)]
 #[path = "agent_files_tests.rs"]
 mod tests;
+
+#[cfg(all(test, unix))]
+#[path = "agent_files_fenced_tests.rs"]
+mod fenced_tests;

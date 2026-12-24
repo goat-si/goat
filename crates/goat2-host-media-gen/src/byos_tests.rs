@@ -256,6 +256,7 @@ fn thread_ctx(data_dir: &Path, is_plan_mode: bool, is_phone_caller: bool) -> Med
         runtime_mode: RuntimeMode::FullAccess,
         is_plan_mode,
         is_phone_caller,
+        fenced: None,
     }
 }
 

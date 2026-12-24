@@ -199,12 +199,13 @@ impl Session<'_> {
         channel: &str,
         path: &str,
         caption: Option<&str>,
+        fenced: Option<&goat2_host_kit::fenced_files::FencedCaller>,
     ) -> ToolResult<Value> {
         let Transport::Direct(_, token) = &self.transport else {
             return Err(no_upload());
         };
         let client = client.ok_or_else(unavailable)?;
-        let upload = crate::channel_tools::read_upload(path)
+        let upload = crate::channel_tools::read_upload(path, fenced)
             .await
             .map_err(DiscordToolError::invalid)?;
         self.current()?;

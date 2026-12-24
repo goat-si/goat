@@ -117,7 +117,8 @@ impl TelegramToolRuntime<'_> {
                 .await
             }
             "upload" => {
-                let file = read_upload(text("path")?).await.map_err(|message| {
+                let file = read_upload(text("path")?, self.fenced.as_ref()).await;
+                let file = file.map_err(|message| {
                     Error::new(Code::FailedPrecondition, "telegram_upload_refused", message)
                 })?;
                 let req = SendMediaRequest {

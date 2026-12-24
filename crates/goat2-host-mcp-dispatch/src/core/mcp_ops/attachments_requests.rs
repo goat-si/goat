@@ -82,6 +82,7 @@ impl McpSurface {
         // and a call gives up after RENDER_DEADLINE (a read on a hung mount); the permit stays
         // with the blocking work until it really ends, so hung reads cannot pile up.
         let data_dir = self.options().data_dir.clone();
+        let fenced = goat2_host_kit::fenced_files::FencedCaller::of(caller.thread_id.as_str());
         let prepared = tokio::time::timeout(crate::html_render::RENDER_DEADLINE, async move {
             let permit = render_permits()
                 .clone()
@@ -90,7 +91,13 @@ impl McpSurface {
                 .expect("render permits are never closed");
             tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                crate::html_render::render(source, Some(&data_dir))
+                let files = fenced.map(|caller| caller.files()).transpose();
+                let files = files.map_err(crate::html_render::HtmlRenderError::Fence)?;
+                let reach = crate::html_render::Reach {
+                    internal: Some(&data_dir),
+                    fenced: files.as_ref(),
+                };
+                crate::html_render::render_for(source, reach)
             })
             .await
         })

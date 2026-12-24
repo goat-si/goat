@@ -13,7 +13,9 @@ use serde_json::{Value, json};
 use super::tools::{
     SlackToolCall, SlackToolError, SlackToolErrorKind, SlackToolIo, UPLOAD_MAX_BYTES, untrusted,
 };
+use crate::fenced_upload::{self, HELD_FILE, HeldFile, Refused};
 use crate::slack_agent::{GOAT_ICON, Target};
+use goat2_host_kit::fenced_files::{FencedCaller, VAULT_FENCE_REASON};
 
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(300);
@@ -241,6 +243,24 @@ pub async fn run(
     }
 }
 
+/// Opens the upload of an agent behind the Vault fence.
+async fn open_fenced(caller: &FencedCaller, file: &Path) -> Result<std::fs::File, SlackToolError> {
+    let (caller, path) = (caller.clone(), file.to_path_buf());
+    let opened = tokio::task::spawn_blocking(move || fenced_upload::open(&caller, &path));
+    let opened = opened
+        .await
+        .map_err(|_| SlackToolError::invalid("reading the file was interrupted"))?;
+    let (real, opened) = opened.map_err(|refused| match refused {
+        Refused::Fence(rule) => SlackToolError::refused(VAULT_FENCE_REASON, rule.text()),
+        Refused::Unreadable => {
+            SlackToolError::invalid(format!("{} cannot be read", file.display()))
+        }
+    })?;
+    goat2_host_secrets::check_outbound_upload_path(&real)
+        .map_err(|err| SlackToolError::refused(err.code, err.message))?;
+    Ok(opened)
+}
+
 struct Exec<'a, 'c> {
     io: &'a dyn SlackToolIo,
     call: &'a SlackToolCall<'c>,
@@ -418,9 +438,18 @@ impl Exec<'_, '_> {
         if !file.is_absolute() {
             return Err(SlackToolError::invalid("path must be absolute"));
         }
+        // First, because the other checks can tell whether a name in a hidden folder exists.
+        let held = match self.call.fenced {
+            Some(caller) => Some(open_fenced(caller, file).await?),
+            None => None,
+        };
         goat2_host_secrets::check_outbound_upload_path(file)
             .map_err(|err| SlackToolError::refused(err.code, err.message))?;
-        let meta = std::fs::metadata(file).map_err(|err| {
+        let meta = match &held {
+            Some(held) => held.metadata(),
+            None => std::fs::metadata(file),
+        };
+        let meta = meta.map_err(|err| {
             SlackToolError::invalid(format!("{} cannot be read: {err}", file.display()))
         })?;
         if !meta.is_file() {
@@ -434,8 +463,11 @@ impl Exec<'_, '_> {
                 "the file must hold 1 byte to {UPLOAD_MAX_BYTES} bytes"
             )));
         }
-        goat2_host_secrets::check_outbound_upload_file(file)
-            .map_err(|err| SlackToolError::refused(err.code, err.message))?;
+        if held.is_none() {
+            // The sender checks the bytes of a held file, because it reads them only then.
+            goat2_host_secrets::check_outbound_upload_file(file)
+                .map_err(|err| SlackToolError::refused(err.code, err.message))?;
+        }
         let mut params = json!({
             "channelId": target.channel_id,
             "path": file.display().to_string(),
@@ -455,6 +487,10 @@ impl Exec<'_, '_> {
             goat2_host_secrets::check_outbound_upload_text(&clean_comment)
                 .map_err(|err| SlackToolError::refused(err.code, err.message))?;
             params["comment"] = json!(clean_comment);
+        }
+        let held = held.map(HeldFile::new);
+        if let Some(held) = &held {
+            params[HELD_FILE] = json!(held.id);
         }
         let uploaded = self.ask("slack/upload", params, UPLOAD_TIMEOUT).await?;
         Ok(json!({"uploaded": true, "fileId": uploaded["fileId"], "bytes": meta.len()}))

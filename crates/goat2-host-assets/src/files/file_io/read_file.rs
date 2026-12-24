@@ -240,14 +240,24 @@ pub fn read_anchored(
         }
         open_read(&real).or_else(io_failed)?
     };
+    read_opened(&mut file, relative, range, escaped_budget)
+}
+
+/// The end of [read_anchored], for a file that was opened as `relative` already.
+pub fn read_opened(
+    file: &mut File,
+    relative: &str,
+    range: Option<WorkspaceFileRange>,
+    escaped_budget: usize,
+) -> Outcome<WorkspaceFile> {
     let before = file.metadata().or_else(failed)?;
     if !before.is_file() {
         return Err(FileFailure::PathNotFile);
     }
     let shown = relative.to_owned();
     match range {
-        None => read_whole(&mut file, before.len(), shown, escaped_budget),
-        Some(range) => read_page(&mut file, &before, range, shown, escaped_budget),
+        None => read_whole(file, before.len(), shown, escaped_budget),
+        Some(range) => read_page(file, &before, range, shown, escaped_budget),
     }
 }
 

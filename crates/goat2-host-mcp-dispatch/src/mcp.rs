@@ -8,6 +8,7 @@ pub mod device_dispatch;
 pub(crate) mod docs;
 pub(crate) mod environment;
 pub mod extra_dispatch;
+pub(crate) mod fenced_paths;
 pub mod host_status;
 pub(crate) mod host_status_labels;
 pub(crate) mod offload;
