@@ -767,6 +767,9 @@ async fn handle_queue_promote_to_steer(host: &Host, caller: &Caller, args: Value
         Ok(c) => c,
         Err(err) => return (*err).into(),
     };
+    if let Err(refused) = crate::core::scope_ceiling::refuse_wider_thread(host, caller, &card) {
+        return refused.into();
+    }
     let _fenced = match fence_for_target_actor(host, caller, &card.id).await {
         Ok(guard) => guard,
         Err(e) => return *e,

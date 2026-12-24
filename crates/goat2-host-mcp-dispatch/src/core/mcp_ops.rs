@@ -1756,9 +1756,9 @@ impl McpHost for McpSurface {
             Err(SurfaceResult::Error { error }) => return Err(error),
             Err(_) => {}
         }
-        self.own_child(caller, &args.thread_id)
-            .map(|_| ())
-            .map_err(refusal)
+        let card = self.own_child(caller, &args.thread_id).map_err(refusal)?;
+        crate::core::scope_ceiling::refuse_wider_thread(self, caller, &card)?;
+        Ok(())
     }
 
     async fn queued_run_start(&self, caller: &Caller, args: QueuedRunStartArgs) -> SurfaceResult {
@@ -1781,6 +1781,9 @@ impl McpHost for McpSurface {
             Ok(c) => c,
             Err(e) => return *e,
         };
+        if let Err(refused) = crate::core::scope_ceiling::refuse_wider_thread(self, caller, &card) {
+            return refused.into();
+        }
         if card.archived_at.is_some() {
             let why = "the thread is archived; only the person can start its queue";
             return SurfaceResult::err(ErrorCode::PermissionDenied, "not_allowed", why, false);
