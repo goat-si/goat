@@ -581,9 +581,20 @@ public enum ComposerInlineTokens {
             .font: baseFont,
             .foregroundColor: baseTextColor,
         ]
+        let fullRange = NSRange(location: 0, length: length)
+        let tokens = length > 0 ? withMentions(mentions, in: collect(in: currentText), of: currentText) : []
+        // Writing attributes draws the whole draft again, so plain text is left alone. Only tokens have a background.
+        var hasColoredText = false
+        storage.enumerateAttribute(.backgroundColor, in: fullRange) { color, _, stop in
+            guard color != nil else { return }
+            hasColoredText = true
+            stop.pointee = true
+        }
+        guard !tokens.isEmpty || hasColoredText else {
+            if textView.typingAttributes[.backgroundColor] != nil { textView.typingAttributes = baseAttributes }
+            return true
+        }
         if length > 0 {
-            let fullRange = NSRange(location: 0, length: length)
-            let tokens = withMentions(mentions, in: collect(in: currentText), of: currentText)
             let tokenFont = UIFont.systemFont(ofSize: baseFont.pointSize, weight: .medium)
             storage.beginEditing()
             storage.addAttributes(baseAttributes, range: fullRange)

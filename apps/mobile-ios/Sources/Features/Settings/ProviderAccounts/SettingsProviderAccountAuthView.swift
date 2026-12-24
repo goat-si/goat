@@ -16,8 +16,9 @@ struct SettingsProviderAccountAuthView: View {
 
     @MainActor
     init(environment: SettingsProviderEnvironment, provider: SettingsProviderAccount, client: any GoatCoreClientProtocol,
-         onChange: @escaping @MainActor () async -> Void) {
+         startsSignIn: Bool = false, onSignInStarted: @escaping @MainActor () -> Void = {}, onChange: @escaping @MainActor () async -> Void) {
         self.environment = environment; self.provider = provider
+        self.startsSignIn = startsSignIn; self.onSignInStarted = onSignInStarted
         self.configClient = SettingsProviderConfigurationClient(client: client)
         self.onChange = onChange
         _model = State(initialValue: SettingsProviderAccountViewModel(
@@ -25,6 +26,12 @@ struct SettingsProviderAccountAuthView: View {
             auth: SettingsProviderAuthClient(client: client), canManage: { environment.canManageProviders },
             canRemoveMethod: { environment.canRemoveAuthMethod }, onChange: onChange
         ))
+    }
+    /// The account was just added here: its sign-in opens by itself as soon as the computer can start it.
+    private let startsSignIn: Bool
+    private let onSignInStarted: @MainActor () -> Void
+    private var readyToStart: Bool {
+        startsSignIn && model.state != nil && !model.pending && SettingsProviderAccountInclusion.canOpenSignIn(provider)
     }
     private var signedIn: Bool { model.signedIn(status: provider.authStatus) }
     private var signInURL: String? {
@@ -52,10 +59,9 @@ struct SettingsProviderAccountAuthView: View {
     private var disabled: Bool { model.pending || model.authError != nil || discovering }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(provider.displayName ?? provider.driver).font(.headline).foregroundStyle(palette.foreground.color)
             Text(message).font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
             if signedIn, !model.active, let email = provider.email, !email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Button(revealed ? email : "••••••@••••••") { revealed.toggle() }
+                Button(revealed ? email : SettingsL10n.pair(en: "Reveal account email", ko: "계정 이메일 표시", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))) { revealed.toggle() }
                     .accessibilityLabel(revealed ? "Hide account email" : "Reveal account email")
             }
             interaction
@@ -123,6 +129,9 @@ struct SettingsProviderAccountAuthView: View {
         .onChange(of: environment) { _, updated in model.updatePermission(updated.canManageProviders, canRemove: updated.canRemoveAuthMethod) }
         .onChange(of: provider.email) { _, _ in revealed = false }
         .task(id: authRetryGeneration) { await model.watch() }
+        .onChange(of: readyToStart, initial: true) { _, ready in
+            if ready { model.openSignInOnce(status: provider.authStatus, onFinished: onSignInStarted) }
+        }
         .alert("Sign out?", isPresented: $showsSignOutDialog) {
             Button("Sign out", role: .destructive) { Task { await model.confirmSignOut() } }
             Button("Cancel", role: .cancel) { model.cancelSignOut() }
@@ -220,15 +229,6 @@ struct SettingsProviderReadOnlyStatusRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(SettingsProviderAccountsSelection.displayName(
-                driver: provider.driver,
-                instanceID: provider.instanceID,
-                displayName: provider.displayName,
-                modelRoute: provider.modelRoute
-            ))
-            .font(.headline)
-            .foregroundStyle(palette.foreground.color)
-
             Text(statusText)
                 .font(.subheadline)
                 .foregroundStyle(palette.foregroundMuted.color)
@@ -236,7 +236,7 @@ struct SettingsProviderReadOnlyStatusRow: View {
             if provider.authStatus.lowercased() == "authenticated",
                let email = provider.email,
                !email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Button(revealed ? email : "••••••@••••••") { revealed.toggle() }
+                Button(revealed ? email : SettingsL10n.pair(en: "Reveal account email", ko: "계정 이메일 표시", locale: effectiveLocale)) { revealed.toggle() }
                     .accessibilityLabel(
                         SettingsL10n.pair(
                             en: revealed ? "Hide account email" : "Reveal account email",

@@ -22,6 +22,19 @@ final class ComposerKeyTextView: UITextView {
         }
     }
 
+    /// The whole text fits into the tallest composer. The caret then never scrolls it: a new line would move the text up for a
+    /// frame, until the composer has grown.
+    private var fitsComposer: Bool { contentSize.height <= ComposerTextEditor.maxHeight + 0.5 }
+
+    override var contentOffset: CGPoint {
+        get { super.contentOffset }
+        set { super.contentOffset = fitsComposer ? .zero : newValue }
+    }
+
+    override func setContentOffset(_ contentOffset: CGPoint, animated: Bool) {
+        super.setContentOffset(fitsComposer ? .zero : contentOffset, animated: animated && !fitsComposer)
+    }
+
     override func deleteBackward() {
         if markedTextRange == nil, let whole = ComposerMentionText.deletion(selection: selectedRange, mentions: mentionRanges(text ?? "")) {
             selectedRange = whole

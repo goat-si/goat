@@ -116,16 +116,15 @@ public struct SettingsDeletedThreadReceipt: Identifiable, Equatable, Sendable {
     }
 
     public func expiryLabel(now: Date = Date(), locale: Locale = .current) -> String {
-        let isKo = GoatL10n.isKoreanLocale(locale)
         guard let expiresAt else {
-            return isKo ? "7일 보관 후 자동 삭제" : "Expires after 7 days"
+            return GoatL10n.sourceText("Expires after 7 days", locale: locale)
         }
         let remainingMs = expiresAt.timeIntervalSince(now) * 1000
         if remainingMs <= 0 {
-            return isKo ? "곧 영구 삭제됨" : "Expiring soon"
+            return GoatL10n.sourceText("Expiring soon", locale: locale)
         }
-        let formatted = UsageFormatting.formatDuration(remainingMs)
-        return isKo ? "영구 삭제까지 \(formatted) 남음" : "Expires in \(formatted)"
+        let formatted = UsageFormatting.formatDuration(remainingMs, locale: locale)
+        return GoatL10n.sourceText("Expires in \(formatted)", locale: locale)
     }
 }
 

@@ -73,17 +73,17 @@ public final class LibraryTabModel {
 
     public nonisolated static func searchPlaceholder(for segment: LibrarySegment) -> String {
         switch segment {
-        case .memory: return "Filter memory files"
-        case .artifacts: return "Filter artifacts by title"
-        case .files: return "Filter projects by name or path"
+        case .memory: return GoatL10n.sourceText("Filter memory files")
+        case .artifacts: return GoatL10n.sourceText("Filter artifacts by title")
+        case .files: return GoatL10n.sourceText("Filter projects by name or path")
         }
     }
 
     public nonisolated static func searchAccessibilityLabel(for segment: LibrarySegment) -> String {
         switch segment {
-        case .memory: return "Search memory"
-        case .artifacts: return "Search artifacts"
-        case .files: return "Search projects"
+        case .memory: return GoatL10n.sourceText("Search memory")
+        case .artifacts: return GoatL10n.sourceText("Search artifacts")
+        case .files: return GoatL10n.sourceText("Search projects")
         }
     }
 
@@ -194,14 +194,14 @@ public final class LibraryTabModel {
         machine: MachineSummary?,
         locale: Locale = GoatL10n.activeLocale
     ) -> String {
-        let machineLabel = machine?.name ?? "No machine"
+        let machineLabel = machine?.name ?? GoatL10n.sourceText("No machine", locale: locale)
         switch segment {
         case .memory: return "~/.goat2/memory · \(machineLabel)"
         case .artifacts:
             let artifacts = MobileFeatureL10n.string(.libraryArtifacts, locale: locale)
             return "\(artifacts) · \(machineLabel)"
         case .files:
-            let root = machineProjects(machine).first?.workspaceRoot ?? "No workspace"
+            let root = machineProjects(machine).first?.workspaceRoot ?? GoatL10n.sourceText("No workspace", locale: locale)
             return "\(root) · \(machineLabel)"
         }
     }

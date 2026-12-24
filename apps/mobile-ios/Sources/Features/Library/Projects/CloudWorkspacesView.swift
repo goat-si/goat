@@ -225,7 +225,7 @@ public struct CloudAccountCardView: View {
         let googleBusy = signingIn && !appleBusy
         return VStack(alignment: .leading, spacing: 10) {
             if account.supportsAppleSignIn {
-                signInButton("Sign in with Apple", symbol: "apple.logo", isBusy: appleBusy, isDisabled: isDisabled || signingIn) {
+                signInButton(GoatL10n.sourceText("Sign in with Apple"), symbol: "apple.logo", isBusy: appleBusy, isDisabled: isDisabled || signingIn) {
                     await viewModel.startAppleSignIn()
                 }
                 .accessibilityIdentifier("mobile-account-apple-signin")
@@ -368,7 +368,7 @@ public struct CloudRunStatusCardView: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("cloud-task-status")
         .alert(CloudRunCopy.couldNotOpenLink, isPresented: $linkFailureVisible) {
-            Button("OK", role: .cancel) {
+            Button(GoatL10n.sourceText("OK"), role: .cancel) {
                 linkFailureVisible = false
             }
         } message: {

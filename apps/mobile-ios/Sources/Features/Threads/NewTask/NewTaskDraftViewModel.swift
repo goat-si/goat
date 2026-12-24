@@ -48,9 +48,9 @@ public enum NewTaskUnavailableModelReason: Sendable, Equatable {
     public var alertTitle: String {
         switch self {
         case .disabledForProject:
-            return "Model turned off for this project"
+            return GoatL10n.sourceText("Model turned off for this project")
         case .antigravityUnavailable:
-            return "Antigravity model unavailable"
+            return GoatL10n.sourceText("Antigravity model unavailable")
         case .providerNotReady:
             return GoatL10n.sourceText("This model is not available", ko: "사용할 수 없는 모델입니다")
         }
@@ -59,9 +59,9 @@ public enum NewTaskUnavailableModelReason: Sendable, Equatable {
     public var alertMessage: String {
         switch self {
         case .disabledForProject:
-            return "Turn it back on from web or desktop, or choose another model."
+            return GoatL10n.sourceText("Turn it back on from web or desktop, or choose another model.")
         case .antigravityUnavailable:
-            return "Set up Antigravity on web or desktop, or choose another model."
+            return GoatL10n.sourceText("Set up Antigravity on web or desktop, or choose another model.")
         case .providerNotReady(let note):
             return GoatL10n.sourceText("\(note). Or choose another model.", ko: "\(note). 또는 다른 모델을 선택하세요.")
         }
@@ -402,14 +402,14 @@ public final class NewTaskDraftViewModel {
         guard !items.isEmpty else { return nil }
         for item in items {
             if case .failed = uploadState(for: item.id) {
-                return "Retry or remove the failed attachment"
+                return GoatL10n.sourceText("Retry or remove the failed attachment")
             }
         }
         if fleetTarget != nil {
             for item in items {
                 switch uploadState(for: item.id) {
                 case .idle, .uploading:
-                    return "Uploading attachments…"
+                    return GoatL10n.sourceText("Uploading attachments…")
                 case .uploaded, .failed:
                     continue
                 }
@@ -421,13 +421,13 @@ public final class NewTaskDraftViewModel {
     /// Visible block reason in RN `setupBlockReason` + `ThreadComposer.sendBlockedReason` order.
     public var sendBlockReason: String? {
         if isCloneBlocking {
-            return "Wait for the project clone to finish."
+            return GoatL10n.sourceText("Wait for the project clone to finish.")
         }
         if isSubmitting {
-            return "Starting the thread…"
+            return GoatL10n.sourceText("Starting the thread…")
         }
         if workspace.mode == .worktree && (workspace.branch == nil || project?.isGitRepository == false) {
-            return "Choose a base branch before creating a worktree."
+            return GoatL10n.sourceText("Choose a base branch before creating a worktree.")
         }
         if let attachmentReason = attachmentUploadBlockReason {
             return attachmentReason

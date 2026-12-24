@@ -32,6 +32,9 @@ public extension GoatCoreClientProtocol {
     func mutateProviderInstance(environmentID: String, mutation: SettingsProviderInstanceMutation) async throws -> SettingsProviderEnvironment {
         throw GoatCoreError.coreBindingNotAttached(operation: "mutateProviderInstance")
     }
+    func setProviderAccountAccent(environmentID: String, instanceID: String, accentColor: String?) async throws {
+        throw GoatCoreError.coreBindingNotAttached(operation: "setProviderAccountAccent")
+    }
     func refreshProviderStatus(environmentID: String, instanceID: String, fresh: Bool, refreshModels: Bool) async throws -> SettingsProviderEnvironment {
         throw GoatCoreError.coreBindingNotAttached(operation: "refreshProviderStatus")
     }

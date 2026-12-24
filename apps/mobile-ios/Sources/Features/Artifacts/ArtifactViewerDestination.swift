@@ -99,7 +99,7 @@ struct ArtifactViewerScreen: View {
             connected: machine.map(LibraryTabModel.isConnected) ?? false,
             connecting: machine.map(LibraryTabModel.isConnecting) ?? false,
             onDeleted: {
-                ArtifactNoticeCenter.shared.message = "Artifact deleted"
+                ArtifactNoticeCenter.shared.message = GoatL10n.sourceText("Artifact deleted")
                 workspace.navigator.goBack()
             }
         )

@@ -24,10 +24,10 @@ public struct SettingsScheduledTaskPendingDelete: Equatable {
     private let confirmationID = UUID()
     public let target: SettingsScheduledTasksTarget
     public let task: GoatScheduledTask
-    public var title: String { "Delete task?" }
+    public var title: String { GoatL10n.sourceText("Delete task?") }
     public var message: String { task.title }
-    public var confirmLabel: String { "Delete" }
-    public var cancelLabel: String { "Cancel" }
+    public var confirmLabel: String { GoatL10n.sourceText("Delete") }
+    public var cancelLabel: String { GoatL10n.sourceText("Cancel") }
 }
 
 public struct SettingsScheduledTaskAlertError: Equatable {
@@ -490,9 +490,9 @@ public final class SettingsScheduledTasksModel {
     /// RN EnvironmentTasks:1281-1285 vs OperationalRoutinesSection footer.
     public func sectionFooter(_ target: SettingsScheduledTasksTarget) -> String? {
         if isCrudMode(target) {
-            return canWrite(target) ? nil : "Settings write permission is required on this device."
+            return canWrite(target) ? nil : GoatL10n.sourceText("Settings write permission is required on this device.")
         }
-        return "Create, edit, or delete routines on desktop."
+        return GoatL10n.sourceText("Create, edit, or delete routines on desktop.")
     }
 
     private func key(_ target: SettingsScheduledTasksTarget, _ task: GoatScheduledTask) -> String {
@@ -610,7 +610,7 @@ public final class SettingsScheduledTasksModel {
             }
         } catch {
             alertError = SettingsScheduledTaskAlertError(
-                title: "Could not delete task",
+                title: GoatL10n.sourceText("Could not delete task"),
                 message: error.localizedDescription
             )
         }
@@ -628,11 +628,11 @@ public final class SettingsScheduledTasksModel {
         } catch {
             if isCrudMode(target) {
                 alertError = SettingsScheduledTaskAlertError(
-                    title: "Could not update task",
+                    title: GoatL10n.sourceText("Could not update task"),
                     message: error.localizedDescription
                 )
             } else {
-                let prefix = enabled ? "Could not resume routine" : "Could not pause routine"
+                let prefix = enabled ? GoatL10n.sourceText("Could not resume routine") : GoatL10n.sourceText("Could not pause routine")
                 actionErrors[id] = "\(prefix): \(error.localizedDescription)"
             }
         }
@@ -651,11 +651,11 @@ public final class SettingsScheduledTasksModel {
         } catch {
             if isCrudMode(target) {
                 alertError = SettingsScheduledTaskAlertError(
-                    title: "Could not run task",
+                    title: GoatL10n.sourceText("Could not run task"),
                     message: error.localizedDescription
                 )
             } else {
-                actionErrors[id] = "Could not start routine: \(error.localizedDescription)"
+                actionErrors[id] = GoatL10n.sourceText("Could not start routine: \(error.localizedDescription)")
             }
         }
     }
