@@ -236,6 +236,13 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
                                   isMarkedUnread: facts.manualUnread.threadIDs.contains(scopedID), nowMs: Int64(now.timeIntervalSince1970 * 1000.0))
     }
 
+    /// For a card that is not in the list.
+    func lifecycle(of record: LiveThreadCardLifecycleRecord, scopedID: String, isConnected: Bool) -> ThreadListLifecycle {
+        let visited = lock.withLock { localVisitedAtMsByScopedID[scopedID] }
+        return Self.makeLifecycle(record: record, localVisitedMs: visited, hasLocalOutboxSend: false, isConnected: isConnected,
+                                  isMarkedUnread: facts.manualUnread.threadIDs.contains(scopedID), nowMs: Int64(Date().timeIntervalSince1970 * 1000.0))
+    }
+
     func buildLifecycleSnapshotBatch(
         threadIDs: [String], envIDs: [String], connectedEnvs: Set<String>,
         fallbackActiveEnv: String?, queuedScopedKeys: Set<String>, now: Date

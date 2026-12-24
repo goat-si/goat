@@ -677,8 +677,6 @@ extension ThreadListPartition {
             hiddenIdleCount: 0,
             idleCount: 0,
             hasAnyThreads: hasAny,
-            launchRouteAncestorIDs: [],
-            launchRevealParentIDs: [],
             foldedUnseenByParentID: [:]
         )
     }

@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Threads that a thread or an external job started: their line in the list and their sheets. -->
+<resources>
+    <plurals name="launched_threads">
+        <item quantity="one">%1$s fil</item>
+        <item quantity="many">%1$s fils</item>
+        <item quantity="other">%1$s fils</item>
+    </plurals>
+    <plurals name="launched_needs_you">
+        <item quantity="one">%1$s vous attend</item>
+        <item quantity="many">%1$s vous attendent</item>
+        <item quantity="other">%1$s vous attendent</item>
+    </plurals>
+    <string name="launched_running">%1$s en cours</string>
+    <string name="launched_unread">%1$s non lus</string>
+    <string name="launched_job">Tâche</string>
+    <string name="launched_open_threads">Afficher les fils</string>
+    <string name="launched_open_job">Afficher la tâche</string>
+    <string name="launched_filter_running">En cours</string>
+    <string name="launched_filter_unread">Non lus</string>
+    <string name="launched_filter_all">Tous</string>
+    <string name="launched_empty_running">Aucun fil en cours.</string>
+    <string name="launched_empty_unread">Aucun fil non lu.</string>
+    <string name="launched_empty_all">Aucun fil pour le moment.</string>
+    <string name="launched_loading">Chargement des fils</string>
+    <string name="launched_load_failed">Impossible de charger les fils.</string>
+    <string name="launched_status_needs_you">Vous attend</string>
+    <string name="launched_status_failed">Échec</string>
+    <string name="launched_status_done">Terminé</string>
+    <string name="launched_completed">Terminés</string>
+    <string name="launched_more_active">D’autres fils en cours ne sont pas affichés ici.</string>
+    <plurals name="launched_past_jobs">
+        <item quantity="one">%1$s tâche passée</item>
+        <item quantity="many">%1$s tâches passées</item>
+        <item quantity="other">%1$s tâches passées</item>
+    </plurals>
+    <string name="launched_past_title">Tâches passées</string>
+    <string name="launched_past_empty">Aucune tâche passée.</string>
+    <string name="launched_open_past_jobs">Afficher les tâches passées</string>
+    <string name="launched_jobs_loading">Chargement des tâches</string>
+    <string name="launched_jobs_load_failed">Impossible de charger les tâches.</string>
+</resources>

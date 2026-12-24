@@ -750,8 +750,8 @@ internal class CutoverGatedGoatCoreClientDelegates(
         optValue<ThreadsTerminalClient, TerminalSnapshot>("Terminals unavailable.") { it.closeTerminal(environmentId, threadId, terminalId) }
     override val threadsListMetadata: StateFlow<Map<String, ThreadListItemMetadata>> = gatedPassthroughStateFlow(emptyMap()) { (it as? ThreadsListClient)?.threadsListMetadata }
     override val pendingThreadDrafts: StateFlow<List<PendingThreadDraft>> = gatedFlow(emptyList()) { (it as? ThreadsListClient)?.pendingThreadDrafts }
+    override val launchedThreads: StateFlow<si.goat.mobile.features.threads.launched.LaunchedThreadsClient?> = gatedFlow(null) { (it as? ThreadsListClient)?.launchedThreads }
     override fun currentLaunchPageSources() = currentAs<ThreadsListClient>()?.currentLaunchPageSources().orEmpty()
-    override suspend fun loadLaunchChildrenPage(parentKey: String, limit: Int) = optAction<ThreadsListClient>("Threads list unavailable.") { it.loadLaunchChildrenPage(parentKey, limit) }
     override suspend fun loadThreadsIndexPage(request: ThreadsIndexPageRequest) = optValue<ThreadsListClient, ThreadsIndexPageResult>("Threads list unavailable.") { it.loadThreadsIndexPage(request) }
     override suspend fun markThreadsRead(threadIds: List<String>, visitedAtEpochMs: Long) = optAction<ThreadsListClient>("Threads list unavailable.") { it.markThreadsRead(threadIds, visitedAtEpochMs) }
     override suspend fun acknowledgeThreadWoke(threadId: String, visitedAtEpochMs: Long) = optAction<ThreadsListClient>("Threads list unavailable.") { it.acknowledgeThreadWoke(threadId, visitedAtEpochMs) }

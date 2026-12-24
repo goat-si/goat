@@ -323,6 +323,8 @@ struct OverlayShowPlan: Equatable {
   let cursorLabel: String
   let needsYou: Bool
   let escEnabled: Bool
+  /// The window is staged beside GOAT: its border stays while the agent thinks.
+  let hold: Bool
   let customStatus: String?
   let borderStyle: OverlayBorderStyle.Resolved
   /// The scoped owner that sent this show (nil for an unscoped show).
@@ -330,7 +332,7 @@ struct OverlayShowPlan: Equatable {
 
   var cursorVisible: Bool { showCursor && point != nil }
   var animateMovement: Bool { phase == "moving" || phase == "acting" }
-  var followPhase: OverlayFollowPhase { (phase == "resting" && !needsYou) ? .resting : .active }
+  var followPhase: OverlayFollowPhase { (phase == "resting" && !needsYou && !hold) ? .resting : .active }
   /// v1 agentBrowserCursorOpacity (`apps/web/src/components/preview/agentBrowserCursorLogic.ts:3-6`
   /// @ `916b5ccc1b2`): a resting agent cursor is dimmed to 0.35, every other visible phase draws at
   /// full opacity, the same as the TS preview, app picture and recording cursors.
@@ -624,6 +626,7 @@ struct OverlayCommandReducer {
         cursorLabel: cursorLabel,
         needsYou: needsYou,
         escEnabled: escEnabled,
+        hold: (command["hold"] as? Bool) == true,
         customStatus: customStatus.flatMap { $0.isEmpty ? nil : $0 },
         borderStyle: borderStyle,
         owner: identity))

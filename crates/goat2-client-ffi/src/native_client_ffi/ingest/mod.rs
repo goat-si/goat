@@ -9,6 +9,8 @@ use super::convert::{meta_to_activity_input, meta_to_shell_card, meta_to_thread_
 use super::pipeline::MegazordInner;
 use super::types::{FfiNativeChangeBatch, FfiNativeClientError, FfiNativeIngestOutcome};
 
+#[cfg(test)]
+mod card_limit_tests;
 mod cursor_kv;
 #[cfg(test)]
 mod hotpath_tests;

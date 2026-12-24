@@ -27,6 +27,7 @@ import { markdownProseDirection, textDirection } from "../textDirection";
 import type { HostClient } from "../host/client.ts";
 import { useWebT } from "../i18n/index.ts";
 import { CodeCellApprovalContext } from "../requests/CodeCellApprovalContext.tsx";
+import { McpApprovalSummaryLine } from "../requests/McpApprovalSummaryLine.tsx";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { hasBlockingShortcutOverlay } from "../keybindingsStore";
 import { HandoffCard, type HandoffResolveAction } from "../components/chat/HandoffCard.tsx";
@@ -228,8 +229,10 @@ export function ApprovalCardBody({
         </time>
       </div>
 
+      <McpApprovalSummaryLine kind={liveApproval.requestKind} detail={liveApproval.detail} reason={liveApproval.reason} appName={liveApproval.appName} />
+      {!canRespond && !detailsPending ? <p className="m-0 text-xs text-muted-foreground">{t("inbox.approval.notResumable")}</p> : null}
       <pre data-inbox-approval-detail="" className="goat2-inbox-code-well">
-        {!canRespond && !detailsPending ? t("inbox.approval.notResumable") : liveApproval.detail || kindTitle}
+        {liveApproval.detail || kindTitle}
       </pre>
 
       {detailsPending ? (
@@ -239,7 +242,7 @@ export function ApprovalCardBody({
       ) : null}
 
       {liveApproval.reason ? (
-        <p className="m-0 text-xs leading-relaxed text-muted-foreground">{humanizeInboxReason(liveApproval.reason)}</p>
+        <p className="m-0 text-xs leading-relaxed text-muted-foreground">{liveApproval.requestKind === "permission" || liveApproval.requestKind === "mcp-elicitation" ? liveApproval.reason : humanizeInboxReason(liveApproval.reason)}</p>
       ) : null}
 
       {codeCellMeta ? (

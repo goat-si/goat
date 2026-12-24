@@ -503,6 +503,7 @@ async fn start_inner(
     cua_desk.attach(&host);
     if let Some(engine) = &cua_engine {
         engine.attach_settings(crate::api::WsHost::watch_settings(&host));
+        engine.start_run_end_worker();
     }
     if let Some((stopped_flag, signal)) = fake_preview_cua_stop
         && let Some(mut rx) = crate::api::WsHost::watch_computer_use_state(&host)
@@ -807,6 +808,11 @@ async fn start_inner(
         .merge(crate::assets::router(host.asset_service().clone()))
         .merge(host.artifact_render_router().layer(wire()))
         .merge(code_cell_scripts_router(host.clone(), http_guard.clone()).layer(wire()))
+        .merge(goat2_host_ws::stage_http::router(
+            cua_engine.clone(),
+            ui_token.clone(),
+            http_guard.clone(),
+        ))
         .merge(crate::control::repl::router(
             host.clone(),
             http_guard.clone(),

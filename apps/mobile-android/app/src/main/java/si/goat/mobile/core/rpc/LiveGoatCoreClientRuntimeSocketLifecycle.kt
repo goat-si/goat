@@ -401,9 +401,9 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
     private fun resubscribeCardsOnHost(rt: LiveGoatCoreClientRuntime, environmentId: String, includeRemote: Boolean) {
         val scopeId = "ws:cards:$environmentId"
         rt.rpcCoordinator.subscriptionIdForScope(environmentId, scopeId)?.let { rt.unsubscribeOnHost(environmentId, it) }
-        val cursor = rt.frames.cardsCursorFor(environmentId)
+        val cursor = rt.firstCards.cursor(environmentId)
         rt.subscribeOnHost(scopeId, environmentId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS,
-            LiveGoatCoreClientRuntimeRouting.buildSubscribeCardsParams(cursor, includeRemote), cursor)
+            rt.firstCards.params(environmentId, cursor, includeRemote), cursor)
     }
 
     internal fun handoffHubRemoteCards(rt: LiveGoatCoreClientRuntime, newHubId: String) {
@@ -491,7 +491,7 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
             rt.frames.botRoster.connect(id, attached.socketId, rt.hostLookup(id)?.label ?: id)
 
             rt.ensureCardsBaselineHydratedForCursor(id)
-            rt.frames.cardsCursorFor(id)?.let { rt.rpcCoordinator.updateSubscriptionCursor(id, "ws:cards:$id", it) }
+            rt.firstCards.cursor(id)?.let { rt.rpcCoordinator.updateSubscriptionCursor(id, "ws:cards:$id", it) }
             for ((scopedKey, _) in rt.threadFlows) {
                 rt.frames.threadCursorFor(scopedKey)?.let { rt.rpcCoordinator.updateSubscriptionCursor(id, "thread:$scopedKey", it) }
             }
@@ -522,9 +522,9 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
                 if (sub.scopeId.isNotBlank()) replayedScopes.add(sub.scopeId)
                 if (replaceSubscriptions && !isSharedScope(sub.scopeId, id) && !followsNewIds(sub.topic)) continue
                 val isMainCardsScope = sub.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS && (sub.scopeId.isBlank() || sub.scopeId == "ws:cards:$id")
-                val effectiveCursor = if (isMainCardsScope) rt.frames.cardsCursorFor(id) else sub.cursor
+                val effectiveCursor = if (isMainCardsScope) rt.firstCards.cursor(id) else sub.cursor
                 val effectiveParamsJson = if (sub.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS) {
-                    LiveGoatCoreClientRuntimeRouting.buildSubscribeCardsParams(effectiveCursor, includeRemoteForSocket, sub.paramsJson)
+                    rt.firstCards.params(id, effectiveCursor, includeRemoteForSocket, sub.paramsJson)
                         .put("includeRemote", includeRemoteForSocket).toString()
                 } else sub.paramsJson
                 val fallbackId = sub.subscriptionId ?: sub.scopeId.ifBlank { "${sub.topic}:$id" }
@@ -545,12 +545,12 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
                 }
             }
             if ("ws:cards:$id" !in replayedScopes) {
-                val savedCursor = rt.frames.cardsCursorFor(id)
+                val savedCursor = rt.firstCards.cursor(id)
                 cardsSubOk = rt.subscribeOnHost(
                     "ws:cards:$id",
                     id,
                     LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS,
-                    LiveGoatCoreClientRuntimeRouting.buildSubscribeCardsParams(savedCursor, includeRemoteForSocket),
+                    rt.firstCards.params(id, savedCursor, includeRemoteForSocket),
                     savedCursor,
                 ) || cardsSubOk
             }

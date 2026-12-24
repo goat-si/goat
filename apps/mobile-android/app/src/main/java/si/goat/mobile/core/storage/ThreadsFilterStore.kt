@@ -32,7 +32,6 @@ data class ThreadsShelfPreferences(
     val workingShelfExpanded: Boolean = false,
     val snoozedShelfExpanded: Boolean = false,
     val settledShelfExpanded: Boolean = false,
-    val launchGroupsExpanded: Map<String, Boolean> = emptyMap(),
 )
 
 /**
@@ -164,14 +163,6 @@ class ThreadsFilterStore(
         }
     }
 
-    fun toggleLaunchGroup(parentKey: String, expanded: Boolean) {
-        mutateShelves { current ->
-            val updated = current.launchGroupsExpanded.toMutableMap()
-            updated[parentKey] = !expanded
-            current.copy(launchGroupsExpanded = updated)
-        }
-    }
-
     private inline fun mutateShelves(transform: (ThreadsShelfPreferences) -> ThreadsShelfPreferences) {
         synchronized(stateLock) {
             val current = _shelfPreferences.value
@@ -205,18 +196,11 @@ class ThreadsFilterStore(
         val workingExpanded = (map["workingShelfExpanded"] as? Boolean) ?: false
         val snoozedExpanded = (map["snoozedShelfExpanded"] as? Boolean) ?: false
         val settledExpanded = (map["settledShelfExpanded"] as? Boolean) ?: false
-        val rawGroups = map["launchGroupsExpanded"] as? Map<*, *>
-        val groups = buildMap {
-            rawGroups?.forEach { (k, v) ->
-                if (k is String && v is Boolean) put(k, v)
-            }
-        }
         return ThreadsShelfPreferences(
             preferencesLoaded = loaded,
             workingShelfExpanded = workingExpanded,
             snoozedShelfExpanded = snoozedExpanded,
             settledShelfExpanded = settledExpanded,
-            launchGroupsExpanded = groups,
         )
     }
 
@@ -284,15 +268,11 @@ class ThreadsFilterStore(
         }
 
         private fun encodeShelfPreferencesJson(prefs: ThreadsShelfPreferences): String {
-            val groupsJson = prefs.launchGroupsExpanded.entries.joinToString(",", "{", "}") { (k, v) ->
-                "${encodeJsonString(k)}:$v"
-            }
             return buildString {
                 append("{")
                 append("\"workingShelfExpanded\":${prefs.workingShelfExpanded},")
                 append("\"snoozedShelfExpanded\":${prefs.snoozedShelfExpanded},")
-                append("\"settledShelfExpanded\":${prefs.settledShelfExpanded},")
-                append("\"launchGroupsExpanded\":$groupsJson")
+                append("\"settledShelfExpanded\":${prefs.settledShelfExpanded}")
                 append("}")
             }
         }
