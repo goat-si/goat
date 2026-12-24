@@ -500,6 +500,9 @@ impl Actor {
             };
             Some(NewInput {
                 mode: Some(deliver_mode),
+                // A person's answer runs on an archived thread too, as their message does.
+                created_by: (r.answered_by.is_none() && r.outcome != RequestOutcome::Expired)
+                    .then_some(goat2_contracts::Actor::User),
                 ..NewInput::system(text, format!("answer:{}", r.request_id))
             })
         } else {
@@ -755,24 +758,8 @@ impl Actor {
         if crate::bot::capabilities::passes_limits_on(&self.host, &owner) {
             return Err(crate::thread_actions::refuse(detach::CARRIES_LIMITS.into()));
         }
-        // A round the parent still counts as running (its input never ran) ends there first, so no
-        // restart settles it as this parent's child. Recorded only: it wakes nobody.
-        if (store.fold(&owner)).is_some_and(|f| f.running_child_ids.contains(&self.id)) {
-            let ended = ChildReported {
-                child_thread_id: self.id.clone(),
-                child_run_id: None,
-                status: ChildResultStatus::Interrupted,
-                summary: "The thread was detached before it finished.".into(),
-                child_cursor: ThreadCursor {
-                    epoch: card.epoch.clone(),
-                    seq: card.applied_seq,
-                },
-            };
-            (self
-                .host
-                .append(&owner, vec![LogEvent::ChildReported(ended)]))
-            .map_err(|e| Refusal::new(Reason::Internal, e.to_string()))?;
-        }
+        // Private connector content is followed over the link: keep the mark on both ends.
+        self.host.carry_private_output(&owner, &self.id);
         let seq = store.last_seq(&owner).unwrap_or(0);
         let dispatch = self.host.inner.mesh.remote_dispatch();
         let card = dispatch.cut_local_launch(&self.id, seq, || {

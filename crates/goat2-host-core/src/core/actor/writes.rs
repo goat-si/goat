@@ -1,6 +1,7 @@
 //! Log writes, queue batching and queued starts.
 
 use super::*;
+use crate::core::queue_policy::runs_while_archived;
 
 /// A person's input or an agent's explicit send releases a Stop hold (v1: the next send does);
 /// host wakes, child results, continuations and answers (a resolution in `pre`) do not.
@@ -294,14 +295,16 @@ impl Actor {
     /// The next run's inputs: a queued start's input alone, else the one queue selector
     /// ([crate::core::queue_policy::next_batch]) that begin_run, permits and withdrawal all read.
     pub(super) fn batch_from(&self, pending: &[QueuedInput]) -> Vec<QueuedInput> {
+        let card = self.host.inner.store.card(&self.id);
+        let archived = card.as_ref().is_some_and(|c| c.archived_at.is_some());
+        let asked_retry = self.asked_retry.as_ref().map(|run| run.as_str());
         if let Some(only) = &self.start_only {
-            return pending
-                .iter()
+            return (pending.iter())
                 .filter(|q| q.input_id == *only)
+                .filter(|q| !archived || runs_while_archived(q, asked_retry))
                 .cloned()
                 .collect();
         }
-        let card = self.host.inner.store.card(&self.id);
         let bot = card.as_ref().is_some_and(|c| c.kind == ThreadKind::Bot);
         let continuations: Vec<_> = self.continuations.iter().map(|c| c.0.clone()).collect();
         crate::core::queue_policy::next_batch(
@@ -310,7 +313,8 @@ impl Actor {
                 bot,
                 continuations: &continuations,
                 usage_limit_open: self.has_open_usage_limit(),
-                archived: card.is_some_and(|c| c.archived_at.is_some()),
+                archived,
+                asked_retry,
             },
         )
     }
@@ -357,9 +361,6 @@ impl Actor {
         if self.is_fenced() {
             return Err(fenced_refusal());
         }
-        if self.archived() {
-            return Err(Refusal::new(Reason::NotAllowed, "the thread is archived"));
-        }
         // Stopped: the Stop hold is set and no run is active, starting or picked already.
         if !self.held || !matches!(self.phase, Phase::Idle) || self.start_only.is_some() {
             return Err(Refusal::new(
@@ -385,6 +386,12 @@ impl Actor {
                 Reason::NotQueued,
                 "the input is no longer queued",
             ));
+        }
+        if self.archived()
+            && !(pending_in(&fold).iter())
+                .any(|q| q.input_id == *input_id && runs_while_archived(q, None))
+        {
+            return Err(Refusal::new(Reason::NotAllowed, "the thread is archived"));
         }
         if resend_blocked_in(&fold) {
             return Err(Refusal::new(

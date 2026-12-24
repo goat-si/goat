@@ -195,15 +195,23 @@ pub struct BatchRules<'a> {
     pub usage_limit_open: bool,
     /// An archived thread runs only what a person put there ([runs_while_archived]).
     pub archived: bool,
+    /// The run whose usage-limit retry a person asked for since this process started.
+    pub asked_retry: Option<&'a str>,
 }
 
 /// What may start a run on an archived thread (#7240): a person's own message, or the resume or
-/// retry they asked for. A child's or launched thread's report, a host or board wake, a routine,
-/// an engine continuation and an agent's message stay queued until the thread is unarchived.
-fn runs_while_archived(q: &QueuedInput) -> bool {
-    is_person_queued(q)
-        || super::persistence::is_resume(&q.input_id)
-        || super::usage_limit::retry_origin_run_of_input(&q.input_id).is_some()
+/// retry they asked for, or their answer to an agent's question. A child's or launched thread's
+/// report, a host or board wake, a routine, an engine continuation, an agent's message and a retry
+/// the timer queued stay queued until the thread is unarchived.
+pub fn runs_while_archived(q: &QueuedInput, asked_retry: Option<&str>) -> bool {
+    match super::usage_limit::retry_origin_run_of_input(&q.input_id) {
+        Some(run) => asked_retry == Some(run),
+        None => {
+            is_person_queued(q)
+                || super::persistence::is_resume(&q.input_id)
+                || (q.source == InputSource::System && q.created_by == Some(Actor::User))
+        }
+    }
 }
 
 /// The one selector for the next run's inputs: begin_run, the permit checks and the start
@@ -211,9 +219,11 @@ fn runs_while_archived(q: &QueuedInput) -> bool {
 pub fn next_batch(pending: &[QueuedInput], rules: &BatchRules<'_>) -> Vec<QueuedInput> {
     let open: Vec<_>;
     let pending = if rules.archived {
-        open = (pending.iter().filter(|q| runs_while_archived(q)))
-            .cloned()
-            .collect();
+        open = (pending
+            .iter()
+            .filter(|q| runs_while_archived(q, rules.asked_retry)))
+        .cloned()
+        .collect();
         open.as_slice()
     } else {
         pending

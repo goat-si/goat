@@ -114,13 +114,32 @@ impl Host {
         id: &ThreadId,
         ceiling: Option<goat2_contracts::RuntimeMode>,
     ) -> Result<ThreadCard, Refusal> {
-        let owner = (self.inner.store.card(id)).and_then(|card| detach::link_owner(&card));
-        let owner = owner.unwrap_or_else(|| id.clone());
-        let admission = self.inner.mesh.remote_dispatch().wake_admission(&owner);
-        let _admitted = admission.lock().await;
+        let missing = || Refusal::new(Reason::ThreadNotFound, "thread not found");
+        let card = self.inner.store.card(id).ok_or_else(missing)?;
+        // Refused before any lock: without a link there is no owner to order against.
+        detach::decide(&card, false, ceiling.as_ref())?;
+        let owner = detach::link_owner(&card).ok_or_else(missing)?;
         let fence = self.fence_lock(&owner);
+        let card = {
+            let admission = self.inner.mesh.remote_dispatch().wake_admission(&owner);
+            let _admitted = admission.lock().await;
+            // The fence only orders the send. Held for the answer, it could wait on this thread's
+            // actor while that waits on a call that needs the owner's actor.
+            let fenced = fence.lock().await;
+            let sent = crate::core::commands::ask_send(self, id, |tx| Msg::Detach(ceiling, tx))?;
+            drop(fenced);
+            sent.await?
+        };
+        // A round the old parent still counts as running ends there, also one a call of its run
+        // registered meanwhile (it held the fence). Recorded only: it wakes nobody.
         let _fenced = fence.lock().await;
-        crate::core::commands::ask(self, id, |tx| Msg::Detach(ceiling, tx)).await
+        let counted = |f: goat2_contracts::Fold| f.running_child_ids.contains(id);
+        if self.inner.store.fold(&owner).is_some_and(counted) {
+            let ended = LogEvent::ChildReported(detach::ended_round(&card));
+            (self.append(&owner, vec![ended]))
+                .map_err(|e| Refusal::new(Reason::Internal, e.to_string()))?;
+        }
+        Ok(card)
     }
 
     /// Promotes a thread's worktree branch into a target branch without switching the project

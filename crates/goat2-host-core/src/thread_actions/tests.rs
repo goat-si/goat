@@ -2318,7 +2318,10 @@ mod promote_and_delete_receipt_tests {
         .await
         .expect("the late result is recorded");
         // The actor answers this after the result, so a wake would be in the log by now.
-        let _ = host.detach_thread(&parent_id, None).await;
+        let _ = crate::core::commands::ask(&host, &parent_id, |tx| {
+            crate::core::actor::Msg::Detach(None, tx)
+        })
+        .await;
         assert!(
             !late()
                 .iter()

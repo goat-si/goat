@@ -339,6 +339,7 @@ fn rules(usage_limit_open: bool) -> BatchRules<'static> {
         continuations: &[],
         usage_limit_open,
         archived: false,
+        asked_retry: None,
     }
 }
 
@@ -356,6 +357,17 @@ fn an_archived_thread_runs_only_what_a_person_wrote() {
     assert_eq!(
         ids(&next_batch(&[report, agent, mine.clone()], &archived)),
         ids(&[mine])
+    );
+    // A retry the timer queued before the archive waits; one the person asked for runs.
+    let retry = input("retry:run_1:in_1", InputMode::Followup, false);
+    assert!(next_batch(std::slice::from_ref(&retry), &archived).is_empty());
+    let asked = BatchRules {
+        asked_retry: Some("run_1"),
+        ..archived
+    };
+    assert_eq!(
+        ids(&next_batch(std::slice::from_ref(&retry), &asked)),
+        ids(&[retry])
     );
 }
 

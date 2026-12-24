@@ -645,6 +645,14 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         }
     };
     drop(capability_fence);
+    // A retried launch whose thread was detached since stays detached.
+    let unlinked =
+        unlinked || (is_recovered && outside_client.is_none() && card.launched_by.is_none());
+    let notify_on_completion = notify_on_completion && !unlinked;
+    // Without a link to follow, the launcher's private connector mark goes along by itself.
+    if unlinked && outside_client.is_none() {
+        host.carry_private_output(&caller.thread_id, &card.id);
+    }
 
     // A recovered launch keeps the binding (and correlation id) its first attempt made.
     let bound = is_recovered

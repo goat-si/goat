@@ -66,8 +66,10 @@ it("detaches a launched thread from the row menu", async () => {
       document.documentElement.classList.toggle("dark", theme === "dark");
       document.documentElement.style.colorScheme = theme;
       await document.fonts.ready;
-      // The list fades its rows in.
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await new Promise(requestAnimationFrame);
+      // Rows fade in and move; the running spinners never end.
+      const ending = document.getAnimations().filter((a) => Number.isFinite(a.effect?.getComputedTiming().endTime));
+      await Promise.allSettled(ending.map((a) => a.finished));
       await page.screenshot({ path: "../../../.vitest/detach-" + state + "-" + theme + ".png" });
     }
   };

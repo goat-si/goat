@@ -3,7 +3,7 @@
 //! thread, and the parent's deletion guard.
 use super::{Reason, Refusal, ThreadCard, ThreadChanged, ThreadId, refuse};
 use crate::core::cross_thread::runtime_mode_exceeds;
-use goat2_contracts::{RuntimeMode, ThreadKind};
+use goat2_contracts::{ChildReported, ChildResultStatus, RuntimeMode, ThreadCursor, ThreadKind};
 
 pub const CARRIES_LIMITS: &str = "This thread stays linked: the thread that started it belongs to a bot or runs with limited access, and those limits apply through the link.";
 
@@ -47,6 +47,20 @@ pub fn decide(
             .then_some(None),
         ..ThreadChanged::default()
     })
+}
+
+/// What the old parent's log says of a round it still counted as running when `card` was detached.
+pub fn ended_round(card: &ThreadCard) -> ChildReported {
+    ChildReported {
+        child_thread_id: card.id.clone(),
+        child_run_id: None,
+        status: ChildResultStatus::Interrupted,
+        summary: "The thread was detached before it finished.".into(),
+        child_cursor: ThreadCursor {
+            epoch: card.epoch.clone(),
+            seq: card.applied_seq,
+        },
+    }
 }
 
 /// The local thread a card is linked to: its parent, else its launcher.

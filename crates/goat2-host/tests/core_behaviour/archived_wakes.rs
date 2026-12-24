@@ -251,3 +251,108 @@ async fn a_restart_never_wakes_an_archived_parent() {
     kept(&t, &parent, 1).await;
     t.host.shutdown().await;
 }
+
+/// Archiving a thread in the middle does not keep its finished work from the launcher above it.
+#[tokio::test]
+async fn an_archived_threads_kept_reports_do_not_hold_back_its_own_result() {
+    let t = setup(manual()).await;
+    let top = start_user_thread(&t, "am-top", Some("go")).await;
+    eventually("top running", || running(&t, &top)).await;
+    let middle = launch(&t, &top, "am-middle").await;
+    eventually("middle running", || running(&t, &middle)).await;
+    let worker = launch(&t, &middle, "am-worker").await;
+    eventually("worker running", || running(&t, &worker)).await;
+    finish(&t, &top).await;
+    finish(&t, &middle).await;
+    archive(&t, &middle, true).await;
+    finish(&t, &worker).await;
+    kept(&t, &middle, 1).await;
+    eventually("the middle's result reaches the top", || {
+        turns(&t, &top).len() == 2
+    })
+    .await;
+}
+
+/// Resume and Send now start the person's own message; the kept wake beside it stays.
+#[tokio::test]
+async fn a_persons_queued_message_can_still_be_started_while_archived() {
+    let t = setup(manual()).await;
+    for how in ["resume", "now"] {
+        let id = start_user_thread(&t, &format!("aq-{how}"), Some("go")).await;
+        eventually("running", || running(&t, &id)).await;
+        let mine = send(
+            &t,
+            &id,
+            &format!("aq-mine-{how}"),
+            "next",
+            InputMode::Followup,
+        )
+        .await;
+        let mine = mine.input_id.unwrap();
+        assert!(t.host.send(
+            &id,
+            goat2_host::core::actor::Msg::Stop {
+                hold: true,
+                reply: None
+            }
+        ));
+        eventually("stopped", || !running(&t, &id) && t.host.is_queue_held(&id)).await;
+        archive(&t, &id, true).await;
+        t.host
+            .wake_wait_completion(&id, &id, serde_json::json!({"status": "completed"}))
+            .await;
+        if how == "resume" {
+            t.host
+                .command(ClientFrame::ResumeQueue {
+                    machine: None,
+                    req_id: "r-aq".into(),
+                    client_request_id: "aq-resume-queue".into(),
+                    thread_id: id.clone(),
+                    expected_queue_revision: None,
+                })
+                .await
+                .unwrap();
+        } else {
+            let (reply, _answer) = tokio::sync::oneshot::channel();
+            let start = goat2_host::core::actor::Msg::StartQueued(mine.clone(), reply);
+            assert!(t.host.send(&id, start));
+        }
+        eventually("the person's message runs", || turns(&t, &id).len() == 2).await;
+        assert_eq!(turns(&t, &id)[1], vec![mine.to_string()]);
+        finish(&t, &id).await;
+        kept(&t, &id, 2).await;
+    }
+}
+
+/// A person's answer to the agent's question goes on in an archived thread, as their message does.
+#[tokio::test]
+async fn a_persons_answer_still_runs_on_an_archived_thread() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "aa-ask", Some("go")).await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let ask = serde_json::json!({"kind": "question", "summary": "Which branch?"});
+    let asked = t
+        .host
+        .mcp()
+        .request_ask(&me, serde_json::from_value(ask).unwrap());
+    assert!(matches!(asked.await, SurfaceResult::NeedsHuman { .. }));
+    finish(&t, &id).await;
+    archive(&t, &id, true).await;
+    let open = t.host.store().fold(&id).unwrap().open_requests;
+    t.host
+        .command(ClientFrame::ResolveRequest {
+            machine: None,
+            req_id: "r-aa".into(),
+            client_request_id: "aa-answer".into(),
+            thread_id: id.clone(),
+            request_id: open[0].request_id.clone(),
+            outcome: RequestOutcome::Answered,
+            text: Some("main".into()),
+            answers: None,
+            option_id: None,
+        })
+        .await
+        .unwrap();
+    eventually("the answer runs", || turns(&t, &id).len() == 2).await;
+}

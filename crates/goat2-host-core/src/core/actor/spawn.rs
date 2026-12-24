@@ -135,6 +135,7 @@ pub(super) fn new_actor(
         workspace_hold: None,
         portable_delivered: false,
         start_only: None,
+        asked_retry: None,
         start_reply: None,
         pending_goal_control: None,
         starts_admitted: false,

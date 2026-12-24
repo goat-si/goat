@@ -33,6 +33,7 @@ async fn remote_reports_are_kept_on_an_archived_launcher_without_a_run() {
     let start = Instant::now();
     while runs(|e| matches!(e, LogEvent::RunFinished(_))) == 0 {
         assert!(start.elapsed() < Duration::from_secs(20), "launcher idle");
+        // discipline-allow: test-fixed-sleep bounded poll until the launcher's run ends (20 s deadline above)
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     let archive = serde_json::from_value(serde_json::json!({
@@ -56,6 +57,7 @@ async fn remote_reports_are_kept_on_an_archived_launcher_without_a_run() {
     let start = Instant::now();
     while !peer_a.host.is_queue_held(&coord) && started() == 1 {
         assert!(start.elapsed() < Duration::from_secs(20), "kept or run");
+        // discipline-allow: test-fixed-sleep bounded poll until the report is kept or runs (20 s deadline above)
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(started(), 1, "a remote report ran an archived launcher");

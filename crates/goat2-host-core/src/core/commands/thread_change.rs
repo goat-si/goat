@@ -1,6 +1,7 @@
 //! Thread changes: organize, change, provider switch, archive and queue edits.
 
 use super::*;
+use crate::core::queue_policy::runs_while_archived;
 use goat2_host_kit::archive_teardown::DEFAULT_ARCHIVE_TEARDOWN_STEP_TIMEOUT as STEP_TIMEOUT;
 pub(crate) use goat2_host_ports::core::driver_names::driver_display_name;
 
@@ -398,7 +399,10 @@ pub(super) fn queue_closed(host: &Host, thread_id: &ThreadId) -> Option<&'static
     {
         return Some("this bot is archived; restore it before resuming its queue");
     }
-    (host.inner.store.card(thread_id)?.archived_at.is_some())
+    // What the person queued themselves still runs; the reports and wakes beside it stay.
+    host.inner.store.card(thread_id)?.archived_at?;
+    let queued = host.inner.store.fold(thread_id)?.queued_inputs;
+    (!queued.iter().any(|q| runs_while_archived(q, None)))
         .then_some("this thread is archived; unarchive it before resuming its queue")
 }
 

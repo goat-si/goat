@@ -381,6 +381,9 @@ impl Actor {
         expired_snooze_reset: Option<String>,
         automatic: bool,
     ) -> Result<bool, Refusal> {
+        if !automatic {
+            self.asked_retry = Some(origin_run_id.clone());
+        }
         let lines = self
             .host
             .store()

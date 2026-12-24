@@ -680,6 +680,8 @@ struct Actor {
     /// A queued start picked this input to run alone; the Stop hold stays for the rest. The run
     /// that starts with it consumes it; a Stop clears it.
     start_only: Option<InputId>,
+    /// The run whose usage-limit retry a person last asked for (an archived thread runs no other).
+    asked_retry: Option<RunId>,
     /// That queued start's answer, until its run.started is written or the start waits.
     start_reply: Option<Reply<Option<RunId>>>,
     /// A pending non-chat 1-click goal control waiting on a permit or cold session startup.

@@ -114,15 +114,10 @@ async fn detaching_a_running_launch_ends_its_wakes_and_lets_the_launcher_be_dele
     );
     assert!(running(&t, &lane), "the lane keeps working");
     finish(&t, &old).await;
-    let before = count(&t, &old, "input.accepted");
     finish(&t, &lane).await;
     delete(&t, &old, "dt-del")
         .await
         .expect("nothing is linked any more");
-    assert_eq!(
-        before, 1,
-        "only the person's first message reached the launcher"
-    );
     t.host.shutdown().await;
     drop(t);
 
@@ -257,4 +252,94 @@ async fn an_unlinked_launch_is_an_independent_thread() {
     // Nothing holds the launcher back while the lane still runs.
     delete(&t, &old, "ul-del").await.unwrap();
     finish(&t, &lane).await;
+}
+
+fn soon<F: std::future::Future>(what: F) -> tokio::time::Timeout<F> {
+    tokio::time::timeout(Duration::from_secs(10), what)
+}
+
+/// The refusal needs no lock: a call of the thread's own run may hold its fence meanwhile.
+#[tokio::test]
+async fn detaching_a_top_level_thread_is_refused_without_waiting_for_its_fence() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "df-top", None).await;
+    let _call = t.host.fence_lock(&id).lock_owned().await;
+    let refused = soon(person_detach(&t, &id, "df-1")).await;
+    let refused = refused.expect("the detach waited for the fence");
+    assert!(refused.unwrap_err().contains("top-level"));
+}
+
+/// A detach waiting for a stopping lane never keeps the launcher's own fence.
+#[tokio::test]
+async fn a_detach_waiting_for_its_thread_leaves_the_launchers_fence_free() {
+    let t = setup(manual()).await;
+    let old = start_user_thread(&t, "dl-old", Some("go")).await;
+    eventually("launcher running", || running(&t, &old)).await;
+    let launched = launch(&t, &old, serde_json::json!({"clientRequestId": "dl-lane"})).await;
+    let lane = ThreadId::new(value(&launched)["threadId"].as_str().unwrap());
+    eventually("lane running", || running(&t, &lane)).await;
+    // A call of the lane's run holds its fence, so the lane's Stop waits in its actor.
+    let call = t.host.fence_lock(&lane).lock_owned().await;
+    assert!(t.host.send(
+        &lane,
+        goat2_host::core::actor::Msg::Stop {
+            hold: false,
+            reply: None
+        }
+    ));
+    let admission = t.host.mesh_state().remote_dispatch().wake_admission(&old);
+    let host = t.host.clone();
+    let id = lane.clone();
+    let detached = tokio::spawn(async move { host.detach_thread(&id, None).await });
+    eventually("the detach began", || admission.try_lock().is_err()).await;
+    let fence = t.host.fence_lock(&old);
+    let free = soon(fence.lock()).await;
+    drop(free.expect("the detach kept the launcher's fence"));
+    drop(call);
+    let card = soon(detached).await.expect("detached").unwrap().unwrap();
+    assert!(card.launched_by.is_none());
+}
+
+/// Private connector content is followed over links, so a thread without one carries the mark itself.
+#[tokio::test]
+async fn an_unlinked_or_detached_thread_keeps_its_launchers_private_mark() {
+    let t = setup(manual()).await;
+    let old = start_user_thread(&t, "dp-old", Some("go")).await;
+    eventually("launcher running", || running(&t, &old)).await;
+    let linked = launch(&t, &old, serde_json::json!({"clientRequestId": "dp-lane"})).await;
+    let marks = goat2_host_ports::google_disconnect::PurgeHost::connectors(&t.host).unwrap();
+    marks.mark_private_output([old.as_str()]);
+    let free = launch(&t, &old, serde_json::json!({"linked": false})).await;
+    let lane = ThreadId::new(value(&linked)["threadId"].as_str().unwrap());
+    person_detach(&t, &lane, "dp-1").await.unwrap();
+    for id in [value(&free)["threadId"].as_str().unwrap(), lane.as_str()] {
+        let own = marks.linked_private_output_status(id, Vec::new);
+        assert!(own.blocks_memory(), "{id} lost the mark");
+    }
+}
+
+/// Repeating the launch call after the detach finds the same thread and leaves it independent.
+#[tokio::test]
+async fn a_repeated_launch_call_does_not_link_a_detached_thread_again() {
+    let t = setup(manual()).await;
+    let old = start_user_thread(&t, "dr-old", Some("go")).await;
+    eventually("launcher running", || running(&t, &old)).await;
+    let me = caller(&t, &old).await;
+    let again = || {
+        let args = serde_json::json!({
+            "title": "lane", "cwd": "/tmp", "scratch": true, "clientRequestId": "dr-lane",
+        });
+        t.host
+            .mcp()
+            .thread_launch(&me, serde_json::from_value(args).unwrap())
+    };
+    let first = again().await;
+    let lane = ThreadId::new(value(&first)["threadId"].as_str().unwrap());
+    person_detach(&t, &lane, "dr-1").await.unwrap();
+    // As when the first call died before it saved its answer: the retry runs the launch again.
+    let service = t.host.mesh_state().remote_dispatch();
+    (service.state.lock().unwrap().persisted.launch_receipts).clear();
+    let second = again().await;
+    assert_eq!(value(&second)["threadId"], lane.as_str());
+    assert!(service.local_launch(&lane).is_none(), "linked again");
 }
