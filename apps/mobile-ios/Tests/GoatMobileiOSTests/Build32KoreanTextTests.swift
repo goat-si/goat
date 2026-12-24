@@ -52,6 +52,12 @@ final class Build32KoreanTextTests: XCTestCase {
         inLanguage("ja") {
             XCTAssertEqual(summary(activity("1", .command), activity("2", .edit, files: ["a"])), "1件のコマンドを実行、1件のファイルを変更")
         }
+        inLanguage("ru") {
+            XCTAssertEqual(summary(activity("1", .command), activity("2", .edit, files: ["a"])), "Выполнено команд: 1, изменено файлов: 1")
+        }
+        inLanguage("de") {
+            XCTAssertEqual(summary(activity("1", .command), activity("2", .browser)), "1 Befehl ausgeführt, Browser 1-mal verwendet")
+        }
         XCTAssertEqual(
             summary(activity("1", .command), activity("2", .edit), activity("3", .search), activity("4", .other), activity("5", .update)),
             "Ran 1 command, changed 1 file, searched the web 1 time, and performed 2 other actions"
@@ -116,6 +122,44 @@ final class Build32KoreanTextTests: XCTestCase {
         inLanguage("ko") { XCTAssertEqual(foldLabels(state.rows(for: turn)), ["1분 15초 동안 작업함"]) }
         XCTAssertEqual(foldLabels(state.rows(for: turn)), ["Worked for 1m 15s"])
         inLanguage("ko") { XCTAssertEqual(foldLabels(ThreadFeedState().rows(for: finishedTurn(status: .interrupted))), ["1분 15초 후 중지함"]) }
+    }
+
+    /// The rows keep the English, because the feed tells its states apart by it.
+    func testTheLiveRowReadsEveryLanguageAndTheRowsStayEnglish() {
+        inLanguage("ko") {
+            let running = ThreadFeedSource(
+                entries: [.message(ThreadFeedMessage(
+                    item: ThreadMessageItem(id: "u1", role: .user, authorLabel: "", body: "Hi", timestampLabel: "", isStreaming: false),
+                    runID: "r1", createdAt: t0
+                ))],
+                latestRun: ThreadFeedRun(runID: "r1", status: .running, startedAt: t0), activeWorkStartedAt: t0
+            )
+            let live = ThreadFeedPresenter.rows(for: running, disclosure: ThreadFeedDisclosure(), timingKnown: true).compactMap {
+                if case .thinking(_, let label) = $0 { label } else { nil }
+            }
+            XCTAssertEqual(live, ["Thinking"])
+            XCTAssertEqual(live.map { ThreadWorkLogL10n.liveRow($0) }, ["생각 중"])
+            XCTAssertEqual(ThreadWorkLogL10n.liveRow("Waiting on a subagent"), "서브에이전트를 기다리는 중")
+            XCTAssertEqual(ThreadWorkLogL10n.liveRow("Waiting on 2 subagents"), "서브에이전트 2개를 기다리는 중")
+            XCTAssertEqual(ThreadWorkLogL10n.liveRow("Waiting on the build"), "Waiting on the build", "The agent's own line in Zen")
+        }
+        for label in ["Thinking", "Waiting on a subagent", "Waiting on 3 subagents"] {
+            XCTAssertEqual(ThreadWorkLogL10n.liveRow(label), label)
+            assertTranslated(label) { ThreadWorkLogL10n.liveRow(label) }
+        }
+    }
+
+    func testTheReasonForAMissingOutputIsTranslatedWhereItIsDrawn() {
+        inLanguage("ko") {
+            XCTAssertEqual(ThreadWorkLogL10n.detailState("Output is no longer available."), "출력을 더 이상 볼 수 없습니다.")
+            XCTAssertEqual(ThreadWorkLogL10n.detailState("Couldn't load diff: HTTP 500"), "diff를 불러오지 못했습니다: HTTP 500")
+            XCTAssertEqual(ThreadWorkLogL10n.detailState("Something else."), "Something else.")
+        }
+        for message in ["Cancelled.", "Couldn't load output.", "Couldn't load diff.", "The diff appears when this turn finishes.",
+                        "No net change to this file by the end of the turn.", "Couldn't load output: x"] {
+            XCTAssertEqual(ThreadWorkLogL10n.detailState(message), message)
+            assertTranslated(message) { ThreadWorkLogL10n.detailState(message) }
+        }
     }
 
     // MARK: - Model picker

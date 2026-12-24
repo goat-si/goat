@@ -149948,6 +149948,246 @@
         }
       }
     },
+    "source:Waiting on a subagent" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wartet auf einen Subagenten"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Waiting on a subagent"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esperando a un subagente"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En attente d’un sous-agent"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "サブエージェントを待機中"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "서브에이전트를 기다리는 중"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aguardando um subagente"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ожидание субагента"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在等待一个子智能体"
+          }
+        }
+      }
+    },
+    "source:Waiting on %1$@ subagents" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wartet auf %1$@ Subagenten"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Waiting on %1$@ subagents"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esperando a %1$@ subagentes"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En attente de %1$@ sous-agents"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@個のサブエージェントを待機中"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "서브에이전트 %1$@개를 기다리는 중"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aguardando %1$@ subagentes"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ожидание субагентов: %1$@"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在等待 %1$@ 个子智能体"
+          }
+        }
+      }
+    },
+    "source:Compacting context" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kontext wird komprimiert"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Compacting context"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Compactando el contexto"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Compactage du contexte"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "コンテキストを圧縮中"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "컨텍스트 압축 중"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Compactando o contexto"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сжатие контекста"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在压缩上下文"
+          }
+        }
+      }
+    },
+    "source:Starting %1$@" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ wird gestartet"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Starting %1$@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Iniciando %1$@"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Démarrage de %1$@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ を起動中"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ 시작하는 중"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Iniciando %1$@"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Запуск %1$@"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在启动 %1$@"
+          }
+        }
+      }
+    },
     "source:Thought" : {
       "extractionState" : "manual",
       "generatesSymbol" : false,
@@ -152463,7 +152703,7 @@
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "子代理"
+            "value" : "子智能体"
           }
         }
       }
@@ -153003,7 +153243,7 @@
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已派生线程"
+            "value" : "已分叉线程"
           }
         }
       }
@@ -154095,7 +154335,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Der Diff erscheint, wenn diese Runde beendet ist."
+            "value" : "Der Diff erscheint, wenn dieser Turn beendet ist."
           }
         },
         "en" : {
@@ -154155,7 +154395,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Am Ende der Runde ist diese Datei unverändert."
+            "value" : "Am Ende des Turns ist diese Datei unverändert."
           }
         },
         "en" : {
@@ -154359,7 +154599,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "閲覧状態を読み込めませんでした。"
+            "value" : "確認状態を読み込めませんでした。"
           }
         },
         "ko" : {
@@ -154419,7 +154659,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "閲覧状態を更新できませんでした。"
+            "value" : "確認状態を更新できませんでした。"
           }
         },
         "ko" : {
@@ -156219,7 +156459,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "最高"
+            "value" : "非常に高い"
           }
         },
         "ko" : {
@@ -156519,7 +156759,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "最高"
+            "value" : "非常に高い"
           }
         },
         "ko" : {
@@ -156759,7 +156999,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "推論の強度"
+            "value" : "推論レベル"
           }
         },
         "ko" : {
@@ -157359,7 +157599,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "推論の強度 %1$@"
+            "value" : "推論レベル %1$@"
           }
         },
         "ko" : {
@@ -159585,7 +159825,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "컴퓨터 제어"
+            "value" : "호스트 설정"
           }
         },
         "pt-BR" : {
@@ -163515,7 +163755,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "In dieser Runde Apps auf diesem Computer sehen und verwenden"
+            "value" : "In diesem Turn Apps auf diesem Computer sehen und verwenden"
           }
         },
         "en" : {
@@ -163575,7 +163815,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "In dieser Runde den integrierten Browser verwenden"
+            "value" : "In diesem Turn den integrierten Browser verwenden"
           }
         },
         "en" : {
@@ -163635,7 +163875,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "In dieser Runde ein verbundenes Gerät oder einen Simulator sehen und bedienen"
+            "value" : "In diesem Turn ein verbundenes Gerät oder einen Simulator sehen und bedienen"
           }
         },
         "en" : {
@@ -164943,7 +165183,7 @@
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "派生此线程"
+            "value" : "分叉此线程"
           }
         }
       }
@@ -168759,7 +168999,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "閲覧状態を更新できませんでした。"
+            "value" : "確認状態を更新できませんでした。"
           }
         },
         "ko" : {

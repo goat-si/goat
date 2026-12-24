@@ -343,22 +343,19 @@ public final class ThreadWorkItemDetailCache {
         do {
             let raw = try await fetcher(activity.id, activity.runID)
             inFlight.remove(key)
-            if Task.isCancelled { removeIfLoading(key); return .empty(message: GoatL10n.sourceText("Cancelled.")) }
+            if Task.isCancelled { removeIfLoading(key); return .empty(message: "Cancelled.") }
             let parsed = ThreadToolImageParser.fetchedDetail(rawJSON: raw, activity: activity)
             let next: ThreadWorkItemDetailFetchState = parsed.detail
-                .map { .loaded($0) } ?? .empty(message: GoatL10n.sourceText("Output is no longer available."))
+                .map { .loaded($0) } ?? .empty(message: "Output is no longer available.")
             toolImagesByKey[key] = parsed.images
             store(next, forKey: key); return next
         } catch {
             inFlight.remove(key)
             if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
-                removeIfLoading(key); return .empty(message: GoatL10n.sourceText("Cancelled."))
+                removeIfLoading(key); return .empty(message: "Cancelled.")
             }
             let reason = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-            let failedState: ThreadWorkItemDetailFetchState = .failed(
-                message: reason.isEmpty
-                    ? GoatL10n.sourceText("Couldn't load output.") : GoatL10n.sourceText("Couldn't load output: \(reason)")
-            )
+            let failedState: ThreadWorkItemDetailFetchState = .failed(message: reason.isEmpty ? "Couldn't load output." : "Couldn't load output: \(reason)")
             store(failedState, forKey: key); return failedState
         }
     }

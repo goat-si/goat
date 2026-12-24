@@ -39,6 +39,32 @@ enum ThreadWorkLogL10n {
 
     private static func thought(_ locale: Locale?) -> String { thought(inProgress: false, locale) }
 
+    /// The live row's label, which stays English in the rows: the feed tells its states apart by it. Zen shows the agent's own
+    /// line there, which stays as it is.
+    static func liveRow(_ label: String, _ locale: Locale? = nil) -> String {
+        if label == "Thinking" { return thought(inProgress: true, locale) }
+        if label == "Waiting on a subagent" { return GoatL10n.sourceText("Waiting on a subagent", locale: locale) }
+        let words = label.split(separator: " ")
+        guard words.count == 4, label.hasPrefix("Waiting on "), words[3] == "subagents", let count = Int(words[2]) else { return label }
+        return GoatL10n.sourceText("Waiting on \(count) subagents", locale: locale)
+    }
+
+    /// Why a row has no output or diff. The feed keeps these in English and they are translated where they are drawn.
+    static func detailState(_ message: String, _ locale: Locale? = nil) -> String {
+        for (start, translated) in [
+            ("Couldn't load output: ", { GoatL10n.sourceText("Couldn't load output: \($0)", locale: locale) }),
+            ("Couldn't load diff: ", { GoatL10n.sourceText("Couldn't load diff: \($0)", locale: locale) }),
+        ] as [(String, (String) -> String)] where message.hasPrefix(start) {
+            return translated(String(message.dropFirst(start.count)))
+        }
+        return detailStates.contains(message) ? GoatL10n.sourceText(GoatL10nSourceText(stringLiteral: message), locale: locale) : message
+    }
+
+    private static let detailStates: Set<String> = [
+        "Cancelled.", "Output is no longer available.", "Couldn't load output.", "Couldn't load diff.",
+        "The diff appears when this turn finishes.", "No net change to this file by the end of the turn.",
+    ]
+
     // MARK: - Group summaries
 
     /// What a group did, by action. Counts of one have a text of their own.
@@ -110,13 +136,13 @@ enum ThreadWorkLogL10n {
         return GoatL10n.sourceText("Explored \(phrases.joined(separator: listSeparator(locale)))", locale: locale)
     }
 
-    /// English reads as one sentence, "Ran 2 commands and changed 1 file". Elsewhere whole phrases follow each other, since a
-    /// noun may come first and keeps its capital.
+    /// One line of phrases, "Ran 2 commands and changed 1 file". A German phrase may start with a noun, which keeps its capital.
     static func joined(_ phrases: [String], _ locale: Locale? = nil) -> String {
-        guard language(locale) == .en else { return phrases.joined(separator: listSeparator(locale)) }
+        let language = language(locale)
         let sentence = phrases.enumerated().map { offset, phrase in
-            offset == 0 ? phrase : phrase.prefix(1).lowercased() + phrase.dropFirst()
+            offset == 0 || language == .de ? phrase : phrase.prefix(1).lowercased() + phrase.dropFirst()
         }
+        guard language == .en else { return sentence.joined(separator: listSeparator(locale)) }
         guard sentence.count >= 3 else { return sentence.joined(separator: " and ") }
         return sentence.dropLast().joined(separator: ", ") + ", and " + (sentence.last ?? "")
     }

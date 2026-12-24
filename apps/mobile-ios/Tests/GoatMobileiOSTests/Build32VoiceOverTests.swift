@@ -139,3 +139,62 @@ final class Build32VoiceOverTests: XCTestCase {
     }
 }
 #endif
+
+#if os(iOS)
+import SwiftUI
+import UIKit
+import XCTest
+@testable import GoatMobileiOSCore
+
+/// The real windows. The package's test target has no host app, so these need a runner that provides a window scene.
+@MainActor
+final class Build32VoiceOverWindowTests: XCTestCase {
+    private func scene() throws -> UIWindowScene {
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
+            throw XCTSkip("no window scene in this test runner")
+        }
+        return scene
+    }
+
+    private func host(call: Bool, content: Bool = true) -> VoiceOverlayWindowHost {
+        VoiceOverlayWindowHost(
+            overlay: AnyView(EmptyView()), regions: VoiceOverlayRegions(), colorScheme: .light, isPresentingCall: call, hasContent: content
+        )
+    }
+
+    func testTheAppWindowIsOutOfReachOnlyUnderACall() throws {
+        let scene = try scene(), first = UIWindow(windowScene: scene), second = UIWindow(windowScene: scene)
+        // UIKit reports a window that is not on screen as hidden, and the app's window is always on screen.
+        for window in [first, second] { window.isHidden = false }
+        defer { for window in [first, second] { window.isHidden = true } }
+        let coordinator = VoiceOverlayWindowHost.Coordinator(regions: VoiceOverlayRegions())
+        coordinator.attach(to: first)
+        XCTAssertFalse(first.accessibilityElementsHidden)
+
+        coordinator.update(host(call: true))
+        XCTAssertTrue(first.accessibilityElementsHidden)
+        XCTAssertEqual(coordinator.window?.accessibilityViewIsModal, true)
+
+        coordinator.update(host(call: false))
+        XCTAssertFalse(first.accessibilityElementsHidden, "Minimized, or dictation alone: the pill and the app are both in reach")
+        XCTAssertEqual(coordinator.window?.accessibilityViewIsModal, false)
+
+        coordinator.update(host(call: true))
+        coordinator.attach(to: second)
+        XCTAssertFalse(first.accessibilityElementsHidden, "The first window comes back")
+        XCTAssertTrue(second.accessibilityElementsHidden)
+
+        coordinator.attach(to: nil)
+        XCTAssertFalse(second.accessibilityElementsHidden, "The view left its window")
+
+        coordinator.attach(to: second)
+        XCTAssertTrue(second.accessibilityElementsHidden)
+        coordinator.update(host(call: false, content: false))
+        XCTAssertFalse(second.accessibilityElementsHidden, "Ended")
+
+        coordinator.update(host(call: true))
+        coordinator.tearDown()
+        XCTAssertFalse(second.accessibilityElementsHidden)
+    }
+}
+#endif

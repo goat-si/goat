@@ -157,7 +157,7 @@ public struct ThreadFeedRowView: View {
         case .thinking(_, let label):
             ThreadThinkingRowView(
                 label: (label == "Thinking" ? viewModel.turnStatusLabel(locale: GoatL10n.activeLocale) : nil)
-                    ?? ThreadToolVisibilityPreference.liveLabel(label, streaming: viewModel.streamingTail.text)
+                    ?? ThreadWorkLogL10n.liveRow(ThreadToolVisibilityPreference.liveLabel(label, streaming: viewModel.streamingTail.text))
             )
         case .item(let item):
             ThreadFeedMcpItemRowView(item: item, viewModel: viewModel)

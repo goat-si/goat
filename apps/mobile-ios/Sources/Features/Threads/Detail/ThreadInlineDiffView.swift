@@ -239,7 +239,7 @@ struct ThreadInlineDiffNoteView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(message)
+            Text(ThreadWorkLogL10n.detailState(message, GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                 .font(.caption)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .fixedSize(horizontal: false, vertical: true)

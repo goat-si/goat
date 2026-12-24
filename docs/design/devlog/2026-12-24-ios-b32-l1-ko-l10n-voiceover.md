@@ -26,16 +26,19 @@ Paths are under `apps/mobile-ios/Sources`.
 | VoiceOver names | `SettingsAppearancePage`, `ThreadLiveVoiceEntryView`, `ComposerTriggerMenuView`, `WorkspacePadShell` |
 | Reach of VoiceOver under a call | `Features/Voice/VoiceOverlayCover.swift` (new), `VoiceOverlayWindow.swift`, `LiveVoiceRootOverlayModifier.swift` |
 
-The catalog has 351 new entries (3,930 to 4,281). No key is gone and no value of an existing entry changed.
+The catalog has 355 new entries (3,930 to 4,285). No key is gone and no value of an existing entry changed.
 
 ## Decisions
 
 - **Host text is translated where it is drawn.** The picker compares effort and speed names in English and sends ids, so only a fixed
   set of names is translated at the point of display. A name outside the set, a command, and an agent's own title stay as they came.
 - **Feed rows are cached with the language.** The rows carry translated text, and the cache did not know the language.
+- **The live row and the reasons for a missing output or diff are translated where they are drawn.** The feed tells the live row's
+  states apart by the English words, and the reasons sit in caches that outlive a change of language.
 - **Errors keep their English.** Bot send failures and offline checks sort errors by their words. Pull request screens translate a fixed
   set of sentences when they show them. Text of the provider stays as sent.
-- **Outside English, summary phrases are joined with commas.** Lower-casing the first letter is wrong for a German noun.
+- **Outside English, summary phrases are joined with commas.** German keeps the capital of each phrase, which may start with a noun.
+- **"Open full diff" without a path.** The button's VoiceOver name was "Open full diff for file" there. It now matches its visible title.
 - **The default bot name is saved on the computer** in the language of the app at the time, like a typed name.
 - **One reader for Computer Use.** Two copies of the same parser became one, with the same results in English.
 - **Two windows need more than a modal trait.** On iOS the call is presented from a window above the app's window, so the trait on the
@@ -48,10 +51,16 @@ Plan audit by `gpt-6.1-terra` at xhigh: 2 High and 3 Medium findings, all taken 
 restoring of the window, the saved bot name, error sorting, more users of the shared error helper). No architect consultation ran:
 the work follows an existing pattern.
 
+Code review round 1 by \`claude-opus-5-6\` at high on \`4dd01bb3a0\`: 0 P0, 1 P1 (the live "Thinking" row was still English), 3 P2 and
+4 P3. All are fixed except the changed VoiceOver name above, which stays on purpose.
+
 ## Proofs
 
 - New tests before the change: 18 of 18 failed. The appearance page test failed for a wrong reason (an empty tree) and was rewritten.
-- REVIEW_AND_GATES
+- VoiceOver's reach on real iOS windows: \`Build32VoiceOverWindowTests\` and \`testPillsStayAboveSheetsAndLetOtherTouchesThrough\` pass on
+  the shared iPhone simulator inside a scratch host app. Without the cover call both fail, and without the calls on detach and teardown
+  the first one fails. In the package's own runner both are skipped, because it has no window scene.
+- FINAL_GATES
 
 ## Not covered
 

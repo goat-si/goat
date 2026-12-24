@@ -539,7 +539,7 @@ public struct ThreadWorkActivityRowView: View {
 
     private func lazyRetryRow(message: String, isError: Bool) -> some View {
         HStack(spacing: 8) {
-            Text(message)
+            Text(ThreadWorkLogL10n.detailState(message))
                 .font(ThreadWorkLogMetrics.detailFont)
                 .foregroundStyle(isError ? palette.danger.color : palette.foregroundMuted.color)
             if effectiveTurnItemDetailLoader != nil {
