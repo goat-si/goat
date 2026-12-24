@@ -140,16 +140,21 @@ Failing tests that are not from this work:
 
 - Seven `stdio_pool` tests in `goat2-host-mcp` fail on macOS, also on `goat2` at `2634dfb309`. Their mock server uses
   `\|` in a `sed` pattern. The `sed` of macOS does not know it, so the server never answers.
+- Up to four tests in `goat2-host-engines` (`binary_identity`, `install_recipes`) fail now and then on a busy Mac. In 30
+  alternating runs each, `goat2` at `2634dfb309` failed 11 times and this branch 9 times, with the same tests. Temporary
+  logging showed that each failed probe reached its limit of 2 seconds. macOS is slow to start a script that was just
+  written.
 
 Open:
 
 - [ ] Linux: a service that starts, or starts again, during a session is not hidden, because only what exists at the start
-  can be covered and a cover goes away with the name it lies on. The check before each turn, MCP call and automatic use
-  of a secret looked at display servers only. It has to look at every hidden name, and tmux's folder has to exist before
-  the session starts. macOS refuses the names themselves.
-- [ ] Linux, what stays after that: during a turn that already runs, an agent can reach a service other than tmux that
-  starts at that moment, until the next check. This needs a decision before a Linux session reports `Enforced`.
-- [ ] Three tests in `goat2-host-engines` failed once in a full run on a busy Mac, two in `binary_identity` and one in
-  `install_recipes`. A comparison with `goat2` is running.
+  can be covered and a cover goes away with the name it lies on. macOS refuses the names themselves. The fix is in
+  `b143369901`: the check before each turn, MCP call and automatic use of a secret now looks at every hidden name, and
+  GOAT makes tmux's folder before the session starts. Its unit tests failed before the fix and pass on Linux. Still to do
+  is a run with the real fence.
+- [ ] Linux, what stays after that: during a turn that already runs, an agent can reach a service that starts at that
+  moment, until the next check. That holds for Docker, Podman, containerd, D-Bus, the keyring and display servers, and for
+  tmux only when its folder is replaced, could not be made, or had no parent folder. This needs a decision before a Linux
+  session reports `Enforced`.
 
-NOT RUN: the fence tests on Linux at `8e1b8165a4`.
+NOT RUN: the tests with the real fence on Linux after `797c599885`. The Linux build machine blocks user namespaces.
