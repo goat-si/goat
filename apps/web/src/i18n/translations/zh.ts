@@ -55,6 +55,7 @@ import ns_hosted from "./zh/hosted.json";
 import ns_inbox from "./zh/inbox.json";
 import ns_lineage from "./zh/lineage.json";
 import ns_liveVoiceOrb from "./zh/liveVoiceOrb.json";
+import ns_marks from "./zh/marks.json";
 import ns_mcpApp from "./zh/mcpApp.json";
 import ns_mediaGen from "./zh/mediaGen.json";
 import ns_modelChip from "./zh/modelChip.json";
@@ -221,6 +222,7 @@ const catalog = {
   ...ns_inbox,
   ...ns_lineage,
   ...ns_liveVoiceOrb,
+  ...ns_marks,
   ...ns_mcpApp,
   ...ns_mediaGen,
   ...ns_modelChip,

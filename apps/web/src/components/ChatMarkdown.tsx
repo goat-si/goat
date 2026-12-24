@@ -219,6 +219,9 @@ import { MarkdownExternalLinkContent } from "./chat/MarkdownExternalLink";
 import { MarkdownFileLink } from "./chat/MarkdownFileLink";
 import { canUseMarkdownFileShellActions } from "./chat/MarkdownFileLink.logic";
 import { handleMarkdownFragmentClick, rehypeHeadingIds } from "./chat/markdownFragments";
+import { startMarkTheme } from "../appearance/markTheme.ts";
+import { rehypeMarkBlocks } from "./chat/markdownMarks";
+import { holdBackIncompleteMark } from "@goat2/shared/inlineMarks";
 import { rehypeInProgressTaskList, rehypeTextDirection } from "./chat/markdownTextDirection";
 import {
   hastHasImage,
@@ -331,18 +334,22 @@ function rehypeLiveHtmlOrdinals() {
   };
 }
 
+startMarkTheme();
+
 const CHAT_MARKDOWN_RENDER_REHYPE_PLUGINS = [
   ...CHAT_MARKDOWN_REHYPE_PLUGINS,
   rehypeInProgressTaskList,
   rehypeHeadingIds,
   rehypeTextDirection,
   rehypeLiveHtmlOrdinals,
+  rehypeMarkBlocks,
 ] satisfies NonNullable<ReactMarkdownOptions["rehypePlugins"]>;
 const CHAT_MARKDOWN_LITERAL_HTML_REHYPE_PLUGINS = [
   rehypeInProgressTaskList,
   rehypeHeadingIds,
   rehypeTextDirection,
   rehypeLiveHtmlOrdinals,
+  rehypeMarkBlocks,
 ] satisfies NonNullable<ReactMarkdownOptions["rehypePlugins"]>;
 
 function markdownUrlTransform(href: string) {
@@ -1883,7 +1890,7 @@ const MarkdownSource = memo(function MarkdownSource({
   return <ChatMarkdownTextContext value={text}>{element}</ChatMarkdownTextContext>;
 }, sameMarkdownSource);
 function ChatMarkdown({
-  text,
+  text: sourceText,
   className,
   inline = false,
   lineBreaks = false,
@@ -1894,6 +1901,8 @@ function ChatMarkdown({
   visualScopeKey,
   ...props
 }: ChatMarkdownProps) {
+  // A mark still being written shows its label; its syntax never flickers through.
+  const text = props.isStreaming === true ? holdBackIncompleteMark(sourceText) : sourceText;
   const { componentState, handleCopy, markdownRef, localMediaPreview, closeLocalMediaPreview } =
     useChatMarkdownState({ text, inline, ...props });
   const hasInsights = renderInsights && text.includes("★ Insight");

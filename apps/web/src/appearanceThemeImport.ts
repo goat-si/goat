@@ -16,6 +16,7 @@ import {
   GOAT_LIGHT_THEME_COLORS,
 } from "./lib/themePaletteColors.ts";
 import { THEME_CSS_MAX_LENGTH } from "@goat2/contracts";
+import { readThemeExtras, type ThemeExtras } from "./appearance/themeExtras.ts";
 import { __resetThemeCssForTests, syncThemeCss } from "./themeCss.ts";
 
 export const ACTIVE_THEME_PALETTE_STORAGE_KEY = "goat2:theme-palette";
@@ -26,7 +27,7 @@ export const THEME_IMPORT_MAX_BYTES = 256 * 1024;
 
 export const MIN_IMPORT_CONTRAST = 4.5;
 
-export interface ImportedThemePalette {
+export interface ImportedThemePalette extends ThemeExtras {
   readonly id: string;
   readonly label: string;
   readonly appearance: ThemeAppearance;
@@ -564,6 +565,7 @@ export function readNativeThemeJson(parsed: Readonly<Record<string, unknown>>, f
       appearance,
       colors: fullColors,
       ...(css ? { css } : {}),
+      ...readThemeExtras(parsed),
       source: "native-json",
     },
   };
@@ -599,6 +601,8 @@ export function sanitizeThemeColorMap(
   if (!isRecord(rawColors)) return null;
   const safeColors: Record<string, string> = {};
   for (const [key, value] of Object.entries(rawColors)) {
+    // A mode's marks sit beside its colors (themeExtras.ts).
+    if (key === "marks") continue;
     if (typeof value !== "string" || !isSafeCssColor(value)) {
       return null;
     }
@@ -639,6 +643,7 @@ export function parseStoredTheme(item: unknown): ImportedThemePalette | null {
     colors: safeColors,
     ...(variants ? { variants } : {}),
     ...(css ? { css } : {}),
+    ...readThemeExtras(item),
     source:
       item["source"] === "native-json"
         ? "native-json"

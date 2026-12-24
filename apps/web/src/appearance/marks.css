@@ -1,0 +1,117 @@
+/* Inline marks (:mark[...]). The shape and intensity come from <html> (appearance/markTheme.ts), and theme CSS may restyle
+   [data-mark-rank], [data-mark-tone] and [data-has-mark-rank]. Neutral marks use the text color around them, so they read
+   the same on the canvas and in a message bubble. */
+.chat-markdown mark {
+  background: none;
+  color: inherit;
+}
+
+.chat-markdown mark[data-mark-rank] {
+  --mark-color: var(--mark-tone-neutral, currentColor);
+  --mark-strength: 14%;
+  --mark-label: var(--mark-label-2);
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.chat-markdown mark[data-mark-rank="1"] {
+  --mark-color: var(--mark-rank-1, var(--mark-tone-neutral, currentColor));
+  --mark-strength: 22%;
+  --mark-label: var(--mark-label-1);
+}
+
+.chat-markdown mark[data-mark-rank="2"] {
+  --mark-color: var(--mark-rank-2, var(--mark-tone-neutral, currentColor));
+}
+
+.chat-markdown mark[data-mark-rank="3"] {
+  --mark-color: var(--mark-rank-3, var(--mark-tone-neutral, currentColor));
+  --mark-strength: 8%;
+  --mark-label: var(--mark-label-3);
+}
+
+.chat-markdown mark[data-mark-rank][data-mark-tone="good"] {
+  --mark-color: var(--mark-tone-good, var(--signal-success));
+  --mark-label: var(--mark-label-good);
+}
+
+.chat-markdown mark[data-mark-rank][data-mark-tone="warn"] {
+  --mark-color: var(--mark-tone-warn, var(--signal-warning));
+  --mark-label: var(--mark-label-warn);
+}
+
+.chat-markdown mark[data-mark-rank][data-mark-tone="danger"] {
+  --mark-color: var(--mark-tone-danger, var(--signal-danger));
+  --mark-label: var(--mark-label-danger);
+}
+
+/* low shows rank 1, medium ranks 1 and 2, high every rank, off none. */
+[data-mark-intensity="low"] .chat-markdown mark[data-mark-rank="1"],
+[data-mark-intensity="medium"] .chat-markdown mark:is([data-mark-rank="1"], [data-mark-rank="2"]),
+[data-mark-intensity="high"] .chat-markdown mark[data-mark-rank] {
+  --mark-fill: color-mix(in srgb, var(--mark-color) var(--mark-strength), transparent);
+  --mark-line: color-mix(in srgb, var(--mark-color) calc(var(--mark-strength) * 3), transparent);
+
+  /* The word joiner keeps the box that carries the label without adding a break or a width. */
+  &::before {
+    content: "\2060";
+    content: "\2060" / var(--mark-label, "");
+  }
+}
+
+[data-mark-intensity]:not([data-mark-intensity="off"], [data-mark-shape="none"]) .chat-markdown mark[data-mark-rank="1"] {
+  font-weight: 600;
+}
+
+[data-mark-shape="highlighter"] .chat-markdown mark[data-mark-rank] {
+  background-image: linear-gradient(to top, var(--mark-fill, transparent) 45%, transparent 45%);
+}
+
+[data-mark-shape="plate"] .chat-markdown mark[data-mark-rank] {
+  border-radius: 4px;
+  background-color: var(--mark-fill, transparent);
+  box-shadow: 0 0 0 2px var(--mark-fill, transparent);
+}
+
+[data-mark-shape="pill"] .chat-markdown mark[data-mark-rank] {
+  border-radius: 999px;
+  background-color: var(--mark-fill, transparent);
+  box-shadow: 0 0 0 2px var(--mark-fill, transparent), 3px 0 0 2px var(--mark-fill, transparent), -3px 0 0 2px var(--mark-fill, transparent);
+}
+
+[data-mark-shape="underline"] .chat-markdown mark[data-mark-rank] {
+  text-decoration: underline 2px var(--mark-line, transparent);
+  text-underline-offset: 0.2em;
+}
+
+/* A band fills the whole block that holds the mark. The mark inside keeps its weight only. */
+[data-mark-shape="band"]:is([data-mark-intensity="low"], [data-mark-intensity="medium"], [data-mark-intensity="high"]) .chat-markdown [data-has-mark-rank="1"],
+[data-mark-shape="band"]:is([data-mark-intensity="medium"], [data-mark-intensity="high"]) .chat-markdown [data-has-mark-rank="2"],
+[data-mark-shape="band"][data-mark-intensity="high"] .chat-markdown [data-has-mark-rank="3"] {
+  border-radius: 6px;
+  background-color: color-mix(in srgb, currentColor 7%, transparent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 7%, transparent);
+}
+
+@media (forced-colors: active) {
+  [data-mark-intensity="low"] .chat-markdown mark[data-mark-rank="1"],
+  [data-mark-intensity="medium"] .chat-markdown mark:is([data-mark-rank="1"], [data-mark-rank="2"]),
+  [data-mark-intensity="high"] .chat-markdown mark[data-mark-rank] {
+    background: none;
+    box-shadow: none;
+    text-decoration: underline 2px;
+    text-underline-offset: 0.2em;
+  }
+
+  [data-mark-intensity]:not([data-mark-intensity="off"]) .chat-markdown mark[data-mark-rank="1"] {
+    forced-color-adjust: none;
+    background-color: Mark;
+    color: MarkText;
+  }
+
+  [data-mark-shape="none"] .chat-markdown mark[data-mark-rank] {
+    background: none;
+    color: inherit;
+    text-decoration: none;
+  }
+}

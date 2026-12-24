@@ -15,6 +15,12 @@ import {
   type CodexArtifactTemplate,
 } from "./codexArtifactTemplates.ts";
 import { codexFileCitationMarkdown, resolveCodexFileCitationLink } from "./codexFileCitations.ts";
+import {
+  isUnfinishedMarkAttributes,
+  MARK_DIRECTIVE_NAME,
+  readMarkRank,
+  readMarkTone,
+} from "./inlineMarks.ts";
 
 const COLON = 58;
 const DASH = 45;
@@ -48,6 +54,9 @@ interface MarkdownAstNode {
     codexArtifactTemplate?: CodexArtifactTemplate;
     codexFileCitationMarkdown?: string;
     codexFollowUp?: true;
+    inlineMark?: true;
+    /** Source range of unfinished mark syntax this node stands for. It shows nothing. */
+    markSyntax?: readonly [start: number, end: number];
     hName?: string;
     hProperties?: Record<string, unknown>;
   };
@@ -137,6 +146,7 @@ function codexDirectiveSyntax(): Extension {
       [COLON]: [
         restrictedDirective(textDirective, 1, CODEX_FILE_CITATION_NAME),
         restrictedDirective(textDirective, 1, CODEX_FOLLOW_UP_NAME),
+        restrictedDirective(textDirective, 1, MARK_DIRECTIVE_NAME),
       ],
     },
     flow: {
@@ -220,6 +230,30 @@ function renderFollowUp(node: MarkdownAstNode, source: string): void {
   delete node.attributes;
 }
 
+function renderMark(node: MarkdownAstNode, source: string): void {
+  // Without a label there is no sign this was meant as a mark, except for the empty brackets themselves.
+  if (!node.children?.length && !sourceForDirective(node, source, ":").includes("[")) {
+    restoreTextDirective(node, source);
+    return;
+  }
+
+  node.data = {
+    inlineMark: true,
+    hName: "mark",
+    hProperties: {
+      dataMarkRank: String(readMarkRank(node.attributes?.rank)),
+      dataMarkTone: readMarkTone(node.attributes?.tone),
+    },
+  };
+  delete node.name;
+  delete node.attributes;
+}
+
+function hideMarkSyntax(node: MarkdownAstNode, start: number, end: number): void {
+  node.value = "";
+  node.data = { markSyntax: [start, end] };
+}
+
 function renderArtifactTemplate(node: MarkdownAstNode, source: string): void {
   const template = resolveCodexArtifactTemplate(node.attributes);
   if (!template) {
@@ -255,15 +289,46 @@ function transformCodexDirectives(node: MarkdownAstNode, source: string, insideL
   if (node.type === "textDirective" && node.name === CODEX_FOLLOW_UP_NAME) {
     renderFollowUp(node, source);
   }
+  // A mark is read after its label, so a directive inside the label still finds its own source.
+  const isMark = node.type === "textDirective" && node.name === MARK_DIRECTIVE_NAME;
   if (node.type === "leafDirective" && node.name === CODEX_ARTIFACT_TEMPLATE_NAME) {
     renderArtifactTemplate(node, source);
     return;
   }
 
   const childrenInsideLink = insideLink || node.type === "link" || node.type === "linkReference";
-  for (const child of node.children ?? []) {
+  const children = node.children ?? [];
+  children.forEach((child, index) => {
+    const start = child.position?.start.offset;
+    const end = child.position?.end.offset;
+    const next = children[index + 1];
+    // A label that never closes leaves the bare name as a directive, and its bracket in the text after it.
+    if (
+      child.type === "textDirective" &&
+      child.name === MARK_DIRECTIVE_NAME &&
+      start !== undefined &&
+      end === start + MARK_DIRECTIVE_NAME.length + 1 &&
+      next?.type === "text" &&
+      next.value?.startsWith("[")
+    ) {
+      restoreTextDirective(child, source);
+      hideMarkSyntax(child, start, end + 1);
+      next.value = next.value.slice(1);
+      return;
+    }
     transformCodexDirectives(child, source, childrenInsideLink);
-  }
+    if (
+      child.type === "text" &&
+      next === undefined &&
+      start !== undefined &&
+      end !== undefined &&
+      children[index - 1]?.data?.inlineMark === true &&
+      isUnfinishedMarkAttributes(child.value ?? "")
+    ) {
+      hideMarkSyntax(child, start, end);
+    }
+  });
+  if (isMark) renderMark(node, source);
 }
 
 function attachCodexDirectives(this: Processor) {
@@ -314,6 +379,19 @@ function collectDirectiveMatches(node: MarkdownAstNode, matches: DirectiveMatch[
       matches.push({ start, end, labelRange: [labelStart, labelEnd] });
       return;
     }
+    if (node.data?.markSyntax) {
+      const [from, to] = node.data.markSyntax;
+      matches.push({ start: from, end: to, markdown: "" });
+      return;
+    }
+    if (node.data?.inlineMark && !node.children?.length) {
+      matches.push({ start, end, markdown: "" });
+      return;
+    }
+    if (node.data?.inlineMark && labelStart !== undefined && labelEnd !== undefined) {
+      // Only the syntax around the label goes, so directives inside the label render too.
+      matches.push({ start, end: labelStart, markdown: "" }, { start: labelEnd, end, markdown: "" });
+    }
   }
   for (const child of node.children ?? []) collectDirectiveMatches(child, matches);
 }
@@ -339,7 +417,8 @@ function renderDirectiveMatches(
 export function renderCodexInlineDirectivesAsMarkdown(markdown: string): string {
   if (
     !markdown.includes(`:${CODEX_FILE_CITATION_NAME}`) &&
-    !markdown.includes(`:${CODEX_FOLLOW_UP_NAME}`)
+    !markdown.includes(`:${CODEX_FOLLOW_UP_NAME}`) &&
+    !markdown.includes(`:${MARK_DIRECTIVE_NAME}[`)
   ) {
     return markdown;
   }
@@ -351,6 +430,7 @@ export function renderCodexDirectivesForCopy(markdown: string): string {
   if (
     !markdown.includes(`:${CODEX_FILE_CITATION_NAME}`) &&
     !markdown.includes(`:${CODEX_FOLLOW_UP_NAME}`) &&
+    !markdown.includes(`:${MARK_DIRECTIVE_NAME}[`) &&
     !markdown.includes(`::${CODEX_ARTIFACT_TEMPLATE_NAME}`)
   ) {
     return markdown;

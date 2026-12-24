@@ -10,6 +10,7 @@ import {
   type SettledThreadSearch,
   type ThreadSearchScope,
 } from "~/threads/threadSearch.ts";
+import { stripInlineMarks } from "@goat2/client/inline-mark-text";
 import { messageSearchTokens } from "@goat2/shared/paletteSearch";
 import { useEnvironmentQuery } from "./query";
 import { turnItemDetailFamily, turnItemDetailKey } from "../timeline/hostItems";
@@ -342,7 +343,7 @@ function convertThreadSearchMatches(
     if (scopedSet !== null) {
       if (match.projectId == null || !scopedSet.has(match.projectId)) continue;
     }
-    const snippet = (match.snippet ?? "").trim().slice(0, 240);
+    const snippet = stripInlineMarks(match.snippet ?? "").trim().slice(0, 240);
     if (!snippet) continue;
     const source =
       match.source === "user_message" || match.source === "user" ? "user" : "assistant";

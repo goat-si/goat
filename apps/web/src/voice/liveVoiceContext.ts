@@ -2,6 +2,7 @@
 // Enforces untrusted-data framing, secret redaction, strict Thread Live vs Bot Live scoping,
 // and mandatory user confirmation before any `send_input` mutation.
 import { isKnownTurnItem, type LiveVoiceInitialItem, type LiveVoiceMode } from "@goat2/contracts-rs";
+import { stripInlineMarks } from "@goat2/client/inline-mark-text";
 import type { HostClient } from "../host/client.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import type { ThreadCard } from "../host/wire.ts";
@@ -99,7 +100,7 @@ function extractRecentTurns(
     if (line.item.type === "user_message" && line.item.text.trim()) {
       turns.push({ role: "user", text: truncateText(line.item.text, MAX_TURN_CHARS) });
     } else if (line.item.type === "assistant_message" && line.item.text.trim()) {
-      turns.push({ role: "assistant", text: truncateText(line.item.text, MAX_TURN_CHARS) });
+      turns.push({ role: "assistant", text: truncateText(stripInlineMarks(line.item.text), MAX_TURN_CHARS) });
     }
   }
   return turns.slice(-MAX_HISTORY_TURNS);
