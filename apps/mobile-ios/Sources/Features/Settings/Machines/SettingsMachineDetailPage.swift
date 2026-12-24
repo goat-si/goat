@@ -178,12 +178,13 @@ public struct SettingsMachineDetailPage: View {
             guard change.object as? String == model.environmentID else { return }
             Task {
                 await model.loadCloudAgents()
-                // After a reconnect the open page shows what the computer says now.
                 if model.showsCloudAgents { await cloudAgents?.load() }
             }
         }
         .task(id: model.providerConnected) {
             await model.load()
+            // After a reconnect the open page shows what the computer says now.
+            if !Task.isCancelled, model.showsCloudAgents { await cloudAgents?.load() }
             if !Task.isCancelled { await model.observeProviders() }
         }
     }

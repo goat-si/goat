@@ -50,12 +50,12 @@ final class CloudAgentsModel: Identifiable {
     @ObservationIgnored private var overview = ""
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private let held: CloudAgentsHeldSteps
-    /// Milliseconds that only go up.
+    /// Milliseconds that only go up, while the phone sleeps too.
     @ObservationIgnored private let now: () -> UInt64
 
     init(
         environmentID: String, client: any GoatCloudAgentsClientProtocol, rules: CloudAgentsRules = .core,
-        held: CloudAgentsHeldSteps = .shared, now: @escaping () -> UInt64 = { UInt64(ProcessInfo.processInfo.systemUptime * 1000) },
+        held: CloudAgentsHeldSteps = .shared, now: @escaping () -> UInt64 = { clock_gettime_nsec_np(CLOCK_MONOTONIC) / 1_000_000 },
         makeID: @escaping () -> String = { UUID().uuidString }
     ) {
         self.environmentID = environmentID
@@ -143,20 +143,25 @@ final class CloudAgentsModel: Identifiable {
             let requestID = earlier?.requestID ?? self.makeID()
             // Held before it is sent, so a page that is closed meanwhile does not lose it.
             self.held.steps[session, default: [:]][key] = .init(
-                requestID: requestID, outcome: earlier?.outcome ?? self.rules.stepOutcome(nil, nil), sentAt: self.now()
+                requestID: requestID, outcome: earlier?.outcome ?? self.rules.stepOutcome(action, nil, nil),
+                // The computer only repeats "unknown", so this try runs nothing.
+                sentAt: earlier.flatMap { $0.outcome == "unknown" ? $0.sentAt : nil } ?? self.now()
             )
             let step = CloudAgentStep.act(id: id, action: action, isAgreed: isAgreed, maxCostCents: maxCostCents)
             do {
                 let page = try await self.projection(step, requestID: requestID)
                 self.held.steps[session]?[key] = nil
-                return page
+                // The answer may be the one of the earlier try, from long ago.
+                guard earlier != nil else { return page }
+                return (try? await self.projection(.open(id: id))) ?? page
             } catch let error as CloudAgentsFailure {
-                let outcome = self.rules.stepOutcome(error.code, earlier?.outcome)
-                guard outcome != "refused" else {
+                let outcome = self.rules.stepOutcome(action, error.code, earlier?.outcome)
+                if outcome == "refused" || outcome == "repeatable" {
                     self.held.steps[session]?[key] = nil
-                    throw error
+                } else {
+                    self.held.steps[session]?[key]?.outcome = outcome
                 }
-                self.held.steps[session]?[key]?.outcome = outcome
+                guard outcome != "refused" else { throw error }
                 throw CloudAgentsFailure(message: CloudAgentsText.unsure(error.message), code: error.code)
             }
         }

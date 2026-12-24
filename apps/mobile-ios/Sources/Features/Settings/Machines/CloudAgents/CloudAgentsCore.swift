@@ -9,8 +9,8 @@ struct CloudAgentsRules: Sendable {
     var isAvailable: @Sendable (_ hostStatus: String) -> Bool
     var project: @Sendable (_ answer: String, _ overview: String) -> String
     var request: @Sendable (_ step: String) -> String
-    /// What a failed step means: refused, unknown or lost. The second value is the outcome of an earlier try with the same request id.
-    var stepOutcome: @Sendable (_ code: String?, _ held: String?) -> String
+    /// What a failed step means: refused, repeatable, unknown or lost. The last value is the outcome of an earlier try with the same request id.
+    var stepOutcome: @Sendable (_ action: String, _ code: String?, _ held: String?) -> String
     /// Whether a good refresh settles a step, by the time from its last send to the start of the refresh.
     var refreshSettles: @Sendable (_ outcome: String, _ waitedMs: UInt64) -> Bool
     /// The cents of a typed limit. Nil when it is not an amount above the current one.
@@ -21,7 +21,7 @@ struct CloudAgentsRules: Sendable {
         isAvailable: { GoatClientCore.cloudAgentsAvailableJson(hostStatusJson: $0) },
         project: { GoatClientCore.projectCloudAgentsJson(resultJson: $0, overviewJson: $1) },
         request: { GoatClientCore.cloudAgentRequestJson(stepJson: $0) },
-        stepOutcome: { GoatClientCore.cloudAgentsStepOutcome(code: $0, held: $1) },
+        stepOutcome: { GoatClientCore.cloudAgentsStepOutcome(action: $0, code: $1, held: $2) },
         refreshSettles: { GoatClientCore.cloudAgentsRefreshSettles(outcome: $0, waitedMs: $1) },
         limitCents: { typed, current in
             GoatClientCore.cloudAgentsCostLimitCents(typed: typed, currentCents: current.map { UInt32(clamping: $0) }).map { Int($0) }
@@ -29,7 +29,7 @@ struct CloudAgentsRules: Sendable {
     )
     #else
     static let core = CloudAgentsRules(
-        isAvailable: { _ in false }, project: { _, _ in "" }, request: { _ in "" }, stepOutcome: { _, _ in "lost" },
+        isAvailable: { _ in false }, project: { _, _ in "" }, request: { _ in "" }, stepOutcome: { _, _, _ in "lost" },
         refreshSettles: { _, _ in false }, limitCents: { _, _ in nil }
     )
     #endif
