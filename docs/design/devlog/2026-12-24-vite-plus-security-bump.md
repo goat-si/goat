@@ -67,7 +67,24 @@ version.
 | `goat/7611a43d` | vite-plus security lane | pins, lockfile, pin test, docs | see PR |
 
 ## Verification Proofs
-Pending.
+Linux x64, Node 26.12.1, pnpm 12.14.0, after deleting every `node_modules` and running `pnpm install --frozen-lockfile`.
+- Red first: on 1.4.0 the pin test failed with `vite-plus 1.4.0: expected false to be true`. It passes on 1.11.1.
+- `pnpm audit`: 1 critical, 2 high, 1 low before. 1 low (`katex`) after.
+- Lockfile: 84 package versions removed, 49 added, all in the `vite-plus` tree. No package that `apps/web` already used
+  changed version, and the package set of `apps/desktop` is identical.
+- Exit 0: `pnpm -r typecheck`, `pnpm lint:oxlint`, `pnpm check:ratchets` (no limit changed), `pnpm check:i18n`,
+  `pnpm check:parity`, `node scripts/check-discipline.ts origin/goat2 HEAD`, `pnpm --filter @goat2/web build`,
+  `node apps/web/scripts/check-entry-bundle.mjs`. The web build has the same file names, content hashes and sizes as the base.
+- Suites on vitest 5.1.2: contracts 1116, shared 1793 (4 new), pen-protocol 466, `packages/goat2-client` 4127, oxlint plugin
+  228, all passed.
+- `apps/desktop`: 2617 passed, 3 failed. The base fails the same 3, all in "prepared compile cache on Node itself".
+- `apps/web` unit, two full runs: 11511 of 11512 passed, then 11505 with 2 timeouts and one worker that did not start.
+  The base passed 11512. The failing files differ between runs and passed 5 of 5 reruns on both lockfiles.
+- `apps/web` browser, two full runs: 1 and 6 of 1478 failed, on a machine with load 7 to 13 on 4 cores. The base run
+  failed 1. Rerunning the affected files 5 times on each lockfile gave intermittent failures on both (3 of 5 runs each),
+  in the same `NativeHistory` and `ThreadModeAgents` tests.
+- Independent plan audit and code review (Opus 5.6, high): 0 P0, 0 P1 each. Their P2 and P3 items are taken.
+- NOT RUN: macOS and Windows installs, CI on a pull request, and a fully green `apps/web` unit or browser run on this commit.
 
 ## Open Gaps
 1. GHSA-wjh6-3hx9-jchm is fixed in 1.12.0. Move there in the next toolchain bump, together with oxlint 1.99.0.
