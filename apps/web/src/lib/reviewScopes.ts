@@ -6,10 +6,10 @@ import type { ReviewDiffPreviewSourceKind } from "@goat2/contracts";
 import { webT } from "../i18n/index.ts";
 
 export const GIT_REVIEW_SCOPES = {
-  branch: { sourceKind: "branch-range", get title() { return webT("appError.scopeChanges"); } },
-  uncommitted: { sourceKind: "working-tree", get title() { return webT("appError.scopeUncommitted"); } },
-  staged: { sourceKind: "staged", get title() { return webT("appError.scopeStaged"); } },
-  unstaged: { sourceKind: "unstaged", get title() { return webT("appError.scopeUnstaged"); } },
-  pr: { sourceKind: "branch-range", get title() { return webT("rightPanel.pullRequest"); } },
+  branch: { sourceKind: "branch-range", agentTitle: "Changes", get title() { return webT("appError.scopeChanges"); } },
+  uncommitted: { sourceKind: "working-tree", agentTitle: "Uncommitted", get title() { return webT("appError.scopeUncommitted"); } },
+  staged: { sourceKind: "staged", agentTitle: "Staged", get title() { return webT("appError.scopeStaged"); } },
+  unstaged: { sourceKind: "unstaged", agentTitle: "Unstaged", get title() { return webT("appError.scopeUnstaged"); } },
+  pr: { sourceKind: "branch-range", agentTitle: "Pull request", get title() { return webT("rightPanel.pullRequest"); } },
 } as const satisfies Record<string, { sourceKind: ReviewDiffPreviewSourceKind; title: string }>;
 export type GitReviewScope = keyof typeof GIT_REVIEW_SCOPES;
