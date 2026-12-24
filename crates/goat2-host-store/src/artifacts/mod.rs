@@ -62,6 +62,7 @@ mod library_write;
 mod list_bench_tests;
 #[cfg(test)]
 mod list_delete_tests;
+mod purpose;
 mod recovery;
 mod schema_v5;
 mod search;
@@ -85,8 +86,8 @@ use goat2_contracts::{
     ARTIFACT_MAX_TITLE_CHARS, ARTIFACT_MIN_FREE_DISK_BYTES, ARTIFACT_REQUEST_RETENTION_MS,
     ARTIFACT_SCHEMA_VERSION, ARTIFACT_SOFT_STORED_BYTES, ArtifactCapabilities, ArtifactChange,
     ArtifactDetailValue, ArtifactErrorCode, ArtifactId, ArtifactKind, ArtifactListValue,
-    ArtifactOrigin, ArtifactRecord, ArtifactStatus, ArtifactTextValue, ArtifactVersionId,
-    ArtifactVersionRecord, ArtifactWriteValue, ThreadId,
+    ArtifactOrigin, ArtifactPurpose, ArtifactRecord, ArtifactStatus, ArtifactTextValue,
+    ArtifactVersionId, ArtifactVersionRecord, ArtifactWriteValue, ThreadId,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -269,6 +270,8 @@ pub(crate) enum FailPoint {
     RecoveryAfterUnlink,
     /// Recovery, scanning a store directory: one entry (an injected read error fails the open).
     RecoveryScanEntry,
+    /// Sweep: after the texts were read, before artifacts are filed.
+    SweepBeforeFiling,
     /// Migration: after the database was copied, before the first schema step.
     AfterMigrationBackup,
     /// Migration to schema 5: after its columns were filled, before its indexes.
@@ -343,7 +346,17 @@ pub struct CreateArtifact {
     pub origin: ArtifactOrigin,
     /// What it may do when it runs (P1-C: only storage can be declared yet).
     pub capabilities: ArtifactCapabilities,
+    pub labels: ArtifactLabels,
     pub text: String,
+}
+
+/// How a new artifact is filed in the library.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ArtifactLabels {
+    /// What the making agent says it is for; without it the rules decide.
+    pub purpose: Option<ArtifactPurpose>,
+    /// The bot whose conversation made it; without it the source is the thread, or a person.
+    pub bot_id: Option<String>,
 }
 
 /// How an update changes the text.
@@ -602,15 +615,18 @@ struct Prepared {
     sha: String,
     raw_bytes: u64,
     compressed: Vec<u8>,
+    /// [purpose::is_interactive] of the text.
+    interactive: bool,
 }
 
 impl Prepared {
-    fn new(text: &str) -> Result<Self, ArtifactStoreError> {
+    fn new(kind: &ArtifactKind, text: &str) -> Result<Self, ArtifactStoreError> {
         Ok(Self {
             sha: sha256_hex(text.as_bytes()),
             raw_bytes: text.len() as u64,
             compressed: blobs::compress(text.as_bytes())
                 .map_err(io_err("could not compress artifact text"))?,
+            interactive: purpose::is_interactive(kind, text),
         })
     }
 }
@@ -625,6 +641,7 @@ enum Target {
         thread_id: Option<ThreadId>,
         origin: ArtifactOrigin,
         capabilities: ArtifactCapabilities,
+        labels: ArtifactLabels,
     },
     Update {
         artifact_id: ArtifactId,

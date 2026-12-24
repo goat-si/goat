@@ -13,6 +13,8 @@ use super::*;
 const BATCH: usize = 256;
 /// Blob folders one step looks at; most hold one or two files.
 const FOLDERS: usize = 64;
+/// Artifacts one step of the library stage looks at; it may read the text of each.
+const ARTIFACTS: usize = 64;
 const PAUSE: Duration = Duration::from_millis(5);
 
 enum Stage {
@@ -23,6 +25,8 @@ enum Stage {
     /// Artifacts with a storage file (`None` until they are listed).
     Storage(Option<Vec<ArtifactId>>),
     Totals,
+    /// Artifacts after this id still need to be filed.
+    Library(String),
     Done,
 }
 
@@ -113,7 +117,11 @@ impl ArtifactStore {
                 };
                 (next, result)
             }
-            Stage::Totals => (Stage::Done, self.sweep_totals()),
+            Stage::Totals => (Stage::Library(String::new()), self.sweep_totals()),
+            Stage::Library(after) => match self.sweep_library(&after) {
+                Ok(Some(last)) => (Stage::Library(last), Ok(())),
+                done => (Stage::Done, done.map(|_| ())),
+            },
             Stage::Done => (Stage::Done, Ok(())),
         };
         sweep.stage = next;
@@ -256,6 +264,51 @@ impl ArtifactStore {
             }
         }
         Ok(())
+    }
+
+    /// Files the next artifacts by the current purpose rules (after a migration or a rule change);
+    /// answers the last id it looked at.
+    fn sweep_library(&self, after: &str) -> Result<Option<String>, ArtifactStoreError> {
+        let ids: Vec<ArtifactId> = {
+            let conn = self.reader()?;
+            let mut stmt = conn
+                .prepare_cached("SELECT artifact_id FROM artifacts WHERE artifact_id > ?1 ORDER BY artifact_id LIMIT ?2")
+                .map_err(sql)?;
+            stmt.query_map(params![after, ARTIFACTS as i64], |r| {
+                r.get::<_, String>(0).map(ArtifactId::new)
+            })
+            .map_err(sql)?
+            .collect::<Result<_, _>>()
+            .map_err(sql)?
+        };
+        let Some(last) = ids.last().map(|id| id.as_str().to_owned()) else {
+            return Ok(None);
+        };
+        let mut filed = Vec::new();
+        for id in &ids {
+            let input = library_write::load_rule_input(&*self.reader()?, id)?;
+            if let Some(input) = input
+                && !input
+                    .rule
+                    .as_deref()
+                    .is_some_and(|rule| rule.starts_with(purpose::VERSION))
+            {
+                let interactive = self.is_interactive(&input);
+                filed.push((input, interactive));
+            }
+        }
+        self.fail(FailPoint::SweepBeforeFiling)?;
+        if !filed.is_empty() {
+            let mut conn = self.writer();
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(sql)?;
+            for (input, interactive) in &filed {
+                library_write::store_rule(&tx, input, *interactive)?;
+            }
+            tx.commit().map_err(sql)?;
+        }
+        Ok(Some(last))
     }
 
     /// Compares the running totals with the rows they stand for.

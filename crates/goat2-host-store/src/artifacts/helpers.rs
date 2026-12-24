@@ -93,6 +93,11 @@ pub(super) fn create_payload(req: &CreateArtifact, title: &str) -> String {
     {
         list.push(serde_json::json!(["capabilities", req.capabilities]));
     }
+    if let Some(purpose) = &req.labels.purpose
+        && let Some(list) = fields.as_array_mut()
+    {
+        list.push(serde_json::json!(["purpose", purpose.as_str()]));
+    }
     payload_hash(&fields)
 }
 

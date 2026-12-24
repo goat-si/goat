@@ -20,6 +20,12 @@ impl ArtifactStore {
                 .is_some_and(|t| !valid_scope(t.as_str()))
             || !req.kind.is_known()
             || !req.origin.is_known()
+            || req.labels.purpose.as_ref().is_some_and(|p| !p.is_known())
+            || req
+                .labels
+                .bot_id
+                .as_deref()
+                .is_some_and(|b| !valid_scope(b))
         {
             return Err(err(Code::InvalidRequest, "invalid artifact fields"));
         }
@@ -48,7 +54,7 @@ impl ArtifactStore {
                 return self.finish_replay(key, hit);
             }
         }
-        let prepared = Prepared::new(&req.text)?;
+        let prepared = Prepared::new(&req.kind, &req.text)?;
         let plan = Plan {
             key,
             payload_sha256,
@@ -60,6 +66,7 @@ impl ArtifactStore {
                 thread_id: req.thread_id,
                 origin: req.origin,
                 capabilities: req.capabilities,
+                labels: req.labels,
             },
             prepared,
         };
@@ -92,7 +99,7 @@ impl ArtifactStore {
         let key = ledger_key(&req.request, "update");
         let payload_sha256 = update_payload(&req);
         // Step 2: the ledger, the latest version and the patch base in one snapshot.
-        let (text, change) = {
+        let (kind, text, change) = {
             let _gate = self.inner.gate.read().unwrap_or_else(|p| p.into_inner());
             let mut conn = self.reader()?;
             let tx = conn.transaction().map_err(sql)?;
@@ -113,7 +120,7 @@ impl ArtifactStore {
                     "expected version is not the latest",
                 ));
             }
-            match req.edit {
+            let (text, change) = match req.edit {
                 ArtifactEdit::Replace { text } => (text, ArtifactChange::Replace),
                 ArtifactEdit::Restore { version } => {
                     let version = load_version(&tx, &req.artifact_id, version)?
@@ -146,10 +153,11 @@ impl ArtifactStore {
                         })?;
                     (text, ArtifactChange::Patch)
                 }
-            }
+            };
+            (artifact.kind, text, change)
         };
         self.check_text(&text)?;
-        let prepared = Prepared::new(&text)?;
+        let prepared = Prepared::new(&kind, &text)?;
         let plan = Plan {
             key,
             payload_sha256,

@@ -497,3 +497,150 @@ fn a_migration_stopped_anywhere_finishes_at_the_next_open() {
         assert_eq!(std::fs::read(copy_of(&db)).unwrap(), copy, "{point:?}");
     }
 }
+
+fn purpose_of(store: &ArtifactStore, id: &ArtifactId) -> (ArtifactPurpose, ArtifactPurposeSource) {
+    let artifact = store.get(id).unwrap();
+    (artifact.purpose.unwrap(), artifact.purpose_source.unwrap())
+}
+
+const APP: &str = "<script>go()</script><button>Go</button>";
+
+#[test]
+fn a_person_wins_over_an_agent_and_an_agent_over_the_rules() {
+    use ArtifactPurpose as P;
+    use ArtifactPurposeSource as S;
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let ruled = store
+        .create(create_req("Timer", "text"))
+        .unwrap()
+        .artifact
+        .artifact_id;
+    assert_eq!(purpose_of(&store, &ruled), (P::Other, S::Rule));
+    store.update(replace(&ruled, 1, APP)).unwrap();
+    assert_eq!(purpose_of(&store, &ruled), (P::App, S::Rule));
+    store.rename(&ruled, "Timer 가이드").unwrap();
+    assert_eq!(purpose_of(&store, &ruled), (P::Guide, S::Rule));
+    store.rename(&ruled, "Timer").unwrap();
+    assert_eq!(purpose_of(&store, &ruled), (P::App, S::Rule));
+
+    let mut req = create_req("Weekly report", "x");
+    req.labels.purpose = Some(P::Design);
+    let agent = store.create(req.clone()).unwrap().artifact.artifact_id;
+    store.update(replace(&agent, 1, "y")).unwrap();
+    store.rename(&agent, "Weekly plan").unwrap();
+    assert_eq!(purpose_of(&store, &agent), (P::Design, S::Agent));
+
+    store.set_purpose(&agent, Some(&P::Visual)).unwrap();
+    store.update(replace(&agent, 2, APP)).unwrap();
+    store.rename(&agent, "Weekly report").unwrap();
+    super::sweep_tests::finish(&store, RecoveryReport::default());
+    assert_eq!(purpose_of(&store, &agent), (P::Visual, S::Person));
+    let back = store.set_purpose(&agent, None).unwrap().artifact;
+    assert_eq!(
+        (back.purpose, back.purpose_source),
+        (Some(P::Report), Some(S::Rule))
+    );
+
+    req.labels.purpose = Some(P::Unknown("x".into()));
+    assert_eq!(
+        store.create(req).unwrap_err().code,
+        ArtifactErrorCode::InvalidRequest
+    );
+}
+
+#[test]
+fn the_sweep_files_older_artifacts_and_never_over_a_change_made_meanwhile() {
+    let dir = tempfile::tempdir().unwrap();
+    let ids: Vec<ArtifactId> = {
+        let store = open(dir.path());
+        let ids = ["Old app", "Chosen", "Edited"]
+            .map(|title| {
+                store
+                    .create(create_req(title, APP))
+                    .unwrap()
+                    .artifact
+                    .artifact_id
+            })
+            .to_vec();
+        schema_v5::undo(&store.writer());
+        ids
+    };
+    let slot: Arc<Mutex<Option<ArtifactStore>>> = Arc::default();
+    let (inner, chosen, edited) = (slot.clone(), ids[1].clone(), ids[2].clone());
+    let mut cfg = config(dir.path());
+    cfg.fail = Some(Arc::new(move |at| {
+        if at == FailPoint::SweepBeforeFiling
+            && let Some(store) = inner.lock().unwrap().take()
+        {
+            store
+                .set_purpose(&chosen, Some(&ArtifactPurpose::Plan))
+                .unwrap();
+            store.update(replace(&edited, 1, "plain now")).unwrap();
+        }
+        FailAction::Continue
+    }));
+    let store = ArtifactStore::open(cfg).unwrap().0;
+    assert_eq!(purpose_of(&store, &ids[0]).0, ArtifactPurpose::Other);
+    *slot.lock().unwrap() = Some(store.clone());
+    super::sweep_tests::finish(&store, RecoveryReport::default());
+    assert!(
+        slot.lock().unwrap().is_none(),
+        "the changes ran inside the sweep"
+    );
+    assert_eq!(purpose_of(&store, &ids[0]).0, ArtifactPurpose::App);
+    let person = (ArtifactPurpose::Plan, ArtifactPurposeSource::Person);
+    assert_eq!(purpose_of(&store, &ids[1]), person);
+    assert_eq!(purpose_of(&store, &ids[2]).0, ArtifactPurpose::Other);
+}
+
+#[test]
+fn a_damaged_text_still_renames_and_a_bot_is_the_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let mut req = create_req("Timer", APP);
+    req.thread_id = Some(ThreadId::new("thr_bot"));
+    req.labels.bot_id = Some("bot_1".into());
+    let made = store.create(req).unwrap().artifact;
+    assert_eq!(made.source_kind, Some(ArtifactSourceKind::Bot));
+    assert_eq!(made.source_id.as_deref(), Some("bot_1"));
+    store.detach_thread(&ThreadId::new("thr_bot")).unwrap();
+    assert_eq!(
+        store.get(&made.artifact_id).unwrap().source_id.as_deref(),
+        Some("bot_1")
+    );
+    let blob = blobs::final_path(store.root(), &sha256_hex(APP.as_bytes()));
+    std::fs::write(blob, b"broken").unwrap();
+    let renamed = store.rename(&made.artifact_id, "Clock").unwrap().artifact;
+    assert_eq!(renamed.title, "Clock");
+    assert_eq!(renamed.purpose, Some(ArtifactPurpose::Other));
+}
+
+#[test]
+fn a_purpose_joins_the_request_only_when_it_is_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let mut req = create_req("a", "x");
+    let plain = helpers::create_payload(&req, "a");
+    let before = helpers::payload_hash(&serde_json::json!([
+        "create",
+        "a",
+        "html",
+        null,
+        null,
+        sha256_hex(b"x")
+    ]));
+    assert_eq!(
+        plain, before,
+        "keys recorded before this field still replay"
+    );
+    req.request = super::tests::key("k");
+    req.labels.purpose = Some(ArtifactPurpose::Plan);
+    store.create(req.clone()).unwrap();
+    assert!(store.create(req.clone()).unwrap().replayed);
+    req.labels.purpose = None;
+    assert_eq!(
+        store.create(req).unwrap_err().code,
+        ArtifactErrorCode::IdempotencyConflict
+    );
+}

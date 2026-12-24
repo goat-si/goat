@@ -6,10 +6,12 @@
 // Refusals are the MCP answer type (SurfaceResult), returned unboxed as across the MCP handlers.
 #![allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' refusal type
 
-use goat2_contracts::{ArtifactId, ArtifactOrigin, ThreadId};
+use goat2_contracts::{
+    ArtifactId, ArtifactOrigin, ArtifactSearchIn, ArtifactSort, ArtifactView, ThreadId,
+};
 use goat2_host_store::artifacts::{
-    ArtifactContent, ArtifactEdit, ArtifactStore, CreateArtifact, DeleteArtifact, ListArtifacts,
-    RequestKey, UpdateArtifact,
+    ArtifactContent, ArtifactEdit, ArtifactStore, CreateArtifact, DeleteArtifact, LibraryFilter,
+    LibraryQuery, ListArtifacts, RequestKey, UpdateArtifact,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -18,7 +20,7 @@ use crate::api::{Caller, ErrorCode, SurfaceResult};
 use crate::core::Host;
 use crate::core::commands::artifact_ui::{
     announce_write, blocking, committed, invalid, project_or_thread_project, promote_with_key,
-    refusal, store_refusal, written,
+    refusal, store_refusal, thread_labels, written,
 };
 
 pub use goat2_host_ports::mcp::artifacts::*;
@@ -309,6 +311,7 @@ async fn create(
         thread_id: Some(caller.thread_id.clone()),
         origin: ArtifactOrigin::Local,
         capabilities: a.capabilities.unwrap_or_default(),
+        labels: thread_labels(host, Some(&caller.thread_id), a.purpose),
         text: a.text,
     };
     let store = store.clone();
@@ -365,23 +368,47 @@ async fn list(
         }
         a.thread_id = Some(caller.thread_id.as_str().to_owned());
     }
-    let query = ListArtifacts {
-        thread_id: a.thread_id.map(ThreadId::new),
-        project_id: a.project_id,
-        kind: a.kind,
-        limit: a.limit,
-        cursor: a.cursor,
-    };
     let store = store.clone();
-    let page = blocking(move || store.list(&query).map_err(store_refusal)).await?;
+    let (artifacts, next_cursor, indexing) = if a.uses_library() {
+        let query = LibraryQuery {
+            filter: LibraryFilter {
+                view: a.view.unwrap_or(ArtifactView::All),
+                query: a.query,
+                search_in: a.search_in.unwrap_or(ArtifactSearchIn::Title),
+                kind: a.kind,
+                purpose: a.purpose,
+                project_id: a.project_id,
+                thread_id: a.thread_id.map(ThreadId::new),
+                source_kind: None,
+            },
+            sort: a.sort.unwrap_or(ArtifactSort::Updated),
+            limit: a.limit,
+            cursor: a.cursor,
+        };
+        let page = blocking(move || store.query(&query).map_err(store_refusal)).await?;
+        (page.items, page.next_cursor, page.indexing)
+    } else {
+        let query = ListArtifacts {
+            thread_id: a.thread_id.map(ThreadId::new),
+            project_id: a.project_id,
+            kind: a.kind,
+            limit: a.limit,
+            cursor: a.cursor,
+        };
+        let page = blocking(move || store.list(&query).map_err(store_refusal)).await?;
+        (page.artifacts, page.next_cursor, false)
+    };
     let machine = link_machine(host, caller);
-    let mut value = json!({ "artifacts": page.artifacts });
+    let mut value = json!({ "artifacts": artifacts });
+    if indexing {
+        value["indexing"] = json!(true);
+    }
     for row in value["artifacts"].as_array_mut().into_iter().flatten() {
         if let Some(link) = link_to(row, machine.as_deref()) {
             row["link"] = link;
         }
     }
-    if let Some(next) = page.next_cursor {
+    if let Some(next) = next_cursor {
         value["nextCursor"] = json!(next);
     }
     Ok(SurfaceResult::ok(value))
