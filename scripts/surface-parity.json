@@ -213,6 +213,31 @@
         "web": "na: desktop tab relay; only the desktop app's main process holds the screen relay credential and the browser tabs it drives",
         "hosted": "na: desktop tab relay; only the desktop app's main process holds the screen relay credential and the browser tabs it drives"
       },
+      "client:external_job_archive": {
+        "desktop": "na: the host half lands first behind HostStatus.externalJobs; the job list and dashboard of this surface are Phase 3 Lane 3B",
+        "web": "na: the host half lands first behind HostStatus.externalJobs; the job list and dashboard of this surface are Phase 3 Lane 3B",
+        "hosted": "na: the host half lands first behind HostStatus.externalJobs; the job list and dashboard of this surface are Phase 3 Lane 3B"
+      },
+      "client:external_job_detail": {
+        "desktop": "na: the host half lands first behind HostStatus.externalJobs; the job list and dashboard of this surface are Phase 3 Lane 3B",
+        "web": "na: the host half lands first behind HostStatus.externalJobs; the job list and dashboard of this surface are Phase 3 Lane 3B",
+        "hosted": "na: the host half lands first behind HostStatus.externalJobs; the job list and dashboard of this surface are Phase 3 Lane 3B"
+      },
+      "client:external_job_list": {
+        "desktop": "na: the host half lands first behind HostStatus.externalJobs; the job list and dashboard of this surface are Phase 3 Lane 3B",
+        "web": "na: the host half lands first behind HostStatus.externalJobs; the job list and dashboard of this surface are Phase 3 Lane 3B",
+        "hosted": "na: the host half lands first behind HostStatus.externalJobs; the job list and dashboard of this surface are Phase 3 Lane 3B"
+      },
+      "client:external_job_mark_read": {
+        "desktop": "na: the host half lands first behind HostStatus.externalJobs; the job list and dashboard of this surface are Phase 3 Lane 3B",
+        "web": "na: the host half lands first behind HostStatus.externalJobs; the job list and dashboard of this surface are Phase 3 Lane 3B",
+        "hosted": "na: the host half lands first behind HostStatus.externalJobs; the job list and dashboard of this surface are Phase 3 Lane 3B"
+      },
+      "client:external_job_stop_running": {
+        "desktop": "na: the host half lands first behind HostStatus.externalJobs; the job list and dashboard of this surface are Phase 3 Lane 3B",
+        "web": "na: the host half lands first behind HostStatus.externalJobs; the job list and dashboard of this surface are Phase 3 Lane 3B",
+        "hosted": "na: the host half lands first behind HostStatus.externalJobs; the job list and dashboard of this surface are Phase 3 Lane 3B"
+      },
       "client:import_goat1_threads": {
         "desktop": "na: GOAT 1 history is imported on the computer that holds it with `goat2 import goat1` (crates/goat2-host-cli), which drives import_goat1_threads; this surface has no import screen",
         "web": "na: GOAT 1 history is imported on the computer that holds it with `goat2 import goat1` (crates/goat2-host-cli), which drives import_goat1_threads; this surface has no import screen",
@@ -287,6 +312,11 @@
         "web": "na: push coalescing (set_push) is the phone's low-bandwidth mode; the desktop and web UI socket takes every frame as it happens",
         "hosted": "na: push coalescing (set_push) is the phone's low-bandwidth mode; the desktop and web UI socket takes every frame as it happens"
       },
+      "client:subscribe_external_jobs": {
+        "desktop": "na: the host half lands first behind HostStatus.externalJobs; the job list and dashboard of this surface are Phase 3 Lane 3B",
+        "web": "na: the host half lands first behind HostStatus.externalJobs; the job list and dashboard of this surface are Phase 3 Lane 3B",
+        "hosted": "na: the host half lands first behind HostStatus.externalJobs; the job list and dashboard of this surface are Phase 3 Lane 3B"
+      },
       "client:subscribe_fleet_summary": {
         "desktop": "na: the desktop and web UI subscribe to the whole fleet (subscribe_fleet, read by apps/web/src/fleet/fleetSnapshot.ts) and read every machine from it; the summary and delta feed is the phone runtime's low-bandwidth projection of the same snapshot",
         "web": "na: the desktop and web UI subscribe to the whole fleet (subscribe_fleet, read by apps/web/src/fleet/fleetSnapshot.ts) and read every machine from it; the summary and delta feed is the phone runtime's low-bandwidth projection of the same snapshot",
@@ -310,6 +340,11 @@
       "host:close_permission_guide": {
         "web": "na: the macOS permission guide is shown by the packaged desktop app only",
         "hosted": "na: the macOS permission guide is shown by the packaged desktop app only"
+      },
+      "host:external_jobs": {
+        "desktop": "na: the host half lands first behind HostStatus.externalJobs; the job list and dashboard of this surface are Phase 3 Lane 3B",
+        "web": "na: the host half lands first behind HostStatus.externalJobs; the job list and dashboard of this surface are Phase 3 Lane 3B",
+        "hosted": "na: the host half lands first behind HostStatus.externalJobs; the job list and dashboard of this surface are Phase 3 Lane 3B"
       },
       "host:fleet_delta": {
         "desktop": "na: the desktop and web UI subscribe to the whole fleet (subscribe_fleet, read by apps/web/src/fleet/fleetSnapshot.ts) and read every machine from it; the summary and delta feed is the phone runtime's low-bandwidth projection of the same snapshot",

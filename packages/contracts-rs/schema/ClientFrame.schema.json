@@ -6699,6 +6699,10 @@
               "description": "Also fold and page quiet launched threads across local and linked remote machines\n([CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]). Omitted when false.",
               "type": "boolean"
             },
+            "foldExternalJobs": {
+              "description": "Leave quiet threads of an external job ([crate::ThreadCard::external_job_id]) out of the first answer and its\ncounts: the client lists them under their job. Send it only to a host with `host_status.externalJobs`: an\nolder host refuses the field. Omitted when false.",
+              "type": "boolean"
+            },
             "kind": {
               "const": "initial",
               "type": "string"
@@ -6731,6 +6735,10 @@
                 "string",
                 "null"
               ]
+            },
+            "foldExternalJobs": {
+              "description": "Leave quiet threads of an external job ([crate::ThreadCard::external_job_id]) out of the page and its\ncounts: the client lists them under their job. Send it only to a host with `host_status.externalJobs`: an\nolder host refuses the field. Omitted when false.",
+              "type": "boolean"
             },
             "kind": {
               "const": "next",

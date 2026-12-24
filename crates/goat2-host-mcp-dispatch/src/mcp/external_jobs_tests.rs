@@ -206,10 +206,19 @@ fn cards(host: &Host) -> Vec<(ThreadId, String, ThreadKind)> {
     all
 }
 
-async fn until(what: &str, test: impl Fn() -> bool) {
+/// Waits for `test`, which is asked again after every card change.
+async fn until(host: &Host, what: &str, test: impl Fn() -> bool) {
+    let mut cards = host.watch_cards();
     tokio::time::timeout(Duration::from_secs(20), async {
         while !test() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            let change = cards.recv().await;
+            assert!(
+                !matches!(
+                    change,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed)
+                ),
+                "the host closed: {what}"
+            );
         }
     })
     .await
@@ -443,7 +452,7 @@ async fn a_job_reads_its_work_and_pages_finished_threads_by_25() {
             json!({"title": "Busy", "cwd": cwd, "jobKey": "k", "message": "go"}),
         )
         .await;
-    until("the run starts", || {
+    until(&host, "the run starts", || {
         card(&host, &running).active_run_id.is_some()
     })
     .await;
@@ -503,7 +512,7 @@ async fn a_job_reads_its_work_and_pages_finished_threads_by_25() {
         .await
         .unwrap();
     assert_eq!(stopped["affected"], 1);
-    until("the run stops", || {
+    until(&host, "the run stops", || {
         card(&host, &running).active_run_id.is_none()
     })
     .await;

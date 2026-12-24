@@ -453,15 +453,20 @@ struct StopArgs {
     job_id: ExternalJobId,
 }
 
-fn decode<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, SurfaceResult> {
-    serde_json::from_value(args)
-        .map_err(|e| refuse(ErrorCode::InvalidRequest, "invalid_params", e.to_string()))
+fn decode<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, Box<SurfaceResult>> {
+    serde_json::from_value(args).map_err(|e| {
+        Box::new(refuse(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            e.to_string(),
+        ))
+    })
 }
 
-fn answer<T: serde::Serialize>(value: &T) -> Result<SurfaceResult, SurfaceResult> {
+fn answer<T: serde::Serialize>(value: &T) -> Result<SurfaceResult, Box<SurfaceResult>> {
     serde_json::to_value(value)
         .map(SurfaceResult::ok)
-        .map_err(|e| refuse(ErrorCode::Internal, "internal", e.to_string()))
+        .map_err(|e| Box::new(refuse(ErrorCode::Internal, "internal", e.to_string())))
 }
 
 /// One `job.*` call.
@@ -478,22 +483,22 @@ pub(crate) async fn handle_host(
         "job.stop_running" => Box::pin(stop_running(surface, caller, args)).await,
         _ => return None,
     };
-    Some(result.unwrap_or_else(|refused| refused))
+    Some(result.unwrap_or_else(|refused| *refused))
 }
 
 /// The store and the calling client's own key in it: every query below is limited to that key.
 fn own(
     host: &Host,
     caller: &Caller,
-) -> Result<(Arc<ExternalJobStore>, ClientTokenGrant, String), SurfaceResult> {
+) -> Result<(Arc<ExternalJobStore>, ClientTokenGrant, String), Box<SurfaceResult>> {
     let Some(client) = outside_client_for_caller(caller) else {
-        return Err(refuse(
+        return Err(Box::new(refuse(
             ErrorCode::PermissionDenied,
             "not_allowed",
             "job tools are only for MCP clients outside GOAT. Use thread.list or thread_group.* in a GOAT thread.",
-        ));
+        )));
     };
-    let store = store(host).map_err(job_refusal)?;
+    let store = store(host).map_err(|e| Box::new(job_refusal(e)))?;
     let key = store.origin_key(&client.token_id);
     Ok((store, client, key))
 }
@@ -502,7 +507,7 @@ async fn create(
     surface: &McpSurface,
     caller: &Caller,
     args: Value,
-) -> Result<SurfaceResult, SurfaceResult> {
+) -> Result<SurfaceResult, Box<SurfaceResult>> {
     let args: CreateArgs = decode(args)?;
     let (store, client, _) = own(surface, caller)?;
     let origin = origin_client(&store, &client, args.agent.as_deref());
@@ -516,7 +521,7 @@ async fn create(
     let exists = |thread: &JobThread| views::thread_exists(&surface.0, thread);
     let (row, created) = store
         .create(&origin, new, views::now_ms(), &exists)
-        .map_err(job_refusal)?;
+        .map_err(|e| Box::new(job_refusal(e)))?;
     let artifacts = views::artifact_index(&surface.0).await;
     let job = views::job(&surface.0, &store, &row, &artifacts);
     Ok(SurfaceResult::ok(json!({ "job": job, "created": created })))
@@ -526,14 +531,14 @@ async fn list(
     surface: &McpSurface,
     caller: &Caller,
     args: Value,
-) -> Result<SurfaceResult, SurfaceResult> {
+) -> Result<SurfaceResult, Box<SurfaceResult>> {
     let args: ListArgs = decode(args)?;
     if args.state.as_ref().is_some_and(|state| !state.is_known()) {
-        return Err(refuse(
+        return Err(Box::new(refuse(
             ErrorCode::InvalidRequest,
             "invalid_params",
             "state must be active, past or archived.",
-        ));
+        )));
     }
     let (store, _, key) = own(surface, caller)?;
     let artifacts = views::artifact_index(&surface.0).await;
@@ -546,7 +551,7 @@ async fn list(
         args.cursor.as_deref(),
         args.limit,
     )
-    .map_err(job_refusal)?;
+    .map_err(|e| Box::new(job_refusal(e)))?;
     answer(&page)
 }
 
@@ -554,10 +559,12 @@ async fn read(
     surface: &McpSurface,
     caller: &Caller,
     args: Value,
-) -> Result<SurfaceResult, SurfaceResult> {
+) -> Result<SurfaceResult, Box<SurfaceResult>> {
     let args: ReadArgs = decode(args)?;
     let (store, _, key) = own(surface, caller)?;
-    store.job(&args.job_id, Some(&key)).map_err(job_refusal)?;
+    store
+        .job(&args.job_id, Some(&key))
+        .map_err(|e| Box::new(job_refusal(e)))?;
     let artifacts = views::artifact_index(&surface.0).await;
     let detail = views::detail(
         &surface.0,
@@ -567,7 +574,7 @@ async fn read(
         Some(&key),
         args.completed_cursor.as_deref(),
     )
-    .map_err(job_refusal)?;
+    .map_err(|e| Box::new(job_refusal(e)))?;
     let threads = |cards: &[ThreadCard]| -> Vec<Value> {
         cards
             .iter()
@@ -595,10 +602,12 @@ async fn stop_running(
     surface: &McpSurface,
     caller: &Caller,
     args: Value,
-) -> Result<SurfaceResult, SurfaceResult> {
+) -> Result<SurfaceResult, Box<SurfaceResult>> {
     let args: StopArgs = decode(args)?;
     let (store, _, key) = own(surface, caller)?;
-    store.job(&args.job_id, Some(&key)).map_err(job_refusal)?;
+    store
+        .job(&args.job_id, Some(&key))
+        .map_err(|e| Box::new(job_refusal(e)))?;
     let running = views::action_threads(&surface.0, &store, &args.job_id, JobAction::StopRunning);
     let mut result = ExternalJobActionResult {
         job_id: args.job_id,

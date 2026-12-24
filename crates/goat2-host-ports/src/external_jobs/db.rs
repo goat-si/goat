@@ -9,6 +9,8 @@ use super::JobError;
 
 pub(super) const DB_FILE: &str = "external_jobs.sqlite";
 const SCHEMA_VERSION: i64 = 1;
+/// The WAL file is cut back to this size after a checkpoint.
+const JOURNAL_SIZE_LIMIT_BYTES: i64 = 4 * 1024 * 1024;
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value BLOB NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS jobs (
@@ -116,7 +118,10 @@ pub(super) fn open(data_dir: &Path) -> Result<Connection, JobError> {
             "the external jobs database was written by a newer GOAT 2",
         ));
     }
+    // Takes effect only in a file without tables, so before the first one is made.
+    conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "journal_size_limit", JOURNAL_SIZE_LIMIT_BYTES)?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.execute_batch(SCHEMA)?;
