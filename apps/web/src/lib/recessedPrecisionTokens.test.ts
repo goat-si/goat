@@ -259,6 +259,40 @@ describe("Phase 02 Recessed Precision 6-palette & CSS token contracts", () => {
     }
   });
 
+  it("keeps labels readable on the quiet fill of a secondary button on a page, a card, a sidebar and an open menu", () => {
+    const appCss = readWeb("app.css");
+    const percent = (token: string, block: string) =>
+      Number(new RegExp(token + ": color-mix\\(in srgb, var\\(--(?:fg-primary|signal-danger)\\) (\\d+)%").exec(block)![1]) / 100;
+    const root = appCss.slice(appCss.indexOf(":root {"), appCss.indexOf("html.wco {"));
+    const dark = appCss.slice(appCss.indexOf("html.dark {"), appCss.indexOf("@media (resolution >= 1.5x)"));
+    const over = (fg: string, bg: string, amount: number) =>
+      "#" + rgb(fg).map((c, i) => Math.round(c * amount + rgb(bg)[i]! * (1 - amount)).toString(16).padStart(2, "0")).join("");
+    for (const [colors, appearance, block] of [
+      [GOAT_LIGHT_THEME_COLORS, "light", root],
+      [GOAT_DARK_THEME_COLORS, "dark", dark],
+    ] as const) {
+      const decls = new Map(paletteDeclarations(colors, appearance));
+      const ink = decls.get("--fg-primary")!;
+      for (const token of ["--control-fill", "--control-fill-hover"]) {
+        for (const surface of ["--surface-well", "--surface-page", "--surface-card", "--surface-sidebar", "--surface-popover"]) {
+          const fill = over(ink, decls.get(surface)!, percent(token, root));
+          for (const label of [ink, decls.get("--fg-muted")!]) {
+            expect(contrast(label, fill), appearance + " " + token + " on " + surface).toBeGreaterThanOrEqual(4.5);
+          }
+        }
+      }
+      const danger = decls.get("--signal-danger")!;
+      // Light tints whatever is below; dark mixes with the shell and is opaque.
+      const floors = appearance === "dark" ? ["--surface-shell"] : ["--surface-well", "--surface-page", "--surface-card", "--surface-popover"];
+      for (const token of ["--control-fill-danger", "--control-fill-danger-hover"]) {
+        for (const floor of floors) {
+          const fill = over(danger, decls.get(floor)!, percent(token, block));
+          expect(contrast(danger, fill), appearance + " " + token + " on " + floor).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
+  });
+
   it("unifies sidebar tokens, defines 0.5px retina hairlines & Korean sans stack without bold-only Pretendard hijack or paper grain", () => {
     const appCss = readWeb("app.css");
     const indexCss = readWeb("index.css");

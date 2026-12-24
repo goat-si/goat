@@ -230,8 +230,6 @@
 
 .goat2-inbox-row[data-selected="true"] {
   background-color: var(--surface-row-selected, #EFEFF0);
-  border-color: var(--border-bevel-inner, rgb(0 0 0 / 9.2%));
-  box-shadow: var(--goat2-selected-shadow);
 }
 
 .goat2-inbox-row:focus-visible {
@@ -395,7 +393,7 @@
 }
 
 /* Options sit inside .goat2-inbox-card, so they never draw a second border (DESIGN.md NO 6, FE-PILL-NEST-01):
-   a recessed tonal fill at rest and one tonal step on hover. The selected option's fill and catchlight come from the
+   a recessed tonal fill at rest and one tonal step on hover. The selected option's fill comes from the
    app-wide [data-selected="true"] grammar (app.css). */
 .goat2-inbox-option {
   appearance: none;
