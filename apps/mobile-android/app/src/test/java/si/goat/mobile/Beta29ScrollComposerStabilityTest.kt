@@ -45,6 +45,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.dp
 import java.time.Duration
+import kotlin.random.Random
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -261,6 +262,23 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
         }
     }
 
+    /** A repeated key in one frame crashes the list, so no order of repeats, files and earlier keys may make one. */
+    @Test
+    fun noFrameHasAKeyTwice() {
+        val random = Random(29)
+        val anchor = ThreadFeedAnchor()
+        repeat(2_000) { frame ->
+            val rows = List(random.nextInt(0, 14)) {
+                val id = "m" + random.nextInt(6)
+                val key = listOf("message:$id", "message:$id#1", "user-att:up-" + random.nextInt(2), "work-toggle:" + random.nextInt(3)).random(random)
+                val files = if (random.nextBoolean()) emptyList() else listOf(ComposerAttachment("up-" + random.nextInt(2), "a.png", AttachmentKind.IMAGE, "1 KB"))
+                message(id, ThreadMessageKind.USER, id, key).let { row -> row.copy(message = row.message.copy(item = row.message.item.copy(attachments = files))) }
+            }
+            val keys = anchor.keyed(rows).map { it.first }
+            assertEquals("Frame $frame: $keys", keys.size, keys.toSet().size)
+        }
+    }
+
     // ---- 2. The end of the list ----
 
     @Test
@@ -423,6 +441,30 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
             state.drag { scrollBy(50f); frames(2); scrollBy(-500f); frames(2) }
             rows = all
             assertEquals(List(4) { 0 to 0 }, sample(4) { state.place() })
+        }
+    }
+
+    @Test
+    fun aFingerThatGoesToTheEndWhileRowsFoldStaysAtTheEnd() {
+        val state = LazyListState()
+        val old = history(40)
+        val steps = (1..12).map { answer("w$it", "Step $it") }
+        var rows by mutableStateOf(old + steps)
+        feed(state, { rows }) {
+            state.scrollTo(9)
+            state.drag {
+                scrollBy(-5f)
+                frames(2)
+                rows = old + answer("fold", "Worked for 2 min")
+                frames(2)
+                scrollBy(-2_000f)
+                frames(2)
+                assertEquals(0 to 0, state.place())
+                release()
+                frames(4)
+            }
+            rows = rows + answer("a1", paragraphs(30))
+            assertEquals("New words are followed", List(6) { 0 to 0 }, sample(6) { state.place() })
         }
     }
 

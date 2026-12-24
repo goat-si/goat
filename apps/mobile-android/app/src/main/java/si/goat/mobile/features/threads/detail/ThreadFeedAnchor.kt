@@ -74,7 +74,10 @@ internal class ThreadFeedAnchor {
     /** The place while there is no list to hold it: the page is left, or the rows are gone for a moment. */
     private var kept: Kept? = null
 
-    /** The place of a reader before the last change. The list can not show it when too few newer rows are left, but they may come back. */
+    /**
+     * The place of a reader before the last change. The list can not show it when too few newer rows are left, but they may come back.
+     * Only for a list at rest: where a finger or a fling takes the list is where the person wants to be.
+     */
     private var wanted: Kept? = null
 
     /** The row at the edge when the place was kept. It can come back taller. */
@@ -103,12 +106,13 @@ internal class ThreadFeedAnchor {
             return
         }
         val current = if (keys.isEmpty()) null else now(list)
-        val returning = kept ?: wanted?.takeIf { current != null && it.isOutOfReach(current) }
+        val isAtRest = !list.isScrollInProgress
+        val returning = kept ?: wanted?.takeIf { isAtRest && current != null && it.isOutOfReach(current) }
         val from = returning ?: current
         returningRow = kept?.takeIf { it.place != FeedPlace.End }?.shown?.firstOrNull()?.takeIf { it.offset < 0 }
         kept = null
         keys = next
-        wanted = from?.takeIf { it.place != FeedPlace.End && jumpsToEnd == 0 }
+        wanted = from?.takeIf { it.place != FeedPlace.End && isAtRest && jumpsToEnd == 0 }
         if (from == null || jumpsToEnd > 0) return
         if (returning == null && from.keys == next) return
         val target = feedPlaceAfter(from.keys, next, from.place, from.shown) ?: return

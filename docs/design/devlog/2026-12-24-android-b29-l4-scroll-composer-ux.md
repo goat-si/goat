@@ -37,7 +37,9 @@ No `animateContentSize` or other animated height was found in the thread's compo
 - `ThreadComposerSends`: the view model says when the composer sends. The list goes to the end when the row of that message comes within
   10 s, unless the send was refused or the person scrolled since.
 - Rows keep the list key they have. Rows with the same key of their own are numbered from the oldest.
-- The place outlives the list while another page covers the thread.
+- The place outlives the list while another page covers the thread, also when the row at the edge grew meanwhile.
+- When a change leaves too few newer rows, the list has to be at its end. The place from before is kept for rows that come back, until the
+  person scrolls, taps the button or sends. Nothing is kept from a change during a scroll.
 - `ThreadUiState.forComposer()`: the composer reads the state without the messages. The bars that need them read them on their own.
 - The composer and its field share one `ComposerTextFieldSynchronizer`, so both change height for the same text in the same frame.
 - The feed no longer stretches at its ends (`LocalOverscrollConfiguration` is null in `ThreadFeedRefreshBox`). Pulling to refresh stays.
@@ -49,11 +51,21 @@ No `animateContentSize` or other animated height was found in the thread's compo
 - The suggestion chip above an empty composer goes away with the first character, and the messages move down by its height once.
 - When less than a screen of newer rows is left after a fold, the list is at its end, because there is no other place.
 
+- Two rows with the same key of their own (one card that shows twice) can not be told apart. An older repeat from an earlier page still
+  takes the plain key, and a reader who is at the newer one goes to the older one.
+- The keyboard and a taller composer move the messages up with the composer, also for a reader. The distance to the composer stays.
+- The field is disabled while a message is handed over, as before. Tool calls and streamed text do not touch it.
+
 ## Checks
 
 - `Beta29ScrollComposerStabilityTest` reads the layout inside every frame, before effects can correct it.
 - Plan audit by an independent Opus 5.6 task: NEAR-PASS, four P1 findings, all taken into the design before the code.
-- Full suite, ratchets and review: filled in at the end of the lane.
+- Code review by an independent Opus 5.6 task, two rounds. Round 1: one P1 (the lower edge between two rows) and seven P2. Round 2: that P1
+  closed, and one new P1 in the fix for rows that are gone for a moment (a place from the middle of a scroll). Every P1 and five of the P2
+  were first shown by a failing test or got a guard test, then fixed. The two rounds were the limit, so the last fix has its test and the
+  full run behind it, and no third review.
+- FULLRUN
+- `scripts/check-native-mobile-ratchets.ts`: every counter 0. `scripts/check-discipline.ts`: 0 findings.
 - NOT RUN: a device or an emulator. The frame checks are Robolectric. The keyboard is a real Compose input connection, without an
   Android keyboard app behind it.
 - iOS is not part of this change.
