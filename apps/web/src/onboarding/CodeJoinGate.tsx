@@ -5,7 +5,7 @@
 // only machine in its fleet and a GOAT machine answers on the tailnet, or another computer is on it (its GOAT answers once
 // its person opens Add a machine, docs/design/pen-lan-off.md rule 4); "Use this Mac on its own" puts it away for good
 // on this computer. Nothing shows on a host without host_status.codeJoin and tailnetPeers.
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { TailnetPeer } from "@goat2/contracts-rs";
 import { useAddMachine } from "../fleet/useAddMachine.tsx";
 import { dispatchToMachine } from "../fleet/dispatchToMachine.ts";
@@ -96,6 +96,13 @@ function holdFocus(overlay: HTMLDivElement | null) {
   return release;
 }
 
+/** The button that had the focus is gone or disabled in the next step, so the overlay takes it back. */
+function keepFocus(mark: HTMLSpanElement | null) {
+  const overlay = mark?.parentElement;
+  const active = document.activeElement;
+  if (overlay && (active === null || active === document.body || overlay.contains(active))) overlay.focus();
+}
+
 function CodeJoinGateImpl() {
   const webT = useWebT();
   const client = useOptionalHostClient();
@@ -157,16 +164,6 @@ function CodeJoinGateImpl() {
     const timer = setTimeout(() => setRound((n) => n + 1), 30_000);
     return () => clearTimeout(timer);
   }, [eligible, peers]);
-  // Runs again with each step, because the button that had the focus is gone or disabled then.
-  const keepFocus = useCallback(
-    (card: HTMLDivElement | null) => {
-      const overlay = card?.parentElement;
-      const active = document.activeElement;
-      if (overlay && (active === null || active === document.body || overlay.contains(active))) overlay.focus();
-    },
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- The step is what makes it run again.
-    [phase.kind, connecting],
-  );
   // The Add a machine dialog this gate opened outlives it: once its machine joins, this Mac is no longer alone and the
   // gate goes away, but the dialog still says the machine joined.
   if (!eligible || client === null || peers === null) return <>{null}{addMachine.dialog}</>;
@@ -277,7 +274,9 @@ function CodeJoinGateImpl() {
         outline: "none",
       }}
     >
-      <div ref={keepFocus} style={{ margin: "auto", width: "100%", maxWidth: 480 }}>
+      {/* A new one for each step, so its ref runs again. */}
+      <span key={phase.kind + (connecting ?? "")} ref={keepFocus} hidden />
+      <div style={{ margin: "auto", width: "100%", maxWidth: 480 }}>
       {phase.kind === "list" ? (
         <DeferredOnboardingJoinPeer
           peers={discovered}
