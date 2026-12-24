@@ -107,71 +107,84 @@ function sleepingArt(scale: number, mouthScale: number, mouthDrop: number): RigA
 const HEAD_PARTS = flatten(GOAT_HEAD).map((sub) => sub.points);
 if (HEAD_PARTS.length !== 5) throw new Error("GOAT_HEAD must be the face, two ears and two horns");
 
+/** Middle and radius. */
 type Ball = readonly [number, number, number];
-/** From the head to the tip. They lie just inside the outline and keep a part round where it turns its edge to the viewer. */
-const EAR_BALLS: readonly Ball[] = [[8.39, 7.89, 0.81], [7.43, 8.26, 1.04], [6.22, 9.19, 1.41], [4.93, 9.94, 1.37], [4.24, 10.5, 1.24], [3.94, 10.83, 1.12], [4, 11.18, 1.08], [3.64, 11.49, 0.97]];
-const HORN_BALLS: readonly Ball[] = [[9.35, 7.95, 1.12], [9.5, 7.1, 1.05], [9.3, 5.6, 0.6], [9.05, 4.1, 0.16]];
 
-const heading = (from: Point, to: Point) => Math.atan2(to[1] - from[1], to[0] - from[0]);
+/** The largest ball inside an outline that touches it at one of its points. */
+function ballAt(outline: readonly Point[], i: number): Ball {
+  const n = outline.length;
+  const at = item(outline, i);
+  const [before, after] = [item(outline, (i + n - 3) % n), item(outline, (i + 3) % n)];
+  const length = Math.hypot(after[0] - before[0], after[1] - before[1]);
+  // The outlines run clockwise on screen, so the inside lies to the right of the way along them.
+  const [inX, inY] = [(before[1] - after[1]) / length, (after[0] - before[0]) / length];
+  let radius = Infinity;
+  for (const [x, y] of outline) {
+    const [dx, dy] = [x - at[0], y - at[1]];
+    const depth = inX * dx + inY * dy;
+    // Its own neighbours lie on the edge too and say nothing.
+    if (dx * dx + dy * dy > 0.04 && depth > 1e-6) radius = Math.min(radius, (dx * dx + dy * dy) / (2 * depth));
+  }
+  return [at[0] + inX * radius, at[1] + inY * radius, radius];
+}
+
+/** A ball and the point of the outline it touches. */
+interface Filling {
+  readonly ball: Ball;
+  readonly touches: Point;
+}
 
 /**
- * The points of a part that the line around it can touch, a new one after every 8 degrees of turn or 0.4 units of way.
- * Equal steps along the outline leave the tight curves with corners of 20 to 30 degrees.
+ * The row of balls that fills a left ear or horn, from its tip to its root in the head. Each touches both sides of the drawn
+ * outline, so the row has the outline's own shape, hollow sides too. The root is hidden at rest. Balls smaller than least grow
+ * there and touch only the edge that shows, so the part has a round end and no thin neck. The
+ * middles are at least step apart.
  */
-function roundPoints(outline: readonly Point[], innerEnd: number): Point[] {
-  const line: Point[] = [];
-  const sorted = [...resample(outline, 400, true)].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-  for (const points of [sorted, sorted.toReversed()]) {
-    const half: Point[] = [];
-    for (const point of points) {
-      const turnsIn = () => Math.sin(heading(item(half, half.length - 1), point) - heading(item(half, half.length - 2), item(half, half.length - 1))) <= 0;
-      while (half.length > 1 && turnsIn()) half.pop();
-      half.push(point);
+function ballsAlong(outline: readonly Point[], from: Point, to: Point, step: number, least: number): Filling[] {
+  const points = resample(outline, 800, true);
+  const nearest = ([x, y]: Point) => {
+    const far = points.map((p) => Math.hypot(p[0] - x, p[1] - y));
+    return far.indexOf(Math.min(...far));
+  };
+  const [first, last] = [nearest(from), nearest(to)];
+  const count = (last - first + points.length) % points.length;
+  const row: Filling[] = [];
+  for (let k = 0; k <= count; k++) {
+    const i = (first + k) % points.length;
+    const touches = item(points, i);
+    let ball = ballAt(points, i);
+    if (k > count / 2 && ball[2] < least) {
+      const grow = least / ball[2];
+      ball = [touches[0] + (ball[0] - touches[0]) * grow, touches[1] + (ball[1] - touches[1]) * grow, least];
     }
-    line.push(...half.slice(0, -1));
+    const before = row.at(-1)?.ball;
+    if (before === undefined || k === count || Math.hypot(ball[0] - before[0], ball[1] - before[1]) >= step) row.push({ ball, touches });
   }
-  let turn = Infinity;
-  let way = 0;
-  const kept = line.filter((point, i) => {
-    const before = item(line, (i + line.length - 1) % line.length);
-    const change = heading(point, item(line, (i + 1) % line.length)) - heading(before, point);
-    turn += Math.abs(Math.atan2(Math.sin(change), Math.cos(change)));
-    way += Math.hypot(point[0] - before[0], point[1] - before[1]);
-    if (turn < (8 * Math.PI) / 180 && way < 0.4) return false;
-    turn = 0;
-    way = 0;
-    return true;
-  });
-  // The engines average each point of the line with two neighbours on both sides, 3.75 degrees apart. That draws a curve in
-  // by 0.0043 of its radius, so its points go out by as much. A tip has no radius and stays.
-  const drawn = kept.map((point, i): Point => {
-    const before = item(kept, (i + kept.length - 1) % kept.length);
-    const after = item(kept, (i + 1) % kept.length);
-    const [back, on] = [Math.hypot(point[0] - before[0], point[1] - before[1]), Math.hypot(after[0] - point[0], after[1] - point[1])];
-    if (Math.max(back, on) > 1) return point;
-    const change = heading(point, after) - heading(before, point);
-    const out = Math.min(0.0043 * ((back + on) / 2 / Math.abs(Math.atan2(Math.sin(change), Math.cos(change)))), 0.04);
-    const along = heading(before, after);
-    return [point[0] + out * Math.sin(along), point[1] - out * Math.cos(along)];
-  });
-  // What lies well inside the head, and the pointed inner end of an ear, is hidden at rest and sharp in a turn.
-  return drawn.filter(([x, y]) => Math.hypot((x - 12) / 6.5, (y - 13) / 7.1) > 0.9 && x < innerEnd);
+  return row;
 }
+
+/** An ear hangs down from here, fully from this far out, and the bend starts and ends softly. */
+const EAR_PIVOT: Point = [7.8, 8.9];
+const EAR_FOLD = 3;
+
+const earRow = ballsAlong(item(HEAD_PARTS, 1), [2.76, 11.93], [8.2, 7.09], 0.4, 1.25).map(({ ball, touches }) => {
+  const out = Math.min(1, Math.max(0, (EAR_PIVOT[0] - touches[0]) / EAR_FOLD));
+  return [...ball, out * out * (3 - 2 * out)] as const;
+});
+/** From the root to the tip, the way an ear bends. */
+const EAR_BALLS = earRow.toReversed();
+const hornRow = ballsAlong(item(HEAD_PARTS, 3), [9.2, 3.83], [10.4, 5.65], 0.7, 0).map(({ ball }) => ball);
+/** The point of the tip, the row, and a round trip through the foot of the horn, where it is wider than high. */
+const HORN_BALLS = [[9.02, 3.62, 0.01] as const, ...hornRow, [9.36, 7.2, 1.13] as const, [9.9, 6.43, 0.77] as const, item(hornRow, hornRow.length - 1)].map((ball) => [...ball, 1] as const);
 
 /** Both sides use the left outline, so the head is the same in a mirror. */
 function part(side: -1 | 1, ear: boolean, z: number) {
   const mirror = (x: number) => round(side < 0 ? x : 24 - x);
-  const balls = ear ? EAR_BALLS : HORN_BALLS;
-  // Beside a ball the drawn points of an ear add nothing in front, and seen from its edge they stick out as a spike.
-  const beside = ([x, y]: Point) => balls.some((ball) => Math.hypot(x - ball[0], y - ball[1]) < ball[2] + 0.035);
-  const points = ear ? roundPoints(item(HEAD_PARTS, 1), 7.8).filter((point) => !beside(point)) : roundPoints(item(HEAD_PARTS, 3), 12);
   return {
     side,
     ear,
-    pivot: ear ? ([mirror(6.9), 8.9] as const) : ([12, 13] as const),
-    points: points.flatMap(([x, y]) => [mirror(x), round(y)]),
-    z,
-    balls: balls.map(([x, y, r]) => [mirror(x), y, z, r] as const),
+    pivot: ear ? ([mirror(EAR_PIVOT[0]), EAR_PIVOT[1]] as const) : ([12, 13] as const),
+    balls: (ear ? EAR_BALLS : HORN_BALLS).map(([x, y, r, droop]) => [mirror(x), round(y), z, round(r), round(droop)] as const),
   };
 }
 
@@ -184,13 +197,18 @@ const goat: RigGoat = {
   centre: [12, 13],
   radii: [6.5, 7.1],
   bodyPoints: 96,
+  thickness: 0.8,
   parts: [
     part(-1, true, -0.1),
     part(1, true, -0.1),
     part(-1, false, 0.04),
     part(1, false, 0.04),
   ],
-  earReach: 1.6,
+  earReach: 3.4,
+  // Ears hang down by up to 16 degrees at rest and by 30 in a move.
+  fill: [EAR_BALLS.findIndex(([x]) => x < 4.6), EAR_BALLS.findIndex(([x]) => x < 4.15)],
+  fillFrom: 0.28,
+  fillOver: 0.2,
   backDepth: -0.02,
   nearDepth: 0.22,
   nearGain: 2.2,

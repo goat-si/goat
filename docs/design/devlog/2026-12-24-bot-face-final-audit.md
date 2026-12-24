@@ -5,14 +5,14 @@ Follow-up to the desktop and web parity work (devlog 2026-12-24-desktop-native-p
 | Point | Cause | Change |
 |---|---|---|
 | New bot moved three faces at once | The two large previews had an exception to the one-face rule, and nothing told the faces behind a dialog to rest | The exception is gone. The preview in the face picker has the guide's place in the one slot. The stage reads which dialog is on top and rests every face outside it (`apps/web/src/face/openDialog.ts`) |
-| GOAT's ears had a lumpy edge in a spin | Each horn and ear was drawn as two outlines on top of each other, a flat one and one around its balls. An ear that bends folds the flat one, and at an angle the two edges cross | One line around both, the furthest edge in each direction. The balls now touch the sides of the flat outline, so a part seen from its edge has a round end |
+| GOAT's ears had a lumpy edge in a spin | Each horn and ear was drawn as two outlines on top of each other, a flat one and one around its balls. An ear that bends folds the flat one, and at an angle the two edges cross | First one line around both. Now a row of balls that fills the drawn outline and bends like a spine (third round, below) |
 | A failed star lost its frown | Not a cut: its eyes and mouth lie on a small ball, so a look down squeezed the mouth flat. The clover had a real cut, by the notches beside its stem | The mouth of these two shapes moves up as the bot looks down (`mouthLift` in the rig) |
 
 Both engines replay the same new `face-frames.json`. The rest pictures stay within 0.5 percent of the approved art, and no move, timing or seed changed.
 
 ## Proof
 
-- `packages/bot-face/test/engine.test.ts`: "each keep one outline without a dent in every move and state" and "keeps a frown that can be read". On the old engine the first fails, the second fails for the star and the clover.
+- `packages/bot-face/test/engine.test.ts`: "keeps a frown that can be read". On the old engine it fails for the star and the clover. The ears have their own file, `ears.test.ts`.
 - `apps/web/src/face/oneMovingFace.browser.test.tsx` counts the moving faces on every frame. On the old stage New bot has the row, the face beside the name and the preview all moving.
 - An independent review found no P0 or P1. Its five smaller findings are fixed: the browser's own `dialog` and the code join overlay count as dialogs, a card in a panel that calls itself modal does not, a touch made while the engine loads ends when a dialog opens, a tie between two outline points goes to the first one in both engines, and a sheet that stays on the page after closing has a test.
 
@@ -48,3 +48,36 @@ dialog that takes the focus, keeps it through its steps and gives it back.
 
 The tests for dents and corners are in `packages/bot-face/test/ears.test.ts`. The worker chunk is 24,395 bytes gzip,
 24,676 before this round, and its limit is unchanged.
+
+## Third round: the ears as they were, without the fault in the moves
+
+The second round (`aab5cd9915`) was refused. Its ears were less round at rest than the original, and in a flip they had
+straight pieces. One line without dents cannot follow a drawn ear, whose lower side is hollow. So the ears and horns are
+built in another way.
+
+- **At rest.** Each part is a row of balls, each as large as fits into the drawn outline at that place. A piece goes around
+  every two neighbours and one fill joins them, so the row has the outline's own shape, hollow side included.
+- **Bending.** The old engine turned every point about one pivot by its own angle, which stretches the outer side and
+  leaves a dent. Now the row bends like a spine, each step from the ball before it.
+- **The inner side of the bend.** One more piece from the root fills the hollow where the ear leaves the head. Past 16
+  degrees, which no state reaches at rest, it goes further out, or the fold would have a crease.
+- **Thickness.** A ball is 0.8 as deep as it is wide, so a part seen from its edge gets narrow but never thin as a sheet.
+
+What `packages/bot-face/test/ears.test.ts` checks:
+
+| Check | Limit | Now | `66c4f93c04` |
+|---|---|---|---|
+| Distance to the visible edge of `66c4f93c04` at rest, all 8 states | 0.07 units, 0.2 at the joint of horn and ear | passes | the reference |
+| Outward corner within 0.1 units, away from horn tips and joints | 20 degrees | 15 | over 28 |
+| Inward corner in the outline | 20 degrees | under 20 | 84 in a flip |
+| Hollow on the outer side of an ear | 0.03 units | 0.024 | 0.32 in a flip |
+| How far straight pieces cut into the curve | 0.013 units, about half a pixel at 1000 px | 0.0114 | not measured |
+
+`7d8c9ba1cd` and `aab5cd9915` fail the comparison at rest.
+
+The horns and ears have many more points now, up to 9,400 in a frame instead of 760. The engine takes 0.02 ms for a frame
+instead of 0.005, and headless Chromium draws it in 0.9 ms instead of 0.2, in a worker, for the one face that moves.
+The golden file holds every 11th point of these layers and the count of all of them. The worker chunk is 24,378 bytes gzip.
+
+At 1000 px a close look still finds faint straight pieces around the ends of the ears, half a pixel deep. The original has
+coarser ones there. Twice as many balls would halve them and cost as much more drawing, so they stay.

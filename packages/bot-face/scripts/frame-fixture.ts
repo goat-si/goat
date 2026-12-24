@@ -171,6 +171,13 @@ function shapeCases(): Case[] {
   }));
 }
 
+/**
+ * Horns and ears are many pieces of 96 points that share their balls, so every 11th point pins them all. 11 does not divide 96,
+ * so every piece and every direction gets its turn.
+ */
+const PARTS_EVERY = 11;
+const everyPoint = (role: string) => (role === "body" || role === "eyes" ? 1 : PARTS_EVERY);
+
 const digits = (value: number, places: number) => {
   const rounded = Number(value.toFixed(places));
   return rounded === 0 ? 0 : rounded;
@@ -188,7 +195,9 @@ const picture = (frame: FaceFrame) => ({
     role: layer.role,
     opacity: digits(layer.opacity, 3),
     ends: [...layer.ends],
-    points: Array.from(layer.points, (n) => digits(n, 3)),
+    points: Array.from(layer.points)
+      .filter((_, i) => Math.floor(i / 2) % everyPoint(layer.role) === 0)
+      .map((n) => digits(n, 3)),
   })),
 });
 
@@ -229,8 +238,9 @@ export function frameFixtureText(): string {
   });
   const about = {
     about:
-      "Make the calls of each case on a new engine. run [ms, count, every] is advance(ms) count times with a pose row after every nth call. frame and rest add a picture. A pose row is poseFields, then nextWakeMs, then the state whose eyes are drawn.",
+      "Make the calls of each case on a new engine. run [ms, count, every] is advance(ms) count times with a pose row after every nth call. frame and rest add a picture. A pose row is poseFields, then nextWakeMs, then the state whose eyes are drawn. ends counts all points, and the layers back, front and near hold every partsEvery-th of them.",
     tolerance: { units: 0.01, degrees: 0.1, wakeMs: 17 },
+    partsEvery: PARTS_EVERY,
     poseFields: POSE_FIELDS,
   };
   return JSON.stringify(about, null, 1).slice(0, -2) + ',\n "cases": [\n' + cases.join(",\n") + "\n ]\n}\n";

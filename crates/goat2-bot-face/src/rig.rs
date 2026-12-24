@@ -186,7 +186,11 @@ pub(crate) struct Goat {
     pub(crate) face: Face,
     pub(crate) radii: [f64; 2],
     pub(crate) body_points: usize,
+    pub(crate) thickness: f64,
     pub(crate) ear_reach: f64,
+    pub(crate) fill: [usize; 2],
+    pub(crate) fill_from: f64,
+    pub(crate) fill_over: f64,
     pub(crate) back_depth: f64,
     pub(crate) near_depth: f64,
     pub(crate) near_gain: f64,
@@ -199,9 +203,7 @@ pub(crate) struct Part {
     pub(crate) side: f64,
     pub(crate) ear: bool,
     pub(crate) pivot: [f64; 2],
-    pub(crate) points: Numbers,
-    pub(crate) z: f64,
-    /// x, y, depth and radius of each ball that gives the part thickness.
+    /// x, y, depth and radius of each ball in the row that fills the part, and how freely it hangs.
     pub(crate) balls: Numbers,
 }
 
@@ -467,7 +469,6 @@ mod tests {
         let parts = file["goat"]["parts"].as_array().expect("parts");
         assert_eq!(PARTS.len(), parts.len());
         for (part, file) in PARTS.iter().zip(parts) {
-            assert_eq!(singles(part.points), numbers(&file["points"]));
             assert_eq!(singles(part.balls), numbers(&file["balls"]));
         }
 

@@ -76,9 +76,8 @@ impl Tables {
             object("Gesture", gesture, &[("cues", cues)])
         });
         let parts = list(items(&goat["parts"]), |part| {
-            let points = self.numbers(&part["points"], 2);
-            let balls = self.numbers(&part["balls"], 4);
-            object("Part", part, &[("points", points), ("balls", balls)])
+            let balls = self.numbers(&part["balls"], 5);
+            object("Part", part, &[("balls", balls)])
         });
         let members = list(shapes.values(), |shape| {
             let outline = self.numbers(&shape["outline"], 1);
@@ -103,6 +102,7 @@ impl Tables {
                 let own = [
                     ("face", face(goat)),
                     ("body_points", goat["bodyPoints"].to_string()),
+                    ("fill", goat["fill"].to_string()),
                 ];
                 object("Goat", &without(&without(goat, &FACE), &["parts"]), &own)
             }),

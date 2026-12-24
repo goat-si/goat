@@ -22,33 +22,44 @@ pub(crate) fn directions(count: usize) -> Vec<[f64; 2]> {
 /// Two points this close to equally far in a direction count as equal and the first one wins, so rounding decides nothing.
 const TIE: f64 = 1e-9;
 
-/// How many neighbours on each side a point of the line around a part is averaged with.
-const SOFT: usize = 2;
-
-/// A point of a part's flat outline, or a ball that gives the part thickness.
+/// A ball in the row that fills a part.
 struct Ball {
     at: [f64; 2],
     z: f64,
-    /// 0 for a point of the flat outline.
     radius: f64,
+    /// How freely it hangs, 0 to 1.
+    free: f64,
 }
 
 /// A horn or an ear in shares of the head radii, y up.
 struct Solid {
     part: &'static Part,
-    /// The points of the flat outline, then the balls.
     balls: Vec<Ball>,
     pivot: [f64; 2],
+}
+
+/// The ball of an ear that was bent last, where it went and by how much it was turned.
+struct Bent<'a> {
+    ball: &'a Ball,
+    at: [f64; 2],
+    angle: f64,
+}
+
+/// The edge of a ball of radius 1 as the head is turned.
+struct Edge {
+    direction: [f64; 2],
+    /// Its furthest point in this direction, and how far that is.
+    at: [f64; 2],
+    far: f64,
 }
 
 pub(crate) struct GoatHead {
     goat: &'static Goat,
     solids: Vec<Solid>,
     around: Vec<[f64; 2]>,
-    /// Drawn x, y and radius of a part's points and balls.
+    /// Drawn x, y and radius of a part's balls.
     drawn: Vec<[f64; 3]>,
-    /// The furthest point of a part in each direction.
-    edge: Vec<[f64; 2]>,
+    edge: Vec<Edge>,
 }
 
 /// How the head is turned for the picture being made.
@@ -71,15 +82,16 @@ impl GoatHead {
         };
         let solids = PARTS.iter().map(|part| Solid {
             part,
-            balls: {
-                let ball = |[x, y, z, radius]: [f64; 4]| Ball {
+            balls: part
+                .balls
+                .groups()
+                .map(|[x, y, z, radius, free]| Ball {
                     at: share(x, y),
                     z,
                     radius,
-                };
-                let flat = part.points.groups().map(|[x, y]| [x, y, part.z, 0.0]);
-                flat.chain(part.balls.groups()).map(ball).collect()
-            },
+                    free,
+                })
+                .collect(),
             pivot: share(part.pivot[0], part.pivot[1]),
         });
         Self {
@@ -109,10 +121,10 @@ impl GoatHead {
             radius_y: (high * high + deep * deep).sqrt(),
         };
 
+        turned.turn_balls(&self.around, &mut self.edge);
         let mut nearest = 0.0_f64;
         for solid in &self.solids {
-            let lines = (&mut self.drawn, &mut self.edge);
-            nearest = nearest.max(turned.draw_part(out, solid, &self.around, lines, pose));
+            nearest = nearest.max(turned.draw_part(out, solid, &self.edge, &mut self.drawn, pose));
         }
         out.near.opacity = clamp(
             (nearest - goat.near_depth) * goat.near_gain,
@@ -136,17 +148,38 @@ impl GoatHead {
 }
 
 impl Turned {
-    /// Draws one line around a part's flat outline and its balls, and returns its depth, or 0 when it is not near.
+    /// The balls are flat from front to back, so they get narrower as the head turns, but never as thin as a sheet.
+    fn turn_balls(&self, around: &[[f64; 2]], edge: &mut Vec<Edge>) {
+        let flat = 1.0 - self.goat.thickness * self.goat.thickness;
+        // The way from back to front, on screen.
+        let zx = self.cos_pitch * self.sin_yaw;
+        let zy = -self.sin_pitch;
+        edge.clear();
+        edge.extend(around.iter().map(|&[dx, dy]| {
+            let along = dx * zx + dy * zy;
+            let far = (1.0 - flat * along * along).sqrt();
+            let at = [
+                (dx - flat * along * zx) / far,
+                (dy - flat * along * zy) / far,
+            ];
+            Edge {
+                direction: [dx, dy],
+                at,
+                far,
+            }
+        }));
+    }
+
+    /// Draws a part as one piece for every two neighbours in its row of balls, the shape a band around the two would have,
+    /// and returns its depth, or 0 when it is not near.
     ///
-    /// The line is the furthest edge in each direction, so it never has a dent: an ear that bends folds its flat outline,
-    /// and an ear that turns shows balls on both sides of it. Averaging neighbours spreads a small corner over the edges
-    /// beside it and keeps a sharp tip.
+    /// One fill joins the pieces. A part keeps the hollow sides of its outline this way, however it is bent or turned.
     fn draw_part(
         &self,
         out: &mut FaceFrame,
         solid: &Solid,
-        around: &[[f64; 2]],
-        (drawn, edge): (&mut Vec<[f64; 3]>, &mut Vec<[f64; 2]>),
+        edge: &[Edge],
+        drawn: &mut Vec<[f64; 3]>,
         pose: &FacePose,
     ) -> f64 {
         let part = solid.part;
@@ -156,62 +189,86 @@ impl Turned {
             (true, false) => pose.flap_right,
         };
         let bend = flap * RAD * part.side;
-        let thick = part.balls.groups::<4>().len() as f64;
         let mut depth = 0.0;
+        let mut weight = 0.0;
         drawn.clear();
+        let mut before = None;
         for ball in &solid.balls {
-            let [x, y, z] = self.turn(solid, ball.at, ball.z, bend);
+            let [x, y, z] = self.turn(solid, ball, bend, &mut before);
             drawn.push([x, y, ball.radius]);
-            if ball.radius > 0.0 {
-                depth += z / thick;
-            }
+            let share = ball.radius * ball.radius * ball.free;
+            depth += z * share;
+            weight += share;
         }
+        depth /= weight;
         let layer = if depth < self.goat.back_depth {
             &mut out.back
         } else {
             &mut out.front
         };
-        edge.clear();
-        for &[dx, dy] in around {
-            let mut reach = f64::NEG_INFINITY;
-            let mut best = [0.0; 3];
-            for ball in drawn.iter() {
-                let far = ball[0] * dx + ball[1] * dy + ball[2];
-                if far > reach + TIE {
-                    reach = far;
-                    best = *ball;
-                }
+        let near = depth > self.goat.near_depth;
+        let mut piece = |ball: [f64; 3], next: [f64; 3]| {
+            for Edge { direction, at, far } in edge {
+                let ahead = (next[0] - ball[0]) * direction[0]
+                    + (next[1] - ball[1]) * direction[1]
+                    + (next[2] - ball[2]) * far;
+                let [x, y, size] = if ahead > TIE { next } else { ball };
+                layer.add(x + size * at[0], y + size * at[1]);
             }
-            edge.push([best[0] + best[2] * dx, best[1] + best[2] * dy]);
-        }
-        let width = 2 * SOFT + 1;
-        for i in 0..edge.len() {
-            let mut sum = [0.0; 2];
-            for near in 0..width {
-                let [x, y] = edge[(i + near + edge.len() - SOFT) % edge.len()];
-                sum = [sum[0] + x, sum[1] + y];
+            layer.close();
+            if near {
+                out.near.copy_last(layer);
             }
-            layer.add(sum[0] / width as f64, sum[1] / width as f64);
+        };
+        for pair in drawn.windows(2) {
+            piece(pair[0], pair[1]);
         }
-        layer.close();
-        if depth <= self.goat.near_depth {
-            return 0.0;
+        if part.ear {
+            // One more piece from the root of an ear fills the hollow below it. It reaches further out as the ear hangs
+            // down, or the inner side of the bend would be a crease.
+            let [short, long] = self.goat.fill.map(|i| drawn[i]);
+            let share = (-bend * part.side - self.goat.fill_from) / self.goat.fill_over;
+            let share = clamp(share, 0.0, 1.0);
+            piece(
+                drawn[0],
+                std::array::from_fn(|k| short[k] + (long[k] - short[k]) * share),
+            );
         }
-        out.near.copy_last(layer);
-        depth
+        if near { depth } else { 0.0 }
     }
 
-    /// Bends a point of an ear, turns it with the head and gives its place on screen and its depth.
-    fn turn(&self, solid: &Solid, [mut x, mut y]: [f64; 2], z: f64, bend: f64) -> [f64; 3] {
+    /// Bends a ball of an ear, down by its own share and up evenly, turns it with the head and gives its place on screen and
+    /// its depth. The row bends like a spine, each step from the ball before it, so the outer side stays a round curve.
+    fn turn<'a>(
+        &self,
+        solid: &Solid,
+        ball: &'a Ball,
+        bend: f64,
+        before: &mut Option<Bent<'a>>,
+    ) -> [f64; 3] {
+        let ([mut x, mut y], z) = (ball.at, ball.z);
         let goat = self.goat;
         let [rx, ry] = goat.radii;
         if bend != 0.0 {
-            let outward = (x - solid.pivot[0]) * rx;
-            let upward = (y - solid.pivot[1]) * ry;
-            let share = clamp(solid.part.side * outward / goat.ear_reach, 0.0, 1.0);
-            let (sin, cos) = (bend * share).sin_cos();
-            x = solid.pivot[0] + (outward * cos - upward * sin) / rx;
-            y = solid.pivot[1] + (outward * sin + upward * cos) / ry;
+            let side = solid.part.side;
+            let share = if bend * side < 0.0 {
+                ball.free
+            } else {
+                clamp(side * (x - solid.pivot[0]) * rx / goat.ear_reach, 0.0, 1.0)
+            };
+            let angle = bend * share;
+            if let Some(last) = before {
+                let across = (x - last.ball.at[0]) * rx;
+                let up = (y - last.ball.at[1]) * ry;
+                let (sin, cos) = ((angle + last.angle) / 2.0).sin_cos();
+                x = last.at[0] + (across * cos - up * sin) / rx;
+                y = last.at[1] + (across * sin + up * cos) / ry;
+            }
+            *before = Some(Bent {
+                ball,
+                at: [x, y],
+                angle,
+            });
         }
         let height = y * self.cos_pitch + z * self.sin_pitch;
         let depth = z * self.cos_pitch - y * self.sin_pitch;

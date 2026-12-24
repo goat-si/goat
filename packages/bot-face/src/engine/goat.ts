@@ -8,19 +8,14 @@ import type { FaceRig, RigArt, RigGoat, RigPart } from "./rig.ts";
 
 interface Part {
   readonly rig: RigPart;
-  /** x, y, z in shares of the head radii, y up. The points of the flat outline, then the middles of the balls. */
+  /** The middles of the balls, x, y, z in shares of the head radii, y up. */
   readonly points: Float64Array;
-  /** The radius of the ball around each of them, 0 for a point of the flat outline. */
-  readonly radii: Float64Array;
   readonly pivotX: number;
   readonly pivotY: number;
 }
 
 /** Two points this close to equally far in a direction count as equal and the first one wins, so rounding decides nothing. */
 const TIE = 1e-9;
-
-/** How many neighbours on each side a point of the line around a part is averaged with. */
-const SOFT = 2;
 
 /** Cosine and sine of count equal angles from 0. */
 export function directions(count: number): Float64Array {
@@ -38,9 +33,9 @@ export class GoatHead {
   private readonly eyes: Eyes;
   private readonly parts: readonly Part[];
   private readonly around: Float64Array;
-  /** Where the points of a part are drawn. */
+  /** Drawn x, y and radius of the balls of a part. */
   private readonly drawn: Float64Array;
-  /** The furthest point of a part in each direction. */
+  /** The edge of a ball of radius 1 as the head is turned: x and y of its furthest point in a direction, and how far that is. */
   private readonly edge: Float64Array;
 
   private cosYaw = 1;
@@ -52,6 +47,10 @@ export class GoatHead {
   private y = 0;
   private z = 0;
   private bend = 0;
+  /** The point of an ear that was bent last, and by how much. */
+  private bentX = 0;
+  private bentY = 0;
+  private bentBy = 0;
   /** Depth of the nearest part. */
   private nearest = 0;
 
@@ -60,27 +59,23 @@ export class GoatHead {
     this.goat = goat;
     this.eyes = new Eyes(rig, goat);
     this.around = directions(goat.bodyPoints);
-    this.edge = new Float64Array(goat.bodyPoints * 2);
+    this.edge = new Float64Array(goat.bodyPoints * 3);
     const { centre, radii } = goat;
     const across = (x: number) => (x - centre[0]) / radii[0];
     const up = (y: number) => (centre[1] - y) / radii[1];
-    this.parts = goat.parts.map((part) => {
-      const flat = Array.from({ length: part.points.length / 2 }, (_, i) => [item(part.points, i * 2), item(part.points, i * 2 + 1), part.z, 0] as const);
-      const all = [...flat, ...part.balls];
-      return {
-        rig: part,
-        points: Float64Array.from(all.flatMap(([x, y, z]) => [across(x), up(y), z])),
-        radii: Float64Array.from(all, (point) => point[3]),
-        pivotX: across(part.pivot[0]),
-        pivotY: up(part.pivot[1]),
-      };
-    });
-    this.drawn = new Float64Array(2 * Math.max(...this.parts.map((part) => part.radii.length)));
+    this.parts = goat.parts.map((part) => ({
+      rig: part,
+      points: Float64Array.from(part.balls.flatMap(([x, y, z]) => [across(x), up(y), z])),
+      pivotX: across(part.pivot[0]),
+      pivotY: up(part.pivot[1]),
+    }));
+    this.drawn = new Float64Array(3 * (1 + Math.max(...goat.parts.map((part) => part.balls.length))));
   }
 
   picture(): Picture {
     const { parts, bodyPoints } = this.goat;
-    return new Picture(parts.length * bodyPoints, parts.length, bodyPoints, 200);
+    const pieces = parts.reduce((sum, part) => sum + part.balls.length - (part.ear ? 0 : 1), 0);
+    return new Picture(pieces * bodyPoints, pieces, bodyPoints, 200);
   }
 
   draw(out: Picture, art: RigArt, pose: FacePose): void {
@@ -98,6 +93,7 @@ export class GoatHead {
     const deep = rx * this.sinPitch;
     this.radiusY = Math.sqrt(high * high + deep * deep);
 
+    this.turnBalls();
     this.nearest = 0;
     for (const part of this.parts) this.part(out, part, pose);
     out.near.opacity = clamp((this.nearest - goat.nearDepth) * goat.nearGain, 0, goat.nearMax);
@@ -113,71 +109,100 @@ export class GoatHead {
     this.eyes.draw(out.eyes, art, pose, null);
   }
 
+  /** The balls are flat from front to back, so they get narrower as the head turns, but never as thin as a sheet. */
+  private turnBalls(): void {
+    const { around, edge, goat } = this;
+    const flat = 1 - goat.thickness * goat.thickness;
+    // The way from back to front, on screen.
+    const zx = this.cosPitch * this.sinYaw;
+    const zy = -this.sinPitch;
+    for (let i = 0, d = 0; i < edge.length; i += 3, d += 2) {
+      const dx = around[d] ?? NaN;
+      const dy = around[d + 1] ?? NaN;
+      const along = dx * zx + dy * zy;
+      const far = Math.sqrt(1 - flat * along * along);
+      edge[i] = (dx - flat * along * zx) / far;
+      edge[i + 1] = (dy - flat * along * zy) / far;
+      edge[i + 2] = far;
+    }
+  }
+
   /**
-   * Draws one line around a part's flat outline and its balls, and notes its depth. The line is the furthest edge in
-   * each direction, so it never has a dent: an ear that bends folds its flat outline, and an ear that turns shows balls
-   * on both sides of it. Averaging neighbours spreads a small corner over the edges beside it and keeps a sharp tip.
+   * Draws a part as one piece for every two neighbours in its row of balls, the shape a band around the two would have, and
+   * notes its depth. One fill joins the pieces. A part keeps the hollow sides of its outline this way, however it is bent or turned.
    */
   private part(out: Picture, part: Part, pose: FacePose): void {
     const { goat, drawn, around, edge } = this;
-    const { points, radii, rig } = part;
+    const { points, rig } = part;
+    const { balls } = rig;
     this.bend = rig.ear ? (rig.side < 0 ? pose.flapLeft : pose.flapRight) * RAD * rig.side : 0;
     let depth = 0;
-    for (let i = 0; i < radii.length; i++) {
-      this.turn(part, points, i * 3);
-      drawn[i * 2] = this.x;
-      drawn[i * 2 + 1] = this.y;
-      if ((radii[i] ?? NaN) > 0) depth += this.z / rig.balls.length;
+    let weight = 0;
+    for (let i = 0; i < balls.length; i++) {
+      const [, , , radius, free] = item(balls, i);
+      this.turn(part, points, i * 3, free);
+      drawn[i * 3] = this.x;
+      drawn[i * 3 + 1] = this.y;
+      drawn[i * 3 + 2] = radius;
+      const share = radius * radius * free;
+      depth += this.z * share;
+      weight += share;
     }
+    depth /= weight;
     const layer = depth < goat.backDepth ? out.back : out.front;
-    for (let d = 0; d < around.length; d += 2) {
-      const dx = around[d] ?? NaN;
-      const dy = around[d + 1] ?? NaN;
-      let best = 0;
-      let reach = -Infinity;
-      for (let i = 0; i < radii.length; i++) {
-        const far = (drawn[i * 2] ?? NaN) * dx + (drawn[i * 2 + 1] ?? NaN) * dy + (radii[i] ?? NaN);
-        if (far > reach + TIE) {
-          reach = far;
-          best = i;
-        }
-      }
-      const radius = radii[best] ?? NaN;
-      edge[d] = (drawn[best * 2] ?? NaN) + radius * dx;
-      edge[d + 1] = (drawn[best * 2 + 1] ?? NaN) + radius * dy;
+    const near = depth > goat.nearDepth;
+    if (near) this.nearest = Math.max(this.nearest, depth);
+    // One more piece from the root of an ear fills the hollow below it. It reaches further out as the ear hangs down, or the
+    // inner side of the bend would be a crease.
+    const last = balls.length - (rig.ear ? 0 : 1);
+    const [short, long] = goat.fill;
+    const share = clamp((-this.bend * rig.side - goat.fillFrom) / goat.fillOver, 0, 1);
+    for (let k = 0; k < 3; k++) {
+      const start = drawn[short * 3 + k] ?? NaN;
+      if (rig.ear) drawn[last * 3 + k] = start + ((drawn[long * 3 + k] ?? NaN) - start) * share;
     }
-    for (let d = 0; d < edge.length; d += 2) {
-      let x = 0;
-      let y = 0;
-      for (let near = -SOFT; near <= SOFT; near++) {
-        const i = (d + near * 2 + edge.length) % edge.length;
-        x += edge[i] ?? NaN;
-        y += edge[i + 1] ?? NaN;
+    for (let b = 1; b <= last; b++) {
+      const from = b < balls.length ? b * 3 - 3 : 0;
+      const x = drawn[from] ?? NaN;
+      const y = drawn[from + 1] ?? NaN;
+      const radius = drawn[from + 2] ?? NaN;
+      const nextX = drawn[b * 3] ?? NaN;
+      const nextY = drawn[b * 3 + 1] ?? NaN;
+      const nextRadius = drawn[b * 3 + 2] ?? NaN;
+      for (let i = 0, d = 0; i < edge.length; i += 3, d += 2) {
+        const ahead = (nextX - x) * (around[d] ?? NaN) + (nextY - y) * (around[d + 1] ?? NaN) + (nextRadius - radius) * (edge[i + 2] ?? NaN);
+        const next = ahead > TIE;
+        const size = next ? nextRadius : radius;
+        layer.add((next ? nextX : x) + size * (edge[i] ?? NaN), (next ? nextY : y) + size * (edge[i + 1] ?? NaN));
       }
-      layer.add(x / (2 * SOFT + 1), y / (2 * SOFT + 1));
+      layer.close();
+      if (near) out.near.copyLast(layer);
     }
-    layer.close();
-    if (depth <= goat.nearDepth) return;
-    out.near.copyLast(layer);
-    this.nearest = Math.max(this.nearest, depth);
   }
 
-  /** Bends point i of an ear, turns it with the head and puts it on screen in x, y; z is its depth. */
-  private turn(part: Part, points: Float64Array, i: number): void {
+  /**
+   * Bends point i of an ear, down by its own share and up evenly, turns it with the head and puts it on screen in x, y; z is its
+   * depth. The row bends like a spine, each step from the point before it, so the outer side stays a round curve.
+   */
+  private turn(part: Part, points: Float64Array, i: number, free: number): void {
     const { goat, bend } = this;
-    const px = points[i] ?? NaN;
-    const py = points[i + 1] ?? NaN;
+    let x = points[i] ?? NaN;
+    let y = points[i + 1] ?? NaN;
     const pz = points[i + 2] ?? NaN;
-    let x = px;
-    let y = py;
     if (bend !== 0) {
-      const outward = (px - part.pivotX) * goat.radii[0];
-      const upward = (py - part.pivotY) * goat.radii[1];
-      const angle = bend * clamp((part.rig.side * outward) / goat.earReach, 0, 1);
-      const cos = Math.cos(angle);
-      const sin = Math.sin(angle);
-      x = part.pivotX + (outward * cos - upward * sin) / goat.radii[0];
-      y = part.pivotY + (outward * sin + upward * cos) / goat.radii[1];
+      const { side } = part.rig;
+      const angle = bend * (bend * side < 0 ? free : clamp((side * (x - part.pivotX) * goat.radii[0]) / goat.earReach, 0, 1));
+      if (i > 0) {
+        const across = (x - (points[i - 3] ?? NaN)) * goat.radii[0];
+        const up = (y - (points[i - 2] ?? NaN)) * goat.radii[1];
+        const cos = Math.cos((angle + this.bentBy) / 2);
+        const sin = Math.sin((angle + this.bentBy) / 2);
+        x = this.bentX + (across * cos - up * sin) / goat.radii[0];
+        y = this.bentY + (across * sin + up * cos) / goat.radii[1];
+      }
+      this.bentBy = angle;
+      this.bentX = x;
+      this.bentY = y;
     }
     const height = y * this.cosPitch + pz * this.sinPitch;
     const depth = pz * this.cosPitch - y * this.sinPitch;
