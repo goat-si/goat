@@ -23,6 +23,7 @@ async function open(browser: Browser, scheme: "light" | "dark" = "light", query 
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto("/?" + query);
   await page.waitForFunction(() => Boolean((window as unknown as { __goat2Fake?: unknown }).__goat2Fake));
+  if (query.includes("many-threads")) await page.getByRole("button", { name: /^Threads/ }).first().click();
   await expect(page.locator("[data-goat2-thread-list]").first()).toBeVisible({ timeout: 40_000 });
   return { page, done: async () => { expect(errors).toEqual([]); await context.close(); } };
 }
@@ -146,5 +147,18 @@ test("a host without external jobs is asked nothing and shows today's list", asy
   await expect(page.locator("[data-external-job], [data-past-external-jobs]")).toHaveCount(0);
   const types = await page.evaluate(() => (window as unknown as { __goat2Fake: Fake }).__goat2Fake.received.map((frame) => frame.type));
   expect(types.filter((type) => type.includes("external_job"))).toEqual([]);
+  await done();
+});
+
+test("the long list opens a job whose threads are not here yet", async ({ browser }) => {
+  const { page, done } = await open(browser, "light", "fake=many-threads&demo=external-jobs");
+  const job = row(page, "job-billing");
+  await job.scrollIntoViewIfNeeded();
+  await expect(job).toContainText("33 threads · 2 running");
+  expect(await requests(page)).toEqual([]);
+  await job.locator("button[aria-expanded]").click();
+  await expect(children(page).filter({ hasText: "Convert old invoices" })).toBeVisible();
+  await expect(children(page).filter({ hasText: "Map old invoice fields" }).first()).toBeAttached();
+  expect(await requests(page)).toEqual(["external_job_detail"]);
   await done();
 });

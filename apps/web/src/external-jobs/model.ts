@@ -56,8 +56,6 @@ export interface JobArtifact {
 
 export const NO_JOBS: JobsState = { complete: false, active: [], pastCount: 0 };
 
-export const isActiveJob = (job: Pick<ExternalJob, "counts">): boolean => job.counts.running > 0 || job.counts.needsYou > 0;
-
 /** Running threads that do not wait for the person. The host counts a thread that does both twice; every thread is in the total once. */
 export function workingThreads({ total, running, needsYou, done, failed, unavailable }: JobCounts): number {
   const both = running + needsYou + done + failed + unavailable - total;

@@ -158,5 +158,4 @@ export function useKnownJob(client: Partial<JobsHost> | null | undefined, jobId:
 }
 
 export const readJobThreads = (client: object, jobId: string): JobThreads => threadsOf(client, jobId);
-export const readJobs = (client: object | null): JobsState => jobs.read(client);
 export const activeJob = (client: object | null, jobId: string): ExternalJob | undefined => jobs.read(client).active.find((job) => job.id === jobId);
