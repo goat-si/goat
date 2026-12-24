@@ -51,6 +51,7 @@ import { taskListState } from "../../bot-home/taskListState.ts";
 import "../../bot-home/botHome.css";
 import { HintTooltip } from "../../HintTooltip.tsx";
 import { useStableCallback } from "../../hooks/useStableCallback.ts";
+import { runBotTabCommand } from "../../ui-state/botTabCommands.ts";
 
 const TAB_ORDER: readonly InspectorTab[] = ["activity", "library", "settings"];
 
@@ -64,8 +65,8 @@ export interface BotInspectorProps {
   /** A task row's context menu (#5893: Open, Archive, Delete), from the shell. */
   readonly onTaskMenu?: TaskRowMenu | undefined;
   readonly onEdit: () => void;
-  /** Edits the name of the chat on screen, in its tab; none for a bot whose host keeps no chat tabs. */
-  readonly onRenameChat?: (() => void) | undefined;
+  /** Closes a sheet that covers the chat; none for a bot whose chat has no tab bar to rename it in. */
+  readonly onShowChat?: (() => void) | null | undefined;
   readonly onOpenMemory: () => void;
   readonly onOpenMachines: () => void;
   readonly onOpenRoutines: () => void;
@@ -148,7 +149,7 @@ export function BotInspector({
   onOpenTask,
   onTaskMenu,
   onEdit,
-  onRenameChat,
+  onShowChat,
   onOpenMemory,
   onOpenMachines,
   onOpenRoutines,
@@ -570,8 +571,12 @@ export function BotInspector({
                     <span className="bh-row-chevron" aria-hidden="true"><ChevronRightIcon size={13} /></span>
                   </button>
                   {/* A lone chat draws no tab to double-click, so its name is edited from here too. */}
-                  {onRenameChat ? (
-                    <button type="button" className="bh-group-row" data-divider="true" data-settings-row="rename-chat" onClick={onRenameChat}>
+                  {onShowChat ? (
+                    <button type="button" className="bh-group-row" data-divider="true" data-settings-row="rename-chat" onClick={() => {
+                      onShowChat();
+                      // One frame later the chat is no longer inert behind the sheet, so its name field can take the keyboard.
+                      requestAnimationFrame(() => runBotTabCommand("rename"));
+                    }}>
                       <span className="bh-settings-icon"><EditChromeIcon size={14} /></span>
                       <span className="bh-settings-row-label">{webT("app.botChatTabs.rename")}</span>
                     </button>

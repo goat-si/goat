@@ -10,7 +10,6 @@ import { useWebT } from "../i18n/index.ts";
 import { shortcutLabelForCommand } from "../keybindings.ts";
 import { useResolvedKeybindings } from "../keybindingsStore.ts";
 import { poolMainReaderFor } from "./poolMainBot.ts";
-import { runBotTabCommand } from "../ui-state/botTabCommands.ts";
 import { BotChatTabBar } from "./BotChatTabBar.tsx";
 import { botChatTabRows, chatAfterClose, hasClosedBotChat, rememberBotChat, useActiveBotChat } from "./botChatTabs.ts";
 
@@ -105,9 +104,6 @@ function PendingHubChat({ id, machine }: { id: string; machine: MachineRef }) {
   return <div role="status">{view?.subscriptionError ?? webT("app.loading")}</div>;
 }
 
-/** Opens the name of the chat on screen for editing, in its tab (F2 does the same). */
-const renameChat = () => void runBotTabCommand("rename");
-
 export function useBotChatSelection(selected: BotRowData | null, localBots: Readonly<Record<string, BotProfile>>, split = false) {
   const client = useClient();
   const servesTabs = useHostStatusFlag(client, (c) => c.botChatTabs()) === true;
@@ -127,5 +123,5 @@ export function useBotChatSelection(selected: BotRowData | null, localBots: Read
   const tabs = show && profile && active
     ? <BotChatTabs key={JSON.stringify([profile.botId, selected?.poolKey])} bot={profile} split={split} target={target} activeThreadId={pending ? active : bot?.threadId ?? profile.sessionThreadId} />
     : null;
-  return { bot, tabs, pending, renameChat: tabs ? renameChat : undefined };
+  return { bot, tabs, pending };
 }

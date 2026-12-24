@@ -193,7 +193,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     }
   }, [settingsPath, settingsSearch, settingsHash]);
   const { main, selectedBot } = usePoolSelection(rows, ui.botId, poolMain, setUi, useHostSelector((s) => poolMain !== null || s.state.cardsCaughtUp, Object.is));
-  const { bot, tabs: chatTabs, pending: pendingChat, renameChat } = useBotChatSelection(selectedBot, hostBots, Boolean(ui.splitThreadId));
+  const { bot, tabs: chatTabs, pending: pendingChat } = useBotChatSelection(selectedBot, hostBots, Boolean(ui.splitThreadId));
   const needsCount = rows.filter((r) => railCount(r) > 0).length;
   const [railSearch, setRailSearch] = useState(false);
   const railMoreRef = useRef<HTMLDivElement>(null);
@@ -619,7 +619,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
               onOpenTask: (id) => setUi({ panelThreadId: id }),
               onTaskMenu: openTaskMenu,
               onOpenMemory: () => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_MEMORY_PATH, settingsSearch: bot.card?.machine ? { scopeMachine: bot.card.machine.nodeId } : {} }),
-              onRenameChat: renameChat && (() => { responsiveRightPanel.closeOverlay(); requestAnimationFrame(renameChat); }), onEdit: () => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: bot.card?.machine ? { botId: bot.botId, scopeMachine: bot.card.machine.nodeId } : { botId: bot.botId } }),
+              onShowChat: chatTabs && closeRightPanelOverlay, onEdit: () => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: bot.card?.machine ? { botId: bot.botId, scopeMachine: bot.card.machine.nodeId } : { botId: bot.botId } }),
               onOpenMachines: () => leaveBotFor({ mode: "settings", settingsPath: BOT_HOME_MACHINES_SETTINGS_PATH, settingsSearch: {} }),
               onOpenRoutines: () => leaveBotFor({ mode: "routines", routineDraftBotId: bot.botId }),
               onOpenChannels: () => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_CHANNELS_PATH, settingsSearch: bot.card?.machine ? { channel: "slack", scopeMachine: bot.card.machine.nodeId } : { channel: "slack" } }),

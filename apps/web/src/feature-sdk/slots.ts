@@ -29,7 +29,8 @@ export interface ThreadSidePanelSlotProps {
   /** A task row's context menu; a list without it offers none. */
   readonly onTaskMenu?: TaskRowMenu | undefined;
   readonly onEdit: () => void;
-  readonly onRenameChat?: (() => void) | undefined;
+  /** Closes a sheet that covers the chat; none for a bot whose chat has no tab bar to rename it in. */
+  readonly onShowChat?: (() => void) | null | undefined;
   readonly onOpenMemory: () => void;
   readonly onOpenMachines: () => void;
   readonly onOpenRoutines: () => void;
