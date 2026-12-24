@@ -6,6 +6,7 @@ import { act, createElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ThreadId } from "@goat2/contracts";
+import type { MachineRef, ThreadCard } from "@goat2/contracts-rs";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { onOpenInArtifacts } from "./navigation.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
@@ -48,24 +49,29 @@ afterEach(() => {
   delete (window as { goat2Desktop?: unknown }).goat2Desktop;
 });
 
-function render(text: string, options: { readonly threadId?: string; readonly panelThreadId?: string; readonly artifacts?: ReadonlyArray<Record<string, unknown>> } = {}) {
+function render(text: string, options: { readonly threadId?: string; readonly panelThreadId?: string; readonly artifacts?: ReadonlyArray<Record<string, unknown>>; readonly runsOn?: MachineRef; readonly onMachine?: ReadonlyArray<Record<string, unknown>> } = {}) {
   const sent: ClientFrame[] = [];
+  const cards = options.threadId && options.runsOn ? { [options.threadId]: { id: options.threadId, title: "T", status: "idle", machine: options.runsOn } as unknown as ThreadCard } : {};
   const listeners = new Set<(frame: HostFrame) => void>();
   const transport: Transport = {
     state: "open",
     send: (frame) => {
       sent.push(frame);
       const { type, subId } = frame as { type: string; subId?: string };
-      if (type === "subscribe_host_status") queueMicrotask(() => { for (const cb of listeners) cb({ type: "host_status", subId, artifacts: true } as never); });
-      if ((frame as { type: string }).type !== "artifact_list") return;
-      const reqId = (frame as { reqId: string }).reqId;
-      queueMicrotask(() => { for (const cb of listeners) cb({ type: "command_result", reqId, ok: true, value: { artifactList: { artifacts: options.artifacts ?? [] } } } as never); });
+      if (type === "subscribe_host_status") queueMicrotask(() => { for (const cb of listeners) cb({ type: "host_status", subId, artifacts: true, remoteArtifacts: true } as never); });
+      if (type !== "artifact_get") return;
+      const { reqId, artifactId, machine } = frame as { reqId: string; artifactId: string; machine?: MachineRef };
+      const artifact = ((machine ? options.onMachine : options.artifacts) ?? []).find((a) => a.artifactId === artifactId);
+      const answer = artifact
+        ? { ok: true, value: { artifactDetail: { artifact, versions: [] } } }
+        : { ok: false, error: { code: "not_found", reason: "not_found", message: "No such artifact", retryable: false } };
+      queueMicrotask(() => { for (const cb of listeners) cb({ type: "command_result", reqId, ...answer } as never); });
     },
     close() {},
     onState: () => () => {},
     onFrame: (cb) => { listeners.add(cb); return () => listeners.delete(cb); },
   };
-  const client = new HostClient(transport, { outbox: memoryStorage(), cache: { load: () => ({ cards: {}, bots: {} }), save: () => {} }, demo: null });
+  const client = new HostClient(transport, { outbox: memoryStorage(), cache: { load: () => ({ cards, bots: {} }), save: () => {} }, demo: null });
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
@@ -76,14 +82,29 @@ function render(text: string, options: { readonly threadId?: string; readonly pa
   return { host, sent, chip: () => host.querySelector<HTMLButtonElement>("[data-markdown-artifact-link]") };
 }
 
+const stored = (title: string) => ({ artifactId: ID, title, kind: "html", latestVersion: 2, latestVersionId: "v2", threadId: "t-other", createdAtMs: 1, updatedAtMs: 2, capabilities: {}, status: "active", origin: "local" });
+const STUDIO: MachineRef = { nodeId: "studio-1", name: "Studio" };
+const reads = (sent: readonly ClientFrame[]) => sent.filter((f) => f.type === "artifact_get" || f.type === "artifact_list").map((f) => [f.type, (f as { machine?: MachineRef }).machine?.nodeId ?? null]);
+
 const click = (el: HTMLElement | null) => act(async () => { el!.click(); await Promise.resolve(); });
 
 describe("goat-artifact links", () => {
-  it("draws the link's words until the host lists the artifact, then its own title and kind", async () => {
-    const { chip } = render("See [an old title](" + HREF + ").", { threadId: "t-a", artifacts: [{ artifactId: ID, title: "Release plan", kind: "html", latestVersion: 2, latestVersionId: "v2", threadId: "t-other", createdAtMs: 1, updatedAtMs: 2, capabilities: {}, status: "active", origin: "local" }] });
+  it("draws the link's words until the host names the artifact, then its own title and kind, and never lists the machine", async () => {
+    const { chip, sent } = render("See [an old title](" + HREF + ").", { threadId: "t-a", artifacts: [stored("Release plan")] });
     expect(chip()?.textContent).toBe("an old title");
     await vi.waitFor(() => expect(chip()?.textContent).toBe("Release planHTML page"));
     expect(chip()?.dataset.markdownCopy).toBe("[Release plan](" + HREF + ")");
+    expect(reads(sent)).toEqual([["artifact_get", null]]);
+  });
+
+  it("prefers the artifact of the machine the thread runs on, and takes this machine's where that one has none", async () => {
+    const both = render("[Plan](" + HREF + ")", { threadId: "t-a", runsOn: STUDIO, artifacts: [stored("Here")], onMachine: [stored("On Studio")] });
+    await vi.waitFor(() => expect(both.chip()?.textContent).toBe("On StudioHTML page"));
+    expect(both.chip()?.dataset.markdownArtifactHost).toBe("studio-1");
+    const here = render("[Plan](" + HREF + ")", { threadId: "t-a", runsOn: STUDIO, artifacts: [stored("Here")] });
+    await vi.waitFor(() => expect(here.chip()?.textContent).toBe("HereHTML page"));
+    expect(here.chip()?.dataset.markdownArtifactHost).toBeUndefined();
+    expect(reads(here.sent).toSorted()).toEqual([["artifact_get", null], ["artifact_get", "studio-1"]].toSorted());
   });
 
   it("opens in the right panel of the thread that names it, at the version it names", async () => {
