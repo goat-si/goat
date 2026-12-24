@@ -17,7 +17,7 @@ function composerControlClassName(size: ComposerControlSize, className?: string)
     // The strip under the composer: one 4px gap from icon to label and from label to chevron. Narrow composers take the
     // room for it from the padding between two items, so a long language keeps its single row.
     size === "xs"
-      ? "h-6 gap-1 px-0.5 @3xl/composer-surface:px-1 font-normal text-foreground/75 dark:text-muted-foreground text-xs hover:text-foreground [&_svg]:mx-0 [&_svg:not([class*='size-'])]:size-3.5"
+      ? "h-6 gap-1 px-0.5 @min-[50rem]/composer-surface:px-1 font-normal text-foreground/75 dark:text-muted-foreground text-xs hover:text-foreground [&_svg]:mx-0 [&_svg:not([class*='size-'])]:size-3.5"
       : "h-[26px] gap-1 px-1.25 font-medium [&_svg[data-composer-control-chevron]]:me-0 text-foreground/80 [&_svg:not([class*='text-'])]:text-muted-foreground hover:text-foreground text-composer-control sm:text-composer-control-sm [&_svg:not([class*='size-'])]:size-4",
     "aria-pressed:bg-accent aria-pressed:text-accent-foreground aria-pressed:hover:bg-accent/80",
     className,
