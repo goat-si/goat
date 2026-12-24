@@ -11,3 +11,16 @@ export function prefersReducedMotion(): boolean {
     window.matchMedia("(prefers-reduced-motion: reduce)").matches
   );
 }
+
+/** Calls back when either of the two changes. */
+export function subscribePrefersReducedMotion(changed: () => void): () => void {
+  if (typeof window === "undefined" || typeof document === "undefined") return () => {};
+  const system = typeof window.matchMedia === "function" ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
+  system?.addEventListener?.("change", changed);
+  const app = typeof MutationObserver === "undefined" ? null : new MutationObserver(changed);
+  app?.observe(document.documentElement, { attributes: true, attributeFilter: ["data-reduced-motion"] });
+  return () => {
+    system?.removeEventListener?.("change", changed);
+    app?.disconnect();
+  };
+}

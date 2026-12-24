@@ -190,7 +190,7 @@
   --goat2-platform-material: web-standard;
   --goat2-window-corner-radius: 0px;
   --goat2-window-frame-rim: transparent;
-  --goat2-scrollbar-thumb: rgb(0 0 0 / 22%);
+  --goat2-scrollbar-thumb: color-mix(in srgb, var(--fg-primary) 50%, transparent);
   --goat2-selection-bg: rgb(1 105 204 / 18%);
   --goat2-selection-fg: inherit;
 
@@ -345,7 +345,7 @@ html.dark {
   --goat2-analysis-rule: rgb(255 255 255 / 8%);
   --goat2-analysis-dotted: rgb(255 255 255 / 16%);
   --goat2-analysis-bg: var(--goat2-canvas);
-  --goat2-scrollbar-thumb: rgb(255 255 255 / 26%);
+  --goat2-scrollbar-thumb: color-mix(in srgb, var(--fg-primary) calc(42% + var(--dark-lift, 0%) * 0.14), transparent);
   --goat2-selection-bg: rgb(131 193 255 / 26%);
 }
 
@@ -1408,6 +1408,18 @@ html[data-reduced-motion="true"] [data-resize-handle]:hover > [data-resize-rail=
 }
 :where([data-v1]:not(iframe))::-webkit-scrollbar-thumb:hover {
   background: var(--app-scrollbar-thumb-hover);
+}
+/* Forced colours leave a thumb in the page's own faint grey. Take the system's text colour, still only while it shows. */
+@media (forced-colors: active) {
+  :root, [data-v1] {
+    --app-scrollbar-thumb: CanvasText !important;
+    --app-scrollbar-thumb-hover: Highlight !important;
+    --goat2-scrollbar-thumb: CanvasText !important;
+  }
+  :where(:not(iframe))::-webkit-scrollbar-thumb,
+  :is([data-slot="scroll-area-thumb"], [data-v1] [role="scrollbar"] > *) {
+    forced-color-adjust: none;
+  }
 }
 [data-v1]:not(iframe, [data-goat2-scroll-hover], [data-goat2-scrolling])::-webkit-scrollbar-thumb,
 [data-v1] :not(iframe, [data-goat2-scroll-hover], [data-goat2-scrolling])::-webkit-scrollbar-thumb {
