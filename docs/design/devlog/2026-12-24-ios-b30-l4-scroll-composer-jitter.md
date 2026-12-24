@@ -64,20 +64,29 @@ is simulated: the test moves the offset and tells the scroll view's delegate abo
 NOT RUN: a phone, a real finger with its fling and bounce, VoiceOver, rotation, split view, the real Hangul keyboard, the app paired with a host, screenshots for a pull request, the remaining simulator
 classes, an iOS build that links the Rust core, memory and time with 1,000 rows, CI, TestFlight.
 
+### With the other lanes
+
+After the push, `47b3c8ddc6` gave `ThreadFeedRowMarker` its `isLazy` parameter back. The bot chat of lane L2 (`goat2_ios_b30_l2_stability_p2`) uses it, so the branches merged without a text
+conflict but would not have compiled. Then `47b3c8ddc6` was merged on trial with `goat2` and the Build 30 lanes L1, L2 and L5 as they stood on the remote. Observed on that tree:
+
+- Build with warnings as errors: clean. `swift test`: 6,639 XCTest tests, 90 skipped, 0 failures, and 904 Swift Testing tests passed, without the three link tests.
+- **iOS 26.0** simulator, 244 classes, now with the bot chat: all tests of this lane pass with the numbers above, and so does L2's new version of the fold test. Four tests fail. Two are the `/` menu tests.
+  The other two are L2's `Build30StreamingFeedTests.testAReaderOfTheBotChatKeepsTheirPlace` and `testTheChatStaysAtTheEndOfAFastReply`. They fail 3 of 3 times on L2's branch alone too, so this lane does not
+  cause them.
+
 ## Review
 
 Independent review by Claude Opus 5.6 at high effort, reading only. Two rounds, the most that is allowed.
 
 - Round 1 (`f6b135cada`): FAIL, 0 P0, 2 P1, 4 P2, 2 P3. P1: a turn that folds up could move its reader far away. P1: a reply that grew under a resting finger ended following. All are fixed in `89fbc20394`.
 - Round 2 (`89fbc20394`): FAIL, 0 P0, 1 P1, 1 P2, 1 P3. P1: a reader in the middle of a streamed reply lost their place when it was saved, because its row gets another ID. All three are fixed in `70e56a50b0`.
-- No reviewer has read `70e56a50b0`. The proof for its P1 is `testAReplyThatIsSavedKeepsItsReader`, which moves by about 3,600 and 4,000 pt at `89fbc20394` and by 0 pt after the fix, and the unit tests of the rule.
+- No reviewer has read `70e56a50b0` or `47b3c8ddc6`. The coordinator ruled that the integrator reviews what came after `89fbc20394` before the merge. The proof for its P1 is `testAReplyThatIsSavedKeepsItsReader`, which moves by about 3,600 and 4,000 pt at `89fbc20394` and by 0 pt after the fix, and the unit tests of the rule.
 - That fix also answered an open question of the review: SwiftUI cuts the offset by itself when the content gets shorter, before the rows are laid out.
 
 ## Open
 
-- `Build27BlankFeedTests.testFoldingATallTurnDuringARunKeepsRowsOnScreen` (owned by lane L2, not touched) fails on this branch at its height check. It expects
-  2,000 pt more when the turn opens. With real heights that is 15,402 to 16,326 pt, 30 command rows of 28 pt. The old number came from the average
-  heights. The coordinator ruled that L2 relaxes the check and that the merged tree is tested. The checks for blank frames in that test pass.
+- `Build27BlankFeedTests.testFoldingATallTurnDuringARunKeepsRowsOnScreen` (lane L2, not touched) fails on this branch alone. It expects 2,000 pt more when the turn opens. With real heights
+  that is 15,402 to 16,326 pt, 30 command rows of 28 pt. L2's branch counts the rows instead, and that version passes on the trial merge.
 - `ThreadFeedEagerRows` (lane L2) and the bottom-follow helpers of `ThreadFeedScrollTracker` are no longer used by this feed. Existing tests still call them.
 - The bot chat still has a lazy stack and the old stabilizer.
 - SwiftUI still calls the update of the editor once for each snapshot, because the thread screen hands down its environment. Nothing is written then.
