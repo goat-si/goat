@@ -1,13 +1,13 @@
 {
-  "fork.checkList": "Überprüfen Sie die Threadliste für die Gabel. This fork remains blocked while its outcome is unknown.",
-  "fork.created": "Fork erstellt",
-  "fork.failed": "Der Thread konnte nicht gegabelt werden",
-  "fork.forking": "Thread verzweigen…",
+  "fork.checkList": "Suche die Abzweigung in der Thread-Liste. Sie bleibt gesperrt, solange das Ergebnis unbekannt ist.",
+  "fork.created": "Thread abgezweigt",
+  "fork.failed": "Thread konnte nicht abgezweigt werden",
+  "fork.forking": "Thread wird abgezweigt…",
   "fork.newWorktree": "Thread in neuem Worktree abzweigen",
-  "fork.noResult": "Der Host hat keinen Fork zurückgegeben.",
-  "fork.open": "Gabel öffnen",
-  "fork.outcomeUnknown": "Ergebnis der Gabelung unbekannt",
+  "fork.noResult": "Der Host hat keine Abzweigung zurückgegeben.",
+  "fork.open": "Abzweigung öffnen",
+  "fork.outcomeUnknown": "Unklar, ob der Thread abgezweigt wurde",
   "fork.sameWorktree": "Thread im selben Worktree abzweigen",
-  "fork.stillForking": "Immer noch am Forschen ...",
+  "fork.stillForking": "Thread wird noch abgezweigt…",
   "fork.thread": "Thread abzweigen"
 }

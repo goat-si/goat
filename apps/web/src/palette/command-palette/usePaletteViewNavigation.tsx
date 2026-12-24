@@ -50,6 +50,7 @@ import type { NoticePaletteView } from "./types";
 import type { PaletteSessionBag } from "./usePaletteSession";
 import type { PaletteAddProjectStateBag } from "./usePaletteAddProjectState";
 import type { PaletteBrowseBag } from "./usePaletteBrowse";
+import "../../i18n/groups/palette.ts";
 
 /** View stack navigation and the add-project / new-project flow entry points. */
 type PaletteViewNavigationInput = Pick<
@@ -357,8 +358,8 @@ export function usePaletteViewNavigation(ctx: PaletteViewNavigationInput) {
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: "Environment unavailable",
-          description: `${environment?.label ?? "The selected environment"} is not connected.`,
+          title: webT("palette.environmentUnavailable"),
+          description: webT("palette.environmentNotConnected", { environment: environment?.label ?? webT("palette.selectedEnvironment") }),
         }),
       );
       return;

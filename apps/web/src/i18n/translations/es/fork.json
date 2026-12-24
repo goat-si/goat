@@ -1,12 +1,12 @@
 {
-  "fork.checkList": "Consulte la lista de hilos para el tenedor. Esta bifurcación permanece bloqueada mientras se desconoce su resultado.",
-  "fork.created": "Tenedor creado",
+  "fork.checkList": "Busca la bifurcación en la lista de hilos. Seguirá bloqueada mientras no se conozca su resultado.",
+  "fork.created": "Hilo bifurcado",
   "fork.failed": "No se pudo bifurcar el hilo",
-  "fork.forking": "Hilo bifurcado…",
+  "fork.forking": "Bifurcando el hilo…",
   "fork.newWorktree": "Bifurcar hilo en un worktree nuevo",
-  "fork.noResult": "El anfitrión no devolvió ni un tenedor.",
-  "fork.open": "tenedor abierto",
-  "fork.outcomeUnknown": "Se desconoce el resultado de la bifurcación",
+  "fork.noResult": "El host no devolvió ninguna bifurcación.",
+  "fork.open": "Abrir la bifurcación",
+  "fork.outcomeUnknown": "No se sabe si el hilo se bifurcó",
   "fork.sameWorktree": "Bifurcar hilo en el mismo worktree",
   "fork.stillForking": "Todavía bifurcando…",
   "fork.thread": "Bifurcar hilo"
