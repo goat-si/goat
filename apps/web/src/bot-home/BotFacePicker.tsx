@@ -409,10 +409,9 @@ export function BotFacePicker({
                 color={face.color}
                 main={isMain}
                 size={compact ? 56 : 64}
-                place="header"
+                place="guide"
                 state={previewState}
                 seed={`${botName}:${face.shape}`}
-                alwaysAnimate
               />
             </div>
             <div className="bh-face-preview-meta">

@@ -290,7 +290,7 @@ function NewBotForm({ onClose, onCreated, scopedMachine, draft, machine, blocked
           <div data-new-bot-body="" style={{ minHeight: 0, overflowY: "auto", overscrollBehavior: "contain" }}>
             <div style={{ alignItems: "center", display: "flex", gap: 20, paddingBlock: 14, paddingInline: 24 }}>
               <div style={{ alignItems: "center", backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)", borderRadius: 16, display: "flex", flexShrink: 0, height: 84, justifyContent: "center", width: 84 }}>
-                <V1BotFaceAt shape={face.shape} color={face.color} imageUrl={face.imageUrl} imageCrop={face.imageCrop} main={false} size={64} place="header" state="idle" alwaysAnimate />
+                <V1BotFaceAt shape={face.shape} color={face.color} imageUrl={face.imageUrl} imageCrop={face.imageCrop} main={false} size={64} place="header" state="idle" />
               </div>
               <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 6, minWidth: 0 }}>
                 <label htmlFor={ids + "name"} style={label}>{t("settings.skillsMcp.dialog.nameLabel")}</label>

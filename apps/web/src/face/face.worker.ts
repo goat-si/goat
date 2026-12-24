@@ -1,5 +1,5 @@
 // Draws the moving face away from the page's main thread, so a face that moves for hours takes no time from it. One
-// worker serves the page: its one moving face, and a large preview beside it.
+// worker serves the page and its one moving face. While the slot changes hands it may draw two.
 import { FaceMotor } from "./faceMotor.ts";
 import type { FromFaceWorker, ToFaceWorker } from "./faceWire.ts";
 
