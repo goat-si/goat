@@ -50,8 +50,13 @@ import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
 import si.goat.mobile.features.library.projects.ApprovalCodec
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.threads.detail.ThreadPendingJumps
+import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
+import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.navigation.GoatThreadRef
+import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.GoatWorkspaceApp
 
 /** Bot chats opened by a thread, in the running app against a fake computer. */
@@ -154,6 +159,20 @@ class BotThreadRoutingLiveTest {
         await("the tab") { shownChat() == "thr-second" }
         await("the link's prompt") { has("Ship it") }
         assertNull("Taken once", navigation.botChatRequest)
+    }
+
+    @Test
+    fun onlyTheScreenThatOpenedTakesTheRequest() = appTest {
+        attach()
+        emitBot()
+        render()
+        navigation.deliverLink("goat2://bot")
+        await("GOAT's chat") { navigation.stack.map { it.route } == listOf<GoatRoute>(GoatRoute.GoatBot()) && has("GOAT") }
+        val registry = GoatDestinationRegistry().apply { listOf(GoatRouteName.Thread, GoatRouteName.GoatBot).forEach { name -> register(name) {} } }
+        GoatNavigator(navigation, registry).push(GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef(ENV, "thr-second"))))
+        await("the tab in the new screen") { shownChat() == "thr-second" }
+        val covered = client.goatBotFull(null, null).refreshFromLocalState().shown()
+        assertEquals("The screen below keeps its chat", "thr-main", covered.activeThreadId)
     }
 
     @Test

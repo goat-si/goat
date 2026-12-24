@@ -14,6 +14,7 @@ import si.goat.mobile.features.threads.detail.ThreadPendingJumps
 import si.goat.mobile.features.threads.detail.mergeLinkedPrompt
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.LocalGoatEntryKey
 
 /** Shows the chat of the thread that opened this bot, and puts the text of its link into the message box. Once per tap. */
 @Composable
@@ -24,6 +25,9 @@ internal fun GoatBotOpenRequestEffect(
     snapshot: GoatBotFullSnapshot?,
 ) {
     val request = navigator.state.botChatRequest ?: return
+    // While pages change, the one below is still composed and can be the same bot.
+    val entryKey = LocalGoatEntryKey.current
+    if (entryKey != null && navigator.stack.lastOrNull()?.key != entryKey) return
     val target = request.target
     // GOAT's own chat can be open without its id. Then the chat itself says which bot it is.
     if ((route.botId ?: snapshot?.botId) != target.botId) return
