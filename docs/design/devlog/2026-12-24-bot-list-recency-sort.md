@@ -120,6 +120,18 @@ NOT RUN: CI, the remaining web browser tests, Windows and Linux, and paired phon
 Android NDK, so the phone images are renders with preview data and the stand-in core: iOS in the Simulator, Android in
 Robolectric.
 
+### 2026-12-25, after merging `goat2` at `e7168acd8a`
+
+iOS Build 31 (#7279) and Android Beta .31 (#7276) landed first. The one conflict was in `NativeHotShellSnapshot.swift`, where both
+sides added a field to the saved bot. Both fields stay. Observed at the merge commit `adba8f5a5d`:
+
+- iOS `swift test --skip testALink`: 6,837 run, 0 failed.
+- Android `testPreviewDebugUnitTest`: passed.
+- `apps/web`: 617 unit tests of the changed areas and 69 browser tests of `src/bot-home` passed. Typecheck is clean.
+- Shared roster vectors in TypeScript, parity, frontend, discipline, `cargo fmt` and all ratchets passed.
+
+NOT RUN at the merge commit: Rust tests and Clippy, and paired phone apps.
+
 ## Code review
 
 Independent review of `0c1534da02..626833a715` by Claude Opus 5.6 at high effort. Verdict: pass, no P0 or P1. Its four P2 findings
