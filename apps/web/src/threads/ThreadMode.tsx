@@ -277,18 +277,19 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
     forgetInferredThreadKey(key);
     open(key);
   };
-  const openAgent = (agent: AgentEntry) => {
+  // sideThreadId: the side chat whose agents the panel lists; its native agent opens in that thread.
+  const openAgent = (agent: AgentEntry, sideThreadId?: string) => {
     if (agent.origin === "app_owned" && agent.childThreadId) setUi({ threadId: agent.viewThreadId ?? agent.childThreadId, nativeAgent: null });
     else if (agent.origin === "provider_native") {
       const scroll = parentColumn.current?.querySelector<HTMLElement>(".messages-timeline-scroll");
-      if (scroll) {
+      if (scroll && sideThreadId === undefined) {
         parentScroll.current = {
           threadId: agent.parentThreadId,
           offset: scroll.scrollTop,
           atEnd: scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight <= 40,
         };
       }
-      setUi({ nativeAgent: { parentThreadId: agent.parentThreadId, key: agent.key } });
+      setUi({ ...(sideThreadId === undefined ? {} : { threadId: sideThreadId }), nativeAgent: { parentThreadId: agent.parentThreadId, key: agent.key } });
     }
   };
   // Side chats (P3-T, PRD part3/side-chat.md; v1 ChatView.tsx:919-928, 3236-3242): a main thread's side chats are tabs
@@ -641,9 +642,9 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             boardBadge: (id: string) => <Suspense fallback={null}><LazyBoard part="count" placement="tab" id={id} client={client} threadId={selected.id} machine={selected.machine} /></Suspense>,
             boardChip: <Suspense fallback={null}><LazyBoard part="count" placement="chip" client={client} threadId={selected.id} machine={selected.machine} onOpen={() => openThreadBoard(ui.threadId)} /></Suspense>,
           } : {})}
-          agentsSurface={ui.threadId === null ? undefined : (key, revision) => {
-            const threadId = ui.threadId;
-            return threadId === null ? null : <Suspense fallback={null}><LazyAgentsPanel key={threadId} threadId={threadId} client={client} selectedAgentKey={key} selectionRevision={revision} onOpenThread={openFromThread} onOpenAgent={openAgent} /></Suspense>;
+          agentsSurface={ui.threadId === null ? undefined : (key, revision, sourceThreadId) => {
+            const threadId = sourceThreadId ?? ui.threadId;
+            return threadId === null ? null : <Suspense fallback={null}><LazyAgentsPanel key={threadId} threadId={threadId} client={client} selectedAgentKey={key} selectionRevision={revision} onOpenThread={openFromThread} onOpenAgent={(agent) => openAgent(agent, sourceThreadId)} /></Suspense>;
           }}
           onAsk={threadComposer ? (page) => threadComposer.insert(askText(page)) : undefined}
           // A side chat tab's page (P3-T; v1 ChatView.tsx:3236-3242): nothing when the thread offers no side chat.
