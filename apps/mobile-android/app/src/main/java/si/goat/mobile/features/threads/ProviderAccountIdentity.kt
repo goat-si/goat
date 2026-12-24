@@ -102,6 +102,17 @@ private fun automaticAccents(driver: String, accounts: List<ProviderAccountSeed>
 }
 
 /**
+ * What the accounts of one provider share: its driver, so that the model picker shows them in one tab. Registry agents are
+ * separate programs and keep a tab each. The driver's own id is reserved for its first account, so it is never another account's.
+ */
+internal val ComposerModelOption.providerTabKey: String
+    get() = when (val driver = providerDriver?.trim().orEmpty()) {
+        "" -> providerInstanceKey
+        ACP_REGISTRY_DRIVER -> "$ACP_REGISTRY_DRIVER:$providerInstanceKey"
+        else -> driver
+    }
+
+/**
  * The account to name for [selection]. [ComposerModelOption.resolve] may answer with the same model of a sibling account
  * when the chosen one does not list it; that sibling's name and colour must not be shown as the chosen account's.
  */

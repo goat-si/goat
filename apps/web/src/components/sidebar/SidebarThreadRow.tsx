@@ -1510,9 +1510,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         </div>
         {statusCluster}
       </div>
-      <div
-        className="mt-0.5 flex h-4 min-w-0 items-center gap-1.5 text-xs text-secondary-label"
-      >
+      <div className="mt-0.5 flex h-4 min-w-0 items-center gap-1.5 text-xs text-secondary-label">
         <span className="min-w-0 flex-1 truncate">
           {projectLabel}
         </span>
