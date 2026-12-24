@@ -636,7 +636,7 @@ impl AppearanceRestylingGuide {
             review: "Each appearance.theme_set shows for 15 seconds. Unless the person presses Keep, GOAT goes back to the look before it. Tell them so.".into(),
             color_roles: THEME_COLOR_ROLES.iter().map(|r| (*r).to_owned()).collect(),
             colors: "Set roles in colors, or in variants.light and variants.dark so the theme follows the person's mode. Roles left out keep the default look. Text needs 4.5:1 contrast on its surface, accentForeground 3:1 on accent.".into(),
-            css: "Name a selector of cssHooks in every rule. Allowed: color, background, border up to 4px, outline up to 16px, shadow up to 32px, radius, font family, weight and style, letter spacing, line height (a number or px). A variable may be a color, never a length, and text and icon colors must be visible. Refused: anything that hides, moves or resizes controls, @import, @font-face, image-set(), src(), backslashes in a url, and every url() except data: and #id.".into(),
+            css: "Name a selector of cssHooks in every rule. Allowed: color, background, border up to 4px, outline up to 16px, shadow up to 32px, radius, font family, weight and style, letter spacing, line height (a number or px). A variable may be a color, never a length, and text and icon colors must be visible. Refused: anything that hides, moves or resizes controls, @import, @font-face, image-set(), src(), backslashes in a url, and every url() except data: and #id in a background.".into(),
             css_max_bytes: crate::appearance::THEME_CSS_MAX_BYTES as u32,
             css_hooks: THEME_CSS_HOOKS
                 .iter()

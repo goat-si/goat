@@ -72,7 +72,7 @@ fn enforces_disallowed_resource_url_including_escape_vendor_and_comment_bypass()
 
     // Only data: values and #id are allowed.
     let ok = sanitize_css(
-        ".banner { background-image: url('data:image/svg+xml,<svg><g fill=%22url(#a)%22/></svg>'); fill: url(#b); }",
+        ".banner { background-image: url('data:image/svg+xml,<svg><g fill=%22url(#a)%22/></svg>'); background: url(#b); }",
     );
     assert!(ok.is_ok(), "{ok:?}");
 }

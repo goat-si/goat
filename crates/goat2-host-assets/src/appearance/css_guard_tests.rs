@@ -249,7 +249,7 @@ fn the_sanitizer_and_the_guard_agree_on_local_urls() {
     let ok =
         "[data-slot=\"sidebar\"] { background-image: url(data:image/png;base64,iVBORw0KGgo=); }";
     assert_eq!(checked_theme_css(ok).unwrap(), ok);
-    assert!(checked_theme_css(".a { fill: url(#dots); }").is_ok());
+    assert!(checked_theme_css(".a { background: url(#dots); }").is_ok());
     for css in [
         ".a { background-image: url(/api/assets/t/a.png); }",
         ".a { background: url(data:,/*); color: red; } .b { background: url(https://e.example) /**/; }",
