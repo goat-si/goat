@@ -1,5 +1,10 @@
 import Foundation
 
+extension Notification.Name {
+    /// Main queue. The object is the environment ID of a machine that started or stopped offering cloud agents.
+    static let goatCloudAgentsDidChange = Notification.Name("si.goat.native.cloudAgentsDidChange")
+}
+
 /// Sends `cloud_agent` steps to a machine this phone reaches itself.
 protocol GoatCloudAgentsClientProtocol: Sendable {
     func runsCloudAgents(environmentID: String) async -> Bool
@@ -9,8 +14,8 @@ protocol GoatCloudAgentsClientProtocol: Sendable {
 
 struct CloudAgentsFailure: Error, Equatable, Sendable {
     let message: String
-    /// The computer gave a definite answer. Without one, nobody knows whether a step happened.
-    let isDefinite: Bool
+    /// The code of the computer's error. Nil when no answer came.
+    var code: String?
 }
 
 extension LiveGoatCoreClient: GoatCloudAgentsClientProtocol {
@@ -23,7 +28,7 @@ extension LiveGoatCoreClient: GoatCloudAgentsClientProtocol {
 
     func sendCloudAgentStep(environmentID: String, requestJSON: String, clientRequestID: String) async throws -> String {
         guard let request = LiveGoatCoreClientProjections.parseJSONObject(requestJSON) else {
-            throw CloudAgentsFailure(message: CloudAgentsText.notSent(), isDefinite: true)
+            throw CloudAgentsFailure(message: CloudAgentsText.notSent(), code: "invalid_request")
         }
         let raw: String?
         do {
@@ -35,12 +40,12 @@ extension LiveGoatCoreClient: GoatCloudAgentsClientProtocol {
                 timeoutMs: Self.cloudAgentTimeoutMs
             )
         } catch let error as LiveStructuredRPCError {
-            throw CloudAgentsFailure(message: error.message, isDefinite: CloudAgentsRules.core.isDefinite(error.reason))
+            throw CloudAgentsFailure(message: error.message, code: error.reason)
         } catch {
-            throw CloudAgentsFailure(message: error.localizedDescription, isDefinite: false)
+            throw CloudAgentsFailure(message: error.localizedDescription)
         }
         guard let answer = LiveGoatCoreClientProjections.parseJSONObject(raw)?["cloudAgent"] as? [String: Any] else {
-            throw CloudAgentsFailure(message: CloudAgentsText.unreadable(), isDefinite: false)
+            throw CloudAgentsFailure(message: CloudAgentsText.unreadable())
         }
         return LiveGoatCoreClientProjections.encodeJSON(answer)
     }

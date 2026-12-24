@@ -115,13 +115,18 @@ final class LiveHostCatalogStore: @unchecked Sendable {
         let hasExplicitFalseGate = Self.remoteGateWireKeys.contains { MobileWireRoutingBridge.exactJSONBool(root[$0]) == false }
         let isAuthoritative = isFullHostStatus || hasExplicitFalseGate
         let runsCloudAgents = CloudAgentsRules.core.isAvailable(json)
-        lock.withLock {
+        let hasCloudAgentsNews: Bool = lock.withLock {
+            let ran = cloudAgentsEnvs.contains(environmentID)
             if isAuthoritative || runsCloudAgents {
                 if runsCloudAgents { cloudAgentsEnvs.insert(environmentID) } else { cloudAgentsEnvs.remove(environmentID) }
             }
             if let parsedGates { remoteGateFlagsByEnv[environmentID] = parsedGates }
             if isAuthoritative { authoritativeGateStatusEnvs.insert(environmentID) }
             if let parsedSubCaps { remoteSubCapsByEnv[environmentID] = parsedSubCaps }
+            return ran != cloudAgentsEnvs.contains(environmentID)
+        }
+        if hasCloudAgentsNews {
+            DispatchQueue.main.async { NotificationCenter.default.post(name: .goatCloudAgentsDidChange, object: environmentID) }
         }
     }
 

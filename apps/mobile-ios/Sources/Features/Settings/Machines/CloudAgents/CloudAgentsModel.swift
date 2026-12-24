@@ -1,6 +1,21 @@
 import Foundation
 import Observation
 
+/// The steps without a definite answer. They outlive the page, so a step that is tried after the page was closed uses its old request id.
+@MainActor
+final class CloudAgentsHeldSteps {
+    struct Step {
+        let requestID: String
+        /// The shared core's word for it.
+        var outcome: String
+        var sentAt: UInt64
+    }
+
+    static let shared = CloudAgentsHeldSteps()
+    /// By computer and session, then by step.
+    var steps: [String: [String: Step]] = [:]
+}
+
 /// The cloud sessions of one machine.
 @Observable
 @MainActor
@@ -34,16 +49,20 @@ final class CloudAgentsModel: Identifiable {
     @ObservationIgnored private let makeID: () -> String
     @ObservationIgnored private var overview = ""
     @ObservationIgnored private var generation = 0
-    /// The request id of a step without a definite answer. Sending the step again uses it, so it never runs twice.
-    @ObservationIgnored private var openRequests: [String: String] = [:]
+    @ObservationIgnored private let held: CloudAgentsHeldSteps
+    /// Milliseconds that only go up.
+    @ObservationIgnored private let now: () -> UInt64
 
     init(
         environmentID: String, client: any GoatCloudAgentsClientProtocol, rules: CloudAgentsRules = .core,
+        held: CloudAgentsHeldSteps = .shared, now: @escaping () -> UInt64 = { UInt64(ProcessInfo.processInfo.systemUptime * 1000) },
         makeID: @escaping () -> String = { UUID().uuidString }
     ) {
         self.environmentID = environmentID
         self.client = client
         self.rules = rules
+        self.held = held
+        self.now = now
         self.makeID = makeID
     }
 
@@ -75,8 +94,7 @@ final class CloudAgentsModel: Identifiable {
             let known = Set(sessions.map(\.id))
             sessions += page.sessions.filter { !known.contains($0.id) }
             nextCursor = page.nextCursor
-            needsYou += page.needsYou
-            working += page.working
+            recount()
         } catch {
             if current == generation { notice = Self.message(error) }
         }
@@ -84,8 +102,17 @@ final class CloudAgentsModel: Identifiable {
 
     /// Asks the provider about one session. The machine stays asleep.
     func refresh(_ id: String) async {
-        await change(id) { try await self.projection(.open(id: id)) }
+        await change(id) {
+            let start = self.now()
+            let page = try await self.projection(.open(id: id))
+            self.held.steps[self.heldKey(id)] = self.held.steps[self.heldKey(id)]?.filter {
+                !self.rules.refreshSettles($0.value.outcome, start - min(start, $0.value.sentAt))
+            }
+            return page
+        }
     }
+
+    private func heldKey(_ id: String) -> String { environmentID + "|" + id }
 
     func choose(_ action: CloudAgentSession.Action, for session: CloudAgentSession) async {
         guard busySessionID == nil, action.available else { return }
@@ -97,12 +124,10 @@ final class CloudAgentsModel: Identifiable {
         await perform(action.action, on: session.id, isAgreed: false, maxCostCents: nil)
     }
 
-    /// The new limit in cents. Nil until it is an amount above what the session has now.
-    var newLimitCents: Int? { rules.limitCents(newLimit, prompt?.session.maxCostCents) }
-
     func agree(to prompt: Prompt) async {
         let raises = prompt.action.action == "raise_budget"
-        let cents = raises ? newLimitCents : nil
+        // The alert may have cleared the prompt of the model already.
+        let cents = raises ? rules.limitCents(newLimit, prompt.session.maxCostCents) : nil
         self.prompt = nil
         if raises, cents == nil {
             notice = CloudAgentsText.limitTooLow()
@@ -112,21 +137,27 @@ final class CloudAgentsModel: Identifiable {
     }
 
     private func perform(_ action: String, on id: String, isAgreed: Bool, maxCostCents: Int?) async {
-        let key = [id, action, maxCostCents.map(String.init) ?? ""].joined(separator: "|")
-        let requestID = openRequests[key] ?? makeID()
-        openRequests[key] = requestID
+        let session = heldKey(id), key = action + "|" + (maxCostCents.map(String.init) ?? "")
         await change(id) {
+            let earlier = self.held.steps[session]?[key]
+            let requestID = earlier?.requestID ?? self.makeID()
+            // Held before it is sent, so a page that is closed meanwhile does not lose it.
+            self.held.steps[session, default: [:]][key] = .init(
+                requestID: requestID, outcome: earlier?.outcome ?? self.rules.stepOutcome(nil, nil), sentAt: self.now()
+            )
             let step = CloudAgentStep.act(id: id, action: action, isAgreed: isAgreed, maxCostCents: maxCostCents)
             do {
                 let page = try await self.projection(step, requestID: requestID)
-                self.openRequests[key] = nil
+                self.held.steps[session]?[key] = nil
                 return page
             } catch let error as CloudAgentsFailure {
-                guard error.isDefinite else {
-                    throw CloudAgentsFailure(message: CloudAgentsText.unsure(error.message), isDefinite: false)
+                let outcome = self.rules.stepOutcome(error.code, earlier?.outcome)
+                guard outcome != "refused" else {
+                    self.held.steps[session]?[key] = nil
+                    throw error
                 }
-                self.openRequests[key] = nil
-                throw error
+                self.held.steps[session]?[key]?.outcome = outcome
+                throw CloudAgentsFailure(message: CloudAgentsText.unsure(error.message), code: error.code)
             }
         }
     }
@@ -161,14 +192,14 @@ final class CloudAgentsModel: Identifiable {
     private func projection(_ step: CloudAgentStep, requestID: String? = nil) async throws -> CloudAgentsProjection {
         let answer = try await send(step, requestID: requestID)
         guard let page = rules.projection(answer: answer, overview: overview) else {
-            throw CloudAgentsFailure(message: CloudAgentsText.unreadable(), isDefinite: false)
+            throw CloudAgentsFailure(message: CloudAgentsText.unreadable())
         }
         return page
     }
 
     private func send(_ step: CloudAgentStep, requestID: String? = nil) async throws -> String {
         guard let request = rules.requestJSON(step) else {
-            throw CloudAgentsFailure(message: CloudAgentsText.notSent(), isDefinite: true)
+            throw CloudAgentsFailure(message: CloudAgentsText.notSent(), code: "invalid_request")
         }
         return try await client.sendCloudAgentStep(
             environmentID: environmentID, requestJSON: request, clientRequestID: requestID ?? makeID()

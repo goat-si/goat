@@ -38,7 +38,13 @@ private enum Golden {
             if step["allowWake"] as? Bool == false { step["allowWake"] = nil }
             return envelope(expect("requests", "step", step))
         },
-        isDefinite: { code in cases("refusals").first { $0["code"] as? String == code }?["expect"] as? Bool ?? false },
+        stepOutcome: { code, held in
+            cases("outcomes").first { $0["code"] as? String == code && $0["held"] as? String == held }?["expect"] as? String ?? "no case"
+        },
+        refreshSettles: { outcome, waited in
+            // The cases stand at the limit, so a longer or shorter wait has the answer of the nearest one.
+            cases("settles").last { $0["outcome"] as? String == outcome && ($0["waitedMs"] as? Int ?? 0) <= Int(waited) }?["expect"] as? Bool ?? false
+        },
         limitCents: { typed, current in
             cases("limits").first { $0["typed"] as? String == typed && $0["current"] as? Int == current }?["expect"] as? Int
         }
@@ -70,12 +76,21 @@ final class CloudAgentsTests: XCTestCase {
         }
     }
 
-    private func loaded(_ client: Client) async -> CloudAgentsModel {
-        var next = 0
-        let model = CloudAgentsModel(environmentID: "studio", client: client, rules: Golden.rules) {
-            next += 1
-            return "id-\(next)"
-        }
+    /// The app's clock and held steps, shared by the pages of one test.
+    private final class Phone {
+        let held = CloudAgentsHeldSteps()
+        var nowMs: UInt64 = 1_000_000
+        var ids = 0
+    }
+
+    private func loaded(_ client: Client, on phone: Phone = Phone()) async -> CloudAgentsModel {
+        let model = CloudAgentsModel(
+            environmentID: "studio", client: client, rules: Golden.rules, held: phone.held, now: { phone.nowMs },
+            makeID: {
+                phone.ids += 1
+                return "id-\(phone.ids)"
+            }
+        )
         await model.load()
         return model
     }
@@ -128,45 +143,100 @@ final class CloudAgentsTests: XCTestCase {
     }
 
     /// The golden requests are for session s-1, so the steps go to a session with that id.
-    private func step(_ action: String, confirm: String?, results: [Result<String, CloudAgentsFailure>]) async -> (CloudAgentsModel, Client) {
-        let client = Client()
-        let model = await loaded(client)
-        client.sent = []
-        client.answers = results
-        let shown = CloudAgentSession(
-            id: "s-1", providerId: "devinCloud", accountName: nil, title: nil, repository: nil, branch: nil, message: nil,
-            badge: .init(key: "sleeping", tone: "quiet"), notice: nil, url: nil, pullRequestUrl: nil, spentCents: nil, maxCostCents: 500,
-            actions: [], updatedAt: ""
-        )
-        let chosen = CloudAgentSession.Action(action: action, available: true, confirm: confirm)
-        for _ in results {
-            await model.choose(chosen, for: shown)
-            if let prompt = model.prompt {
-                model.newLimit = "9"
-                await model.agree(to: prompt)
-            }
+    private static let session = CloudAgentSession(
+        id: "s-1", providerId: "devinCloud", accountName: nil, title: nil, repository: nil, branch: nil, message: nil,
+        badge: .init(key: "sleeping", tone: "quiet"), notice: nil, url: nil, pullRequestUrl: nil, spentCents: nil, maxCostCents: 500,
+        actions: [], updatedAt: ""
+    )
+
+    /// Takes a step as a person does, agreeing to it when asked, and returns the request id it was sent with.
+    private func take(
+        _ action: String, confirm: String? = "costs_money", on model: CloudAgentsModel, _ client: Client,
+        answer: Result<String, CloudAgentsFailure>
+    ) async -> String? {
+        client.answers = [answer]
+        let before = client.sent.count
+        await model.choose(CloudAgentSession.Action(action: action, available: true, confirm: confirm), for: Self.session)
+        if let prompt = model.prompt {
+            model.newLimit = "9"
+            await model.agree(to: prompt)
         }
-        return (model, client)
+        return client.sent.count == before + 1 ? client.sent.last?.id : nil
     }
 
-    func testAnUnansweredStepIsSentAgainWithTheSameRequestID() async {
-        let lost = CloudAgentsFailure(message: "Connection lost.", isDefinite: false)
-        let (model, client) = await step("wake", confirm: "costs_money", results: [.failure(lost), .failure(lost)])
-        XCTAssertEqual(client.sent.count, 2)
-        XCTAssertEqual(Set(client.sent.map(\.id)).count, 1)
-        XCTAssertEqual(model.notice, CloudAgentsText.unsure("Connection lost."))
+    private func lost(_ code: String? = nil) -> Result<String, CloudAgentsFailure> { .failure(.init(message: "Connection lost.", code: code)) }
+
+    func testAnUnansweredStepIsSentAgainWithTheSameRequestID() async throws {
+        for code in [nil, "unknown_outcome", "internal", "timeout"] as [String?] {
+            let client = Client(), model = await loaded(client)
+            let first = await take("wake", on: model, client, answer: lost(code))
+            let second = await take("wake", on: model, client, answer: lost(code))
+            XCTAssertNotNil(first)
+            XCTAssertEqual(first, second, code ?? "no answer")
+            XCTAssertEqual(model.notice, CloudAgentsText.unsure("Connection lost."))
+        }
     }
 
     func testARefusedStepGetsANewRequestID() async {
-        let refused = CloudAgentsFailure(message: "The account is paused.", isDefinite: true)
-        let (model, client) = await step("sleep", confirm: nil, results: [.failure(refused), .failure(refused)])
-        XCTAssertEqual(Set(client.sent.map(\.id)).count, 2)
-        XCTAssertEqual(model.notice, "The account is paused.")
+        for code in ["unavailable", "failed_precondition"] {
+            let client = Client(), model = await loaded(client)
+            let refused = Result<String, CloudAgentsFailure>.failure(.init(message: "The account is paused.", code: code))
+            let first = await take("wake", on: model, client, answer: refused)
+            let second = await take("wake", on: model, client, answer: refused)
+            XCTAssertNotEqual(first, second, code)
+            XCTAssertEqual(model.notice, "The account is paused.")
+        }
+    }
+
+    /// The refusal says nothing about the first try, which may have started the machine.
+    func testARefusalBeforeTheStepRanKeepsTheIDOfAnUnansweredOne() async {
+        let client = Client(), model = await loaded(client)
+        let first = await take("wake", on: model, client, answer: lost())
+        _ = await take("wake", on: model, client, answer: .failure(.init(message: "Busy.", code: "unavailable")))
+        XCTAssertEqual(model.notice, CloudAgentsText.unsure("Busy."))
+        let third = await take("wake", on: model, client, answer: lost())
+        XCTAssertEqual(first, third)
+    }
+
+    /// The computer answers a used id with "unknown" forever, so without this a running session could not be stopped.
+    func testAfterARefreshAnUnknownStepIsTakenAnew() async {
+        let phone = Phone(), client = Client(), model = await loaded(client, on: phone)
+        let first = await take("stop", confirm: "ends_session", on: model, client, answer: lost("unknown_outcome"))
+        client.answers = [lost()]
+        await model.refresh("s-1")
+        let afterFailedRefresh = await take("stop", confirm: "ends_session", on: model, client, answer: lost("unknown_outcome"))
+        XCTAssertEqual(first, afterFailedRefresh)
+        await model.refresh("s-1")
+        let afterRefresh = await take("stop", confirm: "ends_session", on: model, client, answer: lost("unknown_outcome"))
+        XCTAssertNotNil(afterRefresh)
+        XCTAssertNotEqual(first, afterRefresh)
+    }
+
+    func testALostStepIsGivenUpOnlyWhenItCannotBeOnItsWay() async {
+        let phone = Phone(), client = Client(), model = await loaded(client, on: phone)
+        let first = await take("wake", on: model, client, answer: lost())
+        phone.nowMs += 29_999
+        await model.refresh("s-1")
+        let second = await take("wake", on: model, client, answer: lost())
+        XCTAssertEqual(first, second)
+        phone.nowMs += 30_000
+        await model.refresh("s-1")
+        let third = await take("wake", on: model, client, answer: lost())
+        XCTAssertNotEqual(first, third)
+    }
+
+    func testAnUnansweredStepOutlivesThePage() async {
+        let phone = Phone(), client = Client()
+        let first = await take("wake", on: await loaded(client, on: phone), client, answer: lost())
+        let reopened = await take("wake", on: await loaded(client, on: phone), client, answer: lost())
+        XCTAssertNotNil(first)
+        XCTAssertEqual(first, reopened)
     }
 
     func testRaisingTheLimitSendsTheTypedAmount() async throws {
-        let (_, client) = await step("raise_budget", confirm: "costs_money", results: [.success(Golden.answer(0))])
-        let control = try XCTUnwrap(client.sent.first?.request["control"] as? [String: Any])
+        let client = Client(), model = await loaded(client)
+        _ = await take("raise_budget", on: model, client, answer: .success(Golden.answer(0)))
+        let control = try XCTUnwrap(client.sent.last?.request["control"] as? [String: Any])
         XCTAssertEqual(control["maxCostCents"] as? Int, 900)
     }
 
@@ -177,10 +247,9 @@ final class CloudAgentsTests: XCTestCase {
         let raise = try XCTUnwrap(session.offered.first { $0.action == "raise_budget" })
         await model.choose(raise, for: session)
         let prompt = try XCTUnwrap(model.prompt)
-        model.newLimit = "5.01"
-        XCTAssertEqual(model.newLimitCents, 501)
         model.newLimit = "5"
-        XCTAssertNil(model.newLimitCents)
+        // The alert clears the prompt when it closes, before the button's task runs.
+        model.prompt = nil
         let before = client.sent.count
         await model.agree(to: prompt)
         XCTAssertEqual(client.sent.count, before)
@@ -189,7 +258,7 @@ final class CloudAgentsTests: XCTestCase {
 
     func testAFailedLoadCanBeRetried() async {
         let client = Client()
-        client.answers = [.failure(CloudAgentsFailure(message: "Offline.", isDefinite: false))]
+        client.answers = [.failure(CloudAgentsFailure(message: "Offline."))]
         let model = await loaded(client)
         XCTAssertEqual(model.loadState, .failed("Offline."))
         await model.load()
@@ -216,8 +285,13 @@ final class CloudAgentsTests: XCTestCase {
             let status = LiveGoatCoreClientProjections.encodeJSON(item["status"] as? [String: Any] ?? [:])
             XCTAssertEqual(CloudAgentsRules.core.isAvailable(status), item["expect"] as? Bool, status)
         }
-        for item in Golden.cases("refusals") {
-            XCTAssertEqual(CloudAgentsRules.core.isDefinite(item["code"] as? String), item["expect"] as? Bool, "\(item)")
+        for item in Golden.cases("outcomes") {
+            let outcome = CloudAgentsRules.core.stepOutcome(item["code"] as? String, item["held"] as? String)
+            XCTAssertEqual(outcome, item["expect"] as? String, "\(item)")
+        }
+        for item in Golden.cases("settles") {
+            let settles = CloudAgentsRules.core.refreshSettles(item["outcome"] as? String ?? "", UInt64(item["waitedMs"] as? Int ?? 0))
+            XCTAssertEqual(settles, item["expect"] as? Bool, "\(item)")
         }
         for item in Golden.cases("limits") {
             let cents = CloudAgentsRules.core.limitCents(item["typed"] as? String ?? "", item["current"] as? Int)

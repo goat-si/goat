@@ -105,13 +105,15 @@ public final class SettingsMachineDetailViewModel {
             return
         }
         async let version: Void = loadGoatVersion(generation)
-        async let cloud: Void = loadCloudAgents(generation)
+        async let cloud: Void = loadCloudAgents()
         await loadProviders(generation)
         await version
         await cloud
     }
 
-    private func loadCloudAgents(_ generation: Int) async {
+    /// Again whenever the machine's status says something else.
+    func loadCloudAgents() async {
+        let generation = loadGeneration
         let runs = await cloudAgentsClient?.runsCloudAgents(environmentID: environmentID) ?? false
         guard generation == loadGeneration, !Task.isCancelled else { return }
         runsCloudAgents = runs

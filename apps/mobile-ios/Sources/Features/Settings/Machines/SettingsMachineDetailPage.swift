@@ -174,6 +174,14 @@ public struct SettingsMachineDetailPage: View {
         }
         .sheet(item: $worktrees) { WorktreeInventorySheetView(viewModel: $0) }
         .sheet(item: $cloudAgents) { CloudAgentsSheet(model: $0) }
+        .onReceive(NotificationCenter.default.publisher(for: .goatCloudAgentsDidChange)) { change in
+            guard change.object as? String == model.environmentID else { return }
+            Task {
+                await model.loadCloudAgents()
+                // After a reconnect the open page shows what the computer says now.
+                if model.showsCloudAgents { await cloudAgents?.load() }
+            }
+        }
         .task(id: model.providerConnected) {
             await model.load()
             if !Task.isCancelled { await model.observeProviders() }
