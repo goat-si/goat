@@ -19,7 +19,7 @@
 
 /* Calm static UX-STATE-01 skeleton blocks for Settings loading states (INV-10: zero per-bar infinite loops). */
 [data-settings-skeleton-bar] {
-  background-color: var(--surface-code-well, var(--goat2-surface-muted));
+  background-color: var(--goat2-surface-muted);
   border-radius: var(--radius-mark);
 }
 

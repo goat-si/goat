@@ -1,6 +1,7 @@
 // The limits a provider account reports: each window's room left, when it resets and when the host last saw it.
 import type { ProviderUsageWindow } from "@goat2/contracts-rs";
-import { useWebT } from "../i18n/index.ts";
+import { useWebLocale, useWebT } from "../i18n/index.ts";
+import { localizeUsageWindowLabel } from "../usageWindowLabel.ts";
 import { formatAuthClockTime } from "./ProviderRemoteAuthPanel.tsx";
 import { FAINT, INK, MUTED, Row, Section, text } from "./ui.tsx";
 import type { ServerProviderEntry } from "./wire.ts";
@@ -35,6 +36,7 @@ function formatUsageResetNote(tr: Translate, resetMs: number | null, now: number
 /** One limit: what is left as text and as a bar. "named" adds the limit's name, for a bar outside a labelled row. */
 export function UsageWindowBar({ window: w, now, stale, named = false }: { window: ProviderUsageWindow; now: number; stale: boolean; named?: boolean }) {
   const tr = useWebT();
+  const label = localizeUsageWindowLabel(w.label, useWebLocale());
   const clampedUsed = Number.isFinite(w.usedPercent) ? Math.max(0, Math.min(100, w.usedPercent)) : 0;
   const leftPercent = Math.max(0, Math.min(100, Math.round(100 - clampedUsed)));
   const resetsAt = validIsoTime(w.resetsAt);
@@ -43,14 +45,14 @@ export function UsageWindowBar({ window: w, now, stale, named = false }: { windo
   const resetNote = formatUsageResetNote(tr, resetMs, now, stale);
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-      {named ? <span style={text(12, MUTED)}>{w.label}</span> : null}
+      {named ? <span style={text(12, MUTED)}>{label}</span> : null}
       <div style={{ alignItems: "baseline", display: "flex", gap: 8, justifyContent: "space-between" }}>
         <span style={text(13, dimmed ? MUTED : INK, 500)}>{tr("providers.usage.left", { percent: leftPercent })}</span>
         {resetNote ? <span style={text(12, FAINT)}>{resetNote}</span> : null}
       </div>
       <div
         role="progressbar"
-        aria-label={tr("providers.usage.remainingAria", { label: w.label })}
+        aria-label={tr("providers.usage.remainingAria", { label })}
         aria-valuenow={leftPercent}
         aria-valuemin={0}
         aria-valuemax={100}
@@ -71,6 +73,7 @@ export function UsageWindowBar({ window: w, now, stale, named = false }: { windo
 
 export function UsageSection({ e, now }: { e: ServerProviderEntry; now: number }) {
   const tr = useWebT();
+  const locale = useWebLocale();
   const usage = e.usage;
   if (!usage) return null;
   const checkedAt = validIsoTime(usage.checkedAt);
@@ -92,7 +95,7 @@ export function UsageSection({ e, now }: { e: ServerProviderEntry; now: number }
   return (
     <Section title={tr("providers.usage.title")}>
       {usage.windows.map((w) => (
-        <Row key={w.id} label={w.label}><UsageWindowBar window={w} now={now} stale={isStale} /></Row>
+        <Row key={w.id} label={localizeUsageWindowLabel(w.label, locale)}><UsageWindowBar window={w} now={now} stale={isStale} /></Row>
       ))}
       {checkedAt ? <div style={text(12, FAINT)}>{tr("providers.usage.asOf", { time: formatAuthClockTime(checkedAt) })}</div> : null}
     </Section>

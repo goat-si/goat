@@ -300,7 +300,7 @@ function SectionLineList({
       }}
     >
       <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-        <span style={{ ...text(12, FAINT, 600), letterSpacing: "0.02em", textTransform: "uppercase" }}>
+        <span style={text(12, FAINT, 600)}>
           {title}
         </span>
         <span style={COUNT_STYLE}>{lines.length}</span>
@@ -795,7 +795,7 @@ export function MemoryFileView({
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <span style={{ ...text(12, FAINT, 600), letterSpacing: "0.02em", textTransform: "uppercase" }}>
+            <span style={text(12, FAINT, 600)}>
               {webT("settings.memory.file.savedChanges")}
             </span>
             {savedHistoryEntries.length > 0 ? (

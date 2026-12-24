@@ -32,6 +32,7 @@ import { PaceIcon, ResetCredits, ZeroSpendCap, barColor, resetsInText } from "./
 import "../../i18n/groups/usageView.ts";
 import { useWebLocale, useWebT } from "../../i18n/index.ts";
 import { localizeDurationText } from "../../durationText.ts";
+import { localizeUsageWindowLabel } from "../../usageWindowLabel.ts";
 
 const ORIGIN_BADGE = {
   pool: { labelKey: "usageView.originPool", variant: "secondary" },
@@ -160,6 +161,7 @@ function GroupTable({
   readonly now: number;
 }) {
   const t = useWebT();
+  const locale = useWebLocale();
   const hasCredits = group.rows.some(
     (row) => row.account?.redeem && (row.account.limits.resetCredits?.availableCount ?? 0) > 0,
   );
@@ -185,11 +187,11 @@ function GroupTable({
                   <span className="flex items-center gap-1.5 whitespace-nowrap">
                     {cursor?.description ? (
                       <Tooltip>
-                        <TooltipTrigger render={<span />}>{cursor.label}</TooltipTrigger>
+                        <TooltipTrigger render={<span />}>{cursor.label === null ? null : localizeUsageWindowLabel(cursor.label, locale)}</TooltipTrigger>
                         <TooltipPopup>{cursor.description}</TooltipPopup>
                       </Tooltip>
                     ) : (
-                      (cursor?.label ?? window.label)
+                      localizeUsageWindowLabel(cursor?.label ?? window.label, locale)
                     )}
                     <span className="font-medium text-foreground tabular-nums">
                       {t("usageView.left", { percent: window.remainingPercent })}

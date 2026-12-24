@@ -29,7 +29,7 @@ import { cycleSpeed, persisted, resolveEffortTrack, resolveSpeed } from "./effor
 import { ComposerEffortPopover, ModelPicker } from "./deferredModelPicker.ts";
 import { accountIndexOf } from "./accounts.ts";
 import { useDefaultAccounts } from "./accountView.ts";
-import { StatusDot, needsYou } from "./modelPickerStatus.tsx";
+import { StatusDot, setupUnderWay, needsYou } from "./modelPickerStatus.tsx";
 import { InfinityGlyph, SpeedGlyph } from "./composerGlyphs.tsx";
 import "./composerControls.css";
 
@@ -315,7 +315,7 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
   const logo = (
     <span data-model-chip-logo="" style={{ alignItems: "center", display: "flex", flexShrink: 0, height: logoSize, justifyContent: "center", position: "relative", width: logoSize }}>
       <Logo icon={entry ? iconOf(entry) : { driver }} size={logoSize} accountIndex={accountIndex} />
-      {chipNeed ? <StatusDot ring={bg} need={chipNeed} /> : null}
+      {chipNeed ? <StatusDot ring={bg} need={chipNeed} underWay={setupUnderWay(entry)} /> : null}
     </span>
   );
   const align = popupAlign ?? (composer ? "end" : "start");
@@ -328,8 +328,8 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
   // chip's own box only shrinks: nowrap stays on the trigger, since the panel inside the chip wraps its text.
   const shrinkBox = { minWidth: 0, flexShrink: 1, overflow: "hidden", whiteSpace: "nowrap" } as const;
   const nameStyle = { ...text(13, INK, 500), minWidth: 0, flex: "1 1 auto", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } as const;
-  const shown = selected ? [...(composer ? [] : [entry ? title(entry) : selection.instanceId]), short, ...(!composer && effort ? [effort] : [])].join(" \u00b7 ") : t("welcome.defaults.chooseModel");
   const effortText = translateTrait(effort ?? "", t);
+  const shown = selected ? [...(composer ? [] : [entry ? title(entry) : selection.instanceId]), short, ...(!composer && effort ? [effortText] : [])].join(" \u00b7 ") : t("welcome.defaults.chooseModel");
   // v23 rail: one phrase "⚡ <logo> <model> <effort>"; Persistent shows only ∞ in the effort slot.
   const persistent = persistence?.supported === true && persistence.enabled;
   // While a model change waits for the host, Persistence would be built from the selection before it (C-Gate P2): lock it.

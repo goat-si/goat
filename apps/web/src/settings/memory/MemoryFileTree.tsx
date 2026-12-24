@@ -431,8 +431,6 @@ export function MemoryFileTree({
                   style={{
                     padding: "2px 8px 4px",
                     ...text(12, FAINT, 600),
-                    letterSpacing: "0.02em",
-                    textTransform: "uppercase",
                   }}
                 >
                   {groupLabel}

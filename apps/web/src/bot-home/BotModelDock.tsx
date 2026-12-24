@@ -255,7 +255,7 @@ export function useBotModelDock(args: BotModelDockArgs): BotModelDockState {
   const element = (
     <div data-composer-lane="" style={{ paddingBottom: 8 }}><div data-bot-model-dock="" data-variant={plan.variant} data-switched-off={switchedOff ? "" : undefined} role={checking ? "status" : "alert"} aria-live="polite"
       aria-busy={checking || busy ? "true" : undefined}
-      style={{ alignItems: "center", backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle, #F7F7F8))", border: "1px solid var(--border-subtle, var(--goat2-border, #ECECEE))", borderRadius: "var(--radius-composer)", boxSizing: "border-box", display: "flex", flexWrap: "wrap", gap: 10, justifyContent: "space-between", padding: "10px 14px" }}>
+      style={{ alignItems: "center", backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle, #F7F7F8))", border: "1px solid var(--border-subtle, var(--goat2-border, #ECECEE))", borderRadius: "var(--radius-card)", boxSizing: "border-box", display: "flex", flexWrap: "wrap", gap: 10, justifyContent: "space-between", padding: "10px 14px" }}>
       <div style={{ alignItems: "flex-start", display: "flex", flex: "1 1 220px", gap: 8, minWidth: 0 }}>
         <span data-model-dock-icon="" style={{ alignItems: "center", color: MUTED, display: "inline-flex", flexShrink: 0, marginTop: 1 }}>{dockIcon}</span>
         <div style={{ display: "flex", flex: 1, flexDirection: "column", gap: 2, minWidth: 0 }}>

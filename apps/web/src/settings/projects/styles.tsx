@@ -2,7 +2,8 @@ import { Children, Fragment, type CSSProperties, type HTMLAttributes, type React
 import { CARD_SURFACE } from "../../cardSurface.ts";
 import { FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
 
-export type PillTone = "ready" | "info" | "warn" | "danger" | "muted";
+/** "needs" is the amber of "needs you": a sign-in the person owes. "warn" is a warning. */
+export type PillTone = "ready" | "info" | "needs" | "warn" | "danger" | "muted";
 
 export const PAGE_SHELL: CSSProperties = {
   display: "flex",
@@ -102,6 +103,8 @@ function toneDotColor(tone: PillTone): string {
       return "var(--goat2-status-ready, #1F9D55)";
     case "info":
       return "var(--goat2-status-info)";
+    case "needs":
+      return "var(--signal-needs)";
     case "warn":
       return "var(--goat2-status-warn, #C27A0E)";
     case "danger":
