@@ -326,18 +326,16 @@ fn ordinary_commands_stay_as_the_caller_decided() {
 }
 
 /// File systems of Macs take these for one name, and links and the data volume give a file more names.
+#[cfg(unix)]
 #[test]
 fn every_spelling_of_a_guarded_path_and_program_counts() {
     let folder = tempfile::tempdir().unwrap();
     let at = |name: &str| folder.path().join(name);
     std::fs::create_dir_all(at("guard/below")).unwrap();
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(at("guard"), at("link")).unwrap();
-        std::os::unix::fs::symlink(at("guard/below"), at("deep")).unwrap();
-        std::os::unix::fs::symlink("guard/new", at("dangling")).unwrap();
-        std::os::unix::fs::symlink("/bin/rm", at("tool")).unwrap();
-    }
+    std::os::unix::fs::symlink(at("guard"), at("link")).unwrap();
+    std::os::unix::fs::symlink(at("guard/below"), at("deep")).unwrap();
+    std::os::unix::fs::symlink("guard/new", at("dangling")).unwrap();
+    std::os::unix::fs::symlink("/bin/rm", at("tool")).unwrap();
     let policy: ShellPolicy = serde_json::from_value(serde_json::json!({
         "rules": [{"program": "rm", "decision": "deny"}],
         "redirects": [
@@ -356,11 +354,8 @@ fn every_spelling_of_a_guarded_path_and_program_counts() {
     for (script, wanted) in [
         ("echo x > guard/a", Deny),
         ("echo x > GUARD/a", Deny),
-        #[cfg(unix)]
         ("echo x > link/a", Deny),
-        #[cfg(unix)]
         ("echo x > deep/../a", Deny),
-        #[cfg(unix)]
         ("echo x > dangling", Deny),
         ("echo x > /v/pa\u{17f}s/a", Deny),
         ("echo x > /v/pa\u{df}/a", Deny),
@@ -379,13 +374,9 @@ fn every_spelling_of_a_guarded_path_and_program_counts() {
         ("exec 3<guard/a; echo x > /dev/fd/3", Ask),
         ("{ echo x > /dev/stdin; } < guard/a", Ask),
         ("sh -c 'echo x > /dev/stdout' 1< guard/a", Ask),
-        #[cfg(unix)]
         ("echo x > deep/../../../dev/stdout", Allow),
-        #[cfg(unix)]
         ("echo x > deep/../dev/stdout", Deny),
-        #[cfg(unix)]
         ("cd guard; echo x > link/../proc/self/cwd/a", Ask),
-        #[cfg(unix)]
         ("./tool x", Deny),
         ("cd /dev/fd; ./3 x", Ask),
         ("echo x > /dev/fd/2", Allow),

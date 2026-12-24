@@ -160,7 +160,8 @@ impl ProxyServer {
         })
     }
 
-    /// Connections that are open right now.
+    /// Connections that are open right now. The launcher's helper waits for them, which only Unix has.
+    #[cfg(any(unix, test))]
     pub(crate) fn active(&self) -> usize {
         self.waiting.load(Ordering::SeqCst) + self.tunnels.load(Ordering::SeqCst)
     }

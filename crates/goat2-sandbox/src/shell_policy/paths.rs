@@ -1,7 +1,7 @@
 //! Where a path in a script leads, as far as that can be known before the script runs.
 
 use std::io::ErrorKind;
-use std::path::{Component, PathBuf};
+use std::path::Component;
 
 use super::eval::plain;
 
@@ -66,7 +66,9 @@ pub(super) fn is_output_stream(target: &str) -> bool {
 /// Where an absolute path leads as things are now, walked like the system does, one name and one link at a time.
 /// Parts that do not exist yet stay as they are. None when any step on the way is not certain.
 pub(super) fn follow(path: &str) -> Option<String> {
-    let mut at = PathBuf::from("/");
+    // Text and no path type, so that it reads the same on every system.
+    let mut at = String::new();
+    let up = |at: &mut String| at.truncate(at.rfind('/').unwrap_or(0));
     let mut links = 0;
     // The parts still to go, the next one last.
     let mut rest: Vec<String> = path.split('/').rev().map(str::to_owned).collect();
@@ -75,15 +77,18 @@ pub(super) fn follow(path: &str) -> Option<String> {
             "" | "." => continue,
             ".." => {
                 // Some folders of a Mac's data volume are the ones at the root, and so is the folder above them.
-                if plain(at.to_str()?).starts_with("/system/volumes/") {
+                if plain(&at).starts_with("/system/volumes/") {
                     return None;
                 }
-                at.pop();
+                up(&mut at);
                 continue;
             }
-            _ => at.push(&part),
+            _ => {
+                at.push('/');
+                at.push_str(&part);
+            }
         }
-        if depends_on_process(at.to_str()?) {
+        if depends_on_process(&at) {
             return None;
         }
         match std::fs::read_link(&at) {
@@ -92,9 +97,10 @@ pub(super) fn follow(path: &str) -> Option<String> {
                 if links > MAX_LINKS {
                     return None;
                 }
-                at.pop();
-                if target.is_absolute() {
-                    at = PathBuf::from("/");
+                if target.has_root() {
+                    at.clear();
+                } else {
+                    up(&mut at);
                 }
                 for component in target.components().rev() {
                     match component {
@@ -113,7 +119,7 @@ pub(super) fn follow(path: &str) -> Option<String> {
             Err(_) => return None,
         }
     }
-    at.to_str().map(str::to_owned)
+    Some(if at.is_empty() { "/".to_owned() } else { at })
 }
 
 /// How a path can be written: as it is and with links followed. The second value says that nothing else is possible.
