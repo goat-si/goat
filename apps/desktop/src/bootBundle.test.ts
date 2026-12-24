@@ -72,11 +72,14 @@ describe("desktop boot bundle", async () => {
     }
   });
 
-  it("puts the subsystems in a chunk main.ts imports dynamically", () => {
-    const chunk = output.output.find((item) => item.type === "chunk" && item.moduleIds.some((id) => id.endsWith("/src/mainSubsystems.ts")));
-    assert.ok(chunk !== undefined && chunk.type === "chunk" && chunk.isDynamicEntry, "mainSubsystems.ts is not a dynamic chunk");
-    assert.ok(!boot.files.includes(chunk.fileName));
-  });
+  for (const module of ["mainSubsystems.ts", "notifications/windowsStartMenu.ts"]) {
+    it("puts " + module + " in a chunk main.ts imports dynamically", () => {
+      const isModule = (id: string) => id.replaceAll("\\", "/").endsWith("/src/" + module);
+      const chunk = output.output.find((item) => item.type === "chunk" && item.moduleIds.some(isModule));
+      assert.ok(chunk !== undefined && chunk.type === "chunk" && chunk.isDynamicEntry, module + " is not a dynamic chunk");
+      assert.ok(!boot.files.includes(chunk.fileName));
+    });
+  }
 
   it("emits pure ASCII across every main chunk so V8 keeps source strings in 1-byte Latin-1", () => {
     for (const item of output.output) {

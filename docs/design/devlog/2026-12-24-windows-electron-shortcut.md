@@ -52,6 +52,16 @@ A probe with its own name and AppUserModelID ran the production functions in Ele
 
 `Get-StartApps` resolved the probe's AppUserModelID to its display name. The user agent did not change.
 
+## Known limits
+
+- The random CLSID keys that earlier builds registered under `HKCU\Software\Classes\CLSID` stay. They point at the app's exe.
+- Someone who updates and then uninstalls without ever starting the new version keeps `Electron.lnk`: only the app removes it.
+
+## Review
+
+An independent review found one P0: `verify-binary-format.ts` imported `resedit` statically, but the release `assemble` job loads that
+file without node_modules. It is now imported where it is used; `scripts/release/assemble-import.test.ts` covers it.
+
 ## NOT RUN
 
 - A complete installer built with makensis, installed and updated on a machine.

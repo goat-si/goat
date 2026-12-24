@@ -10,6 +10,8 @@ import { loadWindowsResources } from "./windows-asar-integrity.ts";
 
 /** Publisher the installer registers (scripts/release/windows-nsis-script.ts). */
 export const WINDOWS_EXE_COMPANY = "GOAT";
+/** The holder in LICENSE; Electron's own notice ships in its LICENSE files beside the exe. */
+const WINDOWS_EXE_COPYRIGHT = "Copyright (c) 2026 goat-si contributors";
 /** Electron's main icon group (IDR_MAINFRAME); shortcuts to the exe show it. */
 const MAIN_ICON_GROUP = 1;
 const ENGLISH_US = { lang: 1033, codepage: 1200 } as const;
@@ -62,6 +64,7 @@ export async function stampWindowsExeIdentity(exePath: string, input: WindowsExe
       FileDescription: input.displayName,
       FileVersion: input.version,
       InternalName: input.displayName,
+      LegalCopyright: WINDOWS_EXE_COPYRIGHT,
       OriginalFilename: input.displayName + ".exe",
       ProductName: input.displayName,
       ProductVersion: input.version,
