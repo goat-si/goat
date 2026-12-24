@@ -698,6 +698,8 @@ final class LiveTF5iOSPerfOptTests: XCTestCase {
         // When the stalled RPC eventually responds in the background, it updates the cache and notifies workspace.
         let notifBefore = client.lock.withLock { client.perfWorkspaceNotificationCount }
         let workspaceNotified = XCTNSNotificationExpectation(name: .goatLiveWorkspaceDidChange)
+        // The notification names no sender, so one from a client of another test does not count.
+        workspaceNotified.handler = { [client] _ in client.lock.withLock { client.perfWorkspaceNotificationCount } > notifBefore }
         bridge.enqueueChangeBatch([.rpcResponseReceived(
             environmentID: envID,
             requestID: listBotsReqs[0].requestID,
