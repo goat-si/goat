@@ -4,6 +4,8 @@
 // (deriveTurnDiffSummaries + onOpenTurnDiff -> DiffPanel), Turn Fork (onForkFromRun + TurnForkMenu),
 // Checkpoint Rollback (onRevertToTurnCount + onRollbackCheckpoint + CheckpointRollbackDialog + Undo safety),
 // scroll-to-bottom pill (ScrollToEndButton), and optional calm bot presentation (`variant="bot"` for BotChat).
+import { linkedCloudCard } from "../cloud-agents/cloudRunCard.ts";
+import { useCloudThreadLink } from "../cloud-agents/cloudThreadLinks.ts";
 import { memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useRenderPhase } from "../lib/renderPhase.ts";import { createPortal } from "react-dom";
 import type { LegendListRef } from "@legendapp/list/react";
@@ -450,6 +452,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   reportUndecodableItems(threadId, projected.undecodable);
   const threadRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(card?.machine && threadKeyParts(threadId) === null ? machineThreadKey(threadId, card.machine) : threadId)); // A remote bot's panel, file links and Finder actions use its machine-keyed id.
   const threadKey = scopedThreadKey(threadRef);
+  const cloudRun = linkedCloudCard(useCloudThreadLink(threadId));
   const panelRawId = panelThreadId ?? (card?.sideChatOf ? (card.machine ? machineThreadKey(card.sideChatOf, card.machine) : card.sideChatOf) : null);
   const panelThreadRef = panelRawId ? scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(card?.machine && threadKeyParts(panelRawId) === null ? machineThreadKey(panelRawId, card.machine) : panelRawId)) : threadRef;
   const panelThreadKey = scopedThreadKey(panelThreadRef);
@@ -804,6 +807,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
             awaitingRequestId={awaitingRequestId}
             listRef={listRef}
             timelineEntries={entries}
+            cloudRun={cloudRun}
             latestRun={latestRun}
             runningRunId={stopped || projected.activeRunId === null ? null : RunId.make(projected.activeRunId)}
             turnDiffSummaries={timelineTurnDiffSummaries}

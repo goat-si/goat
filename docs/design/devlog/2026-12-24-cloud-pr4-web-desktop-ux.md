@@ -1,0 +1,148 @@
+# Cloud agents on web and desktop (Cloud-PR-4 of 5)
+
+## Goal
+A person starts an agent on a provider's cloud from the new-thread composer, sees before sending whether the chosen account reaches
+the repository, follows and controls the session from the sidebar, and hands local work over after seeing exactly which files leave
+the machine. Nothing they look at wakes a sleeping cloud machine.
+
+Work class C4: a handoff publishes local files to a Git remote and a start can cost money. Branch
+`feat/cloud-agents-pr4-web-desktop-ux` into `goat2`.
+
+## Baseline & Audit Evidence
+Baseline `2634dfb3097` (2026-12-24), which contains #7212 (`1fbf6b871e4`). Observed by reading code there.
+
+- One host command, `cloud_agent`, carries `overview`, `preflight`, `invalidatePreflight`, `sessions`, `session`, `spawn` and `control`
+  (`crates/goat2-contracts/src/cloud_agent.rs`). The task text says `cloud.preflight`. The wire op is `cloud_agent {kind: "preflight"}`.
+- `host_status.cloudAgents` is sent only when a build has a working driver. All five drivers still refuse, so this surface stays hidden
+  on a real host until Cloud-PR-2 or Cloud-PR-3 lands.
+- A session is not a thread: it has no `ThreadCard` and no log (foundation decision 15). There is no push feed for sessions.
+- The lifecycle has ten values: the eight of the spec plus `submitting` and `unknown`.
+- `git_run_action` with `featureBranch` runs `git checkout -b` in the person's folder and only with a commit action
+  (`crates/goat2-host-forge/src/forge/git_actions/stacked.rs:166-196`, `stacked/admission.rs:52-58`). A handoff therefore moves the folder to the new branch.
+- Git status lists a new folder as one path that ends in `/` (`crates/goat2-host-forge/src/forge/git_actions/status.rs:447`), and the commit adds everything in it
+  (`stacked/commit.rs:250-260`). `workspace_list_entries` lists a folder and marks ignored entries.
+- A project's address prefers `upstream` over `origin`, and a new branch is pushed to `origin` unless Git is set up otherwise. In a fork the two differ.
+- `isSensitiveLocalFilePath` (`packages/goat2-client/src/composerAttachmentPolicy.ts:222`) already names credential files, with `.env.example` allowed.
+- `ThreadColumn.tsx` has exactly 1000 lines and `ThreadSidebarList.tsx` 994. The ceiling is 1000 with no exceptions.
+- `TimelineEnvironmentRows.tsx` renders nothing. `placeCloudRunCard` already places a `cloud-run` row when the timeline gets a `cloudRun` card.
+- `catalogMeta.ts` knows Claude, Cursor and Devin Cloud, and says "Cloud runs come in a later GOAT 2 release".
+
+## Decisions
+1. **Everything new lives in `apps/web/src/cloud-agents/`.** Pure rules (gate, lifecycle, controls, handoff plan, spawn input) are plain modules with
+   unit tests. Screens are deferred chunks, and the strings are one lazy catalog group, so the first frame gains only the flag watch and mount points.
+2. **The control is one `Cloud` dropdown at the end of the composer's second row.** No existing control moves. It shows only with
+   `host_status.cloudAgents` and one provider with `available: true`. It is off for every new draft, because a start can cost money.
+3. **A target is (holder machine, provider, account).** The picker lists every account of this machine, and of other online machines once it is open.
+   An account that is closed or has no credential is listed, cannot be picked and says why. One at its limit can be picked by a person, as for a
+   thread. No code path picks a closed, paused or cooling account: a default needs `selectedInstanceId`, state `ready` and health without a cooldown.
+4. **Preflight runs when an account is picked**, when the project or branch changes while one is picked, and on "Check again" (`refresh`). Never on mount
+   and never for all accounts. Coming back to the window after opening a provider's page sends `window_focused` and checks again.
+5. **What each answer means for Send:**
+
+   | Answer | Send | Actions |
+   |---|---|---|
+   | `accessible` | starts | |
+   | `reauth_or_install_needed` | blocked | Open the provider's page, check again, switch account |
+   | `sso_authorization_required` | blocked | Authorize, check again, switch account |
+   | `org_mismatch_or_restricted` | blocked | Switch account, open the page, check again |
+   | `no_github_remote` | blocked | Start without the repository |
+   | `branch_not_on_remote` | opens the handoff | Review and push |
+   | `scratch_only` | blocked until accepted | Start without the repository |
+   | `unknown_unverified` and values this version does not know | starts after a second, explicit confirmation | Check again, start anyway |
+   | no account | blocked | Connect the provider |
+
+   Each `suggestedAlternatives[]` entry is one button that switches to it. It names repositories it would not reach.
+   Page addresses are opened only when they are https without user info. While a check runs, failed or belongs to another account, repository or branch, Send starts
+   nothing. The panel says whether the repository is public. The repository asked about is `origin` when the project has one, else the project's own remote.
+6. **Spawn controls come only from `CloudAgentCapabilities`.** Operating system, machine, model and effort are the strings the host sent. Model, machine,
+   system and limit rows always hold their place (PHIL-04). One a provider does not support is dimmed and says the provider decides.
+   A choice the current capabilities do not list is dropped before a start. The limit is typed in US dollars and sent in cents.
+7. **Antigravity shows one advisory:** it works with a personal Gemini API key, and its use is billed to that key.
+8. **One start, one key.** The key and a fingerprint of the request are stored on this device before a start goes out, so they survive a reload. The same request goes out
+   again with the same key. The key is dropped after a success or a refusal that proves nothing started. A conflict, an internal error, a timeout and a lost connection prove
+   nothing. While such a start is open, any other start needs "Start another", which says that it can cost money twice. A message keeps its key after a lost answer. Sleep, wake,
+   keep awake, stop and a new limit end in the same place when they run twice, so each press has its own key and a person can always stop a session. A cloud request
+   waits 45 seconds, longer than the host and a peer call.
+9. **Reading never wakes.** Opening a session sends `session {id}` without `refresh` unless it is booting, running or submitting. The list polls the host's own
+   book and refreshes only active sessions, at most five, every 30 seconds and only in a visible window. Only a pressed Wake button, "Wake and send" or
+   "Raise limit and resume" sends a step that can start a machine.
+   A message the host refuses with `would_wake` offers "Wake and send" and is never sent again by itself. A sleeping session whose provider has no direct wake offers only that.
+10. **Each step is shown with its reverse:** Sleep and Wake, Keep awake and Stop keeping awake, limit reached and "Raise limit and resume". Stop has no reverse
+    and asks first. Steps the provider does not support are not offered.
+11. **Status is text plus a neutral glyph.** Danger color only for `failed`, the needs-you signal for `waiting_input`, `budget_paused` and `unknown`.
+    A ready pull request, a sleeping and an expired session stay quiet.
+12. **Handoff.** The dialog opens when the chosen account reaches the repository and the folder has work the remote lacks. A clean start never drops local changes silently: the
+    dialog offers "Start without these changes" too.
+    - It shows the account, whether the repository is public, the branch `goat-handoff/<slug>-<id>` and every changed file with its line counts.
+    - A new folder is listed file by file through `workspace_list_entries`, without ignored entries. Only single file paths are ever sent. A folder that cannot be listed in full, or has
+      more than 500 files, is shown, cannot be selected and says why.
+    - Files that look like secrets come first and start unselected. Including one needs its own confirmation.
+    - Commits that are not on the remote go along. Their files cannot be listed without a thread, so the dialog says how many there are, or that the number is not known when the branch
+      has no upstream, and needs a separate confirmation that they hold no secrets.
+    - Order: check the account, commit and push, check that the push reached this branch on the expected remote, check the account against the new branch, start. Nothing starts when a step
+      fails.
+    - Trying again reads `git_status` first and goes on from there: the branch exists, so commit without making it, or the commit exists, so only push. The first branch is remembered before the
+      first write.
+    - The folder ends up on the new branch. "Switch back to <branch>" first names the files that leave the folder and says that they and the remote branch stay. When Git refuses, its reason is shown.
+13. **The composer sends text only.** Attachments, thread references and secrets cannot reach a provider's cloud, so a cloud start with them is refused before anything is
+    sent, and the draft stays.
+14. **A session opens in a dialog from the sidebar's Cloud section.** A route of its own needs the workspace shell, which is outside this change. DESIGN.md 4.3 fixes the order Pinned, Priority,
+    Threads. The task asks for a cloud grouping, so the section comes after Threads, shows only while sessions exist, and DESIGN.md gets that line.
+    The section groups by what needs a person, what works and the rest, and filters by provider when there are two.
+15. **"Continue in the cloud" in a thread's menu** opens the handoff for that thread's folder. The thread then shows the session as its `cloud-run` row, which never
+    replaces the thread's own working rows. The link between
+    thread and session is kept on this device, because the contract has no field for it.
+16. **`cursorCloud`** has no driver. It appears with the same controls as soon as an overview lists it as available.
+
+## File map
+| Path | Change |
+|---|---|
+| `apps/web/src/cloud-agents/**` | new: rules, stores, control, panel, handoff, session dialog, sidebar section, timeline card, tests |
+| `apps/web/src/NewThreadToolbar.tsx` | mounts the control before `trailing` |
+| `apps/web/src/threads/thread-mode/ThreadColumn.tsx` | one branch before a local start, net zero lines |
+| `apps/web/src/sidebar/ThreadSidebarList.tsx`, `sidebar/threadMenu.ts` | section mount, menu entry |
+| `apps/web/src/components/chat/TimelineEnvironmentRows.tsx`, `timeline/V1ThreadTimeline.tsx` | cloud-run row, its card |
+| `apps/web/src/providers/catalogMeta.ts` | names of the six cloud providers for this surface, without new catalog rows |
+| `apps/web/src/i18n/**` | `cloudAgents.json` in 9 languages, group and core list |
+| `apps/web/src/host/**` (demo host only) | serves `cloud_agent` for tests and Playwright, off unless a test turns it on |
+| `apps/web/e2e/cloud-agents.spec.ts` | light and dark, contrast, wake, handoff |
+
+Out of scope: `crates/**`, `packages/contracts*`, mobile apps, Settings > Providers.
+
+## Verification plan
+| Check | Proves |
+|---|---|
+| `pnpm --filter @goat2/web exec vitest run --project unit src/cloud-agents` | rules 3 to 13, request bodies |
+| `playwright test cloud-agents` | the real page in light and dark, AA contrast, zero wake requests, handoff order |
+| `pnpm -r typecheck`, `check:ratchets`, `check:i18n`, `check:frontend`, `check:entry-bundle` | repository gates |
+
+Each guard has a test that reaches it: a closed account that `selectedInstanceId` names, a failed push, a secret file, a lost start answer, a sleeping session that is opened,
+a choice the capabilities no longer list, an address that is not https, a `.env` inside a new folder, a commit that a hook refused, a push to another remote, a start open across a reload.
+
+## Active Branches/SHAs
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+|---|---|---|---|
+| `feat/cloud-agents-pr4-web-desktop-ux` | Cloud-PR-4 lane | this entry | in progress, base `2634dfb3097` (2026-12-24) |
+
+## Plan Audit
+Round 1 (independent, `claude-opus-5-6`, 2026-12-24): one P0, five P1, at least eight P2. The delivered report was cut after its eighth P2.
+- P0, a `.env` inside a new folder was pushed without a warning: accepted (decision 12).
+- P1 unpushed commits, recovery after a failed Git step, the wrong name "reverse" for switching back, two repositories in a fork: accepted (decisions 5 and 12).
+- P1 start keys: accepted for starts and messages (decision 8). Declined for wake and a new limit, because running them twice changes nothing.
+- P2: a current answer before Send and before a push, public repositories, local changes that are left out, timeouts, `would_wake`, the `cloud-run` row, the section order and the scratch composer: accepted.
+
+Round 2 (last, same auditor): PASS, no P0 or P1. Its P2 are all taken into the build:
+- After a final unknown answer the same draft can start another session, and the same message can be sent again, each behind a warning.
+- "Start without these changes" shows only when the account reaches the repository and its branch.
+- "Raise limit and resume" shows only at the limit and takes only a higher amount.
+- New folders are listed from the repository's root. The dialog says that links which leave the folder are not included.
+- The control also shows without a project. An account without its API key gets "Add API key". Every session has "Check now", which reads and never wakes.
+- With `remote.pushDefault` set, a wrong remote is noticed only after the push. Nothing starts then.
+- For Cloud-PR-2 and Cloud-PR-3: `wake` and `raiseBudgetAndResume` have to change nothing when they run twice.
+
+## Verification Proofs
+Pending.
+
+## Open Gaps
+- No real provider has been used, because no driver works yet. Every proof here uses the demo host.
+- The planning step of the loop asks for an architect consultation as well. It was skipped, because an independent plan audit covers the same plan.

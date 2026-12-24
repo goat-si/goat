@@ -22,6 +22,7 @@ import ns_changes from "./fr/changes.json";
 import ns_chart from "./fr/chart.json";
 import ns_chat from "./fr/chat.json";
 import ns_childApprovals from "./fr/childApprovals.json";
+import ns_cloudAgents from "./fr/cloudAgents.json";
 import ns_codeCell from "./fr/codeCell.json";
 import ns_codexHooks from "./fr/codexHooks.json";
 import ns_composer from "./fr/composer.json";
@@ -185,6 +186,7 @@ const catalog = {
   ...ns_chart,
   ...ns_chat,
   ...ns_childApprovals,
+  ...ns_cloudAgents,
   ...ns_codeCell,
   ...ns_codexHooks,
   ...ns_composer,

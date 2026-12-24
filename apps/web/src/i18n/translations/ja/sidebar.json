@@ -11,6 +11,8 @@
   "sidebar.childMenu.deleteFailed": "スレッドを削除できませんでした: {reason}",
   "sidebar.childMenu.open": "開く",
   "sidebar.childMenu.stop": "停止",
+  "sidebar.cloud.busy": "スレッドの作業が終わるまでお待ちください。",
+  "sidebar.cloud.continue": "クラウドで続ける…",
   "sidebar.copied.branch": "ブランチをコピーしました",
   "sidebar.copied.other": "コピーしました",
   "sidebar.copied.path": "パスをコピーしました",

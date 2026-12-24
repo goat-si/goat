@@ -16,6 +16,7 @@ import { FakeHostState } from "./state.ts";
 import type { FakeMachineLedger } from "./usageScope.ts";
 import type { CommandValue, OrchestrationRequest, ThreadGroup } from "@goat2/contracts-rs";
 import { applyGroupChange, orderedGroups } from "./threadGroups.ts";
+import { FakeCloudAgents, withLocalWork } from "../fakeCloudAgents.ts";
 import { seedDemoCodexHooksEntries } from "./codexHooks.ts";
 import type { CodexHooksListEntry, CodexHooksStatus } from "@goat2/contracts-rs";
 
@@ -324,6 +325,13 @@ export abstract class FakeHostScenes extends FakeHostState {
     queueMicrotask(() => this.emitThreadGroups());
     return this.ok(change.value);
   }
+  /** Tests and the demo preset "cloud": cloud agents and the Git steps of a handoff (host_status.cloudAgents). */
+  cloudAgents: FakeCloudAgents | null = null;
+  serveCloudAgents(scene: FakeCloudAgents = withLocalWork(new FakeCloudAgents())): FakeCloudAgents {
+    this.cloudAgents = scene;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+    return scene;
+  }
   /** Serve subscribe_fleet_usage (host_status.fleetUsage) with these machines, as goat2-host does (P3-2 scene). */
   serveFleetUsage(machines: FleetMachineUsage[]) {
     this.fleetUsageMachines = machines;
@@ -536,6 +544,7 @@ export abstract class FakeHostScenes extends FakeHostState {
       ...(this.fleetProviders !== null ? { remoteSettings: true, remoteProviderFlows: true, remoteProviderSetup: true } : {}),
       ...(this.artifacts !== null ? { artifacts: true, remoteArtifacts: true } : {}),
       ...(this.fleetUsageMachines !== null ? { fleetUsage: true } : {}),
+      ...(this.cloudAgents !== null ? { cloudAgents: true } : {}),
       ...(this.threadGroups !== null ? { threadGroups: true } : {}),
       ...(this.remoteUsageLedgers !== null ? { remoteUsageLedger: true } : {}),
       multiFolderThreads: true,

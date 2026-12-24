@@ -7,6 +7,7 @@ import { AnchoredToastProvider, ToastProvider, toastManager } from "./components
 import { registerSettingsScopeToast } from "./settings/settingsScopeToast.ts";
 import { V1Boundary } from "./V1Boundary";
 import { ConfirmDialogHost } from "./ConfirmDialogHost";
+import { CloudDialogHost } from "./cloud-agents/CloudSlots.tsx";
 import { deferredDialog } from "./deferredDialog.ts";
 import { closeHistorySearch, useHistorySearchTarget, type HistoryTarget } from "./historySearch/historySearch.ts";
 import { RenameThreadDialogHost } from "./RenameThreadDialog";
@@ -79,6 +80,7 @@ export function V1AppRootOverlay({ children }: { readonly children?: ReactNode }
           <AnchoredToastProvider>
             <ConfirmDialogHost />
             <RenameThreadDialogHost />
+            <CloudDialogHost />
             <LazyHistorySearchDialogHost />
             <ThemeCssRejectionNotice />
           </AnchoredToastProvider>
