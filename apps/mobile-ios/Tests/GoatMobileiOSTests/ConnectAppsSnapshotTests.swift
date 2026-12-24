@@ -75,6 +75,7 @@ final class ConnectAppsSnapshotTests: XCTestCase {
         cancelled.signIn.notice = .init(kind: .cancelled, connectorID: "supabase", name: "Supabase")
         let connecting = await model(mixed)
         connecting.signIn.activity["supabase"] = .connecting
+        let older = await model(F.olderComputer())
         let empty = await model(.detailed(connectors: [], bots: [], grants: [], approvals: [], builtIns: [], catalog: .empty))
         let offline = await model(mixed, connected: false)
         let unpaired = SettingsBotConnectorsModel(load: { .noComputer }, canOpen: { _ in true }, onOpen: { _ in })
@@ -90,6 +91,8 @@ final class ConnectAppsSnapshotTests: XCTestCase {
         }
         return [
             Shot(name: "apps-catalog", view: list(catalog)), Shot(name: "apps-catalog-long", view: list(catalog), height: 1700),
+            Shot(name: "apps-older-computer", view: list(older), height: 1500),
+            Shot(name: "connectors-older-computer", view: AnyView(NavigationStack { SettingsBotConnectorsPage(model: older) }), height: 1200),
             Shot(name: "apps-states", view: list(states)), Shot(name: "apps-connected", view: list(states, installed: true)),
             Shot(name: "apps-search", view: list(states, query: "구")), Shot(name: "apps-no-result", view: list(states, query: "zzz")),
             Shot(name: "apps-cancelled", view: list(cancelled)), Shot(name: "apps-connecting", view: list(connecting)),
