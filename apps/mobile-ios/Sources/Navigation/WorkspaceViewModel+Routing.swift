@@ -79,6 +79,16 @@ extension WorkspaceViewModel {
     }
 
     public func openThread(id: String, machineID: String? = nil) {
+        if machineID?.isEmpty != false {
+            // `resolvedThreadRoute` guesses a computer. A bot's conversation is looked up by the ID alone first.
+            let unplaced = GoatThreadRef(environmentId: "", threadId: id)
+            switch botThreadResolution(of: unplaced) {
+            case .bot, .ambiguous:
+                navigator.openThreadPreservingBotOrigin(.thread(.existing(unplaced)))
+                return
+            case .thread, .unknown: break
+            }
+        }
         // On iPhone inside `.goatBot`, push `.thread(...)` above `.goatBot` so `< Back` and swipe-back
         // return directly to the originating Bot Chat; elsewhere (and iPad split columns) use `selectDetail`.
         let route = resolvedThreadRoute(id: id, machineID: machineID)

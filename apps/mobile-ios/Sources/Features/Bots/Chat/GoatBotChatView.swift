@@ -60,6 +60,7 @@ public struct GoatBotChatView: View {
             await viewModel.followParity()
         }
         .modifier(GoatBotDraftReplyPresentation(viewModel: viewModel))
+        .modifier(GoatBotRequestedChatModifier(viewModel: viewModel, isOnScreen: isViewAppeared))
         .onAppear {
             guard !staticLayout else { return }
             isViewAppeared = true

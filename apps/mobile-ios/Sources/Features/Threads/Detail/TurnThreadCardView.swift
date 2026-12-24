@@ -5,11 +5,12 @@ import SwiftUI
 public struct TurnThreadCardBots {
     /// The bot of a card's thread, from the roster.
     public var resolve: ((ThreadFeedTurnThreadCard) -> CrossThreadBot?)?
-    public var open: ((CrossThreadBot) -> Void)?
+    /// The bot and the ID of its chat the card is about.
+    public var open: ((CrossThreadBot, String) -> Void)?
     public var loadAvatar: BotAvatarImageLoader?
 
     public init(
-        resolve: ((ThreadFeedTurnThreadCard) -> CrossThreadBot?)? = nil, open: ((CrossThreadBot) -> Void)? = nil,
+        resolve: ((ThreadFeedTurnThreadCard) -> CrossThreadBot?)? = nil, open: ((CrossThreadBot, String) -> Void)? = nil,
         loadAvatar: BotAvatarImageLoader? = nil
     ) {
         self.resolve = resolve
@@ -195,7 +196,7 @@ public struct TurnThreadCardView: View {
             if let onOpenThread {
                 Button {
                     switch TurnThreadCardDestination(card: resolved, listed: bots.open == nil ? nil : listed, context: context) {
-                    case .bot(let bot): bots.open?(bot)
+                    case .bot(let bot): bots.open?(bot, resolved.threadID)
                     case .thread(let id): onOpenThread(id)
                     }
                 } label: {
