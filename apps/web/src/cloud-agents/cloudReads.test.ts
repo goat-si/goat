@@ -1,7 +1,8 @@
 import { expect, test, vi } from "vitest";
 import { peekCloudRead, watchCloudRead } from "./cloudReads.ts";
 
-const settled = () => new Promise<void>((resolve) => { setTimeout(resolve, 0); });
+/** The store settles in microtasks, so a few turns of their queue are enough. */
+const settled = async () => { for (let turn = 0; turn < 5; turn += 1) await Promise.resolve(); };
 
 test("one read serves every watcher of a key, also across a watcher that leaves and comes back at once", async () => {
   const owner = {};
