@@ -78,6 +78,11 @@ impl McpOAuthBroker {
         );
         self.clear_challenge(storage_key);
         self.drop_server_grants(&rec.server);
+        // A confirmed disconnect has its own record while it removes the server.
+        if !self.disconnect_unfinished(&rec.server) {
+            self.note_unpurged(&rec.server)
+                .map_err(|_| McpOAuthErrorCode::Store)?;
+        }
         let pending = self.enqueue_pending_revocation(&rec)?;
         self.store
             .remove(storage_key)

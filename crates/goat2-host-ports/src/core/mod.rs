@@ -7,6 +7,8 @@ pub mod attachment_uploads;
 pub mod bot_reset_fence;
 /// Pure in-thread conversation rewind & turn branching (`< 1/2 >`) logic.
 pub mod branch;
+/// Live cards forwarder from the store to `cards_tx` in cardSeq order (moved from goat2-host-core, host free).
+pub mod card_forward;
 pub mod chat_approval;
 /// The host command lock (moved from goat2-host-core, a pure type).
 pub mod command_lock;
@@ -77,6 +79,8 @@ pub mod usage_limit;
 pub mod workspace_files;
 /// The refusal of a worktree launch from a folder that cannot hold a worktree (#4106, #5893).
 pub mod worktree_folder;
+/// Pure contract-row assembly for `list_worktrees` (moved from goat2-host-core, host free).
+pub mod worktree_inventory;
 
 /// Returns `true` when `id` names an option that controls Plan interaction mode.
 pub fn is_plan_mode_option_id(id: &str) -> bool {

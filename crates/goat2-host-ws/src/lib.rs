@@ -15,6 +15,9 @@ pub mod channel_oauth_http;
 pub mod chrome_bridge_http;
 pub mod connectors_http;
 pub mod fleet_routing_http;
+pub mod google_disconnect_http;
+#[cfg(test)]
+mod google_disconnect_http_tests;
 pub mod http_wire;
 pub mod mcp_oauth_http;
 pub(crate) mod mcp_oauth_loopback;
@@ -91,6 +94,11 @@ pub fn auth_routing_router(
     .merge(chrome_bridge_http::router(
         host.0.clone(),
         auth.0.clone(),
+        auth.1.clone(),
+        auth.2.clone(),
+    ))
+    .merge(google_disconnect_http::router(
+        host.0.clone(),
         auth.1.clone(),
         auth.2.clone(),
     ))

@@ -152,6 +152,7 @@ mod events;
 mod factory;
 mod fork;
 mod prewarm;
+mod remove;
 mod session;
 mod skill_scope;
 mod start;

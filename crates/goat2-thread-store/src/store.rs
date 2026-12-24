@@ -28,6 +28,7 @@ mod card_counts;
 mod cold;
 mod compact;
 mod compact_queue;
+mod connector_purge;
 mod create;
 mod file_identity;
 mod gate_delete;
@@ -46,6 +47,7 @@ mod write;
 
 pub use card_counts::CardStatusCounts;
 pub use cold::{ColdPolicy, ColdReport};
+pub use connector_purge::ConnectorPurgeReport;
 pub use file_identity::*;
 use types::injected;
 pub use types::*;

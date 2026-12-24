@@ -16,8 +16,8 @@ mod io;
 pub(crate) mod pack;
 #[cfg(test)]
 use io::read_bounded;
-pub(crate) use io::read_loose;
 pub use io::{read_blob, read_blob_bounded, write_blob};
+pub(crate) use io::{read_loose, valid_blob_name as is_blob_name};
 #[cfg(test)]
 mod bounded_tests;
 #[cfg(test)]
@@ -49,6 +49,8 @@ fn encoded_len<T: serde::Serialize>(value: &T) -> Result<usize> {
 /// uses never meet: tool items have no main-text field, and a `FileChange` with a kept `patch`
 /// blob cannot also move `diff_str` into the same one blob.
 pub fn prepare_item(item: &mut ItemCompleted) -> Result<Option<String>> {
+    // The last barrier before the disk: a raw Google Workspace output is never stored.
+    strip_google_tool_data(&mut item.item);
     item.item.redact_screen_tool();
     redact_item_metadata(&mut item.item);
     let tool_output = match &mut item.item.body {
@@ -560,6 +562,7 @@ fn escaped_width(text: &str) -> usize {
 pub fn seal_tool_outputs(events: &mut [LogEvent]) {
     for event in events {
         if let LogEvent::ItemCompleted(done) = event {
+            strip_google_tool_data(&mut done.item);
             done.item.redact_screen_tool();
             redact_item_metadata(&mut done.item);
             seal_tool_output(&mut done.item.body);

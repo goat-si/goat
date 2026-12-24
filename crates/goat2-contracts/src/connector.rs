@@ -648,7 +648,28 @@ pub struct ConnectorsSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub default_write_tier: Option<ToolApprovalTier>,
+    /// Google Workspace connectors whose sign-in Google refused to renew. That answer does not say
+    /// whether the person revoked access, so nothing was deleted. Ask: sign in again, or disconnect
+    /// and delete the data.
+    #[serde(default)]
+    pub needs_reauth_or_disconnect_purge: Vec<String>,
+    /// Whether the client that asked may offer new Google Workspace connections: this host removes the
+    /// data at a disconnect, it enforces the person's choice about AI transfer, and the client said that
+    /// it shows the disconnect preview ([GOOGLE_DISCONNECT_PREVIEW_CAPABILITY]). False or absent means
+    /// that new connections stay closed.
+    #[serde(default)]
+    pub google_disconnect_purge_supported: bool,
+    /// Connectors whose data stayed after an ordinary sign-out or removal. Never say that it was
+    /// deleted: offer the disconnect preview, which works without the connector.
+    #[serde(default)]
+    pub google_data_pending_purge: Vec<crate::GoogleDataPendingPurge>,
 }
+
+/// Query key of `GET /api/connectors/snapshot` with what the client can show, separated by commas.
+pub const CONNECTORS_CLIENT_CAPABILITIES_PARAM: &str = "clientCapabilities";
+/// The client shows the disconnect preview and what could not be removed, and asks before it sends
+/// `confirmPurge: true`.
+pub const GOOGLE_DISCONNECT_PREVIEW_CAPABILITY: &str = "googleDisconnectPreview";
 
 /// Request body for `POST /api/connectors/approvals/approve`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]

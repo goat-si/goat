@@ -71,6 +71,7 @@ impl Actor {
                 || self.resend_blocked()
                 || self.batch_from(&self.pending()).is_empty()))
             || self.is_fenced()
+            || self.host.purge_fences(&self.id)
         {
             // A queued start's pick that cannot start now (its input left the queue while it
             // waited, the fence, a resend hold) does not happen: the thread is stopped again.
