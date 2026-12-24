@@ -221,7 +221,7 @@ export function ComputerUseRunCard(props: ComputerUseRunCardProps) {
 
   return (
     <div
-      className="ms-7 mt-1 mb-1.5 flex min-w-0 flex-col gap-2 rounded-(--radius-card) border border-border/70 bg-card/50 px-3 py-2 text-foreground"
+      className="ms-7 mt-1 mb-1.5 flex min-w-0 flex-col gap-2 rounded-lg border border-border/70 bg-card/50 px-3 py-2 text-foreground"
       data-computer-use-run={props.run.tool}
       onClick={(event) => event.stopPropagation()}
     >

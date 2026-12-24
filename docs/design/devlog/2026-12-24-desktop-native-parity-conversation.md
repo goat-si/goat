@@ -8,7 +8,7 @@ Lane C of [2026-12-24-desktop-native-parity.md](./2026-12-24-desktop-native-pari
 - **Appearance corner setting.** Sharp and soft now set `--radius-composer` and `--radius-bubble`. Soft was 20px, which is the new default, so it is 24px now and still rounder than the default. Sharp stays 6px.
 - **New chat strip.** It reaches 8px behind the card, so the rounder corner shows no gap beside it. The padding gives the 8px back and the row does not move.
 - **Request drawer.** Inside a composer the card draws the edge and the drawer keeps one hairline above the input. Before, two edges ran side by side. The approval keeps its sign and label in the warning color, without the orange fill.
-- **Cards.** Plan, handoff, secret and tool cards use `--radius-card`. One filled button per card, the others use the quiet fill of `dock/requestCardStyles.ts`. A handoff that cannot be taken over fills its complete button. Options use `--radius-control` and `--surface-row-selected`.
+- **Cards.** Plan, handoff, secret and MCP app cards use `--radius-card`. One filled button per card, the others use the quiet fill of `dock/requestCardStyles.ts`. A handoff that cannot be taken over fills its complete button. Options use `--radius-control` and `--surface-row-selected`.
 - **Bubble.** `--radius-bubble`, in threads and bot chat. Bot chat CSS finds the bubble by `data-user-message-bubble` instead of a corner class.
 
 ## Decisions
@@ -20,7 +20,6 @@ Lane C of [2026-12-24-desktop-native-parity.md](./2026-12-24-desktop-native-pari
 ## Left for others
 
 - The corner setting does not scale `--radius-control`, `--radius-row`, `--radius-menu` and `--radius-card` yet (lane A).
-- The dots of "Approval waiting" and "Waiting for you" are still blue. The canon says amber for what needs the person.
 
 ## Proof
 
@@ -33,3 +32,12 @@ On e5898589bd, a Mac Studio, 2026-12-24.
 - Looked at in light and dark at 1440x900 and 1024x768, 2x: one line, many lines, attachments, approval, question, several requests, secret, handoff, Computer Use, code cell, sign-in, queue, new chat, bot chat, side chat, and the sharp, soft, docked and minimal styles.
 - NOT RUN: the other Playwright specs, the packaged desktop app, Windows and Linux, the five other palettes.
 - NOT RUN: captures of the handoff, secret and tool cards outside the composer (tests only).
+
+## Second round, on 649fb5b07d
+
+- The work log stays as it was, so `ToolCallCard.tsx` is back at 10px and `ComputerUseRunCard.tsx` at `rounded-lg`.
+- In the open list of several requests, every request has 10px above and below. Bodies that bring their own space are not padded twice.
+- The dots of "Approval waiting" and "Waiting for you" are amber since lane A. The dot on the model icon is a different signal and is unchanged. It says that the provider needs setup, blue for sign in or install and red for repair (`providers/modelPickerStatus.tsx`).
+- Open: a single approval still starts right under the line below "Not now". While a question is active, the other requests in the open list sit 4px from the side edge.
+
+Proof on this state: type check, ratchets, i18n and discipline pass. 1025 of 1025 unit tests in the touched folders pass. In 77 browser test files, two tests of `AgentTimelineSection.browser.test.tsx` fail, and they fail on 649fb5b07d too. They expect the old blue dot. `composerUploads`, `pastedTextSend` and `BackgroundWorkDetails` each failed in some of the parallel runs and pass alone. `composerUploads` also fails now and then on 649fb5b07d. NOT RUN: Playwright specs, the packaged desktop app.
