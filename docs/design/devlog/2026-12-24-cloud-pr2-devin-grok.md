@@ -149,9 +149,15 @@ the start belongs under the session's turn (decision 8). P2 open: see Open Gaps.
 Round 1 (independent, `claude-opus-5-6`, 2026-12-24, at `5124cd2b953`): NEAR-PASS, no P0, one P1, seven P2. All eight accepted. The P1 was a stop of a Devin session that was
 not sent while the list still showed the state before a wake.
 
+Round 2 (last, at `7dcdc98fa1`): PASS, no P0 or P1. All eight findings of round 1 are closed. Four P2 are open and listed below.
+
 ## Open Gaps
 
 - Whether a stop or sleep that reaches a sleeping Devin session has any effect on its machine was not checked, because that needs a paid session.
+- A Devin stop that had to wait for another step can end as unknown although it worked, because too little of the request is left to see the session at rest for 4 seconds.
+- A message to a working Devin session whose write fails is answered as not confirmed yet. It should be an unknown outcome.
+- Two calls of 5 seconds without an answer end the attempt to set a Devin limit, and the session is stopped, although the 15 seconds may not be used up.
+- That `installed_command` returns the variables a distribution adds, and no other variable of the host, has no positive test.
 - Devin has no known call to keep a session awake, and shows no machine size or GPU option on the tested account. Grok's API has no sleep, wake, cost limit or load.
 - A Grok steer that was accepted while a run worked starts the next run when that run ends first. The API has no way to prevent it.
 - A Grok account whose browser sign-in ended is refused for a start although its key may work (`check_signed_in`, `goat2-host-engines`).
@@ -165,4 +171,10 @@ not sent while the list still showed the state before a wake.
 
 ## Verification Proofs
 
-Pending.
+- Each fix and guard was taken out once and its test failed: 12 before review round 1 (policy, id before the message, limit after the request ended, stop after a failed
+  limit, message after a stop, kinds of Devin errors, wake state, Grok wake and start, lost Grok start, repeated Grok stop, stream boundary, limit unit) and 8 after it (stop with
+  a lagging list, row after an unknown wake, second connection, repositories in the last answer, bounded write, error text, unsupported sleep, terminal variables).
+- The results of the full check on the final commit are in the description of the pull request.
+- NOT RUN: a start, message, sleep, stop or limit on a real Devin session, because it costs money on the tested account.
+- NOT RUN: any call to the Grok API with a valid key, because the account has none.
+- NOT RUN: the drivers on Windows and Linux.
