@@ -26,7 +26,7 @@ nothing is sent.
   matter.
 - A content search (`in: content`) looks at the latest version only. Every word must be the start of a word in the
   text, so 배포 finds 배포했습니다 but 했습 does not. Results keep the page's sort order; there is no ranking. `indexing: true`
-  means older artifacts are still being indexed and may be missing.
+  means older artifacts are still being indexed and may be missing. Of more than 16 words, only the 16 longest count.
 - A cursor carries a hash of its filters and sort. With others it is refused as `invalid_request`.
 - `revision` changes with every change to the store. Compare it for equality only.
 - Each facet list leaves its own filter out, so its counts say what another choice would show.
@@ -52,14 +52,20 @@ A host keeps 100,000 artifacts and 10 GiB of compressed text. A person can set 1
 (`artifactStorageLimitGiB`). A lower limit refuses new text and deletes nothing. The warning starts at 80%.
 
 The index covers the first 256 KiB of readable text; scripts, styles and markup are left out. Deleted and replaced
-words stay in SQLite's index segments until the sweep merges them.
+words stay in SQLite's index segments until the sweep merges them. A text deleted while a merge runs may wait for the
+next sweep.
+
+The limit counts compressed text only. The index comes on top of it: about twice the compressed size for ordinary
+Markdown, and up to about 1 MiB for one artifact. Below 512 MiB of free disk space new artifacts are refused and the
+backfill waits.
 
 ## Sweep
 
 Open handles only what writers that died left behind. Everything that needs the whole store runs afterwards in small
 steps with pauses, and again once a day: reference counts, files no row names, storage files of deleted artifacts, the
 totals, purposes by the current rules, missing index documents, and the merge that drops deleted words. A step that
-fails is skipped until the next sweep. Changes the sweep makes move `revision` but publish no `artifact_updated`.
+fails is skipped until the next sweep, and an artifact whose text cannot be read for the moment is neither filed nor
+indexed until then. Changes the sweep makes move `revision` but publish no `artifact_updated`.
 
 ## Agent tools
 

@@ -791,7 +791,7 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 71] = [
     SettingSchemaSpec {
         key: "artifactStorageLimitGiB",
         value_type: "number",
-        description: "How much this machine's artifacts may use, in GiB (1 to 1024, default 10).",
+        description: "How much compressed text this machine's artifacts may use, in GiB (1 to 1024, default 10). The search index comes on top.",
         writable_by: "person_only",
         readable_by_agent: false,
         allowed_values: None,

@@ -119,7 +119,7 @@ impl ArtifactStore {
     }
 
     /// Runs the purpose rules on one artifact whose `purpose_rule` was just cleared. Best effort: a
-    /// row it cannot settle (its text is damaged, or a writer changed it meanwhile) keeps no rule
+    /// row it cannot settle (its text cannot be read now, or a writer changed it meanwhile) keeps no rule
     /// id, and the sweep comes back to it.
     pub(super) fn apply_rules(&self, artifact_id: &ArtifactId) {
         for _ in 0..2 {
@@ -127,19 +127,26 @@ impl ArtifactStore {
                 .reader()
                 .and_then(|conn| load_rule_input(&conn, artifact_id));
             let Ok(Some(input)) = input else { return };
-            let interactive = self.is_interactive(&input);
+            let Ok(interactive) = self.is_interactive(&input) else {
+                return;
+            };
             if store_rule(&self.writer(), &input, interactive).unwrap_or(false) {
                 return;
             }
         }
     }
 
-    /// Reads the text only when the rules need it; a damaged one counts as a plain page.
-    pub(super) fn is_interactive(&self, input: &RuleInput) -> bool {
-        rules::needs_text(&input.title_key, &input.kind)
-            && self
-                .read(&input.artifact_id, Some(input.version))
-                .is_ok_and(|content| rules::is_interactive(&input.kind, &content.text))
+    /// Reads the text only when the rules need it. A damaged one counts as a plain page; one that
+    /// cannot be read now is an error, so the artifact is not filed without it.
+    pub(super) fn is_interactive(&self, input: &RuleInput) -> Result<bool, ArtifactStoreError> {
+        if !rules::needs_text(&input.title_key, &input.kind) {
+            return Ok(false);
+        }
+        match self.read(&input.artifact_id, Some(input.version)) {
+            Ok(content) => Ok(rules::is_interactive(&input.kind, &content.text)),
+            Err(e) if e.code == Code::Corrupt => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 
     /// Runs one single-row update; a missing artifact is `not_found` through [Self::detail].

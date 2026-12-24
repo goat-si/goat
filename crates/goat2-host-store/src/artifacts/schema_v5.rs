@@ -52,7 +52,8 @@ CREATE TABLE store_totals (
     revision INTEGER NOT NULL,
     -- Artifacts in the content index; fewer than `artifacts` while the backfill runs.
     search_docs INTEGER NOT NULL,
-    -- Deleted words still sit in the content index until its segments merge.
+    -- Documents deleted or replaced since the content index was last merged; their words still
+    -- sit in its segments.
     search_dirty INTEGER NOT NULL
 ) STRICT;
 INSERT INTO store_totals SELECT 1,
@@ -104,10 +105,10 @@ CREATE TRIGGER totals_doc_insert AFTER INSERT ON artifact_search_docs BEGIN
     UPDATE store_totals SET search_docs = search_docs + 1, revision = revision + 1;
 END;
 CREATE TRIGGER totals_doc_update AFTER UPDATE ON artifact_search_docs BEGIN
-    UPDATE store_totals SET search_dirty = 1, revision = revision + 1;
+    UPDATE store_totals SET search_dirty = search_dirty + 1, revision = revision + 1;
 END;
 CREATE TRIGGER totals_doc_delete AFTER DELETE ON artifact_search_docs BEGIN
-    UPDATE store_totals SET search_docs = search_docs - 1, search_dirty = 1;
+    UPDATE store_totals SET search_docs = search_docs - 1, search_dirty = search_dirty + 1;
 END;
 CREATE TRIGGER library_artifact_delete AFTER DELETE ON artifacts BEGIN
     UPDATE store_totals SET artifacts = artifacts - 1, revision = revision + 1;

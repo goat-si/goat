@@ -301,7 +301,12 @@ impl ArtifactStore {
             &version.content_sha256,
             version.stored_bytes,
         )
-        .map_err(|_| err(Code::Corrupt, "artifact blob is missing or damaged"))
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData => {
+                err(Code::Corrupt, "artifact blob is missing or damaged")
+            }
+            _ => err(Code::IoError, "artifact blob could not be read"),
+        })
     }
 
     /// Logical quota usage.
