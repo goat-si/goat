@@ -192,7 +192,7 @@ html.dark {
 .ms-tile {
   background: var(--media-tile-bg);
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   cursor: zoom-in;
   display: block;
   overflow: hidden;
@@ -366,7 +366,7 @@ html.dark {
 .ms-tile-pending {
   background: var(--surface-code-well);
   border: 1px solid var(--border-subtle);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   overflow: hidden;
   position: relative;
   width: 100%;
@@ -384,7 +384,7 @@ html.dark {
 
 .ms-tile-skeleton {
   background: var(--surface-code-well);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   overflow: hidden;
   position: relative;
   width: 100%;
@@ -460,7 +460,7 @@ html.dark {
   align-items: center;
   background: var(--surface-code-well);
   border: 1px solid var(--border-subtle);
-  border-radius: 14px;
+  border-radius: var(--radius-card);
   color: var(--fg-muted);
   display: flex;
   height: 52px;
@@ -554,7 +554,7 @@ html.dark {
 .ms-capsule {
   background: var(--surface-well);
   border: 1px solid var(--border-bevel-inner, var(--border-bevel-outer));
-  border-radius: 14px;
+  border-radius: var(--radius-card);
   box-shadow:
     inset 0 1px 0 var(--bevel-highlight),
     var(--goat2-composer-shadow);
@@ -620,7 +620,7 @@ html.dark .ms-capsule {
   align-items: center;
   background: transparent;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-mark);
   color: var(--fg-muted);
   cursor: pointer;
   display: inline-flex;
@@ -685,7 +685,7 @@ html.dark .ms-capsule {
   align-items: center;
   background: var(--fg-primary);
   border: 1px solid var(--fg-primary);
-  border-radius: 9px;
+  border-radius: var(--radius-control);
   box-shadow: inset 0 1px 0 var(--bevel-highlight);
   color: var(--fg-on-primary, var(--surface-well));
   cursor: pointer;
@@ -735,7 +735,7 @@ html.dark .ms-capsule {
 .ms-ref {
   animation: ms-chip-pop 140ms var(--goat-motion-ease-expo-out, cubic-bezier(0.16, 1, 0.3, 1)) backwards;
   border: 1px solid var(--border-subtle);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   height: 40px;
   overflow: hidden;
   position: relative;
@@ -778,7 +778,7 @@ html.dark .ms-capsule {
   align-items: center;
   background: transparent;
   border: 1px dashed var(--border-strong);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   color: var(--fg-muted);
   cursor: pointer;
   display: flex;
@@ -808,7 +808,7 @@ html.dark .ms-capsule {
   animation: ms-menu-enter 140ms var(--goat-motion-ease-expo-out, cubic-bezier(0.16, 1, 0.3, 1)) backwards;
   background: var(--goat2-overlay-surface, var(--surface-popover));
   border: 1px solid var(--goat2-overlay-border, var(--border-subtle));
-  border-radius: var(--goat2-overlay-radius-popup, 12px);
+  border-radius: var(--goat2-overlay-radius-popup, var(--radius-menu));
   bottom: calc(100% + 8px);
   box-shadow: var(--goat2-overlay-shadow);
   max-height: 320px;
@@ -857,7 +857,7 @@ html.dark .ms-capsule {
   align-items: center;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   color: var(--fg-secondary);
   cursor: pointer;
   display: flex;
@@ -916,7 +916,7 @@ html.dark .ms-capsule {
   align-items: center;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   color: var(--fg-muted);
   cursor: pointer;
   display: flex;
@@ -1018,7 +1018,7 @@ html.dark .ms-capsule {
 
 .ms-lb-media {
   animation: ms-backdrop-enter 150ms var(--goat-motion-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) backwards;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   cursor: zoom-in;
   display: block;
   max-height: 100%;
@@ -1179,7 +1179,7 @@ html.wco .ms-lb-side {
   align-items: center;
   background: transparent;
   border: 1px solid var(--ms-ins-border, var(--border-subtle));
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   color: var(--ms-ins-fg, var(--fg-primary));
   cursor: pointer;
   display: inline-flex;
@@ -1319,7 +1319,7 @@ html.wco .ms-lb-side {
 .ms-panel-skeleton-media {
   aspect-ratio: 4 / 3;
   background: var(--surface-code-well);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   overflow: hidden;
   position: relative;
   width: 100%;
@@ -1327,7 +1327,7 @@ html.wco .ms-lb-side {
 
 .ms-panel-skeleton-line {
   background: var(--surface-code-well);
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   height: 12px;
   width: 100%;
 }
@@ -1533,7 +1533,7 @@ html.wco .ms-lb-side {
 .ms-prov-card {
   background: var(--surface-well);
   border: 1px solid var(--border-subtle);
-  border-radius: 10px;
+  border-radius: var(--radius-card);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1633,7 +1633,7 @@ html.wco .ms-lb-side {
 .ms-key-input {
   background: var(--surface-code-well);
   border: 1px solid var(--border-subtle);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   color: var(--fg-primary);
   flex: 1 1 0%;
   font: inherit;

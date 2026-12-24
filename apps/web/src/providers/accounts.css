@@ -16,7 +16,7 @@
 
 [data-account-card] {
   border: 1px solid var(--border-subtle);
-  border-radius: 10px;
+  border-radius: var(--radius-card);
   color: var(--fg-primary);
   display: flex;
   flex-direction: column;
@@ -64,7 +64,7 @@
   appearance: none;
   background-color: transparent;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   color: inherit;
   cursor: pointer;
   font: inherit;
@@ -150,7 +150,7 @@
   appearance: none;
   background-color: transparent;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   color: var(--fg-primary);
   cursor: pointer;
   font: inherit;
@@ -178,7 +178,7 @@
 [data-account-rename] input {
   background-color: transparent;
   border: 1px solid var(--border-strong);
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   box-sizing: border-box;
   color: var(--fg-primary);
   flex: 1 1 auto;
@@ -216,7 +216,7 @@
 [data-account-policy-row] select {
   background-color: transparent;
   border: 1px solid var(--border-strong);
-  border-radius: 7px;
+  border-radius: var(--radius-control);
   color: var(--fg-primary);
   flex-shrink: 0;
   font: inherit;
@@ -303,7 +303,7 @@
 
 [data-account-menu] {
   background-color: var(--surface-popover);
-  border-radius: 12px;
+  border-radius: var(--radius-menu);
   box-shadow: var(--cc-float-shadow);
   box-sizing: border-box;
   display: flex;
@@ -321,13 +321,13 @@
 
 [data-account-menu-row] {
   align-items: center;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   display: flex;
 }
 
 [data-account-menu-row] [data-choice-row] {
   align-items: center;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   flex: 1 1 0%;
   font-size: 13px;
   gap: 7px;
@@ -376,7 +376,7 @@
 [data-rate-limit-recovery] {
   background-color: var(--surface-code-well);
   border: 1px solid var(--border-subtle);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   color: var(--fg-primary);
   display: flex;
   flex-direction: column;
@@ -409,7 +409,7 @@
   appearance: none;
   background-color: var(--surface-popover);
   border: 1px solid var(--border-subtle);
-  border-radius: 7px;
+  border-radius: var(--radius-control);
   color: var(--fg-primary);
   cursor: pointer;
   font: inherit;

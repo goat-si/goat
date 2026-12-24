@@ -79,7 +79,8 @@ it("keeps the original dark ladder at zero and separates shell, sidebar, chat an
     expect(rowActive, "row-active > row-selected at " + level).toBeGreaterThan(rowSelected);
     expect(color("--sidebar-row-hover", boundary)).toEqual(color("--surface-row-hover"));
     expect(color("--sidebar-row-selected", boundary)).toEqual(color("--surface-row-selected"));
-    expect(color("--sidebar-row-active", boundary)).toEqual(color("--surface-row-active"));
+    // One selected row in every list (DESIGN.md 2.3): the open row and the selected row share a fill.
+    expect(color("--sidebar-row-active", boundary)).toEqual(color("--surface-row-selected"));
     expect(color("--goat2-sidebar")).toEqual(steps[1]);
     expect(color("--muted-foreground", boundary)).toEqual(color("--fg-muted"));
     for (const token of ["--fg-primary", "--fg-muted", "--goat2-muted", "--goat2-input-border", "--border-strong"]) {
