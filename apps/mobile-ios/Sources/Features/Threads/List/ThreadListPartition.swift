@@ -49,9 +49,9 @@ public enum ThreadListPartition {
     enum Section { case snoozed, priority(Int), settled, pinned, active, working }
 
     struct FoldResult {
-        let roots: [ThreadSummary]
+        var roots: [ThreadSummary]
         let childrenByParentID: [String: [ThreadSummary]]
-        let parentByChildID: [String: String]
+        var parentByChildID: [String: String]
         let liftByID: [String: LaunchLift]
         let stateByID: [String: LaunchChildState]
         let unseenChildIDs: Set<String>
@@ -153,11 +153,9 @@ public enum ThreadListPartition {
             hasScopeFilter: input.machineID != nil || input.projectName != nil,
             hiddenSubagentOwners: hiddenSubagentOwners
         )
-        let fold = foldChildren(
-            listed: listed,
-            state: state,
-            lifecycle: lifecycle,
-            hiddenSubagentOwners: hiddenSubagentOwners
+        let fold = withoutJobThreads(
+            foldChildren(listed: listed, state: state, lifecycle: lifecycle, hiddenSubagentOwners: hiddenSubagentOwners),
+            rows: input.jobRows, lifecycle: lifecycle
         )
         let roots = fold.roots.filter { root in
             if !launchedJoins.isEmpty && launchedJoins.contains(root.id) {

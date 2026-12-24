@@ -33,6 +33,20 @@ final class LaunchedListTests: XCTestCase {
         XCTAssertEqual(LaunchedText.summary(LaunchedGroupCounts(total: 4), isJob: true, ko), "스레드 4개 · 작업")
     }
 
+    func testALineBreaksBetweenItsCounts() {
+        XCTAssertEqual(LineThatOpens.withWholeCounts("8 threads · 1 needs you"), "8\u{00A0}threads · 1\u{00A0}needs\u{00A0}you")
+    }
+
+    func testTheLabelOfAPullRequestSaysItsStateAndTitle() {
+        func label(_ state: String, isDraft: Bool = false, _ locale: Locale) -> String {
+            LaunchedText.pullRequest(FfiJobPullRequest(number: 1482, url: "", state: state, title: "Spring release", isDraft: isDraft), locale)
+        }
+        XCTAssertEqual(label("open", en), "Pull request #1482, Open, Spring release")
+        XCTAssertEqual(label("MERGED", en), "Pull request #1482, Merged, Spring release")
+        XCTAssertEqual(label("open", isDraft: true, en), "Pull request #1482, Draft, Spring release")
+        XCTAssertEqual(label("closed", ko), "풀 리퀘스트 #1482, 닫힘, Spring release")
+    }
+
     func testTheThreadsOfACoordinatorAreOneLineAndNotRows() {
         let lead = coordinator("lead", LaunchedGroupCounts(total: 1_475, running: 13, unread: 42))
         let layout = ThreadListPartition.build(ThreadListPartitionInput(threads: [lead, F.thread("plain")]))

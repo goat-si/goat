@@ -13,6 +13,7 @@ struct JobSheetView<Row: View, Request: View>: View {
     @ViewBuilder let request: (InboxDecisionItem) -> Request
     let onOpenPullRequest: (FfiJobPullRequest) -> Void
     let onOpenArtifact: (FfiJobArtifact) -> Void
+    let onMarkAllRead: () -> Void
     let onClose: () -> Void
 
     private var language: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
@@ -21,7 +22,7 @@ struct JobSheetView<Row: View, Request: View>: View {
         VStack(spacing: 0) {
             ThreadOrganizeSheetHeader(
                 title: model.job.title, subtitle: subtitle, subtitleLineLimit: 2,
-                closeLabel: GoatL10n.string(.actionClose, locale: language), onClose: onClose
+                closeLabel: GoatL10n.string(.actionClose, locale: language), onClose: onClose, action: markAllRead
             )
             List {
                 if !model.pullRequests.isEmpty || !model.artifacts.isEmpty {
@@ -58,6 +59,11 @@ struct JobSheetView<Row: View, Request: View>: View {
         .background(palette.sheet.color.ignoresSafeArea())
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
+    }
+
+    private var markAllRead: ThreadOrganizeSheetHeader.Action? {
+        guard model.counts.unread > 0 else { return nil }
+        return .init(label: LaunchedText.markAllRead(language), systemImage: "envelope.open", isEnabled: model.canMarkAllRead, run: onMarkAllRead)
     }
 
     /// A job that changes often must not show a spinner each time.
@@ -98,7 +104,7 @@ struct JobSheetView<Row: View, Request: View>: View {
     }
 }
 
-/// Pull requests and artifacts, in one line that scrolls.
+/// Pull requests and artifacts. A chip that does not fit goes to the next line.
 private struct JobChips: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
@@ -109,23 +115,26 @@ private struct JobChips: View {
 
     var body: some View {
         let language = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
-        ScrollView(.horizontal) {
-            HStack(spacing: 8) {
-                ForEach(pullRequests, id: \.url) { pull in
-                    let number = "#\(pull.number)"
-                    chip(number, symbol: pull.state.lowercased() == "merged" ? "arrow.triangle.merge" : "arrow.triangle.pull",
-                         label: LaunchedText.text("Pull request \(number), \(pull.title)", "풀 리퀘스트 \(number), \(pull.title)", language)) {
-                        onOpenPullRequest(pull)
-                    }
-                }
-                ForEach(artifacts, id: \.artifactId) { artifact in
-                    chip(artifact.title, symbol: "doc.text",
-                         label: LaunchedText.text("Artifact, \(artifact.title)", "아티팩트, \(artifact.title)", language)) { onOpenArtifact(artifact) }
-                }
+        // The touch targets of two lines meet, so the lines need no gap of their own.
+        SettingsWrapFlowLayout(spacing: 8, lineSpacing: 0) {
+            ForEach(pullRequests, id: \.url) { pull in
+                chip("#\(pull.number)", symbol: Self.symbol(of: pull), label: LaunchedText.pullRequest(pull, language)) { onOpenPullRequest(pull) }
             }
-            .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
+            ForEach(artifacts, id: \.artifactId) { artifact in
+                chip(artifact.title, symbol: "doc.text",
+                     label: LaunchedText.text("Artifact, \(artifact.title)", "아티팩트, \(artifact.title)", language)) { onOpenArtifact(artifact) }
+            }
         }
-        .scrollIndicators(.hidden)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
+    }
+
+    private static func symbol(of pull: FfiJobPullRequest) -> String {
+        switch pull.state.lowercased() {
+        case "merged": "arrow.triangle.merge"
+        case "closed": "nosign"
+        default: pull.isDraft ? "pencil" : "arrow.triangle.pull"
+        }
     }
 
     private func chip(_ title: String, symbol: String, label: String, onOpen: @escaping () -> Void) -> some View {
@@ -143,6 +152,8 @@ private struct JobChips: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
             .background(RNWorkspaceSurfaces.rnSecondaryPill(for: palette), in: Capsule())
+            // Keeps the lines apart when large text makes a chip taller than the touch target.
+            .padding(.vertical, 3)
             .frame(minHeight: GoatTokens.Layout.minTouchTarget)
             .contentShape(Rectangle())
         }

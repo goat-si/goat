@@ -286,7 +286,7 @@ public struct ThreadsTabView: View {
                    threads: isTabActive ? workspace.threads : resolvedThreads,
                    knownBotSessionThreadIDs: botSessionIDs
                ),
-               hasPending: !allPending.isEmpty || !viewModel.shownJobs.isEmpty,
+               hasPending: !allPending.isEmpty || !viewModel.shownJobs.isEmpty || !viewModel.shownPastJobs.isEmpty,
                pendingError: workspace.pendingNewTaskDrafts?.pendingCreationsError
            ) {
                 let displayItems = ThreadsListDisplayItems.build(
@@ -324,9 +324,7 @@ public struct ThreadsTabView: View {
                         .listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(RNWorkspaceSurfaces.listCanvas(for: palette).color)
                     ForEach(displayItems) { item in
                         displayItemView(item, dividedRows: dividedRows, resolvedThreads: resolvedThreads, resolvedMachines: resolvedMachines)
-                            .listRowInsets(EdgeInsets())
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(RNWorkspaceSurfaces.listCanvas(for: palette).color)
+                            .listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(RNWorkspaceSurfaces.listCanvas(for: palette).color)
                     }
                     if displayItems.isEmpty, let empty = listEmpty(resolvedMachines: resolvedMachines, projectOptions: projectOptions) {
                         ThreadsMessageView(
@@ -343,9 +341,11 @@ public struct ThreadsTabView: View {
                     if let paging = viewModel.paging(layout: layout) {
                         ThreadListPagingRow(paging: paging, onMore: { viewModel.showMore() },
                                             onLess: { viewModel.showLess() })
-                            .listRowInsets(EdgeInsets())
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(RNWorkspaceSurfaces.listCanvas(for: palette).color)
+                            .listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(RNWorkspaceSurfaces.listCanvas(for: palette).color)
+                    }
+                    if !viewModel.shownPastJobs.isEmpty {
+                        PastJobsLine(hosts: viewModel.shownPastJobs) { viewModel.openPastJobsSheet(client: workspace.client) }
+                            .listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(RNWorkspaceSurfaces.listCanvas(for: palette).color)
                     }
                 }
                 .threadsScrollOffset(scrollOffset)

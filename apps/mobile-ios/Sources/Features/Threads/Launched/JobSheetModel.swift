@@ -21,11 +21,15 @@ final class JobSheetModel: Identifiable {
     private(set) var hasMore = false
     private(set) var isLoading = false
     private(set) var loadFailed = false
+    private(set) var isMarkingRead = false
 
     @ObservationIgnored private let client: (any LaunchedGroupsClient)?
     @ObservationIgnored private let handle: JobSheetHandle
     /// The load that failed was for the next page, so Retry asks for that page.
     @ObservationIgnored private var failedPage = false
+    /// What was read here. The core keeps the cards as the host sent them, so older pages still say unread.
+    @ObservationIgnored private var readSequences: [String: UInt64] = [:]
+    @ObservationIgnored private var readUpdatedAt: String?
 
     nonisolated let id: String
     var counts: LaunchedGroupCounts { LaunchedGroupCounts(job.counts) }
@@ -40,7 +44,10 @@ final class JobSheetModel: Identifiable {
     }
 
     /// The row of the job changed. Its counts are newer than those of the last answer.
-    func take(_ item: ExternalJobItem) { if item.job != job, !(item.job.updatedAt < job.updatedAt) { job = item.job } }
+    func take(_ item: ExternalJobItem) {
+        let next = asRead(item.job)
+        if next != job, !(next.updatedAt < job.updatedAt) { job = next }
+    }
 
     func refresh() async {
         repeat {
@@ -61,6 +68,36 @@ final class JobSheetModel: Identifiable {
     }
 
     func retry() async { if failedPage { await loadMore() } else { await refresh() } }
+
+    // MARK: - Reading
+
+    var canMarkAllRead: Bool { counts.unread > 0 && !isMarkingRead }
+
+    /// Reads every thread of the job with one call, also those the sheet has not loaded.
+    func markAllRead() async throws {
+        guard canMarkAllRead else { return }
+        guard let client else { throw GoatCoreError.environmentOffline(environmentID: environmentID) }
+        // Noted before the call goes out: what arrives from here on stays unread.
+        let seen = needsYou + running + completed, updatedAt = job.updatedAt
+        isMarkingRead = true
+        defer { isMarkingRead = false }
+        try await client.markExternalJobRead(environmentID: environmentID, jobID: jobID, seen: seen.filter(\.isUnread).compactMap(\.read))
+        for thread in seen { readSequences[thread.id] = thread.sequence }
+        readUpdatedAt = updatedAt
+        job = asRead(job)
+        publish()
+        await refresh()
+    }
+
+    /// A job with newer activity than at the tap keeps its number.
+    private func asRead(_ job: FfiExternalJob) -> FfiExternalJob {
+        guard let readUpdatedAt, !(readUpdatedAt < job.updatedAt) else { return job }
+        var copy = job
+        copy.counts.unread = 0
+        return copy
+    }
+
+    // MARK: - State
 
     func close() {
         handle.dismiss()
@@ -84,11 +121,15 @@ final class JobSheetModel: Identifiable {
 
     private func publish() {
         let view = handle.view()
-        func threads(_ cards: [String]) -> [LaunchedThread] { client?.launchedThreads(cards: cards, environmentID: environmentID) ?? [] }
+        func threads(_ cards: [String]) -> [LaunchedThread] {
+            (client?.launchedThreads(cards: cards, environmentID: environmentID) ?? []).map { thread in
+                readSequences[thread.id].map { thread.sequence <= $0 } == true ? thread.asRead : thread
+            }
+        }
         func set<Value: Equatable>(_ path: ReferenceWritableKeyPath<JobSheetModel, Value>, _ value: Value) {
             if self[keyPath: path] != value { self[keyPath: path] = value }
         }
-        if let job = view.job { set(\.job, job) }
+        if let job = view.job { set(\.job, asRead(job)) }
         set(\.needsYou, threads(view.needsYou))
         set(\.running, threads(view.running))
         set(\.completed, threads(view.completed))

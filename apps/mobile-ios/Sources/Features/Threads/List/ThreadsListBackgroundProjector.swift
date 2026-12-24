@@ -20,6 +20,7 @@ struct ThreadsBackgroundProjectionKey: Equatable, Sendable {
     let hidesGoatBotThreads: Bool
     let pageLimit: Int
     let launchPages: [String: ThreadLaunchPageTarget]
+    let jobRows: JobThreadRows
     let explicitLauncherRollups: [String: ThreadLauncherCountRollup]
     let projectRepositoryCatalog: ThreadProjectRepositoryCatalog
     let clockTick: UInt64
@@ -139,6 +140,7 @@ final class ThreadsListBackgroundProjector: @unchecked Sendable {
                     input.knownBotSessionThreadIDs = botSessionIDs
                     input.pageLimit = request.pageLimit
                     input.launchPages = request.launchPages
+                    input.jobRows = request.key.jobRows
                     input.launcherRollups = mergedRollups
                     input.projectRepositoryCatalog = request.projectRepositoryCatalog
                     input.now = request.now
@@ -422,6 +424,7 @@ extension ThreadsViewModel {
             hidesGoatBotThreads: !appPreferences.document.resolvedShowGoatBotThreads,
             pageLimit: pageLimit,
             launchPages: launchPages,
+            jobRows: jobRows(selectedThreadID: selectedThreadID),
             explicitLauncherRollups: explicitLauncherRollups,
             projectRepositoryCatalog: projectRepositoryCatalog,
             clockTick: clockTick,

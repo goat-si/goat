@@ -400,7 +400,7 @@ extension ThreadsViewModel {
                         parentThreadID: fresher.parentThreadID,
                         launchOrigin: fresher.launchOrigin,
                         organizedParent: fresher.organizedParent,
-                        childCounts: fresher.childCounts
+                        childCounts: fresher.childCounts, externalJob: fresher.externalJob
                     )
                 }
                 return fresher
@@ -590,7 +590,7 @@ extension ThreadsViewModel {
             parentThreadID: thread.parentThreadID,
             launchOrigin: thread.launchOrigin,
             organizedParent: thread.organizedParent,
-            childCounts: thread.childCounts
+            childCounts: thread.childCounts, externalJob: thread.externalJob
         )
     }
 

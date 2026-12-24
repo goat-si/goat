@@ -125,6 +125,8 @@ public struct ThreadListPartitionInput: Sendable {
     public var launcherRollups: [String: ThreadLauncherCountRollup] = [:]
     /// Cross-machine canonical `repositoryIdentity` catalog for unified project grouping (PR #6936).
     public var projectRepositoryCatalog: ThreadProjectRepositoryCatalog = .empty
+    /// Which threads stand behind an external job.
+    var jobRows = JobThreadRows()
     public var now: Date = Date()
 
     public init(threads: [ThreadSummary]) {

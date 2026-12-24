@@ -42,6 +42,24 @@ func externalJobDetailParamsJson(jobId: String, completedCursor: String?) -> Str
     return LiveGoatCoreClientProjections.encodeJSON(params)
 }
 
+struct FfiJobListPage: Sendable, Equatable, Hashable {
+    var jobs: [FfiExternalJob]
+    var total: UInt64
+    var nextCursor: String?
+}
+
+func pastJobsParamsJson(cursor: String?) -> String {
+    var params: [String: Any] = ["state": "past", "limit": 25]
+    if let cursor { params["cursor"] = cursor }
+    return LiveGoatCoreClientProjections.encodeJSON(params)
+}
+
+func parseJobListJson(listJson: String) -> FfiJobListPage? {
+    struct Page: Decodable { var jobs: [JobWire], total: UInt64, nextCursor: String? }
+    guard let page = try? JSONDecoder().decode(Page.self, from: Data(listJson.utf8)) else { return nil }
+    return FfiJobListPage(jobs: page.jobs.map(\.job), total: page.total, nextCursor: page.nextCursor)
+}
+
 private struct JobWire: Decodable {
     struct Client: Decodable { var label, kind: String }
 
@@ -50,7 +68,7 @@ private struct JobWire: Decodable {
     var repo, branch: String?
     var updatedAt: String
     var totalThreads, runningThreads, needsYouThreads, failedThreads, unreadThreads: UInt64
-    var unavailableThreads: UInt64?
+    @MayBeMissing var unavailableThreads: UInt64
 
     var job: FfiExternalJob {
         FfiExternalJob(
@@ -58,7 +76,7 @@ private struct JobWire: Decodable {
             updatedAt: updatedAt,
             status: needsYouThreads > 0 ? .needsYou : runningThreads > 0 ? .running : failedThreads > 0 ? .failed : .done,
             counts: FfiGroupCounts(total: totalThreads, running: runningThreads, needsYou: needsYouThreads, unread: unreadThreads),
-            failed: failedThreads, unavailable: unavailableThreads ?? 0
+            failed: failedThreads, unavailable: unavailableThreads
         )
     }
 }
@@ -72,7 +90,7 @@ struct ExternalJobsStandInState {
 final class ExternalJobsHandle: CoreStandInState<ExternalJobsStandInState>, @unchecked Sendable {
     private struct Frame: Decodable {
         var active: [JobWire]
-        var activeTotal, pastTotal: UInt64
+        var activeTotal, pastTotal, archivedTotal: UInt64
         var changedJobIds: [String]
     }
 
@@ -176,27 +194,48 @@ final class JobSheetHandle: CoreStandInState<JobSheetStandInState>, @unchecked S
         }
     }
 
+    /// What the core reads of an answer, besides the cards. It refuses the whole answer when one of these is missing.
+    private struct Detail: Decodable {
+        struct Entry: Decodable {
+            struct Chip: Decodable {
+                var number: UInt32
+                var url, state, title: String
+                @MayBeMissing var isDraft: Bool
+            }
+            var threadId: String
+            var pullRequest: Chip
+        }
+        struct Artifact: Decodable { var artifactId, title, kind: String }
+
+        var job: JobWire
+        @MayBeMissing var activeTruncated: Bool
+        var completedNextCursor: String?
+        var pullRequests: [Entry]
+        var artifacts: [Artifact]
+    }
+
     func finishLoadJson(token: UInt64, detailJson: String) -> Bool {
-        guard let detail = LiveGoatCoreClientProjections.parseJSONObject(detailJson), let rawJob = detail["job"],
-              let data = try? JSONSerialization.data(withJSONObject: rawJob), let job = try? JSONDecoder().decode(JobWire.self, from: data),
-              let active = detail["activeThreads"] as? [[String: Any]], let done = detail["completedThreads"] as? [[String: Any]],
-              let pulls = detail["pullRequests"] as? [[String: Any]], let artifacts = detail["artifacts"] as? [[String: Any]] else {
+        guard let cards = LiveGoatCoreClientProjections.parseJSONObject(detailJson), let active = cards["activeThreads"] as? [[String: Any]],
+              let done = cards["completedThreads"] as? [[String: Any]],
+              let detail = try? JSONDecoder().decode(Detail.self, from: Data(detailJson.utf8)) else {
             _ = failLoad(token: token)
             return false
         }
         return with { state in
             guard let load = state.inFlight, load.token == token else { return false }
             state.inFlight = nil
-            state.job = job.job
-            let page = done.map(JobThreadStandIn.init), next = detail["completedNextCursor"] as? String
+            state.job = detail.job.job
+            let page = done.map(JobThreadStandIn.init), next = detail.completedNextCursor
             if load.isWhole {
                 state.active = active.map(JobThreadStandIn.init)
-                state.activeTruncated = detail["activeTruncated"] as? Bool == true
-                state.pullRequests = pulls.compactMap(Self.pullRequest)
-                state.artifacts = artifacts.compactMap(Self.artifact)
+                state.activeTruncated = detail.activeTruncated
+                state.pullRequests = detail.pullRequests.map(\.pullRequest).map {
+                    FfiJobPullRequest(number: $0.number, url: $0.url, state: $0.state, title: $0.title, isDraft: $0.isDraft)
+                }
+                state.artifacts = detail.artifacts.map { FfiJobArtifact(artifactId: $0.artifactId, title: $0.title, kind: $0.kind) }
                 Self.join(page, next: next, to: &state)
             } else {
-                state.completed += page.filter { new in !state.completed.contains { $0.isSameThread(new) } }
+                for new in page where !state.completed.contains(where: { $0.isSameThread(new) }) { state.completed.append(new) }
                 state.cursor = next
             }
             let held = state.active
@@ -230,17 +269,6 @@ final class JobSheetHandle: CoreStandInState<JobSheetStandInState>, @unchecked S
         let kept = older.filter { held in !page.contains { $0.isSameThread(held) } }
         if kept.isEmpty { state.cursor = next }
         state.completed = page + kept
-    }
-
-    private static func pullRequest(_ entry: [String: Any]) -> FfiJobPullRequest? {
-        guard let chip = entry["pullRequest"] as? [String: Any], let number = chip["number"] as? Int, let url = chip["url"] as? String,
-              let state = chip["state"] as? String, let title = chip["title"] as? String else { return nil }
-        return FfiJobPullRequest(number: UInt32(number), url: url, state: state, title: title, isDraft: chip["isDraft"] as? Bool == true)
-    }
-
-    private static func artifact(_ entry: [String: Any]) -> FfiJobArtifact? {
-        guard let id = entry["artifactId"] as? String, let title = entry["title"] as? String, let kind = entry["kind"] as? String else { return nil }
-        return FfiJobArtifact(artifactId: id, title: title, kind: kind)
     }
 }
 #endif

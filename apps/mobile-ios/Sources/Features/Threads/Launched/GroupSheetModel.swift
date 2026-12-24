@@ -139,12 +139,9 @@ final class GroupSheetModel: Identifiable {
 
     /// These were read. One with newer activity than at the tap stays unread.
     func noteRead(_ read: [LaunchedThread]) {
-        for var thread in read where held[Self.key(thread)]?.sequence == thread.sequence {
-            thread.thread = thread.thread.copying(unreadCount: 0)
-            thread.lifecycle.isWoke = false
-            thread.lifecycle.isMarkedUnread = false
-            handle.upsert(threads: [thread.core])
-            keep(thread)
+        for thread in read where held[Self.key(thread)]?.sequence == thread.sequence {
+            handle.upsert(threads: [thread.asRead.core])
+            keep(thread.asRead)
         }
         publish()
     }

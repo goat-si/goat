@@ -138,11 +138,25 @@ extension LiveGoatCoreClient: LaunchedGroupsClient {
         lock.withLock { machineOrder }.flatMap { frames.groupsAndJobs.activeJobs(environmentID: $0) }
     }
 
+    func pastExternalJobs() -> [PastJobsCount] {
+        lock.withLock { machineOrder }.compactMap { frames.groupsAndJobs.pastJobs(environmentID: $0) }
+    }
+
+    func externalJobPlaces() -> ExternalJobPlaces { frames.groupsAndJobs.jobPlaces() }
+
+    func loadPastExternalJobs(environmentID: String, paramsJSON: String) async throws -> String {
+        try await jobAnswer("externalJobList", to: "external_job_list", environmentID: environmentID, paramsJSON: paramsJSON)
+    }
+
     func loadExternalJob(environmentID: String, paramsJSON: String) async throws -> String {
+        try await jobAnswer("externalJobDetail", to: "external_job_detail", environmentID: environmentID, paramsJSON: paramsJSON)
+    }
+
+    private func jobAnswer(_ name: String, to method: String, environmentID: String, paramsJSON: String) async throws -> String {
         let answer = try await performCanonicalRPC(
-            environmentID: environmentID, method: "external_job_detail", paramsJSON: paramsJSON, clientRequestID: UUID().uuidString
+            environmentID: environmentID, method: method, paramsJSON: paramsJSON, clientRequestID: UUID().uuidString
         )
-        guard let detail = LiveGoatCoreClientProjections.parseJSONObject(answer)?["externalJobDetail"] as? [String: Any] else {
+        guard let detail = LiveGoatCoreClientProjections.parseJSONObject(answer)?[name] as? [String: Any] else {
             throw GoatCoreError.rpcFailure(message: "The computer's answer could not be read.")
         }
         return LiveGoatCoreClientProjections.encodeJSON(detail)

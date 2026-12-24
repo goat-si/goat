@@ -33,6 +33,12 @@ enum LaunchedText {
         }
     }
 
+    /// The last line of the list.
+    static func pastJobs(_ count: Int, _ locale: Locale) -> String {
+        let value = count.formatted(.number.locale(locale))
+        return count == 1 ? text("1 past job", "지난 작업 1개", locale) : text("\(value) past jobs", "지난 작업 \(value)개", locale)
+    }
+
     static func filter(_ filter: FfiGroupFilter, _ locale: Locale) -> String {
         switch filter {
         case .running: text("Running", "실행 중", locale)
@@ -58,12 +64,25 @@ enum LaunchedText {
         }
     }
 
+    /// The chip shows the number and an icon. This says the rest.
+    static func pullRequest(_ pull: FfiJobPullRequest, _ locale: Locale) -> String {
+        let state = switch pull.state.lowercased() {
+        case "merged": text("Merged", "병합됨", locale)
+        case "closed": text("Closed", "닫힘", locale)
+        default: pull.isDraft ? text("Draft", "초안", locale) : text("Open", "열림", locale)
+        }
+        return text("Pull request #\(String(pull.number)), \(state), \(pull.title)", "풀 리퀘스트 #\(pull.number), \(state), \(pull.title)", locale)
+    }
+
     static func needsYou(_ locale: Locale) -> String { text("Needs you", "확인 필요", locale) }
     static func completed(_ locale: Locale) -> String { text("Completed", "완료됨", locale) }
     static func markAllRead(_ locale: Locale) -> String { text("Mark all as read", "모두 읽음으로 표시", locale) }
     static func loading(_ locale: Locale) -> String { text("Loading", "불러오는 중", locale) }
     static func retry(_ locale: Locale) -> String { text("Load failed · Retry", "불러오지 못함 · 다시 시도", locale) }
     static func opensThreads(_ locale: Locale) -> String { text("Opens these threads", "이 스레드들을 엽니다", locale) }
+    static func pastJobsTitle(_ locale: Locale) -> String { text("Past jobs", "지난 작업", locale) }
+    static func noPastJobs(_ locale: Locale) -> String { text("No past jobs.", "지난 작업이 없습니다.", locale) }
+    static func opensPastJobs(_ locale: Locale) -> String { text("Opens the past jobs", "지난 작업을 엽니다", locale) }
     static func opensJob(_ locale: Locale) -> String { text("Opens the job", "작업을 엽니다", locale) }
     static func moreActive(_ locale: Locale) -> String {
         text("Some running threads are not listed here.", "일부 실행 중인 스레드는 여기에 표시되지 않습니다.", locale)

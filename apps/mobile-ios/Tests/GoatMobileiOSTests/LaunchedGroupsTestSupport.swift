@@ -62,6 +62,19 @@ struct LaunchedHost {
         return card
     }
 
+    /// A job as the host sends it. Four threads.
+    static func job(_ id: String, running: Int = 1, needsYou: Int = 0, unread: Int = 0) -> [String: Any] {
+        ["jobId": id, "jobKey": id, "grouping": "session", "title": "Job \(id)", "active": running + needsYou > 0,
+         "createdAt": "2026-12-24T07:00:00Z", "originClient": ["key": "k", "label": "Client A", "kind": "other", "transport": "mcp"],
+         "updatedAt": "2026-12-24T08:00:00Z", "totalThreads": 4, "runningThreads": running, "needsYouThreads": needsYou, "doneThreads": 2,
+         "failedThreads": 0, "unreadThreads": unread, "prCount": 0, "artifactCount": 0]
+    }
+
+    static func jobsFrame(_ active: [[String: Any]], past: Int = 0, changed: [String] = []) -> [String: Any] {
+        ["type": "external_jobs", "subId": "j", "active": active, "activeTotal": active.count, "pastTotal": past, "archivedTotal": 0,
+         "changedJobIds": changed]
+    }
+
     static func rollups(_ owner: String, total: Int, running: Int = 0, unread: Int = 0, latestSeq: Int = 40) -> [String: Any] {
         ["type": "group_rollups", "subId": "cards", "epoch": "e1", "seq": 1, "reset": true, "groupCount": 1,
          "totals": ["total": total, "running": running, "needsYou": 0, "failedUnread": 0, "unread": unread],
@@ -106,6 +119,11 @@ final class ScriptedGroupsClient: LaunchedGroupsClient, @unchecked Sendable {
     private var asked: [(source: LaunchedGroupSource, cursor: String?)] = []
     private var details: [Result<String, any Error>] = []
     private var detailParams: [String] = []
+    private var lists: [Result<String, any Error>] = []
+    private var listed: [(environmentID: String, cursor: String?)] = []
+    private var reads: [String] = []
+    var readFailure: (any Error)?
+    var jobs: [ExternalJobItem] = [], past: [PastJobsCount] = [], places = ExternalJobPlaces()
     var sources: [LaunchedGroupSource] = [ScriptedGroupsClient.source("g")]
 
     static func source(_ key: String, total: Int? = nil) -> LaunchedGroupSource {
@@ -128,7 +146,23 @@ final class ScriptedGroupsClient: LaunchedGroupsClient, @unchecked Sendable {
         }
     }
     func cardSequences(threadIDs: [String]) -> [String: UInt64] { [:] }
-    func activeExternalJobs() -> [ExternalJobItem] { [] }
+    func activeExternalJobs() -> [ExternalJobItem] { jobs }
+    func pastExternalJobs() -> [PastJobsCount] { past }
+    func externalJobPlaces() -> ExternalJobPlaces { places }
+    var listRequests: [(environmentID: String, cursor: String?)] { lock.withLock { listed } }
+    var jobReads: [String] { lock.withLock { reads } }
+    func queueList(_ list: String) { lock.withLock { lists.append(.success(list)) } }
+    func queueListFailure() { lock.withLock { lists.append(.failure(GoatCoreError.rpcFailure(message: "no answer"))) } }
+    func loadPastExternalJobs(environmentID: String, paramsJSON: String) async throws -> String {
+        try lock.withLock {
+            listed.append((environmentID, LiveGoatCoreClientProjections.parseJSONObject(paramsJSON)?["cursor"] as? String))
+            return try lists.removeFirst().get()
+        }
+    }
+    func markExternalJobRead(environmentID: String, jobID: String, seen: [ThreadReadTarget]) async throws {
+        lock.withLock { reads.append(jobID) }
+        if let readFailure { throw readFailure }
+    }
     func loadExternalJob(environmentID: String, paramsJSON: String) async throws -> String {
         try lock.withLock {
             detailParams.append(paramsJSON)
@@ -136,7 +170,9 @@ final class ScriptedGroupsClient: LaunchedGroupsClient, @unchecked Sendable {
         }
     }
     func launchedThreads(cards: [String], environmentID: String) -> [LaunchedThread] {
-        cards.compactMap(LiveGoatCoreClientProjections.parseJSONObject).compactMap { $0["id"] as? String }.map { Self.thread($0) }
+        cards.compactMap(LiveGoatCoreClientProjections.parseJSONObject).compactMap { card in
+            (card["id"] as? String).map { Self.thread($0, unread: card["unread"] as? Bool == true) }
+        }
     }
 
     static func thread(_ id: String, _ status: ThreadListStatus = .ready, unread: Bool = false, seq: UInt64 = 5, at seconds: Double = 0) -> LaunchedThread {

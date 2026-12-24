@@ -38,6 +38,14 @@ extension LiveGoatCoreClient: ThreadReadNotingClient {
         }
     }
 
+    func markExternalJobRead(environmentID: String, jobID: String, seen: [ThreadReadTarget]) async throws {
+        let params = LiveGoatCoreClientProjections.encodeJSON(["jobId": jobID])
+        try await sendRead(environmentID: environmentID, method: "external_job_mark_read", paramsJSON: params, key: "job::\(environmentID)::\(jobID)")
+        frames.threadList.facts.manualUnread.clear(seen.map(\.scopedID))
+        for target in seen { noteAcceptedRead(target, visitedAt: nil) }
+        notifyWorkspaceChanged()
+    }
+
     /// The threads the list folds under this one.
     func launchedChildren(of scopedID: String) -> [ThreadSummary] {
         let index = ThreadsViewModel.LiveThreadsLookupIndex(threads: frames.liveThreads())

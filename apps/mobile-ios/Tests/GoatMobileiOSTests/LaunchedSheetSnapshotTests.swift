@@ -6,8 +6,8 @@ import XCTest
 import UIKit
 #endif
 
-/// Opt-in PNGs (`TEST_RUNNER_GOAT_SNAPSHOT_DIR=<dir>` on an iOS Simulator run) of the thread list with a coordinator line and a
-/// job row, the thread sheet and the job sheet. The data comes through the live client from a scripted host.
+/// Opt-in PNGs (`TEST_RUNNER_GOAT_SNAPSHOT_DIR=<dir>` on an iOS Simulator run) of the thread list with a coordinator line, a
+/// job row and the past jobs, the thread sheet, the job sheet and the sheet of the past jobs. The data comes through the live client from a scripted host.
 @MainActor
 final class LaunchedSheetSnapshotTests: XCTestCase {
     private typealias Host = LaunchedHost
@@ -38,6 +38,21 @@ final class LaunchedSheetSnapshotTests: XCTestCase {
          "prCount": 2, "artifactCount": 1]
     }
 
+    /// The four jobs that ended.
+    private func pastJobs() -> String {
+        let ended: [(String, Int, Int, Int)] = [
+            ("Clean up the old product photos", 8, 0, 2), ("Compare shipping prices", 5, 0, 0), ("Move the newsletter to the new design", 21, 1, 0),
+            ("Check every link in the help pages", 112, 0, 0),
+        ]
+        let jobs = ended.enumerated().map { index, item in
+            job.merging([
+                "jobId": "past-\(index)", "title": item.0, "active": false, "updatedAt": iso(Double(600 + index * 900)), "totalThreads": item.1,
+                "runningThreads": 0, "needsYouThreads": 0, "failedThreads": item.2, "unreadThreads": item.3,
+            ]) { $1 }
+        }
+        return LiveGoatCoreClientProjections.encodeJSON(["externalJobList": ["jobs": jobs, "total": 4]])
+    }
+
     private func jobDetail() -> String {
         let active = [
             card("j-ask", "Publish the release branch", asks: true, minutesAgo: 2), card("j-run1", "Run the checkout tests", running: true, minutesAgo: 1),
@@ -45,7 +60,7 @@ final class LaunchedSheetSnapshotTests: XCTestCase {
         ]
         let detail: [String: Any] = [
             "job": job, "activeThreads": active, "activeTruncated": false,
-            "completedThreads": Self.work.enumerated().map { card("j-done\($0)", $1, minutesAgo: Double(20 + $0 * 9)) }, "completedNextCursor": "p2",
+            "completedThreads": Self.work.prefix(3).enumerated().map { card("j-done\($0)", $1, minutesAgo: Double(20 + $0 * 9)) }, "completedNextCursor": NSNull(),
             "pullRequests": [
                 ["threadId": "j-run1", "pullRequest": ["number": 482, "url": "https://example.com/pull/482", "state": "open", "title": "Spring release"]],
                 ["threadId": "j-run2", "pullRequest": ["number": 479, "url": "https://example.com/pull/479", "state": "merged", "title": "New size chart"]],
@@ -83,16 +98,18 @@ final class LaunchedSheetSnapshotTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { GoatL10n.setActiveLocale(Locale(identifier: "en")) }
         let host = try await Host.connect(capabilities: Host.newHost)
-        let detail = jobDetail()
-        host.fake.rpcStructuredResponder = { method, _ in (true, method == "external_job_detail" ? detail : "{}", nil, nil) }
+        let detail = jobDetail(), past = pastJobs()
+        host.fake.rpcStructuredResponder = { method, _ in (true, method == "external_job_detail" ? detail : method == "external_job_list" ? past : "{}", nil, nil) }
         await host.emit(["type": "projects", "projects": [["id": "p1", "title": "storefront"]]])
         await host.emit(["type": "cards_changed", "cards": [
-            card("lead", "Rebuild the storefront", running: true, minutesAgo: 1), card("docs", "Help pages for returns", unread: true, minutesAgo: 34),
+            card("lead", "Rebuild the storefront", running: true, minutesAgo: 1), card("docs", "Help pages for returns", minutesAgo: 34),
             card("idle1", "Ideas for the summer sale", minutesAgo: 190), card("idle2", "Photo sizes on the product page", minutesAgo: 400),
+            // A thread of the job. It must not show up as a row.
+            card("j-run1", "Run the checkout tests", running: true, minutesAgo: 1).merging(["externalJobId": "job-1"]) { $1 },
         ] + (0..<18).map { card("c\($0)", Self.work[$0 % 8], running: $0 < 13, unread: $0 > 14, minutesAgo: Double($0 * 3 + 1), launcher: "lead") }])
         await host.emit(Host.rollups("lead", total: 1_475, running: 13, unread: 42))
         await host.emit(["type": "host_status", "externalJobs": true])
-        await host.emit(["type": "external_jobs", "subId": "j", "active": [job], "activeTotal": 1, "pastTotal": 0, "changedJobIds": []])
+        await host.emit(Host.jobsFrame([job], past: 4))
 
         let suite = "launched-snapshot-\(UUID().uuidString)", defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -111,6 +128,9 @@ final class LaunchedSheetSnapshotTests: XCTestCase {
         for (scheme, locale, language) in looks {
             try await render(ThreadsTabView(workspace: workspace, viewModel: viewModel), scheme: scheme, locale: locale, name: "list-\(language)", to: directory)
         }
+        let large = DynamicTypeSize.accessibility2
+        try await render(ThreadsTabView(workspace: workspace, viewModel: viewModel).environment(\.dynamicTypeSize, large), scheme: .light,
+                         locale: Locale(identifier: "en"), name: "list-large-text", to: directory)
 
         func content(_ sheet: LaunchedSheetsStore.Sheet) -> some View {
             LaunchedSheetContent(sheet: sheet, viewModel: viewModel, workspace: workspace, destinations: .workspaceDefaults(workspace, viewModel: viewModel),
@@ -125,9 +145,7 @@ final class LaunchedSheetSnapshotTests: XCTestCase {
         for filter in ["running", "all"] {
             group.filter = filter == "all" ? .all : .running
             for (scheme, locale, language) in looks {
-                // Tall enough for running, unread and finished threads.
-                try await render(content(.group(group)), scheme: scheme, locale: locale, name: "threads-\(filter)-\(language)",
-                                 height: filter == "all" ? 1_700 : 844, to: directory)
+                try await render(content(.group(group)), scheme: scheme, locale: locale, name: "threads-\(filter)-\(language)", to: directory)
             }
         }
 
@@ -142,6 +160,16 @@ final class LaunchedSheetSnapshotTests: XCTestCase {
         XCTAssertFalse(model.needsYou.isEmpty)
         for (scheme, locale, language) in looks {
             try await render(content(.job(model)), scheme: scheme, locale: locale, name: "job-\(language)", to: directory)
+        }
+        try await render(content(.job(model)).environment(\.dynamicTypeSize, large), scheme: .light, locale: Locale(identifier: "en"), name: "job-large-text",
+                         to: directory)
+
+        viewModel.openPastJobsSheet(client: host.client)
+        guard case .pastJobs(let ended)? = viewModel.launchedSheets.open else { return XCTFail("no sheet of past jobs") }
+        for _ in 0..<500 where ended.jobs.isEmpty { try await Task.sleep(for: .milliseconds(10)) } // discipline-allow: test-fixed-sleep bounded poll
+        XCTAssertEqual(ended.jobs.count, 4)
+        for (scheme, locale, language) in looks {
+            try await render(content(.pastJobs(ended)), scheme: scheme, locale: locale, name: "past-\(language)", to: directory)
         }
     }
     #endif

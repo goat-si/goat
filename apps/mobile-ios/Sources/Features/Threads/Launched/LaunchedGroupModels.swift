@@ -87,6 +87,15 @@ struct LaunchedThread: Sendable, Equatable, Identifiable {
             && (thread.unreadCount > 0 || lifecycle.isWoke || lifecycle.isMarkedUnread)
     }
 
+    /// The same thread after the person read it.
+    var asRead: LaunchedThread {
+        var copy = self
+        copy.thread = thread.copying(unreadCount: 0)
+        copy.lifecycle.isWoke = false
+        copy.lifecycle.isMarkedUnread = false
+        return copy
+    }
+
     var core: FfiSheetThread {
         let status = thread.status
         return FfiSheetThread(
@@ -130,8 +139,15 @@ protocol LaunchedGroupsClient: Sendable {
     func loadLaunchedGroupPage(_ source: LaunchedGroupSource, cursor: String?) async throws -> LaunchedGroupPage
     func cardSequences(threadIDs: [String]) -> [String: UInt64]
     func activeExternalJobs() -> [ExternalJobItem]
+    /// Only hosts that have any.
+    func pastExternalJobs() -> [PastJobsCount]
+    func externalJobPlaces() -> ExternalJobPlaces
     /// `externalJobDetail` of the answer.
     func loadExternalJob(environmentID: String, paramsJSON: String) async throws -> String
+    /// `externalJobList` of the answer.
+    func loadPastExternalJobs(environmentID: String, paramsJSON: String) async throws -> String
+    /// Reads every thread of the job with one call. Threads that were on screen at the tap are read on this phone too.
+    func markExternalJobRead(environmentID: String, jobID: String, seen: [ThreadReadTarget]) async throws
     /// Reads cards that came with a job. They are not added to the thread list.
     func launchedThreads(cards: [String], environmentID: String) -> [LaunchedThread]
 }

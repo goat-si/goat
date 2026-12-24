@@ -5,7 +5,6 @@ import GoatClientCore
 
 /// The line under a coordinator. A tap opens its threads in a sheet.
 struct LaunchedGroupLine: View {
-    @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     let counts: LaunchedGroupCounts
     let onOpen: () -> Void
@@ -13,15 +12,7 @@ struct LaunchedGroupLine: View {
     var body: some View {
         let language = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         Button(action: onOpen) {
-            HStack(spacing: 8) {
-                Text(LaunchedText.summary(counts, language))
-                    .agentText(size: 12, relativeTo: .caption, digits: true)
-                    .foregroundStyle(palette.foregroundMuted.color)
-                    .multilineTextAlignment(.leading)
-                Spacer(minLength: 4)
-                LaunchedChevron()
-            }
-            .launchFoldLine(depth: 0)
+            LineThatOpens(text: LaunchedText.summary(counts, language)).launchFoldLine(depth: 0)
         }
         .buttonStyle(.plain)
         .accessibilityHint(LaunchedText.opensThreads(language))
@@ -39,26 +30,24 @@ struct ExternalJobRow: View {
     var body: some View {
         let language = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         Button(action: onOpen) {
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(item.job.title)
                         .font(.body)
                         .fontWeight(item.counts.unread > 0 ? .semibold : .medium)
                         .foregroundStyle(palette.foreground.color)
                         .lineLimit(1)
                     if !item.job.clientLabel.isEmpty {
+                        // The title is cut before the client. A client name is cut only when it would leave no room.
                         Text(item.job.clientLabel)
                             .font(.footnote)
                             .foregroundStyle(palette.foregroundMuted.color)
                             .lineLimit(1)
+                            .frame(maxWidth: 180)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
-                    Text(LaunchedText.summary(item.counts, isJob: true, language))
-                        .agentText(size: 12, relativeTo: .caption, digits: true)
-                        .foregroundStyle(palette.foregroundMuted.color)
-                        .multilineTextAlignment(.leading)
                 }
-                Spacer(minLength: 4)
-                LaunchedChevron()
+                LineThatOpens(text: LaunchedText.summary(item.counts, isJob: true, language))
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 11)
@@ -79,14 +68,28 @@ struct ExternalJobRow: View {
     }
 }
 
-struct LaunchedChevron: View {
+/// The chevron and the counts behind it, on the rows that open a sheet. A long line breaks between two counts.
+struct LineThatOpens: View {
     @Environment(\.goatPalette) private var palette
+    @ScaledMetric(relativeTo: .caption) private var chevronSize: CGFloat = 10
+    let text: String
 
     var body: some View {
-        Image(systemName: "chevron.right")
-            .font(.system(size: 10, weight: .semibold))
-            .foregroundStyle(palette.iconMuted.color)
-            .accessibilityHidden(true)
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: "chevron.right")
+                .font(.system(size: chevronSize, weight: .semibold))
+                .foregroundStyle(palette.iconMuted.color)
+                .accessibilityHidden(true)
+            Text(Self.withWholeCounts(text))
+                .agentText(size: 12, relativeTo: .caption, digits: true)
+                .foregroundStyle(palette.foregroundMuted.color)
+                .multilineTextAlignment(.leading)
+                .accessibilityLabel(text)
+        }
+    }
+
+    static func withWholeCounts(_ text: String) -> String {
+        text.components(separatedBy: " · ").map { $0.replacingOccurrences(of: " ", with: "\u{00A0}") }.joined(separator: " · ")
     }
 }
 

@@ -82,17 +82,37 @@ class CoreStandInState<Value>: @unchecked Sendable {
     func with<Result>(_ body: (inout Value) -> Result) -> Result { lock.withLock { body(&value) } }
 }
 
+/// A field that a host may leave out. As in the core, it may not be null.
+@propertyWrapper
+struct MayBeMissing<Value: Decodable & CoreStandInDefault>: Decodable {
+    var wrappedValue = Value.whenMissing
+
+    init() {}
+    init(from decoder: any Decoder) throws { wrappedValue = try decoder.singleValueContainer().decode(Value.self) }
+}
+
+protocol CoreStandInDefault { static var whenMissing: Self { get } }
+extension Bool: CoreStandInDefault { static var whenMissing: Bool { false } }
+extension UInt64: CoreStandInDefault { static var whenMissing: UInt64 { 0 } }
+
+extension KeyedDecodingContainer {
+    func decode<Value>(_ type: MayBeMissing<Value>.Type, forKey key: Key) throws -> MayBeMissing<Value> {
+        contains(key) ? try MayBeMissing(from: superDecoder(forKey: key)) : MayBeMissing()
+    }
+}
+
 private struct RollupFrame: Decodable {
     struct Row: Decodable {
         var groupKey, kind: String
         var ownerThreadId, ownerNodeId: String?
-        var total, running, needsYou, failedUnread, unread, latestSeq: UInt64
+        var total, running, needsYou, unread, latestSeq: UInt64
     }
 
     var nodeId: String?
     var epoch: String
-    var seq, groupCount: UInt64
-    var reset, stale: Bool?
+    var seq: UInt64
+    @MayBeMissing var reset: Bool
+    @MayBeMissing var stale: Bool
     var rows: [Row]
 }
 
@@ -108,11 +128,11 @@ final class ThreadGroupsHandle: CoreStandInState<[String?: ThreadGroupsStandInMa
         guard let frame = try? JSONDecoder().decode(RollupFrame.self, from: Data(frameJson.utf8)) else { return false }
         return with { machines in
             var held = machines[frame.nodeId]
-            if frame.reset == true { held = nil }
+            if frame.reset { held = nil }
             else if held == nil || held?.epoch != frame.epoch || held!.seq > frame.seq { return false }
             var next = held ?? ThreadGroupsStandInMachine(epoch: frame.epoch, seq: frame.seq, isStale: false)
             next.seq = frame.seq
-            next.isStale = frame.stale == true
+            next.isStale = frame.stale
             for row in frame.rows { next.rows[row.groupKey] = row.total == 0 ? nil : row }
             machines[frame.nodeId] = next
             return true

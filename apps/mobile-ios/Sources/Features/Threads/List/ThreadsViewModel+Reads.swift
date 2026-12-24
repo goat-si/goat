@@ -40,6 +40,10 @@ extension ThreadsViewModel {
         !priorityMarkAllPlan(threads: threads).isEmpty
     }
 
+    public func canClearRead(threads: [ThreadSummary]) -> Bool {
+        !priorityClearPlan(threads: threads).isEmpty
+    }
+
     /// Mark all as read: release the plan's rows, then mark its rows read.
     public func markAllRead(threads: [ThreadSummary], client: any GoatCoreClientProtocol,
                             refresh: @escaping @MainActor () async -> Void) async {

@@ -94,7 +94,8 @@ extension LiveGoatCoreClientFrames {
             launchedByEnvironmentID: foldMeta.launchOrigin?.environmentID ?? Self.cleanStr(launchedObj?["environmentId"]),
             lineageParentThreadID: lineageParent, lineageRelationship: lineageRel, sideChatOfThreadID: sideChatOf,
             parentThreadID: foldMeta.parentThreadID, launchOrigin: foldMeta.launchOrigin,
-            organizedParent: foldMeta.organizedParent, childCounts: foldMeta.childCounts
+            organizedParent: foldMeta.organizedParent, childCounts: foldMeta.childCounts,
+            externalJob: Self.cleanStr(obj["externalJobId"]).map { ExternalJobRef(environmentID: environmentID, jobID: $0) }
         )
         let meta = LiveThreadCardMetadata(
             projectID: projectID, workspaceRoot: effectiveCwd, currentBranch: currentBranch, sideChatOfThreadID: sideChatOf,

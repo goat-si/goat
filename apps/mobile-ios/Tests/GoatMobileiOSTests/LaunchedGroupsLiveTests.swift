@@ -118,19 +118,11 @@ final class LaunchedGroupsLiveTests: XCTestCase {
 
     // MARK: Jobs
 
-    private func job(_ id: String, needsYou: Int = 0) -> [String: Any] {
-        ["jobId": id, "jobKey": id, "grouping": "session", "title": "Job \(id)", "active": true, "createdAt": "2026-12-24T07:00:00Z",
-         "originClient": ["key": "k", "label": "Client A", "kind": "other", "transport": "mcp"], "updatedAt": "2026-12-24T08:00:00Z",
-         "totalThreads": 4, "runningThreads": 1, "needsYouThreads": needsYou, "doneThreads": 2, "failedThreads": 0, "unreadThreads": 0,
-         "prCount": 0, "artifactCount": 0]
-    }
-
     func testJobsShowOnlyFromAHostThatHasThem() async throws {
         let host = try await Host.connect(capabilities: Host.newHost)
         await host.emit(["type": "host_status"])
         XCTAssertTrue(host.frames("subscribe_external_jobs").isEmpty, "an older host is not asked")
-        let jobs: [String: Any] = ["type": "external_jobs", "subId": "j", "active": [job("a"), job("b", needsYou: 1)], "activeTotal": 2,
-                                   "pastTotal": 0, "changedJobIds": []]
+        let jobs = Host.jobsFrame([Host.job("a"), Host.job("b", needsYou: 1)])
         await host.emit(jobs)
         XCTAssertTrue(host.client.activeExternalJobs().isEmpty)
 

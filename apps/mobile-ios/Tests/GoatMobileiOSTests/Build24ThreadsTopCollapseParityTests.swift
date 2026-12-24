@@ -80,13 +80,13 @@ final class Build24ThreadsTopCollapseParityTests: XCTestCase {
 
     // MARK: Launched threads fold
 
-    /// RN draws text, then dots at the trailing edge. A fill, border or divider would put ink outside those.
+    /// The chevron and the words behind it. A fill, border or divider would put ink outside those.
     func testTheCoordinatorLineIsFlatAndTallEnoughToTouch() throws {
         for scheme in [ColorScheme.light, .dark] {
             let ink = try ink(LaunchedGroupLine(counts: LaunchedGroupCounts(total: 23, running: 3), onOpen: {}), scheme: scheme)
             let left = try XCTUnwrap(ink.columns.first), right = try XCTUnwrap(ink.columns.last)
-            XCTAssertTrue((20...23).contains(left), "the words line up with the row above, got \(left)")
-            XCTAssertTrue((364...370).contains(right), "the chevron ends 20pt from the edge, got \(right)")
+            XCTAssertTrue((20...23).contains(left), "the chevron lines up with the row above, got \(left)")
+            XCTAssertLessThan(right, 200, "nothing stands at the right edge, got \(right)")
             XCTAssertLessThanOrEqual(try XCTUnwrap(ink.rows.last), 30, "no divider under the line")
             XCTAssertGreaterThanOrEqual(ink.height, 44, "DESIGN.md's touch target")
         }

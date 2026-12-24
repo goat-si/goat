@@ -42,7 +42,7 @@ struct ThreadsDialogs: ViewModifier {
             } message: { thread in
                 Text(viewModel.deletionMessage(for: thread))
             }
-            .sheet(item: $viewModel.customSnoozeTarget) { thread in
+            .sheet(item: Binding(get: { isOnTop ? viewModel.customSnoozeTarget : nil }, set: { viewModel.customSnoozeTarget = $0 })) { thread in
                 ThreadsCustomSnoozeSheet(
                     onClose: { viewModel.customSnoozeTarget = nil },
                     onSnooze: { until in

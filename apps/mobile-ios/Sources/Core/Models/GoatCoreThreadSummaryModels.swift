@@ -93,6 +93,8 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
     public let organizedParent: ThreadOrganizedParentOverride
     /// Host-projected child counts from `ThreadCard.children` (`running`, `total`, `needsYou`, `failed`, `done`).
     public let childCounts: ThreadChildCounts
+    /// The external job this thread works for.
+    public let externalJob: ExternalJobRef?
 
     public var runState: ThreadRunState { status.runState }
 
@@ -362,7 +364,8 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
             parentThreadID: parentThreadID,
             launchOrigin: launchOrigin,
             organizedParent: organizedParent,
-            childCounts: childCounts ?? self.childCounts
+            childCounts: childCounts ?? self.childCounts,
+            externalJob: externalJob
         )
     }
 
@@ -397,7 +400,8 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         parentThreadID: String? = nil,
         launchOrigin: ThreadLaunchOrigin? = nil,
         organizedParent: ThreadOrganizedParentOverride = .unspecified,
-        childCounts: ThreadChildCounts = .zero
+        childCounts: ThreadChildCounts = .zero,
+        externalJob: ExternalJobRef? = nil
     ) {
         self.id = id
         self.title = title
@@ -429,5 +433,6 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         self.launchOrigin = launchOrigin
         self.organizedParent = organizedParent
         self.childCounts = childCounts
+        self.externalJob = externalJob
     }
 }

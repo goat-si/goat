@@ -44,6 +44,8 @@ final class LiveGroupsAndJobsStore: @unchecked Sendable {
     private var heldGroups: [HeldGroup] = []
     private var countsByOwner: [String: LaunchedGroupCounts] = [:]
     private var waits: [String: PageWait] = [:]
+    /// Counts what can move a thread behind its job or back into the list.
+    private var jobsRevision: UInt64 = 0
     private var _onJobsSupported: (@Sendable (_ environmentID: String, _ socketID: String) -> Void)?
 
     var onJobsSupported: (@Sendable (_ environmentID: String, _ socketID: String) -> Void)? {
@@ -152,9 +154,11 @@ final class LiveGroupsAndJobsStore: @unchecked Sendable {
             let asks = isSupported && host.jobsSocketID != socketID
             host.jobsSocketID = isSupported ? socketID : nil
             hosts[environmentID] = host
-            return (host.jobs, !host.jobs.active().isEmpty, asks, _onJobsSupported)
+            return (host.jobs, !host.jobs.active().isEmpty || host.jobs.pastTotal() > 0, asks, _onJobsSupported)
         }
+        let hadSupport = jobs.isSupported()
         jobs.setSupported(supported: isSupported)
+        if hadSupport, !isSupported { jobPlacesChanged() }
         if asks { handler?(environmentID, socketID) }
         return hadJobs && !isSupported
     }
@@ -164,6 +168,7 @@ final class LiveGroupsAndJobsStore: @unchecked Sendable {
 
     func applyJobs(rawJSON: String, environmentID: String) -> Bool {
         guard let changed = host(environmentID)?.jobs.applyFrameJson(frameJson: rawJSON) else { return false }
+        jobPlacesChanged()
         if !changed.isEmpty {
             NotificationCenter.default.post(
                 name: .goatLiveExternalJobsDidChange, object: nil, userInfo: ["environmentId": environmentID, "jobIds": changed]
@@ -174,6 +179,19 @@ final class LiveGroupsAndJobsStore: @unchecked Sendable {
 
     func activeJobs(environmentID: String) -> [ExternalJobItem] {
         (host(environmentID)?.jobs.active() ?? []).map { ExternalJobItem(environmentID: environmentID, job: $0) }
+    }
+
+    func pastJobs(environmentID: String) -> PastJobsCount? {
+        let count = Int(clamping: host(environmentID)?.jobs.pastTotal() ?? 0)
+        return count > 0 ? PastJobsCount(environmentID: environmentID, count: count) : nil
+    }
+
+    /// After the change, so that no list built in between passes for a new one.
+    private func jobPlacesChanged() { lock.withLock { jobsRevision &+= 1 } }
+
+    func jobPlaces() -> ExternalJobPlaces {
+        let (revision, jobs) = lock.withLock { (jobsRevision, hosts.mapValues(\.jobs)) }
+        return ExternalJobPlaces(revision: revision, jobs: jobs.filter { $0.value.isSupported() })
     }
 
     // MARK: - Pages of open sheets
@@ -223,6 +241,7 @@ final class LiveGroupsAndJobsStore: @unchecked Sendable {
             return (hosts[environmentID]?.jobs, ids.compactMap { waits.removeValue(forKey: $0) })
         }
         jobs?.disconnected()
+        jobPlacesChanged()
         lost.forEach { $0.finish(.failure(GoatCoreError.environmentOffline(environmentID: environmentID))) }
     }
 

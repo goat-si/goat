@@ -29,6 +29,8 @@ public struct NativeHotShellCardSummary: Codable, Sendable, Equatable {
     public var childCounts: ThreadChildCounts?
     /// Keeps a thread under the coordinator that started it.
     public var launchOrigin: ThreadLaunchOrigin?
+    /// Missing in snapshots saved by an older version.
+    public var externalJob: ExternalJobRef?
 
     func toThreadSummary(machineName fallbackMachineName: String) -> ThreadSummary {
         let resolvedStatus: ThreadListStatus = switch status {
@@ -58,7 +60,8 @@ public struct NativeHotShellCardSummary: Codable, Sendable, Equatable {
             projectTitle: projectName.isEmpty ? nil : projectName,
             updatedAt: updatedAtMs > 0 ? Date(timeIntervalSince1970: Double(updatedAtMs) / 1000.0) : nil,
             launchOrigin: launchOrigin,
-            childCounts: childCounts ?? .zero
+            childCounts: childCounts ?? .zero,
+            externalJob: externalJob
         )
     }
 }
@@ -178,7 +181,8 @@ public struct NativeHotShellSnapshot: Codable, Sendable, Equatable {
                     updatedAtMs: Int64((t.updatedAt?.timeIntervalSince1970 ?? 0) * 1000.0),
                     preview: t.previewText.isEmpty ? nil : String(t.previewText.prefix(200)),
                     childCounts: t.childCounts == .zero ? nil : t.childCounts,
-                    launchOrigin: t.launchOrigin
+                    launchOrigin: t.launchOrigin,
+                    externalJob: t.externalJob
                 )
             }
         let bots = Array(snapshot.bots.prefix(maxBots)).map { b in

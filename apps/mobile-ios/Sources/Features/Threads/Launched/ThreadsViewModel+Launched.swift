@@ -4,16 +4,31 @@ import Foundation
 extension ThreadsViewModel {
     /// Runs when the workspace changed.
     func syncLaunched(client: any GoatCoreClientProtocol) async {
-        launchedSheets.refreshJobs(client: client)
-        let targets = ReadyClient.find(client, as: (any LaunchedGroupsClient).self)?.launchPageTargets() ?? [:]
+        let groups = ReadyClient.find(client, as: (any LaunchedGroupsClient).self)
+        launchedSheets.refreshJobs(from: groups)
+        let targets = groups?.launchPageTargets() ?? [:]
         if targets != launchPages { launchPages = targets }
         if case .group(let model)? = launchedSheets.open { await syncGroupSheet(model, client: client) }
     }
 
     /// Jobs have no project, so a project filter and a search leave them out.
-    var shownJobs: [ExternalJobItem] {
-        guard !isSearchPresented || searchQuery.isEmpty, selectedProjectName == nil else { return [] }
-        return launchedSheets.jobs.filter { selectedMachineID == nil || $0.environmentID == selectedMachineID }
+    var shownJobs: [ExternalJobItem] { showsJobs ? launchedSheets.jobs.filter { isInView($0.environmentID) } : [] }
+
+    private var showsJobs: Bool { (!isSearchPresented || searchQuery.isEmpty) && selectedProjectName == nil }
+    private func isInView(_ environmentID: String) -> Bool { selectedMachineID == nil || environmentID == selectedMachineID }
+
+    /// The ended jobs of the hosts in view, for the last line of the list.
+    var shownPastJobs: [PastJobsCount] { showsJobs ? launchedSheets.pastJobs.filter { isInView($0.environmentID) } : [] }
+
+    /// The thread on screen keeps a row that the list has. Opening a thread from its job gives it none. Where a job has no row, as
+    /// in a project, its threads keep theirs.
+    func jobRows(selectedThreadID: String?) -> JobThreadRows {
+        var places = launchedSheets.places
+        places.jobs = showsJobs ? places.jobs.filter { isInView($0.key) } : [:]
+        guard let selectedThreadID, !places.jobs.isEmpty else { return JobThreadRows(places: places) }
+        let rawID = HostScopedThreadID.rawThreadID(from: selectedThreadID)
+        let kept = lastActiveRenderSnapshot?.layout.rows.first { $0.thread.externalJob != nil && HostScopedThreadID.rawThreadID(from: $0.id) == rawID }
+        return JobThreadRows(places: places, keptThreadID: kept?.id)
     }
 
     /// Puts the threads that the phone holds for the coordinator into its sheet.
@@ -65,6 +80,28 @@ extension ThreadsViewModel {
         launchedSheets.openJob(item, client: client)
         guard case .job(let model)? = launchedSheets.open else { return }
         Task { await model.refresh() }
+    }
+
+    func openPastJobsSheet(client: any GoatCoreClientProtocol) {
+        launchedSheets.openPastJobs(shownPastJobs, client: ReadyClient.find(client, as: (any LaunchedGroupsClient).self))
+        guard case .pastJobs(let model)? = launchedSheets.open else { return }
+        Task { await model.loadMore() }
+    }
+
+    func openPastJobSheet(_ item: ExternalJobItem, client: any GoatCoreClientProtocol) {
+        launchedSheets.openPastJob(item, client: ReadyClient.find(client, as: (any LaunchedGroupsClient).self))
+        guard let model = launchedSheets.pastJob else { return }
+        Task { await model.refresh() }
+    }
+
+    func markJobRead(_ model: JobSheetModel) async {
+        do {
+            try await model.markAllRead()
+            effects.lightImpact()
+        } catch {
+            alert = ThreadsAlert(title: LaunchedText.markAllRead(GoatL10n.activeLocale),
+                                 message: GoatCoreError.userFacingMessage(for: error, fallback: ThreadOrganizeCopy.tryAgain))
+        }
     }
 
     /// Marks every unread thread of the open coordinator read, also those the phone does not hold.

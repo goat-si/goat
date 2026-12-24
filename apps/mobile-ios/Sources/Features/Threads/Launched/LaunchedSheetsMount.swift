@@ -45,6 +45,7 @@ struct LaunchedSheetContent: View {
     let refresh: @MainActor () async -> Void
     let onOpenThread: (ThreadSummary) -> Void
     @State private var inbox = InboxViewModel()
+    @Environment(\.goatPalette) private var palette
     @Environment(\.openURL) private var openURL
 
     var body: some View {
@@ -52,12 +53,31 @@ struct LaunchedSheetContent: View {
             switch sheet {
             case .group(let model): group(model)
             case .job(let model): job(model)
+            case .pastJobs(let model): pastJobs(model)
             }
         }
-        .modifier(ThreadsDialogs(viewModel: viewModel, client: workspace.client, refresh: refresh))
+        .modifier(ThreadsDialogs(viewModel: viewModel, client: workspace.client, refresh: refresh, isOnTop: isOnTop))
     }
 
+    /// False for the past jobs under a job that was opened from them.
+    private var isOnTop: Bool { if case .pastJobs = sheet { viewModel.launchedSheets.pastJob == nil } else { true } }
+
+    /// Closes every sheet, before something opens under them.
     private func close() { viewModel.launchedSheets.open = nil }
+
+    private func pastJobs(_ model: PastJobsModel) -> some View {
+        @Bindable var sheets = viewModel.launchedSheets
+        return PastJobsSheetView(
+            model: model, machineName: { id in workspace.machines.first { $0.id == id }?.name },
+            onOpen: { viewModel.openPastJobSheet($0, client: workspace.client) }, onClose: close
+        )
+        .sheet(item: $sheets.pastJob) { job in
+            LaunchedSheetContent(
+                sheet: .job(job), viewModel: viewModel, workspace: workspace, destinations: destinations, refresh: refresh, onOpenThread: onOpenThread
+            )
+            .environment(\.goatPalette, palette)
+        }
+    }
 
     private func group(_ model: GroupSheetModel) -> some View {
         GroupSheetView(
@@ -83,7 +103,8 @@ struct LaunchedSheetContent: View {
                     artifactID: artifact.artifactId
                 )))
             },
-            onClose: close
+            onMarkAllRead: { Task { await viewModel.markJobRead(model) } },
+            onClose: { if viewModel.launchedSheets.pastJob === model { viewModel.launchedSheets.pastJob = nil } else { close() } }
         )
         // An answer that waits for Undo goes out when the sheet closes, as when the Inbox closes.
         .onDisappear { Task { await inbox.inboxHidden() } }

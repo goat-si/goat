@@ -204,6 +204,7 @@ public final class ThreadsViewModel {
         let knownBotSessionThreadIDs: Set<String>
         let pageLimit: Int
         let launchPages: [String: ThreadLaunchPageTarget]
+        let jobRows: JobThreadRows
         let launcherRollups: [String: ThreadLauncherCountRollup]
         let projectRepositoryCatalog: ThreadProjectRepositoryCatalog
         let clockTick: UInt64
@@ -360,7 +361,7 @@ public final class ThreadsViewModel {
         let hidesBots = !appPreferences.document.resolvedShowGoatBotThreads
         let currentNow = now()
         let searchBucket: Int64? = query.isEmpty ? nil : Int64(currentNow.timeIntervalSince1970 / 60)
-        let resolvedRollups = effectiveLauncherRollups
+        let resolvedRollups = effectiveLauncherRollups, jobRows = jobRows(selectedThreadID: selectedThreadID)
         let cacheKey = LayoutCacheKey(
             threads: threads,
             lifecycles: lifecycle.lifecycles,
@@ -375,6 +376,7 @@ public final class ThreadsViewModel {
             knownBotSessionThreadIDs: knownBotSessionThreadIDs,
             pageLimit: pageLimit,
             launchPages: launchPages,
+            jobRows: jobRows,
             launcherRollups: resolvedRollups,
             projectRepositoryCatalog: projectRepositoryCatalog,
             clockTick: clockTick,
@@ -401,6 +403,7 @@ public final class ThreadsViewModel {
         input.knownBotSessionThreadIDs = knownBotSessionThreadIDs
         input.pageLimit = pageLimit
         input.launchPages = launchPages
+        input.jobRows = jobRows
         input.launcherRollups = resolvedRollups
         input.projectRepositoryCatalog = projectRepositoryCatalog
         input.now = currentNow
@@ -515,10 +518,6 @@ public final class ThreadsViewModel {
 
     func releasePriorityHolds(_ ids: [String]) { for id in ids { priorityHolds[id] = nil } }
     func holdInPriority(_ id: String, settled: Bool) { priorityHolds[id] = settled }
-
-    public func canClearRead(threads: [ThreadSummary]) -> Bool {
-        !priorityClearPlan(threads: threads).isEmpty
-    }
 
     public func toggleShelf(_ shelf: ThreadListShelf) {
         // RN resets the pages when the Settled shelf collapses (`HomeScreen.tsx:640-645`).
