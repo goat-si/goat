@@ -622,6 +622,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const pagerHeader =
     activeEntry !== null ? (
       <DockQueueHeader
+        activeKind={activeEntry.kind}
         activeIndex={activeIndex}
         total={queue.length}
         activeTypeLabel={activeTypeLabel}
