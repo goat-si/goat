@@ -168,4 +168,23 @@ more capability, which both ignore. `goat2-client-core` parses the new optional 
 
 ## Verification Proofs
 
-Pending.
+Run on Linux at `60389cc7f0`, the merge of this branch with `goat2` `ad85f5ca06`.
+
+- Synthetic host with 3,495 cards, 2,390 of them finished subagents (`a_fleet_like_the_measured_one`, measured at
+  `a1ea498d49`). First answer without the capability: 3,016 cards, 2,008,102 JSON bytes. With it: 66 cards, 54,870 JSON
+  bytes. The merged head passes the same test, which requires at least 20 times fewer cards and 15 times fewer bytes.
+- `goat2-host-ws`: 728 passed, 1 ignored. `goat2-contracts` (lib, generated, project_cards, host_status): 283 passed. All
+  1,033 of its tests passed at `a1ea498d49`. `goat2-client-core` lib: 751 passed.
+- `goat2-host` `admission` and `phone_ws`: 49 passed. They needed `LIBRARY_PATH` set to GCC 13's folder to link here.
+- Clippy with `-D warnings` on `goat2-contracts`, `goat2-host-ws` and `goat2-client-core` (lib and tests): clean.
+- `@goat2/client`: typecheck clean, 4,137 passed. Web: typecheck clean, 981 passed and 1 skipped in the sidebar, agents,
+  orchestration and threads folders.
+- Ratchets, parity, oxlint, discipline, layers and `cargo fmt --check` pass. `goat2-host-core/src` has no changed lines.
+- Red first: the model test and the two new websocket tests fail with their fixes disabled, and the new client test fails
+  without its fix.
+- Independent review covers the branch up to `a1ea498d49`. The later fixes and the merge were not reviewed again (two
+  rounds at most, `AGENTS.md`).
+
+NOT RUN: the live app and a real mesh. The measured production host. macOS and Windows. The iOS and Android builds. The
+rest of the web and `goat2-host` suites. `cargo test --workspace`. `scripts/disk-preflight.sh` refused this machine
+because it has no kache, and the builds ran without it.
