@@ -33,6 +33,7 @@ import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
@@ -126,7 +127,11 @@ internal fun rememberRichMarkdownInlineContent(
         annotated.getStringAnnotations(FILE_LINK_CHIP_TAG, 0, annotated.length).map { it.item }.distinct()
     }
 
-    return remember(inlineMath, threadChipLabels, linkIconKinds, fileChipPayloads, style.fontSize, colors, appContext) {
+    val chipMeasurer = if (threadChipLabels.isEmpty()) null else rememberTextMeasurer()
+    val chipStyle = MaterialTheme.typography.labelMedium
+    val density = LocalDensity.current
+
+    return remember(inlineMath, threadChipLabels, linkIconKinds, fileChipPayloads, style.fontSize, colors, appContext, chipMeasurer, chipStyle, density) {
         if (threadChipLabels.isEmpty() && linkIconKinds.isEmpty() && fileChipPayloads.isEmpty()) {
             inlineMath
         } else {
@@ -140,13 +145,14 @@ internal fun rememberRichMarkdownInlineContent(
                     val kind = chip.artifactKind?.let(::kindLabelResOrNull)?.let(appContext::getString)
                     val title = if (chip.label.length > 28) chip.label.take(27) + "\u2026" else chip.label
                     val clipped = listOfNotNull(title, kind, chip.version?.let { "v$it" }).joinToString(" \u00b7 ")
-                    val weightedEm = clipped.sumOf { ch -> if (isCjkOrHangulChar(ch)) 1.05 else 0.62 }.toFloat()
-                    val widthEm = (weightedEm + 2.6f).coerceIn(4.2f, 22.0f).em
+                    // The room the chip takes, so the words after it follow directly. One wider than a line clips its label.
+                    val labelPx = checkNotNull(chipMeasurer).measure(clipped, chipStyle, maxLines = 1).size.width
+                    val chipWidth = with(density) { (labelPx.toDp() + REFERENCE_CHIP_FRAME).toSp().value }.coerceAtMost(baseSp * 22f).sp
                     put(
                         THREAD_CHIP_ID_PREFIX + label,
                         InlineTextContent(
                             placeholder = Placeholder(
-                                width = widthEm,
+                                width = chipWidth,
                                 height = 1.45.em,
                                 placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter,
                             ),
@@ -207,6 +213,9 @@ internal fun rememberRichMarkdownInlineContent(
         }
     }
 }
+
+/** Everything in a reference chip but its label: the padding, the icon, the space after it, and the border with a rounding margin. */
+private val REFERENCE_CHIP_FRAME = 12.dp + 12.dp + 4.dp + 2.dp
 
 @Composable
 private fun ThreadChipInlineView(
