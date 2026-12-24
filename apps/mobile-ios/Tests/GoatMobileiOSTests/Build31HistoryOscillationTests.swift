@@ -307,6 +307,22 @@ final class Build31HistoryOscillationTests: XCTestCase {
         }
     }
 
+    /// Wi-Fi changes to cellular. The turn looks the same without a connection, or the row being read folds away.
+    func testATurnThatRunsStaysOpenWhenTheConnectionDrops() async throws {
+        let host = try await SlowNetHost()
+        host.sendCard(["status": "running", "activeRunId": "r1"])
+        host.bridge.setLog([Self.line(1, "run.started", [:])] + (2...300).map(Self.call))
+        let vm = host.screen()
+        await vm.load()
+        await vm.waitForLiveRefreshIdle()
+        XCTAssertEqual(groups(vm).count, 1)
+        await host.socketState("closed")
+        await vm.refreshInPlace(afterSave: false, isAsked: true)
+        XCTAssertEqual(vm.feedDetail?.feed?.latestRun?.runID, "r1")
+        XCTAssertEqual(vm.feedDetail?.feed?.latestRun?.status, .running)
+        XCTAssertEqual(groups(vm).count, 1, "its calls still show")
+    }
+
     /// The card can still name a run whose end the log has.
     func testATurnThatEndedIsNotRunningBecauseOfItsCard() async throws {
         let host = try await SlowNetHost()

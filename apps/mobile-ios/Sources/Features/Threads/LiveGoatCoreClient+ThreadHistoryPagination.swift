@@ -432,7 +432,7 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
             ?? (envID != transportEnvID ? bridge.activeMarkdownSnapshot(environmentID: envID, threadID: resolvedWireID) : nil)
             ?? remoteMachineNodeID.flatMap { $0 != envID ? bridge.activeMarkdownSnapshot(environmentID: $0, threadID: resolvedWireID) : nil }
             ?? (resolvedWireID != rawThreadID ? bridge.activeMarkdownSnapshot(environmentID: transportEnvID, threadID: rawThreadID) : nil)
-        let card = isOffline ? nil : frames.threadList.lifecycleRecord(forScopedID: scoped)
+        let card = frames.threadList.lifecycleRecord(forScopedID: scoped)
         let shownLines = parsedPage.shownLines(
             currentRunID: card?.activeRunID ?? LiveGoatCoreClientFeedProjection.lastRunID(in: parsedPage.lines),
             openRequests: card.map { max($0.openAsks, $0.needsInput || $0.hasOpenApprovalOrOtherRequest ? 1 : 0) } ?? 0
