@@ -71,8 +71,8 @@ pub(super) fn config_args(paths: &[String]) -> Vec<OsString> {
 }
 
 /// Lists, on a short-lived app-server of `launch`, the skills Codex would load for `spec` that its
-/// scope does not allow. Any failure refuses the start (the scope cannot be proven), after one
-/// repair of a damaged database it named (crate::state_rebuild).
+/// scope does not allow. Any failure refuses the start (the scope cannot be proven). A Codex that
+/// ended over a damaged database gets one repair first (crate::state_rebuild).
 pub(super) async fn disallowed_paths(
     options: &CodexEngineOptions,
     spec: &SessionSpec,
@@ -83,7 +83,7 @@ pub(super) async fn disallowed_paths(
     };
     let spawned = std::time::SystemTime::now();
     let listed = match list_once(options, spec, launch).await {
-        Err((_, stderr))
+        Err((_, Some(stderr)))
             if crate::state_rebuild::after_failed_start(
                 options, spec, launch, &stderr, spawned,
             )
@@ -97,16 +97,17 @@ pub(super) async fn disallowed_paths(
     Ok(not_allowed(&spec.skills, &listed))
 }
 
-/// The enabled skills of a fresh app-server, or why they could not be read and its stderr.
+/// The enabled skills of a fresh app-server, or why they could not be read, with its stderr when it
+/// ended before it answered `initialize`.
 async fn list_once(
     options: &CodexEngineOptions,
     spec: &SessionSpec,
     launch: &Launch,
-) -> Result<Vec<(String, String)>, (String, String)> {
-    let mut child = ChildProcess::spawn(launch).map_err(|e| (e.to_string(), String::new()))?;
+) -> Result<Vec<(String, String)>, (String, Option<String>)> {
+    let mut child = ChildProcess::spawn(launch).map_err(|e| (e.to_string(), None))?;
     let (Some(stdin), Some(stdout)) = (child.take_stdin(), child.take_stdout()) else {
         child.kill_group();
-        return Err(("codex stdio unavailable".into(), String::new()));
+        return Err(("codex stdio unavailable".into(), None));
     };
     let (conn, inbound) = Connection::start_with(
         stdin,
@@ -114,10 +115,10 @@ async fn list_once(
         options.tap.clone(),
         options.transport.clone(),
     );
+    let init = initialize(&conn, options).await;
+    let never_started = matches!(init, Err(CallError::Closed));
     let listed = async {
-        initialize(&conn, options)
-            .await
-            .map_err(|e| e.to_string())?;
+        init.map_err(|e| e.to_string())?;
         conn.notify(methods::INITIALIZED, &Value::Null)
             .map_err(|e| e.to_string())?;
         enabled_skills(&conn, spec).await
@@ -126,7 +127,7 @@ async fn list_once(
     conn.close_input();
     let _ = child.terminate_group().await;
     drop(inbound);
-    listed.map_err(|error| (error, child.stderr_tail()))
+    listed.map_err(|error| (error, never_started.then(|| child.stderr_tail())))
 }
 
 /// On the session's own app-server, before its thread opens: every enabled skill is one the scope

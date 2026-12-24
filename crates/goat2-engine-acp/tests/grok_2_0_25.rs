@@ -17,7 +17,8 @@ use goat2_contracts::{
     EngineConfig, ModelSelection, ProviderInstanceId, RuntimeMode, TurnItem, TurnItemBody,
     TurnItemStatus,
 };
-use goat2_engine_acp::{AcpEngineFactory, agents::grok::Grok};
+use goat2_engine_acp::agents::grok_slots::GrokAuthSlot;
+use goat2_engine_acp::{AcpEngineFactory, agents::grok::Grok, agents::grok_auth::GrokAuth};
 use goat2_engine_api::{
     EngineError, EngineEvent, EngineFactory, EngineHandle, EngineInput, LaunchSpec, McpEndpoint,
     ProviderTarget, SessionSpec, TurnOutcome, TurnSettings, TurnStartResult,
@@ -31,7 +32,7 @@ const FAKE: &str = r#"#!/usr/bin/env python3
 import json, os, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-signed_in = False
+signed_in = os.path.exists(os.path.join(HERE, "signed-in"))
 
 def send(frame):
     print(json.dumps({"jsonrpc": "2.0", **frame}), flush=True)
@@ -156,7 +157,12 @@ async fn start(binary: &Path, cwd: &Path, key: &str) -> Result<EngineHandle, Eng
             },
         )
     };
-    AcpEngineFactory::new(Arc::new(Grok::default()))
+    // The slot store the app gives the driver: it says whether an account is signed in.
+    let grok = Grok {
+        auth: Some(Arc::new(GrokAuth::with_data_dir(&cwd.join("goat-data")))),
+        ..Default::default()
+    };
+    AcpEngineFactory::new(Arc::new(grok))
         .with_mcp_bridge(goat2_engine_acp::McpBridgeCommand::new(
             "/goat2-test/bin/goat2-acp-mcp-bridge",
             Vec::<String>::new(),
@@ -181,6 +187,21 @@ async fn an_api_key_signs_in_with_the_method_the_cli_does_not_list() {
         .collect();
     assert_eq!(used, ["xai.api_key"]);
     assert_eq!(fake.requests("initialize").len(), 1);
+    handle.session.shutdown().await;
+}
+
+/// A signed-in account keeps paying for the session: the key next to it is not used to sign in.
+#[tokio::test]
+async fn a_signed_in_account_is_not_replaced_by_the_key() {
+    let fake = Fake::new(&[]);
+    std::fs::write(fake.dir.path().join("signed-in"), "").unwrap();
+    let data = fake.dir.path().join("work/goat-data");
+    let slots = GrokAuth::with_data_dir(&data);
+    (slots.slots())
+        .save_slot_record(GrokAuthSlot::Unified, "grok", None, None)
+        .unwrap();
+    let handle = fake.start("xai-test-key").await.expect("start");
+    assert!(fake.requests("authenticate").is_empty());
     handle.session.shutdown().await;
 }
 

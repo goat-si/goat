@@ -51,15 +51,17 @@ pub(crate) async fn after_failed_start(
         return false;
     }
     let options = instance_options(options, spec.launch());
-    let mut folders = crate::state_volume::resolve_codex_state_paths(&options, layout.as_ref());
-    folders.extend(
-        (launch.env_set.iter())
-            .filter(|(key, _)| key == "CODEX_HOME" || key == "CODEX_SQLITE_HOME")
-            .map(|(_, value)| PathBuf::from(value)),
-    );
-    tokio::task::spawn_blocking(move || repair(&named, &folders, spawned).unwrap_or(false))
-        .await
-        .unwrap_or(false)
+    let launched: Vec<PathBuf> = (launch.env_set.iter())
+        .filter(|(key, _)| key == "CODEX_HOME" || key == "CODEX_SQLITE_HOME")
+        .map(|(_, value)| PathBuf::from(value))
+        .collect();
+    tokio::task::spawn_blocking(move || {
+        let mut folders = crate::state_volume::resolve_codex_state_paths(&options, layout.as_ref());
+        folders.extend(launched);
+        repair(&named, &folders, spawned).unwrap_or(false)
+    })
+    .await
+    .unwrap_or(false)
 }
 
 /// The database Codex says is damaged: its own verdict line, or an open that failed with SQLite's
@@ -183,10 +185,6 @@ fn move_away(database: &Path, sidecars: &[PathBuf; 2]) -> io::Result<()> {
                 return Err(error);
             }
         }
-    }
-    // A log written between the moves belongs to the old database too.
-    if sidecars[0].exists() {
-        let _ = std::fs::rename(&sidecars[0], folder.join("late.sqlite-wal"));
     }
     Ok(())
 }

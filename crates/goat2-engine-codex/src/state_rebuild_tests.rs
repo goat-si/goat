@@ -142,6 +142,7 @@ fn an_overlay_link_repairs_the_shared_file_and_stays() {
     // Once per database: a start that began before the repair only starts again, a later one
     // fails with Codex's own error.
     assert!(!repair(&link, &folders, spawned).unwrap());
+    // discipline-allow: test-wall-clock a start time 60 s in the past, no deadline to race
     assert!(repair(&link, &folders, SystemTime::now() - Duration::from_secs(60)).unwrap());
     assert_eq!(s.backup("shared"), ["state_5.sqlite"]);
 }

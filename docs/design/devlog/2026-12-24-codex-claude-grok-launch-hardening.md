@@ -58,6 +58,8 @@ exits (0.180.0 and 0.181.0-alpha.18, read with `F_GETLK`). File times do not sho
   `xai.api_key`, and list only `grok.com`. 0.2.69 lists `xai.api_key` and accepts it the same way. GOAT refused to sign
   in with a method the agent does not list, so no thread of an API-key instance started, while the provider check reads
   an API key as signed in (seen with GOAT's driver and the real 1.0.116).
+- With a cached sign-in and a key both present, 1.0.116 sends its requests to the subscription until `authenticate` with
+  `xai.api_key`, and to the paid xAI API with the key after it (reviewer's run against local mock endpoints).
 - The binary names `image_gen`, `image_edit`, `image_to_video`, `reference_to_video` and a `GenerateVideo` variant. The
   frames of a real media call were not observed (no account): NOT RUN.
 
@@ -80,7 +82,8 @@ exits (0.180.0 and 0.181.0-alpha.18, read with `F_GETLK`). File times do not sho
    the message as `toolSummary`. The whole message is redacted first (`output_redaction.scrub_output_text`, then
    `redact.apply`) and only then cut to one bounded line, so a secret across the cut still matches. This is how the host
    already refreshes a running `goat_run` row. Dropped: another turn, an unknown or finished item, an unchanged message, an
-   update within 250 ms of the item's last one, GOAT's own servers (the host shows their progress itself), and any
+   update within 250 ms of the item's last one, waiting progress of a turn that ended (also when the run waits for a
+   goal's next turn), GOAT's own servers (the host shows their progress itself), and any
    progress after a `willRetry` error until the turn's next item or text, because the host reads `ItemStarted` as the
    provider answering again.
 4. **Damaged database.** New module `crates/goat2-engine-codex/src/state_rebuild.rs`, used only when the app-server closed
@@ -92,8 +95,8 @@ exits (0.180.0 and 0.181.0-alpha.18, read with `F_GETLK`). File times do not sho
    - a regular file with one hard link.
    - no other process holds SQLite's locks on the database or `-shm` (Unix). On Windows an open database cannot be renamed.
    - the database and `-wal` were last changed before the failed process started.
-   GOAT creates `goat-db-backups/<time>-<pid>/` exclusively and owner-only, moves `-wal`, `-shm` and then the database, and
-   looks for a new `-wal` afterwards. If a move fails, it puts each file back only where the name is free. Limits: one
+   GOAT creates `goat-db-backups/<time>-<pid>/` exclusively and owner-only and moves `-wal`, `-shm` and then the database.
+   A `-wal` that appears afterwards stays: it can belong to a new, healthy database. If a move fails, it puts each file back only where the name is free. Limits: one
    repair per start and one per database for the life of the host process. A start that failed while another session
    repaired the same database only starts again. Nothing is deleted or overwritten.
 5. **StderrTail.** It already keeps bytes and decodes lossily. Tests hold invalid bytes, a character split across reads,
@@ -106,10 +109,13 @@ exits (0.180.0 and 0.181.0-alpha.18, read with `F_GETLK`). File times do not sho
    `initialize` is written, because another first line is now fatal.
 7. **`earlier_results` is left out** (origin thread, 2026-12-24): undocumented, so nothing is guessed.
 8. **Grok.** Tests use the observed `initialize` answer. Two bugs they found are fixed inside `agents/grok*`:
-   - With an API key the driver now signs in before it opens the session (`AuthPolicy::Eager`), which does not depend on
-     the agent's list. Without a key nothing changes, and the listed browser sign-in is never chosen by itself.
+   - With an API key and no account in the active slot, the driver now signs in before it opens the session
+     (`AuthPolicy::Eager`), which does not depend on the agent's list. A signed-in slot keeps the old order, so its
+     subscription is never moved to API billing because a key is stored, set or inherited. Without a key, or without a
+     slot store that can tell, nothing changes. The listed browser sign-in is never chosen by itself.
    - A finished image or video call kept the title of its running row ("Generating image") and lost its media metadata,
-     because that title had replaced the tool name it is recognised by. GOAT's own titles are now recognised.
+     because that title had replaced the tool name it is recognised by. The call now remembers its tool name
+     (`ToolState.name`), so another tool that only carries the same words as a title is not taken for media.
    `GenerateVideo` and `VideoGen` style names are read as video too. That spelling comes from the binary, not from a
    recorded call.
 
@@ -140,6 +146,24 @@ repair that could move a database a live Codex still writes, and progress text c
 are folded in above, or listed under Open Gaps. The lock check goes past the proposed `-wal` time check, which misses
 an idle Codex.
 
+### Code review
+
+Round 1 (independent reviewer, 2026-12-24, on 72c75880ca5): FAIL, 0 P0, 1 P1, 5 P2. All six are fixed:
+
+| Finding | Fix | Test |
+|---|---|---|
+| P1: a key overrode a signed-in Grok subscription | early sign-in only for a slot without an account | `a_key_signs_in_early_only_when_the_active_slot_has_no_account`, `a_signed_in_account_is_not_replaced_by_the_key` |
+| P2: the late `-wal` move could take a healthy database's log | removed | none, the window is between two system calls |
+| P2: the skill-limit start repaired after any listing failure | only when Codex closed before it answered `initialize` | `reading_a_bots_skill_limits_repairs_only_a_codex_that_did_not_start` |
+| P2: `config.toml` was read on the async runtime | read inside `spawn_blocking` | none, no change in behaviour |
+| P2: waiting MCP progress outlived its turn | dropped when the turn ends | `progress_ends_with_its_turn` |
+| P2: a tool titled like a media row became one | the call remembers its tool name | `a_tool_titled_like_a_media_row_is_not_media` |
+
+Each test failed before its fix.
+
+`check-discipline` reads only committed code, so its clean result before 72c75880ca5 covered none of this change. On that
+commit it reports one wall-clock line in a test. The line builds a start time 60 s in the past and now carries the reason.
+
 ## Active Branches/SHAs
 
 | Branch | Owner | Scope | Tip |
@@ -148,19 +172,19 @@ an idle Codex.
 
 ## Verification Proofs
 
-Linux, 2026-12-24, on the change before review unless a line says otherwise.
+Linux, 2026-12-24, on the change with the fixes of review round 1 unless a line says otherwise.
 
 | Check | Result |
 |---|---|
 | `cargo test -p goat2-engine-codex --test launch_hardening` before the change | 7 of 11 failed, each for the missing behaviour |
-| the same after it | 11 passed |
+| the same after it | 13 passed |
 | `await_initialize_tests` before the change | the version test failed; strict isolation passed (regression only) |
 | `grok_2_0_25` before the change | the API-key start failed with `did not advertise configured authentication method` |
-| `cargo test -p goat2-engine-codex -p goat2-engine-claude -p goat2-engine-acp` | all passed except one wrong expectation in the new Grok test, which was then corrected and passed |
+| `cargo test -p goat2-engine-codex -p goat2-engine-claude -p goat2-engine-acp` | all passed |
 | `cargo clippy` for the three crates, `--all-targets -- -D warnings` | clean |
 | `cargo fmt --check` for the three crates | clean |
 | `check-ratchets`, `check-surface-parity`, `check-client-parity-pairs`, `check-discipline` | 0 findings, no cap changed |
-| the new process tests, 50 rounds with 4 busy loops on 4 cores | 0 failures |
+| the new process tests, 50 rounds with 4 busy loops on 4 cores | 0 failures (before review round 1, the three tests added since are not in it) |
 | `live_codex_starts_after_goat_repairs_its_database` with the real 0.163.0, 0.180.0 and 0.181.0-alpha.18 | passed on each |
 | `live_grok_opens_a_session` with the real 1.0.116 | failed before the sign-in change, passes after it |
 
@@ -179,6 +203,8 @@ signed-in Codex, Claude or Grok turn, and a Claude Code session with the real CL
   disconnect), which its own lock check cannot see. A database set to `journal_mode=delete` shows no lock while idle. The
   lock ranges were measured on Linux only.
 - On Windows an overlay home is never repaired, because its files can be hard links to the shared home.
+- An expired Grok sign-in next to a key still opens the session the old way, which newer CLIs refuse. Using the key
+  there would change who pays without asking.
 - A Grok subscription whose CLI refuses `session/new` still needs `cached_token` to be listed. Not observed, because it
   needs an account.
 - `earlier_results` of Claude Code is left out until it is documented.

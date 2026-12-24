@@ -36,7 +36,7 @@ if [ -f "$DIR/damaged" ]; then
   db=$(cat "$DIR/damaged-db")
   if [ -e "$db" ] || [ -f "$DIR/always-damaged" ]; then
     cat "$DIR/damaged" >&2
-    exit 1
+    [ -f "$DIR/damage-is-a-warning" ] || exit 1
   fi
 fi
 while IFS= read -r line; do
@@ -48,6 +48,9 @@ while IFS= read -r line; do
     *'"method":"config/read"'*) r='{"config":{}}' ;;
     *'"method":"thread/start"'*) r='{"thread":{"id":"codex-thr-1","status":{"type":"idle"}}}' ;;
     *'"method":"turn/start"'*) r='{"turn":{"id":"turn-1","status":"inProgress"}}' ;;
+    *'"method":"skills/list"'*)
+      [ -f "$DIR/skills" ] || { printf '{"id":%s,"error":{"code":-32603,"message":"no skills"}}\n' "$id"; continue; }
+      r=$(cat "$DIR/skills") ;;
     *) r='{}' ;;
   esac
   printf '{"id":%s,"result":%s}\n' "$id" "$r"
@@ -131,6 +134,8 @@ impl Fake {
             program: self.path("codex"),
             env_set: vec![("CODEX_HOME".into(), self.home().into_os_string())],
             kill_grace: Duration::from_millis(500),
+            // Longer than progress waits (250 ms), shorter than the tests' event deadline.
+            goal_continuation_grace: Duration::from_secs(1),
             ..CodexEngineOptions::default()
         })
     }
@@ -364,6 +369,32 @@ async fn a_repair_that_does_not_help_never_loops() {
     assert_eq!(fake.lines("starts").len(), 3);
 }
 
+/// The app-server that reads a bot's skill limits comes first, so it repairs too, but only when
+/// Codex ended before it answered: a later failure says nothing about the database.
+#[tokio::test]
+async fn reading_a_bots_skill_limits_repairs_only_a_codex_that_did_not_start() {
+    let narrowed = |fake: &Fake| {
+        let mut spec = fake.spec(&[]);
+        spec.skills.skill_scope = goat2_engine_api::SkillScope::Only(Default::default());
+        spec
+    };
+    let fake = Fake::new("0.180.0");
+    fake.damage(&fake.home().join("state_5.sqlite"));
+    std::fs::write(fake.path("skills"), r#"{"data":[]}"#).unwrap();
+    let handle = (fake.factory().start(narrowed(&fake)).await).expect("start");
+    assert_eq!(fake.backups(), ["state_5.sqlite"]);
+    // Damaged, repaired, then the session's own app-server.
+    assert_eq!(fake.lines("starts").len(), 3);
+    handle.session.shutdown().await;
+
+    let fake = Fake::new("0.180.0");
+    fake.damage(&fake.home().join("state_5.sqlite"));
+    std::fs::write(fake.path("damage-is-a-warning"), "").unwrap();
+    assert!(fake.factory().start(narrowed(&fake)).await.is_err());
+    assert!(fake.backups().is_empty());
+    assert_eq!(fake.lines("starts").len(), 1);
+}
+
 /// Only a database of this launch's own home is ever moved.
 #[tokio::test]
 async fn a_damaged_file_outside_the_codex_home_is_left_alone() {
@@ -503,6 +534,34 @@ async fn mcp_progress_updates_the_running_row() {
     let shown = summary(&rows[1]).expect("progress text");
     assert!(shown.starts_with("xxx"), "{shown}");
     assert!(!shown.contains("test-tok"), "{shown}");
+}
+
+/// A turn that ended with a call still open: its waiting progress never shows it running again
+/// while the run waits for the goal's next turn.
+#[tokio::test]
+async fn progress_ends_with_its_turn() {
+    let say = |text: &str| {
+        note(
+            "item/mcpToolCall/progress",
+            json!({"itemId": "call-1", "message": text}),
+        )
+    };
+    let rows = running_rows(&[
+        note(
+            "thread/goal/updated",
+            json!({"goal": {"status": "active", "objective": "x"}}),
+        ),
+        note("item/started", mcp_item("ci", "call-1", "inProgress")),
+        say("step 1"),
+        say("step 2"),
+        note(
+            "turn/completed",
+            json!({"turn": {"id": "turn-1", "status": "completed"}}),
+        ),
+    ])
+    .await;
+    let shown: Vec<_> = rows.iter().map(summary).collect();
+    assert_eq!(shown, [None, Some("step 1")]);
 }
 
 /// GOAT's own servers have their progress from the host.

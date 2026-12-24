@@ -248,6 +248,7 @@ impl Actor {
                     }
                     if holds {
                         let mut owned = owned;
+                        owned.mcp_progress = Default::default();
                         owned.started = false;
                         owned.hold = Some((
                             outcome,
@@ -265,6 +266,7 @@ impl Actor {
                     {
                         self.decline_waiting_steers(&host_turn);
                         let mut owned = owned;
+                        owned.mcp_progress = Default::default();
                         owned.pending_finish = Some(outcome);
                         self.owned = Some(owned);
                     } else {
