@@ -22,17 +22,29 @@ Read in GOAT:
 - G4. `crates/goat2-host-mcp/src/mcp/code_run.rs`: `surface_to_outcome` drops the images of a call, so `device.screenshot` in a code cell returns sizes only. A direct call returns the image.
 - G5. `crates/goat2-host-screen/src/screen/phone_engine_batch.rs`: every `observe` step names its `imageRef`, but a batch carries the last picture only. The other refs match nothing.
 
-## Plan (class C3, input guards are touched, so C4 review rules)
-Rule for every step: an unattested, locked, secure, curtained or denied frame is never accepted. Only read-only reads are added.
+Seen later in the field report (element records from the same app):
+- F1. A read-only chat bubble is listed as two `text_view` elements in one place: one has the text as `value` and no label, the other has it as `label` and no value. The composer is one `text_view` whose label is its name. No record has `focused`, traits or a placeholder.
+- F2. Before the failed Korean input the keyboard was closed and the composer lay at the bottom of the screen (y 790). Afterwards the keyboard was open, the composer had moved up (y 432) and the language menu was showing. This fits S5.
 
-1. **Reread.** `observe`, `assert`, `waitStable`, `openUrl` and `clipboard` read again when the only fault of a frame is that it is not attested, or that its tree could not be read (no lock, secure, password, pause or denied-app finding). A device that was attested before gets one foreground refresh (`probe_foreground`) and one more read, and further reads up to three only within 3 s. The next frame passes every check again. Home still decides on its first frame.
-2. **Cause.** The refusal keeps its code and gains a fixed token (`detail`) and sentence: field of a wrong type (with the field name), conflicting flags, foreground app missing, foreground app differs from the refresh, system layer not read (S1), tree timed out, tree cut short, window changing, lock state unknown, or no reason given. No text from the screen and no app names.
-3. **Taint.** No new way to clear one: only an accepted observation clears it, and `observe` now recovers by step 1. `releaseHid` stays allowed and says that the session is still tainted. The next step names `observe`, then `releaseHid`, then restarting the simulator.
-4. **Home.** Skips only the comparison with the last seen app. The live app is still screened and the press is bound to it. When the sidecar answers `foreground_changed` with nothing sent, one more live check and press follow.
-5. **Type.** `not_editable` before anything is sent, for roles that never take text (image, switch, slider, tab, bar, heading, and static text with no editable field over its centre). Buttons pass, because Safari's address button is typed into. `text_view` needs evidence from a real chat bubble (S4).
-6. **Korean text on a Simulator.** With the keyboard closed: focus the field, observe, find the same field, fill it at its new place. Without exactly one match, stop and ask for a new observation. Mitigates S5.
-7. **Pictures.** Code cells attach the images of `device.screenshot` like screen cells do. A batch step whose picture is not carried says so and names no `imageRef`.
-8. **Open in dialog.** Not fixable here (S1, S2). Document it, and name it through step 2.
+## Plan audit
+Independent audit (Opus 5.6, high) of the first plan: 1 P0, 8 P1, 5 P2. All P0 and P1 findings are in the plan below, except that step 6 was kept: F2 arrived after the audit, which had asked to hold it as inferred.
+
+## Plan (class C3, input guards are touched, so C4 review rules)
+Rule for every step: an unattested, locked, secure, curtained or denied frame is never accepted. Only read-only reads are added, and step 6 moves the driver's own focus tap to the host.
+
+1. **Reread.** `observe`, and the check before `openUrl` and `clipboard`, read again when the only fault of a frame is that it is not attested, or that its tree could not be read. A device that was attested before gets one foreground refresh (`probe_foreground`) and one more read, and further reads up to three only within 3 s. A finding in the refresh stops this. Every read stays inside the cell's time. The check after a clipboard read never reads again, and compares the curtain once more. `waitStable` sees every unattested frame and restarts its window. Home still decides on its first frame.
+2. **Cause.** The refusal keeps its code and gains a fixed token (`detail`) and sentence. A security finding comes first. No text from the screen and no app names.
+3. **Taint.** Only an accepted observation clears a taint, and `observe` recovers by step 1. `releaseHid` works meanwhile and keeps the taint. The next step names the way out for virtual and physical phones.
+4. **Home.** Skips only the comparison with the last seen app, single or in a batch. The live app is still screened and the press is bound to it. When the sidecar answers `foreground_changed` and says that nothing was sent, one more live check and press follow. A second change is refused.
+5. **Type.** `not_editable` before anything is sent, on iOS: roles that never take text, buttons outside Safari, and the bubble pair of F1 while the keyboard is closed. A text field over the target's centre, or anything unclear, leaves it to the driver.
+6. **Korean text on a Simulator.** With the keyboard closed: tap the field, observe, find the same field, check that it lies above the keys, and fill it there. After three looks without that, stop with `field_not_ready` and report the tap as sent. The reply carries the new snapshot.
+7. **Pictures.** `device.screenshot` names a unique `imageRef`. A code cell attaches the pictures of its calls (6 at most) and names those left out, or lost by a resume. A batch step whose picture is not carried says `imageOmitted` and names no ref: such a ref matched nothing, while `screen.emitImage(obs)` outside a batch always worked.
+8. **Open in dialog.** Not fixable here (S1, S2): the driver has to read the process that draws the dialog. It is documented in the phone-use skill, and step 2 names it `system_layer_unread`.
+
+## Not proven here
+- Step 1 is a read-only improvement. QA saw up to 7 refusals in a row, so one more read may be refused the same way. Only a Simulator run can show how often it recovers.
+- Step 6 removes the stale place that S5 and F2 point to. It was tested against a scripted driver, not on a Simulator.
+- The driver should also recompute the place it holds after the keyboard moved the field, and name its reason `springboard_overlay_probe_incomplete`. That is a change in the sidecar.
 
 ## Verification
-Red-first tests in `goat2-phone`, `goat2-host-screen` and `goat2-host-mcp`. Negative cases: password, lock, pause, denied app, malformed fields, never attested, Home from a denied app. Clippy, rustfmt, `check-ratchets`, parity.
+VERIFICATION_PLACEHOLDER
