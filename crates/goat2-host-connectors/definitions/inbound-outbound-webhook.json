@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "id": "inbound-outbound-webhook",
+  "displayName": "Outgoing webhook",
+  "version": "1.0.0",
+  "description": "Posts signed JSON events to one address.",
+  "baseUrl": "https://hooks.example.com",
+  "auth": {
+    "type": "hmac",
+    "secret": "signing_secret"
+  },
+  "secrets": [
+    {
+      "name": "signing_secret",
+      "label": "Signing secret"
+    }
+  ],
+  "tools": [
+    {
+      "name": "publish_event",
+      "description": "Posts one event to the webhook address. A person approves each event.",
+      "effect": "external_send",
+      "input": {
+        "event": {
+          "type": "string",
+          "description": "Name of the event, for example report.ready.",
+          "required": true
+        },
+        "payload": {
+          "type": "object",
+          "description": "Data of the event."
+        }
+      },
+      "request": {
+        "method": "POST",
+        "body": {
+          "json": {
+            "event": "{{event}}",
+            "payload": "{{payload}}"
+          }
+        }
+      }
+    }
+  ]
+}

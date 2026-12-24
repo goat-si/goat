@@ -2415,6 +2415,8 @@ name = "goat2-host-connectors"
 version = "0.0.0"
 dependencies = [
  "async-trait",
+ "axum",
+ "base64 0.22.1",
  "chrono",
  "futures-util",
  "goat2-contracts",
@@ -2426,6 +2428,7 @@ dependencies = [
  "goat2-host-secrets",
  "goat2-secret-redaction",
  "goat2-thread-store",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2435,6 +2438,8 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "zeroize",
+ "zip",
 ]
 
 [[package]]
@@ -2794,6 +2799,7 @@ dependencies = [
  "goat2-engine-claude",
  "goat2-engine-sdk",
  "goat2-host-assets",
+ "goat2-host-connectors",
  "goat2-host-diagnostics",
  "goat2-host-engines",
  "goat2-host-gateway",

@@ -100,6 +100,7 @@ const ROUTES: &[(&str, Wire)] = &[
         Wire::NoStore,
     ),
     ("/api/connectors/bots", Wire::NoStore),
+    ("/api/connectors/templates", Wire::NoStore),
     ("/peer/connectors/snapshot", Wire::NoStore),
     (
         "/api/threads/{thread_id}/code-cell-scripts/{blob_id}",

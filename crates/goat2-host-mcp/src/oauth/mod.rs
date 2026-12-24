@@ -14,7 +14,9 @@
 //! PKCE verifier is ever logged, put in an error, a `Debug` output or a wire shape.
 
 pub mod challenge;
+mod declarative;
 pub mod discovery;
+mod entra;
 mod fetch;
 mod flow;
 pub mod gateway;
@@ -23,6 +25,7 @@ mod inject;
 pub mod net_guard;
 mod port;
 mod records;
+mod surface_probe;
 #[cfg(test)]
 mod tests;
 

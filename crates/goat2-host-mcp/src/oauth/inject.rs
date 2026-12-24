@@ -65,7 +65,7 @@ impl McpOAuthBroker {
                         });
                     let is_managed_connector = connectors.as_ref().is_some_and(|svc| {
                         svc.registry.get(name).is_some() || svc.registry.is_corrupt(name)
-                    }) || goat2_host_ports::connectors::catalog::find_catalog_entry(name).is_some();
+                    }) || goat2_host_ports::connectors::catalog::reserves_server_name(name);
                     // The gateway refuses Google's servers under any other name.
                     let is_google = goat2_contracts::google_connector_of_url(url).is_some();
                     (has_oauth || is_managed_connector || is_google).then(|| name.clone())
@@ -112,8 +112,7 @@ impl McpOAuthBroker {
                 // or when ConnectorService failed to open under a scoped bot) that cannot be
                 // mediated through `/mcp/gateway/<server>` MUST be omitted fail-closed.
                 let is_catalog =
-                    goat2_host_ports::connectors::catalog::find_catalog_entry(&server.name)
-                        .is_some();
+                    goat2_host_ports::connectors::catalog::reserves_server_name(&server.name);
                 let managed_or_corrupt = match &connectors_svc {
                     Some(svc) => {
                         svc.registry.get(&server.name).is_some()
@@ -200,8 +199,7 @@ pub async fn resolve_session(
                 .await;
             bundle.servers.retain(|server| {
                 let is_catalog =
-                    goat2_host_ports::connectors::catalog::find_catalog_entry(&server.name)
-                        .is_some();
+                    goat2_host_ports::connectors::catalog::reserves_server_name(&server.name);
                 match connectors {
                     Some(svc) => {
                         !is_catalog

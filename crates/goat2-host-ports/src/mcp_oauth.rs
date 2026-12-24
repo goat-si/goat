@@ -84,7 +84,20 @@ pub trait McpOAuthApi: Send + Sync + 'static {
     ) -> Result<(), McpOAuthErrorCode> {
         Err(McpOAuthErrorCode::Store)
     }
-    /// Resolves a live upstream Gmail draft via the executing peer's OAuth broker + NetGuard.
+    /// Deletes the saved secrets of a removed connector.
+    fn remove_sealed_connector_secrets(
+        &self,
+        _slot_keys: &[String],
+    ) -> Result<(), McpOAuthErrorCode> {
+        Err(McpOAuthErrorCode::Store)
+    }
+    /// Checks a connector after an install or a saved secret and records its tools, which connects it once a person
+    /// agreed to them. The error says what is still missing.
+    async fn verify_connector(&self, _server: &str) -> Result<(), String> {
+        Err("Connectors cannot be checked on this host.".to_owned())
+    }
+    /// Resolves a live upstream draft via the executing peer's OAuth broker + NetGuard. `mailbox` is the shared Outlook
+    /// mailbox the draft is in.
     async fn resolve_peer_draft(
         &self,
         _server: &str,
@@ -92,6 +105,7 @@ pub trait McpOAuthApi: Send + Sync + 'static {
         _allow_legacy_fallback: bool,
         _upstream_url: &str,
         _draft_id: &str,
+        _mailbox: Option<&str>,
     ) -> Option<serde_json::Value> {
         None
     }

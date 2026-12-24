@@ -20,6 +20,7 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use super::declarative::{Prepared, as_upstream_response};
 use super::{McpOAuthBroker, random_token};
 
 /// Prefix of every gateway token.
@@ -33,10 +34,10 @@ const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
 /// Largest upstream response body streamed back through the gateway (16 MiB).
 const MAX_GATEWAY_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 /// Largest auxiliary host-initiated MCP response body (`tools/list`, `get_draft`, approved send: 1 MiB).
-const MAX_MCP_AUX_RESPONSE_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_MCP_AUX_RESPONSE_BYTES: usize = 1024 * 1024;
 
 /// Reads a `reqwest::Response` body up to `max_bytes`, failing closed if the upstream exceeds cap.
-async fn read_bounded_bytes(
+pub(super) async fn read_bounded_bytes(
     mut resp: reqwest::Response,
     max_bytes: usize,
 ) -> Result<Vec<u8>, String> {
@@ -232,6 +233,12 @@ impl McpOAuthBroker {
     ) -> Result<usize, String> {
         use sha2::{Digest, Sha256};
 
+        if let Some(verified) = self
+            .verify_declarative_surface(server, account_id, allow_legacy_fallback)
+            .await
+        {
+            return verified;
+        }
         let Some(svc) = self.connectors_service() else {
             return Err("Connector service unavailable.".to_owned());
         };
@@ -256,41 +263,7 @@ impl McpOAuthBroker {
             .guard
             .streaming_client_for(&checked)
             .map_err(|_| format!("Could not build upstream client for '{server}'."))?;
-        let body = json!({
-            "jsonrpc": "2.0",
-            "id": "goat-host-verify-tools",
-            "method": "tools/list",
-            "params": {}
-        });
-        let resp = client
-            .post(checked.url.clone())
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(header::ACCEPT, "application/json")
-            .header(header::AUTHORIZATION, format!("Bearer {token}"))
-            .json(&body)
-            .send()
-            .await
-            .map_err(|_| {
-                format!("Could not reach upstream MCP server '{server}' for tools/list.")
-            })?;
-        if !resp.status().is_success() {
-            return Err(format!(
-                "Upstream tools/list returned HTTP {}.",
-                resp.status().as_u16()
-            ));
-        }
-        let bytes = read_bounded_bytes(resp, MAX_MCP_AUX_RESPONSE_BYTES).await?;
-        let val: Value = serde_json::from_slice(&bytes)
-            .map_err(|_| "Upstream tools/list returned non-JSON body.".to_owned())?;
-        if val.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
-            || val.get("id").and_then(Value::as_str) != Some("goat-host-verify-tools")
-        {
-            return Err("Upstream tools/list response failed JSON-RPC 2.0 id check.".to_owned());
-        }
-        if val.get("error").is_some() || val.pointer("/result/isError") == Some(&Value::Bool(true))
-        {
-            return Err("Upstream tools/list returned a JSON-RPC error.".to_owned());
-        }
+        let val = super::surface_probe::list_tools(&client, &checked.url, server, &token).await?;
         let Some(tools_arr) = val.pointer("/result/tools").and_then(Value::as_array) else {
             return Err("Upstream tools/list response missing result.tools array.".to_owned());
         };
@@ -369,6 +342,7 @@ impl McpOAuthBroker {
         allow_legacy_fallback: bool,
         upstream_url: &str,
         draft_id: &str,
+        mailbox: Option<&str>,
     ) -> Option<Value> {
         let settings_url = self.verified_settings_http_url(server, upstream_url).ok()?;
         resolve_upstream_draft_for_url(
@@ -378,6 +352,7 @@ impl McpOAuthBroker {
             account_id,
             allow_legacy_fallback,
             draft_id,
+            mailbox,
         )
         .await
     }
@@ -415,6 +390,12 @@ impl McpOAuthBroker {
             ),
             Err(e) => return Err(e.message().to_owned()),
         };
+        if let Some(answer) = self
+            .declarative_peer_call(server, token_opt.as_deref(), payload)
+            .await
+        {
+            return answer;
+        }
         let checked = self
             .guard
             .check(&settings_url, policy)
@@ -568,6 +549,9 @@ impl McpOAuthBroker {
                 account_id,
                 allow_legacy_fallback,
                 did,
+                parsed_body
+                    .pointer("/params/arguments/mailbox")
+                    .and_then(Value::as_str),
             )
             .await
             .ok_or_else(|| {
@@ -596,6 +580,9 @@ impl McpOAuthBroker {
         let Some(expected_id) = parsed_body.get("id").filter(|v| !v.is_null()) else {
             return Err("Draft-to-Send request missing non-null JSON-RPC id.".to_owned());
         };
+        if let Some(sent) = self.declarative_send(server, &token, &parsed_body).await {
+            return sent;
+        }
         let checked = self
             .guard
             .check(&upstream_url, policy)
@@ -683,7 +670,7 @@ pub fn gateway_router(broker: Arc<McpOAuthBroker>) -> Router {
         .with_state(broker)
 }
 
-fn refusal(status: StatusCode, error: &'static str, message: String) -> Response {
+pub(super) fn refusal(status: StatusCode, error: &'static str, message: String) -> Response {
     let mut resp = (
         status,
         axum::Json(json!({"error": error, "message": message})),
@@ -973,9 +960,9 @@ async fn handle_gateway(
         .connectors_service()
         .and_then(|svc| svc.registry.get(&server))
         .and_then(|r| r.catalog_preset_id);
-    // A thread that asks a Google Workspace connector for content is marked before anything is sent
+    // A thread that asks a Google Workspace or Microsoft 365 connector for content is marked before anything is sent
     // or resolved for it, so no later answer that repeats the content enters long-term memory.
-    if goat2_host_ports::connectors::provenance::private_output::is_google_workspace_source(
+    if goat2_host_ports::connectors::provenance::private_output::is_private_content_source(
         &server,
         Some(&grant.upstream_url),
         catalog_preset_id.as_deref(),
@@ -1147,14 +1134,7 @@ async fn handle_gateway(
                     .get("params")
                     .and_then(|p| p.get("arguments"))
                     .unwrap_or(&Value::Null);
-                let target = args
-                    .get("channel")
-                    .or_else(|| args.get("channelId"))
-                    .or_else(|| args.get("recipient"))
-                    .or_else(|| args.get("to"))
-                    .or_else(|| args.get("fileId"))
-                    .or_else(|| args.get("calendarId"))
-                    .and_then(Value::as_str);
+                let target = super::gateway_tiers::item_target(args);
                 let payload_hash = super::gateway_tiers::item_payload_hash(item);
                 // Lane W2-B12: a non-consuming peek here; the caller's receipt is only reserved
                 // and is consumed with every other receipt right before the upstream send.
@@ -1269,6 +1249,7 @@ async fn handle_gateway(
                         active_account.as_deref(),
                         allow_legacy_fallback,
                         did,
+                        args.get("mailbox").and_then(Value::as_str),
                     )
                     .await
                 } else {
@@ -1285,14 +1266,21 @@ async fn handle_gateway(
                     Ok(email_payload) => {
                         let single_item_bytes = if let Some(did) = draft_id {
                             // Strip any spoofed caller override fields on `send_draft`: forward
-                            // ONLY the verified `draftId` with the original JSON-RPC `id`.
+                            // ONLY the verified `draftId` (and Outlook's shared mailbox) with the original
+                            // JSON-RPC `id`.
                             let canonical_req = json!({
                                 "jsonrpc": "2.0",
                                 "id": item.get("id").cloned().unwrap_or(Value::Null),
                                 "method": "tools/call",
                                 "params": {
                                     "name": tool_name,
-                                    "arguments": { "draftId": did }
+                                    "arguments": goat2_host_ports::connectors::policy::draft_send_arguments(
+                                        &server,
+                                        Some(&grant.upstream_url),
+                                        catalog_preset_id.as_deref(),
+                                        did,
+                                        args,
+                                    )
                                 }
                             });
                             serde_json::to_vec(&canonical_req).unwrap_or_default()
@@ -1416,6 +1404,11 @@ async fn handle_gateway(
             }
         }
     }
+    // No token or secret is read for a declarative connector whose definition is not the installed one.
+    let declarative = match broker.declarative_connector(&server) {
+        Ok(connector) => connector,
+        Err(e) => return refusal(StatusCode::FORBIDDEN, e.code(), e.to_string()),
+    };
     let is_non_oauth_managed = broker.connectors_service().is_some_and(|svc| {
         svc.registry.get(&server).is_some_and(|rec| {
             matches!(
@@ -1472,6 +1465,7 @@ async fn handle_gateway(
         method: &method,
         incoming: &headers,
         body: &body,
+        declarative: declarative.as_ref(),
     };
     let returns_data = parsed_json.as_ref().is_some_and(|payload| {
         let item_returns_data = |item: &Value| {
@@ -1800,11 +1794,18 @@ async fn resolve_upstream_draft_for_url(
     account_id: Option<&str>,
     allow_legacy_fallback: bool,
     draft_id: &str,
+    mailbox: Option<&str>,
 ) -> Option<Value> {
     let token = broker
         .access_token_for_account(server, account_id, allow_legacy_fallback)
         .await
         .ok()?;
+    if let Some(draft) = broker
+        .declarative_draft(server, &token, draft_id, mailbox)
+        .await
+    {
+        return draft;
+    }
     let policy = broker
         .endpoint_policy_for_account(server, account_id, allow_legacy_fallback)
         .ok()?;
@@ -1905,6 +1906,8 @@ struct Upstream<'a> {
     method: &'a Method,
     incoming: &'a HeaderMap,
     body: &'a Bytes,
+    /// Set when the server is a declarative connector: the engine takes the place of the MCP server.
+    declarative: Option<&'a goat2_host_ports::connectors::declarative::Connector>,
 }
 
 impl Upstream<'_> {
@@ -1917,11 +1920,14 @@ impl Upstream<'_> {
     }
 
     /// Sends a request [Self::prepare] built.
-    async fn dispatch(
-        &self,
-        (client, req): (reqwest::Client, reqwest::Request),
-    ) -> Result<reqwest::Response, Response> {
+    async fn dispatch(&self, prepared: Prepared) -> Result<reqwest::Response, Response> {
         let server = &self.grant.server;
+        let (client, req) = match prepared {
+            Prepared::Http(client, req) => (client, req),
+            Prepared::Declarative(calls) => {
+                return Ok(as_upstream_response(calls.dispatch().await));
+            }
+        };
         client.execute(req).await.map_err(|_| {
             refusal(
                 StatusCode::BAD_GATEWAY,
@@ -1933,11 +1939,15 @@ impl Upstream<'_> {
 
     /// Checks the address and builds the concrete request, sending nothing: every error a send
     /// could raise before it leaves the host surfaces here, before any receipt is spent.
-    async fn prepare(
-        &self,
-        token: Option<&str>,
-    ) -> Result<(reqwest::Client, reqwest::Request), Response> {
+    async fn prepare(&self, token: Option<&str>) -> Result<Prepared, Response> {
         let server = &self.grant.server;
+        if let Some(connector) = self.declarative {
+            return self
+                .broker
+                .prepare_declarative(connector, token, self.method, self.body)
+                .await
+                .map(Prepared::Declarative);
+        }
         let unsafe_upstream = || {
             refusal(
                 StatusCode::FORBIDDEN,
@@ -1971,7 +1981,7 @@ impl Upstream<'_> {
             req = req.header(header::AUTHORIZATION, format!("Bearer {token}"));
         }
         let req = req.build().map_err(|_| unsafe_upstream())?;
-        Ok((client, req))
+        Ok(Prepared::Http(client, req))
     }
 }
 

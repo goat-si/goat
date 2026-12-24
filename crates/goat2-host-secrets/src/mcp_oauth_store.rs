@@ -677,6 +677,12 @@ impl McpOAuthTokenStore {
             .set(&format!("{CONNECTOR_PREFIX}{slot_key}"), &sealed)
     }
 
+    /// Deletes a sealed connector vault secret. One that is not there is already deleted.
+    pub fn remove_sealed_connector_secret(&self, slot_key: &str) -> Result<(), StoreError> {
+        self.secrets
+            .remove(&format!("{CONNECTOR_PREFIX}{slot_key}"))
+    }
+
     /// Opens a sealed connector vault secret (`sealed-<slot_key>`).
     pub fn load_sealed_connector_secret(
         &self,

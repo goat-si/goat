@@ -122,6 +122,11 @@ impl ConnectorService {
                     "Draft '{did}' returned no verifiable email fields; refusing unverified send."
                 )));
             }
+            if draft_obj.get("isDraft") == Some(&Value::Bool(false)) {
+                return Err(DraftEmailBuildError::UnverifiableDraft(format!(
+                    "'{did}' is not a draft; refusing to send it."
+                )));
+            }
             let canonical_bytes = serde_json::to_vec(draft_obj).unwrap_or_default();
             (draft_obj, Some(sha256_hex(&canonical_bytes)))
         } else {
@@ -232,6 +237,18 @@ impl ConnectorService {
             }
         }
 
+        // A provider that says there are attachments, or that always lists them, must have handed them over: an approval
+        // may not cover files nobody was shown.
+        let outlook_draft =
+            draft_id.is_some() && crate::policy::is_outlook_source(connector_id, None, None);
+        let unread = lookup("hasAttachments") == Some(&Value::Bool(true)) && attachments.is_empty();
+        if unread || (outlook_draft && lookup("attachments").and_then(Value::as_array).is_none()) {
+            return Err(DraftEmailBuildError::UnverifiableAttachment(
+                "The attachments of this draft could not be read; refusing unverified send."
+                    .to_owned(),
+            ));
+        }
+
         let body_text_full = lookup("plaintextBody")
             .or_else(|| lookup("body"))
             .or_else(|| lookup("bodyText"))
@@ -253,6 +270,11 @@ impl ConnectorService {
             .or_else(|| lookup("fromLabel"))
             .and_then(extract_address)
             .unwrap_or_else(|| account_id.to_owned());
+        // The mailbox decides whose draft is sent, so it is part of what is approved.
+        let from_label = match args.get("mailbox").and_then(Value::as_str) {
+            Some(mailbox) => format!("{from_label} (shared mailbox {mailbox})"),
+            None => from_label,
+        };
 
         Ok(EffectiveEmailPayload {
             account_id: account_id.to_owned(),

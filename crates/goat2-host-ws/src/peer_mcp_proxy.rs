@@ -24,7 +24,7 @@ use goat2_host_ports::connectors::peer_proxy::{
     MAX_PROXY_PAYLOAD_BYTES, ProxySlotKey, validate_proxy_payload_and_tools,
 };
 use goat2_host_ports::connectors::policy::{
-    D5PolicyDecision, ExternalSendClassification, ExternalSendLabeler,
+    D5PolicyDecision, ExternalSendClassification, ExternalSendLabeler, draft_send_arguments,
 };
 use goat2_host_ports::connectors::scope::{BotScopeEvaluator, ScopeDecision};
 use serde::Deserialize;
@@ -354,6 +354,18 @@ async fn handle_peer_mcp_proxy_inner(
                 .and_then(|p| p.get("name"))
                 .and_then(Value::as_str)
         {
+            // This path has no approval card, and the tiers of a definition are what asks before a change.
+            if rec.tier == goat2_contracts::ConnectorTier::Tier2Declarative
+                && svc.tool_needs_person(&connector_id, acct_str, bot.bot_id.as_str(), tool_name)
+            {
+                return no_store_json(
+                    StatusCode::FORBIDDEN,
+                    json!({
+                        "code": "tool_approval_required",
+                        "message": format!("'{tool_name}' needs a person's approval. Run it from a chat on the machine that has '{connector_id}'.")
+                    }),
+                );
+            }
             match ExternalSendLabeler::classify_with_context(
                 &connector_id,
                 Some(&upstream_url),
@@ -389,6 +401,7 @@ async fn handle_peer_mcp_proxy_inner(
                                     allow_legacy_fallback,
                                     &upstream_url,
                                     did,
+                                    args.get("mailbox").and_then(Value::as_str),
                                 )
                                 .await
                         } else {
@@ -418,7 +431,13 @@ async fn handle_peer_mcp_proxy_inner(
                             "method": "tools/call",
                             "params": {
                                 "name": tool_name,
-                                "arguments": { "draftId": did }
+                                "arguments": draft_send_arguments(
+                                    &connector_id,
+                                    Some(&upstream_url),
+                                    rec.catalog_preset_id.as_deref(),
+                                    did,
+                                    args,
+                                )
                             }
                         });
                     }

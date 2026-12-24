@@ -1,5 +1,5 @@
-//! Wave 1 Starter Connector Catalog (100% 1st-party OAuth 2.1 / local MCP + unified channels +
-//! non-Turing Phase 2 declarative recipe metadata).
+//! Starter connector catalog: official MCP servers, Microsoft 365 through GOAT's own definitions, local MCP, unified
+//! channels, and templates for a person's own service.
 //!
 //! Every catalog ID conforms to `McpServerName` (`^[a-z0-9][a-z0-9-]{0,39}$`) and declares an
 //! honest `ConnectorAuthMode` without false zero-config claims.
@@ -8,6 +8,9 @@ use goat2_contracts::{
     ConnectorAuthMode, ConnectorCatalogCategory, ConnectorChannelSummary, ConnectorTier,
     DeclarativeRecipeKind, StarterCatalogAvailability, StarterCatalogEntry,
 };
+
+use crate::declarative::builtin::{HOME_ASSISTANT, ONENOTE, OUTLOOK, REST, TEAMS, WEBHOOK};
+use crate::declarative::validate::MICROSOFT_GRAPH_URL;
 
 /// Entries users can install or open from the starter catalog.
 pub fn starter_catalog() -> Vec<StarterCatalogEntry> {
@@ -127,6 +130,41 @@ pub fn starter_catalog() -> Vec<StarterCatalogEntry> {
             channel_platform: None,
             phase2_recipe_kind: None,
         },
+        StarterCatalogEntry {
+            id: "miro".to_owned(),
+            display_name: "Miro".to_owned(),
+            category: ConnectorCatalogCategory::OfficialRemoteMcp,
+            tier: ConnectorTier::Tier1Mcp,
+            availability: StarterCatalogAvailability::Ready,
+            auth_mode: ConnectorAuthMode::OauthDcr,
+            requires_app_registration: false,
+            description: "Read and create content on Miro boards.".to_owned(),
+            default_url: Some("https://mcp.miro.com/".to_owned()),
+            transport: "http".to_owned(),
+            oauth_supported: true,
+            byo_client_id_supported: true,
+            requires_draft_to_send_approval: false,
+            macos_only: false,
+            guidance_note: None,
+            channel_platform: None,
+            phase2_recipe_kind: None,
+        },
+        // --- Microsoft 365 through Microsoft Graph (definitions/microsoft-*.json) ---
+        microsoft_365(
+            OUTLOOK,
+            "Outlook",
+            "Read and search mail, also in shared mailboxes, and write drafts. Each mail needs a person's approval before it is sent. Permanent delete is blocked.",
+        ),
+        microsoft_365(
+            ONENOTE,
+            "OneNote",
+            "Read notebooks, sections and pages, and add pages.",
+        ),
+        microsoft_365(
+            TEAMS,
+            "Microsoft Teams",
+            "Read teams, channels and chats, and send messages a person approves. Work or school accounts only.",
+        ),
         // --- Google Workspace Official Remote MCP (6) ---
         StarterCatalogEntry {
             id: "gmail".to_owned(),
@@ -340,6 +378,31 @@ pub fn starter_catalog() -> Vec<StarterCatalogEntry> {
     ]
 }
 
+fn microsoft_365(id: &str, name: &str, description: &str) -> StarterCatalogEntry {
+    StarterCatalogEntry {
+        id: id.to_owned(),
+        display_name: name.to_owned(),
+        category: ConnectorCatalogCategory::OfficialRemoteMcp,
+        tier: ConnectorTier::Tier2Declarative,
+        availability: StarterCatalogAvailability::Ready,
+        auth_mode: ConnectorAuthMode::OauthByoClientId,
+        requires_app_registration: true,
+        description: description.to_owned(),
+        default_url: Some(MICROSOFT_GRAPH_URL.to_owned()),
+        transport: "http".to_owned(),
+        oauth_supported: true,
+        byo_client_id_supported: true,
+        requires_draft_to_send_approval: id == OUTLOOK,
+        macos_only: false,
+        guidance_note: Some(
+            "Needs the client ID of your own app registration in Microsoft Entra. Add http://127.0.0.1/api/mcp/oauth/callback to publicClient.redirectUris in its manifest, because the redirect address field of the portal refuses it."
+                .to_owned(),
+        ),
+        channel_platform: None,
+        phase2_recipe_kind: None,
+    }
+}
+
 // IDs that are never listed but stay known. Older clients may still submit them and get the
 // registry's NotInstallable response, and the MCP gateway keeps treating a server of that name as
 // managed. GitHub is here because people sign in to it under Settings > Source Control.
@@ -368,67 +431,54 @@ fn reserved_entries() -> Vec<StarterCatalogEntry> {
             channel_platform: Some("github".to_owned()),
             phase2_recipe_kind: None,
         },
-        StarterCatalogEntry {
-            id: "generic-rest-api-key".to_owned(),
-            display_name: "Generic REST + API Key".to_owned(),
+    ]
+}
+
+/// Connectors a person sets up with their own address. The clients cannot ask for one yet, so these are not in
+/// [starter_catalog].
+pub fn declarative_templates() -> Vec<StarterCatalogEntry> {
+    let template =
+        |id: &str, name: &str, kind, description: &str, guidance: &str| StarterCatalogEntry {
+            id: id.to_owned(),
+            display_name: name.to_owned(),
             category: ConnectorCatalogCategory::DeclarativeTemplate,
             tier: ConnectorTier::Tier2Declarative,
-            availability: StarterCatalogAvailability::Phase2Declarative,
+            availability: StarterCatalogAvailability::Ready,
             auth_mode: ConnectorAuthMode::Phase2Declarative,
             requires_app_registration: false,
-            description: "Non-Turing JSON-Path + template REST connector recipe (Phase 2)."
-                .to_owned(),
+            description: description.to_owned(),
             default_url: None,
-            transport: "declarative".to_owned(),
+            transport: "http".to_owned(),
             oauth_supported: false,
             byo_client_id_supported: false,
             requires_draft_to_send_approval: false,
             macos_only: false,
-            guidance_note: None,
+            guidance_note: Some(guidance.to_owned()),
             channel_platform: None,
-            phase2_recipe_kind: Some(DeclarativeRecipeKind::GenericRestApiKey),
-        },
-        StarterCatalogEntry {
-            id: "inbound-outbound-webhook".to_owned(),
-            display_name: "Inbound / Outbound Webhook".to_owned(),
-            category: ConnectorCatalogCategory::DeclarativeTemplate,
-            tier: ConnectorTier::Tier2Declarative,
-            availability: StarterCatalogAvailability::Phase2Declarative,
-            auth_mode: ConnectorAuthMode::Phase2Declarative,
-            requires_app_registration: false,
-            description:
-                "Non-Turing HMAC webhook ingress + templated outbound POST recipe (Phase 2)."
-                    .to_owned(),
-            default_url: None,
-            transport: "declarative".to_owned(),
-            oauth_supported: false,
-            byo_client_id_supported: false,
-            requires_draft_to_send_approval: false,
-            macos_only: false,
-            guidance_note: None,
-            channel_platform: None,
-            phase2_recipe_kind: Some(DeclarativeRecipeKind::InboundOutboundWebhook),
-        },
-        StarterCatalogEntry {
-            id: "home-assistant".to_owned(),
-            display_name: "Home Assistant".to_owned(),
-            category: ConnectorCatalogCategory::DeclarativeTemplate,
-            tier: ConnectorTier::Tier2Declarative,
-            availability: StarterCatalogAvailability::Phase2Declarative,
-            auth_mode: ConnectorAuthMode::Phase2Declarative,
-            requires_app_registration: false,
-            description: "Non-Turing Home Assistant REST + webhook declarative recipe (Phase 2)."
-                .to_owned(),
-            default_url: None,
-            transport: "declarative".to_owned(),
-            oauth_supported: false,
-            byo_client_id_supported: false,
-            requires_draft_to_send_approval: false,
-            macos_only: false,
-            guidance_note: None,
-            channel_platform: None,
-            phase2_recipe_kind: Some(DeclarativeRecipeKind::SmartHomeRest),
-        },
+            phase2_recipe_kind: Some(kind),
+        };
+    vec![
+        template(
+            REST,
+            "REST API",
+            DeclarativeRecipeKind::GenericRestApiKey,
+            "Read JSON from a REST service with an API key.",
+            "Needs a public https address. To change data, import a connector.json that names each request.",
+        ),
+        template(
+            WEBHOOK,
+            "Outgoing webhook",
+            DeclarativeRecipeKind::InboundOutboundWebhook,
+            "Post signed JSON events to one address. A person approves each event.",
+            "Needs a public https address without a secret in it. To receive events, use a routine with a webhook trigger.",
+        ),
+        template(
+            HOME_ASSISTANT,
+            "Home Assistant",
+            DeclarativeRecipeKind::SmartHomeRest,
+            "Read devices and run services in Home Assistant.",
+            "Needs a public https address, such as Home Assistant Cloud. Addresses in the home network are refused.",
+        ),
     ]
 }
 
@@ -437,7 +487,22 @@ pub fn find_catalog_entry(id: &str) -> Option<StarterCatalogEntry> {
     starter_catalog()
         .into_iter()
         .find(|e| e.id == id)
+        .or_else(|| declarative_templates().into_iter().find(|e| e.id == id))
         .or_else(|| reserved_entries().into_iter().find(|e| e.id == id))
+}
+
+/// Whether a configured MCP server called `name` is a connector even without a registry record. IDs added after servers
+/// of that name could exist are not in here: such a server stays the person's own until they install the connector.
+pub fn reserves_server_name(name: &str) -> bool {
+    !ADDED_LATER.contains(&name) && find_catalog_entry(name).is_some()
+}
+
+const ADDED_LATER: [&str; 4] = ["miro", OUTLOOK, ONENOTE, TEAMS];
+
+/// IDs an agent may not ask to install: GOAT's own definitions and the integrations that are no connectors.
+pub fn is_person_only_id(id: &str) -> bool {
+    find_catalog_entry(id).is_some_and(|entry| entry.tier == ConnectorTier::Tier2Declarative)
+        || reserved_entries().iter().any(|entry| entry.id == id)
 }
 
 /// Default channel summaries surfaced in the unified Connectors Hub.
@@ -496,7 +561,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let service = ConnectorService::open(dir.path()).unwrap();
         let reserved = reserved_entries();
-        assert_eq!(reserved.len(), 4);
+        assert_eq!(reserved.len(), 1);
         for entry in reserved {
             let id = entry.id;
             assert!(!catalog.iter().any(|entry| entry.id == id));

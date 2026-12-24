@@ -1,0 +1,206 @@
+{
+  "schemaVersion": 1,
+  "id": "microsoft-teams",
+  "displayName": "Microsoft Teams",
+  "version": "1.0.0",
+  "description": "Teams, channels and chats through Microsoft Graph. A person approves each message.",
+  "baseUrl": "https://graph.microsoft.com/v1.0",
+  "auth": {
+    "type": "microsoft",
+    "tenant": "organizations",
+    "scopes": [
+      "https://graph.microsoft.com/Team.ReadBasic.All",
+      "https://graph.microsoft.com/Channel.ReadBasic.All",
+      "https://graph.microsoft.com/Chat.Read",
+      "https://graph.microsoft.com/ChatMessage.Send",
+      "https://graph.microsoft.com/ChannelMessage.Send",
+      "offline_access"
+    ]
+  },
+  "tools": [
+    {
+      "name": "list_teams",
+      "description": "Lists the teams the person belongs to.",
+      "effect": "read",
+      "request": {
+        "method": "GET",
+        "path": "/me/joinedTeams"
+      },
+      "response": {
+        "items": "$.value[*]",
+        "fields": {
+          "id": "$.id",
+          "name": "$.displayName",
+          "description": "$.description"
+        }
+      }
+    },
+    {
+      "name": "list_channels",
+      "description": "Lists the channels of a team.",
+      "effect": "read",
+      "input": {
+        "teamId": {
+          "type": "string",
+          "description": "ID of the team.",
+          "required": true
+        }
+      },
+      "request": {
+        "method": "GET",
+        "path": "/teams/{{teamId}}/channels"
+      },
+      "response": {
+        "items": "$.value[*]",
+        "fields": {
+          "id": "$.id",
+          "name": "$.displayName",
+          "description": "$.description",
+          "kind": "$.membershipType"
+        }
+      }
+    },
+    {
+      "name": "list_chats",
+      "description": "Lists the person's chats and who is in them.",
+      "effect": "read",
+      "input": {
+        "limit": {
+          "type": "integer",
+          "description": "How many entries to return, at most 50.",
+          "default": 20
+        }
+      },
+      "request": {
+        "method": "GET",
+        "path": "/me/chats",
+        "query": {
+          "$top": "{{limit}}",
+          "$expand": "members"
+        }
+      },
+      "response": {
+        "items": "$.value[*]",
+        "fields": {
+          "id": "$.id",
+          "topic": "$.topic",
+          "kind": "$.chatType",
+          "members": "$.members[*].displayName",
+          "updatedAt": "$.lastUpdatedDateTime"
+        }
+      }
+    },
+    {
+      "name": "list_chat_messages",
+      "description": "Lists the newest messages of a chat.",
+      "effect": "read",
+      "input": {
+        "chatId": {
+          "type": "string",
+          "description": "ID of the chat.",
+          "required": true
+        },
+        "limit": {
+          "type": "integer",
+          "description": "How many entries to return, at most 50.",
+          "default": 20
+        }
+      },
+      "request": {
+        "method": "GET",
+        "path": "/chats/{{chatId}}/messages",
+        "query": {
+          "$top": "{{limit}}"
+        }
+      },
+      "response": {
+        "items": "$.value[*]",
+        "fields": {
+          "id": "$.id",
+          "from": "$.from.user.displayName",
+          "sentAt": "$.createdDateTime",
+          "bodyType": "$.body.contentType",
+          "body": "$.body.content"
+        }
+      }
+    },
+    {
+      "name": "send_message_to_chat",
+      "description": "Sends a plain text message to a chat.",
+      "effect": "external_send",
+      "target": "chatId",
+      "input": {
+        "chatId": {
+          "type": "string",
+          "description": "ID of the chat.",
+          "required": true
+        },
+        "text": {
+          "type": "string",
+          "description": "Text of the message.",
+          "required": true
+        }
+      },
+      "request": {
+        "method": "POST",
+        "path": "/chats/{{chatId}}/messages",
+        "body": {
+          "json": {
+            "body": {
+              "contentType": "text",
+              "content": "{{text}}"
+            }
+          }
+        }
+      },
+      "response": {
+        "fields": {
+          "id": "$.id",
+          "sentAt": "$.createdDateTime"
+        }
+      }
+    },
+    {
+      "name": "send_message_to_channel",
+      "description": "Starts a new plain text post in a channel.",
+      "effect": "external_send",
+      "target": "channelId",
+      "input": {
+        "teamId": {
+          "type": "string",
+          "description": "ID of the team.",
+          "required": true
+        },
+        "channelId": {
+          "type": "string",
+          "description": "ID of the channel.",
+          "required": true
+        },
+        "text": {
+          "type": "string",
+          "description": "Text of the message.",
+          "required": true
+        }
+      },
+      "request": {
+        "method": "POST",
+        "path": "/teams/{{teamId}}/channels/{{channelId}}/messages",
+        "body": {
+          "json": {
+            "body": {
+              "contentType": "text",
+              "content": "{{text}}"
+            }
+          }
+        }
+      },
+      "response": {
+        "fields": {
+          "id": "$.id",
+          "sentAt": "$.createdDateTime",
+          "webLink": "$.webUrl"
+        }
+      }
+    }
+  ]
+}
