@@ -5,7 +5,7 @@
 //!   `goat2-sandbox-exec --policy-fd <N> --check-only`
 //!   `goat2-sandbox-exec --vault-fence --policy-fd <N> -- <program> [args...]`
 //!   `goat2-sandbox-exec --vault-fence --policy-fd <N> --check-only`
-//!   `goat2-sandbox-exec --vault-fence --agent-stdio [--new-session] -- <program> [args...]`
+//!   `goat2-sandbox-exec --vault-fence --agent-stdio [--new-session] [--folder-fd <N>] -- <program> [args...]`
 //!   `goat2-sandbox-exec --probe-machine`
 //!   `--status-fd <M>` (optional, before `--`): the launcher writes `exec\n` there just before it
 //!   execs the program and its error text if it fails first; the descriptor is close-on-exec, so a
@@ -30,6 +30,10 @@
 //! terminal the host was started from. The host cannot do it, because the hook it would need makes its spawn a fork.
 //! When the launcher already leads a process group the session cannot be made and the start is refused.
 //!
+//! `--folder-fd <N>`, only with `--agent-stdio`, is an open folder the program starts in. The launcher enters it through
+//! the descriptor, so a new name of the folder or another folder at its old name changes nothing. When the program would
+//! not be in that very folder behind the fence, the start is refused.
+//!
 //! Security invariants:
 //! - Never reads policy paths, flags, or bypass switches from any environment variable.
 //! - Rejects `--policy-fd <N>` with `N < 3`.
@@ -53,6 +57,8 @@ struct CliArgs {
     agent_stdio: bool,
     /// The program leads a session of its own.
     new_session: bool,
+    /// An open folder to start in.
+    folder_fd: Option<i32>,
     program: Option<OsString>,
     program_args: Vec<OsString>,
 }
@@ -60,11 +66,9 @@ struct CliArgs {
 fn parse_fd_value(raw: &str) -> Result<i32, String> {
     let fd = raw
         .parse::<i32>()
-        .map_err(|_| format!("invalid --policy-fd value {raw:?}: expected integer >= 3"))?;
+        .map_err(|_| format!("invalid descriptor {raw:?}: expected integer >= 3"))?;
     if fd < 3 {
-        return Err(format!(
-            "invalid --policy-fd value {fd}: descriptor must be >= 3"
-        ));
+        return Err(format!("invalid descriptor {fd}: must be >= 3"));
     }
     Ok(fd)
 }
@@ -83,6 +87,7 @@ where
     let mut vault_fence = false;
     let mut agent_stdio = false;
     let mut new_session = false;
+    let mut folder_fd: Option<i32> = None;
     let mut program: Option<OsString> = None;
     let mut program_args: Vec<OsString> = Vec::new();
     let mut saw_separator = false;
@@ -152,6 +157,12 @@ where
                 return Err("duplicate --new-session flag".to_string());
             }
             new_session = true;
+        } else if text == "--folder-fd" {
+            let Some(val) = iter.next().filter(|_| folder_fd.is_none()) else {
+                return Err("missing or duplicate --folder-fd".to_string());
+            };
+            let fd = val.to_str().map(parse_fd_value).transpose()?;
+            folder_fd = Some(fd.ok_or_else(|| "non-UTF-8 value for --folder-fd".to_string())?);
         } else {
             return Err(format!("unrecognized argument before `--`: {text:?}"));
         }
@@ -172,6 +183,8 @@ where
         policy_fd = Some(0);
     } else if new_session {
         return Err("--new-session requires --agent-stdio".to_string());
+    } else if folder_fd.is_some() {
+        return Err("--folder-fd requires --agent-stdio".to_string());
     }
     let policy_fd = policy_fd.ok_or_else(|| "missing required --policy-fd <N> flag".to_string())?;
 
@@ -208,6 +221,7 @@ where
         vault_fence,
         agent_stdio,
         new_session,
+        folder_fd,
         program,
         program_args,
     })
@@ -264,6 +278,8 @@ fn enter_vault_fence(args: &CliArgs) -> Result<(), goat2_sandbox::FenceRefusal> 
         return Err(failed("a session of its own", &err));
     }
     harden_launcher(args.status_fd)?;
+    let folder = (args.folder_fd.map(enter_folder).transpose())
+        .map_err(|err| failed("the open working folder", &err))?;
     let policy = if args.agent_stdio {
         read_policy_from_stdin().map_err(|err| failed("policy", &err))?
     } else {
@@ -273,7 +289,32 @@ fn enter_vault_fence(args: &CliArgs) -> Result<(), goat2_sandbox::FenceRefusal> 
     let policy = VaultFencePolicy::from_json_slice(&policy)?;
     // An inherited descriptor could lead to a folder that is about to be hidden.
     goat2_sandbox::close_extra_fds(args.status_fd).map_err(|err| failed("descriptors", &err))?;
-    put_up_vault_fence(&policy, args.program.as_deref())
+    put_up_vault_fence(&policy, args.program.as_deref())?;
+    // On Linux the launcher had to enter its working folder again by name, below the new mounts.
+    if let Some(folder) = folder {
+        let now = folder_identity(".").map_err(|err| failed("the open working folder", &err))?;
+        if now != folder {
+            return Err(failed("the open working folder", &"it was moved"));
+        }
+    }
+    Ok(())
+}
+
+/// Make an open folder the working folder. Gives its identity.
+#[cfg(unix)]
+fn enter_folder(fd: i32) -> std::io::Result<(u64, u64)> {
+    // SAFETY: only uses a descriptor this process was handed. A closed one, or one of a file, gives an error.
+    if unsafe { libc::fchdir(fd) } == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    folder_identity(".")
+}
+
+#[cfg(unix)]
+fn folder_identity(path: &str) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(path)?;
+    Ok((meta.dev(), meta.ino()))
 }
 
 /// Before the launcher reads anything: other processes cannot look into it, and it survives a closed pipe.
@@ -755,6 +796,11 @@ mod tests {
         let flags = ["--vault-fence", "--agent-stdio", "--new-session"];
         let session = parse_args(flags.into_iter().chain(["--", "zsh"])).unwrap();
         assert!(session.new_session && !stdio.new_session);
+        assert_eq!(stdio.folder_fd, None);
+
+        let flags = ["--vault-fence", "--agent-stdio", "--folder-fd", "7"];
+        let folder = parse_args(flags.into_iter().chain(["--", "git"])).unwrap();
+        assert_eq!(folder.folder_fd, Some(7));
     }
 
     #[cfg(unix)]
@@ -816,6 +862,34 @@ mod tests {
             &["--vault-fence", "--agent-stdio"],
             &["--vault-fence", "--agent-stdio", "--check-only"],
             &["--new-session", "--policy-fd", "3", "--", "/bin/echo"],
+            &[
+                "--vault-fence",
+                "--folder-fd",
+                "4",
+                "--policy-fd",
+                "3",
+                "--",
+                "/bin/echo",
+            ],
+            &["--vault-fence", "--agent-stdio", "--folder-fd"],
+            &[
+                "--vault-fence",
+                "--agent-stdio",
+                "--folder-fd",
+                "2",
+                "--",
+                "/bin/echo",
+            ],
+            &[
+                "--vault-fence",
+                "--agent-stdio",
+                "--folder-fd",
+                "4",
+                "--folder-fd",
+                "5",
+                "--",
+                "/bin/echo",
+            ],
             &[
                 "--vault-fence",
                 "--new-session",

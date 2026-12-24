@@ -17,6 +17,52 @@ fn without_a_fence_every_answer_is_the_one_from_before() {
     assert_eq!(folders(), None);
     assert!(denied_ports().is_empty());
     assert!(!agent_writable(Path::new("/tmp/planted")));
+    assert_eq!(unfenced_start(Path::new("claude")), Ok(None));
+    assert!(sign_in_check(Path::new("claude")).unwrap().is_none());
+    program_updated("claude", Path::new("/tmp/planted"));
+    assert!(!is_fenced("fenced"));
+}
+
+#[test]
+fn an_installed_fence_answers_about_programs_and_threads() {
+    let fence = FixedFence::new(FenceDecision::Plain);
+    let updated = fence.updated.clone();
+    let _fence = fence_for_this_thread(fence.shared());
+    let program = Path::new("/usr/bin/claude");
+    let start = unfenced_start(program).unwrap().unwrap();
+    assert_eq!(start.program, program);
+    let check = sign_in_check(program).unwrap().unwrap();
+    assert_eq!(
+        (check.start.clone(), &*check.path),
+        (start, "/usr/bin".as_ref())
+    );
+    let planted = Path::new("/nonexistent/claude");
+    let refused = unfenced_start(planted).unwrap_err();
+    assert!(sign_in_check(planted).is_err());
+    for word in ["sessions", "scripts", "/nonexistent/claude"] {
+        assert!(refused.to_string().contains(word), "{refused}");
+    }
+    program_updated("claude", program);
+    let expected = ("claude".to_owned(), program.to_path_buf());
+    assert_eq!(*updated.lock().unwrap(), [expected]);
+    assert!(is_fenced("fenced") && !is_fenced("other"));
+}
+
+/// The folder may hold what the check wrote.
+#[test]
+fn the_folder_of_a_sign_in_check_goes_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("check");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("left"), "").unwrap();
+    let start = UnfencedStart {
+        program: "/usr/bin/claude".into(),
+        args: Vec::new(),
+    };
+    let check = SignInCheck::new(start, "/usr/bin".into(), folder.clone());
+    assert_eq!(check.folder(), folder);
+    drop(check);
+    assert!(!folder.exists());
 }
 
 #[test]

@@ -1,15 +1,20 @@
 //! A fence and a launcher for this module's tests.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use super::{FenceDecision, FenceScope, FolderList, HostFence};
+use super::{
+    FenceDecision, FenceScope, FolderList, HostFence, ProgramRefusal, SignInCheck, UnfencedStart,
+};
 
-/// Gives the same answers every time and treats `writable` as the only folder agents can change.
+/// Gives the same answers every time and treats `writable` as the only folder agents can change. Only the thread
+/// `fenced` has a session.
 pub(super) struct FixedFence {
     pub decision: FenceDecision,
     pub ports: Vec<u16>,
     pub writable: PathBuf,
+    /// The programs GOAT said it updated.
+    pub updated: Arc<Mutex<Vec<(String, PathBuf)>>>,
 }
 
 impl FixedFence {
@@ -18,6 +23,7 @@ impl FixedFence {
             decision,
             ports: vec![4949],
             writable: "/nonexistent".into(),
+            updated: Arc::default(),
         }
     }
 
@@ -44,6 +50,30 @@ impl HostFence for FixedFence {
 
     fn agent_writable(&self, program: &Path) -> bool {
         program.starts_with(&self.writable)
+    }
+
+    fn unfenced_start(&self, program: &Path) -> Result<Option<UnfencedStart>, ProgramRefusal> {
+        let program = program.to_path_buf();
+        if self.agent_writable(&program) {
+            return Err(ProgramRefusal::AgentsRunning { program });
+        }
+        let args = Vec::new();
+        Ok(Some(UnfencedStart { program, args }))
+    }
+
+    fn sign_in_check(&self, program: &Path) -> Result<Option<SignInCheck>, ProgramRefusal> {
+        let folder = PathBuf::from("/nonexistent/check");
+        let start = self.unfenced_start(program)?;
+        Ok(start.map(|start| SignInCheck::new(start, "/usr/bin".into(), folder)))
+    }
+
+    fn program_updated(&self, name: &str, written: &Path) {
+        let mut updated = self.updated.lock().unwrap();
+        updated.push((name.to_owned(), written.to_path_buf()));
+    }
+
+    fn is_fenced(&self, thread: &str) -> bool {
+        thread == "fenced"
     }
 }
 

@@ -9,10 +9,11 @@ use goat2_engine_api::vault_fence::{FenceStartError, VaultFenceSupport};
 use goat2_sandbox::{FenceMount, FencePlan, VaultFencePolicy};
 
 use super::records::HostEnv;
-use super::{FenceConfig, SessionFence, SessionInput, VaultFence};
+use super::{FenceConfig, Running, SessionFence, SessionInput, VaultFence};
 
 mod decisions;
 mod program_starts;
+mod running;
 mod sessions;
 
 /// Takes the policy, says that the fence is up and ends.
@@ -28,6 +29,8 @@ pub(super) struct Host {
     pub answer: Arc<Mutex<Result<(), FenceStartError>>>,
     pub env: HostEnv,
     pub chosen: super::Chosen,
+    /// Shared by the fences of this host, and by no other test.
+    pub running: Arc<Running>,
 }
 
 impl Host {
@@ -53,6 +56,7 @@ impl Host {
             asked: Arc::default(),
             answer: Arc::new(Mutex::new(Ok(()))),
             chosen: super::Chosen::default(),
+            running: Running::new(),
         }
     }
 
@@ -70,11 +74,24 @@ impl Host {
                 answer.lock().unwrap().clone()
             }),
             chosen: Arc::new(move || chosen.clone()),
+            running: self.running.clone(),
         }
     }
 
     pub fn fence(&self) -> Arc<VaultFence> {
         VaultFence::new(self.config())
+    }
+
+    /// The launcher of this checkout beside the host.
+    pub fn with_the_real_launcher(&self) -> FenceConfig {
+        let launcher = std::env::current_exe().unwrap();
+        let built = launcher.ancestors().nth(2).unwrap();
+        let copy = self.install.join("goat2-sandbox-exec");
+        std::fs::copy(built.join("goat2-sandbox-exec"), copy).unwrap();
+        FenceConfig {
+            probe: Arc::new(goat2_engine_api::vault_fence::probe_machine),
+            ..self.config()
+        }
     }
 
     pub fn answers(&self, answer: Result<(), &str>) {

@@ -64,13 +64,16 @@ pub(super) fn failed(failure: FenceFailure, said: &[u8]) -> FenceStartError {
     FenceStartError::new(failure, goat2_secret_redaction::redact_text(said.trim()))
 }
 
-/// Start the launcher for `request` through `spawn`, which must take the spawn lock.
+/// Start the launcher for `request` through `spawn`, which must take the spawn lock. `id` gives the number of the process.
 pub(super) fn launch<T>(
     request: &FenceRequest,
+    id: impl FnOnce(&T) -> Option<u32>,
     spawn: impl FnOnce() -> std::io::Result<T>,
 ) -> std::io::Result<T> {
     request.claim()?;
-    run_launcher(request.launcher(), spawn).map_err(|error| {
+    let started = run_launcher(request.launcher(), spawn);
+    request.launched(started.as_ref().ok().and_then(id));
+    started.map_err(|error| {
         request.record_failed(error.failure.code());
         error.into()
     })

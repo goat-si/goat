@@ -469,3 +469,109 @@ async fn a_request_is_good_for_one_start() {
         .expect("a second start");
     assert_eq!(failure(&error), &FenceFailure::AlreadyUsed);
 }
+
+/// Enters the folder it was given as the real launcher does. The shell has no command for that.
+const ENTER_FOLDER: &str = r#"
+[ "$1 $2 $3 $5" = "--vault-fence --agent-stdio --folder-fd --" ] || exit 9
+folder=$4
+shift 5
+read -r length
+dd bs=1 count="$length" of=/dev/null 2>/dev/null
+printf 'exec\n'
+exec /usr/bin/perl -e 'open(DIR, "<&=", shift) or die "$!"; chdir(DIR) or die "$!"; exec @ARGV' "$folder" "$@"
+"#;
+
+/// A folder whose file `name` says which one it is.
+fn marked(path: &Path, says: &str) {
+    std::fs::create_dir(path).unwrap();
+    std::fs::write(path.join("name"), says).unwrap();
+}
+
+#[tokio::test]
+async fn a_start_in_an_open_folder_does_not_follow_its_name() {
+    for blocking in [false, true] {
+        let fixture = launcher(ENTER_FOLDER, b"{}");
+        let place = fixture.path("work");
+        marked(&place, "opened");
+        let opened = std::fs::File::open(&place).unwrap();
+        let command = FencedCommand::in_folder(fixture.request.clone(), "/bin/cat", &opened);
+        let command = command.unwrap().args(["name"]);
+        // Once before the launcher runs and once while it waits for the policy.
+        std::fs::rename(&place, fixture.path("moved")).unwrap();
+        marked(&place, "planted");
+        let swap_again = || {
+            std::fs::rename(fixture.path("moved"), fixture.path("moved again")).unwrap();
+            marked(&fixture.path("moved"), "planted too");
+        };
+        let output = if blocking {
+            let starting = command.spawn_std().unwrap();
+            swap_again();
+            starting.confirm_blocking().unwrap().wait_with_output()
+        } else {
+            let starting = command.spawn().unwrap();
+            swap_again();
+            let child = starting.confirm().await.unwrap();
+            child.wait_with_output().await
+        };
+        let output = output.unwrap();
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.stdout, b"opened", "blocking {blocking}: {said}");
+        // SAFETY: only reads the flags of a descriptor that is open.
+        let flags = unsafe { libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&opened), libc::F_GETFD) };
+        assert_eq!(flags, libc::FD_CLOEXEC, "other children do not get it");
+    }
+}
+
+#[test]
+fn an_open_folder_is_the_only_working_folder() {
+    let fixture = launcher("touch \"$here/launched\"", b"{}");
+    let file = fixture.path("file");
+    std::fs::write(&file, "text").unwrap();
+    let file = std::fs::File::open(&file).unwrap();
+    let error = FencedCommand::in_folder(fixture.request.clone(), "/bin/sh", &file)
+        .err()
+        .expect("no folder");
+    assert_eq!(error.kind(), io::ErrorKind::NotADirectory);
+    let folder = std::fs::File::open(fixture.dir.path()).unwrap();
+    let mut command =
+        FencedCommand::in_folder(fixture.request.clone(), "/bin/sh", &folder).unwrap();
+    command.as_std_mut().current_dir("/");
+    let error = command.spawn_std().err().expect("two working folders");
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert!(!fixture.path("launched").exists());
+    assert_eq!(fixture.request.outcome(), None);
+}
+
+/// Far more than a pipe holds, on both streams.
+#[tokio::test]
+async fn discarded_output_never_stops_the_program() {
+    let script = "head -c 1000000 /dev/zero && head -c 1000000 /dev/zero >&2 && exit 7";
+    let command = |fixture: &Fixture| {
+        FencedCommand::discarded(fixture.request.clone(), "/bin/sh").args(["-c", script])
+    };
+    let fixture = working();
+    let mut child = command(&fixture).spawn().unwrap().confirm().await.unwrap();
+    assert!(child.stdout.is_none() && child.stderr.is_none() && child.stdin.is_none());
+    let ended = tokio::time::timeout(Duration::from_secs(10), child.wait()).await;
+    let status = ended.expect("the program waits for a reader").unwrap();
+    assert_eq!(
+        status.code(),
+        Some(7),
+        "it was not stopped by a closed pipe"
+    );
+
+    let fixture = working();
+    let starting = command(&fixture).spawn_std().unwrap();
+    let mut child = starting.confirm_blocking().unwrap();
+    assert!(child.stdout.is_none() && child.stderr.is_none() && child.stdin.is_none());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    super::pipes::wait_for_exit(&child, deadline).expect("the program waits for a reader");
+    assert_eq!(child.wait().unwrap().code(), Some(7));
+
+    // A refusal is still read.
+    let fixture = launcher("printf 'fence:kernel_too_old\\n'\necho why >&2", b"{}");
+    let error = command(&fixture).spawn().unwrap().confirm().await;
+    let error = error.unwrap_err();
+    assert_eq!(failure(&error).code(), "kernel_too_old");
+    assert_eq!(FenceStartError::of(&error).unwrap().detail(), "why");
+}

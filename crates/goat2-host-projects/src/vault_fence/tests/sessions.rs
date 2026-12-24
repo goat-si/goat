@@ -15,7 +15,7 @@ use super::super::{
 };
 use super::{Host, file, link, policy_of, session};
 
-fn start(fence: &Arc<VaultFence>, thread: &str) -> (FenceRequest, SessionFenceState) {
+pub(super) fn start(fence: &Arc<VaultFence>, thread: &str) -> (FenceRequest, SessionFenceState) {
     let answer = fence.for_session(&session(thread));
     let state = answer.state(7).unwrap();
     match answer {
@@ -519,20 +519,11 @@ fn a_changed_setting_restarts_fenced_sessions() {
 #[ignore = "starts the real launcher: run cargo build -p goat2-sandbox first"]
 fn the_real_launcher_keeps_a_recorded_program_unchanged() {
     let host = Host::new();
-    let launcher = std::env::current_exe().unwrap();
-    let launcher = launcher
-        .ancestors()
-        .nth(2)
-        .unwrap()
-        .join("goat2-sandbox-exec");
-    std::fs::copy(launcher, host.install.join("goat2-sandbox-exec")).unwrap();
     let version = host.home.join(".local/share/claude/versions/1");
     file(&version, "native");
     let found = host.home.join(".local/bin/claude");
     link(&found, &version);
-    let mut config = host.config();
-    config.probe = Arc::new(goat2_engine_api::vault_fence::probe_machine);
-    let fence = VaultFence::new(config);
+    let fence = VaultFence::new(host.with_the_real_launcher());
     let path = host.path(&[".local/bin"]);
     (fence.programs.record(&path, host.chosen.clone())).unwrap();
     file(&host.data.join("secrets/a"), "canary");

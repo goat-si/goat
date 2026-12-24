@@ -227,3 +227,67 @@ fn a_refused_machine_probe_answers_once() {
     assert!(stderr.contains("holds the home folder"), "{stderr}");
     assert_eq!(output.status.code(), Some(1));
 }
+
+/// The launcher with an open folder. The descriptor stays open for the child without a hook, as the host does it.
+fn in_open_folder(fixture: &Fixture, folder: &std::fs::File, program: &[&str]) -> Command {
+    use std::os::fd::AsRawFd;
+    let fd = folder.as_raw_fd();
+    // SAFETY: changes a flag of a descriptor that is open.
+    assert_eq!(unsafe { libc::fcntl(fd, libc::F_SETFD, 0) }, 0);
+    let plain = fixture.agent_stdio(program);
+    let mut command = Command::new(plain.get_program());
+    command
+        .args(["--vault-fence", "--agent-stdio", "--folder-fd"])
+        .args([&fd.to_string(), "--"])
+        .args(program)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+}
+
+#[test]
+fn a_program_starts_in_the_open_folder_and_not_at_its_old_name() {
+    let fixture = Fixture::new();
+    let work = fixture.home.join("code/app");
+    fence_home::write(&work.join("name"), "opened");
+    let folder = std::fs::File::open(&work).unwrap();
+    std::fs::rename(&work, fixture.home.join("code/moved")).unwrap();
+    fence_home::write(&work.join("name"), "planted");
+    // The descriptor itself does not reach the program.
+    let fd = std::os::fd::AsRawFd::as_raw_fd(&folder);
+    let script = format!("cat name; pwd -P; [ -e /dev/fd/{fd} ] && echo open; exit 0");
+    let command = in_open_folder(&fixture, &folder, &["/bin/sh", "-c", &script]);
+    let output = finish(command, &framed(&fixture.policy(&[1])));
+    let (stdout, stderr) = said(&output);
+    if can_fence() {
+        let moved = std::fs::canonicalize(fixture.home.join("code/moved")).unwrap();
+        let expected = format!("exec\nopened{}\n", moved.display());
+        assert_eq!(stdout, expected, "{stderr}");
+        assert!(output.status.success());
+    } else {
+        assert_eq!(stdout, "fence:user_namespace_blocked\n", "{stderr}");
+    }
+}
+
+/// The program could not use such a folder, or would be at another place.
+#[test]
+fn an_open_folder_that_is_hidden_or_no_folder_is_a_refusal() {
+    let fixture = Fixture::new();
+    let mut paths = vec![
+        fixture.data.join("secrets"),
+        fixture.data.join("settings.json"),
+    ];
+    if cfg!(target_os = "linux") {
+        // An empty folder lies over this one, so its name leads to another folder.
+        paths.push(fixture.data.clone());
+    }
+    for path in paths {
+        let opened = std::fs::File::open(&path).unwrap();
+        let command = in_open_folder(&fixture, &opened, &["/bin/echo", "ran"]);
+        let output = finish(command, &framed(&fixture.policy(&[1])));
+        let (stdout, stderr) = said(&output);
+        assert!(stdout.starts_with("fence:"), "{path:?}: {stdout} {stderr}");
+        assert!(!output.status.success());
+    }
+}

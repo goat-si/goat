@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock};
 
-use super::{FenceRequest, FenceStartError};
+use super::{FenceRequest, FenceStartError, ProgramRefusal, SignInCheck, UnfencedStart};
 
 /// What a start outside an agent session is for. The files that run decide, whoever asked for the start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +73,23 @@ pub trait HostFence: Send + Sync {
     /// folder and link on the way to the real file. False for everything on a machine that cannot fence, because no
     /// agent is held back there.
     fn agent_writable(&self, program: &Path) -> bool;
+
+    /// How to start `program`, a name or a full path, without the fence. None = as without the setting, because no agent
+    /// is held back on this machine. Refused when an agent could have changed the program, or when something that runs
+    /// behind the fence still could. Reads files, so call it off the runtime.
+    fn unfenced_start(&self, program: &Path) -> Result<Option<UnfencedStart>, ProgramRefusal>;
+
+    /// How to check the sign-in of an account in the system's store, which only works without the fence. The answers are
+    /// those of [Self::unfenced_start].
+    fn sign_in_check(&self, program: &Path) -> Result<Option<SignInCheck>, ProgramRefusal>;
+
+    /// GOAT itself updated the provider's program `name` and wrote it to `written`. Without this call, a program that was
+    /// away for a moment is not used again, because an agent could have put another one there.
+    fn program_updated(&self, name: &str, written: &Path);
+
+    /// Whether a session of `thread` runs behind the fence, from the moment its request exists until the host lets go of
+    /// the session. That includes a session from before the setting went off and on again.
+    fn is_fenced(&self, thread: &str) -> bool;
 }
 
 type Installed = Option<Arc<dyn HostFence>>;
@@ -136,6 +153,28 @@ pub fn denied_ports() -> Vec<u16> {
 /// [HostFence::agent_writable], and false without a fence.
 pub fn agent_writable(program: &Path) -> bool {
     installed().is_some_and(|fence| fence.agent_writable(program))
+}
+
+/// [HostFence::unfenced_start], and None without a fence.
+pub fn unfenced_start(program: &Path) -> Result<Option<UnfencedStart>, ProgramRefusal> {
+    installed().map_or(Ok(None), |fence| fence.unfenced_start(program))
+}
+
+/// [HostFence::sign_in_check], and None without a fence.
+pub fn sign_in_check(program: &Path) -> Result<Option<SignInCheck>, ProgramRefusal> {
+    installed().map_or(Ok(None), |fence| fence.sign_in_check(program))
+}
+
+/// [HostFence::program_updated]. Without a fence there is no list of programs to keep.
+pub fn program_updated(name: &str, written: &Path) {
+    if let Some(fence) = installed() {
+        fence.program_updated(name, written);
+    }
+}
+
+/// [HostFence::is_fenced], and false without a fence.
+pub fn is_fenced(thread: &str) -> bool {
+    installed().is_some_and(|fence| fence.is_fenced(thread))
 }
 
 #[cfg(any(test, feature = "test-support"))]

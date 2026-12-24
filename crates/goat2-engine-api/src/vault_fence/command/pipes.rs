@@ -6,6 +6,7 @@ use std::process::{Child, ExitStatus};
 use std::time::{Duration, Instant};
 
 use super::super::FenceFailure;
+use super::super::watch::has_exited;
 use super::answer::{CLEANUP_TIMEOUT, MAX_DETAIL_BYTES};
 use super::stop::LauncherGuard;
 
@@ -96,20 +97,13 @@ pub(super) fn expect_end(
 /// left behind.
 pub(super) fn wait_for_exit(child: &Child, deadline: Instant) -> Result<(), FenceFailure> {
     loop {
-        // SAFETY: an all-zero siginfo_t is valid, and the call writes to nothing else. The number belongs to our child,
-        // because nobody has read its status.
-        let (result, info) = unsafe {
-            let mut info: libc::siginfo_t = std::mem::zeroed();
-            let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
-            let id = child.id() as libc::id_t;
-            (libc::waitid(libc::P_PID, id, &mut info, options), info)
-        };
-        // SAFETY: the call filled info. The number in it stays zero while the child runs.
-        if result == 0 && unsafe { info.si_pid() } != 0 {
-            return Ok(());
-        }
-        if result != 0 && io::Error::last_os_error().kind() != ErrorKind::Interrupted {
-            return Err(FenceFailure::Closed);
+        // The number belongs to our child, because nobody has read its status.
+        match has_exited(child.id()) {
+            Ok(true) => return Ok(()),
+            Err(error) if error.kind() != ErrorKind::Interrupted => {
+                return Err(FenceFailure::Closed);
+            }
+            Ok(false) | Err(_) => {}
         }
         if Instant::now() >= deadline {
             return Err(FenceFailure::TimedOut);

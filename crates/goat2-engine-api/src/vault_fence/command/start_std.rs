@@ -7,9 +7,9 @@ use std::process::Child;
 use std::time::{Duration, Instant};
 
 use super::super::{FenceFailure, FenceRequest, FenceStartError};
-use super::FencedCommand;
 use super::answer::{self, AnswerLine};
 use super::pipes::{Read1, end, expect_end, read_byte, set_waiting, wait_for};
+use super::{FencedCommand, Form, leave_open};
 
 /// A launcher that was started and has not answered. Dropping it ends it with everything it started.
 #[must_use = "dropping it stops the program"]
@@ -19,7 +19,7 @@ pub struct StartingStdChild {
     child: Option<Child>,
     pid: u32,
     keep_stdin: bool,
-    merged: bool,
+    form: Form,
     answer_timeout: Duration,
 }
 
@@ -27,15 +27,20 @@ impl FencedCommand {
     /// [Self::spawn] for a caller without a Tokio runtime.
     pub fn spawn_std(mut self) -> io::Result<StartingStdChild> {
         self.prepare()?;
-        let child = answer::launch(&self.request, || {
-            crate::spawn_guard::spawn_locked(|| self.command.spawn())
+        let (folder, mut command) = (self.folder, self.command);
+        let id = |child: &Child| Some(child.id());
+        let child = answer::launch(&self.request, id, || {
+            crate::spawn_guard::spawn_locked(move || {
+                leave_open(folder.as_ref())?;
+                command.spawn()
+            })
         })?;
         Ok(StartingStdChild {
             request: self.request,
             pid: child.id(),
             child: Some(child),
             keep_stdin: self.keep_stdin,
-            merged: self.merged,
+            form: self.form,
             answer_timeout: self.answer_timeout,
         })
     }
@@ -62,7 +67,10 @@ impl StartingStdChild {
         if !self.keep_stdin {
             child.stdin.take();
         }
-        if self.merged {
+        if self.form == Form::Discarded {
+            child.stdout.take();
+        }
+        if matches!(self.form, Form::Merged | Form::Discarded) {
             child.stderr.take();
         }
         Ok(child)

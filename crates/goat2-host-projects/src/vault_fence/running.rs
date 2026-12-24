@@ -1,0 +1,211 @@
+//! What runs behind the fence now: the sessions of agents, and starts outside a session.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use goat2_engine_api::vault_fence::StartWatch;
+use tokio::sync::watch;
+
+use super::reach::Fixed;
+
+/// Between two looks at starts outside a session. Nobody says when such a program has ended.
+const PAUSE: Duration = Duration::from_millis(100);
+
+/// The list of everything that runs behind the fence. It belongs to the process, so a fence that is made when the setting
+/// goes on again knows what the one before it started. Tests give each of their hosts a list of its own.
+pub struct Running {
+    entries: Mutex<Entries>,
+    /// Moves whenever something leaves.
+    left: watch::Sender<u64>,
+    /// What a test does between the policy of the next entry and the entry itself.
+    #[cfg(all(test, unix))]
+    pub(super) before_next: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+#[derive(Default)]
+struct Entries {
+    next: u64,
+    all: BTreeMap<u64, Entry>,
+}
+
+struct Entry {
+    /// What it cannot change.
+    fixed: Arc<Fixed>,
+    kind: Kind,
+}
+
+enum Kind {
+    Session {
+        thread: String,
+        /// The folder for its MCP servers.
+        cache: PathBuf,
+    },
+    /// It leaves when somebody looks after its program has ended.
+    Start(StartWatch),
+}
+
+impl std::fmt::Debug for Running {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Running").finish_non_exhaustive()
+    }
+}
+
+impl Running {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            entries: Mutex::default(),
+            left: watch::Sender::new(0),
+            #[cfg(all(test, unix))]
+            before_next: Mutex::default(),
+        })
+    }
+
+    pub(super) fn of_this_process() -> Arc<Self> {
+        static LIST: LazyLock<Arc<Running>> = LazyLock::new(Running::new);
+        LIST.clone()
+    }
+
+    fn entries(&self) -> MutexGuard<'_, Entries> {
+        self.entries.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn enter(&self, fixed: Fixed, kind: Kind) -> (u64, Arc<Fixed>) {
+        #[cfg(all(test, unix))]
+        {
+            let run = self.before_next.lock().unwrap().take();
+            run.into_iter().for_each(|run| run());
+        }
+        let fixed = Arc::new(fixed);
+        let mut entries = self.entries();
+        let id = entries.next;
+        entries.next += 1;
+        let entry = Entry {
+            fixed: fixed.clone(),
+            kind,
+        };
+        entries.all.insert(id, entry);
+        (id, fixed)
+    }
+
+    /// A session of `thread`, for as long as the result is held.
+    pub(super) fn enter_session(
+        self: &Arc<Self>,
+        thread: &str,
+        fixed: Fixed,
+        cache: PathBuf,
+    ) -> SessionEntry {
+        let kind = Kind::Session {
+            thread: thread.to_owned(),
+            cache: cache.clone(),
+        };
+        let (id, fixed) = self.enter(fixed, kind);
+        SessionEntry {
+            running: self.clone(),
+            id,
+            fixed,
+            cache,
+        }
+    }
+
+    /// A start outside a session, until `watch` is over.
+    pub(super) fn enter_start(&self, fixed: Fixed, watch: StartWatch) {
+        // So that the list does not grow while nobody asks.
+        self.let_go_of_ended();
+        self.enter(fixed, Kind::Start(watch));
+    }
+
+    /// Take the starts from the list whose program has ended.
+    fn let_go_of_ended(&self) {
+        let mut entries = self.entries();
+        let before = entries.all.len();
+        (entries.all).retain(|_, entry| match &entry.kind {
+            Kind::Start(watch) => !watch.is_over(),
+            Kind::Session { .. } => true,
+        });
+        let is_changed = entries.all.len() != before;
+        drop(entries);
+        if is_changed {
+            self.left.send_modify(|count| *count += 1);
+        }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.let_go_of_ended();
+        self.entries().all.is_empty()
+    }
+
+    /// Whether something that runs could change one of `paths`.
+    pub(super) fn let_change(&self, paths: &[PathBuf]) -> bool {
+        self.let_go_of_ended();
+        let all: Vec<Arc<Fixed>> = (self.entries().all.values())
+            .map(|entry| entry.fixed.clone())
+            .collect();
+        (all.iter()).any(|fixed| paths.iter().any(|path| fixed.lets_change(path)))
+    }
+
+    /// Whether a session of `thread` runs.
+    pub(super) fn has_session(&self, thread: &str) -> bool {
+        (self.entries().all.values()).any(
+            |entry| matches!(&entry.kind, Kind::Session { thread: other, .. } if other == thread),
+        )
+    }
+
+    pub(super) fn watch(&self) -> watch::Receiver<u64> {
+        self.left.subscribe()
+    }
+
+    /// Wait until something left since `seen` was last read.
+    pub(super) async fn something_left(&self, seen: &mut watch::Receiver<u64>) {
+        // This list holds the sender, so the channel stays open.
+        while let Err(_elapsed) = tokio::time::timeout(PAUSE, seen.changed()).await {
+            self.let_go_of_ended();
+        }
+    }
+}
+
+/// A session on the list. It leaves when this is dropped.
+#[derive(Debug)]
+pub(super) struct SessionEntry {
+    running: Arc<Running>,
+    id: u64,
+    pub(super) fixed: Arc<Fixed>,
+    cache: PathBuf,
+}
+
+impl Drop for SessionEntry {
+    /// The last session of a thread takes the folder for its MCP servers with it. It is moved away while no other session
+    /// can enter, and emptied on a thread of its own, because an agent decides how much is in it.
+    fn drop(&mut self) {
+        let mut entries = self.running.entries();
+        entries.all.remove(&self.id);
+        let is_shared = (entries.all.values()).any(
+            |entry| matches!(&entry.kind, Kind::Session { cache, .. } if *cache == self.cache),
+        );
+        let removed = if is_shared {
+            None
+        } else {
+            move_away(&self.cache)
+        };
+        drop(entries);
+        self.running.left.send_modify(|count| *count += 1);
+        if let Some(removed) = removed {
+            let remove = move || {
+                if let Err(error) = std::fs::remove_dir_all(&removed) {
+                    tracing::warn!(%error, "a finished session's folder for MCP servers was not removed");
+                }
+            };
+            if let Err(error) = std::thread::Builder::new().spawn(remove) {
+                tracing::warn!(%error, "a finished session's folder for MCP servers was not removed");
+            }
+        }
+    }
+}
+
+/// Give a folder a name that nothing looks for. None when it is not there.
+fn move_away(folder: &Path) -> Option<PathBuf> {
+    let name = format!(".removed-{}", uuid::Uuid::new_v4().simple());
+    let removed = folder.with_file_name(name);
+    std::fs::rename(folder, &removed).ok().map(|()| removed)
+}

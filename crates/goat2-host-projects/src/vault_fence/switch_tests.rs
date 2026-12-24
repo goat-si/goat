@@ -250,7 +250,7 @@ fn a_session_does_not_stay_enforced_when_the_setting_goes_off() {
     let enforced = session_status(&state, 7) == FenceStatus::Enforced;
     assert_eq!(enforced, !cfg!(target_os = "linux"));
     switch.set(false);
-    // On again makes another fence, which does not know this session.
+    // On again makes another fence, and the mark stays on the one that started this session.
     switch.set(true);
     let reason = FenceUnavailable::ModeChanged;
     assert_eq!(ended_by(&state), Some(reason));

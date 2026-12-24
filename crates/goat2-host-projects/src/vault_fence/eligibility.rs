@@ -1,32 +1,26 @@
 //! What one session gets, and whether its fence holds later.
 
-use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Weak};
 
 use goat2_contracts::{RuntimeMode, RuntimeModeKnown};
 use goat2_engine_api::private_fs::create_private_dir_all;
 use goat2_engine_api::vault_fence::{
-    FenceOutcome, FenceRequest, FenceStartError, VaultFenceSupport,
+    FenceOutcome, FenceRequest, FenceStartError, ProgramRefusal, VaultFenceSupport,
 };
 use goat2_sandbox::{FenceStatus, FenceUnavailable};
-use tokio::sync::watch;
 
 use super::fence::{Able, VaultFence};
 use super::machine::reason_named;
 use super::policy::{self, Places};
-use super::programs::ProgramRefusal;
-use super::reach::Fixed;
 use super::records::{HiddenPlaces, Installation, Records};
+use super::running::SessionEntry;
 
 /// macOS refuses the names of sockets. Linux covers what exists when a session starts, so an agent can reach a service that
 /// starts later, and can move its socket to another name before anybody looks. Such a session never counts as enforced.
 const HIDES_LATER_SERVICES: bool = !cfg!(target_os = "linux");
-
-/// How often a policy is built again because the programs to protect changed meanwhile.
-const TRIES: usize = 5;
 
 /// What the host knows about a session before it starts.
 #[derive(Debug, Clone, Copy)]
@@ -144,7 +138,7 @@ pub fn ended_by(state: &SessionFenceState) -> Option<FenceUnavailable> {
     let Start::Fenced { lease, .. } = &state.start else {
         return None;
     };
-    if lease.entry.sessions.is_retired() {
+    if lease.retired.load(Ordering::SeqCst) {
         return Some(FenceUnavailable::ModeChanged);
     }
     if lease.records.installation() != lease.installation {
@@ -214,7 +208,7 @@ impl VaultFence {
         if let Some(home) = input.provider_home {
             self.programs.claim_home(home)?;
             if self.programs.keep().iter().any(|kept| kept == home)
-                && self.sessions.let_change(&[home.to_path_buf()])
+                && self.running.let_change(&[home.to_path_buf()])
             {
                 return Err(ProgramRefusal::AgentsRunning {
                     program: home.to_path_buf(),
@@ -235,12 +229,13 @@ impl VaultFence {
         // Taken first, so that an update in between counts as a change.
         let installation = records.installation();
         records.prepare_start()?;
-        for _ in 0..TRIES {
+        self.while_programs_stay(|keep| {
             let (places, cache) = make_folders(input, records)?;
-            let keep = self.programs.let_go_of_unprotected();
-            let policy = policy::build(records, &self.ports(), &keep, &places)?;
+            let policy = policy::build(records, &self.ports(), keep, &places)?;
+            let fixed = policy::fixed(&policy);
             let lease = SessionLease {
-                entry: (self.sessions).enter(input.thread, policy::fixed(&policy), cache.clone()),
+                entry: (self.running).enter_session(input.thread, fixed, cache.clone()),
+                retired: self.retired.clone(),
                 records: records.clone(),
                 installation: installation.clone(),
                 hidden: HiddenPlaces::of(&policy.hidden_sockets),
@@ -248,18 +243,13 @@ impl VaultFence {
                 #[cfg(all(test, unix))]
                 policy: policy.clone(),
             };
-            // Whoever claims a program after this sees the session, and a claim before it is in the policy. The folder is
-            // gone when an earlier session of this thread ended just now.
-            if self.programs.keep() == keep && cache.is_dir() {
-                let request =
-                    FenceRequest::new(records.launcher.clone(), policy::to_bytes(&policy)?);
-                return Ok((request, Arc::new(lease)));
+            // The folder is gone when an earlier session of this thread ended just now.
+            if !cache.is_dir() {
+                return Ok(None);
             }
-        }
-        Err(FenceStartError::refused(
-            "programs_changed",
-            "the programs to protect kept changing",
-        ))
+            let request = FenceRequest::new(records.launcher.clone(), policy::to_bytes(&policy)?);
+            Ok(Some((request, Arc::new(lease))))
+        })
     }
 }
 
@@ -325,109 +315,13 @@ fn make_own_folder(folder: &Path) -> io::Result<()> {
 /// A running fenced session: what it cannot change, and what GOAT looked like when it started.
 #[derive(Debug)]
 pub struct SessionLease {
-    entry: Entry,
+    entry: SessionEntry,
+    /// The mark of the fence that started it.
+    retired: Arc<AtomicBool>,
     records: Arc<Records>,
     installation: Installation,
     hidden: HiddenPlaces,
     fence: Weak<VaultFence>,
     #[cfg(all(test, unix))]
     pub(super) policy: goat2_sandbox::VaultFencePolicy,
-}
-
-/// The fenced sessions that run now.
-#[derive(Debug)]
-pub(super) struct Sessions {
-    running: Mutex<Running>,
-    /// Moves whenever a session leaves.
-    left: watch::Sender<u64>,
-    retired: AtomicBool,
-}
-
-#[derive(Debug, Default)]
-struct Running {
-    next: u64,
-    entries: BTreeMap<u64, (String, Arc<Fixed>)>,
-}
-
-#[derive(Debug)]
-struct Entry {
-    sessions: Arc<Sessions>,
-    id: u64,
-    fixed: Arc<Fixed>,
-    /// The folder for its MCP servers.
-    cache: PathBuf,
-}
-
-impl Sessions {
-    pub(super) fn new() -> Arc<Self> {
-        Arc::new(Self {
-            running: Mutex::default(),
-            left: watch::Sender::new(0),
-            retired: AtomicBool::new(false),
-        })
-    }
-
-    pub(super) fn retire(&self) {
-        self.retired.store(true, Ordering::SeqCst);
-    }
-
-    fn is_retired(&self) -> bool {
-        self.retired.load(Ordering::SeqCst)
-    }
-
-    fn running(&self) -> MutexGuard<'_, Running> {
-        self.running.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn enter(self: &Arc<Self>, thread: &str, fixed: Fixed, cache: PathBuf) -> Entry {
-        let fixed = Arc::new(fixed);
-        let mut running = self.running();
-        let id = running.next;
-        running.next += 1;
-        (running.entries).insert(id, (thread.to_owned(), fixed.clone()));
-        Entry {
-            sessions: self.clone(),
-            id,
-            fixed,
-            cache,
-        }
-    }
-
-    /// Whether a running session could change one of `paths`.
-    pub(super) fn let_change(&self, paths: &[PathBuf]) -> bool {
-        let all: Vec<Arc<Fixed>> = (self.running().entries.values())
-            .map(|(_, fixed)| fixed.clone())
-            .collect();
-        (all.iter()).any(|fixed| paths.iter().any(|path| fixed.lets_change(path)))
-    }
-
-    pub(super) fn watch(&self) -> watch::Receiver<u64> {
-        self.left.subscribe()
-    }
-}
-
-impl Drop for Entry {
-    /// The last session of a thread takes the folder for its MCP servers with it. It is moved away while no other session
-    /// can enter, and emptied on a thread of its own, because an agent decides how much is in it.
-    fn drop(&mut self) {
-        let mut running = self.sessions.running();
-        let thread = running.entries.remove(&self.id).map(|(thread, _)| thread);
-        let is_last = !(running.entries.values()).any(|(other, _)| Some(other) == thread.as_ref());
-        let removed = self
-            .cache
-            .with_file_name(format!(".removed-{}", uuid::Uuid::new_v4().simple()));
-        let is_moved = is_last && std::fs::rename(&self.cache, &removed).is_ok();
-        drop(running);
-        self.sessions.left.send_modify(|count| *count += 1);
-        if is_moved {
-            let remove = move || {
-                if let Err(error) = std::fs::remove_dir_all(&removed) {
-                    tracing::warn!(%error, "a finished session's folder for MCP servers was not removed");
-                }
-            };
-            if let Err(error) = std::thread::Builder::new().spawn(remove) {
-                tracing::warn!(%error, "a finished session's folder for MCP servers was not removed");
-            }
-        }
-    }
 }

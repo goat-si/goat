@@ -2,6 +2,8 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io;
+#[cfg(unix)]
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -37,6 +39,8 @@ pub const FENCE_START_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Runs a program with its error output sent to its standard output. The launcher's own error output stays apart.
 const MERGE_OUTPUT: &str = r#"exec "$0" "$@" 2>&1"#;
+/// Runs a program whose output nobody reads. The launcher still answers on its standard output.
+const DISCARD_OUTPUT: &str = r#"exec "$0" "$@" >/dev/null 2>&1"#;
 
 /// A program and how to start it behind the fence.
 ///
@@ -56,50 +60,95 @@ pub struct FencedCommand {
     /// The launcher with everything it gets.
     command: Command,
     keep_stdin: bool,
-    merged: bool,
+    form: Form,
+    /// For the launcher, which knows it by its number.
     #[cfg(unix)]
-    new_session: bool,
+    folder: Option<OwnedFd>,
     answer_timeout: Duration,
 }
 
-/// What the program runs in and where its error output goes.
+/// What the program runs in and where its output goes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Form {
     Plain,
     Merged,
+    Discarded,
     NewSession,
+}
+
+impl Form {
+    /// The script that starts the program in this form, when it needs one.
+    fn script(self) -> Option<&'static str> {
+        match self {
+            Self::Merged => Some(MERGE_OUTPUT),
+            Self::Discarded => Some(DISCARD_OUTPUT),
+            Self::Plain | Self::NewSession => None,
+        }
+    }
 }
 
 impl FencedCommand {
     /// `program` must be an absolute path. A name would be looked up inside the launcher, on a `PATH` agents can change.
     pub fn new(request: FenceRequest, program: impl Into<PathBuf>) -> Self {
-        Self::build(request, program.into(), Form::Plain)
+        Self::build(request, program.into(), Form::Plain, &[])
     }
 
     /// Like [Self::new], with the program's error output in its standard output, in the order it was written.
     pub fn merged(request: FenceRequest, program: impl Into<PathBuf>) -> Self {
-        Self::build(request, program.into(), Form::Merged)
+        Self::build(request, program.into(), Form::Merged, &[])
+    }
+
+    /// Like [Self::new] for a program whose output nobody reads. It can write as much as it wants. The child that starts
+    /// has neither of the two pipes.
+    pub fn discarded(request: FenceRequest, program: impl Into<PathBuf>) -> Self {
+        Self::build(request, program.into(), Form::Discarded, &[])
+    }
+
+    /// Like [Self::new], in the open folder `folder`. The program gets this very folder, also when it has another name by
+    /// then or something else lies at its old one. A working folder set through [Self::as_std_mut] is an error.
+    #[cfg(unix)]
+    pub fn in_folder(
+        request: FenceRequest,
+        program: impl Into<PathBuf>,
+        folder: impl AsFd,
+    ) -> io::Result<Self> {
+        // A copy of its own, so that the number stays right until the launcher has it.
+        let folder = std::fs::File::from(folder.as_fd().try_clone_to_owned()?);
+        if !folder.metadata()?.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotADirectory,
+                "the open working folder is not a folder",
+            ));
+        }
+        let number = folder.as_raw_fd().to_string();
+        let flags = ["--folder-fd", &number];
+        let mut command = Self::build(request, program.into(), Form::Plain, &flags);
+        command.folder = Some(folder.into());
+        Ok(command)
     }
 
     /// Like [Self::new], with a session of its own for the program. An interactive login shell needs that: in this
     /// host's session it would take the terminal the host was started from. A caller that puts the launcher into
     /// another session or process group gets a refusal, because the launcher then cannot make the session.
     pub fn new_session(request: FenceRequest, program: impl Into<PathBuf>) -> Self {
-        Self::build(request, program.into(), Form::NewSession)
+        Self::build(
+            request,
+            program.into(),
+            Form::NewSession,
+            &["--new-session"],
+        )
     }
 
-    fn build(request: FenceRequest, program: PathBuf, form: Form) -> Self {
+    /// `flags` are more flags for the launcher.
+    fn build(request: FenceRequest, program: PathBuf, form: Form, flags: &[&str]) -> Self {
         let mut command = Command::new(request.launcher());
         crate::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
         // Before anything the caller sets.
         crate::process::scrub_host_runtime_env(&mut command);
         command.args(["--vault-fence", "--agent-stdio"]);
-        if form == Form::NewSession {
-            command.arg("--new-session");
-        }
-        command.arg("--");
-        if form == Form::Merged {
-            command.args(["/bin/sh", "-c", MERGE_OUTPUT]);
+        command.args(flags).arg("--");
+        if let Some(script) = form.script() {
+            command.args(["/bin/sh", "-c", script]);
         }
         command.arg(&program);
         Self {
@@ -107,9 +156,9 @@ impl FencedCommand {
             program,
             command,
             keep_stdin: false,
-            merged: form == Form::Merged,
+            form,
             #[cfg(unix)]
-            new_session: form == Form::NewSession,
+            folder: None,
             answer_timeout: FENCE_START_TIMEOUT,
         }
     }
@@ -145,6 +194,13 @@ impl FencedCommand {
     /// Check what the launcher could only report as a failure of its own, and set what no caller may change.
     fn prepare(&mut self) -> io::Result<()> {
         crate::process::check_working_folder(self.command.get_current_dir())?;
+        #[cfg(unix)]
+        if self.folder.is_some() && self.command.get_current_dir().is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a start in an open folder takes no other working folder",
+            ));
+        }
         super::program::check_runnable(&self.program)?;
         self.command
             .stdin(Stdio::piped())
@@ -152,13 +208,27 @@ impl FencedCommand {
             .stderr(Stdio::piped());
         // setsid fails in a process that leads a group already.
         #[cfg(unix)]
-        if !self.new_session {
+        if self.form != Form::NewSession {
             std::os::unix::process::CommandExt::process_group(&mut self.command, 0);
         }
         let inherited = std::env::vars_os().map(|(name, _)| name);
         remove_loader_variables(&mut self.command, inherited);
         Ok(())
     }
+}
+
+/// Let the launcher that starts next inherit `folder`. Called under the spawn lock, and the caller closes it before that
+/// lock is free again, so no other guarded start gets it.
+#[cfg(unix)]
+fn leave_open(folder: Option<&OwnedFd>) -> io::Result<()> {
+    let Some(folder) = folder else {
+        return Ok(());
+    };
+    // SAFETY: changes a flag of a descriptor that stays open during the call.
+    if unsafe { libc::fcntl(folder.as_raw_fd(), libc::F_SETFD, 0) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Remove the loader's variables from what the launcher gets, those set on `command` and the `inherited` ones.

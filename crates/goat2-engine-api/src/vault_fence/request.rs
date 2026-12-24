@@ -3,7 +3,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use super::{FenceFailure, FenceStartError};
+use super::watch::Ticket;
+use super::{FenceFailure, FenceStartError, StartWatch};
 
 /// What became of the fence of one start.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,7 +37,17 @@ enum Slot {
 pub struct FenceRequest {
     launcher: PathBuf,
     policy: Arc<[u8]>,
-    slot: Arc<Mutex<Slot>>,
+    start: Arc<Start>,
+    /// Set by [Self::watched].
+    watch: Option<StartWatch>,
+}
+
+/// What the clones of a request share.
+#[derive(Default)]
+struct Start {
+    slot: Mutex<Slot>,
+    /// Keeps the watch of an unused request from being over.
+    ticket: Mutex<Option<Ticket>>,
 }
 
 impl FenceRequest {
@@ -45,14 +56,29 @@ impl FenceRequest {
         Self {
             launcher: launcher.into(),
             policy: policy.into(),
-            slot: Arc::default(),
+            start: Arc::default(),
+            watch: None,
         }
     }
 
-    /// The same fence for another start, with a record of its own.
+    /// For a start that the host counts as running until its program has ended. Called before the request is given away.
+    /// The watch covers its clones and every [Self::attempt] too.
+    pub fn watched(self) -> (Self, StartWatch) {
+        let watch = StartWatch::default();
+        let request = Self {
+            start: Arc::new(Start::watched_by(&watch)),
+            watch: Some(watch.clone()),
+            ..self
+        };
+        (request, watch)
+    }
+
+    /// The same fence for another start, with a record of its own. When the watch of this request is over, the host may have
+    /// changed what has to be protected, so the new one starts nothing.
     pub fn attempt(&self) -> Self {
+        let start = self.watch.as_ref().map(Start::watched_by);
         Self {
-            slot: Arc::default(),
+            start: Arc::new(start.unwrap_or_default()),
             ..self.clone()
         }
     }
@@ -136,6 +162,15 @@ impl FenceRequest {
         Ok(())
     }
 
+    /// The launcher runs as process `id`, or was not started.
+    #[cfg(unix)]
+    pub(super) fn launched(&self, id: Option<u32>) {
+        let mut ticket = (self.start.ticket.lock()).unwrap_or_else(PoisonError::into_inner);
+        if let (Some(ticket), Some(id)) = (ticket.take(), id) {
+            ticket.started(id);
+        }
+    }
+
     #[cfg(unix)]
     pub(super) fn launcher_said_exec(&self) {
         let mut slot = self.slot();
@@ -146,7 +181,22 @@ impl FenceRequest {
 
     fn slot(&self) -> MutexGuard<'_, Slot> {
         // Every change is one assignment, so a panic elsewhere leaves a valid record.
-        self.slot.lock().unwrap_or_else(PoisonError::into_inner)
+        (self.start.slot.lock()).unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Start {
+    fn watched_by(watch: &StartWatch) -> Self {
+        let ticket = watch.ticket();
+        let slot = if ticket.is_some() {
+            Slot::Unused
+        } else {
+            Slot::Failed(FenceFailure::AlreadyUsed.code().to_owned())
+        };
+        Self {
+            slot: Mutex::new(slot),
+            ticket: Mutex::new(ticket),
+        }
     }
 }
 

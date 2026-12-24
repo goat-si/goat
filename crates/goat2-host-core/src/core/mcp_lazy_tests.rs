@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use super::{TEST_BRIDGE, apply};
 use crate::projects::vault_fence::{
-    FenceConfig, HostEnv, SessionFence, SessionInput, VaultFence, mcp_cache_folder,
+    FenceConfig, HostEnv, Running, SessionFence, SessionInput, VaultFence, mcp_cache_folder,
 };
 
 fn spec(server: &str, command: &Path, env: BTreeMap<String, String>) -> SessionSpec {
@@ -216,6 +216,7 @@ fn a_server_behind_the_fence_answers_and_reads_no_other_sessions_folder() {
         host_program: Some(install.join("goat2-host")),
         probe: Arc::new(probe_machine),
         chosen: Arc::new(Default::default),
+        running: Running::new(),
     });
     let start = |thread: &str| {
         let answer = fence.for_session(&SessionInput {

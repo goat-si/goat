@@ -7,9 +7,9 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
 
 use super::super::{FenceFailure, FenceRequest, FenceStartError};
-use super::FencedCommand;
 use super::answer::{self, AnswerLine, CLEANUP_TIMEOUT, MAX_DETAIL_BYTES};
 use super::stop::LauncherGuard;
+use super::{FencedCommand, Form, leave_open};
 
 /// A launcher that was started and has not answered. Dropping it ends it with everything it started.
 #[must_use = "dropping it stops the program"]
@@ -20,7 +20,7 @@ pub struct StartingChild {
     child: Child,
     pid: u32,
     keep_stdin: bool,
-    merged: bool,
+    form: Form,
     answer_timeout: Duration,
 }
 
@@ -31,8 +31,12 @@ impl FencedCommand {
         self.prepare()?;
         let mut command = Command::from(self.command);
         command.kill_on_drop(true);
-        let child = answer::launch(&self.request, || {
-            crate::spawn_guard::spawn_locked(|| command.spawn())
+        let folder = self.folder;
+        let child = answer::launch(&self.request, Child::id, || {
+            crate::spawn_guard::spawn_locked(move || {
+                leave_open(folder.as_ref())?;
+                command.spawn()
+            })
         })?;
         // Tokio has no number only for a child somebody already waited for. Without it the group could not be ended.
         let Some(pid) = child.id() else {
@@ -45,7 +49,7 @@ impl FencedCommand {
             child,
             pid,
             keep_stdin: self.keep_stdin,
-            merged: self.merged,
+            form: self.form,
             answer_timeout: self.answer_timeout,
         })
     }
@@ -71,7 +75,10 @@ impl StartingChild {
                 if !self.keep_stdin {
                     self.child.stdin.take();
                 }
-                if self.merged {
+                if self.form == Form::Discarded {
+                    self.child.stdout.take();
+                }
+                if matches!(self.form, Form::Merged | Form::Discarded) {
                     self.child.stderr.take();
                 }
                 self.guard.disarm();

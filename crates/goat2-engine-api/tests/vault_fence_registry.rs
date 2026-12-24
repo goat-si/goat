@@ -5,8 +5,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use goat2_engine_api::vault_fence::{
-    FenceDecision, FenceRequest, FenceScope, FolderList, HostFence, clear, decide, denied_ports,
-    folders, install, installed,
+    FenceDecision, FenceRequest, FenceScope, FolderList, HostFence, ProgramRefusal, SignInCheck,
+    UnfencedStart, clear, decide, denied_ports, folders, install, installed, is_fenced,
 };
 
 struct Fence(FenceRequest);
@@ -24,6 +24,16 @@ impl HostFence for Fence {
     fn agent_writable(&self, _program: &Path) -> bool {
         true
     }
+    fn unfenced_start(&self, _program: &Path) -> Result<Option<UnfencedStart>, ProgramRefusal> {
+        Ok(None)
+    }
+    fn sign_in_check(&self, _program: &Path) -> Result<Option<SignInCheck>, ProgramRefusal> {
+        Ok(None)
+    }
+    fn program_updated(&self, _name: &str, _written: &Path) {}
+    fn is_fenced(&self, _thread: &str) -> bool {
+        true
+    }
 }
 
 #[test]
@@ -38,7 +48,9 @@ fn an_installed_fence_answers_every_thread_until_it_is_cleared() {
         Some(FolderList::default()),
     );
     assert_eq!(answers.join().unwrap(), expected);
+    assert!(std::thread::spawn(|| is_fenced("t1")).join().unwrap());
     clear();
+    assert!(!is_fenced("t1"));
     assert_eq!(decide(FenceScope::Startup), FenceDecision::Plain);
     assert!(folders().is_none() && denied_ports().is_empty());
 }
