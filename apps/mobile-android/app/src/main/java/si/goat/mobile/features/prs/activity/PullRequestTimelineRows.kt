@@ -333,7 +333,7 @@ internal fun TimelineDiscussionRow(
             .let { base ->
                 if (canOpen) {
                     val stateWord = if (thread.isResolved) "resolved" else "unresolved"
-                    val where = thread.path ?: "the overview"
+                    val where = thread.path ?: tr("the overview")
                     base
                         .semantics(mergeDescendants = true) {
                             contentDescription = tr("Open $stateWord discussion in $where")

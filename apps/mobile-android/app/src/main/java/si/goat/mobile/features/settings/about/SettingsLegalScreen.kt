@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -59,6 +60,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import si.goat.mobile.designsystem.components.leaveAfterRendererLoss
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.settings.SettingsActions
@@ -338,6 +340,18 @@ private fun LegalIncognitoWebView(
                     }
                 }
                 webViewClient = object : WebViewClient() {
+                    override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                        if (view != null && webViewHolder[0] === view) {
+                            webViewHolder[0] = null
+                            onWebViewBound(null)
+                            onHistoryChanged(false)
+                            view.leaveAfterRendererLoss()
+                            // The error screen replaces the page, and "Try again" opens a new one.
+                            onError(null)
+                        }
+                        return true
+                    }
+
                     override fun shouldOverrideUrlLoading(
                         view: WebView?,
                         request: WebResourceRequest?,

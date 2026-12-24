@@ -1,17 +1,5 @@
 package si.goat.mobile.features.threads.detail
 
-import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshots.Snapshot
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.layout
 import si.goat.mobile.core.rpc.Beta18NoReplySuppression
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.OutboxMessageItem
@@ -74,110 +62,6 @@ internal fun filterVisibleFeedRows(
 /** Where [isTarget] is in the list, counted from the newest row. The list leaves some of [rows] out, so their own index does not fit. */
 internal fun feedListIndexOf(rows: List<ThreadFeedRow>, isTarget: (ThreadFeedRow) -> Boolean): Int =
     filterVisibleFeedRows(rows).asReversed().indexOfFirst(isTarget)
-
-/**
- * Decides whether `ThreadFeedList`'s `LazyColumn(reverseLayout = true)` must immediately anchor to
- * index `0` so newly opened/populated or shrunk feeds never render blank/culled rows until an IME
- * resize (composer tap) triggers a relayout.
- */
-internal fun shouldRecoverFeedScrollAnchor(
-    previousRowCount: Int,
-    currentRowCount: Int,
-    firstVisibleItemIndex: Int,
-    totalItemsCount: Int,
-    visibleItemsCount: Int,
-    isScrollInProgress: Boolean,
-    wasPinnedToBottom: Boolean = false,
-    previousBottomKey: String? = null,
-    currentBottomKey: String? = null,
-): Boolean {
-    if (currentRowCount <= 0) return false
-    if (totalItemsCount > 0 && visibleItemsCount == 0) return true
-    // On first mount/open (0 -> N rows), only anchor to 0 if `listState` does not already hold an
-    // active in-bounds scrolled-up position (guards against re-entry yanking after composition exit).
-    if (previousRowCount == 0 && !isScrollInProgress && (firstVisibleItemIndex == 0 || visibleItemsCount == 0)) {
-        return true
-    }
-    // Compose anchors by key, so rows that arrive together move the pinned bottom up by their count;
-    // never yank a user who scrolled deeper into history.
-    if (
-        wasPinnedToBottom &&
-        !isScrollInProgress &&
-        firstVisibleItemIndex <= maxOf(1, currentRowCount - previousRowCount) &&
-        previousBottomKey != null &&
-        currentBottomKey != null &&
-        previousBottomKey != currentBottomKey
-    ) {
-        return true
-    }
-    return false
-}
-
-/** The row to bring back: the newest one for a person who is at the end, otherwise the one nearest to where the reader was. */
-internal fun feedRecoveryTarget(firstVisibleItemIndex: Int, rowCount: Int, isOpening: Boolean, isPinned: Boolean): Int =
-    if (isOpening || isPinned) 0 else firstVisibleItemIndex.coerceIn(0, maxOf(0, rowCount - 1))
-
-/**
- * Keeps `ThreadFeedList`'s `LazyColumn(reverseLayout = true)` anchored so opening a thread,
- * streaming/appending tail rows while at the bottom, or shrinking/replacing rows never leaves the
- * viewport blank or culled until an IME resize (composer tap) forces relayout.
- */
-@Composable
-internal fun FeedScrollAnchorGuard(
-    listState: LazyListState,
-    rowCount: Int,
-    bottomRowKey: String?,
-) {
-    var prevRowCount by remember(listState) { mutableIntStateOf(0) }
-    var prevBottomKey by remember(listState) { mutableStateOf<String?>(null) }
-    var lastSettledAtBottom by remember(listState) {
-        mutableStateOf(listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0)
-    }
-    val currentlyEmptyViewport by remember(listState) {
-        derivedStateOf {
-            val info = listState.layoutInfo
-            info.totalItemsCount > 0 && info.visibleItemsInfo.none { it.size > 0 }
-        }
-    }
-    val currentlyAtBottom by remember(listState) {
-        derivedStateOf {
-            listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
-        }
-    }
-    LaunchedEffect(listState, currentlyAtBottom, listState.isScrollInProgress, bottomRowKey) {
-        if (listState.isScrollInProgress && !currentlyAtBottom) {
-            // Immediately release bottom-pin the moment the user begins scrolling up so a concurrent
-            // streaming tail arrival on the same frame as scroll end can never yank them back.
-            lastSettledAtBottom = false
-        } else if (!listState.isScrollInProgress && bottomRowKey == prevBottomKey) {
-            lastSettledAtBottom = currentlyAtBottom
-        }
-    }
-    LaunchedEffect(listState, rowCount, bottomRowKey, currentlyEmptyViewport) {
-        val layoutInfo = listState.layoutInfo
-        val recover = shouldRecoverFeedScrollAnchor(
-            previousRowCount = prevRowCount,
-            currentRowCount = rowCount,
-            firstVisibleItemIndex = listState.firstVisibleItemIndex,
-            totalItemsCount = layoutInfo.totalItemsCount,
-            // A streaming answer without words yet has no height, and nobody sees it.
-            visibleItemsCount = layoutInfo.visibleItemsInfo.count { it.size > 0 },
-            isScrollInProgress = listState.isScrollInProgress,
-            wasPinnedToBottom = lastSettledAtBottom || currentlyAtBottom,
-            previousBottomKey = prevBottomKey,
-            currentBottomKey = bottomRowKey,
-        )
-        if (recover) {
-            val target = feedRecoveryTarget(listState.firstVisibleItemIndex, rowCount, isOpening = prevRowCount == 0, isPinned = lastSettledAtBottom || currentlyAtBottom)
-            listState.scrollToItem(target)
-            lastSettledAtBottom = target == 0
-        } else if (!listState.isScrollInProgress) {
-            lastSettledAtBottom = currentlyAtBottom
-        }
-        prevRowCount = rowCount
-        prevBottomKey = bottomRowKey
-    }
-}
 
 private val LOCAL_ATTACHMENT_ID_PREFIXES = arrayOf(
     "local-",
@@ -284,27 +168,30 @@ private fun stableAttachmentRowKeyOrNull(row: ThreadFeedRow): String? {
 }
 
 /**
- * Produces strictly unique, transition-stable `LazyColumn` keys from sending to echo: when a `PendingMessage`
- * is replaced by the computer's `USER` message of the same request, or with the same uploaded files, both share one stable key so
- * Compose reuses the `ThreadUserMessageRow` / `MessageImageCollage` subtree in-place with zero
- * teardown or blank-white flash.
+ * Gives each row of [rows] (newest first) its key in the list. A waiting message and the computer's copy of it, with the same request or
+ * the same uploaded files, share one, so the row and its pictures stay as they are when the copy takes over.
+ *
+ * A row keeps the key it has in [previous], and rows that have the same key of their own are numbered from the oldest. The list finds a
+ * reader's place by the key, so a new row must never take the key of an older one.
  */
-internal fun deduplicateStableFeedRowKeys(rows: List<ThreadFeedRow>): List<Pair<String, ThreadFeedRow>> {
+internal fun deduplicateStableFeedRowKeys(rows: List<ThreadFeedRow>, previous: Map<String, String> = emptyMap()): List<Pair<String, ThreadFeedRow>> {
     if (rows.isEmpty()) return emptyList()
-    val attKeyCounts = HashMap<String, Int>(rows.size)
-    for (row in rows) {
-        val attKey = stableAttachmentRowKeyOrNull(row) ?: continue
-        attKeyCounts[attKey] = (attKeyCounts[attKey] ?: 0) + 1
+    val uses = HashMap<String, Int>(rows.size)
+    rows.forEach { uses[it.key] = (uses[it.key] ?: 0) + 1 }
+    val taken = HashSet<String>(rows.size)
+    val keys = arrayOfNulls<String>(rows.size)
+    rows.forEachIndexed { index, row ->
+        if (uses[row.key] == 1) previous[row.key]?.takeIf(taken::add)?.let { keys[index] = it }
     }
-    val seen = HashMap<String, Int>(rows.size)
-    return rows.map { row ->
-        val attKey = stableAttachmentRowKeyOrNull(row)
-        val base = if (attKey != null && attKeyCounts[attKey] == 1) attKey else row.key
-        val count = seen[base] ?: 0
-        seen[base] = count + 1
-        val uniqueKey = if (count == 0) base else "$base#$count"
-        uniqueKey to row
+    for (index in rows.indices.reversed()) {
+        if (keys[index] != null) continue
+        val base = stableAttachmentRowKeyOrNull(rows[index])?.takeIf { it !in taken } ?: rows[index].key
+        var key = base
+        var repeat = 0
+        while (!taken.add(key)) key = "$base#${++repeat}"
+        keys[index] = key
     }
+    return rows.mapIndexed { index, row -> requireNotNull(keys[index]) to row }
 }
 
 /**
@@ -399,8 +286,27 @@ internal fun resolvePlainUserRowInput(
 }
 
 /**
- * Says when the list goes to its end for a message this person just sent here. Everything else that changes the newest message
- * leaves a reader where he is: the computer's copy of a message, one taken back from the queue, one from another device, and one that
+ * The message the composer is sending. The list goes to its end for that one and for nothing else, so the send says so itself: a row
+ * with a message of this person can also come with a refresh, a reconnect or another branch.
+ */
+internal class ThreadComposerSends(private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L }) {
+    private var sentAt: Long? = null
+
+    fun sending() { sentAt = nowMs() }
+
+    /** The computer did not take the message, or the person began to read something else. */
+    fun forget() { sentAt = null }
+
+    /** True once for each send, when its row comes soon enough to belong to it. */
+    fun take(): Boolean = sentAt.also { sentAt = null }?.let { nowMs() - it <= ROW_FOLLOWS_MS } == true
+
+    private companion object {
+        const val ROW_FOLLOWS_MS = 10_000L
+    }
+}
+
+/**
+ * Finds the rows of messages this phone just sent. Other changes of the newest message are not one: the computer's copy of a message, one taken back from the queue, one from another device, and one that
  * comes with an earlier page.
  */
 internal class ThreadOwnSends(rows: List<ThreadFeedRow>) {
@@ -429,40 +335,4 @@ internal class ThreadOwnSends(rows: List<ThreadFeedRow>) {
             else -> null
         }
     }
-}
-
-/**
- * Keeps the words still under a person who scrolled up inside the newest row while it is written. The list is laid out from its end, so a
- * reply that grows would push them up, and one that is drawn shorter for a moment would pull them down. The difference goes into the
- * scroll offset before the frame is drawn. It goes on the newest row itself: the list measures its rows without its own modifiers.
- */
-internal fun Modifier.keepReadingPlace(listState: LazyListState, row: FeedRowGrowth): Modifier = this then Modifier.layout { measurable, constraints ->
-    val placeable = measurable.measure(constraints)
-    row.measured(placeable.height)
-    layout(placeable.width, placeable.height) {
-        placeable.place(0, 0)
-        // Not while measuring: the list writes its own offset when it is done with its rows.
-        val growth = row.take()
-        if (growth != 0) {
-            Snapshot.withoutReadObservation {
-                val offset = listState.firstVisibleItemScrollOffset
-                if (listState.firstVisibleItemIndex == 0 && offset > 0 && !listState.isScrollInProgress) {
-                    listState.requestScrollToItem(0, (offset + growth).coerceAtLeast(1))
-                }
-            }
-        }
-    }
-}
-
-/** How much a row grew since it was placed last. */
-internal class FeedRowGrowth {
-    private var height = 0
-    private var growth = 0
-
-    fun measured(next: Int) {
-        if (height > 0) growth += next - height
-        height = next
-    }
-
-    fun take(): Int = growth.also { growth = 0 }
 }

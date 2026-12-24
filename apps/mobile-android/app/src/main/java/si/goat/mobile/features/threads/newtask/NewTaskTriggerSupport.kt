@@ -40,6 +40,7 @@ import si.goat.mobile.features.voice.VoiceDraftSnapshot
 import si.goat.mobile.features.voice.VoiceInputBar
 import si.goat.mobile.features.voice.VoicePhase
 import si.goat.mobile.features.voice.VoiceTranscriber
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /**
  * Pure trigger detection, 30s TTL skill/CUA/file/thread fetching, popover ranking, and dictation
@@ -699,6 +700,7 @@ internal fun NewTaskDictationControl(
     onSend: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tr = appCopy()
     val ownerKey = newTaskDictationOwnerKey(requestId)
     val binding = remember(ownerKey) { NewTaskVoiceDraftBinding(ownerKey) }
     binding.sync(draftText, caret, onDraftChange)
@@ -708,7 +710,7 @@ internal fun NewTaskDictationControl(
         onSend = onSend,
         showIdleSend = false,
         transcriber = transcriber,
-        label = "New thread",
+        label = tr("New thread"),
         disabled = disabled,
         isFocused = true,
         unregisterDraftOnDispose = true,

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -17,10 +18,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -34,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -46,7 +51,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import si.goat.mobile.designsystem.components.GoatProviderGlyph
+import si.goat.mobile.designsystem.components.GoatProviderInstanceBadgeGlyph
+import si.goat.mobile.designsystem.components.GoatProviderKind
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.designsystem.theme.hairline
@@ -55,6 +61,8 @@ import si.goat.mobile.features.settings.localizedSettingsText
 import si.goat.mobile.features.settings.snapshotFor
 import si.goat.mobile.features.settings.SettingsSuiteUiState
 import si.goat.mobile.features.settings.SettingsSuiteViewModel
+import si.goat.mobile.features.threads.maskProviderEmail
+import si.goat.mobile.features.threads.providerDriverLabel
 
 /**
  * Interactive Settings > Provider accounts screen (`P0-A4`) wired to all 5 `provider_auth_*` frames.
@@ -92,6 +100,7 @@ internal fun SettingsProviderAccountsScreen(
     DisposableEffect(controller) { onDispose { controller.clearAllDrafts() } }
 
     val authState by controller.uiState.collectAsStateWithLifecycle()
+    val accountsState by controller.accounts.uiState.collectAsStateWithLifecycle()
     val snapshot = suiteState.snapshotFor(SettingsRoute.PROVIDER_ACCOUNTS)
     val selectedIds = suiteState.effectiveScope.selectedEnvironmentIds
     val connectedEnvIds = remember(snapshot, selectedIds, routeEnvironmentId, authState.environments) {
@@ -138,6 +147,8 @@ internal fun SettingsProviderAccountsScreen(
             )
         }
     }
+
+    ProviderAccountDialogs(accountsState, controller.accounts)
 
     authState.pendingSignOut?.let { target ->
         AlertDialog(
@@ -221,16 +232,23 @@ private fun ProviderEnvironmentSection(
                         modifier = Modifier.padding(16.dp),
                     )
                 } else {
-                    providers.forEachIndexed { idx, provider ->
-                        if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
-                        ProviderAccountCardRow(
-                            environmentId = environmentId,
-                            environmentLabel = environmentLabel,
-                            provider = provider,
-                            canManage = canManage,
-                            authState = authState,
-                            controller = controller,
-                        )
+                    remember(providers) { groupedProviderAccounts(providers) }.forEachIndexed { groupIndex, accounts ->
+                        accounts.forEachIndexed { index, provider ->
+                            if (groupIndex + index > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
+                            ProviderAccountCardRow(
+                                environmentId = environmentId,
+                                environmentLabel = environmentLabel,
+                                provider = provider,
+                                canManage = canManage,
+                                authState = authState,
+                                controller = controller,
+                            )
+                        }
+                        val driver = accounts.first().takeIf { canManage && it.isAccountEditable && accounts.any(ProviderAccountRecord::installed) }?.driver
+                        if (driver != null) {
+                            HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
+                            AddAccountRow(driver) { controller.accounts.openAdd(environmentId, environmentLabel, driver) }
+                        }
                     }
                 }
                 if (!envError.isNullOrBlank()) {
@@ -272,6 +290,39 @@ private fun ProviderEnvironmentSection(
     }
 }
 
+/** A text button in the account's header; a screen reader also hears whose it is. */
+@Composable
+private fun AccountActionButton(action: String, account: String, color: Color, enabled: Boolean, onClick: () -> Unit) {
+    val label = localizedSettingsText(action)
+    TextButton(
+        onClick = onClick,
+        enabled = enabled,
+        contentPadding = PaddingValues(horizontal = 8.dp),
+        modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget).semantics { contentDescription = "$label, $account" },
+    ) {
+        Text(label, color = color)
+    }
+}
+
+@Composable
+private fun AddAccountRow(driver: String, onClick: () -> Unit) {
+    val colors = GoatTheme.colors
+    val label = localizedSettingsText("Add another account")
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = GoatTokens.MinTouchTarget)
+            .semantics(mergeDescendants = true) { contentDescription = "$label, ${providerDriverLabel(driver)}" }
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.foregroundMuted, modifier = Modifier.size(22.dp))
+        Text(label, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = colors.foreground)
+    }
+}
+
 @Composable
 private fun ProviderAccountCardRow(
     environmentId: String,
@@ -310,7 +361,12 @@ private fun ProviderAccountCardRow(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            GoatProviderGlyph(provider = provider.driver, size = 22.dp, tint = colors.foreground)
+            GoatProviderInstanceBadgeGlyph(
+                kind = GoatProviderKind.resolveInstance(provider.driver, provider.instanceId, provider.displayName),
+                accentHex = provider.accentColor,
+                size = 22.dp,
+                tint = colors.foreground,
+            )
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = provider.displayName,
@@ -322,6 +378,16 @@ private fun ProviderAccountCardRow(
                     style = MaterialTheme.typography.bodySmall,
                     color = if (flow.phase == ProviderAuthPhase.FAILED) colors.danger else colors.foregroundMuted,
                 )
+            }
+            if (canManage && !active && provider.isAccountEditable) {
+                AccountActionButton("Edit", provider.displayName, colors.foregroundMuted, enabled = !busy) {
+                    controller.accounts.openEdit(environmentId, environmentLabel, provider)
+                }
+                if (provider.isAccountRemovable) {
+                    AccountActionButton("Remove", provider.displayName, colors.danger, enabled = !busy) {
+                        controller.accounts.requestRemove(environmentId, environmentLabel, provider)
+                    }
+                }
             }
         }
 
@@ -336,7 +402,7 @@ private fun ProviderAccountCardRow(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = if (emailRevealed) provider.email else "••••••@••••••",
+                    text = if (emailRevealed) provider.email else maskProviderEmail(provider.email) ?: "••••••@••••••",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foregroundMuted,
                 )

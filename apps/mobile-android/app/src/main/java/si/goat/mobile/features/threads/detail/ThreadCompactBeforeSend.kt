@@ -1,5 +1,7 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.features.threads.ThreadFeedItem
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -87,9 +89,13 @@ internal class ThreadCompactBeforeSendState(private val coreClient: GoatCoreClie
     }
 }
 
+/** "Never" is an answer to keep. */
+internal fun declinedCompaction(items: List<ThreadFeedItem>): Boolean =
+    items.any { it.ask?.selectedAnswer == NEVER_COMPACT_ANSWER && it.ask.question.startsWith(RESUME_QUESTION_START) }
+
 @Composable
 internal fun rememberCompactBeforeSend(
-    coreClient: GoatCoreClient, threadKey: String, scope: CoroutineScope, state: ThreadUiState, isIdle: Boolean,
+    coreClient: GoatCoreClient, threadKey: String, scope: CoroutineScope, selection: ComposerSelection, declined: Boolean, isIdle: Boolean,
 ): ThreadCompactBeforeSendState {
     val compact = remember(coreClient, threadKey) { ThreadCompactBeforeSendState(coreClient, threadKey, scope) }
     val source = remember(coreClient, threadKey) { ThreadContextUsageSource(coreClient, threadKey) }
@@ -98,15 +104,13 @@ internal fun rememberCompactBeforeSend(
     val catalogVersion by ProviderSlashCommandParser.version.collectAsStateWithLifecycle()
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(isIdle) { while (isIdle) { nowMs = System.currentTimeMillis(); delay(60_000) } }
-    val selection = state.composerSelection
-    // A message to another provider starts a conversation of its own there, and "never" is an answer to keep.
-    val declined = remember(state.items) { state.items.any { it.ask?.selectedAnswer == NEVER_COMPACT_ANSWER && it.ask.question.startsWith(RESUME_QUESTION_START) } }
     LaunchedEffect(reading, catalogVersion, nowMs, isIdle, declined, selection.providerInstanceId, selection.modelId) {
         val environmentId = HostScopedThreadId.parse(threadKey).environmentId
         val catalog = ProviderSlashCommandParser.resolveFor(environmentId, selection.providerInstanceId, selection.modelId)
         val frames = resolveLiveThreadRuntime(coreClient)?.frames
         val settings = frames?.hostSettingsFor(environmentId)
         val current = frames?.threadModels?.current(threadKey)?.providerInstanceId
+        // A message to another provider starts a conversation of its own there.
         val changesProvider = current != null && selection.providerInstanceId != null && current != selection.providerInstanceId
         compact.tokens = ThreadCompactBeforeSend.tokens(
             reading, catalog.driver, isIdle = isIdle && !declined && !changesProvider, nowMs = nowMs,

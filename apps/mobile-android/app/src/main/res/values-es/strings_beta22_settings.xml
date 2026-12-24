@@ -51,12 +51,12 @@
     <string name="b22_update_check_error">No se pudieron buscar actualizaciones.</string>
     <string name="b22_update_runtimes">Actualizaciones de runtimes disponibles: %1$s</string>
     <string name="b22_update_runtime_failed">No se pudo comprobar: %1$s</string>
-    <string name="b22_update_host_too_old">%1$s usa una versión anterior de GOAT 2 que no puede informar aquí de sus actualizaciones. Actualiza GOAT 2 directamente en %1$s y vuelve a comprobar.</string>
+    <string name="b22_update_host_too_old">%1$s usa una versión anterior de GOAT2 que no puede informar aquí de sus actualizaciones. Actualiza GOAT2 directamente en %1$s y vuelve a comprobar.</string>
     <string name="b22_update_relay_slow">%1$s está conectado mediante el relé de Pen y no respondió a tiempo a la comprobación de actualizaciones. Puede que el relé vaya lento; vuelve a comprobar.</string>
-    <string name="b22_update_no_answer">%1$s no respondió a tiempo a la comprobación de actualizaciones. Puede que GOAT 2 esté ocupado o reiniciándose allí; vuelve a comprobar.</string>
+    <string name="b22_update_no_answer">%1$s no respondió a tiempo a la comprobación de actualizaciones. Puede que GOAT2 esté ocupado o reiniciándose allí; vuelve a comprobar.</string>
     <string name="b22_update_still_checking">%1$s todavía está comprobando sus runtimes. Aparecerán aquí cuando termine.</string>
     <string name="b22_update_unreachable">Ahora mismo no se puede llegar a %1$s por Pen. Comprueba que esté encendido y conectado, y vuelve a comprobar.</string>
-    <string name="b22_update_on_machine">Actualiza %1$s en ese equipo: abre GOAT 2 allí y elige Actualizar, o deja activadas sus actualizaciones automáticas.</string>
+    <string name="b22_update_on_machine">Actualiza %1$s en ese equipo: abre GOAT2 allí y elige Actualizar, o deja activadas sus actualizaciones automáticas.</string>
     <!-- Settings a phone may only read -->
     <string name="b22_host_only_note">Cámbialo en el equipo. Desde el teléfono solo se puede consultar.</string>
     <!-- Pairing, failure messages and the diagnosis card -->

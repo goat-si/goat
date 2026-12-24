@@ -51,12 +51,12 @@
     <string name="b22_update_check_error">Não foi possível verificar atualizações.</string>
     <string name="b22_update_runtimes">Atualizações de runtimes disponíveis: %1$s</string>
     <string name="b22_update_runtime_failed">Não foi possível verificar: %1$s</string>
-    <string name="b22_update_host_too_old">%1$s usa uma versão antiga do GOAT 2 que não consegue informar as atualizações aqui. Atualize o GOAT 2 diretamente em %1$s e verifique de novo.</string>
+    <string name="b22_update_host_too_old">%1$s usa uma versão antiga do GOAT2 que não consegue informar as atualizações aqui. Atualize o GOAT2 diretamente em %1$s e verifique de novo.</string>
     <string name="b22_update_relay_slow">%1$s está conectada pelo relay do Pen e não respondeu a tempo à verificação de atualizações. O relay pode estar lento; verifique de novo.</string>
-    <string name="b22_update_no_answer">%1$s não respondeu a tempo à verificação de atualizações. O GOAT 2 lá pode estar ocupado ou reiniciando; verifique de novo.</string>
+    <string name="b22_update_no_answer">%1$s não respondeu a tempo à verificação de atualizações. O GOAT2 lá pode estar ocupado ou reiniciando; verifique de novo.</string>
     <string name="b22_update_still_checking">%1$s ainda está verificando seus runtimes. Eles aparecem aqui quando terminar.</string>
     <string name="b22_update_unreachable">Não é possível alcançar %1$s pelo Pen agora. Confira se ela está ligada e conectada e verifique de novo.</string>
-    <string name="b22_update_on_machine">Atualize %1$s nessa máquina: abra o GOAT 2 lá e escolha Atualizar, ou mantenha as atualizações automáticas ativadas.</string>
+    <string name="b22_update_on_machine">Atualize %1$s nessa máquina: abra o GOAT2 lá e escolha Atualizar, ou mantenha as atualizações automáticas ativadas.</string>
     <!-- Settings a phone may only read -->
     <string name="b22_host_only_note">Altere isso no computador. No celular só é possível consultar.</string>
     <!-- Pairing, failure messages and the diagnosis card -->

@@ -353,7 +353,7 @@ internal val SETTINGS_TEXT_CATALOG_2: Map<String, Int> = hashMapOf(
     "%1\$s · %2\$s in fleet" to R.string.b23_set_fleet_value,
     "Unknown device" to R.string.b23_set_unknown_device,
     "Memory · %1\$s" to R.string.b23_set_memory_on_device,
-    "GOAT Connect · Unavailable" to R.string.b23_set_goat_connect_unavailable,
+    "Remote connection unavailable" to R.string.b23_set_goat_connect_unavailable,
     "Connect with Tailscale for now." to R.string.b23_set_connect_tailscale_for_now,
     "No results" to R.string.b23_set_no_results,
     "No settings match “%1\$s”." to R.string.b23_set_no_settings_match,
@@ -466,4 +466,14 @@ internal val SETTINGS_TEXT_CATALOG_2: Map<String, Int> = hashMapOf(
     "Decrease %1\$s" to R.string.b23_set_decrease_item,
     "Increase %1\$s" to R.string.b23_set_increase_item,
     "Saved %1\$s" to R.string.b23_set_saved_file,
+    // The account sheet of the model picker.
+    "Add another account" to R.string.b29_account_add_another,
+    "Edit account" to R.string.b29_account_edit,
+    "Automatic color" to R.string.b29_account_automatic_color,
+    "The color is kept on this phone." to R.string.b29_account_color_on_phone,
+    "Another account already has this name." to R.string.b29_account_name_taken,
+    "Could not save the account." to R.string.b29_account_save_failed,
+    "The account was added. Sign in to it from the list when it is ready." to R.string.b29_account_added,
+    "This deletes the account's settings and sign-in on %1\$s." to R.string.b29_account_delete_detail,
+    "Use account %1\$s" to R.string.b29_account_use,
 )

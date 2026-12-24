@@ -44,6 +44,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /**
  * Mirrors RN `PairingInputRow` (`PairingManualSection.tsx`):
@@ -142,6 +143,7 @@ fun PairingManualSection(
     onFocusPenInput: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
 
     val expandedLabel = stringResource(if (expanded) R.string.settings_suite_expanded else R.string.settings_suite_collapsed)
@@ -185,13 +187,13 @@ fun PairingManualSection(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                PairingSectionLabel(text = "Or paste a Pen pairing link")
+                PairingSectionLabel(text = tr("Or paste a Pen pairing link"))
                 PairingCard(
                     contentPadding = PaddingValues(0.dp),
                     verticalSpacing = 0.dp,
                 ) {
                     PairingInputRow(
-                        label = "Pen link",
+                        label = tr("Pen link"),
                         value = penLinkInput,
                         onValueChange = onChangePenLink,
                         placeholder = "goat2://pair?pen=…",
@@ -205,14 +207,14 @@ fun PairingManualSection(
                 }
                 Box(modifier = Modifier.padding(horizontal = 4.dp)) {
                     PairingPill(
-                        label = "Pair with link",
+                        label = tr("Pair with link"),
                         tone = PairingPillTone.Primary,
                         enabled = !penSubmitDisabled,
                         onClick = onSubmitPenLink,
                     )
                 }
                 PairingCaption(
-                    text = "Paste a goat2://pair?pen=… link from GOAT Desktop to verify a 6-digit code without using the camera.",
+                    text = tr("Paste a goat2://pair?pen=… link from GOAT Desktop to verify a 6-digit code without using the camera."),
                 )
             }
         }

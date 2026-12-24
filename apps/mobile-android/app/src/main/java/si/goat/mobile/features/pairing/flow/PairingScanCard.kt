@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /** Mirrors RN `CameraPermissionState` (`PairingScanCard.tsx`). */
 enum class CameraPermissionState { UNDETERMINED, GRANTED, DENIED, RESTRICTED }
@@ -72,9 +73,10 @@ private val ScanReticleRadius = 26.dp
 /** Mirrors RN `NoAccountPairingNotes`. */
 @Composable
 fun NoAccountPairingNotes(hasAccount: Boolean, modifier: Modifier = Modifier) {
+    val tr = appCopy()
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        PairingCaption("To pair over Tailscale, turn on Tailscale on both this phone and the machine, signed in to the same tailnet.")
-        if (!hasAccount) PairingCaption("Without an account, this phone gets alerts only while GOAT is open on it.")
+        PairingCaption(tr("To pair over Tailscale, turn on Tailscale on both this phone and the machine, signed in to the same tailnet."))
+        if (!hasAccount) PairingCaption(tr("Without an account, this phone gets alerts only while GOAT is open on it."))
     }
 }
 
@@ -98,6 +100,7 @@ fun PairingScanCard(
     /** For the card alone, without the paste button below it. */
     cardModifier: Modifier = Modifier,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     var torchOn by remember { mutableStateOf(false) }
     var cameraRuntimeUnavailable by remember(cameraAvailable, frameDecoder) { mutableStateOf(false) }
@@ -106,13 +109,13 @@ fun PairingScanCard(
 
     val effectiveTorchOn = torchOn && cameraActive
     val effectiveCameraAvailable = cameraAvailable && frameDecoder != null && !cameraRuntimeUnavailable
-    val pasteLabel = if (pasting) "Reading clipboard…" else "Paste pairing link"
+    val pasteLabel = if (pasting) tr("Reading clipboard…") else tr("Paste pairing link")
 
     if (!effectiveCameraAvailable) {
         CameraFallbackStatusCard(
             icon = Icons.Rounded.QrCodeScanner,
-            title = "Camera unavailable on this device",
-            body = "Paste a pairing link copied from GOAT Desktop, or enter it manually below.",
+            title = tr("Camera unavailable on this device"),
+            body = tr("Paste a pairing link copied from GOAT Desktop, or enter it manually below."),
             showOpenSettings = false,
             pastePrimary = true,
             pasteLabel = pasteLabel,
@@ -130,11 +133,11 @@ fun PairingScanCard(
         val restricted = cameraPermissionState == CameraPermissionState.RESTRICTED
         CameraFallbackStatusCard(
             icon = Icons.Rounded.ErrorOutline,
-            title = if (restricted) "Camera access is restricted" else "Camera access is turned off",
+            title = if (restricted) tr("Camera access is restricted") else tr("Camera access is turned off"),
             body = if (restricted) {
-                "Camera access is restricted by device policy. Paste a pairing link copied from GOAT Desktop instead."
+                tr("Camera access is restricted by device policy. Paste a pairing link copied from GOAT Desktop instead.")
             } else {
-                "Enable camera access in Settings to scan QR codes, or paste a pairing link instead."
+                tr("Enable camera access in Settings to scan QR codes, or paste a pairing link instead.")
             },
             showOpenSettings = !restricted,
             pastePrimary = restricted,
@@ -179,16 +182,16 @@ fun PairingScanCard(
                                 .border(BorderStroke(GoatTokens.BorderWidth, colors.border), RoundedCornerShape(ScanReticleRadius)),
                         )
                         Spacer(Modifier.height(12.dp))
-                        Text("Point camera at the QR code on GOAT Desktop", style = PairingText.sm, color = colors.foreground, textAlign = TextAlign.Center)
+                        Text(tr("Point camera at the QR code on GOAT Desktop"), style = PairingText.sm, color = colors.foreground, textAlign = TextAlign.Center)
                     }
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
                     ) {
-                        PairingPill(label = "Cancel scan", icon = Icons.Rounded.Close, tone = PairingPillTone.Secondary, onClick = onCancelScan)
+                        PairingPill(label = tr("Cancel scan"), icon = Icons.Rounded.Close, tone = PairingPillTone.Secondary, onClick = onCancelScan)
                         PairingPill(
-                            label = if (effectiveTorchOn) "Turn off flashlight" else "Turn on flashlight",
+                            label = if (effectiveTorchOn) tr("Turn off flashlight") else tr("Turn on flashlight"),
                             icon = if (effectiveTorchOn) Icons.Rounded.FlashlightOff else Icons.Rounded.FlashlightOn,
                             tone = PairingPillTone.Secondary,
                             onClick = { torchOn = !torchOn },
@@ -208,7 +211,7 @@ fun PairingScanCard(
                     .clip(PairingCardShape)
                     .background(colors.card)
                     .border(BorderStroke(GoatTokens.BorderWidth, colors.border), PairingCardShape)
-                    .clickable(enabled = !disabled, role = Role.Button, onClickLabel = "Opens the camera to scan a pairing QR code from GOAT Desktop.", onClick = onScanPress)
+                    .clickable(enabled = !disabled, role = Role.Button, onClickLabel = tr("Opens the camera to scan a pairing QR code from GOAT Desktop."), onClick = onScanPress)
                     .semantics(mergeDescendants = true) { contentDescription = scanQrLabel }
                     .padding(horizontal = 20.dp, vertical = 24.dp),
             ) {
@@ -223,7 +226,7 @@ fun PairingScanCard(
                         .padding(horizontal = 16.dp, vertical = 20.dp),
                 ) {
                     Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, tint = colors.foregroundMuted, modifier = Modifier.size(44.dp))
-                    Text("Tap to scan", style = PairingText.smMedium, color = colors.foregroundMuted, textAlign = TextAlign.Center)
+                    Text(tr("Tap to scan"), style = PairingText.smMedium, color = colors.foregroundMuted, textAlign = TextAlign.Center)
                 }
                 Text(scanQrLabel, style = PairingText.sm, color = colors.foregroundMuted, textAlign = TextAlign.Center)
             }
@@ -254,6 +257,7 @@ private fun CameraFallbackStatusCard(
     onEnterManual: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     PairingCard(bordered = true, contentPadding = PaddingValues(20.dp), verticalSpacing = 16.dp, modifier = modifier) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
@@ -271,7 +275,7 @@ private fun CameraFallbackStatusCard(
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (showOpenSettings) PairingPill(label = stringResource(R.string.a8_composer_open_settings), icon = Icons.Rounded.Settings, tone = PairingPillTone.Primary, onClick = onOpenSettings)
             PairingPill(label = pasteLabel, icon = Icons.Rounded.ContentPaste, tone = if (pastePrimary) PairingPillTone.Primary else PairingPillTone.Secondary, enabled = !disabled && !pasting, onClick = onPasteLink)
-            PairingPill(label = "Enter link manually", icon = Icons.Rounded.Keyboard, tone = PairingPillTone.Secondary, enabled = !disabled, onClick = onEnterManual)
+            PairingPill(label = tr("Enter link manually"), icon = Icons.Rounded.Keyboard, tone = PairingPillTone.Secondary, enabled = !disabled, onClick = onEnterManual)
         }
     }
 }

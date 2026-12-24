@@ -15,6 +15,7 @@ import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.content.hasMediaType
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -109,7 +110,7 @@ fun GoatComposerCapsule(
     action: @Composable () -> Unit,
     modifier: Modifier = Modifier,
     expanded: Boolean = false,
-    rail: (@Composable () -> Unit)? = null,
+    rail: (@Composable RowScope.() -> Unit)? = null,
     accessory: (@Composable () -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
@@ -151,7 +152,7 @@ private fun ComposerCapsuleLayout(
     leading: @Composable () -> Unit,
     field: @Composable () -> Unit,
     action: @Composable () -> Unit,
-    rail: (@Composable () -> Unit)?,
+    rail: (@Composable RowScope.() -> Unit)?,
     accessory: (@Composable () -> Unit)?,
 ) {
     Layout(
@@ -159,7 +160,7 @@ private fun ComposerCapsuleLayout(
             Row(verticalAlignment = Alignment.CenterVertically) { leading() }
             Box(contentAlignment = Alignment.CenterStart) { field() }
             Box(contentAlignment = Alignment.Center) { action() }
-            Row(verticalAlignment = Alignment.CenterVertically) { rail?.invoke() }
+            Row(verticalAlignment = Alignment.CenterVertically) { rail?.invoke(this) }
             Box { accessory?.invoke() }
         },
     ) { measurables, constraints ->
