@@ -10,7 +10,7 @@ Work class C3. Branch `goat/cf6d6cdd` into `goat2`. `crates/goat2-host-core/src`
 
 ## Baseline & Audit Evidence
 
-Planned against `f87a5d84591`, rebased onto `2dabcb1fe3`. Read in the code at the first commit:
+Planned against `f87a5d84591`, rebased onto `bd6059e164`. Read in the code at the first commit:
 
 - `stageModeTiling.ts` had four manual presets. Nothing told the desktop which window an agent held in front.
 - The automation driver's manifest refuses to move windows on purpose. It still does.
@@ -22,8 +22,10 @@ Planned against `f87a5d84591`, rebased onto `2dabcb1fe3`. Read in the code at th
 
 The code review of the first version found 5 blocking points (a hostile approval text that froze the window, a server that
 could name another app, a failed picture that restarted the shared driver, a helper call longer than the host's limit, and two
-ways to lose the record of a moved window), 5 lesser and 4 minor ones. All 14 are fixed, each with a test of its sequence where
-it can be driven without a real window. Round 2 found no blocking point; two of its four open points are fixed, two are below.
+ways to lose the record of a moved window), 5 lesser and 4 minor ones. Round 2 (GO, no
+blocking point) confirmed 11 as closed and 3 as partly closed, and added one lesser point. Of those four, two were fixed after
+round 2 with a test each (old positions used by calls outside the shared input path, a late ready report from a helper that is
+gone). That last change was not reviewed again. The other two are listed under Open Gaps.
 
 An independent plan audit found 9 blocking points in round 1 and 2 in round 2. All were taken into the design before the
 code they concern was written.
