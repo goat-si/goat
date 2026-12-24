@@ -17,6 +17,7 @@ use goat2_host_search::documents::worker::{WORKER_FLAG, maybe_run_from_args};
 use goat2_host_search::documents::{DocumentFormat, WorkerCommand};
 use goat2_host_search::{SearchIndex, SearchMatch, SearchRequest, SearchingStore};
 use goat2_host_store::{LaneAStore, ThreadStore};
+use goat2_host_testkit as _;
 
 #[path = "../src/search/documents/testdata/build.rs"]
 mod build;
