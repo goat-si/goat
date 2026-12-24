@@ -1291,7 +1291,7 @@ html.wco .ms-lb-side {
 
 .ms-panel-media img,
 .ms-panel-media video {
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   cursor: zoom-in;
   max-height: 100%;
   max-width: 100%;
@@ -1361,7 +1361,7 @@ html.wco .ms-lb-side {
 
 .ms-mask-stage img,
 .ms-mask-stage canvas {
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   display: block;
   max-height: calc(100vh - 112px);
   max-width: calc(100vw - 48px);

@@ -1621,7 +1621,7 @@ html[data-theme-token-probe] *::after {
   overflow: hidden;
   padding: 0.2rem 0.45rem;
   border: 1px solid color-mix(in oklab, var(--ring) 48%, var(--contrast-border));
-  border-radius: 0.4rem;
+  border-radius: var(--radius-mark);
   background: var(--popover);
   box-shadow: 0 4px 16px rgb(0 0 0 / 24%);
   color: var(--contrast-popover-foreground);
@@ -2375,7 +2375,7 @@ code {
   min-width: 1rem;
   align-items: center;
   justify-content: center;
-  border-radius: 0.25rem;
+  border-radius: var(--radius-mark);
   text-decoration: none;
   font-size: max(12px, 0.75rem);
   font-weight: 600;
@@ -2774,7 +2774,7 @@ code {
 .composer-tiptap .ProseMirror-selectednode {
   outline: 2px solid var(--ring);
   outline-offset: -2px;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
 }
 
 .composer-tiptap .composer-chip-range-selected {
@@ -2785,7 +2785,7 @@ code {
   content: "";
   position: absolute;
   inset: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   background: Highlight;
   opacity: 0.3;
   pointer-events: none;
