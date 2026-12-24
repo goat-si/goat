@@ -6,7 +6,7 @@ use serde_json::{Map, Value, json};
 use super::host_status_budget::{insert_counts, insert_headroom, rounded, trim_placement};
 use crate::api::SurfaceResult;
 
-const NOTE: &str = "Left out when nothing is wrong: pressure (ok; unknown is not reported), drain (active), running, waiting and needsYou (0). countsUnknown: thread counts not reported. lastKnown: numbers from before the host stopped answering.";
+const NOTE: &str = "Left out when nothing is wrong: pressure (ok; unknown is not reported), drain (active), compatibility (compatible), running, waiting and needsYou (0). countsUnknown: thread counts not reported. lastKnown: numbers from before the host stopped answering.";
 
 const COUNTS: [&str; 3] = ["running", "waiting", "needsYou"];
 
@@ -42,6 +42,11 @@ fn record(entry: &Value) -> Value {
     out.insert("reachability".into(), reachability.clone());
     if entry["lastKnown"] == true {
         out.insert("lastKnown".into(), json!(true));
+    }
+    // An incompatible machine may look idle and still take no work.
+    let compat = entry.get("compatibility");
+    if let Some(compat) = compat.filter(|c| **c != "compatible") {
+        out.insert("compatibility".into(), compat.clone());
     }
     match entry.pointer("/pressure/level") {
         Some(level) if level == "ok" => {}

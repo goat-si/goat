@@ -1,7 +1,8 @@
 //! thread.status with `threadIds`: one call that reads several threads. Every thread is a complete
-//! thread.status call of its own (its authorization, its circuit breaker, its private-content mark), so a
+//! thread.status call of its own (its authorization, its private-content mark), so a
 //! batch can show nothing its caller could not read one by one.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
@@ -9,9 +10,12 @@ use tokio::time::Instant;
 
 use super::*;
 
-/// Threads read at once.
+/// Threads read at once on a machine the caller named. The first that gets no answer ends the reads there.
 const AT_ONCE: usize = 8;
-/// How long one thread may take. A machine that does not answer costs its own rows only.
+/// Threads read at once among those named without a machine: most are here, and one on another machine is
+/// found by its launch, so a silent machine cannot be told apart. Two rounds cover a whole batch.
+const AT_ONCE_UNNAMED: usize = 25;
+/// How long one thread may take.
 const EACH: Duration = Duration::from_secs(15);
 /// How long the whole call may take. Rows that were read by then are kept.
 const WHOLE: Duration = Duration::from_secs(45);
@@ -38,7 +42,8 @@ pub(super) fn reads(path: &str, args: Value) -> Reads {
     }
 }
 
-/// Runs `read` for every thread and answers in the order they were named.
+/// Runs `read` for every thread and answers in the order they were named. Each machine is read on its own,
+/// so one that does not answer costs only its own rows, and its circuit breaker hears once per batch.
 pub(super) async fn run<F, Fut>(
     breaker: &circuit_breaker::McpCircuitBreaker,
     reads: Vec<api::ThreadStatusArgs>,
@@ -49,33 +54,96 @@ where
     Fut: std::future::Future<Output = SurfaceResult>,
 {
     let end = Instant::now() + WHOLE;
+    let mut machines: Vec<(Option<String>, Vec<(usize, api::ThreadStatusArgs)>)> = Vec::new();
+    for (at, one) in reads.into_iter().enumerate() {
+        match machines.iter_mut().find(|(host, _)| *host == one.host) {
+            Some((_, threads)) => threads.push((at, one)),
+            None => machines.push((one.host.clone(), vec![(at, one)])),
+        }
+    }
     let read = &read;
-    let calls = reads.into_iter().map(|one| async move {
-        let args = json!(one);
-        let now = Instant::now();
-        let result = if now >= end {
-            timed_out()
-        } else {
-            let until = end.min(now + EACH);
-            run_guarded_call(breaker, "thread.status", &args, || async {
-                tokio::time::timeout_at(until, read(args.clone()))
-                    .await
-                    .unwrap_or_else(|_| timed_out())
-            })
-            .await
-        };
-        row(&one, result)
-    });
-    let rows: Vec<Value> = futures_util::stream::iter(calls)
-        .buffered(AT_ONCE)
-        .collect()
-        .await;
+    let machines = machines
+        .into_iter()
+        .map(|(host, threads)| one_machine(breaker, host, threads, end, read));
+    let mut rows: Vec<(usize, Value)> = futures_util::future::join_all(machines)
+        .await
+        .into_iter()
+        .flatten()
+        .collect();
+    rows.sort_by_key(|(at, _)| *at);
+    let rows: Vec<Value> = rows.into_iter().map(|(_, row)| row).collect();
     let failed = rows.iter().filter(|r| r.get("error").is_some()).count();
     SurfaceResult::ok(json!({
         "returned": rows.len() - failed,
         "failed": failed,
         "threads": rows,
     }))
+}
+
+async fn one_machine<F, Fut>(
+    breaker: &circuit_breaker::McpCircuitBreaker,
+    host: Option<String>,
+    threads: Vec<(usize, api::ThreadStatusArgs)>,
+    end: Instant,
+    read: &F,
+) -> Vec<(usize, Value)>
+where
+    F: Fn(Value) -> Fut,
+    Fut: std::future::Future<Output = SurfaceResult>,
+{
+    let answers = std::sync::Mutex::new(Vec::with_capacity(threads.len()));
+    let silent = AtomicBool::new(false);
+    let (answers, silent) = (&answers, &silent);
+    let named = host.is_some();
+    let at_once = if named { AT_ONCE } else { AT_ONCE_UNNAMED };
+    let target = json!({ "host": host });
+    let outcome = run_guarded_call(breaker, "thread.status", &target, || async {
+        futures_util::stream::iter(&threads)
+            .for_each_concurrent(at_once, |(at, one)| async move {
+                let now = Instant::now();
+                let result = if now >= end || (named && silent.load(Ordering::Relaxed)) {
+                    timed_out()
+                } else {
+                    tokio::time::timeout_at(end.min(now + EACH), read(json!(one)))
+                        .await
+                        .unwrap_or_else(|_| {
+                            silent.store(true, Ordering::Relaxed);
+                            timed_out()
+                        })
+                };
+                let mut answers = answers.lock().unwrap_or_else(|p| p.into_inner());
+                answers.push((*at, result));
+            })
+            .await;
+        machine_outcome(answers, silent.load(Ordering::Relaxed))
+    })
+    .await;
+    let mut answers = std::mem::take(&mut *answers.lock().unwrap_or_else(|p| p.into_inner()));
+    threads
+        .iter()
+        .map(|(at, one)| {
+            let found = answers.iter().position(|(answered, _)| answered == at);
+            // Nothing was read when the machine's breaker is open: its refusal is every thread's answer.
+            let result = found.map_or_else(|| outcome.clone(), |i| answers.swap_remove(i).1);
+            (*at, row(one, result))
+        })
+        .collect()
+}
+
+/// What a batch tells the machine's circuit breaker: it works when any thread was answered.
+fn machine_outcome(
+    answers: &std::sync::Mutex<Vec<(usize, SurfaceResult)>>,
+    silent: bool,
+) -> SurfaceResult {
+    let answers = answers.lock().unwrap_or_else(|p| p.into_inner());
+    if (answers.iter()).any(|(_, r)| matches!(r, SurfaceResult::Ok { .. })) {
+        return SurfaceResult::ok(Value::Null);
+    }
+    if silent {
+        let message = "The machine did not answer in time";
+        return SurfaceResult::err(ErrorCode::Unavailable, "peer_unreachable", message, true);
+    }
+    answers.first().map_or_else(timed_out, |(_, r)| r.clone())
 }
 
 fn timed_out() -> SurfaceResult {

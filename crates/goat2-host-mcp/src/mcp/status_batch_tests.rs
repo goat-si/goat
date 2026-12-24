@@ -29,45 +29,48 @@ fn value(result: SurfaceResult) -> Value {
     }
 }
 
-/// Machines that never answer cost their own rows, the call ends at its limit and what was read stays.
+/// A machine that never answers costs its own rows and one round of waiting, wherever its threads are named.
 #[tokio::test(start_paused = true)]
 async fn a_silent_machine_costs_only_its_rows() {
-    let mut asked = vec![("a", None)];
     let silent: Vec<String> = (0..40).map(|i| format!("silent-{i}")).collect();
-    asked.extend(silent.iter().map(|id| (id.as_str(), None)));
-    asked.push(("z", None));
+    let mut asked: Vec<(&str, Option<&str>)> = Vec::new();
+    asked.extend(silent.iter().map(|id| (id.as_str(), Some("down"))));
+    asked.extend([("up-1", Some("up")), ("here", None)]);
+    let read = |args: Value| async move {
+        if args["threadId"].as_str().unwrap().starts_with("silent") {
+            std::future::pending::<()>().await;
+        }
+        SurfaceResult::ok(json!({"threadId": args["threadId"], "phase": "idle"}))
+    };
     let started = Instant::now();
-    let got = value(
-        run(&breaker(1000), many(&asked), |args| async move {
-            if args["threadId"].as_str().unwrap().starts_with("silent") {
-                std::future::pending::<()>().await;
-            }
-            SurfaceResult::ok(json!({"threadId": args["threadId"], "phase": "idle"}))
-        })
-        .await,
-    );
-    assert!(started.elapsed() <= WHOLE, "{:?}", started.elapsed());
+    let got = value(run(&breaker(1000), many(&asked), read).await);
+    assert!(started.elapsed() < EACH * 2, "{:?}", started.elapsed());
+    assert_eq!((&got["returned"], &got["failed"]), (&json!(2), &json!(40)));
     let rows = got["threads"].as_array().unwrap();
-    assert_eq!(rows.len(), 42);
-    assert_eq!(rows[0]["phase"], "idle");
-    assert_eq!(rows[1]["error"]["reason"], "timeout");
-    assert_eq!(rows[1]["error"]["retryable"], true);
-    assert_eq!(
-        got["failed"].as_u64().unwrap() + got["returned"].as_u64().unwrap(),
-        42
-    );
+    assert_eq!(rows[39]["error"]["reason"], "timeout");
+    assert_eq!(rows[39]["error"]["retryable"], true);
+    assert_eq!(rows[40]["phase"], "idle");
+    assert_eq!(rows[41]["phase"], "idle");
+
+    // Without named machines the silent threads cannot be told apart, and the others are still read.
+    let mut asked: Vec<(&str, Option<&str>)> =
+        silent.iter().map(|id| (id.as_str(), None)).collect();
+    asked.push(("here", None));
+    let started = Instant::now();
+    let got = value(run(&breaker(1000), many(&asked), read).await);
+    assert!(started.elapsed() <= WHOLE, "{:?}", started.elapsed());
+    assert_eq!(got["threads"][40]["phase"], "idle", "{got}");
 }
 
-/// Each machine has its own breaker, and it opens for that machine only.
+/// A batch counts once for a machine's breaker, however many of its threads failed; when the breaker opens,
+/// it is for that machine only and nothing more is read there.
 #[tokio::test]
-async fn a_failing_machine_opens_its_own_breaker() {
+async fn a_failing_machine_counts_once_per_batch() {
     let breaker = breaker(2);
     let reached = Mutex::new(Vec::new());
     let read = |args: Value| {
-        reached
-            .lock()
-            .unwrap()
-            .push(args["threadId"].as_str().unwrap().to_owned());
+        let id = args["threadId"].as_str().unwrap().to_owned();
+        reached.lock().unwrap().push(id);
         async move {
             if args["host"] == "down" {
                 SurfaceResult::err(ErrorCode::Unavailable, "peer_unreachable", "down", true)
@@ -76,20 +79,37 @@ async fn a_failing_machine_opens_its_own_breaker() {
             }
         }
     };
-    for id in ["d1", "d2", "d3"] {
-        let _ = run(&breaker, many(&[(id, Some("down"))]), read).await;
-    }
-    let got = value(
-        run(
-            &breaker,
-            many(&[("d4", Some("down")), ("u1", Some("up")), ("l1", None)]),
-            read,
-        )
-        .await,
+    let down = Some("down");
+    let first = many(&[("a1", down), ("a2", down), ("a3", down)]);
+    let _ = run(&breaker, first, read).await;
+    let _ = run(&breaker, many(&[("b1", down), ("b2", down)]), read).await;
+    assert!(reached.lock().unwrap().contains(&"b1".to_owned()));
+    let last = many(&[("c1", down), ("c2", down), ("u1", Some("up")), ("l1", None)]);
+    let got = value(run(&breaker, last, read).await);
+    assert_eq!(
+        (&got["returned"], &got["failed"]),
+        (&json!(2), &json!(2)),
+        "{got}"
     );
-    assert_eq!(got["returned"], 2, "{got}");
-    assert!(!reached.lock().unwrap().contains(&"d4".to_owned()), "{got}");
+    assert!(!reached.lock().unwrap().iter().any(|id| id.starts_with('c')));
+    assert_eq!(
+        got["threads"][0]["error"]["reason"], "circuit_open",
+        "{got}"
+    );
     assert_eq!(got["threads"][0]["host"], "down");
+}
+
+/// A machine that hangs is a failure to its breaker as one that refuses is.
+#[tokio::test(start_paused = true)]
+async fn a_hung_machine_opens_its_breaker() {
+    let breaker = breaker(1);
+    let hang = |_| std::future::pending::<SurfaceResult>();
+    let _ = run(&breaker, many(&[("a", Some("hung"))]), hang).await;
+    let got = value(run(&breaker, many(&[("b", Some("hung"))]), hang).await);
+    assert_eq!(
+        got["threads"][0]["error"]["reason"], "circuit_open",
+        "{got}"
+    );
 }
 
 #[tokio::test]

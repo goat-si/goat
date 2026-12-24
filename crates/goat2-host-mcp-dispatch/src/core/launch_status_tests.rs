@@ -54,6 +54,7 @@ impl Router {
             while !(self.host.runtime_of(&id))
                 .is_some_and(|rt| rt.active_run.is_some() && rt.session_alive)
             {
+                // discipline-allow: test-fixed-sleep the pause of a bounded poll, not a wait for a deadline
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })

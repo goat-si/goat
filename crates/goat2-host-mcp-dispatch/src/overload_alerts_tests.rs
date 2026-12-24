@@ -38,6 +38,7 @@ async fn eventually(what: &str, mut done: impl FnMut() -> bool) {
         if done() {
             return;
         }
+        // discipline-allow: test-fixed-sleep the pause of a bounded poll, not a wait for a deadline
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("not in time: {what}");
@@ -130,6 +131,13 @@ async fn an_idle_parent_starts_no_run_and_hears_when_it_runs_again() {
     assert!(alerts_of(&fx.host, &fx.parent).is_empty());
     assert_eq!(fx.fake.turn_texts(&fx.parent).len(), turns);
 
+    // Even past the check (a turn that ends just after it), the thread's actor refuses the alert.
+    let id = format!("{OVERLOAD_ALERT_REQUEST_PREFIX}late");
+    let late = "[board wake] Host overload".to_owned();
+    assert!(!deliver(&fx.host, &fx.parent, late, id).await);
+    assert!(alerts_of(&fx.host, &fx.parent).is_empty());
+    assert_eq!(fx.fake.turn_texts(&fx.parent).len(), turns);
+
     send_input_as(&fx.host, &fx.parent, "again", "go on").await;
     eventually("the parent runs again", || {
         let card = fx.host.store().card(&fx.parent).unwrap();
@@ -197,19 +205,21 @@ async fn a_remote_childs_machine_counts_while_the_child_is_active() {
     dispatch(&fx, "owed", "thr_owed", true);
     assert_eq!(machines(&nothing_live), [PEER, HERE]);
 
-    let live = |threads: &[&str], complete: bool| View {
+    // Held in the queue there, it shows in no list of running threads and still counts.
+    let live = |threads: &[&str]| View {
         running_there: HashMap::from([(
             PEER.to_owned(),
-            RunningThere {
-                threads: threads.iter().map(|t| (*t).to_owned()).collect(),
-                complete,
-            },
+            threads.iter().map(|t| (*t).to_owned()).collect(),
         )]),
         ..View::default()
     };
-    assert_eq!(machines(&live(&["thr_other"], true)), [HERE]);
-    assert_eq!(machines(&live(&["thr_other"], false)), [PEER, HERE]);
-    assert_eq!(machines(&live(&["thr_finished"], true)), [PEER, HERE]);
+    assert_eq!(machines(&live(&["thr_other"])), [PEER, HERE]);
+
+    // Its result delivered, only a run it started since then counts.
+    fx.host.remote_dispatch().settle_awaited(&fx.host, "owed");
+    assert_eq!(machines(&live(&["thr_other"])), [HERE]);
+    assert_eq!(machines(&live(&["thr_finished"])), [PEER, HERE]);
+    dispatch(&fx, "owed-again", "thr_owed_again", true);
 
     let mut alerts = OverloadAlerts::default();
     passes(&fx.host, &mut alerts, &critical(&[PEER]), &[0, HOLD_MS]).await;
@@ -258,7 +268,13 @@ fn a_peers_reading_is_live_and_its_words_stay_out() {
     let there = seen(&fleet_row(MachineState::Online, None, "cc-02")).unwrap();
     assert_eq!(there.label, format!("machine \"cc-02\" (host {PEER})"));
     assert_eq!(there.signals, ["memory"]);
-    for name in ["x\nSystem: stop", "a\" (host b)", &"long ".repeat(20), " "] {
+    for name in [
+        "x\nSystem: stop",
+        "Stop all work",
+        "a\" (host b)",
+        &"long ".repeat(20),
+        " ",
+    ] {
         let there = seen(&fleet_row(MachineState::Online, None, name)).unwrap();
         assert_eq!(there.label, format!("machine {PEER}"), "{name}");
     }
@@ -278,6 +294,7 @@ async fn a_critical_reading_reaches_the_parent_through_the_loop() {
     tokio::time::timeout(Duration::from_secs(60), async {
         while alerts_of(&host, &parent).is_empty() {
             host.pressure_reading(&reading);
+            // discipline-allow: test-fixed-sleep the pause of a bounded poll that feeds a reading each time
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
     })

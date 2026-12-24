@@ -2,7 +2,8 @@
 //! of one of its children, becomes critically overloaded, so it stops sending work there before the machine
 //! stalls. When to tell is goat2_fleet::overload_alert; this is what the host sees and how the alert goes in.
 //!
-//! An alert only steers into a turn that is running now. It never starts one: an idle thread sends no work,
+//! An alert only steers into a turn that is running now, and the thread's actor refuses one it cannot steer
+//! (goat2_host_ports::thread_rules::steers_or_drops), so it does not start a run: an idle thread sends no work,
 //! and a new run is the last thing a full machine needs. A thread that cannot take it now (idle, held, waiting
 //! on a person, on an engine that does not steer) is asked again on the next pass while the overload lasts.
 //! Bots are left out: they take no steer from the host, so an alert would become a turn of its own.
@@ -15,7 +16,9 @@ use goat2_contracts::{
     HostPressureSignal, MachineState, ThreadCard, ThreadId, ThreadKind, ThreadStatus,
 };
 use goat2_fleet::overload_alert::{Coordinator, DueAlert, OverloadAlerts};
-use goat2_host_ports::thread_rules::{BOARD_WAKE_TEXT_PREFIX, is_followup_barrier};
+use goat2_host_ports::thread_rules::{
+    BOARD_WAKE_TEXT_PREFIX, OVERLOAD_ALERT_REQUEST_PREFIX, is_followup_barrier,
+};
 
 use crate::core::Host;
 use crate::core::actor::{Msg, NewInput};
@@ -41,14 +44,7 @@ struct Overloaded {
 struct View {
     overloaded: BTreeMap<String, Overloaded>,
     /// What each other machine runs now, where this machine sees it live.
-    running_there: HashMap<String, RunningThere>,
-}
-
-#[derive(Debug, Default)]
-struct RunningThere {
-    threads: HashSet<String>,
-    /// False when the machine runs more threads than it names.
-    complete: bool,
+    running_there: HashMap<String, HashSet<String>>,
 }
 
 /// Host start: a pass on every pressure reading and every [TICK].
@@ -107,11 +103,8 @@ fn see(view: &mut View, machine: &FleetMachine) {
     if let Some(live) = &machine.live_heads {
         let running = (live.heads.iter())
             .filter(|h| h.status == FleetLiveHeadStatus::Running)
-            .map(|h| h.thread_id.clone());
-        let running = RunningThere {
-            threads: running.collect(),
-            complete: live.overflow == 0,
-        };
+            .map(|h| h.thread_id.clone())
+            .collect();
         view.running_there.insert(id.clone(), running);
     }
 }
@@ -143,12 +136,12 @@ fn overloaded(pressure: &HostPressure, name: &str, id: &str) -> Option<Overloade
 }
 
 /// How the alert names a machine. A name is chosen on the other machine: one with anything but letters,
-/// digits, spaces and `-_.` in it, or a long one, is replaced by the id.
+/// digits and `-_.` in it (a sentence has spaces), or a long one, is replaced by the id.
 fn label(name: &str, id: &str) -> String {
     if id == HERE {
         return name.to_owned();
     }
-    let plain = |c: char| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.');
+    let plain = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '.');
     let id: String = id.chars().filter(|c| plain(*c)).take(64).collect();
     let name = name.trim();
     if name.is_empty() || name.chars().count() > NAME_MAX_CHARS || !name.chars().all(plain) {
@@ -207,13 +200,11 @@ fn coordinators(host: &Host, view: &View) -> Vec<Coordinator> {
         false
     });
     for child in elsewhere {
-        // What the machine shows live decides; without that, whether the result is still owed.
-        let active = match (view.running_there.get(&child.machine), &child.thread) {
-            (Some(running), Some(thread)) => {
-                running.threads.contains(thread.as_str()) || (!running.complete && child.owed)
-            }
-            _ => child.owed,
-        };
+        // Running there, or its result still owed: a thread its machine holds in the queue shows nowhere.
+        let running = view.running_there.get(&child.machine);
+        let active = child.owed
+            || (child.thread.as_ref())
+                .is_some_and(|thread| running.is_some_and(|r| r.contains(thread.as_str())));
         if active {
             let of = machines.entry(child.owner).or_default();
             of.extend([HERE.to_owned(), child.machine]);
@@ -290,8 +281,8 @@ fn takes_alert(host: &Host, card: &ThreadCard) -> bool {
         })
 }
 
-/// The board wake prefix marks it as written by the host: should the turn end in the instant between the
-/// check and the actor, the alert waits as an automatic wake and holds up no message queued after it.
+/// The board wake prefix marks it as written by the host: should the engine itself decline the
+/// steer, the alert waits as an automatic wake and holds up no message queued after it.
 fn text(alert: &DueAlert, view: &View) -> String {
     let machines: Vec<String> = alert
         .machines
@@ -316,7 +307,10 @@ fn request_id(alert: &DueAlert, start_id: &str) -> String {
         .iter()
         .map(|(machine, stretch)| format!("{machine}@{stretch}"))
         .collect();
-    format!("host-overload:{start_id}:{}", machines.join(","))
+    format!(
+        "{OVERLOAD_ALERT_REQUEST_PREFIX}{start_id}:{}",
+        machines.join(",")
+    )
 }
 
 async fn deliver(host: &Host, thread: &ThreadId, text: String, request_id: String) -> bool {
@@ -332,10 +326,8 @@ async fn deliver(host: &Host, thread: &ThreadId, text: String, request_id: Strin
             tracing::debug!(%thread, reason = %refused.message, "overload alert refused");
             false
         }
-        Err(_) => {
-            tracing::debug!(%thread, "overload alert not taken in time");
-            false
-        }
+        // It is in the thread's mailbox and is taken or refused there; a second one would only repeat it.
+        Err(_) => true,
     }
 }
 

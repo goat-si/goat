@@ -87,6 +87,7 @@ fn old_and_missing_numbers_are_marked() {
     let mut old = live(2);
     old.as_object_mut().unwrap().remove("pressure");
     old["drainState"] = json!("cordoned");
+    old["compatibility"] = json!("incompatible");
     let metrics = old["metrics"].as_object_mut().unwrap();
     metrics.remove("admission");
     metrics.remove("threads");
@@ -98,6 +99,7 @@ fn old_and_missing_numbers_are_marked() {
     assert_eq!(hosts[0]["pressure"], "unknown");
     assert_eq!(hosts[1]["pressure"], "unknown");
     assert_eq!(hosts[1]["drain"], "cordoned");
+    assert_eq!(hosts[1]["compatibility"], "incompatible");
     assert_eq!(hosts[1]["countsUnknown"], true);
     assert_eq!(
         hosts[2],
@@ -143,7 +145,10 @@ fn placement_keeps_its_pick_and_errors_pass_through() {
 /// one with unknown counts, and an overloaded one keeps its level while there is room.
 #[test]
 fn a_compact_answer_over_the_cap_is_cut_without_losing_meaning() {
-    let mut result = answer((0..60).map(live).collect());
+    let mut hosts: Vec<Value> = (0..60).map(live).collect();
+    hosts[4]["compatibility"] = json!("incompatible");
+    hosts[8]["compatibility"] = json!("compatible");
+    let mut result = answer(hosts);
     compact_answer(&mut result);
     assert!(size(&result) > ANTIGRAVITY_MCP_RESULT_MAX_BYTES);
     compact_host_status(&mut result, ANTIGRAVITY_MCP_RESULT_MAX_BYTES);
@@ -157,4 +162,6 @@ fn a_compact_answer_over_the_cap_is_cut_without_losing_meaning() {
     assert_eq!(hosts[0]["name"], "cc-00");
     assert_eq!(hosts[3]["pressure"], "critical", "{}", hosts[3]);
     assert_eq!(hosts[3]["running"], 3);
+    assert_eq!(hosts[4]["compatibility"], "incompatible", "{}", hosts[4]);
+    assert!(hosts[8].get("compatibility").is_none(), "{}", hosts[8]);
 }

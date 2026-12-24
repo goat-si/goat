@@ -372,6 +372,15 @@ pub fn is_board_wake(input: &QueuedInput) -> bool {
         && (input.text).starts_with(goat2_board::wake::BOARD_WAKE_TEXT_PREFIX)
 }
 
+/// Starts the request id of a host overload alert (goat2-host-mcp-dispatch `overload_alerts`).
+pub const OVERLOAD_ALERT_REQUEST_PREFIX: &str = "host-overload:";
+
+/// Whether a wake with this request id is only worth something to the turn that runs now: one that cannot be
+/// steered is refused, since a queued one would start a run on a machine that is already full.
+pub fn steers_or_drops(client_request_id: &str) -> bool {
+    client_request_id.starts_with(OVERLOAD_ALERT_REQUEST_PREFIX)
+}
+
 /// The first accepted input in a thread's log that `wanted` picks, such as the one a repeated client
 /// request id already has.
 pub fn accepted_input(

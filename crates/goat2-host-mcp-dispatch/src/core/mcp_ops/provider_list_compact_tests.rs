@@ -198,7 +198,7 @@ fn one_machine_answers_in_the_same_shape() {
     full["machine"] = json!({"nodeId": "node-b", "name": "Mac B"});
     assert_eq!(
         compact(&full, false, false)["providers"][0]["hosts"],
-        json!(["Mac B"])
+        json!(["node-b"])
     );
 }
 

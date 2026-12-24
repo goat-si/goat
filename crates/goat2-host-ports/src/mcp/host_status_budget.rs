@@ -308,12 +308,14 @@ pub fn compact_host_status(result: &mut SurfaceResult, max_bytes: usize) {
                 Tier::Full | Tier::Detail | Tier::Summary => host.clone(),
                 Tier::Minimal | Tier::Id => {
                     let mut out = render(&entry, tier, in_tail);
-                    // An overloaded host says so at every size.
-                    if let Some(level) = host.get("pressure").filter(|l| **l != "unknown") {
-                        if out.is_string() {
-                            out = json!({ "host": out });
+                    // A host that should get no work says so at every size.
+                    for key in ["pressure", "compatibility", "drain"] {
+                        if let Some(why) = host.get(key).filter(|why| **why != "unknown") {
+                            if out.is_string() {
+                                out = json!({ "host": out });
+                            }
+                            out[key] = why.clone();
                         }
-                        out["pressure"] = level.clone();
                     }
                     out
                 }

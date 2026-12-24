@@ -40,7 +40,9 @@ pub(super) fn compact(full: &Value, searched: bool, worker: bool) -> Value {
         None => vec![HostRows {
             host: full
                 .get("machine")
-                .map_or_else(|| LOCAL.to_owned(), |machine| routable(machine, &[])),
+                .and_then(|machine| machine["nodeId"].as_str())
+                .unwrap_or(LOCAL)
+                .to_owned(),
             providers: full
                 .get("providers")
                 .and_then(Value::as_array)
