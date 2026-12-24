@@ -46,7 +46,7 @@ Baseline: `origin/goat2` at `e7168acd8a` (2026-12-25). The new tests ran on the 
 - Code review (Opus 5.6, high): round 1 on `055ea387fb` had no P0 or P1 and one P2 (pane width), fixed in `dbdecb7815`. Round 2 on
   `dbdecb7815`: PASS with two P3.
 
-NOT RUN: an emulator or a phone, TalkBack itself, a live computer, and a review of `f706a13d2e` (the effort whole or left out).
+NOT RUN: an emulator or a phone, TalkBack itself, and a live computer. `f706a13d2e` was reviewed when Beta .32 was joined.
 
 ## Open Gaps
 - (P2, older than this branch) Closed while joining Beta .32: copying a shared list threw when its only entry went away at that moment, in
