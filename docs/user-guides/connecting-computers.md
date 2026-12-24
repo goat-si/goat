@@ -43,3 +43,20 @@ On a headless Linux server without a Desktop GUI, link your phone directly from 
 Only use the **SSH** option in **Add a machine** if you are connecting to a remote Linux server or headless host where you want GOAT to reach it over SSH rather than pairing two desktop GOAT apps.
 - SSH requires the target machine's network address (reachable on the same LAN or VPN/Tailscale), username, port (default `22`), and Remote Login / `sshd` enabled on that host.
 - If two desktop computers are on different networks, use GOAT's built-in Pen 2 pairing instead of local LAN IP addresses (`192.168.x.x`).
+
+## Uninstalling GOAT 2 from a Server
+
+Run `goat2 uninstall` on a machine that runs the GOAT 2 server (installed with the server installer or over SSH). Use a terminal outside GOAT, such as SSH: a terminal inside GOAT ends together with the server.
+
+1. See what goes: `goat2 uninstall --dry-run`. Nothing is changed.
+2. Uninstall: `goat2 uninstall` shows the same list and asks. In a script, use `goat2 uninstall --yes`. Add `--json` for machine-readable output.
+
+It removes the background service (or, in containers without a service manager, the keepalive loop that restarts the server), the `goat2` commands in `~/.local/bin`, the installed server versions, the Pen 2 service, and the Chrome bridge registration.
+
+- **Your data stays.** Conversations, settings and sign-ins are in the data folder (`~/.goat2` unless you chose another), and a new install uses them again. `goat2 uninstall --purge-data` deletes them too, including the git worktrees GOAT manages and any uncommitted work in them. This cannot be undone. It refuses a data folder that also holds files GOAT did not create, and keeps the folder when the Pen 2 service in it could not be stopped.
+- **Other installs stay.** Anything that belongs to another data folder or channel (for example Nightly beside Stable), to the desktop app or to another program is skipped and listed with the reason. If another data folder still uses the same installed versions, those versions and the commands stay.
+- **The machine stays in its mesh.** To remove it from your other computers, run `goat2-pen leave` before you uninstall, or run `goat2 machines decommission` from another computer, which drains, uninstalls and forgets it in one go.
+- **The desktop app** has its own uninstaller. Quit it before you run `goat2 uninstall` for its data folder.
+- **Windows** cannot delete the program that is running: the last version folder is left, and the command prints its path so you can delete it afterwards.
+
+The command ends with exit code `0` when it is done, `1` when it refused or something could not be removed (the output says what and why), and `2` when it still needs `--yes`.

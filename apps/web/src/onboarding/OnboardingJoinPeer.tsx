@@ -320,7 +320,7 @@ export function OnboardingJoinPeer({
               width: 8,
               height: 8,
               borderRadius: 999,
-              backgroundColor: "var(--goat2-accent-blue)",
+              backgroundColor: "var(--goat2-status-info)",
               flexShrink: 0,
             }}
           />

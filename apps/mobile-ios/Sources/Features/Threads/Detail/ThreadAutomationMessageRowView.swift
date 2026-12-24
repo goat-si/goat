@@ -537,7 +537,7 @@ public struct ThreadAutomationMessageRowView: View {
 
                 if hasCopyableText {
                     Button {
-                        copyToClipboard(presentation.body)
+                        copyToClipboard(InlineMarkScanner.strip(presentation.body))
                         (haptics ?? GoatHaptics.shared).selectionTick()
                         didCopy = true
                     } label: {

@@ -501,36 +501,25 @@ private struct SettingsAccountDeleteLoaderHost: View {
     }
 }
 
-/// Legal as a full-screen modal with its own close (RN LEGAL_DOCUMENT_HEADER_OPTIONS).
+/// Legal as a full-screen modal with its own close (RN LEGAL_DOCUMENT_HEADER_OPTIONS). The model is made with the page: at the
+/// root of a stack `onAppear` does not run while the page draws nothing, so a page that waits for it stays blank, without Close.
 private struct SettingsLegalModalHost: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var model: SettingsLegalViewModel?
     let embedsStack: Bool
 
     var body: some View {
-        Group {
-            if embedsStack {
-                NavigationStack { page }
-            } else {
-                page
-            }
-        }
-        .onAppear {
-            if model == nil {
-                model = SettingsLegalViewModel(
-                    onClose: { dismiss() },
-                    onOpenURL: { url in Task { await SettingsSystemLinks.open(url) } }
-                )
-            }
+        if embedsStack {
+            NavigationStack { page }
+        } else {
+            page
         }
     }
-}
 
-extension SettingsLegalModalHost {
-    @ViewBuilder fileprivate var page: some View {
-        if let model {
-            SettingsLegalPage(model: model)
-        }
+    private var page: some View {
+        SettingsStatefulPage(SettingsLegalViewModel(
+            onClose: { dismiss() },
+            onOpenURL: { url in Task { await SettingsSystemLinks.open(url) } }
+        )) { SettingsLegalPage(model: $0) }
     }
 }
 

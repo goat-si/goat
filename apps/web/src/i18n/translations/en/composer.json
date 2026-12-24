@@ -308,6 +308,7 @@
   "composer.sourceBuiltIn": "Built in",
   "composer.sourcePersonal": "Personal",
   "composer.sourceRepo": "Repo",
+  "composer.sourceSystem": "System",
   "composer.stash": "Stash",
   "composer.stashCloseOne": "Stashed prompts: {count}. Close stash.",
   "composer.stashCloseOther": "Stashed prompts: {count}. Close stash.",

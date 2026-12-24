@@ -56,6 +56,7 @@ import si.goat.mobile.features.richcontent.markdown.LocalInsideSelectionContaine
 import si.goat.mobile.features.richcontent.markdown.RichMarkdownDocument
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 import si.goat.mobile.features.threads.ReportAiOutputDialog
 import java.time.Instant
 import java.time.ZoneId
@@ -169,7 +170,7 @@ internal fun GoatBotProseRow(
                     onActionError?.invoke(GoatBotMessageActionsCopy.SHARE_FAILED)
                 }
             }
-            GoatBotMessageActionKind.QUOTE_REPLY -> onQuote?.invoke(text)
+            GoatBotMessageActionKind.QUOTE_REPLY -> onQuote?.invoke(InlineMarkScanner.strip(text))
             GoatBotMessageActionKind.REPORT -> isReporting = true
             else -> Unit
         }
@@ -265,13 +266,13 @@ internal fun GoatBotProseRow(
             ) {
                 if (isFailure) {
                     Text(
-                        text = text,
+                        text = InlineMarkScanner.strip(text),
                         style = MaterialTheme.typography.bodyLarge,
                         color = colors.danger,
                         textAlign = TextAlign.Start,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .semantics { contentDescription = "$botName: $text" },
+                            .semantics { contentDescription = "$botName: ${InlineMarkScanner.strip(text)}" },
                     )
                     if (failureDetail != null) GoatBotFailureDetails(entryId, failureDetail)
                 } else {
@@ -285,7 +286,7 @@ internal fun GoatBotProseRow(
                                 visualScopeId = visualScopeId,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .semantics { contentDescription = "$botName: $text" },
+                                    .semantics { contentDescription = "$botName: ${InlineMarkScanner.strip(text)}" },
                             )
                         }
                     }

@@ -398,7 +398,10 @@ impl Host {
         let mut phone_was_stopped = false;
         if let Some(phone_engine) = self.inner.opts.phone_engine.as_ref() {
             phone_was_stopped = phone_engine.is_emergency_stopped();
-            let _ = phone_engine.resume_all().await;
+            // Once only: a second resume would end a pause made during the first.
+            if !self.inner.screen.devices().has_phone_bridge() {
+                let _ = phone_engine.resume_all().await;
+            }
         }
         self.inner.screen.devices().resume_all_devices().await;
         let superseded = {

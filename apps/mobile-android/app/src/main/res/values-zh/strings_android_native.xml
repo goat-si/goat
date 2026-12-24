@@ -193,6 +193,10 @@
     <string name="rich_template_prompt_email">使用此 %1$s 起草一封关于……的电子邮件</string>
     <string name="rich_template_prompt_slack">使用此 %1$s 起草一条关于……的 Slack 消息</string>
     <string name="rich_details_expanded">已展开</string>
+    <string name="rich_mark_good">良好</string>
+    <string name="rich_mark_warning">警告</string>
+    <string name="rich_mark_danger">危险</string>
+    <string name="rich_mark_important">重要</string>
     <string name="rich_details_collapsed">已折叠</string>
     <string name="rich_details_collapse">折叠</string>
     <string name="rich_details_expand">展开</string>

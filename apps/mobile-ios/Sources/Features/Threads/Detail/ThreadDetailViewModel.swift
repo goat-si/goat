@@ -57,6 +57,8 @@ public final class ThreadDetailViewModel {
     public internal(set) var isLoadingOlderHistory: Bool = false
     public internal(set) var olderHistoryError: String?
     @ObservationIgnored var olderPages = ThreadOlderPagesState()
+    /// Keeps the lines of this thread on the device as long as this screen has them.
+    @ObservationIgnored var historyHold: ThreadHistoryHold?
     public internal(set) var inFlightOutboxIDs: Set<String> = []
     public internal(set) var inFlightDecisionIDs: Set<String> = []
     /// Approval requests the host reported as no longer open (settled on another device or closed by the agent).
@@ -500,7 +502,7 @@ public final class ThreadDetailViewModel {
     }
 
     private struct OpenRequests: Equatable {
-        var asks = 0, needsInput = false, needsDecision = false
+        var asks = 0, needsInput = false, needsDecision = false, childNeedsAnswer = false
     }
 
     /// True when the thread's card began or stopped waiting for an answer since the last live event.
@@ -508,7 +510,9 @@ public final class ThreadDetailViewModel {
         guard let live = Self.readyLiveClient(client),
               let target = try? live.resolveReadPageTarget(threadID: threadID, machineID: machineID),
               let card = live.frames.threadList.lifecycleRecord(forScopedID: target.cacheScopedID) else { return false }
-        let now = OpenRequests(asks: card.openAsks, needsInput: card.needsInput, needsDecision: card.hasOpenApprovalOrOtherRequest)
+        let now = OpenRequests(
+            asks: card.openAsks, needsInput: card.needsInput, needsDecision: card.hasOpenApprovalOrOtherRequest, childNeedsAnswer: card.hasChildAttention
+        )
         defer { lastOpenRequests = now }
         return now != lastOpenRequests ?? OpenRequests()
     }

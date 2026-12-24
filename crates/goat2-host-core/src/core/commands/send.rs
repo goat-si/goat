@@ -215,7 +215,9 @@ pub(super) async fn send_input(
         return Err(command_error(Reason::PayloadTooLarge, "message is larger than 64 KB").into());
     }
     let trace = crate::send_trace::current();
-    let InputAck { input_id, run_id } = ask(host, thread_id, |tx| match (ui, trace) {
+    let InputAck {
+        input_id, run_id, ..
+    } = ask(host, thread_id, |tx| match (ui, trace) {
         (Some(ui), trace) => Msg::UiInput(input, tx, ui, trace),
         (None, Some(trace)) => Msg::TracedInput(input, tx, trace),
         (None, None) => Msg::Input(input, tx),

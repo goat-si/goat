@@ -3,6 +3,7 @@
 use super::*;
 use goat2_host_kit::media_turn::input_summary;
 use goat2_host_ports::bot::hub_files;
+use goat2_host_ports::thread_rules::accepted_input;
 
 impl Actor {
     pub(super) fn prior_input(&self, key: &str) -> Result<Option<InputAccepted>, Refusal> {
@@ -11,10 +12,7 @@ impl Actor {
             .store()
             .read_after(&self.id, 0)
             .map_err(|_| Refusal::new(Reason::Internal, "cannot verify input history"))?;
-        Ok(lines.into_iter().find_map(|line| match line.event {
-            LogEvent::InputAccepted(i) if i.client_request_id == key => Some(i),
-            _ => None,
-        }))
+        Ok(accepted_input(lines, |i| i.client_request_id == key))
     }
 
     #[inline(never)]
@@ -34,10 +32,7 @@ impl Actor {
             ));
         }
         if let Some(prior) = self.prior_input(&input.client_request_id)? {
-            return Ok(InputAck {
-                input_id: prior.input_id,
-                run_id: None,
-            });
+            return Ok(InputAck::prior(prior.input_id));
         }
         self.check_tui_free().await?;
         self.accept_with_ceiling(
@@ -992,6 +987,10 @@ impl Actor {
         if !is_retry_admission {
             self.maybe_start();
         }
-        Ok(InputAck { input_id, run_id })
+        Ok(InputAck {
+            input_id,
+            run_id,
+            repeated: false,
+        })
     }
 }

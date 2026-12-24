@@ -57,6 +57,7 @@ const COMPILED_UNIT_TESTS = [
   "src/composer/composerTriggers.test.ts",
   "src/composer/threadContextDrag.test.tsx",
   "src/details/ComputerUseAppsSection.replayRefresh.test.tsx",
+  "src/components/BranchToolbarLanguage.test.tsx",
   "src/details/ComputerUseAppsSection.test.tsx",
   "src/details/V1ThreadDetailsPopover.controls.test.tsx",
   "src/device/DeviceSettingsScreen.test.tsx",

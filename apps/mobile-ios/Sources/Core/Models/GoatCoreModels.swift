@@ -331,6 +331,8 @@ public struct BotRosterItem: Identifiable, Sendable, Equatable, Hashable {
     public let face: BotFaceDescriptor?
     /// Every chat of the bot by raw thread id, its session thread first.
     public var chatThreadIDs: [String] = []
+    /// Its closed chats that the computer still lists. Bot Chat cannot show them.
+    var closedChatThreadIDs: [String] = []
     /// What the face says about the bot's conversation and workers. Nil when the computer did not send it.
     public internal(set) var faceFacts: BotFaceFacts?
     /// Whether its computer calls it the main bot. Nil when a saved roster does not say.
@@ -525,6 +527,9 @@ public struct WorkspaceSnapshot: Sendable, Equatable {
     /// True while at least one connected host has not yet finished its initial bot roster sync
     /// (`cards_caught_up` / remote Pool Hub `list_bots`) and `bots` is still empty.
     public let isBotsSyncing: Bool
+    /// Computers of the last launch that no hub has listed yet in this one, while a hub still has to answer. They are not in
+    /// `machines`, and they are not gone.
+    public let awaitedMachineIDs: Set<String>
 
     /// Header capsule and dock dot. RN person-routed queue (`inboxBadge.ts` waiting count).
     public var needsYouCount: Int {
@@ -541,7 +546,8 @@ public struct WorkspaceSnapshot: Sendable, Equatable {
         librarySections: [LibrarySectionSummary],
         hasMoreThreads: Bool = false,
         nextThreadsCursor: String? = nil,
-        isBotsSyncing: Bool = false
+        isBotsSyncing: Bool = false,
+        awaitedMachineIDs: Set<String> = []
     ) {
         self.accountInitials = accountInitials
         self.activeMachine = activeMachine
@@ -553,6 +559,7 @@ public struct WorkspaceSnapshot: Sendable, Equatable {
         self.hasMoreThreads = hasMoreThreads
         self.nextThreadsCursor = nextThreadsCursor
         self.isBotsSyncing = isBotsSyncing
+        self.awaitedMachineIDs = awaitedMachineIDs
     }
 }
 

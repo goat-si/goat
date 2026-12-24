@@ -62,7 +62,8 @@ public struct ComposerPickerExtras: Sendable, Equatable, Hashable {
     }
 }
 
-/// One tab of the horizontal provider dock: `★` favorites, then one tab per provider.
+/// What the picker lists: the `★` favorites, or the models of one provider account (`ComposerModelOption.providerKey`). The dock
+/// shows one tab per provider, which stands for the account in use there (`dockTabs`).
 public enum ComposerProviderTab: Hashable, Sendable {
     case favorites
     case provider(String)
@@ -83,6 +84,8 @@ public struct ComposerPickerState: Sendable, Equatable {
     public var manageHidden: Bool
     /// The tab the person picked; `nil` follows the current model's provider.
     public internal(set) var chosenTab: ComposerProviderTab?
+    /// The account last opened or chosen of each provider (`ComposerProviderAccount.groupID`).
+    var openedAccountIDs: [String: String] = [:]
 
     public init(
         models: [ComposerModelOption],
@@ -143,25 +146,19 @@ public struct ComposerPickerState: Sendable, Equatable {
         traits(for: selectedModel)
     }
 
-    /// Provider labels in first-seen order.
-    public var providers: [String] {
-        var seen = Set<String>()
-        return models.compactMap { seen.insert($0.providerLabel).inserted ? $0.providerLabel : nil }
-    }
-
-    public var dockTabs: [ComposerProviderTab] {
-        [.favorites] + providers.map { .provider($0) }
-    }
+    /// Keys of the accounts, in the order of the dock.
+    public var providers: [String] { accounts.map(\.id) }
 
     public var activeTab: ComposerProviderTab {
         if let chosenTab { return chosenTab }
-        if let provider = selectedModel?.providerLabel ?? providers.first { return .provider(provider) }
+        if let provider = selectedModel?.providerKey ?? providers.first { return .provider(provider) }
         return .favorites
     }
 
     public mutating func selectTab(_ tab: ComposerProviderTab) {
         searchQuery = ""
         chosenTab = tab
+        if let account = account(for: tab) { openedAccountIDs[account.groupID] = account.id }
     }
 
     private var trimmedQuery: String {
@@ -197,9 +194,13 @@ public struct ComposerPickerState: Sendable, Equatable {
         let scoped: [ComposerModelOption]
         switch activeTab {
         case .favorites:
-            scoped = searching ? models : models.filter { extras.favoriteModelIDs.contains($0.id) }
+            let shown = Set(providers)
+            let listed = models.filter { shown.contains($0.providerKey) && (searching || extras.favoriteModelIDs.contains($0.id)) }
+            scoped = listed.enumerated().sorted {
+                ($0.element.providerSortIndex ?? Int.max, $0.offset) < ($1.element.providerSortIndex ?? Int.max, $1.offset)
+            }.map(\.element)
         case .provider(let provider):
-            scoped = models.filter { $0.providerLabel == provider }
+            scoped = models.filter { $0.providerKey == provider }
         }
         let includeLegacy = manageHidden || showLegacy || (activeTab == .favorites && !searching) || searching
         let filtered = scoped.filter { model in
@@ -213,6 +214,8 @@ public struct ComposerPickerState: Sendable, Equatable {
             return model.displayName.localizedCaseInsensitiveContains(query)
                 || (model.subtitle?.localizedCaseInsensitiveContains(query) ?? false)
                 || model.providerLabel.localizedCaseInsensitiveContains(query)
+                || (ProviderAccountIdentity.driverName(model.providerDriver)?.localizedCaseInsensitiveContains(query) ?? false)
+                || (model.providerAccountLabel?.localizedCaseInsensitiveContains(query) ?? false)
                 || model.id.localizedCaseInsensitiveContains(query)
         }
         // RN `favoritesFirst` (`thread-settings-sheet-state.ts:8-18`): starred models rise to the top.
@@ -228,17 +231,15 @@ public struct ComposerPickerState: Sendable, Equatable {
         return favorites + others
     }
 
-    public var emptyStateText: String {
+    public func emptyStateText(locale: Locale? = nil) -> String {
         // RN ThreadSettingsModelStage.tsx:36-44: no models at all says so on every tab.
-        if models.isEmpty { return "No available models" }
-        if activeTab == .favorites && trimmedQuery.isEmpty { return "No favorite models" }
-        if !trimmedQuery.isEmpty { return "No matching models" }
-        return "No available models"
+        if !models.isEmpty, !trimmedQuery.isEmpty { return ComposerPickerL10n.noMatchingModels(locale) }
+        if !models.isEmpty, activeTab == .favorites { return ComposerPickerL10n.noFavoriteModels(locale) }
+        return ComposerPickerL10n.noModels(locale)
     }
 
-    public var searchPlaceholder: String {
-        if case .provider(let provider) = activeTab { return "Search \(provider) models" }
-        return "Search all models"
+    public func searchPlaceholder(locale: Locale? = nil) -> String {
+        ComposerPickerL10n.search(account(for: activeTab)?.dockName, locale)
     }
 
     /// A chosen row is marked once, by its selected fill (`PHIL-01`).
@@ -303,6 +304,7 @@ public struct ComposerPickerState: Sendable, Equatable {
         config.modelID = model.id
         config.modelLabel = model.displayName
         config.providerInstanceID = model.providerInstanceID
+        rememberSelectedAccount()
         config.optionSelections = ComposerProviderOptions.selections(validOn: model, from: config.optionSelections)
         let hasDescriptor = model.optionDescriptors.contains(where: ComposerProviderOptions.isReasoning)
         if !hasDescriptor {

@@ -107,14 +107,8 @@ const ICON_BUTTON_STYLE: CSSProperties = {
   cursor: "pointer",
 };
 
-const BADGE_STYLE: CSSProperties = {
-  display: "inline-flex",
-  alignItems: "center",
-  minHeight: 22,
-  padding: "2px 7px",
-  borderRadius: 6,
-  backgroundColor: "var(--surface-code-well)",
-  ...text(12, MUTED, 500),
+const FACT_STYLE: CSSProperties = {
+  ...text(12, MUTED),
   whiteSpace: "nowrap",
 };
 
@@ -393,14 +387,14 @@ export function WebhookDeliveriesDrawer({
                     {delivery.status === "captured" &&
                     delivery.source &&
                     delivery.source !== "external" ? (
-                      <span style={BADGE_STYLE}>
+                      <span style={FACT_STYLE}>
                         {delivery.source === "owner_replay"
                           ? (labels.statusOwnerReplay ?? labels.replayedBadge)
                           : (labels.statusOwnerTest ?? labels.title)}
                       </span>
                     ) : null}
-                    {delivery.eventType ? <span style={BADGE_STYLE}>{delivery.eventType}</span> : null}
-                    {delivery.replayedFromDeliveryId ? <span style={BADGE_STYLE}>{labels.replayedBadge}</span> : null}
+                    {delivery.eventType ? <span style={FACT_STYLE}>{delivery.eventType}</span> : null}
+                    {delivery.replayedFromDeliveryId ? <span style={FACT_STYLE}>{labels.replayedBadge}</span> : null}
                     <time
                       dateTime={delivery.receivedAt}
                       style={{ ...text(12, MUTED), fontVariantNumeric: "tabular-nums", marginLeft: "auto" }}

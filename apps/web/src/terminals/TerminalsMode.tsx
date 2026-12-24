@@ -69,6 +69,7 @@ import {
   type TerminalRef,
   type TerminalsWorkspaceState,
 } from "./terminalsWorkspace.ts";
+import { EmptyState } from "../components/ui/empty.tsx";
 
 export interface TerminalsModeProps {
   readonly top: ReactNode;
@@ -362,11 +363,7 @@ export function TerminalsMode(props: TerminalsModeProps) {
   );
   const empty = (
     <div className="goat-terminals-empty" data-terminals-empty="">
-      <div className="goat-terminals-empty-head">
-        <span className="goat-terminals-empty-icon"><TerminalGlyph size={20} /></span>
-        <p className="goat-terminals-empty-title">{t("terminals.empty.title")}</p>
-        <p className="goat-terminals-empty-body">{t("terminals.empty.body")}</p>
-      </div>
+      <EmptyState icon={<TerminalGlyph size={24} />} title={t("terminals.empty.title")} description={t("terminals.empty.body")} />
       {launcher(false)}
     </div>
   );

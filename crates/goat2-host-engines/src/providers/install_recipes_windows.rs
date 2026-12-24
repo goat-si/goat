@@ -169,6 +169,7 @@ pub fn ps1_script(recipe: &WindowsRecipe) -> String {
     let mut out = String::from(
         "param([string]$WorkDir, [string]$RepairPrefix)\n\
          $ErrorActionPreference = 'Stop'\n\
+         try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch {}\n\
          function Fail-Missing([string]$tool) { Write-Output (\"GOAT2_MISSING`t\" + $tool); exit 90 }\n",
     );
     match &recipe.method {
@@ -191,7 +192,9 @@ pub fn ps1_script(recipe: &WindowsRecipe) -> String {
                    & $npmCmd.Source install -g --prefix $RepairPrefix {pkg}{extra}\n  \
                    exit $LASTEXITCODE\n\
                  }}\n\
+                 $ErrorActionPreference = 'Continue'\n\
                  $prefix = (& $npmCmd.Source prefix -g 2>$null | Select-Object -First 1)\n\
+                 $ErrorActionPreference = 'Stop'\n\
                  $useDefault = $false\n\
                  if ($prefix -and (Test-Path -LiteralPath $prefix)) {{\n  \
                    try {{\n    \
@@ -249,7 +252,7 @@ pub fn ps1_script(recipe: &WindowsRecipe) -> String {
                        $current = [Uri]::new($current, $loc)\n      \
                        continue\n    \
                      }}\n    \
-                     if ($code -ne 200) {{ exit 1 }}\n    \
+                     if ($code -ne 200) {{ Write-Output ('The installer download from ' + $current.Host + ' answered HTTP ' + $code + '.'); exit 1 }}\n    \
                      $stream = $resp.GetResponseStream()\n    \
                      $ms = New-Object System.IO.MemoryStream\n    \
                      $buf = New-Object byte[] 16384\n    \
@@ -259,7 +262,7 @@ pub fn ps1_script(recipe: &WindowsRecipe) -> String {
                        if ($total -gt $maxBytes) {{ Write-Output 'GOAT2_UNSAFE_REDIRECT'; exit {EXIT_UNSAFE_REDIRECT} }}\n      \
                        $ms.Write($buf, 0, $n)\n    \
                      }}\n    \
-                     if ($total -le 0) {{ exit 1 }}\n    \
+                     if ($total -le 0) {{ Write-Output ('The installer download from ' + $current.Host + ' was empty.'); exit 1 }}\n    \
                      [IO.File]::WriteAllBytes($tmp, $ms.ToArray())\n    \
                      $downloaded = $true\n    \
                      break\n  \
@@ -524,7 +527,8 @@ pub fn describe_remove_failure(recipe: &super::Recipe, exit: Option<i32>, output
     }
 }
 
-/// What a person reads when an install fails, from its exit and its (private) output.
+/// The sentence for a failed install, from its exit and its raw output. It names the cause and never
+/// quotes the output (`installer_output.rs` adds the part a person may read).
 pub fn describe_failure(recipe: &super::Recipe, exit: Option<i32>, output: &str) -> String {
     let name = recipe.display_name;
     if exit.is_none() {
@@ -643,6 +647,10 @@ mod tests {
         ] {
             let r = windows_recipe_for(driver).expect(driver);
             let text = ps1_script(r);
+            assert!(
+                text.contains("[Console]::OutputEncoding"),
+                "{driver}: PowerShell's own errors must arrive as UTF-8"
+            );
             assert!(!text.contains("| iex"), "{driver}: never pipe to iex");
             assert!(!text.contains("Invoke-Expression"), "{driver}: never iex");
             match &r.method {
@@ -650,6 +658,11 @@ mod tests {
                     assert!(text.contains(&format!("'{package}@latest'")), "{driver}");
                     assert!(text.contains("Get-Command npm.cmd"), "{driver}");
                     assert!(text.contains("Fail-Missing 'npm'"), "{driver}");
+                    // Windows PowerShell 5.1 ends a 'Stop' script on a native program's redirected stderr.
+                    let quiet = text.find("2>$null").expect("npm prefix is read quietly");
+                    let relaxed = text.find("= 'Continue'").expect("relaxed for it");
+                    let strict = text.rfind("= 'Stop'").unwrap();
+                    assert!(relaxed < quiet && quiet < strict, "{driver}");
                     assert!(ps1_remove_script(r).is_some(), "{driver}");
                 }
                 WindowsMethod::VendorPowerShell { url, allowed_hosts } => {
@@ -659,6 +672,8 @@ mod tests {
                     assert!(text.contains("-bor 3072"), "{driver}");
                     assert!(text.contains("AllowAutoRedirect = $false"), "{driver}");
                     assert!(text.contains("GOAT2_UNSAFE_REDIRECT"), "{driver}");
+                    assert!(text.contains("answered HTTP"), "{driver}: exit 1 says why");
+                    assert!(text.contains("was empty"), "{driver}: exit 1 says why");
                     assert!(text.contains("$current.Scheme -ne 'https'"), "{driver}");
                     assert!(text.contains("$allowedHosts -contains"), "{driver}");
                     assert!(ps1_remove_script(r).is_none(), "{driver}");

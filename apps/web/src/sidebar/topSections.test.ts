@@ -58,3 +58,29 @@ it("keeps edits usable when the browser refuses writes", () => {
   changeTopSections({ type: "delete", id });
   expect(readTopSections().sections).toEqual([]);
 });
+
+// #7001: Collapse all / Expand all write every section's fold at once and leave everything else as the person set it.
+it("folds and opens every section in one write and keeps order, members and view options", () => {
+  const stored = { hideInProjects: true, sections: [
+    { id: "a", title: "A", members: ["one"], collapsed: true }, { id: "b", title: "B", members: ["two"], collapsed: false },
+    { id: "c", title: "C", members: [], collapsed: false },
+  ], compact: true };
+  localStorage.setItem(key, JSON.stringify(stored));
+  const saved = () => JSON.parse(localStorage.getItem(key)!);
+  const folded = (collapsed: boolean) => ({ ...stored, sections: stored.sections.map(section => ({ ...section, collapsed })) });
+  const changed = vi.fn();
+  const stop = subscribeTopSections(changed);
+  try {
+    changeTopSections({ type: "collapseAll", collapsed: true });
+    expect(saved()).toEqual(folded(true));
+    expect(changed).toHaveBeenCalledTimes(1);
+    changeTopSections({ type: "collapseAll", collapsed: true });
+    expect(changed, "no fold changed, so nothing is written or announced").toHaveBeenCalledTimes(1);
+    changeTopSections({ type: "collapse", id: "b" });
+    expect(readTopSections().sections.map(section => section.collapsed)).toEqual([true, false, true]);
+    changeTopSections({ type: "collapseAll", collapsed: false });
+    expect(saved()).toEqual(folded(false));
+  } finally {
+    stop();
+  }
+});

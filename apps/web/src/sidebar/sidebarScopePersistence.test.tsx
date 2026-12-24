@@ -164,7 +164,7 @@ describe("U-26: sidebar project scope persistence and approval-first launch unfo
                 onRegenerateTitle: noop,
                 onDelete: noop,
                 onError: noop,
-                onMarkRead: async () => true,
+                onMarkThreadsRead: async () => new Set<string>(),
               }),
             ),
           }),

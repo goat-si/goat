@@ -4,7 +4,7 @@ import { access } from "node:fs/promises";
 import { basename, isAbsolute, join } from "node:path";
 import { createQuitTrace } from "../app/quitTrace.ts";
 import { resolveMacAppBundlePath } from "./detectUpdateEnvironment.ts";
-import { helperEnvironment, RELAUNCH_IDENTITY_SH, relaunchIdentityArgs } from "./swapHelperScript.ts";
+import { helperEnvironment, RELAUNCH_IDENTITY_SH, relaunchCaArgs, relaunchIdentityArgs } from "./swapHelperScript.ts";
 
 export interface ForceQuitAndRelaunchDeps {
   readonly platform?: NodeJS.Platform;
@@ -33,10 +33,10 @@ const DEFAULT_SPAWN_WAIT_TIMEOUT_MS = 2_000;
  * back to `open`, then direct bundle executable launch) or re-executes a Linux `$APPIMAGE`
  * directly (retrying with `APPIMAGE_EXTRACT_AND_RUN=1` if FUSE fails, then `$FALLBACK`),
  * recording any failure to `$LOG` when provided. $7/$8 carry an absolute GOAT2_DATA_DIR and a custom
- * GOAT2_HOST_PORT back to the reopened app (#5946; the scrubbed helper env has neither).
+ * GOAT2_HOST_PORT back to the reopened app (#5946; the scrubbed helper env has neither), $9 the saved CA file.
  */
 const POSIX_RELAUNCH_SCRIPT = [
-  'PID=$1; KIND=$2; TARGET=$3; LOG=$4; FALLBACK=$5; ALLOW_UI=$6; RELAUNCH_DATA_DIR=${7:-}; RELAUNCH_HOST_PORT=${8:-}',
+  'PID=$1; KIND=$2; TARGET=$3; LOG=$4; FALLBACK=$5; ALLOW_UI=$6; RELAUNCH_DATA_DIR=${7:-}; RELAUNCH_HOST_PORT=${8:-}; RELAUNCH_CA_CERTS=${9:-}',
   RELAUNCH_IDENTITY_SH,
   'log_err() { if [ -n "$LOG" ]; then mkdir -p "$(dirname "$LOG")" 2>/dev/null || true; printf "%s %s\\n" "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo now)" "$1" >> "$LOG" 2>/dev/null; fi; }',
   'notify_failure() {',
@@ -165,7 +165,7 @@ export async function performForceQuitAndRelaunch(deps: ForceQuitAndRelaunchDeps
   const shellPath = deps.shellPath ?? "/bin/sh";
   const relaunchLogPath = deps.relaunchLogPath ?? "";
   const allowFailureUi = deps.allowFailureUi === false ? "0" : "1";
-  const identity = relaunchIdentityArgs(env["GOAT2_DATA_DIR"], env["GOAT2_HOST_PORT"]);
+  const identity = [...relaunchIdentityArgs(env["GOAT2_DATA_DIR"], env["GOAT2_HOST_PORT"]), ...relaunchCaArgs(env)];
   const isTargetLaunchable = deps.isTargetLaunchable ?? defaultIsTargetLaunchable;
   const stopTimeoutMs = Math.max(50, deps.hostStopTimeoutMs ?? DEFAULT_HOST_STOP_TIMEOUT_MS);
   const trace = createQuitTrace({ trigger: "update", ...(deps.log ? { log: deps.log } : {}) });

@@ -6,10 +6,15 @@ enum InboxWireWords {
     static func localized(_ word: String, _ locale: Locale) -> String {
         func text(_ english: GoatL10nSourceText) -> String { GoatL10n.sourceText(english, locale: locale) }
         return switch word.lowercased() {
+        case "approve": text("Approve")
+        case "approve for session": text("Approve for session")
+        case "allow for session": text("Allow for session")
         case "allow once": text("Allow once")
         case "allow session": text("Allow session")
         case "always allow", "allow always": text("Always allow")
         case "decline": text("Decline")
+        case "deny": text("Deny")
+        case "reject": text("Reject")
         case "cancel": text("Cancel")
         case "continue": text("Continue")
         case "waiting": text("Waiting")

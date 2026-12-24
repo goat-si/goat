@@ -184,7 +184,8 @@ extension WorkspaceViewModel {
         currentEnvironmentID: String,
         currentThreadID: String? = nil,
         threads: [ThreadSummary],
-        machines: [MachineSummary]
+        machines: [MachineSummary],
+        bots: [BotRosterItem] = []
     ) -> LinkedThreadResolution {
         let trimmed = rawOrScopedID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -268,7 +269,20 @@ extension WorkspaceViewModel {
             if matches.count > 1 { return .ambiguous }
         }
 
-        // 6. Fallback
+        // 6. A bot's conversation that no list holds yet, on the only computer whose bot has it
+        if contextRemoteNode == nil {
+            for candidate in candidates {
+                let homes = Set(bots.filter { bot in
+                    bot.conversationIDs.contains { ComposerRemoteThreadIDParser.parse($0).rawThreadID == candidate }
+                }.map { resolveMachineID($0.machineID) })
+                if homes.isEmpty { continue }
+                if homes.contains(currentEnvironmentID) { break }
+                guard homes.count == 1, let home = homes.first else { return .ambiguous }
+                return .resolved(GoatThreadRef(environmentId: home, threadId: HostScopedThreadID.format(environmentID: home, threadID: candidate)))
+            }
+        }
+
+        // 7. Fallback
         if let contextRemoteNode {
             return .resolved(GoatThreadRef(environmentId: currentEnvironmentID, threadId: "goat2-remote:\(contextRemoteNode):\(trimmed)"))
         }
@@ -278,7 +292,7 @@ extension WorkspaceViewModel {
     public func resolveLinkedThread(threadID: String, currentEnvironmentID: String, currentThreadID: String? = nil) -> LinkedThreadResolution {
         Self.resolveLinkedThread(
             threadID: threadID, currentEnvironmentID: currentEnvironmentID,
-            currentThreadID: currentThreadID, threads: snapshot?.threads ?? [], machines: snapshot?.machines ?? []
+            currentThreadID: currentThreadID, threads: snapshot?.threads ?? [], machines: snapshot?.machines ?? [], bots: snapshot?.bots ?? []
         )
     }
 

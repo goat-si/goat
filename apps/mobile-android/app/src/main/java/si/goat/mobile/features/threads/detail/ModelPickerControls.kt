@@ -42,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -50,6 +51,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import si.goat.mobile.R
+import si.goat.mobile.designsystem.l10n.appCopy
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.threads.ComposerModelOption
@@ -72,6 +75,22 @@ internal fun PickerDropdownMenu(
         border = BorderStroke(GoatTokens.BorderWidth, colors.border),
         content = content,
     )
+}
+
+/** A speed or mode in the phone's language. A name that this app does not know stays as the computer wrote it. */
+@Composable
+internal fun pickerChoiceLabel(choice: String): String =
+    if (ComposerModeSemantics.isPersistent(choice)) stringResource(R.string.b30_picker_persistent) else appCopy().phrase(choice)
+
+/** The heading of the effort rail. A level keeps the name that the rail and the composer show. */
+@Composable
+internal fun pickerEffortTitle(picker: ModelPickerState, model: ComposerModelOption?): String {
+    val title = picker.effortTitle(model)
+    return when {
+        title in ModelPickerState.effortSteps(model) -> title
+        title == "Reasoning" -> stringResource(R.string.b30_picker_effort)
+        else -> pickerChoiceLabel(title)
+    }
 }
 
 @Composable
@@ -116,7 +135,7 @@ internal fun PickerCheckMenuItem(
             {
                 Icon(
                     imageVector = Icons.Rounded.Check,
-                    contentDescription = "Selected",
+                    contentDescription = appCopy()("Selected"),
                     tint = colors.foreground,
                     modifier = Modifier.size(16.dp),
                 )
@@ -141,6 +160,8 @@ internal fun EffortSliderDeckRow(
     val colors = GoatTheme.colors
     val hasPersistence = ModelPickerState.persistenceSource(model) != PersistenceSource.NONE
     val persistentOn = ModelPickerState.isPersistent(draft)
+    val switchLabel = stringResource(R.string.b30_picker_persistence_mode)
+    val switchState = stringResource(if (persistentOn) R.string.b30_picker_on else R.string.b30_picker_off)
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.Top,
@@ -161,8 +182,8 @@ internal fun EffortSliderDeckRow(
                     .size(GoatTokens.MinTouchTarget)
                     .clickable(role = Role.Switch, onClick = onTogglePersistent)
                     .semantics {
-                        contentDescription = "Persistence mode"
-                        stateDescription = if (persistentOn) "On" else "Off"
+                        contentDescription = switchLabel
+                        stateDescription = switchState
                     },
                 contentAlignment = Alignment.Center,
             ) {
@@ -208,7 +229,7 @@ internal fun SpeedCornerButton(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     imageVector = Icons.Rounded.Bolt,
-                    contentDescription = "Speed, ${draft.mode}",
+                    contentDescription = stringResource(R.string.b30_picker_speed, pickerChoiceLabel(draft.mode)),
                     tint = colors.foreground,
                     modifier = Modifier.size(18.dp),
                 )
@@ -225,7 +246,7 @@ internal fun SpeedCornerButton(
         PickerDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             speedChoices.forEach { choice ->
                 PickerCheckMenuItem(
-                    label = choice,
+                    label = pickerChoiceLabel(choice),
                     selected = choice == draft.mode,
                     onClick = {
                         expanded = false
@@ -257,17 +278,17 @@ internal fun OptionsCornerButton(
         ) {
             Icon(
                 imageVector = Icons.Rounded.Tune,
-                contentDescription = "Options",
+                contentDescription = stringResource(R.string.b30_picker_options),
                 tint = colors.foreground,
                 modifier = Modifier.size(18.dp),
             )
         }
         PickerDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             if (entries.isNotEmpty()) {
-                PickerMenuSectionHeader("Options")
+                PickerMenuSectionHeader(stringResource(R.string.b30_picker_options))
                 entries.forEach { entry ->
                     PickerCheckMenuItem(
-                        label = entry.label,
+                        label = pickerChoiceLabel(entry.label),
                         selected = if (entry.persistent) persistentOn else !persistentOn && entry.label == draft.mode,
                         leadingIcon = if (entry.persistent) Icons.Rounded.AllInclusive else null,
                         onClick = {
@@ -329,16 +350,16 @@ internal fun PickerSettingsFooter(
                         val currentSpeed = speedChoices.firstOrNull { it == draft.mode } ?: speedChoices.first()
                         Box {
                             FooterMenuTrigger(
-                                label = currentSpeed,
+                                label = pickerChoiceLabel(currentSpeed),
                                 leadingIcon = Icons.Rounded.Bolt,
                                 trailingIcon = Icons.Rounded.ExpandMore,
-                                semanticsLabel = "Speed, $currentSpeed",
+                                semanticsLabel = stringResource(R.string.b30_picker_speed, pickerChoiceLabel(currentSpeed)),
                                 onClick = { speedExpanded = true },
                             )
                             PickerDropdownMenu(expanded = speedExpanded, onDismissRequest = { speedExpanded = false }) {
                                 speedChoices.forEach { choice ->
                                     PickerCheckMenuItem(
-                                        label = choice,
+                                        label = pickerChoiceLabel(choice),
                                         selected = choice == draft.mode,
                                         onClick = {
                                             speedExpanded = false
@@ -352,7 +373,7 @@ internal fun PickerSettingsFooter(
                     if (showLeftOptions) {
                         Box {
                             FooterMenuTrigger(
-                                label = summary ?: "Options",
+                                label = summary?.let { pickerChoiceLabel(it) } ?: stringResource(R.string.b30_picker_options),
                                 leadingIcon = null,
                                 trailingIcon = Icons.Rounded.ExpandMore,
                                 semanticsLabel = null,
@@ -362,7 +383,7 @@ internal fun PickerSettingsFooter(
                                 val persistentOn = ModelPickerState.isPersistent(draft)
                                 nonSpeedEntries.forEach { entry ->
                                     PickerCheckMenuItem(
-                                        label = entry.label,
+                                        label = pickerChoiceLabel(entry.label),
                                         selected = if (entry.persistent) persistentOn else !persistentOn && entry.label == draft.mode,
                                         onClick = {
                                             optionsExpanded = false

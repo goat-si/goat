@@ -8,7 +8,7 @@ import type { El } from "../parts.tsx";
 /** 2PU-1 0.0 */
 export function NewBotBackdrop({ children, root }: { children: ReactNode; root: El }) {
   return (
-    <div {...root} style={{ alignItems: 'center', backgroundColor: 'var(--goat2-backdrop, #F2F2F3)', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '900px', justifyContent: 'center', width: '1440px' }}>
+    <div {...root} style={{ alignItems: 'center', backgroundColor: 'var(--goat2-backdrop-scrim)', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '900px', justifyContent: 'center', width: '1440px' }}>
       {children}
     </div>
   );

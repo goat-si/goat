@@ -137,7 +137,6 @@ struct ConnectAppsPageView: View {
                 Task { await model.allowTools(connector.id) }
             }
         case .openChannels: primary(.openChannels) { leaveAnd { openSettings(.settingsChannels) } }
-        case .openSourceControl: primary(.openSourceControl) { leaveAnd { openSettings(.settingsEnvironmentSourceControl) } }
         case .addOnComputer: ConnectAppsBodyText(text: ConnectAppsText.addStepOpen.format(language, computer))
         case .reviewApproval, .details:
             if app.isUnavailable { EmptyView() } else if app.note == .approvalExpired || app.note == .finishOnComputer { primary(.refreshList) { Task { await model.refresh(preservingSnapshotOnFailure: true) } } }

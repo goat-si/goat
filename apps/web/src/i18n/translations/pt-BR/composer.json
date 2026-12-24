@@ -308,6 +308,7 @@
   "composer.sourceBuiltIn": "Integrado",
   "composer.sourcePersonal": "Pessoal",
   "composer.sourceRepo": "Repositório",
+  "composer.sourceSystem": "Sistema",
   "composer.stash": "Guardar",
   "composer.stashCloseOne": "Prompts armazenados: {count}. Fechar o estoque.",
   "composer.stashCloseOther": "Prompts armazenados: {count}. Fechar o estoque.",

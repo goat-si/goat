@@ -3,7 +3,7 @@
 import { fakeWorktreeInventory } from "../fakeWorktreeInventory.ts";
 import type { AppearanceLayoutSlots, AppearanceThemeReview, BotWorkRow, EnvironmentThemeRecord, ProjectCloneSnapshot, StorageCompaction, StorageMeasurement } from "@goat2/contracts-rs";
 import type { KeybindingEntry } from "@goat2/contracts-rs";
-import type { AccountJoinApprovalRequest,ClientAppearanceSettings,ComputerUsePermissions,DirectMode,FleetMachineUsage,FleetSnapshot,LanConnectionsStatus,MachineIdentity,MachineInvite,MachineRef,ManagedSecretEntry,SshHostEntry,TailnetPeerList,CodeJoinRequest,CodeJoinOutcome } from "@goat2/contracts-rs";
+import type { AccountJoinApprovalRequest,ClientAppearanceSettings,ComputerUsePermissions,DirectMode,FleetMachineUsage,FleetSnapshot,LanConnectionsStatus,MachineIdentity,MachineInvite,MachineRef,ManagedSecretEntry,PoolOwner,SshHostEntry,TailnetPeerList,CodeJoinRequest,CodeJoinOutcome } from "@goat2/contracts-rs";
 import { FakeMemory,type MemorySceneKind } from "../fakeMemory.ts";
 import { FakeArtifacts } from "../fakeArtifacts.ts";
 import { composerSkillToWire,DEFAULT_FAKE_COMPOSER_SKILLS,DEFAULT_FAKE_DESKTOP_APPS } from "../composerCatalogRpc.ts";
@@ -191,6 +191,11 @@ export abstract class FakeHostScenes extends FakeHostState {
 
   setAppearance(next: ClientAppearanceSettings): void {
     this.appearance = next;
+  }
+
+  /** Tests: a host from before the Theme Studio. */
+  setThemeStudioSupported(supported: boolean): void {
+    this.themeStudioSupported = supported;
   }
 
   /** Tests: an agent or another window changed appearance; the host stores it and pushes it to every window. */
@@ -542,6 +547,7 @@ export abstract class FakeHostScenes extends FakeHostState {
       ...(this.codeJoinScene !== null ? { codeJoin: true } : {}),
       ...(this.machineInviteScene !== null ? { machineInvite: true } : {}),
       ...(this.codeJoinScene !== null && this.codeJoinScene.waiting.length > 0 ? { codeJoins: this.codeJoinScene.waiting.map((r) => ({ ...r })) } : {}),
+      ...(this.poolOwner !== null ? { poolOwner: this.poolOwner } : {}),
       ...(this.accountJoinApprovals.length > 0 ? { accountJoinApprovals: this.accountJoinApprovals.map((r) => ({ ...r })) } : {}),
       ...(this.botWatchdog ? { botWorkLedger: true, botStallAlerts: true, ...(this.botStallStopServed ? { botStallStop: true } : {}) } : {}),
       ...(this.botToolsServed ? { botTools: true, botSkillsDenylist: true } : {}),
@@ -552,7 +558,7 @@ export abstract class FakeHostScenes extends FakeHostState {
       ...(this.storageCompaction !== null ? { storageCompact: true } : {}),
       ...(this.computerUseAppsByThread !== null ? { computerUseApps: true } : {}),
       ...(this.desktopAppsListing !== null ? { desktopApps: true } : {}),
-      ...(this.appearanceSyncSupported ? { appearanceSync: true, appearanceReview: true } : {}),
+      ...(this.appearanceSyncSupported ? { appearanceSync: true, appearanceReview: true, ...(this.themeStudioSupported ? { themeStudio: true } : {}) } : {}),
       ...(this.managedSecrets !== null ? { secrets: true } : {}),
       ...(this.onePassword !== null ? { secretProviders: true } : {}),
       ...(this.devImportStatus !== null ? { devImport: this.devImportStatus } : {}),
@@ -734,6 +740,11 @@ export abstract class FakeHostScenes extends FakeHostState {
   }
   serveAccountJoinApprovals(approvals: ReadonlyArray<AccountJoinApprovalRequest>) {
     this.accountJoinApprovals = approvals.map((r) => ({ ...r }));
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  /** Where the Hub really runs, or that it is on its way (phase "preparing"). */
+  servePoolOwner(owner: PoolOwner) {
+    this.poolOwner = owner;
     for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
   }
   serveSshConnect(hosts: ReadonlyArray<SshHostEntry>, joins: Readonly<Record<string, MachineRef>>) {

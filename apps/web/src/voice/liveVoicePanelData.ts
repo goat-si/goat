@@ -2,6 +2,7 @@
 // the panel (lazy), so the session chunk does not carry them. Every thread id here is the key this page stores the
 // card by (host/threadIdentity.ts threadKey): a thread another machine holds keeps its machine, so opening, following
 // or picking it never lands on a same-id thread of this host.
+import { stripInlineMarks } from "@goat2/client/inline-mark-text";
 import type { HostClient } from "../host/client.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { truncateText } from "./liveVoiceContext.ts";
@@ -26,7 +27,7 @@ export function readLiveVoiceThreadPreview(client: HostClient, threadId: string)
     status: card.status,
     machineName: card.machine ? truncateText(card.machine.name || card.machine.nodeId, 48) : null,
     branch: card.workspace?.branch ? truncateText(card.workspace.branch, 64) : null,
-    excerpt: card.latestAnswerExcerpt ? truncateText(card.latestAnswerExcerpt, 240) : null,
+    excerpt: card.latestAnswerExcerpt ? truncateText(stripInlineMarks(card.latestAnswerExcerpt), 240) : null,
   };
 }
 

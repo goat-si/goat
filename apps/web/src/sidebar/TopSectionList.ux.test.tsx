@@ -154,3 +154,38 @@ it("orders section rows by the sidebar thread sort while the sections keep their
   expect(icons()).toEqual(expectedIcons("mid,old,new,hot"));
   expect(readTopSections().sections.map(section => section.members)).toEqual([["old", "mid", "new"], ["hot"]]);
 });
+
+// #7001: one button folds or opens every section, as the Projects row's button does for projects.
+it("collapses every section while any is open and expands them once all are folded", () => {
+  const { host, rerender, props } = setup([makeCard("a")]);
+  const show = (...folds: boolean[]) => {
+    localStorage.setItem(storageKey, JSON.stringify({ hideInProjects: false, sections: folds.map((collapsed, index) =>
+      ({ id: "s" + index, title: "Section " + index, collapsed, members: index === 0 ? ["a"] : [] })) }));
+    rerender(createElement(TopSectionList, { ...props, state: readTopSections() }));
+  };
+  const refresh = () => rerender(createElement(TopSectionList, { ...props, state: readTopSections() }));
+  const button = () => host.querySelector<HTMLButtonElement>("[data-top-toggle-all]");
+  const expanded = () => [...host.querySelectorAll("[data-top-toggle]")].map(row => row.getAttribute("aria-expanded"));
+  expect(button(), "one section has its own toggle").toBeNull();
+
+  show(true, false, true);
+  expect(button()!.getAttribute("aria-label")).toBe("Collapse all sections");
+  expect(button()!.getAttribute("data-top-toggle-all")).toBe("collapse");
+  expect([...button()!.parentElement!.querySelectorAll("button")].indexOf(button()!), "existing controls keep their place at the edge").toBe(0);
+  button()!.focus();
+  act(() => button()!.click());
+  refresh();
+  expect(expanded()).toEqual(["false", "false", "false"]);
+  expect(button()!.getAttribute("aria-label")).toBe("Expand all sections");
+  expect(document.activeElement, "the same button stays focused, so a second press undoes the first").toBe(button());
+  act(() => button()!.click());
+  refresh();
+  expect(expanded()).toEqual(["true", "true", "true"]);
+  expect(host.querySelector('[data-top-member="a"]')).not.toBeNull();
+
+  // The shortcut presses the button while a section row has focus: the fold hands focus to that section's header.
+  host.querySelector<HTMLElement>('[data-top-member="a"]')!.focus();
+  act(() => button()!.click());
+  refresh();
+  expect(document.activeElement).toBe(host.querySelector('[data-top-section="s0"] [data-top-toggle]'));
+});

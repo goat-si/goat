@@ -1,6 +1,7 @@
 //! Log writes, queue batching and queued starts.
 
 use super::*;
+use crate::core::queue_policy::runs_while_archived;
 
 /// A person's input or an agent's explicit send releases a Stop hold (v1: the next send does);
 /// host wakes, child results, continuations and answers (a resolution in `pre`) do not.
@@ -150,6 +151,7 @@ impl Actor {
     /// Persist and update the Stop-held queue flag so queued messages stay held across restarts
     /// until explicitly resumed, superseded by a new send, or emptied.
     pub(super) fn set_held(&mut self, held: bool) {
+        self.parked = false;
         // A Stop ends the start a failed restore belonged to: the next start restores again.
         if held {
             self.restore_failure = None;
@@ -237,6 +239,7 @@ impl Actor {
                 }
                 () if matches!(mode, InputMode::Collect) => Some("collect"),
                 () if held => Some("held"),
+                () if !person && self.archived() => Some("archived"),
                 () if !self.fork_holds.is_empty() => Some("fork_hold"),
                 () if self.is_fenced() => Some("fenced"),
                 () if self.not_before.is_some_and(|t| Instant::now() < t) => Some("collect_window"),
@@ -306,14 +309,16 @@ impl Actor {
     /// The next run's inputs: a queued start's input alone, else the one queue selector
     /// ([crate::core::queue_policy::next_batch]) that begin_run, permits and withdrawal all read.
     pub(super) fn batch_from(&self, pending: &[QueuedInput]) -> Vec<QueuedInput> {
+        let card = self.host.inner.store.card(&self.id);
+        let archived = card.as_ref().is_some_and(|c| c.archived_at.is_some());
         if let Some(only) = &self.start_only {
-            return pending
-                .iter()
+            return (pending.iter())
                 .filter(|q| q.input_id == *only)
+                .filter(|q| !archived || runs_while_archived(q, &self.asked))
                 .cloned()
                 .collect();
         }
-        let bot = (self.host.inner.store.card(&self.id)).is_some_and(|c| c.kind == ThreadKind::Bot);
+        let bot = card.as_ref().is_some_and(|c| c.kind == ThreadKind::Bot);
         let continuations: Vec<_> = self.continuations.iter().map(|c| c.0.clone()).collect();
         crate::core::queue_policy::next_batch(
             pending,
@@ -321,8 +326,40 @@ impl Actor {
                 bot,
                 continuations: &continuations,
                 usage_limit_open: self.has_open_usage_limit(),
+                archived,
+                asked: &self.asked,
             },
         )
+    }
+
+    pub(super) fn archived(&self) -> bool {
+        (self.host.inner.store.card(&self.id)).is_some_and(|c| c.archived_at.is_some())
+    }
+
+    /// #7240: what an archived thread may not run waits under the queue hold, as after a Stop. It
+    /// is not busy (an update need not wait for it), and unarchiving shows it without starting it:
+    /// the person's Resume or next message does.
+    pub(super) fn park_archived(&mut self) {
+        if self.held || !matches!(self.phase, Phase::Idle) || self.preparing || !self.archived() {
+            return;
+        }
+        let pending = self.pending();
+        if !pending.is_empty() && self.batch_from(&pending).is_empty() {
+            self.set_held(true);
+            self.parked = true;
+        }
+    }
+
+    /// A person's answer goes on in an archived thread, as their message does. It ends the hold of
+    /// [Self::park_archived], never a Stop's.
+    pub(super) fn run_answer_while_archived(&mut self, answer: InputId) {
+        if self.archived() {
+            self.asked.push(answer);
+            if self.parked {
+                self.set_held(false);
+            }
+            self.maybe_start();
+        }
     }
 
     /// The same selector as [Self::batch_from] (a continuation already runs alone there).
@@ -375,6 +412,12 @@ impl Actor {
                 Reason::NotQueued,
                 "the input is no longer queued",
             ));
+        }
+        if self.archived()
+            && !(pending_in(&fold).iter())
+                .any(|q| q.input_id == *input_id && runs_while_archived(q, &self.asked))
+        {
+            return Err(Refusal::new(Reason::NotAllowed, "the thread is archived"));
         }
         if resend_blocked_in(&fold) {
             return Err(Refusal::new(

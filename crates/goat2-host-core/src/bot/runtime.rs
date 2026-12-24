@@ -396,6 +396,8 @@ pub(crate) enum Stall {
     Admission,
     Finish,
     Receipt,
+    /// Another bot write is active when a delivery seals.
+    Busy,
 }
 
 mod admission;

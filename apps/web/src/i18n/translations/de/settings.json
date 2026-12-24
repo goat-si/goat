@@ -165,8 +165,6 @@
   "settings.connectors.openCatalog": "Katalog öffnen",
   "settings.connectors.openChannelSettings": "{name}-Kanal konfigurieren",
   "settings.connectors.openChannels": "Kanäle öffnen",
-  "settings.connectors.openSourceControl": "Quellcodeverwaltung öffnen",
-  "settings.connectors.openSourceControlSettings": "Quellcodeverwaltungseinstellungen für {name} öffnen",
   "settings.connectors.pendingApprovalsTitle": "Ausstehende Freigaben",
   "settings.connectors.placement.localHost": "Lokaler Host",
   "settings.connectors.placement.machineBound": "Gerät: {machine}",

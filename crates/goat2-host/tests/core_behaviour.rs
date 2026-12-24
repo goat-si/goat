@@ -7,10 +7,14 @@ use goat2_host_testkit as _;
 
 #[path = "core_behaviour/agent_attachments.rs"]
 mod agent_attachments;
+#[path = "core_behaviour/archived_wakes.rs"]
+mod archived_wakes;
 #[path = "core_behaviour/cross_thread.rs"]
 mod cross_thread;
 #[path = "core_behaviour/cut_stream.rs"]
 mod cut_stream;
+#[path = "core_behaviour/detach.rs"]
+mod detach;
 #[path = "core_behaviour/invalid_send.rs"]
 mod invalid_send;
 #[path = "core_behaviour/launch_placement.rs"]

@@ -166,6 +166,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         let cursorStore = cardCursorStore ?? (enableNetworkMonitor ? .liveDefault(bundleIdentifier: identity.bundleIdentifier) : .inMemory())
         self.frames = LiveGoatCoreClientFrames(cardCursorStore: cursorStore)
         self.cachedHotShellSnapshot = self.hotShellStore.readSync()
+        if let saved = self.cachedHotShellSnapshot { self.frames.catalog.awaitSavedMachines(saved.machines.map(\.id)) }
         self.suspensionParticipant = NativeClientSuspensionParticipant(bridge: bridge)
         self.reconnectBaseDelaySeconds = max(0.01, reconnectBaseDelaySeconds)
         self.reconnectMaxDelaySeconds = max(self.reconnectBaseDelaySeconds, reconnectMaxDelaySeconds)
@@ -349,7 +350,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             projectName: (obj?["projectName"] as? String) ?? "", machineName: machineDisplayName(for: envID),
             previewText: "", runState: .running, unreadCount: 0, isPinned: false, isArchived: false, isOwnedAgent: true,
             machineID: envID, status: .working, projectID: (obj?["projectId"] as? String) ?? "",
-            projectTitle: obj?["projectName"] as? String, updatedAt: Date(), botSession: true
+            projectTitle: obj?["projectName"] as? String, updatedAt: Date(), botSession: true, botID: botID
         )
     }
 

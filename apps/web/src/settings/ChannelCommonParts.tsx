@@ -38,7 +38,7 @@ export const CHANNEL_STATUS_META: Readonly<Record<ChannelConnectionStatus, { rea
 
 export const CHANNEL_PAGE_SCOPED_STYLES = `
 [data-channel-settings-surface] :is(button, input, select, a):focus-visible {
-  outline: 2px solid var(--signal-needs, var(--goat2-focus-ring, #0169CC));
+  outline: 2px solid var(--goat2-focus-ring);
   outline-offset: 2px;
 }
 [data-channel-settings-surface] button:hover:not(:disabled) { filter: brightness(0.97); }
@@ -63,18 +63,7 @@ export function ChannelModePill({ platform, mode }: { readonly platform: Channel
       ? platform === "telegram" ? "settings.channels.mode.telegramDeepLink" : "settings.channels.mode.oauth"
       : platform === "slack" ? "settings.channels.mode.slackByob"
         : platform === "telegram" ? "settings.channels.mode.telegramByob" : "settings.channels.mode.byob";
-  return (
-    <span
-      data-channel-mode-pill={mode}
-      style={{
-        display: "inline-flex", alignItems: "center", padding: "2px 8px", borderRadius: 999,
-        backgroundColor: "var(--surface-code-well, var(--goat2-surface-muted, #F3F3F3))",
-        border: `1px solid ${BORDER}`, ...text(12, MUTED, 500), whiteSpace: "nowrap",
-      }}
-    >
-      {t(key)}
-    </span>
-  );
+  return <StatusPill data-channel-mode-pill={mode} label={t(key)} />;
 }
 
 export function ChannelPrimaryButton({ children, onClick, disabled, dataAttr }: {
@@ -145,8 +134,7 @@ export function ChannelCapabilityNote({ platform, capability, botHandle }: {
     <div
       data-channel-capability={platform}
       style={{
-        backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle, #FAFAFA))",
-        border: `1px solid ${BORDER}`, borderRadius: 8, padding: "8px 12px",
+        backgroundColor: "var(--surface-code-well)", borderRadius: 8, padding: "8px 12px",
         display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap",
       }}
     >
@@ -346,7 +334,7 @@ export function ChannelBotBindingsEditor({ bindings, availableBots, scopeOptions
       </div>
       <ErrorLine error={error} />
       {bindings.length > 0 ? (
-        <div role="list" style={{ border: `1px solid ${BORDER}`, borderRadius: 8, backgroundColor: SURFACE, overflow: "hidden" }}>
+        <div role="list" style={{ borderRadius: 8, backgroundColor: "var(--surface-code-well)", overflow: "hidden" }}>
           {bindings.map((binding, idx) => (
             <div key={`${binding.scopeId}\0${binding.botId}`} role="listitem" data-channel-binding-row={binding.scopeId}
               style={{ ...rowBetween, padding: "7px 12px", borderBottom: idx < bindings.length - 1 ? `1px solid ${LINE}` : undefined }}>
@@ -492,7 +480,7 @@ export function ChannelLinkedUsersCard({
       ) : null}
       <ErrorLine error={error} />
       {linkedUsers.length > 0 ? (
-        <div role="list" style={{ border: `1px solid ${BORDER}`, borderRadius: 8, backgroundColor: SURFACE, overflow: "hidden" }}>
+        <div role="list" style={{ borderRadius: 8, backgroundColor: "var(--surface-code-well)", overflow: "hidden" }}>
           {linkedUsers.map((user, idx) => (
             <div key={user.externalUserId} role="listitem" data-linked-channel-user={user.externalUserId}
               style={{ ...rowBetween, padding: "7px 12px", borderBottom: idx < linkedUsers.length - 1 ? `1px solid ${LINE}` : undefined }}>
@@ -801,10 +789,10 @@ export function ChannelConnectionCard({
         <div data-channel-routing-panel={connection.connectionId} style={{ borderTop: `1px solid ${LINE}`, paddingTop: 12, ...colGap(14) }}>
           <div style={colGap(8)}>
             <div style={text(13, INK, 500)}>{t(scopeLabelKey)}</div>
-            <div role="radiogroup" aria-label={t(scopeLabelKey)} style={rowCenter}>
+            <div role="radiogroup" aria-label={t(scopeLabelKey)} className="goat2-segmented" style={{ alignSelf: "flex-start", flexWrap: "wrap" }}>
               {(["all", "listed"] as const).map((option) => (
                 <button key={option} type="button" role="radio" aria-checked={scope === option} disabled={busy}
-                  data-scope-option={option} onClick={() => setScope(option)} style={choicePillStyle(scope === option, busy)}>
+                  data-scope-option={option} onClick={() => setScope(option)} className="goat2-segment">
                   {t(option === "all" ? scopeAllKey : scopeListedKey)}
                 </button>
               ))}
@@ -904,9 +892,8 @@ export function ChannelByobConnectionsList({
       <div
         role="list"
         style={{
-          border: `1px solid ${BORDER}`,
           borderRadius: 8,
-          backgroundColor: SURFACE,
+          backgroundColor: "var(--surface-code-well)",
           overflow: "hidden",
         }}
       >

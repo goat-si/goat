@@ -20,7 +20,7 @@ const STATES: [&str; 8] = [
     "finished",
     "sleeping",
 ];
-const MOVES: [&str; 12] = [
+const MOVES: [&str; 13] = [
     "inspect",
     "spin",
     "flip",
@@ -30,6 +30,7 @@ const MOVES: [&str; 12] = [
     "shake",
     "flick",
     "wake",
+    "bump",
     "shiver",
     "wakeShiver",
     "wakeLids",
@@ -214,6 +215,10 @@ impl Tables {
                 ("round", maybe(&cue["round"], literal)),
                 ("home", literal(or(&cue["home"], &Value::Bool(false)))),
                 ("play", maybe(&cue["play"], |play| move_name(name(play)))),
+                (
+                    "after_big",
+                    maybe(&cue["afterBig"], |play| move_name(name(play))),
+                ),
             ];
             object("Cue", cue, &own)
         };
@@ -245,6 +250,7 @@ impl Tables {
         own.push(("gaze", self.cues(or_none(&data["gaze"]))));
         own.push(("blink", self.numbers(or_none(&data["blink"]), 1)));
         own.push(("ear_kick", maybe(&data["earKick"], literal)));
+        own.push(("big", literal(or(&data["big"], &Value::Bool(false)))));
         object("Move", data, &own)
     }
 
@@ -259,6 +265,8 @@ impl Tables {
             format!("BagEntry::Gesture({gesture})")
         };
         let bag = items(&state["bag"]).iter().map(entry).collect();
+        let enter = list(items(&state["enter"]), |cues| self.cues(cues));
+        let enter = format!("&{}", enter.text);
         let own = [
             ("pose", object("Pose", &state["pose"], &[])),
             ("bob", maybe(&state["bob"], |bob| object("Bob", bob, &[]))),
@@ -266,7 +274,7 @@ impl Tables {
                 "breath",
                 maybe(&state["breath"], |breath| object("Breath", breath, &[])),
             ),
-            ("enter", self.cues(&state["enter"])),
+            ("enter", enter),
             ("bag", format!("Bag({})", span(&mut self.bag, bag))),
             ("order", format!("Order::{}", pascal(name(&state["order"])))),
         ];

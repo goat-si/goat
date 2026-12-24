@@ -138,6 +138,19 @@ extension GoatBotPageProjection {
         let oldest = LiveGoatCoreClientProjections.uint64Value(pageObj?["nextBefore"])
             ?? LiveGoatCoreClientProjections.uint64Value(root?["nextBefore"])
             ?? sorted.compactMap { LiveGoatCoreClientProjections.uint64Value($0["seq"]) }.min()
+        return prepared(sorted, hasMore: hasMore, oldest: oldest)
+    }
+
+    /// The lines this phone holds of a chat, without those of an opened turn far above.
+    static func preparePage(window: ThreadParsedPage) -> PreparedPage {
+        let lines = window.lines.filter { line in
+            guard let start = window.oldestSeq, let seq = LiveGoatCoreClientProjections.uint64Value(line["seq"]) else { return true }
+            return seq >= start
+        }
+        return prepared(lines, hasMore: window.hasMore, oldest: window.oldestSeq)
+    }
+
+    private static func prepared(_ sorted: [[String: Any]], hasMore: Bool, oldest: UInt64?) -> PreparedPage {
         let now = Date()
         var dates: [Date] = []; dates.reserveCapacity(sorted.count); var running = now
         for entry in sorted {

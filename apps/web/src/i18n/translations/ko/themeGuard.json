@@ -1,0 +1,16 @@
+{
+  "themeGuard.css.dismiss": "테마 CSS 알림 닫기",
+  "themeGuard.css.invalid": "이 테마의 CSS는 지원되지 않아 색상만 적용했습니다.",
+  "themeGuard.css.resource": "테마 CSS는 이미지를 불러올 수 없어 이 테마의 색상만 적용했습니다.",
+  "themeGuard.exitSafe": "안전 모드 종료",
+  "themeGuard.keep": "유지",
+  "themeGuard.layoutChange": "레이아웃 변경",
+  "themeGuard.resetDefault": "기본값으로 재설정",
+  "themeGuard.reviewDetail": "유지하지 않으면 {seconds}초 후 {name}이(가) 되돌아갑니다.",
+  "themeGuard.reviewTitle": "이 모양을 유지할까요?",
+  "themeGuard.safeCrashLoop": "사용자 지정 모양으로 세 번 시작을 마치지 못해 GOAT가 기본 모양으로 시작했습니다.",
+  "themeGuard.safeRequested": "이 세션에서는 사용자 지정 테마와 레이아웃이 꺼져 있습니다.",
+  "themeGuard.safeTitle": "안전 모양 모드",
+  "themeGuard.savePreset": "프리셋 저장",
+  "themeGuard.undo": "실행 취소"
+}

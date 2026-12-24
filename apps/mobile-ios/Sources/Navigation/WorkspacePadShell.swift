@@ -346,8 +346,8 @@ struct WorkspacePadShell: View {
     }
 }
 
-/// RN `WorkspaceEmptyDetail` (`features/layout/WorkspaceEmptyDetail.tsx:11-79`): Inbox and Library show a
-/// blank detail; Settings asks for a page; the other tabs ask for a thread and offer New thread.
+/// RN `WorkspaceEmptyDetail` (`features/layout/WorkspaceEmptyDetail.tsx:11-79`), which leaves Inbox and Library blank. Here
+/// every tab says what to choose from its list; Bots and Threads also offer New thread.
 struct WorkspaceEmptyDetail: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
@@ -360,26 +360,38 @@ struct WorkspaceEmptyDetail: View {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
-    var body: some View {
+    struct Prompt: Equatable {
+        let title: String
+        let detail: String
+        var offersNewThread = false
+    }
+
+    static func prompt(for slot: WorkspaceSlot, locale: Locale) -> Prompt {
         switch slot {
-        case .tab(.inbox), .tab(.library):
-            palette.screen.color.ignoresSafeArea()
-        case .settings:
-            prompt(
-                title: GoatL10n.string(.adaptiveEmptySettingTitle, locale: effectiveLocale),
-                detail: GoatL10n.string(.adaptiveEmptySettingDetail, locale: effectiveLocale),
-                showsNewThread: false
+        case .tab(.inbox):
+            Prompt(
+                title: GoatL10n.sourceText("Select a request", ko: "요청을 선택하세요", locale: locale),
+                detail: GoatL10n.sourceText("Choose a request from the inbox to open it here.", ko: "받은함에서 요청을 선택하면 여기에 열립니다.", locale: locale)
             )
-        case .tab:
-            prompt(
-                title: GoatL10n.string(.adaptiveEmptyThreadTitle, locale: effectiveLocale),
-                detail: GoatL10n.string(.adaptiveEmptyThreadDetail, locale: effectiveLocale),
-                showsNewThread: true
+        case .tab(.library):
+            Prompt(
+                title: GoatL10n.sourceText("Select an item", ko: "항목을 선택하세요", locale: locale),
+                detail: GoatL10n.sourceText(
+                    "Choose something from the library to open it here.", ko: "라이브러리에서 항목을 선택하면 여기에 열립니다.", locale: locale
+                )
+            )
+        case .settings:
+            Prompt(title: GoatL10n.string(.adaptiveEmptySettingTitle, locale: locale), detail: GoatL10n.string(.adaptiveEmptySettingDetail, locale: locale))
+        case .tab(.bots), .tab(.threads):
+            Prompt(
+                title: GoatL10n.string(.adaptiveEmptyThreadTitle, locale: locale),
+                detail: GoatL10n.string(.adaptiveEmptyThreadDetail, locale: locale), offersNewThread: true
             )
         }
     }
 
-    private func prompt(title: String, detail: String, showsNewThread: Bool) -> some View {
+    var body: some View {
+        let prompt = Self.prompt(for: slot, locale: effectiveLocale)
         VStack(spacing: 12) {
             Image(systemName: "sidebar.left")
                 .font(.largeTitle)
@@ -387,15 +399,15 @@ struct WorkspaceEmptyDetail: View {
                 .frame(minWidth: symbolFrameSize, minHeight: symbolFrameSize)
                 .foregroundStyle(palette.iconMuted.color)
                 .accessibilityHidden(true)
-            Text(title)
+            Text(prompt.title)
                 .font(.title3.weight(.semibold))
                 .foregroundStyle(palette.foreground.color)
                 .multilineTextAlignment(.center)
-            Text(detail)
+            Text(prompt.detail)
                 .font(.body)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .multilineTextAlignment(.center)
-            if showsNewThread, let onStartNewTask {
+            if prompt.offersNewThread, let onStartNewTask {
                 Button(action: onStartNewTask) {
                     Text(GoatL10n.string(.actionNewThread, locale: effectiveLocale))
                         .font(.body.weight(.semibold))

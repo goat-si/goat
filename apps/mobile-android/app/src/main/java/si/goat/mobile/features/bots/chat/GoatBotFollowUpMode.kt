@@ -99,6 +99,10 @@ class GoatBotQueueCalls(
 internal val GoatBotEntry.User.isHeldByComputer: Boolean
     get() = delivery == GoatBotDelivery.QUEUED && !GoatBotQueueCalls.isOnThisPhone(id)
 
+/** The computer never got this message. */
+internal val GoatBotEntry.User.waitsOnThisPhone: Boolean
+    get() = delivery == GoatBotDelivery.QUEUED && GoatBotQueueCalls.isOnThisPhone(id)
+
 /** Leaving the chat ends an edit. The message stays queued there as it was. */
 internal fun GoatBotFullUiState.withoutEditOfAnotherChat(): GoatBotFullUiState {
     val open = snapshot?.activeThreadId

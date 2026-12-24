@@ -267,22 +267,25 @@ export function selectPriorityClear<T extends PriorityRow>(input: {
   return { markRead, releaseKeys };
 }
 
-/** Rows leave Priority at once; a row whose visit fails comes back. */
+/** Rows leave Priority at once, and the threads are marked read in one call; the rows of those that failed come back. */
 export async function markPriorityRead<
   T extends Pick<EnvironmentThreadShell, "environmentId" | "id">,
 >(input: {
   readonly plan: ThreadPriorityReadPlan<T>;
   readonly release: (keys: readonly string[]) => void;
-  readonly restore: (key: string) => void;
-  readonly visit: (thread: T) => Promise<"visited" | "skipped" | "failed">;
+  readonly restore: (keys: readonly string[]) => void;
+  /** Marks the threads read and answers with those that could not be marked. */
+  readonly markRead: (threads: readonly T[]) => Promise<readonly T[]>;
 }): Promise<void> {
   input.release(input.plan.releaseKeys);
-  for (const thread of input.plan.markRead) {
-    if ((await input.visit(thread)) === "failed") {
-      const key = keyOf(thread);
-      input.restore(input.plan.restoreKeyByKey?.get(key) ?? key);
-    }
-  }
+  if (input.plan.markRead.length === 0) return;
+  const failed = await input.markRead(input.plan.markRead);
+  if (failed.length === 0) return;
+  const rows = failed.map((thread) => {
+    const key = keyOf(thread);
+    return input.plan.restoreKeyByKey?.get(key) ?? key;
+  });
+  input.restore([...new Set(rows)]);
 }
 
 /**
@@ -301,7 +304,7 @@ export function withFoldedUnseen<T extends Pick<EnvironmentThreadShell, "environ
   },
 ): ThreadPriorityReadPlan<T> {
   const markRead = [...plan.markRead];
-  const releaseKeys = [...plan.releaseKeys];
+  const releaseKeys = new Set(plan.releaseKeys);
   const visiting = new Set(markRead.map(keyOf));
   const restoreKeyByKey = new Map(plan.restoreKeyByKey ?? []);
   for (const row of input.rows) {
@@ -316,7 +319,7 @@ export function withFoldedUnseen<T extends Pick<EnvironmentThreadShell, "environ
       }
       restoreKeyByKey.set(childKey, rowKey);
     }
-    if (!releaseKeys.includes(rowKey) && input.liftedOnly(row)) releaseKeys.push(rowKey);
+    if (!releaseKeys.has(rowKey) && input.liftedOnly(row)) releaseKeys.add(rowKey);
   }
-  return { markRead, releaseKeys, restoreKeyByKey };
+  return { markRead, releaseKeys: [...releaseKeys], restoreKeyByKey };
 }

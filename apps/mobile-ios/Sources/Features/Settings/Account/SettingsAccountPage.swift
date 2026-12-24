@@ -142,7 +142,7 @@ public struct SettingsAccountPage: View {
 
                         HStack(alignment: .center, spacing: 8) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Account ID")
+                                Text(GoatL10n.sourceText("Account ID"))
                                     .font(.caption)
                                     .foregroundStyle(palette.foregroundMuted.color)
                                 Text(model.displayedAccountID)
@@ -164,14 +164,14 @@ public struct SettingsAccountPage: View {
                                     .frame(width: 44, height: 44)
                                     .contentShape(Rectangle())
                             }
-                            .accessibilityLabel("Copy account ID")
+                            .accessibilityLabel(GoatL10n.sourceText("Copy account ID"))
                         }
                         .buttonStyle(.settingsRowAction)
 
-                        labeled("Provider", model.providerLabel)
-                        if let tier = model.tierLabel { labeled("Early access & relay", tier) }
-                        labeled("Mesh binding", model.meshBindingLabel)
-                        labeled("Paired machine", model.machineLabel)
+                        labeled(GoatL10n.sourceText("Provider"), model.providerLabel)
+                        if let tier = model.tierLabel { labeled(GoatL10n.sourceText("Early access & relay"), tier) }
+                        labeled(GoatL10n.sourceText("Mesh binding"), model.meshBindingLabel)
+                        labeled(GoatL10n.sourceText("Paired machine"), model.machineLabel)
                     }
                     .padding(.vertical, 4)
                     .listRowBackground(palette.card.color)
@@ -187,7 +187,7 @@ public struct SettingsAccountPage: View {
                         .listRowBackground(palette.card.color)
                     } header: {
                         sectionHeader(
-                            GoatL10n.isKoreanLocale(effectiveLocale) ? "구독 및 결제" : "Subscription & billing"
+                            GoatL10n.sourceText("Subscription & billing", ko: "구독 및 결제", locale: effectiveLocale)
                         )
                     }
                 }
@@ -231,7 +231,7 @@ public struct SettingsAccountPage: View {
                     .disabled(model.refreshDisabled)
                     .listRowBackground(palette.card.color)
                 } header: {
-                    sectionHeader("Session")
+                    sectionHeader(GoatL10n.sourceText("Session"))
                 }
             }
             if let web = model.webSessions {
@@ -243,7 +243,7 @@ public struct SettingsAccountPage: View {
                             HStack {
                                 Text(error).font(.caption).foregroundStyle(palette.danger.color)
                                 Spacer()
-                                Button("Retry") { Task { await model.retryWebSessions() } }
+                                Button(GoatL10n.sourceText("Retry")) { Task { await model.retryWebSessions() } }
                                     .font(.caption.weight(.medium))
                                     .foregroundStyle(palette.foreground.color)
                             }
@@ -254,7 +254,7 @@ public struct SettingsAccountPage: View {
                                 HStack(spacing: 6) {
                                     Image(systemName: "exclamationmark.triangle")
                                         .foregroundStyle(palette.danger.color)
-                                    Text("New temporary web session started")
+                                    Text(GoatL10n.sourceText("New temporary web session started"))
                                         .font(.caption.weight(.semibold))
                                         .foregroundStyle(palette.danger.color)
                                 }
@@ -266,7 +266,7 @@ public struct SettingsAccountPage: View {
                                         .font(.caption)
                                         .foregroundStyle(palette.foregroundMuted.color)
                                 }
-                                Button("Revoke now") {
+                                Button(GoatL10n.sourceText("Revoke now")) {
                                     Task { await model.revokeWebSession(liveAlert.sessionID) }
                                 }
                                 .font(.caption.weight(.semibold))
@@ -287,7 +287,7 @@ public struct SettingsAccountPage: View {
                     }
                     .listRowBackground(palette.card.color)
                 } header: {
-                    sectionHeader("Active web sessions")
+                    sectionHeader(GoatL10n.sourceText("Active web sessions"))
                 }
             }
             if let mesh = model.meshDevices {
@@ -303,7 +303,7 @@ public struct SettingsAccountPage: View {
                     }
                     .listRowBackground(palette.card.color)
                 } header: {
-                    sectionHeader("Paired devices")
+                    sectionHeader(GoatL10n.sourceText("Paired devices"))
                 }
             }
             // Anonymous "Not signed in" card matching SettingsAccount--default-anonymous.png
@@ -513,7 +513,7 @@ struct SettingsMeshDeviceRowView: View {
                     .clipShape(Capsule())
                     .overlay(Capsule().strokeBorder(palette.border.color, lineWidth: 1))
             }
-            .accessibilityLabel("Revoke \(row.name)")
+            .accessibilityLabel(GoatL10n.sourceText("Revoke \(row.name)"))
         }
         // Only the Revoke button starts the revoke confirmation, as in RN.
         .buttonStyle(.settingsRowAction)

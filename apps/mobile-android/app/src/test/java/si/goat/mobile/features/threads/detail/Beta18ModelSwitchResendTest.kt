@@ -1,5 +1,8 @@
 package si.goat.mobile.features.threads.detail
 
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -16,8 +19,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import si.goat.mobile.FakeNativeClientBridge
+import si.goat.mobile.R
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.ffi.NativeChangeKind
@@ -37,8 +42,6 @@ import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.openApprovals
 import si.goat.mobile.features.threads.openQuestions
 import si.goat.mobile.features.usage.LiveGoatCoreClientUsageAndCatalog
-import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Red-first regression suite for Android Beta .18 P0 model-switch & unconfirmed resend fix:
@@ -626,14 +629,14 @@ class Beta18ModelSwitchResendTest {
         assertEquals(null, feedController.uiState.value.pendingResend)
 
         // 6. Verify EN and KO banner copy parity
-        val en = unconfirmedResendCopy(Locale.ENGLISH)
-        val ko = unconfirmedResendCopy(Locale.KOREAN)
-        assertEquals("Unconfirmed message", en.title)
-        assertEquals("Resend", en.resendLabel)
-        assertEquals("Drop", en.dropLabel)
-        assertEquals("확인되지 않은 메시지", ko.title)
-        assertEquals("다시 보내기", ko.resendLabel)
-        assertEquals("버리기", ko.dropLabel)
+        val copy = listOf(R.string.b30_resend_title, R.string.b30_resend_send, R.string.b30_resend_drop)
+        for ((language, words) in mapOf(
+            "en" to listOf("Unconfirmed message", "Resend", "Drop"),
+            "ko" to listOf("확인되지 않은 메시지", "다시 보내기", "버리기"),
+        )) {
+            RuntimeEnvironment.setQualifiers(language)
+            assertEquals(words, copy.map(ApplicationProvider.getApplicationContext<Context>()::getString))
+        }
     }
 
     @Test

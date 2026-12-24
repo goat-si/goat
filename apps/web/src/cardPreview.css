@@ -37,6 +37,6 @@
 }
 
 .card-preview > :focus-visible {
-  outline: thin solid var(--signal-needs);
+  outline: thin solid var(--goat2-focus-ring);
   outline-offset: .125em;
 }

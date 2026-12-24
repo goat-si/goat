@@ -1,0 +1,16 @@
+{
+  "themeGuard.css.dismiss": "Fermer l’avis sur le CSS du thème",
+  "themeGuard.css.invalid": "Le CSS de ce thème n’est pas pris en charge : seules ses couleurs sont appliquées.",
+  "themeGuard.css.resource": "Le CSS d’un thème ne peut pas charger d’images : seules les couleurs de ce thème sont appliquées.",
+  "themeGuard.exitSafe": "Quitter le mode sécurisé",
+  "themeGuard.keep": "Garder",
+  "themeGuard.layoutChange": "Le changement de disposition",
+  "themeGuard.resetDefault": "Rétablir par défaut",
+  "themeGuard.reviewDetail": "{name} sera annulé dans {seconds} s si vous ne le gardez pas.",
+  "themeGuard.reviewTitle": "Garder cette apparence ?",
+  "themeGuard.safeCrashLoop": "GOAT n'a pas fini de démarrer trois fois avec une apparence personnalisée ; il a donc démarré avec l'apparence par défaut.",
+  "themeGuard.safeRequested": "Les thèmes et dispositions personnalisés sont désactivés pour cette session.",
+  "themeGuard.safeTitle": "Apparence sécurisée",
+  "themeGuard.savePreset": "Enregistrer le préréglage",
+  "themeGuard.undo": "Annuler"
+}

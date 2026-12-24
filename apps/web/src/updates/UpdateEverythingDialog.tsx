@@ -635,7 +635,9 @@ export function UpdateEverythingDialog({
           <div
             role="tablist"
             aria-label={t("fleetUpdates.dialog.tabsAriaLabel")}
-            className="grid grid-cols-2 gap-1 rounded-lg border border-border/80 bg-muted/45 p-0.5"
+            className="goat2-segmented"
+            data-size="lg"
+            data-fill=""
           >
             {TAB_ORDER.map((tab, index) => {
               const selected = activeTab === tab;
@@ -659,13 +661,7 @@ export function UpdateEverythingDialog({
                   data-fleet-tab={tab}
                   onClick={() => handleSelectTab(tab)}
                   onKeyDown={(event) => handleTabKeyDown(event, index)}
-                  className={cn(
-                    "inline-flex cursor-pointer items-center justify-center gap-2 rounded-[6px] px-3 py-1.5 text-xs font-medium transition-colors duration-[90ms] ease-out hover:duration-0 motion-reduce:transition-none",
-                    "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
-                    selected
-                      ? "bg-[var(--surface-bevel-inner)] text-foreground shadow-xs"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
+                  className="goat2-segment"
                 >
                   <span>{label}</span>
                   {count > 0 && <span

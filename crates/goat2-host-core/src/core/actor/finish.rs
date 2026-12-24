@@ -852,6 +852,9 @@ impl Actor {
         }
         self.strip_purged_child(&mut outcome);
         let child = self.host.inner.store.card(&outcome.child_thread_id);
+        // A child detached since it finished (#7242) wakes its old parent no more.
+        let ours = (child.as_ref())
+            .is_none_or(|c| (c.parent.as_ref()).is_some_and(|p| p.thread_id == self.id));
         // A channel conversation (a Slack thread) wakes the model only for an escalation.
         let wakes = goat2_contracts::child_result_wakes_parent(
             &outcome.child_thread_id,
@@ -859,9 +862,10 @@ impl Actor {
             &outcome.status,
         );
         // P0-01: a routine result goes to the parent's board, if it takes it (fenced: on recovery).
-        let routed = !self.is_fenced()
-            && super::board_wake::route_child(&self.host, &self.id, &outcome, false).await;
-        let wakes = wakes && !routed;
+        let wakes = ours
+            && (self.is_fenced()
+                || !super::board_wake::route_child(&self.host, &self.id, &outcome, false).await)
+            && wakes;
         let child_title = child.map(|c| c.title).unwrap_or_default();
         let reported = ChildReported {
             child_thread_id: outcome.child_thread_id.clone(),

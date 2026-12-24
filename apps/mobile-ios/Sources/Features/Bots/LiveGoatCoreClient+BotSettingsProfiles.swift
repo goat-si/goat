@@ -9,11 +9,10 @@ extension LiveGoatCoreClient {
     ]
     private static let maxAvatarDownloadBytes: UInt64 = 10 * 1024 * 1024
 
-    /// Reads local host bot profiles from the live `subscribe_cards` stream (`bot_changed` / `cards_caught_up`),
-    /// matching RN (`packages/client-runtime/src/goat2/botMethods.ts:677-700`) because `ClientFrame::ListBots`
-    /// without `machine` is `PhoneFramePolicy::LocalUiOnly` on live phone sockets (`phone_policy.rs:177`).
-    /// Falls back to `list_bots` only when `subscribe_cards` has not delivered bots or `cards_caught_up`.
-    func fetchRawBotProfiles(environmentID: String) async throws -> [[String: Any]] {
+    /// The bots the computer pushes with its cards (`bot_changed`, `cards_caught_up`), as RN reads them (botMethods.ts:677-700). The
+    /// computer refuses `list_bots` for itself on a phone connection (phone_policy.rs), so the phone never asks. Nil while they have
+    /// not arrived.
+    func pushedBotProfiles(environmentID: String) async throws -> [[String: Any]]? {
         var envSnap = frames.botSettings.snapshot(for: environmentID)
         if !envSnap.botsSnapshotReady && envSnap.botsByID.isEmpty {
             _ = await frames.botSettings.waitForBotsSnapshot(
@@ -23,42 +22,23 @@ extension LiveGoatCoreClient {
                     self?.botSettingsMachineSnapshot().statuses[environmentID] == .online
                 }
             )
+            try Task.checkCancellation()
             envSnap = frames.botSettings.snapshot(for: environmentID)
         }
-        if envSnap.botsSnapshotReady || !envSnap.botsByID.isEmpty {
-            let decoded: [[String: Any]] = envSnap.botsByID.values.compactMap {
-                LiveGoatCoreClientProjections.parseJSONObject($0)
-            }
-            return decoded.sorted { lhs, rhs in
-                let lMain = ((lhs["role"] as? String)?.lowercased() == "main")
-                let rMain = ((rhs["role"] as? String)?.lowercased() == "main")
-                if lMain != rMain { return lMain }
-                let lName = (lhs["name"] as? String) ?? ""
-                let rName = (rhs["name"] as? String) ?? ""
-                return lName.localizedCaseInsensitiveCompare(rName) == .orderedAscending
-            }
+        guard envSnap.botsSnapshotReady || !envSnap.botsByID.isEmpty else { return nil }
+        return envSnap.botsByID.values.compactMap { LiveGoatCoreClientProjections.parseJSONObject($0) }.sorted { lhs, rhs in
+            let lMain = ((lhs["role"] as? String)?.lowercased() == "main")
+            let rMain = ((rhs["role"] as? String)?.lowercased() == "main")
+            if lMain != rMain { return lMain }
+            let lName = (lhs["name"] as? String) ?? ""
+            let rName = (rhs["name"] as? String) ?? ""
+            return lName.localizedCaseInsensitiveCompare(rName) == .orderedAscending
         }
-        let raw: String?
-        do {
-            raw = try await performCanonicalRPC(
-                environmentID: environmentID,
-                method: "list_bots",
-                paramsJSON: "{}",
-                clientRequestID: UUID().uuidString
-            )
-        } catch {
-            GoatCoreLog.warning("BotSettings RPC list_bots failed env=\(environmentID) errorType=\(type(of: error))")
-            throw error
-        }
-        guard let root = LiveGoatCoreClientProjections.parseJSONObject(raw) else {
-            GoatCoreLog.warning("BotSettings RPC list_bots decode failed env=\(environmentID) reason=malformed_json_object")
-            throw GoatCoreError.rpcFailure(message: "Malformed list_bots response.")
-        }
-        guard let bots = root["bots"] as? [[String: Any]] else {
-            GoatCoreLog.warning("BotSettings RPC list_bots decode failed env=\(environmentID) reason=missing_bots_array")
-            return []
-        }
-        return bots
+    }
+
+    func fetchRawBotProfiles(environmentID: String) async throws -> [[String: Any]] {
+        guard let profiles = try await pushedBotProfiles(environmentID: environmentID) else { throw GoatBotRosterSyncing() }
+        return profiles
     }
 
     private func cacheUpdatedBotFromRPCResponse(_ raw: String?, environmentID: String) {

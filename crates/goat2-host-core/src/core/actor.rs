@@ -680,6 +680,10 @@ struct Actor {
     /// A queued start picked this input to run alone; the Stop hold stays for the rest. The run
     /// that starts with it consumes it; a Stop clears it.
     start_only: Option<InputId>,
+    /// Inputs a person asked for without writing them ([crate::core::queue_policy::BatchRules::asked]).
+    asked: Vec<InputId>,
+    /// The queue hold is [Actor::park_archived]'s, no person's Stop.
+    parked: bool,
     /// That queued start's answer, until its run.started is written or the start waits.
     start_reply: Option<Reply<Option<RunId>>>,
     /// A pending non-chat 1-click goal control waiting on a permit or cold session startup.

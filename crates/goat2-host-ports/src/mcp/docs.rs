@@ -356,6 +356,8 @@ GOAT supports both top-level threads and delegated child tasks with structured l
 ## Launching and Waiting
 
 - `thread.launch`: Starts a new top-level thread (locally or on a peer host).
+- `thread.launch` with `linked: false`: Starts an independent thread on this machine, as if the person had opened it. It has no launcher, sends no completion wake and has no `origin.report`. A bot, a thread with limited access and a scheduled run cannot use it.
+- `thread.organize` with `action: "detach"`: Makes a thread you launched, a stopped child or your own thread independent later. `unparent` only moves the sidebar row.
 - `task.create`: Delegates scoped work to a child task owned by the calling thread.
 - `task.read` / `task.cancel`: Inspect status or cancel an active delegated child task.
 - `thread.wait` / `thread.unwatch`: Wait for completion, or stop the completed-run wakes of a thread you launched (failures and questions still wake you). To get the reply to a message you sent, pass `thread.send`'s `baselineSeq` as `afterSeq` with its `inputId` and `returnReply: true` (also with `host`), or send with `waitForReply: true`.
@@ -365,6 +367,7 @@ GOAT supports both top-level threads and delegated child tasks with structured l
 ## Completion Wakes
 
 - A thread you launched (`thread.launch`, remote `task.create`) wakes you once when its work is done, with its last answer marked "(observed by GOAT)". A turn that ends while that thread still has a run going or queued, a running child, an active goal, or a launch or remote task of its own that has not reported back sends nothing; the wake is sent once it goes idle, for its newest run.
+- An archived thread is never woken. Reports, wakes and agents' queued messages wait in its queue; after it is unarchived the person sees them there and resumes the queue or sends a message to run them.
 - A run that sent `origin.report` with `completed` or `failed` sends no second wake when it ends: report your final result that way. A later run (a new message to that thread) wakes you again.
 - A failed, interrupted or unknown run end, a question (`needs_input`) and a failed workspace preparation wake you at once, running children or not.
 - `notifyOnCompletion: false` or `reportDelivery: "none"` turns off only the wakes for completed runs. Failed, interrupted or unknown run ends, questions and failed workspace preparations still wake you, on this machine and from another one. With `reportDelivery: "none"` the thread's own `origin.report`s are not delivered, so they do not stop a failed run end from waking you.

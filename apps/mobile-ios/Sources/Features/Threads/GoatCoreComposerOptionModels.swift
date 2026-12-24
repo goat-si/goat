@@ -190,11 +190,28 @@ public struct ComposerModelOption: Identifiable, Sendable, Equatable, Hashable {
     public let canHide: Bool
     /// RN `ModelOption.isUnavailable` (`ThreadSettingsModelStage.tsx:193`, inert row).
     public let isUnavailable: Bool
+    /// Wire `provider.driver` ("codex"): decides the brand mark and which accounts belong together.
+    public let providerDriver: String?
+    /// `#RRGGBB` of the account's corner dot; nil draws none (`ProviderAccentStore`).
+    public internal(set) var providerAccentColor: String?
+    /// The account's sign-in, with an address masked ("b•••@gmail.com").
+    public let providerAccountLabel: String?
+    /// Place of the account in the picker. The model list itself keeps the host's order.
+    public internal(set) var providerSortIndex: Int?
+    /// The person paused the account on the PC; the picker leaves it out unless it is the selected one.
+    public internal(set) var isProviderPaused = false
+    /// The host refuses new work on a paused account that is named in the request (`account_paused`).
+    public var canStartWork: Bool { !isUnavailable && !isProviderPaused }
 
     /// Unique key across providers even when multiple providers share a slug like `"default"`.
     public var selectionKey: String {
-        let providerKey = (providerInstanceID?.isEmpty == false ? providerInstanceID! : providerLabel)
         return "\(providerKey)::\(id)"
+    }
+
+    /// One per account: two accounts can share a label, never an instance id.
+    public var providerKey: String {
+        if let providerInstanceID, !providerInstanceID.isEmpty { return providerInstanceID }
+        return providerLabel
     }
 
     public init(
@@ -211,7 +228,10 @@ public struct ComposerModelOption: Identifiable, Sendable, Equatable, Hashable {
         isLegacy: Bool = false,
         isHidden: Bool = false,
         canHide: Bool = true,
-        isUnavailable: Bool = false
+        isUnavailable: Bool = false,
+        providerDriver: String? = nil,
+        providerAccentColor: String? = nil,
+        providerAccountLabel: String? = nil
     ) {
         self.id = id
         self.displayName = displayName
@@ -227,6 +247,9 @@ public struct ComposerModelOption: Identifiable, Sendable, Equatable, Hashable {
         self.isHidden = isHidden
         self.canHide = canHide
         self.isUnavailable = isUnavailable
+        self.providerDriver = providerDriver
+        self.providerAccentColor = providerAccentColor
+        self.providerAccountLabel = providerAccountLabel
     }
 
     /// Resolves a model option by `(providerInstanceID, modelID)` first so shared slugs like `"default"`

@@ -622,6 +622,12 @@ impl Host {
             {
                 self.inner.files.archive_teardown().cancel(id.as_str());
             }
+            // Its actor puts what already waits under the archive hold.
+            if matches!(&line.event, LogEvent::ThreadChanged(c) if matches!(c.archived_at, Some(Some(_))))
+                && (self.inner.store.fold(id)).is_some_and(|f| !f.queued_inputs.is_empty())
+            {
+                self.send(id, actor::Msg::Tick);
+            }
             if let LogEvent::RunFinished(done) = &line.event {
                 self.inner.files.html_renders().end_run(id, &done.run_id);
                 self.inner.mcp.cell_recovery().end_run(id, &done.run_id);

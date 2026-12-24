@@ -55,7 +55,6 @@ import si.goat.mobile.features.threads.agents.MentionKind
 import si.goat.mobile.features.threads.attach.ComposerAttachmentMenuButton
 import si.goat.mobile.features.threads.attach.ComposerAttachmentStrip
 import si.goat.mobile.features.threads.detail.ComposerCompactModelTrigger
-import si.goat.mobile.features.threads.detail.ComposerModelChip
 import si.goat.mobile.features.threads.detail.ThreadComposerPopover
 import si.goat.mobile.features.voice.VoiceTranscriber
 import si.goat.mobile.designsystem.l10n.appCopy
@@ -65,7 +64,7 @@ import si.goat.mobile.R
 /**
  * Floating draft composer capsule matching RN `Thread--new-thread-draft` (`W5-P0-9`):
  * `+`, `$`/`@`/`/` floating trigger popover, borderless field, voice dictation trigger,
- * compact or expanded `ComposerModelChip`, and primary Send action.
+ * compact `ComposerCompactModelTrigger`, and primary Send action.
  */
 @Composable
 internal fun NewTaskDraftComposerBar(
@@ -393,22 +392,12 @@ internal fun NewTaskDraftComposerBar(
                 } else {
                     {
                         if (hasModels && !dictationActive) {
-                            if (expanded) {
-                                ComposerModelChip(
-                                    selection = selection,
-                                    model = model,
-                                    onClick = { if (!submitting) onOpenModelPicker() },
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                            } else {
-                                ComposerCompactModelTrigger(
-                                    selection = selection,
-                                    model = model,
-                                    enabled = !submitting,
-                                    onClick = onOpenModelPicker,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                            }
+                            ComposerCompactModelTrigger(
+                                selection = selection,
+                                model = model,
+                                enabled = !submitting,
+                                onClick = onOpenModelPicker,
+                            )
                         }
                         if (voiceTranscriber != null) {
                             NewTaskDictationControl(

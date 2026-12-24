@@ -41,6 +41,7 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
         var penHttpFetchHandler: (@Sendable (_ request: PenHttpRequest, _ maxBytes: UInt64) throws -> PenHttpBinaryResponse)?
         var shellCards: [NativeShellCardRecord] = []
         var shellSummaryResult: NativeShellSummaryRecord?
+        var onShellSummary: (@Sendable () -> Void)?
         var activityItems: [NativeActivityItemRecord] = []
         var markdownOverride: String?
         var outboxEntries: [NativeOutboxEntryRecord] = []
@@ -160,6 +161,11 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
     var shellCards: [NativeShellCardRecord] {
         get { lock.withLock { state.shellCards } }
         set { lock.withLock { state.shellCards = newValue } }
+    }
+    /// Runs once, in the middle of a workspace snapshot that asks for the counts of offline computers.
+    var onShellSummary: (@Sendable () -> Void)? {
+        get { lock.withLock { state.onShellSummary } }
+        set { lock.withLock { state.onShellSummary = newValue } }
     }
     var shellSummaryResult: NativeShellSummaryRecord? {
         get { lock.withLock { state.shellSummaryResult } }
@@ -424,7 +430,12 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
     }
 
     func shellSummary() -> NativeShellSummaryRecord? {
-        lock.withLock { state.shellSummaryResult }
+        let hook = lock.withLock { () -> (@Sendable () -> Void)? in
+            defer { state.onShellSummary = nil }
+            return state.onShellSummary
+        }
+        hook?()
+        return lock.withLock { state.shellSummaryResult }
     }
 
     func queryShellCards(environmentID: String?, limit: UInt32) throws -> [NativeShellCardRecord] {

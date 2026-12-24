@@ -10,11 +10,11 @@ public enum NewTaskEnvironmentStatus: String, CaseIterable, Sendable, Equatable,
 
     public var label: String {
         switch self {
-        case .online: return "Online"
-        case .connecting: return "Connecting"
-        case .offline: return "Offline"
-        case .switchedOff: return "Switched off"
-        case .updateNeeded: return "Needs a GOAT 2 update"
+        case .online: return GoatL10n.sourceText("Online")
+        case .connecting: return GoatL10n.sourceText("Connecting")
+        case .offline: return GoatL10n.sourceText("Offline")
+        case .switchedOff: return GoatL10n.sourceText("Switched off")
+        case .updateNeeded: return GoatL10n.sourceText("Needs a GOAT 2 update")
         }
     }
 
@@ -64,9 +64,9 @@ public struct NewTaskEnvironmentPickerRow: Identifiable, Sendable, Equatable {
         self.kind = kind
         self.symbolName = symbolName
         self.status = status
-        let baseStatusLabel = (!isFleet && status == .online) ? "Connected" : status.label
+        let baseStatusLabel = (!isFleet && status == .online) ? GoatL10n.sourceText("Connected") : status.label
         if let viaLabel, !viaLabel.isEmpty {
-            self.statusLabel = "\(baseStatusLabel) · via \(viaLabel)"
+            self.statusLabel = GoatL10n.sourceText("\(baseStatusLabel) · via \(viaLabel)")
         } else {
             self.statusLabel = baseStatusLabel
         }

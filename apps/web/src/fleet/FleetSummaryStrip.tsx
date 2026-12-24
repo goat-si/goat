@@ -2,7 +2,8 @@ import { useWebT } from "../i18n/index.ts";
 import type { Goat2FleetView } from "./fleetAdapter";
 import { shouldShowRelayCap } from "./fleetControlMeta.ts";
 import { formatRelayBytes, type FleetHostControlMode } from "./fleetHelpers";
-import { fleetText as textStyle, FLEET_FONT as FONT } from "./fleetType.ts";
+import { fleetText as textStyle } from "./fleetType.ts";
+import { STRIP_SURFACE } from "../cardSurface.ts";
 const INK = "var(--goat2-ink, #0D0D0D)";
 const MUTED = "var(--goat2-muted, #5D5D5D)";
 const FAINT = "var(--goat2-faint, #8F8F8F)";
@@ -33,11 +34,12 @@ export function FleetSummaryStrip(props: {
       data-fleet-summary-strip=""
       style={{
         alignItems: "center",
-        backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-        borderRadius: compact ? 0 : 10,
-        boxShadow: compact
-          ? "var(--goat2-analysis-rule, #E6EBEF) 0px -1px 0px inset"
-          : "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+        ...(compact
+          ? {
+              backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+              boxShadow: "var(--goat2-analysis-rule, #E6EBEF) 0px -1px 0px inset",
+            }
+          : STRIP_SURFACE),
         boxSizing: "border-box",
         display: "flex",
         flexShrink: 0,
@@ -122,34 +124,20 @@ export function FleetSummaryStrip(props: {
   );
 }
 
-/** Neutral inline tag on the Home host row (never a colored pill or one-sided accent bar). */
+/** The Home host's role beside its name, as quiet text. */
 export function HomeHostTag() {
   const webT = useWebT();
   return (
     <span
       data-fleet-home-tag=""
-      style={{
-        backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-        borderRadius: 6,
-        boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
-        boxSizing: "border-box",
-        color: MUTED,
-        flexShrink: 0,
-        fontFamily: FONT,
-        fontSize: 12,
-        fontWeight: 500,
-        lineHeight: "16px",
-        paddingBlock: 2,
-        paddingInline: 6,
-        whiteSpace: "nowrap",
-      }}
+      style={{ ...textStyle(12, 16, MUTED), flexShrink: 0, whiteSpace: "nowrap" }}
     >
       {webT("fleet.strip.homeTag")}
     </span>
   );
 }
 
-/** Subtle neutral status chip shown when a host is cordoned, draining, or drained. */
+/** Whether a host is cordoned, draining or drained, as quiet text beside its name. */
 export function HostControlTag({ mode }: { readonly mode: FleetHostControlMode }) {
   const webT = useWebT();
   if (mode === "active") return null;
@@ -162,21 +150,7 @@ export function HostControlTag({ mode }: { readonly mode: FleetHostControlMode }
   return (
     <span
       data-fleet-control-tag={mode}
-      style={{
-        backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-        borderRadius: 6,
-        boxShadow: "var(--goat2-border-strong, #DADADA) 0px 0px 0px 1px inset",
-        boxSizing: "border-box",
-        color: MUTED,
-        flexShrink: 0,
-        fontFamily: FONT,
-        fontSize: 12,
-        fontWeight: 500,
-        lineHeight: "16px",
-        paddingBlock: 2,
-        paddingInline: 6,
-        whiteSpace: "nowrap",
-      }}
+      style={{ ...textStyle(12, 16, MUTED), flexShrink: 0, whiteSpace: "nowrap" }}
     >
       {label}
     </span>

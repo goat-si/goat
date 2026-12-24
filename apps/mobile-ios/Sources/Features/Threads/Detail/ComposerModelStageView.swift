@@ -4,6 +4,7 @@ import SwiftUI
 /// models, and the effort deck plus dropdowns pinned in the thumb zone (RN `ThreadSettingsModelStage`).
 struct ComposerModelStageView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Environment(\.composerFavoritesSync) private var stars
     @Binding var state: ComposerPickerState
     /// Nil on the catalog-only route (RN ThreadModelPicker): no way back to the effort stage.
@@ -18,6 +19,8 @@ struct ComposerModelStageView: View {
         return state.effortTitle
     }
 
+    private var copyLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+
     var body: some View {
         VStack(spacing: 0) {
             topBar
@@ -31,25 +34,19 @@ struct ComposerModelStageView: View {
         }
     }
 
-    nonisolated static let title = "Model & reasoning"
-    nonisolated static let collapseLabel = "Back to reasoning"
-    nonisolated static let filterMenuTitle = "Model filters"
-    nonisolated static let showLegacyTitle = "Show legacy models"
-    nonisolated static let manageHiddenTitle = "Manage hidden models"
-
     private var topBar: some View {
         HStack(spacing: 0) {
             if let onCollapse {
-                iconButton("chevron.down", label: Self.collapseLabel, action: onCollapse)
+                iconButton("chevron.down", label: ComposerPickerL10n.backToReasoning(copyLocale), action: onCollapse)
             } else {
                 Color.clear.frame(width: ComposerPickerLayout.cornerSlot, height: ComposerPickerLayout.cornerSlot)
             }
-            Text(Self.title)
+            Text(ComposerPickerL10n.title(copyLocale))
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(palette.foreground.color)
                 .frame(maxWidth: .infinity)
                 .accessibilityAddTraits(.isHeader)
-            iconButton("xmark", label: "Close", action: onClose)
+            iconButton("xmark", label: ComposerPickerL10n.close(copyLocale), action: onClose)
         }
         .padding(.horizontal, 8)
         .padding(.top, 14)
@@ -69,16 +66,21 @@ struct ComposerModelStageView: View {
     }
 
     private var providerDock: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 4) {
-                ForEach(state.dockTabs, id: \.self) { tab in
-                    dockTab(tab)
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    // A tab keeps its identity while its account changes.
+                    ForEach(state.dockTabs.map { (id: state.dockID(of: $0), tab: $0) }, id: \.id) { entry in
+                        dockTab(entry.tab).id(entry.id)
+                    }
                 }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 8)
             }
-            .padding(.horizontal, 12)
-            .padding(.bottom, 8)
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            .onAppear { proxy.scrollTo(state.dockID(of: state.activeTab)) }
+            .onChange(of: state.dockID(of: state.activeTab)) { _, id in withAnimation(.snappy(duration: 0.22)) { proxy.scrollTo(id) } }
         }
-        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
     }
 
     private func dockTab(_ tab: ComposerProviderTab) -> some View {
@@ -92,9 +94,9 @@ struct ComposerModelStageView: View {
                     Image(systemName: active ? "star.fill" : "star")
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(active ? palette.icon.color : palette.iconMuted.color)
-                case .provider(let provider):
-                    ComposerProviderMark(providerLabel: provider, size: 14)
-                    Text(provider)
+                case .provider(let key):
+                    ComposerProviderMark(account: state.account(for: tab), size: 14, surface: active ? palette.card.color : nil)
+                    Text(state.account(for: tab)?.dockName ?? key)
                         .font(.system(size: 14, weight: active ? .semibold : .medium))
                         .foregroundStyle(active ? palette.foreground.color : palette.foregroundMuted.color)
                 }
@@ -119,8 +121,10 @@ struct ComposerModelStageView: View {
 
     private func tabLabel(_ tab: ComposerProviderTab) -> String {
         switch tab {
-        case .favorites: return "Favorites"
-        case .provider(let provider): return provider
+        case .favorites: return ComposerPickerL10n.favorites(copyLocale)
+        case .provider(let key):
+            guard let account = state.account(for: tab) else { return key }
+            return state.namesAccount(account) ? account.fullLabel : account.name
         }
     }
 
@@ -134,9 +138,12 @@ struct ComposerModelStageView: View {
 
     private var heroCard: some View {
         VStack(spacing: 0) {
+            if let account = state.headerAccount {
+                ComposerAccountMenu(account: account, siblings: state.siblings(of: account)) { state.switchAccount(to: $0) }
+            }
             searchLine
             if rows.isEmpty {
-                Text(state.emptyStateText)
+                Text(state.emptyStateText(locale: copyLocale))
                     .font(.system(size: 14))
                     .foregroundStyle(palette.foregroundMuted.color)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -175,7 +182,7 @@ struct ComposerModelStageView: View {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(palette.iconMuted.color)
-            TextField(state.searchPlaceholder, text: $state.searchQuery)
+            TextField(state.searchPlaceholder(locale: copyLocale), text: $state.searchQuery)
                 .font(.system(size: 16))
                 .foregroundStyle(palette.foreground.color)
                 .autocorrectionDisabled()
@@ -194,7 +201,7 @@ struct ComposerModelStageView: View {
                         .goatMinTouchTarget()
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Clear model search")
+                .accessibilityLabel(ComposerPickerL10n.clearSearch(copyLocale))
             }
             modelFilterMenu
         }
@@ -209,11 +216,11 @@ struct ComposerModelStageView: View {
     /// "Manage hidden models" toggles.
     private var modelFilterMenu: some View {
         Menu {
-            Section(Self.filterMenuTitle) {
+            Section(ComposerPickerL10n.modelFilters(copyLocale)) {
                 if state.hasLegacyModels {
-                    Toggle(Self.showLegacyTitle, isOn: $state.showLegacy)
+                    Toggle(ComposerPickerL10n.showLegacy(copyLocale), isOn: $state.showLegacy)
                 }
-                Toggle(Self.manageHiddenTitle, isOn: $state.manageHidden)
+                Toggle(ComposerPickerL10n.manageHidden(copyLocale), isOn: $state.manageHidden)
             }
         } label: {
             Image(
@@ -226,7 +233,7 @@ struct ComposerModelStageView: View {
             .goatMinTouchTarget()
         }
         .menuOrder(.fixed)
-        .accessibilityLabel("Filter models")
+        .accessibilityLabel(ComposerPickerL10n.filterModels(copyLocale))
         .accessibilityAddTraits(state.hasActiveModelFilter ? .isSelected : [])
     }
 
@@ -235,13 +242,17 @@ struct ComposerModelStageView: View {
         let favorite = isFavorite(model)
         let hidden = state.isHidden(model)
         let inert = state.isInert(model)
+        let account = state.rowAccount(for: model)
         return HStack(spacing: 0) {
             Button {
                 state.selectModel(id: model.id, providerInstanceID: model.providerInstanceID)
             } label: {
                 HStack(spacing: 8) {
                     if state.activeTab == .favorites {
-                        ComposerProviderMark(providerLabel: model.providerLabel, size: 15)
+                        ComposerProviderMark(
+                            account: ComposerProviderAccount(model: model), size: 15,
+                            surface: selected ? palette.rowSelected.color : palette.card.color
+                        )
                     }
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 8) {
@@ -250,23 +261,24 @@ struct ComposerModelStageView: View {
                                 .foregroundStyle(inert ? palette.foregroundMuted.color : palette.foreground.color)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
+                            if let account { ComposerAccountPill(account: account, onSelectedRow: selected) }
                             if state.isDefaultModel(model) {
-                                Text("Default")
+                                Text(ComposerPickerL10n.defaultTag(copyLocale))
                                     .font(.system(size: 12))
                                     .foregroundStyle(selected ? palette.foregroundMuted.color : palette.iconMuted.color)
                             }
                             if model.isLegacy {
-                                Text("Legacy")
+                                Text(ComposerPickerL10n.legacyTag(copyLocale))
                                     .font(.system(size: 12))
                                     .foregroundStyle(palette.iconMuted.color)
                             }
                             if hidden {
-                                Text("Hidden")
+                                Text(ComposerPickerL10n.hiddenTag(copyLocale))
                                     .font(.system(size: 12))
                                     .foregroundStyle(palette.iconMuted.color)
                             }
                             if model.isUnavailable {
-                                Text("Unavailable")
+                                Text(ComposerPickerL10n.unavailableTag(copyLocale))
                                     .font(.system(size: 12))
                                     .foregroundStyle(palette.foregroundMuted.color)
                             }
@@ -290,11 +302,11 @@ struct ComposerModelStageView: View {
                 [
                     model.displayName,
                     model.subtitle,
-                    model.providerLabel,
-                    state.isDefaultModel(model) ? "Default" : nil,
-                    model.isLegacy ? "Legacy" : nil,
-                    hidden ? "Hidden" : nil,
-                    model.isUnavailable ? "Unavailable" : nil,
+                    account?.fullLabel ?? model.providerLabel,
+                    state.isDefaultModel(model) ? ComposerPickerL10n.defaultTag(copyLocale) : nil,
+                    model.isLegacy ? ComposerPickerL10n.legacyTag(copyLocale) : nil,
+                    hidden ? ComposerPickerL10n.hiddenTag(copyLocale) : nil,
+                    model.isUnavailable ? ComposerPickerL10n.unavailableTag(copyLocale) : nil,
                 ]
                 .compactMap { $0 }
                 .joined(separator: ", ")
@@ -310,7 +322,7 @@ struct ComposerModelStageView: View {
                         .goatMinTouchTarget()
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("\(hidden ? "Show" : "Hide") model: \(model.providerLabel), \(model.displayName)")
+                .accessibilityLabel(ComposerPickerL10n.toggleHidden("\(model.providerLabel), \(model.displayName)", isHidden: hidden, copyLocale))
             }
             Button {
                 if stars?.toggle(model, isStarred: favorite) == nil { state.toggleFavorite(modelID: model.id) }
@@ -321,7 +333,7 @@ struct ComposerModelStageView: View {
                     .goatMinTouchTarget()
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(favorite ? "Remove from" : "Add to") favorites: \(model.providerLabel), \(model.displayName)")
+            .accessibilityLabel(ComposerPickerL10n.toggleFavorite("\(model.providerLabel), \(model.displayName)", isFavorite: favorite, copyLocale))
         }
         .padding(.leading, 12)
         .background(

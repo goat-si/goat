@@ -30,13 +30,14 @@ import si.goat.mobile.designsystem.theme.LocalGoatTextAppearance
 import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.richcontent.livehtml.GENUI_MESSAGE_BUDGET
 import si.goat.mobile.features.richcontent.livehtml.GenUiBudget
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
+import si.goat.mobile.features.richcontent.marks.paragraphParts
 import si.goat.mobile.features.richcontent.math.NativeMathBlock
 import si.goat.mobile.features.richcontent.media.MarkdownImageRef
 import si.goat.mobile.features.richcontent.media.MarkdownParagraphSegment
 import si.goat.mobile.features.richcontent.media.RichMarkdownImage
 import si.goat.mobile.features.richcontent.media.ThreadInlineMarkdownVideoCard
 import si.goat.mobile.features.richcontent.media.isMarkdownVideoSource
-import si.goat.mobile.features.richcontent.media.splitMarkdownParagraphMedia
 import si.goat.mobile.navigation.open
 
 /**
@@ -71,16 +72,17 @@ fun RichMarkdownDocument(
     }
     val document = if (streaming) {
         var flushed by remember(streamingParser) { mutableStateOf<Pair<String, ParsedRichDocument>?>(null) }
-        val immediateDoc = remember(markdown, streamingParser) {
-            streamingParser.updateThrottled(markdown)
+        val written = remember(markdown) { InlineMarkScanner.live(markdown) }
+        val immediateDoc = remember(written, streamingParser) {
+            streamingParser.updateThrottled(written)
         }
-        LaunchedEffect(markdown, streamingParser) {
+        LaunchedEffect(written, streamingParser) {
             if (streamingParser.hasPendingProjection) {
                 delay(StreamingRichMarkdownParser.STREAMING_REPROJECT_THROTTLE_MS)
-                flushed = markdown to streamingParser.flushPending()
+                flushed = written to streamingParser.flushPending()
             }
         }
-        flushed?.takeIf { it.first == markdown }?.second ?: immediateDoc
+        flushed?.takeIf { it.first == written }?.second ?: immediateDoc
     } else {
         remember(markdown, genUiBudget) { RichMarkdownBlockCache.getOrParse(markdown, genUiBudget) }
     }
@@ -204,16 +206,15 @@ private fun markdownHeadingSize(level: Int, bodySp: Float, appearance: GoatTextA
 @Composable
 private fun ParagraphView(block: RichBlock.Paragraph, style: TextStyle, gallery: List<MarkdownImageRef>) {
     val scope = LocalRichContentScope.current
-    val segments = remember(block.text) { splitMarkdownParagraphMedia(block.text) }
-    if (segments.size == 1 && segments[0] is MarkdownParagraphSegment.Text) {
+    val parts = remember(block.text, block.inline) { paragraphParts(block.text, block.inline) }
+    if (parts.size == 1 && parts[0].segment is MarkdownParagraphSegment.Text) {
         MarkdownText(block.text, style, inline = block.inline)
         return
     }
-    val inlineTexts = remember(block.inline, segments) { block.inline?.let { splitInlineAtMedia(it, segments) } }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        segments.forEachIndexed { index, segment ->
+        parts.forEach { (segment, inline) ->
             when (segment) {
-                is MarkdownParagraphSegment.Text -> MarkdownText(segment.text, style, inline = inlineTexts?.get(index))
+                is MarkdownParagraphSegment.Text -> MarkdownText(segment.text, style, inline = inline)
                 is MarkdownParagraphSegment.Image -> RichMarkdownImage(segment.ref, gallery = gallery)
                 is MarkdownParagraphSegment.Video -> ThreadInlineMarkdownVideoCard(
                     source = segment.source,

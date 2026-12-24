@@ -12,8 +12,6 @@ import {
   INPUT_STYLE,
   PRIMARY_BUTTON,
   SECONDARY_BUTTON,
-  SEGMENT_TRACK,
-  segmentButtonStyle,
   SELECT_STYLE,
 } from "../projects/styles.tsx";
 import type { RoutinesCopy } from "./copy.ts";
@@ -475,7 +473,7 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
 
         <div style={FIELD_STYLE}>
           <span style={text(12, INK, 500)}>{copy.scheduleTypeFieldLabel}</span>
-          <div role="radiogroup" aria-label={copy.scheduleTypeFieldLabel} style={SEGMENT_TRACK}>
+          <div role="radiogroup" aria-label={copy.scheduleTypeFieldLabel} className="goat2-segmented">
             {SCHEDULE_TYPES.map((item, idx) => {
               const active = scheduleType === item;
               return (
@@ -503,7 +501,7 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
                   onClick={() => {
                     chooseScheduleType(item);
                   }}
-                  style={segmentButtonStyle(active)}
+                  className="goat2-segment"
                 >
                   {copy.scheduleTypes[item]}
                 </button>

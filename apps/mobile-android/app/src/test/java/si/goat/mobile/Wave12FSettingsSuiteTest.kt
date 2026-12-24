@@ -254,6 +254,8 @@ class Wave12FSettingsSuiteTest {
         assertTrue(SettingsSearch.filter(hub, "cron").isEmpty())
         assertTrue(SettingsSearch.filter(hub, "zzznonexistentquery999").isEmpty())
         assertEquals("No results", SettingsSearch.EMPTY_TITLE)
+        val terms = SettingsSearch.SETTINGS_SEARCH_TERMS
+        assertEquals("GitHub is under Source control", listOf("SettingsEnvironmentSourceControl"), terms.filterValues { "github" in it }.keys.toList())
         assertEquals("No settings match \u201Cfoo\u201D.", SettingsSearch.emptyDetail("  foo "))
 
         val v1 = env("v1", "Legacy", SettingsEnvironmentKind.V1, connected = true)

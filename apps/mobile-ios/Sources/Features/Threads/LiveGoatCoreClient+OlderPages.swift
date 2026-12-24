@@ -78,7 +78,7 @@ extension LiveGoatCoreClient {
 
     /// The store dropped the lines on screen, to free memory or for other threads. Reads them again, because an older page beside
     /// the newest one would show a hole. True when it read anything.
-    private func restoreWindow(_ target: ReadPageTarget, socketID: String, downTo seq: UInt64) async throws -> Bool {
+    func restoreWindow(_ target: ReadPageTarget, socketID: String, downTo seq: UInt64) async throws -> Bool {
         let scoped = target.cacheScopedID
         var didRead = false
         if historyPages.readingPosition(scopedThreadID: scoped) == nil {
@@ -98,7 +98,7 @@ extension LiveGoatCoreClient {
 
     /// Reads one older page and merges it into what the thread holds.
     @discardableResult
-    private func readPage(
+    func readPage(
         _ target: ReadPageTarget, socketID: String, before: UInt64, limit: Int
     ) async throws -> (page: ThreadParsedPage, loadedLineCount: Int) {
         let scoped = target.cacheScopedID

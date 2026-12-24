@@ -209,6 +209,30 @@ impl AgentLoads {
     }
 }
 
+/// Whether this process was started by `ancestor` or anything below it, as an agent's tool shell or a terminal is
+/// by the host (`goat2 host restart`, #7237). None when the system does not say.
+pub fn this_process_descends_from(ancestor: u32) -> Option<bool> {
+    let me = std::process::id();
+    let rows = read_processes().filter(|rows| rows.iter().any(|row| row.pid == me))?;
+    Some(descends(&rows, me, ancestor))
+}
+
+/// A parent that started after its child is another process with a reused pid.
+fn descends(rows: &[ProcessUsage], pid: u32, ancestor: u32) -> bool {
+    let by_pid: HashMap<u32, &ProcessUsage> = rows.iter().map(|row| (row.pid, row)).collect();
+    let mut row = by_pid.get(&pid);
+    for _ in 0..rows.len() {
+        let Some(child) = row else { return false };
+        row = by_pid
+            .get(&child.parent)
+            .filter(|parent| parent.pid != child.pid && parent.started <= child.started);
+        if row.is_some_and(|parent| parent.pid == ancestor) {
+            return true;
+        }
+    }
+    false
+}
+
 /// This machine's processes, or None when the system does not say.
 #[cfg(target_os = "linux")]
 fn read_processes() -> Option<Vec<ProcessUsage>> {

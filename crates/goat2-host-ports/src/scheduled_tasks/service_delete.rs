@@ -29,13 +29,7 @@ impl ScheduledTaskService {
             let Some(existing) = store.get_task(id)? else {
                 return Ok(false);
             };
-            if let Some(caller_pid) = caller_project_id
-                && existing.project_id != caller_pid
-            {
-                return Err(ScheduleError::PermissionDenied(format!(
-                    "scheduled task '{id}' belongs to a different project"
-                )));
-            }
+            existing.check_caller(caller_project_id)?;
             check(&existing)?;
             let was_webhook = existing.schedule.is_webhook();
             (store.delete_task(id)?, was_webhook)

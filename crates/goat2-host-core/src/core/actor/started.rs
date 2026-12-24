@@ -376,10 +376,11 @@ impl Actor {
         reply: Reply<goat2_contracts::GoalControlResult>,
     ) -> BoxFuture<'_, ()> {
         Box::pin(async move {
-            let Some((session, driver, pgen)) = self
-                .session
-                .as_ref()
-                .map(|s| (s.session.clone(), s.driver.clone(), s.pgen))
+            // Archived while its engine started: a goal goes on only in an open thread (#7240).
+            let archived = action == goat2_contracts::GoalControlAction::Resume && self.archived();
+            let session = self.session.as_ref().filter(|_| !archived);
+            let Some((session, driver, pgen)) =
+                session.map(|s| (s.session.clone(), s.driver.clone(), s.pgen))
             else {
                 let had_permit = permit.is_some();
                 drop(permit);
@@ -387,10 +388,13 @@ impl Actor {
                     self.phase = Phase::Idle;
                     self.workspace_hold = None;
                 }
-                let _ = reply.send(Err(Refusal::new(
-                    Reason::NotAvailable,
-                    "no provider session is running for this thread",
-                )));
+                let _ = reply.send(Err(match archived {
+                    true => Refusal::new(Reason::NotAllowed, "the thread is archived"),
+                    false => Refusal::new(
+                        Reason::NotAvailable,
+                        "no provider session is running for this thread",
+                    ),
+                }));
                 if had_permit {
                     self.maybe_start();
                 }

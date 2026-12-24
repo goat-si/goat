@@ -139,7 +139,7 @@
   z-index: 40;
   box-sizing: border-box;
   border: 1px solid var(--fg-secondary);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   background-color: color-mix(in srgb, var(--fg-primary) 8%, transparent);
   pointer-events: none;
 }
@@ -160,7 +160,7 @@
   z-index: 40;
   box-sizing: border-box;
   border: 2px solid var(--fg-primary);
-  border-radius: 14px;
+  border-radius: var(--radius-composer);
   pointer-events: none;
 }
 
@@ -175,7 +175,7 @@
   max-width: calc(100% - 32px);
   padding: 6px 6px 6px 12px;
   border: 1px solid var(--border-bevel-inner);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   background-color: var(--surface-popover);
   color: var(--fg-secondary);
   font-size: 13px;
@@ -192,7 +192,7 @@
   height: 26px;
   padding: 0 8px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   background-color: transparent;
   color: var(--fg-muted);
   font: inherit;
@@ -242,7 +242,7 @@
   min-height: 30px;
   padding: 0 4px 0 8px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   background-color: transparent;
   color: var(--fg-secondary);
   font: inherit;
@@ -283,7 +283,7 @@
   height: 26px;
   padding: 0 8px;
   border: 1px solid var(--border-bevel-inner);
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   background-color: var(--surface-bevel-inner);
   color: var(--fg-primary);
   font: inherit;
@@ -368,8 +368,7 @@
 }
 
 .goat-mux-terminals .goat-mux-row[aria-current="true"] {
-  background-color: var(--surface-row-active);
-  box-shadow: inset 0 0 0 1px var(--border-bevel-inner);
+  background-color: var(--surface-row-selected);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -415,7 +414,7 @@
   width: 32px;
   height: 32px;
   border: 1px solid var(--border-bevel-inner);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   background-color: var(--surface-bevel-inner);
   box-shadow: inset 0 1px 0 var(--bevel-highlight), 0 1px 2px var(--bevel-contact-shadow);
   /* Same weight as + New chat beside it: a 14px glyph in secondary ink (the 16px primary-ink glyph read bold). */
@@ -506,7 +505,7 @@
   height: 20px;
   padding: 0 6px;
   border: 1px solid var(--border-strong);
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   background-color: var(--surface-well);
   color: var(--fg-primary);
   font: inherit;

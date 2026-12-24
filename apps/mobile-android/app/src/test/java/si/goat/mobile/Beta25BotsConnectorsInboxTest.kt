@@ -887,13 +887,14 @@ class Beta25BotsConnectorsInboxTest {
     }
 
     @Test
-    fun d3new14_gitHubIsConnectedWhenTheComputerSaysSo() = runTest {
+    fun d3new14_gitHubIsNoConnectorEvenWhenAnOlderComputerListsIt() = runTest {
         val live = attachLive()
         live.showConnector()
         val ui = renderPage(live, SettingsRoute.CONNECTORS)
         ui.await("the connector") { ui.has("INSTALLED CONNECTORS (1)") }
-        ui.scrollTo("Open Source Control")
-        assertEquals("GitHub is connected, the other built-ins are not", 3, ui.texts().count { it == "Not connected" })
+        ui.scrollTo("Telegram")
+        assertEquals("Slack, Discord and Telegram", 3, ui.texts().count { it == "Not connected" })
+        assertFalse("${ui.texts()}", ui.has("GitHub") || ui.has("Open Source Control"))
     }
 
     @Test

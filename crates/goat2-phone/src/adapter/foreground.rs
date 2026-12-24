@@ -542,6 +542,7 @@ impl Goat2PhoneAdapter {
             std::time::Duration::from_millis(150);
         let observe_started = Instant::now();
         let mut transition_attempt = 0usize;
+        let mut reread_unattested = true;
         let (fresh_obs, probe_peer) = loop {
             if self.privacy_curtain.is_active(device_id) {
                 return Err(refused(
@@ -550,6 +551,17 @@ impl Goat2PhoneAdapter {
                 ));
             }
             match self.sidecar.observe_background_with_identity(target).await {
+                // One read of a page that keeps changing can come back unattested (#7028). The Home
+                // escape judges that first frame itself.
+                Ok((r, _))
+                    if reread_unattested
+                        && !allow_unlocked_home_escape
+                        && crate::input_budget::has_input_budget()
+                        && self.is_plain_unattested_frame(device_id, &r).await =>
+                {
+                    reread_unattested = false;
+                    tokio::time::sleep(MUTATION_FG_TRANSITION_RETRY_DELAY).await;
+                }
                 Ok((r, peer)) if r.verdict == CommandVerdict::Confirmed => break (r, peer),
                 Ok((mut r, _)) => {
                     crate::refusal::normalize_policy_denied_receipt(&mut r);
