@@ -281,8 +281,9 @@ for (const theme of ["light", "dark"] as const) {
     await expect(hub.locator("[data-connector-oauth-login=\"gmail\"]")).toBeVisible();
     await expect(hub.locator("[data-connector-approval-card=\"draft_to_send\"]")).toBeVisible();
     await expect(hub.locator("[data-draft-send-bcc]")).toContainText("audit@example.com");
-    await expect(hub.locator("[data-connector-channel=\"github\"]")).toBeVisible();
-    await expect(hub.locator("[data-connector-channel-open=\"github\"]")).toContainText("Open Source Control");
+    // The mocked host is an older one that still sends GitHub. It is signed in to under Source Control.
+    await expect(hub.locator("[data-connector-channel=\"slack\"]")).toBeVisible();
+    await expect(hub.locator("[data-connector-channel=\"github\"]")).toHaveCount(0);
     await expect(hub.locator("[data-connectors-standing-grants]")).toContainText("#ops-alerts");
 
     // Verify brand SVG chips render with strict bounded dimensions and zero multi-line badge overflow.

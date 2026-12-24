@@ -27,10 +27,9 @@ enum ConnectAppsFixtures {
         )
     }
 
-    /// The 17 entries of the host catalog (crates/goat2-host-connectors/src/catalog.rs) with the agreed reasons, and
+    /// The 16 entries of the host catalog (crates/goat2-host-connectors/src/catalog.rs) with the agreed reasons, and
     /// without topics or picks.
     static let entries: [SettingsConnectorCatalogEntry] = [
-        entry("github", "GitHub", auth: "first_party_channel", oauth: false, channel: "github"),
         entry("notion", "Notion"), entry("linear", "Linear"), entry("figma", "Figma", unavailable: "needs_provider_approval"), entry("sentry", "Sentry"),
         entry("supabase", "Supabase"), entry("cloudflare", "Cloudflare"),
         entry("gmail", "Gmail", auth: "oauth_byo_client_id"), entry("google-calendar", "Google Calendar", auth: "oauth_byo_client_id"),
@@ -53,8 +52,28 @@ enum ConnectAppsFixtures {
     }
 
     static func builtIns(connected: Set<String> = []) -> [SettingsConnectorBuiltIn] {
-        ["github": "GitHub", "slack": "Slack", "discord": "Discord", "telegram": "Telegram"].sorted { $0.key < $1.key }
+        ["slack": "Slack", "discord": "Discord", "telegram": "Telegram"].sorted { $0.key < $1.key }
             .map { SettingsConnectorBuiltIn(platform: $0.key, displayName: $0.value, connected: connected.contains($0.key)) }
+    }
+
+    /// The answer of a computer that still lists GitHub as an app to connect, read the way the app reads it.
+    static func olderComputer(_ connectors: [SettingsBotConnector] = []) -> SettingsBotConnectorsSnapshot {
+        let github = entry("github", "GitHub", auth: "first_party_channel", oauth: false, channel: "github")
+        let catalog = ([github] + entries).map { entry -> [String: Any] in
+            var raw: [String: Any] = [
+                "id": entry.id, "displayName": entry.displayName, "authMode": entry.authMode, "availability": "ready",
+                "oauthSupported": entry.oauthSupported, "macosOnly": entry.macOSOnly,
+            ]
+            raw["channelPlatform"] = entry.channelPlatform
+            raw["unavailableReason"] = entry.unavailableReason
+            return raw
+        }
+        let channels: [[String: Any]] = [("github", "GitHub", true), ("slack", "Slack", true), ("discord", "Discord", false), ("telegram", "Telegram", false)]
+            .map { ["platform": $0.0, "displayName": $0.1, "connected": $0.2] }
+        return .detailed(
+            connectors: connectors, bots: [], grants: [], approvals: [], builtIns: LiveGoatCoreClient.parseConnectorBuiltIns(channels),
+            catalog: LiveGoatCoreClient.parseConnectorCatalog(["machineId": "m", "catalog": catalog])
+        )
     }
 
     static func installApproval(_ connectorID: String) -> SettingsConnectorApproval {

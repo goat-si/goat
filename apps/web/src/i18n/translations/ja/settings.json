@@ -165,8 +165,6 @@
   "settings.connectors.openCatalog": "カタログを見る",
   "settings.connectors.openChannelSettings": "{name} チャネルを設定",
   "settings.connectors.openChannels": "チャンネルを開く",
-  "settings.connectors.openSourceControl": "ソース管理を開く",
-  "settings.connectors.openSourceControlSettings": "{name} のソース管理設定を開く",
   "settings.connectors.pendingApprovalsTitle": "オーナー承認待ち",
   "settings.connectors.placement.localHost": "ローカルホスト",
   "settings.connectors.placement.machineBound": "マシン: {machine}",

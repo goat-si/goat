@@ -211,7 +211,7 @@ final class M3IntiOSBotSettingsTests: XCTestCase {
         bridge.penHttpRequestHandler = { req in
             switch (req.method, req.path) {
             case ("GET", "/api/connectors/snapshot"):
-                return PenHttpUploadResponse(status: 200, contentType: "application/json", body: #"{"machineId":"env-mbp","isLocal":true,"connectors":[{"id":"gmail","displayName":"Gmail","enabled":true,"onboardingState":"needs_auth","health":"needs_auth","surfaceHash":"h1","spec":{"tierKind":"oauth","oauth_supported":true}}],"channels":[{"platform":"github","displayName":"GitHub","connected":true,"settingsPath":"/settings/source-control"}],"standingGrants":[{"grantId":"g1","accountId":"a1","connectorId":"gmail","action":"send","recipientOrTarget":"team@example.com"}],"pendingApprovals":[{"kind":"install_preview","approvalId":"ap1","approvalHash":"ah1","connectorId":"linear","displayName":"Linear","serverUrl":"https://mcp.linear.app","allowedDomains":["linear.app"],"scopes":["read"],"readTools":["list_issues"],"writeTools":[],"externalSendTools":[],"origin":{"threadId":"t1","botName":"GOAT","role":"main","depth":0}}]}"#)
+                return PenHttpUploadResponse(status: 200, contentType: "application/json", body: #"{"machineId":"env-mbp","isLocal":true,"connectors":[{"id":"gmail","displayName":"Gmail","enabled":true,"onboardingState":"needs_auth","health":"needs_auth","surfaceHash":"h1","spec":{"tierKind":"oauth","oauth_supported":true}}],"channels":[{"platform":"github","displayName":"GitHub","connected":true,"settingsPath":"/settings/source-control"},{"platform":"slack","displayName":"Slack","connected":true,"settingsPath":"/settings/bots-channels?channel=slack"}],"standingGrants":[{"grantId":"g1","accountId":"a1","connectorId":"gmail","action":"send","recipientOrTarget":"team@example.com"}],"pendingApprovals":[{"kind":"install_preview","approvalId":"ap1","approvalHash":"ah1","connectorId":"linear","displayName":"Linear","serverUrl":"https://mcp.linear.app","allowedDomains":["linear.app"],"scopes":["read"],"readTools":["list_issues"],"writeTools":[],"externalSendTools":[],"origin":{"threadId":"t1","botName":"GOAT","role":"main","depth":0}}]}"#)
             case ("GET", "/api/connectors/bots"):
                 return PenHttpUploadResponse(status: 200, contentType: "application/json", body: #"{"bots":[{"botId":"goat","name":"GOAT Bot","role":"main","connectors":{"defaultAccess":"read_only","policyVersion":1,"connectors":{"gmail":{"access":"read_write"}}}}]}"#)
             case ("POST", "/api/connectors/oauth/login"):
@@ -230,7 +230,7 @@ final class M3IntiOSBotSettingsTests: XCTestCase {
         XCTAssertEqual(bots.first?.connectorAccess["gmail"], .readWrite)
         XCTAssertEqual(grants.first?.id, "g1")
         XCTAssertEqual(approvals.first?.id, "ap1")
-        XCTAssertEqual(builtIns.first?.platform, "github")
+        XCTAssertEqual(builtIns.map(\.platform), ["slack"], "GitHub is under Source Control")
 
         try await client.setBotSettingsConnectorEnabled(id: "gmail", enabled: false)
         let authURL = try await client.performSettingsConnectorAction(.startOAuth(server: "gmail", mobileScheme: "goat2-dev"))

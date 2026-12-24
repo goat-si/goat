@@ -88,7 +88,7 @@ struct SettingsConnectorDetails: View {
                 }
             }
 
-            // Built-in integrations: 4 separate 2-row cards (SettingsConnectors--default.png)
+            // Built-in integrations: a 2-row card per channel (SettingsConnectors--default.png)
             if !builtIns.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     sectionHeader(SettingsConnectorText.builtInSection.string(effectiveLocale))
@@ -201,13 +201,11 @@ struct SettingsConnectorDetails: View {
                     tone: item.connected ? .success : .neutral
                 )
                 Spacer(minLength: 8)
-                if model.canOpenBuiltIn(platform: item.platform) {
+                if model.canOpenChannels {
                     Button {
-                        model.openBuiltIn(platform: item.platform)
+                        model.openChannels()
                     } label: {
-                        SettingsOutlinedPillLabel(
-                            title: (item.platform == "github" ? ConnectAppsText.openSourceControl : .openChannels).string(effectiveLocale)
-                        )
+                        SettingsOutlinedPillLabel(title: ConnectAppsText.openChannels.string(effectiveLocale))
                     }
                 }
             }

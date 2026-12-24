@@ -381,7 +381,7 @@ internal object Wire {
     fun channel(platform: String, connected: Boolean): JSONObject =
         JSONObject().put("platform", platform).put("displayName", platform).put("connected", connected).put("settingsPath", "/settings/channels")
 
-    /** The computer's catalog (goat2-host-connectors catalog.rs): Figma waits for its provider, Apple Apps is not released, the rest has no newer field. */
+    /** The catalog of a computer that still lists GitHub (goat2-host-connectors catalog.rs without it): Figma waits for its provider, Apple Apps is not released, the rest has no newer field. */
     fun starterCatalog(): JSONArray = JSONArray(
         listOf(
             channelApp("github", "GitHub"), catalogApp("notion", "Notion"), catalogApp("linear", "Linear"), catalogApp("figma", "Figma") { put("unavailableReason", "needs_provider_approval") },

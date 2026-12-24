@@ -1,5 +1,5 @@
 // Starter Connector Catalog dialog for Web & Desktop Connectors Hub.
-// Built-in 1st-party integrations (GitHub, Slack, Discord, Telegram) redirect directly to their
+// Built-in channels (Slack, Discord, Telegram) redirect directly to their
 // native Settings pages instead of duplicating external MCP/OAuth setup forms.
 import type { ConnectorAuthMode, StarterCatalogEntry } from "@goat2/contracts-rs";
 import { useState, type ReactNode } from "react";
@@ -184,17 +184,11 @@ export function StarterCatalogDialog({
                               if (onOpenChannel) {
                                 onOpenChannel(platform);
                               } else if (typeof window !== "undefined") {
-                                window.location.assign(
-                                  platform === "github"
-                                    ? "/settings/source-control"
-                                    : `/settings/bots-channels?channel=${platform}`,
-                                );
+                                window.location.assign(`/settings/bots-channels?channel=${platform}`);
                               }
                             }}
                           >
-                            {entry.id === "github"
-                              ? t("settings.connectors.openSourceControl")
-                              : t("settings.connectors.openChannels")}
+                            {t("settings.connectors.openChannels")}
                           </Button>
                         ) : isPhase2 ? (
                           <Badge
