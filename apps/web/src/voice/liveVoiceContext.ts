@@ -32,8 +32,9 @@ export function redactVoiceContextText(input: string): string {
   return out;
 }
 
+/** One line for the voice model, without mark syntax. */
 export function truncateText(input: string, maxChars: number): string {
-  const clean = redactVoiceContextText(input).replace(/\s+/g, " ").trim();
+  const clean = redactVoiceContextText(stripInlineMarks(input)).replace(/\s+/g, " ").trim();
   if (clean.length <= maxChars) return clean;
   return `${clean.slice(0, Math.max(0, maxChars - 1))}…`;
 }
@@ -77,7 +78,7 @@ function formatSiblingSummary(cards: readonly ThreadCard[], activeThreadId: stri
     const branch = card.workspace?.branch ? ` (${truncateText(card.workspace.branch, 64)})` : "";
     const needs = card.needsYou ? ` needs:${truncateText(card.needsYou.kind, 32)}` : "";
     const excerpt = card.latestAnswerExcerpt
-      ? ` — ${truncateText(stripInlineMarks(card.latestAnswerExcerpt), MAX_EXCERPT_CHARS)}`
+      ? ` — ${truncateText(card.latestAnswerExcerpt, MAX_EXCERPT_CHARS)}`
       : "";
     lines.push(
       `- ${marker} id=${truncateText(keyOf(card), 160)} kind=${card.kind} status=${card.status}${needs}${machine}${branch} title="${truncateText(card.title || card.id, 64)}"${excerpt}`.trim(),
@@ -100,7 +101,7 @@ function extractRecentTurns(
     if (line.item.type === "user_message" && line.item.text.trim()) {
       turns.push({ role: "user", text: truncateText(line.item.text, MAX_TURN_CHARS) });
     } else if (line.item.type === "assistant_message" && line.item.text.trim()) {
-      turns.push({ role: "assistant", text: truncateText(stripInlineMarks(line.item.text), MAX_TURN_CHARS) });
+      turns.push({ role: "assistant", text: truncateText(line.item.text, MAX_TURN_CHARS) });
     }
   }
   return turns.slice(-MAX_HISTORY_TURNS);
@@ -374,7 +375,7 @@ export function evaluateLiveVoiceToolCall(
     const recent = extractRecentTurns(source.client, targetId);
     const body = [
       `Thread: id=${truncateText(keyOf(card), 160)} title="${truncateText(card.title || card.id, 80)}" status=${card.status}`,
-      card.latestAnswerExcerpt ? `Latest excerpt: ${truncateText(stripInlineMarks(card.latestAnswerExcerpt), 240)}` : null,
+      card.latestAnswerExcerpt ? `Latest excerpt: ${truncateText(card.latestAnswerExcerpt, 240)}` : null,
       recent.length > 0 ? `Recent turns:\n${recent.map((t) => `${t.role}: ${t.text}`).join("\n")}` : "Recent turns: (not loaded in view)",
     ]
       .filter(Boolean)
