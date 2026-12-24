@@ -378,7 +378,14 @@ async fn move_thread(host: &Host, thread: &ThreadId, goal: &Goal) -> Outcome {
         return Outcome::done();
     };
     let Some(now) = Now::of(host, thread) else {
-        return Outcome::done();
+        // Nothing is read of a thread whose log could not be written. It comes back by itself and moves then.
+        let unread = host.store().card(thread).is_none()
+            && !(host.store().cards_where(&mut |c| &c.id == thread)).is_empty();
+        return if unread {
+            Outcome::wait()
+        } else {
+            Outcome::done()
+        };
     };
     if *follows_default {
         let settings = host.settings_store().get();

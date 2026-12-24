@@ -41,6 +41,7 @@ async fn settle() {
 
 struct T {
     host: Host,
+    store: Arc<LaneAStore>,
     fake: FakeEngine,
     dir: tempfile::TempDir,
 }
@@ -55,31 +56,50 @@ fn account(id: &str, kind: &str) -> goat2_contracts::ProviderProbeResult {
     .unwrap()
 }
 
-fn open(dir: &std::path::Path, generation: u64, fake: &FakeEngine) -> (Host, Vec<ThreadId>) {
+fn open(
+    dir: &std::path::Path,
+    generation: u64,
+    fake: &FakeEngine,
+) -> (Host, Arc<LaneAStore>, Vec<ThreadId>) {
     let opts = HostOptions {
         memory_sample: Duration::from_secs(3600),
         ..HostOptions::new(dir.into(), generation, "ui-token".into(), "/tmp".into())
     };
     let (store, report) = LaneAStore::open(dir).unwrap();
     let stall = StallRecorder::open(dir).unwrap();
-    let host = Host::open(opts, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
+    let store = Arc::new(store);
+    let host = Host::open(opts, store.clone(), Arc::new(fake.clone()), stall).unwrap();
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
     let settled = report
         .settled
         .iter()
         .map(|s| ThreadId::new(s.thread_id.clone()))
         .collect();
-    (host, settled)
+    (host, store, settled)
 }
 
 async fn start(host: &Host, settled: &[ThreadId]) {
+    start_with(
+        host,
+        settled,
+        goat2_host_control_runtime::control::account_moves::start,
+    )
+    .await;
+}
+
+async fn start_with(host: &Host, settled: &[ThreadId], moves: impl FnOnce(&Host)) {
     host.start(settled).await.unwrap();
-    goat2_host_control_runtime::control::account_moves::start(host);
+    moves(host);
     let _list = host.watch_providers();
 }
 
 /// A host with these accounts of codex, all signed in: the built-in one and the others by id and kind.
 async fn setup_with(others: &[(&str, &str)]) -> T {
+    let runner = goat2_host_control_runtime::control::account_moves::start;
+    setup_moved_by(others, runner).await
+}
+
+async fn setup_moved_by(others: &[(&str, &str)], moves: impl FnOnce(&Host)) -> T {
     let dir = tempfile::tempdir().unwrap();
     let fake = FakeEngine::new(FakeScript {
         auto_finish: false,
@@ -89,8 +109,8 @@ async fn setup_with(others: &[(&str, &str)]) -> T {
     for (id, kind) in others {
         fake.set_probe_for(id, Ok(account(id, kind)));
     }
-    let (host, settled) = open(dir.path(), 1, &fake);
-    start(&host, &settled).await;
+    let (host, store, settled) = open(dir.path(), 1, &fake);
+    start_with(&host, &settled, moves).await;
     for (id, _) in others {
         host.command(ClientFrame::SetProviderInstance {
             req_id: "r".into(),
@@ -107,7 +127,12 @@ async fn setup_with(others: &[(&str, &str)]) -> T {
         .await
         .unwrap();
     }
-    let t = T { host, fake, dir };
+    let t = T {
+        host,
+        store,
+        fake,
+        dir,
+    };
     t.checked(others.len() + 1).await;
     t
 }
@@ -387,11 +412,35 @@ impl T {
 
     async fn restart(self) -> T {
         self.host.shutdown().await;
-        let Self { host, fake, dir } = self;
-        drop(host);
-        let (host, settled) = open(dir.path(), 2, &fake);
+        let Self {
+            host,
+            store,
+            fake,
+            dir,
+        } = self;
+        drop((host, store));
+        let (host, store, settled) = open(dir.path(), 2, &fake);
         start(&host, &settled).await;
-        T { host, fake, dir }
+        T {
+            host,
+            store,
+            fake,
+            dir,
+        }
+    }
+
+    /// Every log write fails until this is off again.
+    fn fail_writes(&self, fail_log_syncs: bool) {
+        let faults = goat2_thread_store::Faults {
+            fail_log_syncs,
+            ..Default::default()
+        };
+        goat2_thread_store::testing::set_faults(self.store.raw_store(), faults);
+    }
+
+    fn fenced(&self, id: &ThreadId) -> bool {
+        let card = self.host.store().cards().into_iter().find(|c| &c.id == id);
+        self.host.with_fence(card.unwrap()).fenced.is_some()
     }
 }
 
@@ -730,7 +779,12 @@ async fn a_move_cut_off_after_the_switch_goes_on_at_the_next_start() {
     t.hit_limit(&id, None).await;
     t.stopped(&id).await;
     t.host.shutdown().await;
-    let T { host, fake, dir } = t;
+    let T {
+        host,
+        store,
+        fake,
+        dir,
+    } = t;
     let from = host.store().card(&id).unwrap().engine;
     host.store()
         .append(
@@ -750,10 +804,15 @@ async fn a_move_cut_off_after_the_switch_goes_on_at_the_next_start() {
             ))],
         )
         .unwrap();
-    drop(host);
-    let (host, settled) = open(dir.path(), 2, &fake);
+    drop((host, store));
+    let (host, store, settled) = open(dir.path(), 2, &fake);
     start(&host, &settled).await;
-    let t = T { host, fake, dir };
+    let t = T {
+        host,
+        store,
+        fake,
+        dir,
+    };
     t.runs_on(&id, "codex-2").await;
     assert!(t.last_prompt(&id).contains("work on mine"));
     assert!(!t.limited(&id));
@@ -1073,4 +1132,65 @@ async fn a_limit_behind_another_question_is_told_at_once() {
     );
     assert!(!t.host.providers_service().is_failing_over(&child));
     assert_eq!(t.account(&child), "codex");
+}
+
+/// The log fails after the turn was stopped and before the switch. The thread comes back by itself (#7241), and
+/// then it still moves.
+#[tokio::test]
+async fn a_move_cut_off_by_a_failed_write_goes_on_once_the_log_is_back() {
+    let t = setup().await;
+    let id = t.thread("mine", "codex").await;
+    let hold = t.fake.hold_interrupt_calls();
+    t.set_default("codex-2").await;
+    eventually("the move stops the turn", || {
+        t.fake.interrupt_calls_held() == 1
+    })
+    .await;
+    t.fail_writes(true);
+    drop(hold);
+    eventually("the thread is stopped by its log", || t.fenced(&id)).await;
+    t.fail_writes(false);
+    eventually("the log is written again", || !t.fenced(&id)).await;
+    t.runs_on(&id, "codex-2").await;
+    assert_eq!(t.switches(&id), ["codex-2"]);
+}
+
+/// A parent whose log comes back (#7241) asks what its quiet children did. One that is about to go on with another
+/// account has no result yet.
+#[tokio::test]
+async fn a_recovered_parent_hears_nothing_of_a_child_that_fails_over() {
+    // Nobody decides here, so the child stays between its limit and the next account.
+    let (moves, _undecided) = tokio::sync::mpsc::unbounded_channel();
+    let t = setup_moved_by(&[("codex-2", "chatgpt")], |host| {
+        host.providers_service().set_account_moves(moves)
+    })
+    .await;
+    let parent = t.thread("parent", "codex-2").await;
+    let child = t.child(&parent, "codex").await;
+    t.hit_limit(&child, None).await;
+    t.stopped(&child).await;
+    assert!(t.host.providers_service().is_failing_over(&child));
+
+    t.fail_writes(true);
+    let item =
+        goat2_host::engine::fake::assistant_item(&parent, &"lost".into(), "late", "not saved");
+    let lost = EngineEvent::ItemCompleted {
+        turn_id: t.fake.active_turn(&parent).unwrap(),
+        item: Box::new(item),
+        locator: None,
+    };
+    assert!(t.fake.emit(&parent, lost));
+    eventually("the parent is stopped by its log", || t.fenced(&parent)).await;
+    t.fail_writes(false);
+    eventually("the parent is back", || !t.fenced(&parent)).await;
+    settle().await;
+    assert_eq!(t.reported(&parent), 0, "the child has no result yet");
+
+    // No account takes over after all: now the parent hears of it, once.
+    t.host.providers_service().end_failover(&child);
+    t.host
+        .send_if_live(&child, goat2_host::core::actor::Msg::TellUntold);
+    eventually("the parent hears of its child", || t.reported(&parent) == 1).await;
+    settle().await;
+    assert_eq!(t.reported(&parent), 1);
 }

@@ -106,6 +106,10 @@ impl Actor {
         self.stop_for_reset(REASON, false).await?;
         if let Err(why) = self.write_switch(selection, None, None).await {
             tracing::warn!(thread = %self.id, why = %why.message, "the thread goes on with its old account");
+            // It moves once its log is written again.
+            if self.is_fenced() {
+                return Err(why);
+            }
         }
         if self.held {
             // A person holds the queue behind the turn that ran, so only its work goes on.

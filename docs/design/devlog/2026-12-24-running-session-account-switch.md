@@ -52,6 +52,10 @@ edits, thread runs). Status: built, reviewed and tested. The plan was audited (7
 14. **No capability flag for `move_threads`.** A client sends it after a host answered with `affectedThreads`, which only a
     host that knows the edit does, and an older host in between drops the field. The limit bar offers it for this machine's
     threads only. From another machine it needs `ControlThreads`.
+15. **A log that comes back** (#7241, merged on 2026-12-24). A failed log write used to stop a thread until the host
+    restarted, and now the thread recovers in the same process. Two rules follow. A move cut off by such a failure stays
+    wanted: the actor reports it as not done, and the runner waits for a thread it cannot read. A parent that comes back
+    asks what its quiet children did, and a child that is failing over has no result yet, so it is left out.
 
 ## Files
 
@@ -82,6 +86,8 @@ the two review rounds, and most of those were not run against the old code.
 10. A limit older than 24 hours stays stopped: no test yet, the rule is only read in `fail_over`.
 11. Web: the unset default, the question, the limit bar, a refused move.
 12. A saved `ask` or `keep` survives reading and an unrelated settings change.
+13. A move cut off by a failed log write is finished once the log is back.
+14. A recovered parent hears nothing of a child that is failing over, and hears its end once.
 
 ## Known limits
 
