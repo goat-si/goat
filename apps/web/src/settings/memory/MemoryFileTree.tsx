@@ -499,9 +499,9 @@ export function MemoryFileTree({
                   }}
                 >
                   {group.id === "people" && presentKinds.length > 0 ? (
-                    <div role="group" aria-label={webT("settings.memory.v3.people")} style={{ display: "flex", flexWrap: "wrap", gap: 4, padding: "2px 4px 4px" }}>
+                    <div role="group" aria-label={webT("settings.memory.v3.people")} className="goat2-segmented" style={{ alignSelf: "flex-start", flexWrap: "wrap", marginBlock: "2px 4px" }}>
                       {(["all", ...presentKinds] as const).map((kind) => (
-                        <button key={kind} type="button" className="memory-tree-btn memory-entity-pill" aria-pressed={entityKind === kind} onClick={() => setEntityKind(kind)}>
+                        <button key={kind} type="button" className="goat2-segment" aria-pressed={entityKind === kind} onClick={() => setEntityKind(kind)}>
                           {webT(`settings.memory.v3.${kind}`)}
                         </button>
                       ))}
