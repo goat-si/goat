@@ -135,6 +135,7 @@ impl CuaAppEngine {
                 active_recordings:
                     crate::cua::native_recording::ActiveNativeRecordingTracker::default(),
                 silent_freeze: Default::default(),
+                shot_sweep: false,
             })),
             ready: Arc::new(std::sync::Mutex::new(None)),
             #[cfg(target_os = "linux")]
@@ -613,6 +614,7 @@ impl CuaAppEngine {
             return;
         }
         inner.ephemeral_frames.purge_thread(&thread);
+        inner.forget_thread_screenshots(&thread);
         inner.silent_freeze.forget_thread(&thread);
         inner.leases.release_thread(&thread);
         inner

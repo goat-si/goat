@@ -403,6 +403,7 @@ export type * from "./EarlyAccessRedeemRequest.ts";
 export type * from "./EarlyAccessRedeemResult.ts";
 export type * from "./EarlyAccessState.ts";
 export type * from "./EngineAttempt.ts";
+export type * from "./EngineBackend.ts";
 export type * from "./EngineChoice.ts";
 export type * from "./EngineConfig.ts";
 export type * from "./EngineDiagnosis.ts";

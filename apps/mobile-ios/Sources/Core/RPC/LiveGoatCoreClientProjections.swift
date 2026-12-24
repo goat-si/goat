@@ -175,8 +175,8 @@ enum LiveGoatCoreClientProjections {
     /// Projects `BotProfile` payloads (from live `subscribe_cards` `bot_changed` frames or remote
     /// Pool Hub `list_bots`, `crates/goat2-contracts/src/bot.rs:415-520`):
     /// - Filters out archived bots (`archivedAt != nil`).
-    /// - Sorts main bot (`role == "main"` or `"bot-main"`/`"goat"`/`"main"`) FIRST so `BotsState`
-    ///   (`BotRosterEntry.entries`) classifies it as `.main`, then members by name ascending.
+    /// - Sorts main bot (`role == "main"` or `"bot-main"`/`"goat"`/`"main"`) FIRST, then members by
+    ///   name ascending.
     /// - Reads `botId`/`id`, `name`, `purpose`, `sessionThreadId`, open `chatTabs` (uncapped), and binds `machineID`.
     /// - Derives live `activityState`, `needsYou`, `unreadCount`, `ownedAskCount`, `workingStartedAt`,
     ///   and `latestAnswerExcerpt` from the bot's session thread + open chat tabs and live Inbox items.
@@ -311,7 +311,7 @@ enum LiveGoatCoreClientProjections {
         )
     }
 
-    /// Zero-JSON-parsing bot roster projection from cached `ParsedBotProfile` values.
+    /// Bot roster projection from cached `ParsedBotProfile` values, so the JSON of a bot is parsed only once.
     static func projectBots(
         parsed profiles: [ParsedBotProfile],
         environmentID: String,
@@ -324,6 +324,7 @@ enum LiveGoatCoreClientProjections {
         guard !profiles.isEmpty else { return [] }
         // Pre-filter inbox asks for this environment once (O(I)) instead of scanning all asks per bot.
         let envAsks: [InboxDecisionItem] = inboxItems.filter { !$0.routedToParent && $0.machineID == environmentID }
+        let activities = BotChatActivity.byBot(profiles, threads: threadsByRawID, metadata: metadataByRawID, faces: facesByRawID)
         return profiles.map { profile in
             let sessionThreadID: String?
             if let raw = profile.sessionThreadRaw {
@@ -336,33 +337,8 @@ enum LiveGoatCoreClientProjections {
             let sessionCard = profile.sessionThreadRaw.flatMap { threadsByRawID[$0] }
             let sessionMeta = profile.sessionThreadRaw.flatMap { metadataByRawID[$0] }
             let openCards = profile.openRawThreadIDs.compactMap { threadsByRawID[$0] }
-            let state: BotActivityState
-            let needsYou: Bool
-            let unreadCount: Int
-            if !openCards.isEmpty {
-                let anyNeedsAttention = openCards.contains { card in
-                    switch card.status {
-                    case .approval, .input, .request, .limited, .failed: return true
-                    case .working, .waiting, .ready: return false
-                    }
-                }
-                let anyWorking = openCards.contains { $0.status == .working || $0.status == .waiting }
-                if anyNeedsAttention {
-                    state = .needsAttention
-                    needsYou = true
-                } else if anyWorking {
-                    state = .working
-                    needsYou = false
-                } else {
-                    state = .idle
-                    needsYou = false
-                }
-                unreadCount = openCards.reduce(0) { $0 + $1.unreadCount }
-            } else {
-                state = profile.fallbackState
-                needsYou = (state == .needsAttention)
-                unreadCount = profile.fallbackUnreadCount
-            }
+            let activity = activities[profile.id]
+            let state = activity?.state ?? profile.fallbackState
 
             let ownedAskCount: Int
             if !profile.openRawThreadIDs.isEmpty && !envAsks.isEmpty {
@@ -385,8 +361,7 @@ enum LiveGoatCoreClientProjections {
                 ownedAskCount = 0
             }
             let workingStartedAt: Date? = state == .working
-                ? (sessionMeta?.activeRunStartedAt
-                    ?? profile.openRawThreadIDs.compactMap { metadataByRawID[$0]?.activeRunStartedAt }.min()
+                ? (activity?.startedAt
                     ?? sessionCard?.updatedAt
                     ?? openCards.first(where: { $0.status == .working || $0.status == .waiting })?.updatedAt)
                 : nil
@@ -402,8 +377,8 @@ enum LiveGoatCoreClientProjections {
                 roleSummary: profile.roleSummary,
                 machineID: environmentID,
                 activityState: state,
-                needsYou: needsYou,
-                unreadCount: unreadCount,
+                needsYou: state == .needsAttention,
+                unreadCount: activity?.unreadCount ?? profile.fallbackUnreadCount,
                 activeThreadID: sessionThreadID,
                 isOwnedAgent: profile.isOwnedAgent,
                 ownedAskCount: ownedAskCount,
@@ -414,6 +389,7 @@ enum LiveGoatCoreClientProjections {
                     facesByRawID[raw].map { BotFaceFacts(conversation: $0, work: BotFaceFacts.Work(workersByRawID[raw] ?? [])) }
                 }
             )
+            item.isMain = profile.isMain
             item.chatThreadIDs = profile.openRawThreadIDs
             return item
         }

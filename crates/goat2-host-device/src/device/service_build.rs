@@ -215,6 +215,8 @@ impl DeviceService {
             replaced_emulator_sessions: Vec::new(),
             android_control_generation: 0,
             pending_android_revokes: Vec::new(),
+            #[cfg(feature = "native-rust-ios")]
+            android_bridge_rows: Vec::new(),
             missing_devices: HashMap::new(),
             left_android_phones: HashMap::new(),
             shutting_down: false,
@@ -227,6 +229,8 @@ impl DeviceService {
             shared_phone_daemon: shared_phone_daemon.clone(),
             allow_usbmuxd_auto_poll: std::sync::atomic::AtomicBool::new(false),
             phone_guards,
+            #[cfg(feature = "native-rust-ios")]
+            android_bridges: service_android_bridge::AndroidBridges::new(&data_dir),
             host,
             data_dir,
             local_host_base_url: StdMutex::new(None),
@@ -301,6 +305,10 @@ impl DeviceService {
         {
             service.follow_phone_guards(toggles);
         }
+        #[cfg(feature = "native-rust-ios")]
+        service.follow_phone_guards(service.android_bridges.toggles());
+        #[cfg(feature = "native-rust-ios")]
+        service.android_bridges.set_service(&service);
         service.start_idle_sweeper();
         service.start_presence_watch();
         service

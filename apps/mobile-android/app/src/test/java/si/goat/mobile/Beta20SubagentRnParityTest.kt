@@ -22,6 +22,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.HostConnectionSummary
+import si.goat.mobile.core.ffi.RustTurnThreadItemInput
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.ThreadSummary
@@ -47,6 +48,7 @@ import si.goat.mobile.features.threads.agents.projectThreadAgentsSheetSections
 import si.goat.mobile.features.threads.detail.ThreadFeedPresentationRow
 import si.goat.mobile.features.threads.detail.ThreadSubagentGroup
 import si.goat.mobile.features.threads.detail.ThreadSubagentGroupView
+import si.goat.mobile.features.threads.detail.CrossThreadCall
 import si.goat.mobile.features.threads.detail.TurnThreadCardTarget
 import si.goat.mobile.features.threads.detail.TurnThreadCardVia
 import si.goat.mobile.features.threads.detail.TurnThreadCardsView
@@ -575,7 +577,7 @@ class Beta20SubagentRnParityTest {
                 ThreadFeedItem(
                     id = "task-unplaced", kind = ThreadMessageKind.TOOL, authorLabel = "task.create", body = "",
                     timestampLabel = "now", runId = "run-2", createdAtEpochMs = 8_300L,
-                    threadCardTargets = listOf(
+                    crossThreadCall = CrossThreadCall(RustTurnThreadItemInput(itemId = "call", itemType = "dynamic_tool", outputOmitted = false), listOf(
                         TurnThreadCardTarget(
                             threadId = "thr_remote_persisted",
                             title = "Persisted Remote Audit",
@@ -584,7 +586,7 @@ class Beta20SubagentRnParityTest {
                             host = null,
                             nodeId = null,
                         ),
-                    ),
+                    )),
                 ),
                 ThreadFeedItem(
                     id = "s2-done", kind = ThreadMessageKind.SUBAGENT, authorLabel = "Inspect the demo", body = "",

@@ -19,7 +19,7 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>$(PRODUCT_NAME)</string>
+	<string>$(GOAT_DISPLAY_NAME)</string>
 	<key>CFBundlePackageType</key>
 	<string>$(PRODUCT_BUNDLE_PACKAGE_TYPE)</string>
 	<key>CFBundleShortVersionString</key>
@@ -68,22 +68,20 @@
 			</dict>
 		</dict>
 	</dict>
-	<key>NSBonjourServices</key>
-	<array>
-		<string>_pen._tcp</string>
-	</array>
 	<key>NSCameraUsageDescription</key>
-	<string>Allow GOAT 2 to use your camera to take photos for your messages and scan pairing QR codes.</string>
+	<string>Allow GOAT2 to use your camera to take photos for your messages and scan pairing QR codes.</string>
 	<key>NSFaceIDUsageDescription</key>
-	<string>Allow GOAT 2 to use Face ID to confirm device approvals and temporary web logins.</string>
+	<string>Allow GOAT2 to use Face ID to confirm device approvals and temporary web logins.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Allow GOAT 2 to connect to GOAT 2 servers on your local network or tailnet.</string>
+	<string>Allow GOAT2 to connect to GOAT2 servers on your local network or tailnet.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Allow GOAT 2 to use your microphone for voice input.</string>
+	<string>Allow GOAT2 to use your microphone for voice input and live voice calls.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Allow GOAT 2 to choose a photo for your bot.</string>
+	<string>Allow GOAT2 to choose a photo for your bot.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>Allow GOAT 2 to save images to your photo library.</string>
+	<string>Allow GOAT2 to save images to your photo library.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>GOAT2 turns your speech into text for messages.</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>UIApplicationSceneManifest</key>

@@ -36,7 +36,7 @@ enum class SettingsRoute(val title: String) {
     SOURCE_CONTROL("Source control"),
     AGENT_BEHAVIOR("Agent behavior"),
     MAINTENANCE("Maintenance"),
-    ABOUT("About GOAT 2"),
+    ABOUT("About GOAT2"),
     CLIENT_STORAGE("Storage on this device"),
     OPEN_SOURCE_LICENSES("Open source licenses"),
     LEGAL("Legal"),
@@ -305,7 +305,7 @@ object SettingsHub {
             add(
                 SettingsHubSectionRows(
                     SettingsHubSection.APP,
-                    listOf(link("SettingsAbout", "About GOAT 2", SettingsRoute.ABOUT)),
+                    listOf(link("SettingsAbout", "About GOAT2", SettingsRoute.ABOUT)),
                 ),
             )
         }

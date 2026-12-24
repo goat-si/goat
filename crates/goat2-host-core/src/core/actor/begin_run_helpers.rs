@@ -358,9 +358,7 @@ impl Actor {
         let context_gate = super::ContextRecordGate::of(&self.host, &self.id);
         for q in batch {
             if context_gate.delivers(q) && !q.context_records.is_empty() {
-                binding_hints.merge(crate::screen::ScreenBindingHints::from_context_records(
-                    &q.context_records,
-                ));
+                binding_hints.merge(super::turn_prep::hints_of(q));
             }
         }
         binding_hints

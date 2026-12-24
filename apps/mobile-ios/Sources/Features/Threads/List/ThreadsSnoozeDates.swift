@@ -14,9 +14,9 @@ public enum ThreadsSnoozeDurationUnit: String, CaseIterable, Hashable, Sendable 
 
     public var label: String {
         switch self {
-        case .minutes: "Minutes"
-        case .hours: "Hours"
-        case .days: "Days"
+        case .minutes: GoatL10n.sourceText("Minutes")
+        case .hours: GoatL10n.sourceText("Hours")
+        case .days: GoatL10n.sourceText("Days")
         }
     }
 
@@ -31,17 +31,17 @@ public enum ThreadsSnoozeDurationUnit: String, CaseIterable, Hashable, Sendable 
 
 /// Copy and defaults from the RN iOS custom snooze sheet. Strings that sheet does not show are not included.
 public enum ThreadsCustomSnoozeCopy {
-    public static let title = "Custom snooze"
-    public static let cancelAccessibilityLabel = "Cancel custom snooze"
-    public static let confirmAccessibilityLabel = "Snooze"
-    public static let modeAccessibilityLabel = "Snooze mode"
-    public static let dateModeLabel = "Date and time"
-    public static let durationModeLabel = "Duration"
-    public static let untilAccessibilityLabel = "Snooze until"
-    public static let amountAccessibilityLabel = "Duration amount"
-    public static let unitAccessibilityLabel = "Duration unit"
-    public static let futureDateMessage = "Choose a date and time in the future."
-    public static let positiveDurationMessage = "Enter a positive duration."
+    public static var title: String { GoatL10n.sourceText("Custom snooze") }
+    public static var cancelAccessibilityLabel: String { GoatL10n.sourceText("Cancel custom snooze") }
+    public static var confirmAccessibilityLabel: String { GoatL10n.sourceText("Snooze") }
+    public static var modeAccessibilityLabel: String { GoatL10n.sourceText("Snooze mode") }
+    public static var dateModeLabel: String { GoatL10n.sourceText("Date and time") }
+    public static var durationModeLabel: String { GoatL10n.sourceText("Duration") }
+    public static var untilAccessibilityLabel: String { GoatL10n.sourceText("Snooze until") }
+    public static var amountAccessibilityLabel: String { GoatL10n.sourceText("Duration amount") }
+    public static var unitAccessibilityLabel: String { GoatL10n.sourceText("Duration unit") }
+    public static var futureDateMessage: String { GoatL10n.sourceText("Choose a date and time in the future.") }
+    public static var positiveDurationMessage: String { GoatL10n.sourceText("Enter a positive duration.") }
     public static let defaultMode = ThreadsCustomSnoozeMode.date
     public static let defaultDurationAmount = 2
     public static let defaultDurationUnit = ThreadsSnoozeDurationUnit.hours

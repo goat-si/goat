@@ -1,32 +1,24 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
-/// Result of parsing a hand-typed leading `@handle` at Send (RN `readTypedBotAddress`).
+/// Who a hand-typed message is written to. The shared core reads it (`read_typed_bot_address`).
 public enum GoatBotTypedAddress: Sendable, Equatable {
     case none
     case bot(target: GoatBotComposerTarget, text: String)
     case unknown(handle: String)
+    /// Several bots have this name. Sending is refused, because the wrong one would read the message.
+    case ambiguous(handle: String)
 }
 
-private func botMentionKey(_ value: String) -> String {
-    let nfc = value.precomposedStringWithCanonicalMapping.trimmingCharacters(in: .whitespacesAndNewlines)
-    return String(nfc.drop(while: { $0 == "@" })).lowercased()
+private extension GoatBotTriggerBot {
+    var addressable: FfiAddressableBot { FfiAddressableBot(botId: botID, name: name) }
 }
 
-private func botAnswersTo(_ bot: GoatBotTriggerBot, key: String) -> Bool {
-    let rawID = HostScopedThreadID.rawThreadID(from: bot.botID)
-    return botMentionKey(formatGoatBotAtHandle(name: bot.name, fallbackID: rawID)) == key
-        || botMentionKey(bot.name) == key
-        || botMentionKey(bot.botID) == key
-        || botMentionKey(rawID) == key
-}
-
-/// The bot a typed handle names. A bot's own name wins; only then does a Korean particle after the name come off
-/// (`@GOAT에게`, `@GOAT한테`).
-func botNamed(_ handle: String, in bots: [GoatBotTriggerBot]) -> GoatBotTriggerBot? {
-    let key = botMentionKey(handle)
-    if let bot = bots.first(where: { botAnswersTo($0, key: key) }) { return bot }
-    guard let name = KoreanAddressParticle.stripped(from: key) else { return nil }
-    return bots.first { botAnswersTo($0, key: name) }
+/// Whether a typed handle, also with a Korean particle after it, names one of the bots.
+func isGoatBotNamed(_ handle: String, in bots: [GoatBotTriggerBot]) -> Bool {
+    findAddressedBot(handle: handle, bots: bots.map(\.addressable)) != nil
 }
 
 /// A session command acts on one bot's session. Addressed to another bot it would reach it as words.
@@ -34,40 +26,36 @@ func isGoatBotSessionCommand(_ text: String) -> Bool {
     ["/clear", "/compact"].contains(text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
 }
 
-private let leadingBotHandleRegex: NSRegularExpression? = try? NSRegularExpression(
-    pattern: #"^@([\p{L}\p{N}_-]+)(?=[\s,:]|$)"#
-)
-
-/// Parses a hand-typed leading `@handle` at Send (RN `readTypedBotAddress`, `goatBotComposerTarget.ts:36-57`).
+/// Reads a hand-typed leading `@name` at Send. A machine's name is left in the message.
 public func readTypedBotAddress(
     text: String,
     bots: [GoatBotTriggerBot],
     currentBotID: String,
     machines: [GoatBotTriggerMachine] = []
 ) -> GoatBotTypedAddress {
-    let trimmed = String(text.drop(while: \.isWhitespace))
-    guard let regex = leadingBotHandleRegex else { return .none }
-    let ns = trimmed as NSString
-    guard let match = regex.firstMatch(in: trimmed, range: NSRange(location: 0, length: ns.length)),
-          match.numberOfRanges > 1 else {
-        return .none
+    switch readTypedBotAddress(
+        text: text, bots: bots.map(\.addressable), currentBotId: currentBotID, otherNames: machines.map(\.label)
+    ) {
+    case .stayInChat: .none
+    case .bot(let botID, let name, let text): .bot(target: GoatBotComposerTarget(botID: botID, name: name), text: text)
+    case .unknown(let handle): .unknown(handle: handle)
+    case .ambiguous(let handle): .ambiguous(handle: handle)
     }
-    let handle = ns.substring(with: match.range(at: 1))
-    let key = botMentionKey(handle)
-    let currentRaw = HostScopedThreadID.rawThreadID(from: currentBotID)
-    if let bot = botNamed(handle, in: bots) {
-        if bot.botID == currentBotID || HostScopedThreadID.rawThreadID(from: bot.botID) == currentRaw {
-            return .none
-        }
-        let afterMatch = ns.substring(from: match.range.location + match.range.length)
-        let rest = String(afterMatch.drop(while: { $0.isWhitespace || $0 == "," || $0 == ":" }))
-        let name = bot.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        return .bot(target: GoatBotComposerTarget(botID: bot.botID, name: name.isEmpty ? bot.botID : name), text: rest)
+}
+
+extension BotL10n {
+    static func severalBots(named handle: String, _ l: Locale) -> String {
+        text(
+            l,
+            en: "More than one bot is named \(handle). Pick one from the @ list.",
+            de: "Mehrere Bots heißen \(handle). Wähle einen aus der @-Liste.",
+            es: "Hay varios bots que se llaman \(handle). Elige uno en la lista @.",
+            fr: "Plusieurs bots s’appellent \(handle). Choisissez-en un dans la liste @.",
+            ja: "\(handle)という名前のボットが複数あります。@ の一覧から選んでください。",
+            ko: "\(handle)(이)라는 봇이 여러 개 있어요. @ 목록에서 선택해 주세요.",
+            ptBR: "Há mais de um bot chamado \(handle). Escolha um na lista @.",
+            ru: "Есть несколько ботов с именем \(handle). Выберите из списка @.",
+            zh: "有多个名为 \(handle) 的机器人。请从 @ 列表中选择。"
+        )
     }
-    if machines.contains(where: {
-        botMentionKey($0.label.trimmingCharacters(in: .whitespacesAndNewlines).split(whereSeparator: \.isWhitespace).joined(separator: "-")) == key
-    }) {
-        return .none
-    }
-    return .unknown(handle: "@\(handle)")
 }

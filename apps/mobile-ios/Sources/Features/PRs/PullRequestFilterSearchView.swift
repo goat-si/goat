@@ -40,7 +40,7 @@ public struct PullRequestFilterSearchContentView: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if kind == .labels && selectedValues.count >= PullRequestPreferencesStore.maxSelectedLabels {
-                Text("Up to \(PullRequestPreferencesStore.maxSelectedLabels) labels can be selected at once.")
+                Text(GoatL10n.sourceText("Up to \(PullRequestPreferencesStore.maxSelectedLabels) labels can be selected at once."))
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
@@ -125,15 +125,15 @@ public struct PullRequestFilterSearchContentView: View {
         } else if hasError {
             GoatEmptyStateView(
                 symbolName: "exclamationmark.triangle",
-                title: "Couldn't search the host",
-                subtitle: "The host didn't answer. Try again in a moment."
+                title: GoatL10n.sourceText("Couldn't search the host"),
+                subtitle: GoatL10n.sourceText("The host didn't answer. Try again in a moment.")
             )
             .padding(.vertical, 16)
         } else {
-            let title = kind == .labels ? "No matching labels" : "No matching authors"
+            let title = kind == .labels ? GoatL10n.sourceText("No matching labels") : GoatL10n.sourceText("No matching authors")
             let subtitle = kind == .labels
-                ? "Search the labels of the repositories this list covers."
-                : "Search people by name or handle on the repositories' hosts."
+                ? GoatL10n.sourceText("Search the labels of the repositories this list covers.")
+                : GoatL10n.sourceText("Search people by name or handle on the repositories' hosts.")
             GoatEmptyStateView(
                 symbolName: "magnifyingglass",
                 title: title,
@@ -220,25 +220,25 @@ public struct PullRequestFilterSearchView: View {
 
     private var screenTitle: String {
         switch params.kind {
-        case .labels: return "Filter by label"
-        case .authors: return "Filter by author"
-        case .references: return "Filter by reference"
+        case .labels: return GoatL10n.sourceText("Filter by label")
+        case .authors: return GoatL10n.sourceText("Filter by author")
+        case .references: return GoatL10n.sourceText("Filter by reference")
         }
     }
 
     private var closeAccessibilityLabel: String {
         switch params.kind {
-        case .labels: return "Close label filter"
-        case .authors: return "Close author filter"
-        case .references: return "Close filter"
+        case .labels: return GoatL10n.sourceText("Close label filter")
+        case .authors: return GoatL10n.sourceText("Close author filter")
+        case .references: return GoatL10n.sourceText("Close filter")
         }
     }
 
     private var searchPlaceholder: String {
         switch params.kind {
-        case .labels: return "Search labels"
-        case .authors: return "Search authors"
-        case .references: return "Search references"
+        case .labels: return GoatL10n.sourceText("Search labels")
+        case .authors: return GoatL10n.sourceText("Search authors")
+        case .references: return GoatL10n.sourceText("Search references")
         }
     }
 

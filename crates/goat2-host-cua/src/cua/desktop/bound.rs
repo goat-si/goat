@@ -58,6 +58,12 @@ pub struct BoundWindow {
     /// The last whole tree returned to the cell, which a later diff read is compared with.
     pub shown_tree: Option<super::observe::host_diff::ShownTree>,
     pub last_tree: Option<KeptTree>,
+    /// The rows of the last whole read, which a delta read is compared with.
+    pub delta_base: Option<super::observe::delta::DeltaBase>,
+    /// The helper's notification count at the last whole read, while nothing has retired it.
+    pub ax_revision: Option<String>,
+    /// ObserveCall::person_inputs at the last tree read.
+    pub read_person_inputs: Option<u64>,
     pub within_pages: Option<(String, HashSet<String>)>,
     pub bound_windows: Option<Vec<WindowEntry>>,
     pub bound_in_cell_id: Option<String>,
@@ -95,8 +101,15 @@ pub struct BoundWindow {
     /// True once a tree read on this window observed an `AXWebArea` (Chromium/Electron), used to
     /// surface background paint-freeze hints when screenshots stay identical while occluded.
     pub has_ax_web_area: bool,
-    /// Hash of the latest captured screenshot bytes on this window (for paint-freeze detection).
-    pub last_screenshot_hash: Option<u64>,
+    /// The last picture of this window handed to the cell: the fingerprint of its redacted bytes
+    /// and its imageRef. Made only after the privacy verdict and redaction, kept in memory only,
+    /// never logged, and forgotten on a refusal and when the run ends ([Self::forget_last_screenshot]).
+    pub last_screenshot_hash: Option<(u64, String)>,
+    /// How that picture was cut and sized. None when its pixels could not be read, and then
+    /// skipUnchanged never matches it.
+    pub last_screenshot_plan: Option<super::shot_delivery::ShotPlan>,
+    /// The run that took that picture, whose end forgets it, and when.
+    pub last_screenshot_by: Option<(String, std::time::Instant)>,
     /// Cached live macOS AX menubar shortcuts queried for this bound app, used synchronously by
     /// `prepare_desktop_input` alongside the static destructive shortcut floor.
     pub menubar_shortcuts: Option<super::menubar_shortcuts::MenubarShortcutCache>,
@@ -131,6 +144,9 @@ impl BoundWindow {
             full_rows: None,
             shown_tree: None,
             last_tree: None,
+            delta_base: None,
+            ax_revision: None,
+            read_person_inputs: None,
             within_pages: None,
             bound_windows: None,
             bound_in_cell_id: None,
@@ -158,6 +174,8 @@ impl BoundWindow {
             window_bounds: None,
             has_ax_web_area: false,
             last_screenshot_hash: None,
+            last_screenshot_plan: None,
+            last_screenshot_by: None,
             menubar_shortcuts: None,
         }
     }
@@ -171,6 +189,13 @@ impl BoundWindow {
     /// True for a macOS windowless app handle (`window_id == 0`, C2).
     pub fn is_windowless(&self) -> bool {
         self.window_id == 0
+    }
+
+    /// Forgets the last delivered picture, so no later screenshot is compared with it.
+    pub fn forget_last_screenshot(&mut self) {
+        self.last_screenshot_hash = None;
+        self.last_screenshot_plan = None;
+        self.last_screenshot_by = None;
     }
 
     /// Updates this bound window's `strict_input_guards` policy (`Some(true)` = strict, else relaxed).

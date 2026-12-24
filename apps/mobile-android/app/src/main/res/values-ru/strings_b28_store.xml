@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b28_report_action">Пожаловаться на ответ ИИ</string>
+    <string name="b28_report_body">Если ответ вредный, оскорбительный или неверный, напишите нам на адрес электронной почты со страницы контактов и приложите текст ответа. Из этого чата ничего не отправляется автоматически.</string>
+    <string name="b28_report_open">Открыть страницу контактов</string>
+</resources>

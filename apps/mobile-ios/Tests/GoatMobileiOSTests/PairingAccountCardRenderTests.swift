@@ -4,11 +4,19 @@ import XCTest
 @testable import GoatMobileiOSCore
 
 /// Headless evidence: Add Environment with lane 12C's account card above the scan card (RN ConnectionsNewRouteScreen.tsx:900),
-/// signed out and signed in on the demo client, with no Apple button. Light and Dark; set PAIRING_EVIDENCE_DIR to write PNGs.
+/// signed out, signed out with Sign in with Apple, and signed in on the demo client with and without computers.
+/// Light and Dark; set PAIRING_EVIDENCE_DIR to write PNGs.
 @MainActor
 final class PairingAccountCardRenderTests: XCTestCase {
     func testPairingPageWithTheAccountCard() async throws {
-        let states: [(String, CloudAccountSnapshot)] = [("signed-out", .signedOut), ("signed-in", PreviewCloudAccountClient.sample)]
+        var withApple = CloudAccountSnapshot.signedOut
+        withApple.supportsAppleSignIn = true
+        var phoneOnly = PreviewCloudAccountClient.sample
+        phoneOnly.machines = []
+        let states: [(String, CloudAccountSnapshot)] = [
+            ("signed-out", .signedOut), ("signed-out-apple", withApple),
+            ("signed-in", PreviewCloudAccountClient.sample), ("signed-in-phone-only", phoneOnly),
+        ]
         for (state, snapshot) in states {
             for (palette, scheme, suffix) in [(GoatColorPalette.light, ColorScheme.light, "light"), (GoatColorPalette.dark, ColorScheme.dark, "dark")] {
                 let model = PairingViewModel(
@@ -19,9 +27,11 @@ final class PairingAccountCardRenderTests: XCTestCase {
                     )
                 )
                 await model.load()
-                let card = try XCTUnwrap(PairingAccountCard.model(for: PreviewCloudAccountClient(snapshot: snapshot)))
+                let card = try XCTUnwrap(PairingAccountCard.model(
+                    for: PreviewCloudAccountClient(snapshot: snapshot), appleEntitled: state == "signed-out-apple"
+                ))
                 await card.refresh()
-                XCTAssertFalse(card.account.supportsAppleSignIn)
+                XCTAssertEqual(card.account.supportsAppleSignIn, state == "signed-out-apple")
                 model.accountCard = card
                 let view = AddEnvironmentContent(viewModel: model, onOpenSettings: {})
                     .padding(16)

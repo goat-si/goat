@@ -363,7 +363,7 @@ struct SettingsConnectorItem: View {
                 if connector.oauthSupported {
                     if model.canSignIn(connector.id) {
                         Button {
-                            Task { await model.perform(.startOAuth(server: connector.id, mobileScheme: model.callbackScheme)) }
+                            Task { await model.signIn(to: connector.id) }
                         } label: {
                             SettingsPrimaryPillLabel(
                                 title: (connector.onboardingState == "connected" ? SettingsConnectorText.reauthenticate : .signIn).string(),

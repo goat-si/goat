@@ -243,7 +243,7 @@ public struct BotsTabView: View {
                         showMachineName: workspace.fleetUI.selectedEnvironmentId == nil,
                         precomputedMachineNamesByID: machineNamesByID,
                         loadAvatar: avatarLoader,
-                        onOpen: { open($0, in: effectiveBots) },
+                        onOpen: { open($0, in: projection.botsByID) },
                         onPin: { viewModel.pin(botID: $0.id, in: effectiveBots) },
                         onUnpin: { viewModel.unpin(botID: $0.id, in: effectiveBots) },
                         onToggleMore: { viewModel.toggleShowAll() },
@@ -323,7 +323,7 @@ public struct BotsTabView: View {
         let candidates: [BotRosterItem]
         if liveBots.isEmpty {
             let pairedIDs = Set(machines.map(\.id))
-            candidates = viewModel.preloadedOfflineBots.filter { pairedIDs.contains($0.machineID) }
+            candidates = viewModel.preloadedOfflineBots.filter { pairedIDs.contains($0.machineID) }.withReach(of: machines)
         } else {
             candidates = liveBots
         }
@@ -479,10 +479,10 @@ public struct BotsTabView: View {
 
     @State private var newBotAlert: NewBotAlert?
 
-    private func open(_ entry: BotRosterEntry, in bots: [BotRosterItem]) {
+    private func open(_ entry: BotRosterEntry, in bots: [String: BotRosterItem]) {
         // RN selects GoatBot for every bot: no member id for the main bot, and a member with no session thread names
         // the roster's machine (BotsTabScreen.tsx:495-510).
-        guard let item = bots.first(where: { entry.matches($0) }) else { return }
+        guard let item = bots[entry.id] else { return }
         routes.openGoatBotRoute(BotsOpenRouting.goatBotRoute(kind: entry.kind, bot: item))
         // The chat covers the list on a phone. On iPad the list stays beside it, and so does the search.
         if isSearchOpen, horizontalSizeClass != .regular { closeSearch() }

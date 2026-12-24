@@ -303,13 +303,13 @@ public final class SettingsAccountViewModel {
     public var canOpenDelete: Bool { canOpen(.settingsAccountDelete) }
     public var showsDelete: Bool { showsDanger && !afterDeletionUnbindOnly && canOpenDelete }
     public var unbindLabel: String {
-        if busy == .unbind { return "Unbinding mesh…" }
-        return afterDeletionUnbindOnly ? "Finish unbinding mesh" : "Unbind mesh from account"
+        if busy == .unbind { return GoatL10n.sourceText("Unbinding mesh…") }
+        return afterDeletionUnbindOnly ? GoatL10n.sourceText("Finish unbinding mesh") : GoatL10n.sourceText("Unbind mesh from account")
     }
     public var unbindSubtitle: String {
         afterDeletionUnbindOnly
-            ? "Finish detaching this local mesh from the deleted cloud account."
-            : "Detach this mesh from your GOAT Cloud account without deleting local files."
+            ? GoatL10n.sourceText("Finish detaching this local mesh from the deleted cloud account.")
+            : GoatL10n.sourceText("Detach this mesh from your GOAT Cloud account without deleting local files.")
     }
 
     public func openPairing() { onOpen(SettingsRouteRequest(.settingsEnvironments)) }
@@ -341,10 +341,10 @@ public final class SettingsAccountViewModel {
         guard let machine, busy == nil, let status else { return }
         let name = signOutName(status)
         signOutPrompt = SettingsConfirm(
-            title: "Sign out",
-            message: "Sign out of \(name) on \(machine.label)? Local projects and thread history stay on that computer, while cloud relay and account sync disconnect.",
-            confirmTitle: "Sign out",
-            cancelTitle: "Cancel",
+            title: GoatL10n.sourceText("Sign out"),
+            message: GoatL10n.sourceText("Sign out of \(name) on \(machine.label)? Local projects and thread history stay on that computer, while cloud relay and account sync disconnect."),
+            confirmTitle: GoatL10n.sourceText("Sign out"),
+            cancelTitle: GoatL10n.sourceText("Cancel"),
             isDestructive: true
         )
     }
@@ -371,10 +371,10 @@ public final class SettingsAccountViewModel {
     public func requestUnbind() {
         guard let machine, busy == nil else { return }
         unbindPrompt = SettingsConfirm(
-            title: "Unbind mesh from account",
-            message: "Detach this mesh from your GOAT Cloud account and sign out \(machine.label)? Local files stay on each computer, but other machines will stop syncing with this account.",
-            confirmTitle: "Unbind mesh",
-            cancelTitle: "Cancel",
+            title: GoatL10n.sourceText("Unbind mesh from account"),
+            message: GoatL10n.sourceText("Detach this mesh from your GOAT Cloud account and sign out \(machine.label)? Local files stay on each computer, but other machines will stop syncing with this account."),
+            confirmTitle: GoatL10n.sourceText("Unbind mesh"),
+            cancelTitle: GoatL10n.sourceText("Cancel"),
             isDestructive: true
         )
     }
@@ -423,7 +423,7 @@ public final class SettingsAccountViewModel {
         let display = status.account?.displayName.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !display.isEmpty { return display }
         let email = status.account?.email?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return email.isEmpty ? "this account" : email
+        return email.isEmpty ? GoatL10n.sourceText("this account") : email
     }
 
     private func reload(initial: Bool) async {

@@ -346,7 +346,6 @@
     <string name="b23_mach_secondary">Equipo secundario</string>
     <string name="b23_mach_always_on">Equipo principal siempre encendido que coordina tu flota, la sincronización móvil y los bots.</string>
     <string name="b23_mach_update_goat_machine">Actualiza GOAT en este equipo.</string>
-    <string name="b23_mach_connect_soon">GOAT Connect · Próximamente. Por ahora, conéctate con Tailscale.</string>
     <string name="b23_mach_connect_to_manage">Conecta este entorno para gestionarlo.</string>
     <string name="b23_mach_no_manage_permission">Esta conexión no tiene permiso para gestionar el entorno.</string>
     <string name="b23_mach_keep_recent">Conservar los worktrees más recientes</string>

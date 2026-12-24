@@ -457,6 +457,10 @@ impl DeviceService {
         let _hub_lease = self.acquire_hub_lease().await;
         let host = Self::ensure_local_host_id(input.host_id.as_deref())?;
         operations::validate_udid(&input.device_id)?;
+        #[cfg(feature = "native-rust-ios")]
+        if let Some(opened) = self.open_android_bridge(&input).await {
+            return opened;
+        }
         if input.platform == DevicePlatform::Ios
             && let Some((phys, device)) = self
                 .lookup_physical_ios_device("open", host, &input.device_id)

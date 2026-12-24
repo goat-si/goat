@@ -11,7 +11,7 @@ final class PassEightWalkTests: XCTestCase {
         let client = PreviewGoatCoreClient()
         let roster = PreviewGoatCoreFixtures.sampleBots
         let service = GoatBotRouteScreen.service(for: client)
-        let members = BotRosterEntry.entries(from: roster).filter { $0.kind == .member }
+        let members = BotRosterLayout(roster).entries.filter { $0.kind == .member }
         XCTAssertFalse(members.isEmpty)
         for entry in members {
             let bot = try XCTUnwrap(roster.first { $0.id == entry.id })

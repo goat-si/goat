@@ -93,7 +93,7 @@ private struct ThreadGroupPrompts: ViewModifier {
 
     private var hasTitle: Bool { !store.groupTitleDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
-    private func text(_ english: String, _ korean: String) -> String { ThreadOrganizeCopy.text(english, korean, language) }
+    private func text(_ english: GoatL10nSourceText, _ korean: String) -> String { ThreadOrganizeCopy.text(english, korean, language) }
 
     private func presented(_ matches: @escaping (ThreadGroupPrompt) -> Bool) -> Binding<Bool> {
         Binding(get: { store.groupPrompt.map(matches) ?? false }, set: { if !$0 { store.groupPrompt = nil } })

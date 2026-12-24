@@ -36,12 +36,12 @@ final class PairingFlowTests: XCTestCase {
     // connectionsNewRouteHelpers.ts:54-82, connectHubIntent.ts:6-16.
     func testTitleFollowsIntent() async {
         let empty = await makeVM(client: SpyPairingClient(machines: []))
-        XCTAssertEqual(empty.title, "Pair a machine")
+        XCTAssertEqual(empty.title, "Pair a computer")
         let one = await makeVM(client: SpyPairingClient(machines: [.fixture("hub")]))
         XCTAssertEqual(one.title, "Change machine")
         XCTAssertTrue(one.scanHint.hasSuffix("Your current machine is removed from this phone after the new one connects."))
         let another = await makeVM(route: AddEnvironmentRoute(intent: .addServer))
-        XCTAssertEqual(another.title, "Pair another machine")
+        XCTAssertEqual(another.title, "Pair a computer")
         let route = await makeVM(route: AddEnvironmentRoute(routeFor: "hub"))
         XCTAssertEqual(route.title, "Add route")
     }

@@ -605,6 +605,8 @@ export function createSecretFillActions(
         const preDoc = await readDoc(ref.tabId);
         // A cancel or the deadline can land while the document is read: check again right before filling.
         if (relayDeadlinePassed(requestId, target.deadlineAt)) return ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted."));
+        const last = ctx.live(ref);
+        if ("kind" in last) return ctx.ledger().settle(requestId, last);
         const recordPost = async (forceFailClosed: boolean) => {
           const postDoc = await readDoc(ref.tabId).catch(() => ({ loaderId: null, historyEntryId: null }));
           ctx.fence.recordFill({
@@ -670,6 +672,8 @@ export function createSecretFillActions(
         const preDoc = await readDoc(ref.tabId);
         // A cancel or the deadline can land while the document is read: check again right before filling.
         if (relayDeadlinePassed(requestId, target.deadlineAt)) return { receipt: ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted.")) };
+        const last = ctx.live(ref);
+        if ("kind" in last) return { receipt: ctx.ledger().settle(requestId, last) };
         const recordPost = async (forceFailClosed: boolean) => {
           const postDoc = await readDoc(ref.tabId).catch(() => ({ loaderId: null, historyEntryId: null }));
           ctx.fence.recordFill({
@@ -748,6 +752,8 @@ export function createSecretFillActions(
         const preDoc = await readDoc(ref.tabId);
         // A cancel or the deadline can land while the document is read: check again right before filling.
         if (relayDeadlinePassed(requestId, target.deadlineAt)) return { receipt: ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted.")) };
+        const last = ctx.live(ref);
+        if ("kind" in last) return { receipt: ctx.ledger().settle(requestId, last) };
         const recordPost = async (forceFailClosed: boolean) => {
           const postDoc = await readDoc(ref.tabId).catch(() => ({ loaderId: null, historyEntryId: null }));
           ctx.fence.recordFill({

@@ -13,6 +13,8 @@ import org.robolectric.annotation.Config
 import si.goat.mobile.features.bots.BotCreationProfile
 import si.goat.mobile.features.bots.BotCreationResult
 import si.goat.mobile.features.bots.BotRosterPhase
+import si.goat.mobile.features.bots.botStatusLine
+import si.goat.mobile.features.bots.chat.GoatBotOnScreenTracker
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.features.devtools.CoreValueResult
@@ -110,6 +112,41 @@ class LiveBotRosterTest {
         gate.value = CutoverMigrationState.Running
         assertFalse(client.botCreationAvailability("a").canCreate)
         assertTrue(client.botRoster.value.entries.isEmpty())
+    }
+
+    @Test
+    fun rowsFollowTheSharedRulesForOpenChatsRequestsAndTheChatOnScreen() = runTest(UnconfinedTestDispatcher()) {
+        val store = Store()
+        CutoverPairedMachineStore(store).savePairedMachines(
+            listOf(CutoverPairedMachineRecord("a", "Mac", "a".repeat(26), "a".repeat(43), "dev", listOf("wss://relay.example.com"), emptyList(), ConnectionRouteKind.PEN_RELAY, null)),
+        )
+        val bridge = FakeNativeClientBridge()
+        val client = LiveGoatCoreClient(PenChannel.DEV, bridge, store, UnconfinedTestDispatcher(testScheduler))
+        fun emit(frame: String) = bridge.emitInboundFrame("a", bridge.openedManagedSockets.last().second.socketId, frame)
+        fun bot(id: String, role: String, tabs: String = "") =
+            emit("""{"type":"bot_changed","subId":"c","bot":{"role":"$role","name":"$id","botId":"$id","sessionThreadId":"s-$id","chatTabs":[$tabs],"face":{"shape":"round"}}}""")
+        fun card(id: String, fields: String) = emit("""{"type":"card_changed","card":{"id":"$id",$fields}}""")
+        emit("""{"type":"phone_hello","scopes":["orchestration:operate"]}""")
+        assertEquals(CoreActionResult.Accepted, client.selectBotRosterMachine("a"))
+        bot("Zoe", "member"); bot("bea", "member", """{"tabId":"t","threadId":"extra","title":"Chat 2"}"""); bot("GOAT", "main")
+        emit("""{"type":"cards_caught_up","subId":"c"}""")
+        fun bea() = client.botRoster.value.entries.single { it.id == "bea" }
+        assertEquals(listOf("GOAT", "bea", "Zoe"), client.botRoster.value.entries.map { it.id })
+        card("extra", """"botId":"bea","status":"running"""")
+        assertTrue("A run in another open chat", bea().working)
+        card("extra", """"botId":"bea","status":"queued","workspace":{"preparation":"failed"}""")
+        assertFalse("A chat without a workspace does no work", bea().working)
+        card("w1", """"botId":"bea","status":"needs_you","openAsks":1""")
+        assertEquals("1 item needs you", botStatusLine(bea(), "Mac", 0L).subtitle)
+        card("s-bea", """"botId":"bea","status":"idle","unread":true""")
+        val release = GoatBotOnScreenTracker.markOnScreen("a", "s-bea")
+        try {
+            assertFalse("The chat on screen is read", bea().unread)
+            card("extra", """"botId":"bea","status":"idle","unread":true""")
+            assertTrue("The other chat of the same bot is not", bea().unread)
+        } finally {
+            release()
+        }
     }
 
     @Test

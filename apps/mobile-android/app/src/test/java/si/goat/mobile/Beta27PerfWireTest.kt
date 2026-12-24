@@ -23,13 +23,13 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.WorkspaceSnapshot
+import si.goat.mobile.core.ffi.RustNormalizedHostFrame
 import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
 import si.goat.mobile.core.rpc.LiveGoatCoreClientFrames
 import si.goat.mobile.core.rpc.withLiveReasoning
 import si.goat.mobile.features.bots.botRosterExcerpt
 import si.goat.mobile.features.bots.chat.GoatBotCleanView
 import si.goat.mobile.features.bots.chat.GoatBotEntry
-import si.goat.mobile.features.bots.chat.KoreanAddressParticles
 import si.goat.mobile.features.liveview.overlay.LiveBrowserTabs
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ToolCallStatus
@@ -81,6 +81,36 @@ class Beta27PerfWireTest {
         }
     }
 
+    @Test
+    fun onlyTheWordTrueOfTheHostRemovesTabs() {
+        for (odd in listOf<Any>("true", 1, JSONObject.NULL)) {
+            val tabs = LiveBrowserTabs()
+            tabs.tabs("a", "b"); tabs.listed(complete = true)
+            tabs.tabs("a")
+            tabs.accept(JSONObject().put("type", "browser_tab_owners_caught_up").put("subId", "s1").put("threadId", "t").put("tabsComplete", odd))
+            assertEquals("tabsComplete = $odd", listOf("a", "b"), tabs.open())
+        }
+    }
+
+    @Test
+    fun aListEndsAsTheSharedCoreReadIt() {
+        for ((read, shown) in listOf(true to listOf("a"), false to listOf("a", "b"), null to listOf("a", "b"))) {
+            val tabs = LiveBrowserTabs()
+            tabs.tabs("a", "b"); tabs.listed(complete = true); tabs.tabs("a")
+            val frames = frames()
+            frames.hostFrameRouterOverride = { raw ->
+                RustNormalizedHostFrame(
+                    kindName = "BROWSER_TAB_OWNERS_CAUGHT_UP", domainName = "BROWSER_OVERLAY", wireType = "browser_tab_owners_caught_up", subId = "s1", reqId = null,
+                    machineNodeId = null, machineName = null, threadId = "t", itemId = null, botId = null, boardId = null, terminalId = null, cwd = null, sequence = null,
+                    epoch = null, ok = null, count = null, errorCode = null, errorMessage = null, hasReplayGap = false, requiresResync = false, rawJson = raw, tabsComplete = read,
+                )
+            }
+            frames.registerBrowserTabOwnerListener { _, root -> tabs.accept(root) }
+            frames.handleInboundFrame("hub", "socket", """{"type":"browser_tab_owners_caught_up","subId":"s1","threadId":"t","tabsComplete":true}""")
+            assertEquals("The core read $read", shown, tabs.open())
+        }
+    }
+
     // ---- The record behind a request id ----
 
     private fun frames(scope: CoroutineScope? = null) = LiveGoatCoreClientFrames(
@@ -115,7 +145,7 @@ class Beta27PerfWireTest {
             val meta = frames.inboxResolutionMeta("req-1")!!
             assertEquals("$order", "owner", meta.environmentId)
             assertNull("$order", meta.remoteMachineNodeId)
-            assertEquals("The hub's card keeps its own record", "hub", frames.inboxResolutionMeta("inb-1:remote-node")!!.environmentId)
+            assertEquals("The hub's summary leads there too", "owner", frames.inboxResolutionMeta("inb-1:remote-node")!!.environmentId)
             frames.handleInboundFrame("hub", "s", inbox())
             assertEquals("$order, after the hub's card is gone", "owner", frames.inboxResolutionMeta("req-1")!!.environmentId)
             frames.handleInboundFrame("hub", "s", inbox(hubsSummary))
@@ -278,14 +308,6 @@ class Beta27PerfWireTest {
             assertEquals(listOf("<USER_REQUEST>\nkept: one", "<USER_REQUEST>\nkept: two"), shown)
         }
         assertEquals(listOf("one" to false, "two" to true), asked)
-    }
-
-    // ---- "@name" in Korean ----
-
-    @Test
-    fun theShortKoreanEndingsNameABotAsTheLongOnesDo() {
-        for (handle in listOf("GOAT에게", "GOAT에겐", "GOAT한텐", "GOAT한테는")) assertEquals(handle, "GOAT", KoreanAddressParticles.strip(handle))
-        for (handle in listOf("GOAT에게서", "에겐", "한텐")) assertNull(handle, KoreanAddressParticles.strip(handle))
     }
 
     private companion object {

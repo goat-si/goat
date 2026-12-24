@@ -259,21 +259,7 @@ final class GoatBotLiveTriggerSkillsCache: @unchecked Sendable {
 
 /// Canonical `@` mention handle for a bot (RN `formatGoatBotAtHandle`, `goatBotAtTag.ts:30-46`).
 public func formatGoatBotAtHandle(name: String, fallbackID: String = "bot") -> String {
-    func clean(_ raw: String) -> String {
-        let nfc = raw.precomposedStringWithCanonicalMapping.trimmingCharacters(in: .whitespacesAndNewlines)
-        let dropped = String(nfc.drop(while: { $0 == "@" }))
-        let dashed = dropped.split(whereSeparator: \.isWhitespace).joined(separator: "-")
-        let allowed = String(dashed.unicodeScalars.filter { scalar in
-            CharacterSet.letters.contains(scalar) || CharacterSet.decimalDigits.contains(scalar)
-                || scalar == "_" || scalar == "-"
-        })
-        let collapsed = allowed.replacingOccurrences(of: "-+", with: "-", options: .regularExpression)
-        return collapsed.trimmingCharacters(in: CharacterSet(charactersIn: "-"))
-    }
-    let primary = clean(name)
-    if !primary.isEmpty { return primary }
-    let fallback = clean(fallbackID)
-    return fallback.isEmpty ? "bot" : fallback
+    formatBotHandle(name: name, botId: fallbackID)
 }
 
 /// Orders active bots with other bots ahead of the current chat's bot (RN `selectBotTriggerTargets`).
@@ -436,7 +422,7 @@ func goatBotSuggestions(
         let rawQuery = trigger.query
         let bots = sources.bots
         if let firstSpace = rawQuery.firstIndex(of: " "), firstSpace > rawQuery.startIndex, !bots.isEmpty {
-            if botNamed(String(rawQuery[..<firstSpace]), in: bots) != nil { return [] }
+            if isGoatBotNamed(String(rawQuery[..<firstSpace]), in: bots) { return [] }
         }
         let q = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         if q.isEmpty {
@@ -446,8 +432,7 @@ func goatBotSuggestions(
             return Array(list.prefix(goatBotSuggestionLimit))
         }
         let bHits = bots.enumerated().compactMap { i, b -> (GoatBotSuggestion, Double, Int, Int)? in
-            let handle = formatGoatBotAtHandle(name: b.name, fallbackID: HostScopedThreadID.rawThreadID(from: b.botID))
-            let aliases = (handle != b.name ? [handle] : []) + KoreanAddressParticle.forms(of: handle)
+            let aliases = botMentionAliases(query: q, name: b.name, botId: b.botID)
             let secondary: [(String, Double)] = b.purpose?.trimmedNonEmpty.map { [($0, 0.5)] } ?? []
             return scoreTriggerCandidate(query: q, primary: b.name, aliases: aliases, secondary: secondary)
                 .map { (botSuggestion(b), $0, 0, i) }

@@ -294,7 +294,7 @@ class ConnectAppsControllerTest {
     }
 
     private fun ruling(policy: String, fingerprint: String? = "fp-1", change: JSONObject.() -> Unit = {}) =
-        JSONObject().put("policy", policy).put("providerId", "codex").put("accountId", "digest-that-stays-hidden").put("fingerprint", fingerprint).apply(change)
+        JSONObject().put("policy", policy).put("providerId", "codex").put("planTier", "team").put("accountId", "digest-that-stays-hidden").put("fingerprint", fingerprint).apply(change)
 
     @Test
     fun theComputersRulingWinsAndHearsTheYesBeforeTheBrowserOpens() = runTest {
@@ -717,6 +717,38 @@ class ConnectAppsControllerTest {
         controller.resumed()
         runCurrent()
         assertEquals(ConnectAppState.CONNECTED, controller.app("notion").state)
+    }
+
+    @Test
+    fun theSecondAccountSignsInWhileTheAppStaysConnected() = runTest {
+        fun notion(isSignedOut: Boolean) = Wire.connector("notion", "connected") {
+            put("accounts", JSONArray().put(Wire.account("work", "Work")).put(Wire.account("side", "Side", needsSignIn = isSignedOut, isDefault = false)))
+        }
+        val controller = controller(notion(isSignedOut = true))
+        press(controller, "notion")
+        assertEquals("The sign-in is for the account that is signed out", listOf<String?>("side"), source.accounts)
+        controller.resumed()
+        runCurrent()
+        assertEquals("Connected all along, so that alone does not end the sign-in", ConnectAppState.CONNECTING, controller.app("notion").state)
+        source.snapshots["m1"] = Wire.snapshot(notion(isSignedOut = false))
+        controller.resumed()
+        runCurrent()
+        assertEquals(ConnectAppState.CONNECTED to ConnectAppAction.MANAGE, controller.app("notion").let { it.state to it.action })
+    }
+
+    @Test
+    fun aSignInEndsWhenItsAccountIsBackAlthoughAnotherOneIsNot() = runTest {
+        fun notion(vararg signedOut: Boolean) = Wire.connector("notion", "connected") {
+            put("accounts", JSONArray(signedOut.mapIndexed { index, out -> Wire.account("a$index", "Account $index", needsSignIn = out, isDefault = index == 0) }))
+        }
+        val controller = controller(notion(false, true, true))
+        press(controller, "notion")
+        source.snapshots["m1"] = Wire.snapshot(notion(false, false, true))
+        controller.resumed()
+        runCurrent()
+        assertEquals("The next account can sign in", ConnectAppState.CONNECTED to ConnectAppAction.SIGN_IN_AGAIN, controller.app("notion").let { it.state to it.action })
+        press(controller, "notion")
+        assertEquals(listOf<String?>("a1", "a2"), source.accounts)
     }
 
     @Test

@@ -34,7 +34,7 @@ import si.goat.mobile.core.transport.InMemoryFleetKeyValueStore
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.bots.BotRosterEntry
 import si.goat.mobile.features.bots.BotRosterPersistence
-import si.goat.mobile.features.bots.rosterSections
+import si.goat.mobile.features.bots.BotRosterCore
 import si.goat.mobile.features.bots.chat.GoatBotActivityLine
 import si.goat.mobile.features.bots.chat.GoatBotActivityMark
 import si.goat.mobile.features.bots.chat.GoatBotActivityStep
@@ -555,7 +555,7 @@ class Beta16BotsThreadsListTest {
         assertTrue(decoded!!.entries.first { it.id == "b-hidden-1" }.hidden)
         assertFalse(decoded.entries.first { it.id == "b-visible" }.hidden)
 
-        val sections = rosterSections(entries, customPinnedIds = null, showAll = false)
+        val sections = BotRosterCore.sections(entries, pinnedIds = null, showAll = false)
         assertEquals(2, sections.hidden.size)
         assertFalse(sections.pinned.any { it.hidden })
         assertFalse(sections.unpinned.any { it.hidden })

@@ -82,40 +82,47 @@ public struct ThreadFeedScrollView: View {
         let resolved = feedState.resolved(for: detail, steerOrder: viewModel.turnControl.steerOrder)
         let rows = feedState.rows(for: resolved)
         let lastRowID = rows.last?.id
+        let parts = scrollTracker.split(rows)
         ScrollViewReader { proxy in
+            let feedRow = { (row: ThreadFeedRow, isLazy: Bool) in
+                ThreadFeedRowView(
+                    row: row,
+                    viewModel: viewModel,
+                    disclose: { change in disclose(proxy: proxy, change) },
+                    onOpenThread: rowOpenThread,
+                    onOpenTurnDiff: openTurnDiff,
+                    onOpenArtifact: openArtifact,
+                    onLoadDeferredWork: { runID in
+                        loadDeferredWorkPreservingAnchor(runID: runID, proxy: proxy, anchorRowID: row.id)
+                    }
+                )
+                .modifier(ThreadFeedRowMarker(rowID: row.id, isLazy: isLazy, places: scrollTracker.places))
+                .id(row.id)
+            }
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    if viewModel.hasMoreHistory || viewModel.isLoadingOlderHistory || viewModel.olderHistoryError != nil {
-                        ThreadFeedOlderHistoryHeader(
-                            isLoading: viewModel.isLoadingOlderHistory,
-                            errorMessage: viewModel.olderHistoryError,
-                            onLoadEarlier: {
-                                loadOlderHistoryPreservingAnchor(proxy: proxy, anchorRowID: rows.first?.id)
-                            }
-                        )
-                        .id("thread-older-history-header")
+                VStack(alignment: .leading, spacing: 0) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        if viewModel.hasMoreHistory || viewModel.isLoadingOlderHistory || viewModel.olderHistoryError != nil {
+                            ThreadFeedOlderHistoryHeader(
+                                isLoading: viewModel.isLoadingOlderHistory,
+                                errorMessage: viewModel.olderHistoryError,
+                                onLoadEarlier: {
+                                    loadOlderHistoryPreservingAnchor(proxy: proxy, anchorRowID: rows.first?.id)
+                                }
+                            )
+                            .id("thread-older-history-header")
+                        }
+                        ForEach(parts.lazy) { feedRow($0, true) }
                     }
-                    ForEach(rows) { row in
-                        ThreadFeedRowView(
-                            row: row,
-                            viewModel: viewModel,
-                            disclose: { change in disclose(proxy: proxy, change) },
-                            onOpenThread: rowOpenThread,
-                            onOpenTurnDiff: openTurnDiff,
-                            onOpenArtifact: openArtifact,
-                            onLoadDeferredWork: { runID in
-                                loadDeferredWorkPreservingAnchor(runID: runID, proxy: proxy, anchorRowID: row.id)
-                            }
-                        )
-                        .modifier(ThreadFeedRowMarker(rowID: row.id, places: scrollTracker.places))
-                        .id(row.id)
-                    }
+                    // Never in the lazy stack: see `ThreadFeedEagerRows`.
+                    ForEach(parts.eager) { feedRow($0, false) }
                     Color.clear
                         .frame(height: 1)
                         .accessibilityHidden(true)
                         .modifier(ChatFeedTailProbe(tail: scrollTracker.tail) { recoverIfStranded(proxy: proxy) })
                         .id(Self.bottomAnchorID)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(GoatTokens.Layout.screenHorizontalPadding)
             }
             // Keep the feed permanently visible at opacity 1 (never hide behind `.opacity(isLandingSettling ? 0 : 1)`):

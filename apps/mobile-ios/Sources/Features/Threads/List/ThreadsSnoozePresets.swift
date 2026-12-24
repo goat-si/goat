@@ -56,8 +56,8 @@ public enum ThreadsSnoozePresets {
         case .after(let minutes):
             let until = now.addingTimeInterval(Double(minutes) * 60)
             return ThreadListSnoozePreset(
-                id: "in-\(duration(minutes, korean: false).replacingOccurrences(of: " ", with: "-"))",
-                label: isKorean(locale) ? "\(duration(minutes, korean: true)) 후" : "In \(duration(minutes, korean: false))",
+                id: durationLabel(minutes, locale: Locale(identifier: "en")).lowercased().replacingOccurrences(of: " ", with: "-"),
+                label: durationLabel(minutes, locale: locale),
                 whenLabel: whenLabel(until, now: now, namesDay: false, calendar: calendar, locale: locale), until: until, minutes: minutes
             )
         case .at(let day, let hour, let minute):
@@ -84,23 +84,30 @@ public enum ThreadsSnoozePresets {
 
     /// Follows the real day gap, so a Monday preset on a Sunday reads "Tomorrow".
     private static func dayLabel(_ day: String, ahead: Int, hour: Int, locale: Locale) -> String {
-        let korean = isKorean(locale)
         if ahead == 0 {
-            if hour < 12 { return korean ? "오늘 아침" : "This morning" }
-            return hour < 17 ? (korean ? "오늘 오후" : "This afternoon") : (korean ? "오늘 저녁" : "This evening")
+            if hour < 12 { return GoatL10n.sourceText("This morning", locale: locale) }
+            return hour < 17 ? GoatL10n.sourceText("This afternoon", locale: locale) : GoatL10n.sourceText("This evening", locale: locale)
         }
-        if ahead == 1 { return korean ? "내일" : "Tomorrow" }
-        if day == "monday" { return korean ? "다음 주" : "Next week" }
-        let index = weekdays.firstIndex(of: day) ?? 0
-        let name = korean ? ["일", "월", "화", "수", "목", "금", "토"][index] + "요일" : day.capitalized
-        return ahead == 7 ? (korean ? "다음 \(name)" : "Next \(name)") : name
+        if ahead == 1 { return GoatL10n.sourceText("Tomorrow", locale: locale) }
+        if day == "monday" { return GoatL10n.sourceText("Next week", locale: locale) }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.locale = locale
+        let name = calendar.standaloneWeekdaySymbols[weekdays.firstIndex(of: day) ?? 0]
+        let label = ahead == 7 ? GoatL10n.sourceText("Next \(name)", locale: locale) : name
+        return label.prefix(1).uppercased(with: locale) + label.dropFirst()
     }
 
-    /// The largest unit that divides evenly: "3 hours", "90 minutes", "2 days".
-    private static func duration(_ minutes: Int, korean: Bool) -> String {
-        let (count, en, ko) = minutes % 1440 == 0 ? (minutes / 1440, "day", "일")
-            : minutes % 60 == 0 ? (minutes / 60, "hour", "시간") : (minutes, "minute", "분")
-        return korean ? "\(count)\(ko)" : "\(count) \(en)\(count == 1 ? "" : "s")"
+    /// The largest unit that divides evenly: "In 3 hours", "In 90 minutes", "In 2 days".
+    private static func durationLabel(_ minutes: Int, locale: Locale) -> String {
+        if minutes % 1440 == 0 {
+            let days = minutes / 1440
+            return days == 1 ? GoatL10n.sourceText("In 1 day", locale: locale) : GoatL10n.sourceText("In \(days) days", locale: locale)
+        }
+        if minutes % 60 == 0 {
+            let hours = minutes / 60
+            return hours == 1 ? GoatL10n.sourceText("In 1 hour", locale: locale) : GoatL10n.sourceText("In \(hours) hours", locale: locale)
+        }
+        return minutes == 1 ? GoatL10n.sourceText("In 1 minute", locale: locale) : GoatL10n.sourceText("In \(minutes) minutes", locale: locale)
     }
 
     private static func whenLabel(_ wake: Date, now: Date, namesDay: Bool, calendar: Calendar, locale: Locale) -> String {
@@ -112,5 +119,4 @@ public enum ThreadsSnoozePresets {
         return formatter.string(from: wake)
     }
 
-    private static func isKorean(_ locale: Locale) -> Bool { GoatL10n.isKoreanLocale(locale) }
 }

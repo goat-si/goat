@@ -148,7 +148,7 @@ public struct SettingsMachinesPage: View {
             }
         }
         .alert(model.routingSaveAlert?.title ?? "", isPresented: routingAlertPresented) {
-            Button("OK", role: .cancel) { model.dismissRoutingAlert() }
+            Button(GoatL10n.sourceText("OK"), role: .cancel) { model.dismissRoutingAlert() }
         } message: {
             Text(model.routingSaveAlert?.message ?? "")
         }
@@ -225,7 +225,7 @@ struct SettingsMachineRowLabel: View {
         HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Circle().fill((row.statusText == "Connected" ? palette.statusOnline : palette.iconMuted).color).frame(width: 8, height: 8).accessibilityHidden(true)
+                    Circle().fill((row.isConnected ? palette.statusOnline : palette.iconMuted).color).frame(width: 8, height: 8).accessibilityHidden(true)
                     Text(row.label).font(.body.weight(.semibold)).foregroundStyle(palette.foreground.color).lineLimit(1)
                     if row.showsHubBadge {
                         Text(SettingsMachineCopy.hubBadge)

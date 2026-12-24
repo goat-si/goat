@@ -1,7 +1,7 @@
 package si.goat.mobile.features.threads
 
 import si.goat.mobile.core.media.TurnArtifactTarget
-import si.goat.mobile.features.threads.detail.TurnThreadCardTarget
+import si.goat.mobile.features.threads.detail.CrossThreadCall
 
 /**
  * Presentation-only models for the 120Hz thread detail feed, inline cards, composer, and outbox.
@@ -310,7 +310,7 @@ data class ThreadFeedItem(
     val deliverySenderThreadId: String? = null,
     /** The sender the computer itself logged. [deliverySenderThreadId] can come from the message's words, which prove nothing. */
     val recordedSenderThreadId: String? = null,
-    val threadCardTargets: List<TurnThreadCardTarget> = emptyList(),
+    val crossThreadCall: CrossThreadCall? = null,
     /** How a user message reached the agent; a steer splits its turn's work and shows the Steer badge. */
     val intent: ThreadFeedInputIntent = ThreadFeedInputIntent.NORMAL,
     /** The agent was stopped in the middle of this item. */

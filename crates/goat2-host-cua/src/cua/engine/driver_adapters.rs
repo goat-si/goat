@@ -159,6 +159,9 @@ impl ObserveDriver for ObserveVia<'_> {
     async fn sleep_ms(&self, ms: i64) {
         tokio::time::sleep(Duration::from_millis(ms.max(0) as u64)).await;
     }
+    async fn reports_ax_revision(&self) -> bool {
+        self.driver.reports_ax_revision().await
+    }
     /// #5973. On Windows a driver window_id is the window's handle: once it names no window,
     /// the window is closed whatever the driver's refusal says.
     fn window_gone(&self, window_id: u64) -> Option<bool> {

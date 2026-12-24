@@ -8,15 +8,6 @@ import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** An open request with all the computer wrote about it: its `request.opened` line, or the same request in a checkpoint. */
-internal class LoggedRequest(
-    val requestId: String,
-    val kind: String,
-    val line: JSONObject,
-    /** The approval or question itself. A request inside a run only names it. */
-    val item: JSONObject?,
-)
-
 /** `child.reported`: how a worker of this thread ended (crates/goat2-contracts/src/log/run_events.rs). */
 internal data class LoggedChildReport(
     val seq: Long,
@@ -108,7 +99,8 @@ internal object ThreadLogNotes {
                 val item = line.optJSONObject("item") ?: return false
                 val itemId = item.text("id")
                 if (itemId.isEmpty() || item.text("type").lowercase() !in REQUEST_ITEMS) return false
-                items.put(itemId, item) == null
+                // An engine that was started again can use an item id of an earlier run.
+                items.put(line.text("runId") + "\u0000" + itemId, line) == null
             }
             "child.reported" -> {
                 val child = line.text("childThreadId")
@@ -141,16 +133,17 @@ internal object ThreadLogNotes {
         return isNews
     }
 
-    /** The open requests, oldest first. */
-    fun openRequests(rawThreadId: String): List<LoggedRequest> = synchronized(this) {
-        val notes = threads[rawThreadId] ?: return emptyList()
-        notes.open.entries
+    /** The lines that tell the open requests, for the shared core: a list of them, oldest first, and the approvals and questions they name. */
+    fun openRequestLines(rawThreadId: String): String = synchronized(this) {
+        val notes = threads[rawThreadId] ?: return "[]"
+        val open = notes.open.entries
             .sortedWith(compareBy({ entry -> notes.listed.indexOf(entry.key).takeIf { it >= 0 } ?: notes.listed.size }, { it.value.seq }))
-            .map { (id, opened) ->
-                val item = opened.line.optJSONObject("item") ?: notes.items[opened.line.text("itemId")]
-                LoggedRequest(id, opened.line.text("kind").lowercase().ifEmpty { "approval" }, opened.line, item)
-            }
+            .map { it.value.line }
+        val list = JSONObject().put("type", "checkpoint").put("fold", JSONObject().put("openRequests", JSONArray(open)))
+        JSONArray(listOf(list) + notes.items.values).toString()
     }
+
+    fun hasNotes(rawThreadId: String): Boolean = synchronized(this) { rawThreadId in threads }
 
     /** True once a list of all open requests was read, so one that is not here is closed. */
     fun knowsOpenRequests(rawThreadId: String): Boolean = synchronized(this) { (threads[rawThreadId]?.listSeq ?: -1L) >= 0L }
