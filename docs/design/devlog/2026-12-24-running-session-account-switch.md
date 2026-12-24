@@ -106,7 +106,7 @@ the two review rounds, and most of those were not run against the old code.
   and 14 failed. 13 of the failures are the sandbox suites, which refuse the world-writable cargo folder in `PATH` on this
   machine. Their three binaries pass with `PATH=/usr/bin:/bin` (6, 5 and 6 tests). The last one,
   `auto_hub_idle_passes_send_no_heartbeats`, failed beside a clippy run and passes 5 of 5 alone.
-- On the head, after two small refactors in `goat2-host-core`: `cargo clippy --workspace --all-targets -- -D warnings` exit 0,
+- On `a8ad12b01b`, after two small refactors in `goat2-host-core`: `cargo clippy --workspace --all-targets -- -D warnings` exit 0,
   `--test account_moves` 27 passed, `--test core_behaviour` 390 passed, the library tests of `goat2-host-core` and
   `goat2-host-mcp-dispatch` 1,452 passed, `check:ratchets` exit 0.
 - Web on the merge: typecheck exit 0, 1,726 unit tests of the touched areas passed, `e2e/multi-account.spec.ts` 14 passed. The
@@ -116,4 +116,13 @@ the two review rounds, and most of those were not run against the old code.
   at APPROVE with no P0 or P1. Two of its P2 were fixed after it (the order of the queue after a move, a race in
   `limit_passes`), and no reviewer has read that last change.
 - Web entry bundle: 4,642,581 B raw against 4,642,612 B on the base, 1,387,295 B gzip against 1,387,157 B.
+- On the second merge with `goat2` at `2dabcb1fe3` (#7301 and #7306): `--test account_moves` 29 passed and
+  `--test core_behaviour` 394 passed. The library tests of `goat2-host-core`, `goat2-host-control-runtime`,
+  `goat2-host-engines` and `goat2-host-mcp-dispatch` gave 1,864 passed, 3 ignored. The contract tests for generated files,
+  account settings and round trips passed, and so did the store tests for large payloads and thread recovery.
+  `cargo clippy --all-targets -- -D warnings` on the 11 changed crates: exit 0.
+- Web on that merge: typecheck exit 0, 860 tests around the confirm dialog, accounts and translations passed. The entry
+  bundle check, `check:ratchets`, `check:parity`, `check:i18n`, `check:frontend`, `check-layers.py` and
+  `check-discipline.ts` passed.
+- Tests 13 and 14 failed on that merge before their fixes. No reviewer has read the merge or these fixes.
 - NOT RUN: iOS xcodebuild/swift test on Linux. No mobile file changed.
