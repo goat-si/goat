@@ -180,7 +180,9 @@ exit /b 0
         assert!(!scope("global").join(".codex-Ab12Cd34").exists());
         assert!(scope("global").join(".codex-notes").exists());
         let calls = std::fs::read_to_string(root.join("calls")).unwrap();
-        assert_eq!(calls.lines().count(), 2, "{calls}");
+        // The copy here has no link, so the leftover was put back and linked between the two installs.
+        let of = |verb: &str| calls.lines().filter(|call| call.starts_with(verb)).count();
+        assert_eq!((of("install "), of("rebuild ")), (2, 1), "{calls}");
         assert!(calls.contains("@openai/codex@latest"), "{calls}");
         assert!(calls.contains("--include=optional"), "{calls}");
 
