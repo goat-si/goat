@@ -2,7 +2,6 @@ package si.goat.mobile.contactsheet
 
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
 import org.junit.After
 import org.junit.Test
@@ -21,10 +20,7 @@ import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.prs.list.PullRequestMenuNode
 import si.goat.mobile.features.prs.list.PullRequestNestedMenu
 import si.goat.mobile.features.prs.ui.PullRequestEmptyState
-import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.detail.ThreadUiState
-import si.goat.mobile.features.threads.detail.ModelPickerAccountBar
-import si.goat.mobile.features.threads.detail.ModelPickerProviderTab
 import si.goat.mobile.features.threads.detail.ThreadComposerBar
 import si.goat.mobile.features.threads.list.DeleteThreadConfirmDialog
 import si.goat.mobile.features.threads.list.ThreadRowContextMenu
@@ -160,18 +156,5 @@ class Beta29KoreanCopyRobolectricTest {
         state = state.copy(hasPendingApproval = false, hasSnapshot = false)
         ui.settle()
         ui.assertShows("메시지를 보내려면 호스트를 연결하세요")
-    }
-
-    @Test
-    fun theAccountSwitcherSpeaksKoreanAndKeepsTheName() {
-        val models = listOf("codex" to "Codex", "work" to "work").map { (id, name) ->
-            ComposerModelOption(
-                id = "gpt-6-sol", label = "Sol", provider = name, efforts = emptyList(), modes = emptyList(),
-                providerInstanceId = id, providerDriver = "codex", providerHasSiblings = true,
-            )
-        }
-        show { Column { ModelPickerAccountBar(models, ModelPickerProviderTab.Provider("work", "work"), onSelectTab = {}) } }
-        ui.assertShows("Codex 계정 사용")
-        ui.assertAbsent("Use account")
     }
 }

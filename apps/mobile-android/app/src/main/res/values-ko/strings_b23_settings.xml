@@ -43,7 +43,7 @@
     <string name="b23_mem_filter_reverts">되돌리기</string>
     <string name="b23_mem_kind_revert">되돌리기</string>
     <string name="b23_mem_kind_edit">편집</string>
-    <string name="b23_mem_retention_never">보관 안 함</string>
+    <string name="b23_mem_retention_never">삭제하지 않음</string>
     <string name="b23_mem_retention_30">30일</string>
     <string name="b23_mem_retention_90">90일</string>
     <string name="b23_mem_group_core">핵심</string>
