@@ -181,7 +181,8 @@ updates:
       # effect follows goat-si/goat's catalog (pnpm-workspace.yaml) and @effect/* packages require matching versions.
       - dependency-name: "effect"
       - dependency-name: "@effect/*"
-      # Pinned by packageExtensions for @effect/vitest.
+      # Pinned by packageExtensions for @effect/vitest, which Dependabot cannot move. Bump every pin by hand:
+      # packages/shared/src/testing/vitePlusPin.test.ts lists them and fails when they differ.
       - dependency-name: "vite-plus"
       # Packages pnpm-workspace.yaml forces (overrides) or patches (patchedDependencies) at an exact version: a bump
       # would be overridden or would orphan the patch. Update them by hand together with their patch.

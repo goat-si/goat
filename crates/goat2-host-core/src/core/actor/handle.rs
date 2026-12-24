@@ -723,8 +723,8 @@ impl Actor {
                 Msg::Detach(ceiling, reply) => drop(reply.send(self.detach(ceiling).await)),
                 Msg::ChildResult {
                     outcome,
-                    delivered_in_wait,
-                } => self.child_result(outcome, delivered_in_wait).await,
+                    only_if_running,
+                } => self.child_result(outcome, only_if_running).await,
                 _ => unreachable!("msg_part routed non-input message to handle_inputs"),
             }
         })

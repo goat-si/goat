@@ -87,6 +87,7 @@ fn answer(thread: &ThreadId, run: &str, text: &str) -> LogEvent {
         item,
         engine_locator: None,
         blob: None,
+        full_item: None,
     }))
 }
 

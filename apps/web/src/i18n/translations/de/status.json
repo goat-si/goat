@@ -5,7 +5,7 @@
   "status.action.switchModel": "Modell wechseln",
   "status.diskFull.detail": "Datenträger ist voll (ENOSPC). Lokale Schreibvorgänge wurden pausiert — gib unter Speicher Platz frei.",
   "status.diskFull.label": "Speicher voll",
-  "status.fenced.detail": "Dieser Thread hat das Schreiben eingestellt. Starte GOAT neu, um fortzufahren.",
+  "status.fenced.detail": "Dieser Thread konnte sein Protokoll nicht speichern. GOAT versucht es erneut.",
   "status.fenced.label": "Thread gestoppt",
   "status.hostDisconnected.detail": "Die Verbindung zum GOAT-Host wurde unterbrochen. Verbindung wird automatisch wiederhergestellt. Nicht gesendete Nachrichten warten hier sicher.",
   "status.hostDisconnected.detailWithCount": "Verbindung zum GOAT-Host getrennt ({count}x). Automatische Wiederverbindung läuft.",

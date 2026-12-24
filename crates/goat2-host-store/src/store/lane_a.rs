@@ -1,6 +1,19 @@
 use super::*;
 
 impl ThreadStore for LaneAStore {
+    fn recover_thread(&self, id: &ThreadId) -> StoreResult<RecoveredThread> {
+        let lock = self.write_lock(id);
+        let _write = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let recovered = self.store.recover_thread(id)?;
+        Ok(RecoveredThread {
+            settled: recovered.settled.map(|out| Appended {
+                lines: out.lines,
+                card: out.card,
+                fold: out.fold,
+            }),
+            new_epoch: recovered.new_epoch,
+        })
+    }
     fn append_recovery_decided(
         &self,
         id: &ThreadId,

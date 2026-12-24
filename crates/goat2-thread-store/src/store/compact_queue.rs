@@ -206,6 +206,7 @@ fn run_worker(queue: &CompactQueue, store: &Weak<Store>) {
             slot.compacting = false;
             if matches!(slot.health, Health::Ready) {
                 slot.health = Health::Poisoned("compaction panicked".into());
+                slot.swap_uncertain = true;
                 store.drop_writer(&mut slot);
             }
         }
