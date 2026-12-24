@@ -2,10 +2,10 @@
 //! same snapshot received again changes nothing on disk.
 //!
 //! The store ignores a page it already has, but it writes every received conflict copy again and
-//! rebuilds the whole full-text index after each snapshot. Here a scope is left out of a snapshot
-//! when the content received for it and the content on disk both hash to what the last commit
-//! recorded, and the store's own records still agree ([is_settled]). A snapshot that leaves nothing
-//! to do does not reach the store.
+//! rebuilds the whole full-text index after each snapshot. Here a file is left out of a snapshot when
+//! its scope was committed with the same content received, the file on disk is still what that commit
+//! left, and the store's own records agree ([is_settled]). The index is rebuilt only when a file
+//! changed. A snapshot that leaves nothing to do does not reach the store.
 //!
 //! **Crash safety.** The file is replaced atomically and only ever saves work. It is written before
 //! the store is called (an index rebuild is owed) and after it returned (the new versions). A crash
@@ -156,7 +156,7 @@ pub(super) struct Applied {
     pub(super) changed_files: u32,
 }
 
-/// Applies a snapshot chunk, leaving out the scopes that already hold it.
+/// Applies a snapshot chunk, leaving out the files its scopes already hold.
 pub(super) fn apply_snapshot_chunk(
     store: &mut MemoryStore,
     files: Vec<MemorySnapshotFile>,
@@ -177,37 +177,38 @@ pub(super) fn apply_snapshot_chunk(
     } else {
         without_committed(&root, &database, &saved, files)?
     };
-    let vector_covered = !store.snapshot_needed()? && !store.version_vector()?.is_behind(vector);
-    let nothing_to_do =
-        left.is_empty() && !new_forget && (!is_final || (vector_covered && !saved.rebuild_owed));
-    if nothing_to_do {
-        return Ok(Applied::default());
-    }
+    let mut outcome = ApplySnapshotOutcome::default();
     if !left.is_empty() || new_forget {
+        // Owed until the files are known to have changed nothing, or the rebuild is done.
         saved.rebuild_owed = true;
-    }
-    if saved != loaded {
+        saved.save(&root)?;
+        outcome = store.apply_snapshot_chunk(&left, forgotten_lines, vector, false, now_ms)?;
+        let changed = outcome.written_paths.len() + outcome.removed_paths.len();
+        saved.rebuild_owed = loaded.rebuild_owed || new_forget || changed > 0;
+        saved.changed_files = saved
+            .changed_files
+            .saturating_add(u32::try_from(changed).unwrap_or(u32::MAX));
+        let mut files = Vec::with_capacity(left.len());
+        for file in &left {
+            let (scope, path) = keys_of(&file.path);
+            files.push((scope, path, committed_file(&root, &database, file)?));
+        }
+        saved.record(files);
         saved.save(&root)?;
     }
-    let outcome = store.apply_snapshot_chunk(&left, forgotten_lines, vector, is_final, now_ms)?;
-    let before = saved.clone();
-    let changed = outcome.written_paths.len() + outcome.removed_paths.len();
-    saved.changed_files = saved
-        .changed_files
-        .saturating_add(u32::try_from(changed).unwrap_or(u32::MAX));
-    let mut files = Vec::with_capacity(left.len());
-    for file in &left {
-        let (scope, path) = keys_of(&file.path);
-        files.push((scope, path, committed_file(&root, &database, file)?));
-    }
-    saved.record(files);
     let mut changed_files = 0;
     if is_final {
-        saved.rebuild_owed = false;
+        // The store commits the vector and rebuilds its index in this call.
+        let vector_covered =
+            !store.snapshot_needed()? && !store.version_vector()?.is_behind(vector);
+        if saved.rebuild_owed || !vector_covered {
+            store.apply_snapshot_chunk(&[], &[], vector, true, now_ms)?;
+        }
         changed_files = std::mem::take(&mut saved.changed_files);
-    }
-    if saved != before {
-        saved.save(&root)?;
+        if saved.rebuild_owed || changed_files > 0 {
+            saved.rebuild_owed = false;
+            saved.save(&root)?;
+        }
     }
     Ok(Applied {
         outcome,
@@ -215,35 +216,27 @@ pub(super) fn apply_snapshot_chunk(
     })
 }
 
-/// The files of every scope that does not hold them already.
+/// The files the store does not hold already.
 fn without_committed(
     root: &Path,
     database: &SyncRecords,
     saved: &CommittedScopeVersions,
     files: Vec<MemorySnapshotFile>,
 ) -> Result<Vec<MemorySnapshotFile>, MemoryError> {
-    let mut stale: BTreeSet<String> = BTreeSet::new();
-    let mut keyed = Vec::with_capacity(files.len());
+    let mut left = Vec::new();
     for file in files {
         let (scope, path) = keys_of(&file.path);
-        if !stale.contains(&scope) {
-            let held = match saved.committed(&scope, &path) {
-                Some(committed) if committed.received == sha256_hex(file.content.as_bytes()) => {
-                    committed_file(root, database, &file)?.as_ref() == Some(committed)
-                }
-                _ => false,
-            };
-            if !held {
-                stale.insert(scope.clone());
+        let held = match saved.committed(&scope, &path) {
+            Some(committed) if committed.received == sha256_hex(file.content.as_bytes()) => {
+                committed_file(root, database, &file)?.as_ref() == Some(committed)
             }
+            _ => false,
+        };
+        if !held {
+            left.push(file);
         }
-        keyed.push((scope, file));
     }
-    Ok(keyed
-        .into_iter()
-        .filter(|(scope, _)| stale.contains(scope))
-        .map(|(_, file)| file)
-        .collect())
+    Ok(left)
 }
 
 /// The version of a received file whose content the store holds; None when it does not (it was

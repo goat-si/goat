@@ -212,6 +212,29 @@ async fn a_refused_file_is_not_recorded_as_committed() {
     assert!(saved.contains("\"scopes\":{}"), "{saved}");
 }
 
+/// One file the store will not take must not cost the others their shortcut.
+#[tokio::test]
+async fn a_refused_file_beside_committed_ones_rewrites_nothing() {
+    let a = full_device().await;
+    let b = Device::open("dev-b");
+    let mut chunks = snapshot(&a).await;
+    let mut refused = chunks[0].files[0].clone();
+    refused.path = "conflicts/MEMORY/1700000000009-0-dev-z.md".to_owned();
+    refused.content = format!(
+        "- key: {}{}\n",
+        "ghp_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+    );
+    chunks[0].files.push(refused);
+    b.receive(&chunks).await;
+    let before = b.files();
+    b.receive(&chunks).await;
+    let after = b.files();
+    let ours = |name: &str| name.contains("committed_scope_versions") || name.contains("/.sync/");
+    for (name, state) in &before {
+        assert!(ours(name) || after.get(name) == Some(state), "{name}");
+    }
+}
+
 #[tokio::test]
 async fn a_new_forget_line_is_applied_and_leaves_no_versions_behind() {
     let a = full_device().await;

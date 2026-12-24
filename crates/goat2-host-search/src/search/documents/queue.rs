@@ -440,6 +440,7 @@ impl SearchIndex {
         earlier: &mut Earlier,
         later: &mut Later,
     ) -> SearchResult<Next> {
+        later.now = Some(Instant::now());
         let earlier_left = self.has_earlier(earlier)?;
         if !earlier_left && !self.has_document(later)? {
             return Ok(Next::Idle);
@@ -741,11 +742,16 @@ enum Next {
 
 /// Documents that are not tried before a time, in memory only: a start tries them all.
 #[derive(Default)]
-struct Later(HashMap<i64, (usize, Option<Instant>)>);
+struct Later {
+    tried: HashMap<i64, (usize, Option<Instant>)>,
+    /// When the current step looked at the clock. One time for the whole step: a document that
+    /// becomes due during it is either taken or waited for.
+    now: Option<Instant>,
+}
 
 impl Later {
     fn put_off(&mut self, id: i64) {
-        let (tries, due) = self.0.entry(id).or_default();
+        let (tries, due) = self.tried.entry(id).or_default();
         *due = RETRY_DELAYS
             .get(*tries)
             .map(|delay| Instant::now() + *delay);
@@ -753,20 +759,19 @@ impl Later {
     }
 
     fn holds(&self, id: i64) -> bool {
-        self.0
+        self.tried
             .get(&id)
-            .is_some_and(|(_, due)| due.is_none_or(|due| due > Instant::now()))
+            .is_some_and(|(_, due)| due.is_none_or(|due| Some(due) > self.now))
     }
 
     /// How long until the next one is due.
     fn next_due(&self) -> Option<Duration> {
-        let now = Instant::now();
-        self.0
+        self.tried
             .values()
             .filter_map(|(_, due)| *due)
-            .filter(|due| *due > now)
+            .filter(|due| Some(*due) > self.now)
             .min()
-            .map(|due| due - now)
+            .map(|due| due.saturating_duration_since(Instant::now()))
     }
 }
 

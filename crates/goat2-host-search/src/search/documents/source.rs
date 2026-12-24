@@ -102,15 +102,17 @@ fn path_ending_at(line: &str, end: usize) -> Option<String> {
         Some('>') => before.rfind('<').map(|at| at + 1),
         _ => None,
     };
-    let start = open.unwrap_or_else(|| {
+    let start = open.or_else(|| {
         before
             .char_indices()
             .rev()
             .find(|(_, c)| {
                 c.is_whitespace() || matches!(c, '(' | '[' | '<' | '`' | '"' | '\'' | '=')
             })
-            .map_or(0, |(at, c)| at + c.len_utf8())
-    });
+            .map(|(at, c)| at + c.len_utf8())
+            // The start of the line, unless the path goes on before the part looked at.
+            .or((floor == 0).then_some(0))
+    })?;
     let raw = before[start..].trim().trim_start_matches(['@', '<']);
     let raw = raw.strip_prefix("file://").unwrap_or(raw);
     if raw.is_empty() || raw.len() > MAX_PATH_BYTES || raw.contains("://") {
