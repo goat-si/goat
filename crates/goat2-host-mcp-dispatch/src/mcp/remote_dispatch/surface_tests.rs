@@ -216,7 +216,8 @@ async fn a_full_peer_manages_schedules_under_its_mode_a_worker_does_not() {
         .unwrap();
     assert_eq!(task.creator_runtime_mode, Some(edits.clone()));
     assert_eq!(task.bound_thread_id, None);
-    assert!(task.creator_cwd.is_some_and(|cwd| !cwd.is_empty()));
+    // No folder is stored: each run looks the project's up.
+    assert_eq!(task.creator_cwd, None);
     let listed = surface(&host, FULL, None, "schedule.list", json!({})).await;
     assert_eq!(value(&listed)["tasks"].as_array().unwrap().len(), 1);
     assert_eq!(

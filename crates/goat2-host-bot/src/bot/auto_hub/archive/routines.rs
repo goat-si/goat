@@ -185,6 +185,7 @@ pub(super) fn install(host: &Host, tasks: &[Routine], map: &Mapping, op: &str) -
             creator_model_selection: None,
             creator_runtime_mode: None,
             creator_cwd: None,
+            creator_project_id: None,
             gate_script: None,
             gate_timeout_ms: None,
             timing: t.timing.clone(),

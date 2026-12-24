@@ -392,13 +392,8 @@ pub async fn run_schedule_test_filter(
                     }
                     Err(error) => return schedule_error_to_surface(error),
                 };
-                if task.project_id != caller_project_id {
-                    return SurfaceResult::err(
-                        ErrorCode::PermissionDenied,
-                        "not_allowed",
-                        format!("scheduled task '{id}' belongs to a different project"),
-                        false,
-                    );
+                if let Err(error) = task.check_caller(Some(caller_project_id)) {
+                    return schedule_error_to_surface(error);
                 }
                 let StoredSchedule::Webhook {
                     filters, signature, ..
