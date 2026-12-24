@@ -3211,10 +3211,13 @@ version = "0.0.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "flate2",
  "futures-util",
  "goat2-contracts",
+ "goat2-engine-api",
  "goat2-host-engines",
  "goat2-host-store",
+ "goat2-host-testkit",
  "goat2-repo-map",
  "goat2-thread-store",
  "libc",
@@ -3227,6 +3230,8 @@ dependencies = [
  "tracing",
  "unicode-general-category",
  "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zip",
 ]
 
 [[package]]
@@ -3310,12 +3315,14 @@ dependencies = [
  "goat2-contracts",
  "goat2-engine-api",
  "libc",
+ "notify",
  "rand 0.9.5",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "thiserror",
  "toml 1.2.3+spec-1.1.0",
+ "tracing",
 ]
 
 [[package]]

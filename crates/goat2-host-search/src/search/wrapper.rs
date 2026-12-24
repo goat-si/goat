@@ -86,6 +86,8 @@ pub struct SearchingStore {
     jobs: Option<mpsc::SyncSender<IndexJob>>,
     shared: Arc<Shared>,
     worker: Option<std::thread::JoinHandle<()>>,
+    /// Reads the documents messages carry; none when this process has no document worker.
+    documents: Option<std::thread::JoinHandle<()>>,
 }
 
 impl SearchingStore {
@@ -110,12 +112,14 @@ impl SearchingStore {
                 None
             }
         };
+        let documents = index.start_documents(inner.clone());
         Self {
             inner,
             index,
             jobs: worker.as_ref().map(|_| jobs),
             shared,
             worker,
+            documents,
         }
     }
 
@@ -255,11 +259,17 @@ impl Drop for SearchingStore {
     /// retries are left to the next start's catch-up, so the store is released with the host.
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::SeqCst);
+        self.index.stop_documents();
         drop(self.jobs.take());
         if let Some(worker) = self.worker.take()
             && worker.join().is_err()
         {
             tracing::error!("search indexer panicked");
+        }
+        if let Some(documents) = self.documents.take()
+            && documents.join().is_err()
+        {
+            tracing::error!("document search panicked");
         }
     }
 }

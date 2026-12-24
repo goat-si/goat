@@ -528,6 +528,17 @@ async fn start_inner(
     if let Some(index) = &search {
         host.set_search(index.clone());
     }
+    // The provider rows hold the host's skills too: list them again when a skill file changes.
+    let (weak, runtime) = (host.downgrade(), tokio::runtime::Handle::current());
+    host.global_skills().on_change(move || {
+        use goat2_host_engines::ProvidersHost;
+        if let Some(host) = weak.upgrade() {
+            let rows = host.clone();
+            host.track(&runtime.spawn(async move {
+                rows.providers().reload_host_skills(&rows).await;
+            }));
+        }
+    });
     // ACP registry agents (v1 `acpRegistry`) beside the built-in drivers: catalog and installs
     // under the data dir. The fake engine stands in for Codex alone and has none.
     if real_engine {

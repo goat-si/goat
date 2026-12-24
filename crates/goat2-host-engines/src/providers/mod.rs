@@ -162,6 +162,7 @@ pub mod catalog_cache;
 pub mod cloud_accounts;
 pub mod codex_hooks;
 mod entries;
+mod host_skills;
 pub mod install_recipes;
 mod installer_output;
 mod instances;
