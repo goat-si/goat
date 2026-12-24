@@ -105,9 +105,9 @@ class FirstConnectionFaceTest {
     private var params by mutableStateOf(PairingRouteParams())
 
     /** [statusBar] and [navigationBar] are in dp, which is px here. */
-    private fun open(host: PairingHost, heightFraction: Float = 1f, statusBar: Int = 0, navigationBar: Int = 0) {
+    private fun open(host: PairingHost, heightFraction: Float = 1f, statusBar: Int = 0, navigationBar: Int = 0, camera: Boolean = true) {
         controller.setup()
-        shadowOf(controller.get().packageManager).setSystemFeature(PackageManager.FEATURE_CAMERA_ANY, true)
+        shadowOf(controller.get().packageManager).setSystemFeature(PackageManager.FEATURE_CAMERA_ANY, camera)
         scope.launch { recomposer.runRecomposeAndApplyChanges() }
         view = ComposeView(controller.get()).apply {
             setParentCompositionContext(recomposer)
@@ -361,6 +361,38 @@ class FirstConnectionFaceTest {
         click("Cancel")
         assertEquals("the size was chosen again", 96, checkNotNull(face()).size.height)
         assertEquals(place, scrolled())
+    }
+
+    private fun assertLinkFieldIsReady(fold: Int) {
+        val field = nodes().single { SemanticsActions.SetText in it.config }
+        assertEquals("the field has the cursor", true, field.config.getOrNull(SemanticsProperties.Focused))
+        val top = page().positionInRoot.y
+        assertTrue("the field is on the screen: ${field.positionInRoot.y} to ${field.end} in $top to $fold", field.positionInRoot.y >= top && field.end <= fold)
+    }
+
+    /** Without a camera the scan card offers to enter the link. Its field is in the closed section at the end of the page. */
+    @Test @Config(qualifiers = "w360dp-h640dp-mdpi") fun enteringALinkByHandShowsItsFieldWithTheCursor() {
+        open(Host(), statusBar = 24, navigationBar = 24, camera = false)
+        click("Enter link manually")
+        repeat(10) { settle() }
+        assertLinkFieldIsReady(fold = view.height - 24)
+        cover(statusBar = 24, navigationBar = 24, keyboard = 280)
+        repeat(10) { settle() }
+        assertLinkFieldIsReady(fold = view.height - 280)
+    }
+
+    @Test @Config(qualifiers = "w360dp-h640dp-mdpi") fun enteringALinkByHandComesBackToAnOpenField() {
+        open(Host(), statusBar = 24, navigationBar = 24, camera = false)
+        repeat(2) {
+            click("Enter link manually")
+            repeat(10) { settle() }
+            assertLinkFieldIsReady(fold = view.height - 24)
+            scrollBy(-4000f)
+            assertEquals(0f, scrolled())
+        }
+        click("Enter link manually")
+        repeat(10) { settle() }
+        assertLinkFieldIsReady(fold = view.height - 24)
     }
 
     /** A link always asks to add a machine (GoatDeepLink). */
