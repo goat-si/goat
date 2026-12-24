@@ -412,7 +412,8 @@ public struct ThreadMessageCardView: View, Equatable {
                     copyText: sanitizedBody,
                     timestampLabel: ThreadMessageTimestamp.label(for: message),
                     readText: canReadResponse ? sanitizedBody : nil,
-                    more: AnyView(moreMenu(role: message.role, actionText: sanitizedBody))
+                    more: menuActions(role: message.role, actionText: sanitizedBody).isEmpty
+                        ? nil : AnyView(moreMenu(role: message.role, actionText: sanitizedBody))
                 )
             } else if !message.isStreaming {
                 // A reply in the middle of a turn and a system message have no other footer.

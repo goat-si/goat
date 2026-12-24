@@ -13,9 +13,12 @@ final class MessageSelectionTouch: UIGestureRecognizer {
         let finger: CGPoint
         let text: CGPoint
 
+        /// The finger went somewhere. One that holds a word trembles.
+        func hasLeft(_ now: CGPoint) -> Bool { hypot(now.x - finger.x, now.y - finger.y) >= 10 }
+
         /// The place in the text that was pressed, when the text moved away from a finger that stood still.
         func placeLeftBehind(finger now: CGPoint, text moved: CGPoint) -> CGPoint? {
-            guard hypot(now.x - finger.x, now.y - finger.y) < 10, abs(moved.y - text.y) > 4 else { return nil }
+            guard !hasLeft(now), abs(moved.y - text.y) > 4 else { return nil }
             return CGPoint(x: finger.x - text.x, y: finger.y - text.y)
         }
     }
@@ -25,10 +28,12 @@ final class MessageSelectionTouch: UIGestureRecognizer {
     static let step: CGFloat = 72
     static let stepSeconds: CFTimeInterval = 0.3
 
-    /// The way to scroll for a finger at `y`: up, not at all or down.
-    static func direction(finger y: CGFloat, visible: ClosedRange<CGFloat>) -> CGFloat {
+    /// The way to scroll for a finger at `y`: up, not at all or down. Only while there is more of the text that way.
+    static func direction(finger y: CGFloat, visible: ClosedRange<CGFloat>, text: ClosedRange<CGFloat>) -> CGFloat {
         guard visible.upperBound - visible.lowerBound > edge * 3 else { return 0 }
-        return y < visible.lowerBound + edge ? -1 : y > visible.upperBound - edge ? 1 : 0
+        if y < visible.lowerBound + edge { return text.lowerBound < visible.lowerBound ? -1 : 0 }
+        if y > visible.upperBound - edge { return text.upperBound > visible.upperBound ? 1 : 0 }
+        return 0
     }
 
     /// Whether a finger at `point` takes one of the two handles, of which the first stands on its line and the second hangs below.
@@ -41,6 +46,7 @@ final class MessageSelectionTouch: UIGestureRecognizer {
     private var press: Press?
     /// The press and the place of the finger after it left, for as long as UIKit ends its own gesture.
     private var lastPress: (press: Press, finger: CGPoint)?
+    private var forgetsLastPress: DispatchWorkItem?
     /// The finger took a handle. UIKit tells the new selection only when the finger leaves.
     private var hasHandle = false
     private var before = NSRange(location: 0, length: 0)
@@ -60,10 +66,10 @@ final class MessageSelectionTouch: UIGestureRecognizer {
         sequence(first: view?.superview, next: { $0?.superview }).lazy.compactMap { $0 as? UIScrollView }.first
     }
 
-    /// The finger is making or changing a selection. In a scroll the selection stays what it was.
+    /// The finger drags a selection. In a scroll the selection stays what it was, and a finger that holds one word drags nothing.
     private var isSelecting: Bool {
-        guard let text, text.isFirstResponder else { return false }
-        return hasHandle || (text.selectedRange.length > 0 && text.selectedRange != before)
+        guard let text, text.isFirstResponder, let finger, let press else { return false }
+        return hasHandle || (text.selectedRange.length > 0 && text.selectedRange != before && press.hasLeft(finger.location(in: nil)))
     }
 
     override func canPrevent(_ other: UIGestureRecognizer) -> Bool { false }
@@ -72,13 +78,14 @@ final class MessageSelectionTouch: UIGestureRecognizer {
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         guard finger == nil, let touch = touches.first, let text else { return }
         finger = touch
+        forgetsLastPress?.cancel()
         lastPress = nil
         before = text.isFirstResponder ? text.selectedRange : NSRange(location: 0, length: 0)
         let point = touch.location(in: text)
         hasHandle = before.length > 0 && text.selectedTextRange.map {
             Self.takesHandle(at: point, start: text.caretRect(for: $0.start), end: text.caretRect(for: $0.end))
         } == true
-        press = before.length > 0 ? nil : Press(finger: touch.location(in: nil), text: text.convert(CGPoint.zero, to: nil))
+        press = Press(finger: touch.location(in: nil), text: text.convert(CGPoint.zero, to: nil))
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
@@ -90,9 +97,11 @@ final class MessageSelectionTouch: UIGestureRecognizer {
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
         guard let finger, touches.contains(finger) else { return }
-        if let press {
+        if let press, before.length == 0 {
             lastPress = (press, finger.location(in: nil))
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.lastPress = nil }
+            let forget = DispatchWorkItem { [weak self] in self?.lastPress = nil }
+            forgetsLastPress = forget
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: forget)
         }
         end()
     }
@@ -123,7 +132,7 @@ final class MessageSelectionTouch: UIGestureRecognizer {
 
     /// Where to look for the words UIKit wants at `point`: at the pressed place when `point` is where the finger still is.
     func place(for point: CGPoint) -> CGPoint {
-        guard let view, let press = press ?? lastPress?.press, let now = finger?.location(in: nil) ?? lastPress?.finger else { return point }
+        guard before.length == 0, let view, let press = press ?? lastPress?.press, let now = finger?.location(in: nil) ?? lastPress?.finger else { return point }
         let text = view.convert(CGPoint.zero, to: nil)
         guard let place = press.placeLeftBehind(finger: now, text: text), hypot(point.x + text.x - now.x, point.y + text.y - now.y) < 24
         else { return point }
@@ -133,10 +142,12 @@ final class MessageSelectionTouch: UIGestureRecognizer {
     // MARK: At the edge of the feed
 
     private var direction: CGFloat {
-        guard let finger, let feed, feed.window != nil else { return 0 }
+        // A finger that scrolls the feed itself has it.
+        guard let finger, let view, let feed, feed.window != nil, !feed.isDragging else { return 0 }
         let visible = feed.convert(feed.bounds.inset(by: feed.adjustedContentInset), to: nil)
-        guard visible.maxY > visible.minY else { return 0 }
-        return Self.direction(finger: finger.location(in: nil).y, visible: visible.minY...visible.maxY)
+        let text = view.convert(view.bounds, to: nil)
+        guard visible.maxY > visible.minY, text.maxY > text.minY else { return 0 }
+        return Self.direction(finger: finger.location(in: nil).y, visible: visible.minY...visible.maxY, text: text.minY...text.maxY)
     }
 
     @objc private func tick(_ link: CADisplayLink) {

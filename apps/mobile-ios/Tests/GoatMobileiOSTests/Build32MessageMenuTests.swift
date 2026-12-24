@@ -74,13 +74,17 @@ extension Build32InlineSelectionTests {
         XCTAssertEqual(press.placeLeftBehind(finger: CGPoint(x: 103, y: 201), text: CGPoint(x: 10, y: 340)), CGPoint(x: 90, y: 150))
         XCTAssertNil(press.placeLeftBehind(finger: CGPoint(x: 103, y: 201), text: CGPoint(x: 10, y: 50)), "nothing moved")
         XCTAssertNil(press.placeLeftBehind(finger: CGPoint(x: 160, y: 201), text: CGPoint(x: 10, y: 340)), "the finger selects further")
+        XCTAssertFalse(press.hasLeft(CGPoint(x: 104, y: 205)), "holding a word near the edge drags nothing")
+        XCTAssertTrue(press.hasLeft(CGPoint(x: 100, y: 212)))
     }
 
     func testAFingerAtTheEdgeOfTheFeedScrollsIt() {
         for (y, way) in [(CGFloat(170), CGFloat(-1)), (300, 0), (709, 0), (740, 1), (850, 1)] {
-            XCTAssertEqual(MessageSelectionTouch.direction(finger: y, visible: 168...754), way, "\(y)")
+            XCTAssertEqual(MessageSelectionTouch.direction(finger: y, visible: 168...754, text: -500...2_000), way, "\(y)")
+            XCTAssertEqual(MessageSelectionTouch.direction(finger: y, visible: 168...754, text: 200...700), 0, "\(y): all of it is on screen")
         }
-        XCTAssertEqual(MessageSelectionTouch.direction(finger: 170, visible: 168...250), 0, "too low a feed to tell its edges apart")
+        XCTAssertEqual(MessageSelectionTouch.direction(finger: 170, visible: 168...250, text: 0...900), 0, "too low a feed to tell its edges apart")
+        XCTAssertEqual(MessageSelectionTouch.direction(finger: 750, visible: 168...754, text: 0...740), 0, "the text ends above the edge")
         let start = CGRect(x: 40, y: 100, width: 2, height: 20), end = CGRect(x: 200, y: 160, width: 2, height: 20)
         XCTAssertTrue(MessageSelectionTouch.takesHandle(at: CGPoint(x: 45, y: 92), start: start, end: end))
         XCTAssertTrue(MessageSelectionTouch.takesHandle(at: CGPoint(x: 198, y: 190), start: start, end: end))
