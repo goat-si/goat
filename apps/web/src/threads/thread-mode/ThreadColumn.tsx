@@ -843,7 +843,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
           the lines the view kept; an unreachable machine's view resumes on its own (@goat2/client remoteThreadRecovery). */}
       {card && view?.subscriptionError ? (
         <div data-thread-subscription-error="" style={{ boxSizing: "border-box", flexShrink: 0, width: "100%", paddingTop: 16, paddingInlineStart: "calc(var(--chat-lane-inset-start, 0px) + clamp(16px, 4.5cqi, 48px))", paddingInlineEnd: "calc(var(--chat-lane-inset-end, 0px) + clamp(16px, 4.5cqi, 48px))" }}>
-          <div role="alert" style={{ boxSizing: "border-box", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, maxWidth: 672, margin: "0 auto", padding: "10px 14px", borderRadius: 10, border: "1px solid var(--goat2-danger-border)", backgroundColor: "var(--goat2-surface-subtle)", color: "var(--goat2-ink)", fontSize: 13, lineHeight: "18px" }}>
+          <div role="alert" style={{ boxSizing: "border-box", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, maxWidth: 672, margin: "0 auto", padding: "10px 14px", borderRadius: "var(--radius-control)", border: "1px solid var(--goat2-danger-border)", backgroundColor: "var(--goat2-surface-subtle)", color: "var(--goat2-ink)", fontSize: 13, lineHeight: "18px" }}>
             <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{view.subscriptionError}</span>
             <button type="button" className="goat2-btn goat2-btn--sm" style={{ flexShrink: 0 }} onClick={() => { if (viewId !== null) client.retryThreadView(viewId); }}>
               {webT("status.action.retry", undefined, locale)}

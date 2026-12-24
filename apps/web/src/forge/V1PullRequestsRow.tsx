@@ -145,11 +145,11 @@ export function PullRequestListSkeleton() {
         >
           <span className="size-4 shrink-0 rounded-full bg-muted" />
           <div className="min-w-0 flex-1 space-y-1.5">
-            <span className="block h-3.5 w-2/3 rounded bg-muted" />
-            <span className="block h-3 w-4/5 rounded bg-muted/70" />
-            <span className="block h-2.5 w-1/2 rounded bg-muted" />
+            <span className="block h-3.5 w-2/3 rounded-sm bg-muted" />
+            <span className="block h-3 w-4/5 rounded-sm bg-muted/70" />
+            <span className="block h-2.5 w-1/2 rounded-sm bg-muted" />
           </div>
-          <span className="h-3 w-12 shrink-0 rounded bg-muted" />
+          <span className="h-3 w-12 shrink-0 rounded-sm bg-muted" />
         </div>
       ))}
     </div>

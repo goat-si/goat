@@ -537,15 +537,15 @@ function SnoozeTimeFields({ time, locale, onChange }: { readonly time: string; r
   const pad = (n: number) => String(n).padStart(2, "0");
   return <span className="inline-flex items-center text-sm" data-snooze-time="">
     {parts.map((part, index) => part.type === "hour" ? <select key={index} aria-label={t("settings.general.snooze.hourAria")} value={hour}
-      className="rounded border border-input bg-background text-foreground"
+      className="rounded-sm border border-input bg-background text-foreground"
       onChange={(event) => onChange(`${event.currentTarget.value}:${minute}`)}>
       {Array.from({ length: usesDayPeriod ? 12 : 24 }, (_, i) => usesDayPeriod ? i + period : i).map((h) => <option key={h} value={pad(h)}>{formatter.formatToParts(dateAt(h, 0)).find((p) => p.type === "hour")?.value}</option>)}
     </select> : part.type === "minute" ? <select key={index} aria-label={t("settings.general.snooze.minuteAria")} value={minute}
-      className="rounded border border-input bg-background text-foreground"
+      className="rounded-sm border border-input bg-background text-foreground"
       onChange={(event) => onChange(`${hour}:${event.currentTarget.value}`)}>
       {Array.from({ length: 60 }, (_, m) => <option key={m} value={pad(m)}>{formatter.formatToParts(dateAt(0, m)).find((p) => p.type === "minute")?.value}</option>)}
     </select> : part.type === "dayPeriod" ? <select key={index} aria-label={t("settings.general.snooze.periodAria")} value={String(period)}
-      className="rounded border border-input bg-background text-foreground"
+      className="rounded-sm border border-input bg-background text-foreground"
       onChange={(event) => onChange(`${pad(Number(hour) % 12 + Number(event.currentTarget.value))}:${minute}`)}>
       {[0, 12].map((h) => <option key={h} value={h}>{formatter.formatToParts(dateAt(h, 0)).find((p) => p.type === "dayPeriod")?.value}</option>)}
     </select> : <span key={index}>{part.value}</span>)}
