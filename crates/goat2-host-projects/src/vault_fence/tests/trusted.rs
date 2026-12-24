@@ -370,11 +370,7 @@ fn a_program_that_leads_to_another_place_than_the_recorded_one_does_not_count() 
         host.home.join("brew/bin/claude"),
     );
     let version = |version: &str| {
-        let real = host
-            .home
-            .join("brew/Cellar/node")
-            .join(version)
-            .join("bin/node");
+        let real = host.home.join("tools/node").join(version).join("bin/node");
         file(&real, "native");
         let _ = std::fs::remove_file(&node);
         link(&node, &real);

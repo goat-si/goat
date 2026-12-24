@@ -27,6 +27,7 @@ fn on(host: &Host, path: &OsStr) -> Arc<VaultFence> {
 
 /// A Node program as npm installs it, and Node in a folder of this user.
 fn npm(host: &Host) -> (PathBuf, PathBuf, PathBuf) {
+    host.homebrew("brew");
     let package = host.home.join("brew/lib/node_modules/@provider/cli");
     file(&package.join("package.json"), "{}");
     file(&package.join("bin/cli.js"), "#!/usr/bin/env node\n");

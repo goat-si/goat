@@ -10,18 +10,21 @@
 //! several places, and nobody has all of them. It is told with `--config` to use one that was there from the start, so
 //! that a folder an agent makes at an earlier place is not used.
 //!
-//! Limits: libraries that Python loads from outside its own folder, such as OpenSSL of Homebrew, and what a program that
-//! `credential_process` names loads itself.
+//! The libraries that all of it loads are looked at too. Those that a module of Python names must lie in what is protected
+//! already.
+//!
+//! Limit: what a program that `credential_process` names loads itself.
 
 use std::collections::BTreeMap;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use goat2_engine_api::vault_fence::{ProgramRefusal, UnfencedStart};
 
+use super::keeper::{Keeper, check_module};
 use super::programs::{
-    Inspected, Needed, Parts, Programs, State, cannot_protect, first_line, is_text, real_file,
+    Inspected, Look, Parts, Programs, State, cannot_protect, first_line, is_text, real_file,
     unusable,
 };
 use super::reach::{Fixed, look_up};
@@ -88,29 +91,27 @@ impl Programs {
     /// What `tool` at `program` starts with, and what has to stay unchanged for it.
     pub(super) fn inspect_tool(
         &self,
+        look: &Look,
         state: &State,
         tool: Tool,
         program: &Path,
-        path: &OsStr,
     ) -> Result<Inspected, ProgramRefusal> {
-        let needed = &self.needed_folders(path);
-        let closed = self.closed(state);
+        let closed = &look.closed;
         let settings = self.settings(tool, program)?;
-        let mut parts = Parts::default();
-        if closed.lets_change(program) {
-            parts.keep.push(program.to_path_buf());
-        }
+        let mut keeper = Keeper::new(program, look, &state.binaries);
+        keeper.keep_homebrew(&real_file(program)?)?;
+        keeper.keep_closely(program);
         let start = match tool {
             Tool::Aws => {
                 if self.env.missing_names_stay_open && !settings.absent.is_empty() {
                     return Err(cannot_protect(program, MISSING_SETTINGS));
                 }
-                parts.absent = settings.absent;
-                self.keep_settings(state, &closed, &settings.existing, needed, &mut parts)?;
+                keeper.parts.absent = settings.absent;
+                self.keep_settings(state, closed, &settings.existing, &mut keeper)?;
                 for file in &settings.existing {
-                    check_named_programs(program, file, &closed)?;
+                    check_named_programs(program, file, closed)?;
                 }
-                self.aws(&closed, program, needed, &mut parts)?
+                self.aws(program, &mut keeper)?
             }
             Tool::Op => {
                 // Not there when this was written down. Only on Linux can an agent have made it.
@@ -127,13 +128,14 @@ impl Programs {
                         return Err(cannot_protect(program, NO_SETTINGS_FOLDER));
                     }
                 } else {
-                    parts.absent = settings.absent;
+                    keeper.parts.absent = settings.absent;
                 }
-                self.keep_settings(state, &closed, &existing, needed, &mut parts)?;
+                self.keep_settings(state, closed, &existing, &mut keeper)?;
                 let real = real_file(program)?;
                 if is_text(program, &real)? {
                     return Err(cannot_protect(program, A_SCRIPT));
                 }
+                keeper.keep_libraries(program)?;
                 let args = match existing.into_iter().next() {
                     Some(folder) => vec!["--config".into(), folder.into_os_string()],
                     None => Vec::new(),
@@ -144,7 +146,7 @@ impl Programs {
                 }
             }
         };
-        super::programs::check_kept(program, &parts.keep)?;
+        let parts = keeper.done()?;
         Ok(Inspected { start, parts })
     }
 
@@ -176,13 +178,12 @@ impl Programs {
         state: &State,
         closed: &Fixed,
         existing: &[PathBuf],
-        needed: &Needed,
-        parts: &mut Parts,
+        keeper: &mut Keeper<'_>,
     ) -> Result<(), ProgramRefusal> {
         for path in existing.iter().filter(|path| closed.lets_change(path)) {
             // They decide as much as the home of an account does.
-            self.check_home_beside(state, path, needed)?;
-            parts.keep.push(path.clone());
+            self.check_home_beside(state, path, keeper.needed)?;
+            keeper.keep_closely(path);
         }
         Ok(())
     }
@@ -190,10 +191,8 @@ impl Programs {
     /// The installation of `aws`: a program with its libraries beside it, or a script in a Python environment.
     fn aws(
         &self,
-        closed: &Fixed,
         program: &Path,
-        needed: &Needed,
-        parts: &mut Parts,
+        keeper: &mut Keeper<'_>,
     ) -> Result<UnfencedStart, ProgramRefusal> {
         let real = real_file(program)?;
         let folder = real.parent().unwrap_or(&real);
@@ -201,7 +200,8 @@ impl Programs {
             if is_text(program, &real)? {
                 return Err(cannot_protect(program, NOT_ITS_PYTHON));
             }
-            self.keep_folder(closed, program, folder, needed, parts)?;
+            keeper.keep_folder(folder)?;
+            keeper.keep_libraries(program)?;
             return Ok(UnfencedStart {
                 program: program.to_path_buf(),
                 args: Vec::new(),
@@ -228,18 +228,18 @@ impl Programs {
         }
         let home = home_of_base(program, &settings)?;
 
-        self.keep_folder(closed, program, environment, needed, parts)?;
+        keeper.keep_homebrew(&interpreter)?;
+        keeper.keep_folder(environment)?;
         // The administrator can have made the folder and this user what is in it.
         for packages in packages_in(environment) {
-            self.keep_folder(closed, program, &packages, needed, parts)?;
+            keeper.keep_folder(&packages)?;
         }
-        self.keep_folder(closed, program, folder, needed, parts)?;
+        keeper.keep_folder(folder)?;
         // As they are given, for the links on the way.
-        if closed.lets_change(&python) {
-            parts.keep.push(python.clone());
-        }
-        self.keep_folder(closed, program, &home, needed, parts)?;
-        self.keep_base(closed, program, &interpreter, &home, needed, parts)?;
+        keeper.keep_closely(&python);
+        keeper.keep_folder(&home)?;
+        self.keep_base(program, &interpreter, &home, keeper)?;
+        keeper.keep_libraries(&python)?;
         let mut args = vec![OsString::from("-I")];
         if !option.is_empty() {
             args.push(option.into());
@@ -255,12 +255,10 @@ impl Programs {
     /// Keep the Python that an environment was made from: the program behind the environment's own and its library.
     fn keep_base(
         &self,
-        closed: &Fixed,
         program: &Path,
         interpreter: &Path,
         home: &Path,
-        needed: &Needed,
-        parts: &mut Parts,
+        keeper: &mut Keeper<'_>,
     ) -> Result<(), ProgramRefusal> {
         let home = look_up(home).map_err(|error| unusable(home, &error))?.real;
         let mut has_library = false;
@@ -270,72 +268,71 @@ impl Programs {
             };
             has_library = true;
             let all = || libraries.iter().map(PathBuf::as_path).chain([start]);
-            if all().any(|part| closed.lets_change(part)) {
-                self.keep_folder(closed, program, package_of(&prefix), needed, parts)?;
+            if all().any(|part| keeper.closed.lets_change(part)) {
+                keeper.keep_folder(package_of(&prefix))?;
             }
             // Of an installation such as /usr/local this user can own a part.
-            let kept = Fixed::new(&parts.keep, &[], &[]);
-            for part in all().filter(|part| kept.lets_change(part)) {
-                self.keep_folder(closed, program, part, needed, parts)?;
+            for part in all() {
+                if keeper.is_open(part) {
+                    keeper.keep_folder(part)?;
+                }
             }
         }
         if !has_library {
             return Err(cannot_protect(program, NO_BASE));
         }
-        let kept = Fixed::new(&parts.keep, &[], &[]);
-        let is_open = |path: &Path| closed.lets_change(path) && kept.lets_change(path);
         // The folder of the program holds links in some installations, and those have to stay too.
         for part in [interpreter, &*home] {
-            if is_open(part) {
-                self.keep_folder(closed, program, package_of(part), needed, parts)?;
+            if keeper.is_open(part) {
+                keeper.keep_folder(package_of(part))?;
             }
         }
         Ok(())
     }
 
-    /// Keep a folder with everything in it. One that nobody but the system's administrator changes needs nothing.
-    fn keep_folder(
-        &self,
-        closed: &Fixed,
-        program: &Path,
-        folder: &Path,
-        needed: &Needed,
-        parts: &mut Parts,
-    ) -> Result<(), ProgramRefusal> {
-        if closed.lets_change(folder) {
-            needed.may_keep(program, folder)?;
-            if !parts.keep.iter().any(|kept| kept == folder) {
-                parts.keep.push(folder.to_path_buf());
-            }
-        }
-        Ok(())
-    }
-
-    /// What takes too long for every start behind the fence: every file in the folders that are kept. Nobody behind the
-    /// fence can add a second name or a link to them later, so it is enough before the program is written down and before
-    /// it starts.
+    /// What takes too long for every start behind the fence: every file in the installation. Nobody behind the fence can add
+    /// a second name or a link to them later, so it is enough before the program is written down and before it starts.
+    ///
+    /// Package managers such as pnpm share files between installations with second names. Then whoever writes to the other
+    /// one changes this one.
     pub(super) fn look_closer(
         &self,
         state: &State,
         program: &Path,
         parts: &Parts,
     ) -> Result<(), ProgramRefusal> {
+        self.look_at_most(MAX_ENTRIES, state, program, parts)
+    }
+
+    /// [Self::look_closer] with another limit for the number of files.
+    pub(super) fn look_at_most(
+        &self,
+        limit: usize,
+        state: &State,
+        program: &Path,
+        parts: &Parts,
+    ) -> Result<(), ProgramRefusal> {
+        if parts.closely.is_empty() {
+            return Ok(());
+        }
         let mut open = super::policy::open_folders(&self.data_dir);
         open.extend(state.opened(&self.data_dir));
-        let fixed = Fixed::new(&parts.keep, std::slice::from_ref(&self.data_dir), &open);
+        let fixed =
+            Fixed::new(&parts.keep, std::slice::from_ref(&self.data_dir), &open).for_one_question();
         let failed = |path: &Path, error: &io::Error| unusable(path, error);
         let mut queue = Vec::new();
-        for kept in &parts.keep {
+        for kept in &parts.closely {
             queue.push(look_up(kept).map_err(|error| failed(kept, &error))?.real);
         }
-        let mut seen = std::collections::BTreeSet::new();
+        // Nothing here follows a link, so without these nothing comes twice.
+        queue.sort();
+        queue.dedup_by(|below, above| below.starts_with(&*above));
+        let mut count = 0;
         // Per file: how many names it has, and how many were found.
         let mut names: BTreeMap<(u64, u64), (u64, u64)> = BTreeMap::new();
         while let Some(at) = queue.pop() {
-            if !seen.insert(at.clone()) {
-                continue;
-            }
-            if seen.len() > MAX_ENTRIES {
+            count += 1;
+            if count > limit {
                 return Err(cannot_protect(
                     program,
                     "its installation has too many files",
@@ -360,6 +357,10 @@ impl Programs {
                     names.entry(id).or_insert((count, 0)).1 += 1;
                 }
                 check_module_paths(program, &at, &fixed)?;
+                if can_be_loaded(&at, &meta) {
+                    check_module(&state.binaries, &fixed, parts, &at)
+                        .map_err(|reason| cannot_protect(program, reason))?;
+                }
             }
         }
         if names.values().any(|(count, found)| count > found) {
@@ -374,6 +375,20 @@ fn is_missing(error: &io::Error) -> bool {
         error.kind(),
         io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
     )
+}
+
+/// Whether a file can be a library or a program, from its name and its permissions. Looking into all of them takes longer.
+fn can_be_loaded(file: &Path, meta: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    let is_program = {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    };
+    #[cfg(not(unix))]
+    let is_program = meta.is_file();
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let endings = [".so", ".dylib", ".node"];
+    is_program || name.contains(".so.") || endings.iter().any(|ending| name.ends_with(ending))
 }
 
 /// The folder with the program of the Python that an environment is based on, from its `pyvenv.cfg`.

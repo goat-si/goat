@@ -288,6 +288,7 @@ fn a_python_of_homebrew_is_protected_with_its_whole_version() {
     let host = Host::new();
     settings(&host);
     let aws = python_aws(&host);
+    host.homebrew("brew");
     let version = host.home.join("brew/Cellar/python@3.13/3.13.1");
     let framework = version.join("Frameworks/Python.framework/Versions/3.13");
     file(&framework.join("bin/python3.13"), NATIVE);
@@ -316,8 +317,9 @@ fn a_python_of_homebrew_is_protected_with_its_whole_version() {
     let plan = policy_of(&fence, &session("t1")).plan().unwrap();
     assert!(plan.protects(&framework.join("lib/python3.13/os.py")));
     assert!(plan.protects(&version.join("bin/python3.13")));
-    assert!(is_pinned(&plan, &opt), "{:#?}", plan.mounts);
-    assert!(!plan.protects(&host.home.join("brew/lib/python3.13/site-packages/other.py")));
+    assert!(plan.protects(&opt), "the link to the version");
+    // Python loads some of what is there in every program.
+    assert!(plan.protects(&host.home.join("brew/lib/python3.13/site-packages/other.py")));
 }
 
 /// A person wrote it long ago, and an agent changes the program it names.

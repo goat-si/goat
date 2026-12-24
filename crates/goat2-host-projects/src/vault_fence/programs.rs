@@ -13,8 +13,12 @@
 //! down again when GOAT or a person installs it again, or when a person turns the setting off and on. GOAT compares no
 //! contents: when it learns that an installer is done, an agent could have been there already.
 //!
-//! Limits: libraries that an interpreter loads from a folder of this user, version managers that are not in [CHOOSERS],
-//! and processes that an agent left running before something was written down. [Running] does not know those.
+//! What a program loads is protected with it: the libraries that it names, all packages of an installation of Homebrew
+//! ([super::keeper]), and the package folder of a script. No file in that folder may have a second name outside it.
+//!
+//! Limits: libraries that a program loads by a name in its code, modules that a script finds outside its package folder,
+//! version managers that are not in [CHOOSERS], and processes that an agent left running before something was written down.
+//! [Running] does not know those.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -25,6 +29,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use goat2_engine_api::path_env;
 use goat2_engine_api::vault_fence::{ProgramRefusal, UnfencedStart};
 
+use super::keeper::{Keeper, check_work};
+use super::libraries::Binaries;
 use super::list::{self, Covers, FencedHomes, List, Named, Recorded};
 use super::policy;
 use super::reach::{Fixed, look_up, resolved};
@@ -81,13 +87,22 @@ pub(super) struct Parts {
     pub(super) keep: Vec<PathBuf>,
     /// Settings that do not exist. Every policy refuses to make them, so what is there later is the person's.
     pub(super) absent: Vec<PathBuf>,
+    /// Folders and files of the installation in which every file is looked at before the program counts.
+    pub(super) closely: Vec<PathBuf>,
+    /// The folders of Homebrew among [Self::keep], resolved.
+    pub(super) homebrew: Vec<PathBuf>,
+    /// The program that the system starts: this one or its interpreter.
+    pub(super) runs: Option<PathBuf>,
+    /// It is a script that can start the programs beside it, as packages of npm do. Python has others beside it that `aws`
+    /// does not start.
+    pub(super) starts_programs: bool,
 }
 
 impl Parts {
     pub(super) fn of(keep: &[PathBuf]) -> Self {
         Self {
             keep: keep.to_vec(),
-            absent: Vec::new(),
+            ..Self::default()
         }
     }
 
@@ -131,7 +146,7 @@ pub struct Chosen {
 
 /// What an entry of the list is. It decides what has to stay unchanged.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Kind {
+pub(super) enum Kind {
     Name(String),
     Program,
     Argument,
@@ -150,6 +165,8 @@ pub(super) struct State {
     lost: BTreeMap<String, PathBuf>,
     /// What could not be protected, and why, for the message.
     exposed: BTreeMap<PathBuf, &'static str>,
+    /// What programs and libraries name. It counts only until the list changes.
+    pub(super) binaries: Binaries,
 }
 
 impl State {
@@ -199,13 +216,12 @@ impl State {
         covers: impl IntoIterator<Item = &'a Covers>,
         parts: &Parts,
     ) -> bool {
-        let covers: Vec<&Covers> = covers.into_iter().collect();
-        let is_in = |path: &Path, real: &Path| {
-            let holds = |covers: &&Covers| covers.iter().any(|at| real.starts_with(at));
-            covers.iter().any(holds) || self.covers_of(path).iter().any(holds)
-        };
-        (parts.keep.iter()).all(|path| look_up(path).is_ok_and(|found| is_in(path, &found.real)))
-            && (parts.absent.iter()).all(|path| is_in(path, &resolved(path)))
+        let of_others = parts.keep.iter().flat_map(|path| self.covers_of(path));
+        let covers: Vec<&Covers> = covers.into_iter().chain(of_others).collect();
+        let is_in =
+            |real: &Path| (covers.iter()).any(|all| all.iter().any(|at| real.starts_with(at)));
+        (parts.keep.iter()).all(|path| look_up(path).is_ok_and(|found| is_in(&found.real)))
+            && (parts.absent.iter()).all(|path| is_in(&resolved(path)))
     }
 
     /// Homes in the data folder that some agent could write to. All of the folder when nobody knows which.
@@ -233,6 +249,7 @@ impl State {
 
     fn insert(&mut self, kind: Kind, path: PathBuf, covers: Covers) {
         self.exposed.remove(&path);
+        self.binaries.forget();
         self.is_saved = false;
         let all = self.recorded.get_or_insert_default();
         match kind {
@@ -248,6 +265,7 @@ impl State {
 
     /// It no longer counts. What only went away gets no reason, so that the message says what a person can do.
     fn lose(&mut self, kind: Kind, path: PathBuf, refusal: &ProgramRefusal) {
+        self.binaries.forget();
         if let Some(all) = &mut self.recorded {
             self.is_saved = false;
             match &kind {
@@ -371,13 +389,13 @@ impl Programs {
 
     /// Put something on the list as it is now, or say why it does not count.
     fn write_down(&self, state: &mut State, kind: Kind, path: PathBuf) -> Option<ProgramRefusal> {
-        let refusal = match self.parts(state, &kind, &path) {
+        let refusal = match self.parts(&self.look(state, &own_path()), state, &kind, &path) {
             // The file is JSON.
             Ok(_) if path.to_str().is_none() => cannot_protect(&path, "its path is not text"),
             Ok(parts) if self.running.could_change_new(&parts.all()) => {
                 cannot_protect(&path, WHILE_RUNNING)
             }
-            Ok(parts) => match self.look_closer_at_tool(state, &kind, &path, &parts) {
+            Ok(parts) => match self.look_closer(state, &path, &parts) {
                 Ok(()) => {
                     state.insert(kind, path, parts.covers());
                     return None;
@@ -403,10 +421,11 @@ impl Programs {
     }
 
     fn keep_in(&self, state: &State) -> Vec<PathBuf> {
+        let look = self.look(state, &own_path());
         let entries = state.entries().into_iter();
         let mut out: Vec<PathBuf> = entries
-            .filter_map(|(kind, path)| self.covered_parts(state, &kind, &path).ok())
-            .flatten()
+            .filter_map(|(kind, path)| self.covered_parts(&look, state, &kind, &path).ok())
+            .flat_map(|parts| parts.keep)
             .collect();
         out.sort();
         out.dedup();
@@ -416,13 +435,20 @@ impl Programs {
     /// Before something starts behind the fence: what is not there, or cannot be protected, can be an agent's from now on.
     /// So it no longer counts, also not after this host starts again. Gives what the policy has to keep unchanged. On an
     /// error nothing may start.
-    pub(super) fn let_go_of_unprotected(&self) -> io::Result<Vec<PathBuf>> {
+    ///
+    /// What starts will work in the folders `work`, so those stay open. A program for which one would have to be read-only
+    /// no longer counts.
+    pub(super) fn let_go_of_unprotected(&self, work: &[PathBuf]) -> io::Result<Vec<PathBuf>> {
+        let work: Vec<PathBuf> = work.iter().map(|folder| resolved(folder)).collect();
         let mut state = self.state();
+        let look = self.look(&state, &own_path());
         let mut keep = BTreeSet::new();
         let mut is_lost = false;
         for (kind, path) in state.entries() {
-            match self.covered_parts(&state, &kind, &path) {
-                Ok(parts) => keep.extend(parts),
+            let parts = (self.covered_parts(&look, &state, &kind, &path))
+                .and_then(|parts| check_work(&path, &parts, &work).map(|()| parts));
+            match parts {
+                Ok(parts) => keep.extend(parts.keep),
                 Err(refusal) => {
                     is_lost = true;
                     state.lose(kind, path, &refusal);
@@ -440,17 +466,18 @@ impl Programs {
 
     fn covered_parts(
         &self,
+        look: &Look,
         state: &State,
         kind: &Kind,
         path: &Path,
-    ) -> Result<Vec<PathBuf>, ProgramRefusal> {
-        let parts = self.parts(state, kind, path)?;
+    ) -> Result<Parts, ProgramRefusal> {
+        let parts = self.parts(look, state, kind, path)?;
         let is_covered = match (kind, &state.recorded) {
             (Kind::Home, Some(all)) => state.is_covered(all.homes.get(path), &parts),
             _ => state.is_covered(state.covers_of(path), &parts),
         };
         if is_covered {
-            Ok(parts.keep)
+            Ok(parts)
         } else {
             Err(cannot_protect(path, MOVED))
         }
@@ -458,9 +485,15 @@ impl Programs {
 
     /// What has to stay unchanged for an entry. An interpreter is kept from the start, because a script that is claimed
     /// later starts with it.
-    fn parts(&self, state: &State, kind: &Kind, path: &Path) -> Result<Parts, ProgramRefusal> {
+    pub(super) fn parts(
+        &self,
+        look: &Look,
+        state: &State,
+        kind: &Kind,
+        path: &Path,
+    ) -> Result<Parts, ProgramRefusal> {
         if let Some(tool) = tool_of(state, kind, path) {
-            let found = self.inspect_tool(state, tool, path, &own_path())?;
+            let found = self.inspect_tool(look, state, tool, path)?;
             return Ok(found.parts);
         }
         match kind {
@@ -471,7 +504,7 @@ impl Programs {
             Kind::Name(name) if INTERPRETERS.contains(&name.as_str()) => {}
             _ => {
                 let is_argument = *kind == Kind::Argument;
-                return Ok(self.inspect(state, path, &own_path(), is_argument)?.parts);
+                return Ok(self.inspect(look, state, path, is_argument)?.parts);
             }
         }
         let real = real_file(path)?;
@@ -481,29 +514,23 @@ impl Programs {
                 "it is a script that chooses another program",
             ));
         }
-        let keep: Vec<PathBuf> = (self.closed(state).lets_change(path))
-            .then(|| path.to_path_buf())
-            .into_iter()
-            .collect();
-        check_kept(path, &keep)?;
-        Ok(Parts::of(&keep))
+        let mut keeper = Keeper::new(path, look, &state.binaries);
+        keeper.keep(path);
+        keeper.keep_libraries(path)?;
+        keeper.done()
     }
 
-    fn look_closer_at_tool(
-        &self,
-        state: &State,
-        kind: &Kind,
-        path: &Path,
-        parts: &Parts,
-    ) -> Result<(), ProgramRefusal> {
-        match tool_of(state, kind, path) {
-            Some(_) => self.look_closer(state, path, parts),
-            None => Ok(()),
+    /// Look at everything that the parts of one question share. `path` is the `PATH` it is about.
+    pub(super) fn look(&self, state: &State, path: &OsStr) -> Look {
+        Look {
+            closed: self.closed(state).for_one_question(),
+            needed: self.needed_folders(path),
+            path: path.to_os_string(),
         }
     }
 
     /// What no policy ever lets an agent change: the system, and the data folder without the folders that some policy opens.
-    pub(super) fn closed(&self, state: &State) -> Fixed {
+    fn closed(&self, state: &State) -> Fixed {
         let mut open = policy::open_folders(&self.data_dir);
         open.extend(state.opened(&self.data_dir));
         Fixed::new(&[], std::slice::from_ref(&self.data_dir), &open)
@@ -548,9 +575,10 @@ impl Programs {
     ) -> Result<Inspected, ProgramRefusal> {
         let mut state = self.state();
         self.read_fenced_homes(&mut state);
-        let mut found = self.claim_one(&state, program, path, false)?;
+        let look = self.look(&state, path);
+        let mut found = self.claim_one(&look, &state, program, false)?;
         for argument in arguments {
-            let claimed = self.claim_one(&state, argument, path, true)?;
+            let claimed = self.claim_one(&look, &state, argument, true)?;
             found.parts.keep.extend(claimed.parts.keep);
             found.parts.absent.extend(claimed.parts.absent);
         }
@@ -559,9 +587,9 @@ impl Programs {
 
     fn claim_one(
         &self,
+        look: &Look,
         state: &State,
         program: &Path,
-        path: &OsStr,
         is_argument: bool,
     ) -> Result<Inspected, ProgramRefusal> {
         let claim = || {
@@ -571,16 +599,15 @@ impl Programs {
                     &io::Error::other("it is not a full path"),
                 ));
             }
-            let found = self.locate(state, program, path)?;
-            let kind = Kind::Program;
-            let inspected = match tool_of(state, &kind, &found) {
-                Some(tool) => self.inspect_tool(state, tool, &found, path)?,
-                None => self.inspect(state, &found, path, is_argument)?,
+            let found = self.locate(look, state, program)?;
+            let inspected = match tool_of(state, &Kind::Program, &found) {
+                Some(tool) => self.inspect_tool(look, state, tool, &found)?,
+                None => self.inspect(look, state, &found, is_argument)?,
             };
             if !state.is_covered(state.covers_of(&found), &inspected.parts) {
                 return Err(cannot_protect(&found, MOVED));
             }
-            self.look_closer_at_tool(state, &kind, &found, &inspected.parts)?;
+            self.look_closer(state, &found, &inspected.parts)?;
             Ok(inspected)
         };
         claim().map_err(|refusal| state.name_the_setting(program, refusal))
@@ -588,23 +615,18 @@ impl Programs {
 
     fn inspect(
         &self,
+        look: &Look,
         state: &State,
         program: &Path,
-        path: &OsStr,
         is_argument: bool,
     ) -> Result<Inspected, ProgramRefusal> {
-        let closed = self.closed(state);
         let real = real_file(program)?;
-        let mut keep = Vec::new();
-        let mut add = |entry: &Path| {
-            if closed.lets_change(entry) {
-                keep.push(entry.to_path_buf());
-            }
-        };
-        add(program);
+        let mut keeper = Keeper::new(program, look, &state.binaries);
+        keeper.keep_homebrew(&real)?;
+        keeper.keep(program);
         if let Some(versions) = versions_folder(&real) {
-            self.may_keep(program, versions, path)?;
-            add(versions);
+            look.needed.may_keep(program, versions)?;
+            keeper.keep(versions);
         }
         let mut start = UnfencedStart {
             program: program.to_path_buf(),
@@ -613,23 +635,22 @@ impl Programs {
         let line = first_line(program, &real)?;
         // An interpreter can be given a script that does not say so itself.
         if line.is_some() || (is_argument && is_text(program, &real)?) {
-            let package = self.package_folder(&real);
-            if closed.lets_change(package) {
-                self.may_keep(program, package, path)?;
-                add(package);
-            }
+            keeper.keep_folder(self.package_folder(&real))?;
+            keeper.parts.starts_programs = true;
+        } else {
+            keeper.keep_libraries(program)?;
         }
         if let Some(line) = line {
-            let (interpreter, args) = self.interpreter(state, program, &line, path)?;
-            add(&interpreter);
+            let (interpreter, args) = self.interpreter(look, state, program, &line)?;
+            keeper.keep(&interpreter);
+            keeper.keep_libraries(&interpreter)?;
             start = UnfencedStart {
                 program: interpreter,
                 args,
             };
             start.args.push(program.into());
         }
-        check_kept(program, &keep)?;
-        let parts = Parts::of(&keep);
+        let parts = keeper.done()?;
         Ok(Inspected { start, parts })
     }
 
@@ -647,34 +668,43 @@ impl Programs {
             .unwrap_or(real)
     }
 
-    /// Refuse when `folder` holds something agents have to write to.
-    fn may_keep(&self, program: &Path, folder: &Path, path: &OsStr) -> Result<(), ProgramRefusal> {
-        self.needed_folders(path).may_keep(program, folder)
-    }
-
     /// The folders agents have to write to: those for tools on `path` and on this process's own, the one for temporary
     /// files and the home folder. Looking them up takes longer than most of what is done with them.
     pub(super) fn needed_folders(&self, path: &OsStr) -> Needed {
         let own = own_path();
         let tools = path_env::executable_folders(path).chain(path_env::executable_folders(&own));
-        let all: BTreeSet<PathBuf> = (tools.chain([std::env::temp_dir()]))
+        let places: BTreeSet<PathBuf> = [std::env::temp_dir()]
+            .into_iter()
             .chain(self.env.home.clone())
             .collect();
-        let real = all.iter().filter_map(|folder| look_up(folder).ok());
-        Needed(real.map(|lookup| lookup.real).collect())
+        let all: BTreeSet<PathBuf> = tools.chain(places.iter().cloned()).collect();
+        let real = |all: &BTreeSet<PathBuf>| -> Vec<PathBuf> {
+            let found = all.iter().filter_map(|folder| look_up(folder).ok());
+            found.map(|lookup| lookup.real).collect()
+        };
+        let mut files = real(&places);
+        files.extend(
+            policy::open_folders(&self.data_dir)
+                .iter()
+                .map(|folder| resolved(folder)),
+        );
+        Needed {
+            all: real(&all),
+            files,
+        }
     }
 
     /// A full path or a name that was written down, or one in a folder that agents cannot change.
     fn locate(
         &self,
+        look: &Look,
         state: &State,
         program: &Path,
-        path: &OsStr,
     ) -> Result<PathBuf, ProgramRefusal> {
         let unknown = || ProgramRefusal::NotRecorded {
             name: program.display().to_string(),
         };
-        let closed = self.closed(state);
+        let Look { closed, path, .. } = look;
         if program.is_absolute() {
             return if !state.covers_of(program).is_empty() || !closed.lets_change(program) {
                 Ok(program.to_path_buf())
@@ -698,10 +728,10 @@ impl Programs {
     /// The interpreter a first line asks for, by full path, and its own arguments.
     fn interpreter(
         &self,
+        look: &Look,
         state: &State,
         program: &Path,
         line: &str,
-        path: &OsStr,
     ) -> Result<(PathBuf, Vec<OsString>), ProgramRefusal> {
         let unclear = || cannot_protect(program, "the first line of the script is not understood");
         let (given, rest) = line.split_once([' ', '\t']).unwrap_or((line, ""));
@@ -717,7 +747,7 @@ impl Programs {
             }
             // Options and variables of env change what is found.
             let name = name.filter(|name| !name.starts_with('-') && !name.contains(['=', '/']));
-            let found = self.locate(state, Path::new(name.ok_or_else(unclear)?), path)?;
+            let found = self.locate(look, state, Path::new(name.ok_or_else(unclear)?))?;
             (found, words.map(OsString::from).collect())
         } else {
             // Linux passes the rest as one argument, macOS each word of it.
@@ -743,21 +773,39 @@ impl Programs {
     }
 }
 
+/// What a question about one or all programs looks at first, from [Programs::look]. It is for that question alone.
+pub(super) struct Look {
+    pub(super) closed: Fixed,
+    pub(super) needed: Needed,
+    path: OsString,
+}
+
 /// See [Programs::needed_folders].
-pub(super) struct Needed(Vec<PathBuf>);
+pub(super) struct Needed {
+    all: Vec<PathBuf>,
+    /// The same without the folders for tools, and with those in the data folder that agents work in.
+    files: Vec<PathBuf>,
+}
 
 impl Needed {
     pub(super) fn may_keep(&self, program: &Path, folder: &Path) -> Result<(), ProgramRefusal> {
         let folder = look_up(folder)
             .map_err(|error| unusable(program, &error))?
             .real;
-        if self.0.iter().any(|needed| needed.starts_with(&folder)) {
+        if self.all.iter().any(|needed| needed.starts_with(&folder)) {
             return Err(cannot_protect(
                 program,
                 "it shares its folder with files that agents have to change",
             ));
         }
         Ok(())
+    }
+
+    /// Whether `folder` holds the home folder, the one for temporary files or one that agents work in. Folders for tools do
+    /// not count: people put those of single packages of Homebrew on `PATH`, and only Homebrew writes to them. `folder` is
+    /// resolved.
+    pub(super) fn holds_place_for_files(&self, folder: &Path) -> bool {
+        self.files.iter().any(|needed| needed.starts_with(folder))
     }
 }
 

@@ -253,13 +253,14 @@ impl VaultFence {
     /// the list of what runs. None from it is another reason to try again.
     ///
     /// The programs are compared after that. So whoever claims one later sees the entry, and an earlier claim is in the
-    /// policy.
+    /// policy. What starts works in the folders `work`.
     pub(super) fn while_programs_stay<T>(
         &self,
+        work: &[PathBuf],
         mut start: impl FnMut(&[PathBuf]) -> Result<Option<T>, FenceStartError>,
     ) -> Result<T, FenceStartError> {
         for _ in 0..TRIES {
-            let keep = self.programs.let_go_of_unprotected().map_err(|error| {
+            let keep = self.programs.let_go_of_unprotected(work).map_err(|error| {
                 FenceStartError::refused(
                     "programs_not_saved",
                     format!("the list of the providers' programs was not saved: {error}"),
@@ -285,7 +286,13 @@ impl VaultFence {
         scope: FenceScope<'_>,
     ) -> Result<FenceRequest, FenceStartError> {
         records.prepare_start()?;
-        self.while_programs_stay(|keep| {
+        let work = match scope {
+            FenceScope::Work { folder, .. } => Some(folder),
+            FenceScope::Provider { folder, .. } => folder,
+            FenceScope::Startup => None,
+        };
+        let work: Vec<PathBuf> = work.map(Path::to_path_buf).into_iter().collect();
+        self.while_programs_stay(&work, |keep| {
             let policy = self.policy_for(records, scope, keep)?;
             let bytes = policy::to_bytes(&policy)?;
             let (request, watch) = FenceRequest::new(records.launcher.clone(), bytes).watched();

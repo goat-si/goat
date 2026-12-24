@@ -11,12 +11,15 @@ use goat2_sandbox::{FenceMount, FencePlan, VaultFencePolicy};
 use super::records::HostEnv;
 use super::{FenceConfig, Running, SessionFence, SessionInput, VaultFence};
 
+pub(super) mod binaries;
 mod decisions;
 mod homes;
 mod program_starts;
 mod repositories;
 mod running;
 mod sessions;
+mod shared_libraries;
+mod timing;
 mod tools;
 mod trusted;
 
@@ -85,6 +88,15 @@ impl Host {
 
     pub fn fence(&self) -> Arc<VaultFence> {
         VaultFence::new(self.config())
+    }
+
+    /// A folder below the home folder with everything that Homebrew makes when it is installed.
+    pub fn homebrew(&self, name: &str) -> PathBuf {
+        let prefix = self.home.join(name);
+        for folder in ["bin", "etc", "lib", "opt", "Cellar", "Frameworks"] {
+            std::fs::create_dir_all(prefix.join(folder)).unwrap();
+        }
+        prefix
     }
 
     /// The launcher of this checkout beside the host.

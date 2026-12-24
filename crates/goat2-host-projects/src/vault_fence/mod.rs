@@ -10,15 +10,20 @@
 //! - `programs` and `reach` say which programs a fenced agent could change, and keep it from changing those that GOAT
 //!   starts without the fence. `homes` does the same for the homes of accounts, and `list` is the file for both.
 //! - `tools` does it for `aws` and `op`, whose settings and installation have to stay unchanged as well.
+//! - `keeper` collects what one program needs unchanged, with the packages of Homebrew. `libraries` finds the libraries that a
+//!   program loads, and `binary` reads their names.
 //! - `eligibility` answers for one session, and later says whether its fence holds.
 //! - `running` lists what runs behind the fence, for as long as this process lives.
 //!
 //! While the setting is off, or [VAULT_FENCE_READY] is false, nothing here makes a folder or starts a program, and every
 //! answer is the one GOAT gives without a fence.
 
+mod binary;
 mod eligibility;
 mod fence;
 mod homes;
+mod keeper;
+mod libraries;
 mod list;
 mod machine;
 mod policy;
