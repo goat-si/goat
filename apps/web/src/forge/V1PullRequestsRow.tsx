@@ -31,6 +31,9 @@ import type {
 
 const MAX_ROW_LABELS = 3;
 
+/** The height of one label chip: its snug text line plus its vertical padding. */
+const ONE_LABEL_LINE_CLASS = "h-[calc(1lh+--spacing(1))] leading-snug";
+
 type RowChecksLoad =
   | { readonly status: "idle" | "loading" }
   | { readonly status: "loaded"; readonly checks: ReadonlyArray<PullRequestCheck> }
@@ -175,6 +178,7 @@ export function V1PullRequestsRow({
   const updated = formatShortRelativeTime(summary.updatedAt ?? summary.syncedAt);
   const bodyExcerpt = enrichment?.bodyExcerpt ?? entry.bodyExcerpt;
   const labels = enrichment?.labels ?? entry.labels ?? [];
+  const compactLabels = density === "compact" && labels.length > 0;
   const safeUrl = safeHttpUrl(summary.url);
   const authorDisplay = summary.author?.name?.trim() || (summary.author ? `@${summary.author.login}` : null);
   const { copyToClipboard: copyLink } = useCopyToClipboard<string>({
@@ -277,20 +281,33 @@ export function V1PullRequestsRow({
                 <span className="truncate font-medium text-foreground/85">{authorDisplay}</span>
               ) : null}
             </span>
-            <span className="shrink-0 truncate text-muted-foreground/80">{summary.repository}</span>
+            <span className="min-w-0 truncate text-muted-foreground/80">{summary.repository}</span>
+            {/* One line high: what does not fit wraps below it and is clipped whole. The labels come first in flex order and
+                the row runs in reverse, so the branch wraps before them yet still reads first. The empty, full-height item
+                before the branch lets it wrap when it is alone; the labels use the same one before their first chip. */}
             <span
               className={cn(
-                "min-w-0 items-center gap-1 font-mono text-[length:max(12px,0.75rem)] text-muted-foreground/80",
-                density === "detailed" ? "hidden sm:flex" : "hidden @[620px]/pr-list:flex",
+                "-ml-2 flex min-w-0 flex-[1_1_0%] flex-row-reverse flex-wrap content-start items-center justify-end overflow-hidden before:order-1 before:h-full before:content-['']",
+                compactLabels ? ONE_LABEL_LINE_CLASS : "h-4",
               )}
             >
-              <MiddleTruncate value={summary.headBranch} />
-              <span className="shrink-0">→</span>
-              <MiddleTruncate value={summary.baseBranch} className="max-w-[45%] shrink-0" />
+              <span
+                className={cn(
+                  "order-2 min-w-0 max-w-max flex-[1_1_11rem] items-center gap-1 ps-2 font-mono text-[length:max(12px,0.75rem)] leading-4 text-muted-foreground/80",
+                  density === "detailed" ? "hidden sm:flex" : "hidden @[620px]/pr-list:flex",
+                )}
+              >
+                <MiddleTruncate value={summary.headBranch} />
+                <span className="shrink-0">→</span>
+                <MiddleTruncate value={summary.baseBranch} className="max-w-[45%] shrink-0" />
+              </span>
+              {compactLabels ? (
+                <PullRequestRowLabels
+                  labels={labels}
+                  className={cn("min-w-0 content-start overflow-hidden ps-2 before:-mr-1 before:h-full before:content-['']", ONE_LABEL_LINE_CLASS)}
+                />
+              ) : null}
             </span>
-            {density === "compact" ? (
-              <PullRequestRowLabels labels={labels} className="shrink-0 flex-nowrap" />
-            ) : null}
             {updated ? (
               <span className="ml-auto shrink-0 whitespace-nowrap text-[length:max(12px,0.75rem)] tabular-nums">{updated}</span>
             ) : null}
