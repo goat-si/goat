@@ -56,7 +56,7 @@ final class LaunchedSheetModelTests: XCTestCase {
         let live = [Client.thread("a", .working), Client.thread("b", .approval)]
         model.takeLive(live, coordinator: nil, counts: nil, nested: [:])
         await model.loadMoreIfNeeded(after: live[0])
-        XCTAssertFalse(model.isShort)
+        XCTAssertEqual(model.end, .complete)
         XCTAssertEqual(ids(model), ["b", "a"])
         XCTAssertTrue(client.requests.isEmpty)
         model.filter = .all
@@ -71,8 +71,7 @@ final class LaunchedSheetModelTests: XCTestCase {
         client.queue(LaunchedGroupPage(threads: [Client.thread("b", at: -1)]))
         let model = sheet(client, LaunchedGroupCounts(total: 2))
         await model.loadMore()
-        await model.loadMore()
-        XCTAssertTrue(model.loadFailed)
+        XCTAssertTrue(model.loadFailed, "it went on by itself")
         XCTAssertEqual(ids(model), ["a"])
         await model.loadMore()
         XCTAssertEqual(client.requests.map(\.cursor), [nil, "c1", "c1"])
@@ -86,8 +85,6 @@ final class LaunchedSheetModelTests: XCTestCase {
         client.queue(LaunchedGroupPage(threads: [Client.thread("a")]))
         client.queue(LaunchedGroupPage(threads: [Client.thread("b", at: -1)]))
         let model = sheet(client, LaunchedGroupCounts(total: 2))
-        await model.loadMore()
-        XCTAssertTrue(model.hasMore)
         await model.loadMore()
         XCTAssertEqual(client.requests.map(\.source), client.sources)
         XCTAssertEqual(ids(model), ["a", "b"])
@@ -123,8 +120,9 @@ final class LaunchedSheetModelTests: XCTestCase {
         XCTAssertEqual(ids(model), ["a"])
         store.open = nil
         XCTAssertEqual(ids(model), [])
+        let asked = client.requests.count
         await model.loadMore()
-        XCTAssertEqual(client.requests.count, 1)
+        XCTAssertEqual(client.requests.count, asked)
     }
 
     // MARK: Job sheet

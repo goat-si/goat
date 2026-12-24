@@ -151,11 +151,20 @@ struct ExternalJobItem: Sendable, Equatable, Identifiable {
     var counts: LaunchedGroupCounts { LaunchedGroupCounts(job.counts) }
 }
 
+/// A thread that a call for a whole job did not reach.
+struct JobReadFailure: Sendable, Equatable {
+    let threadID: String
+    /// In the words of the host.
+    let message: String
+}
+
 /// What the sheets and the rows that open them need from a host.
 protocol LaunchedGroupsClient: Sendable {
     /// How many finished threads older hosts hold back, by coordinator.
     func launchPageTargets() -> [String: ThreadLaunchPageTarget]
-    /// Empty when the host sent every thread already.
+    /// False while the host that lists the threads of this machine is away, or before it said hello.
+    func canListThreads(machineID: String) -> Bool
+    /// Empty when the host sent every thread already, and while it is not known whether it did.
     func launchedGroupSources(threadID: String, machineID: String) -> [LaunchedGroupSource]
     func loadLaunchedGroupPage(_ source: LaunchedGroupSource, cursor: String?) async throws -> LaunchedGroupPage
     func readTargets(threadIDs: [String]) -> [String: ThreadReadTarget]
@@ -168,7 +177,8 @@ protocol LaunchedGroupsClient: Sendable {
     /// `externalJobList` of the answer.
     func loadPastExternalJobs(environmentID: String, paramsJSON: String) async throws -> String
     /// Reads every thread of the job with one call. Threads that were on screen at the tap are read on this phone too.
-    func markExternalJobRead(environmentID: String, jobID: String, seen: [ThreadReadTarget]) async throws
+    /// Those the host could not reach stay unread and come back.
+    func markExternalJobRead(environmentID: String, jobID: String, seen: [ThreadReadTarget]) async throws -> [JobReadFailure]
     /// Reads cards that came with a job. They are not added to the thread list.
     func launchedThreads(cards: [String], environmentID: String) -> [LaunchedThread]
 }

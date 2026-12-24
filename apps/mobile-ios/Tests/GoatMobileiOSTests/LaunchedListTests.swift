@@ -27,7 +27,7 @@ final class LaunchedListTests: XCTestCase {
     func testTheLineSaysHowManyThreadsRunAndAreUnread() {
         let counts = LaunchedGroupCounts(total: 1_475, running: 13, unread: 42)
         XCTAssertEqual(LaunchedText.summary(counts, en), "1,475 threads · 13 running · 42 unread")
-        XCTAssertEqual(LaunchedText.summary(counts, ko), "스레드 1,475개 · 13개 실행 중 · 42개 읽지 않음")
+        XCTAssertEqual(LaunchedText.summary(counts, ko), "스레드 1,475개 · 실행 중 13개 · 안 읽음 42개")
         XCTAssertEqual(LaunchedText.summary(LaunchedGroupCounts(total: 1), en), "1 thread")
         XCTAssertEqual(LaunchedText.summary(LaunchedGroupCounts(total: 4, needsYou: 1), isJob: true, en), "4 threads · 1 needs you · Job")
         XCTAssertEqual(LaunchedText.summary(LaunchedGroupCounts(total: 4), isJob: true, ko), "스레드 4개 · 작업")
@@ -41,10 +41,10 @@ final class LaunchedListTests: XCTestCase {
         func label(_ state: String, isDraft: Bool = false, _ locale: Locale) -> String {
             LaunchedText.pullRequest(FfiJobPullRequest(number: 1482, url: "", state: state, title: "Spring release", isDraft: isDraft), locale)
         }
-        XCTAssertEqual(label("open", en), "Pull request #1482, Open, Spring release")
-        XCTAssertEqual(label("MERGED", en), "Pull request #1482, Merged, Spring release")
-        XCTAssertEqual(label("open", isDraft: true, en), "Pull request #1482, Draft, Spring release")
-        XCTAssertEqual(label("closed", ko), "풀 리퀘스트 #1482, 닫힘, Spring release")
+        XCTAssertEqual(label("open", en), "#1482 pull request open, Spring release")
+        XCTAssertEqual(label("MERGED", en), "#1482 pull request merged, Spring release")
+        XCTAssertEqual(label("open", isDraft: true, en), "#1482 pull request draft, Spring release")
+        XCTAssertEqual(label("closed", ko), "풀 리퀘스트 #1482 닫힘, Spring release")
     }
 
     func testTheThreadsOfACoordinatorAreOneLineAndNotRows() {

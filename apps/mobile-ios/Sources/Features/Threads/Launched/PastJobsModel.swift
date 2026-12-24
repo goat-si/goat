@@ -14,6 +14,8 @@ final class PastJobsModel {
     private(set) var hasMore = true
     private(set) var isLoading = false
     private(set) var loadFailed = false
+    /// Goes up with every load. The end of the list asks again then.
+    private(set) var pagesLoaded = 0
 
     private struct Host {
         let environmentID: String
@@ -28,6 +30,7 @@ final class PastJobsModel {
     /// Jobs that run again. They are in the thread list.
     @ObservationIgnored private var activeIDs: Set<String> = []
     @ObservationIgnored private var isClosed = false
+    @ObservationIgnored private var loader: Task<Void, Never>?
 
     init(hosts: [PastJobsCount], client: (any LaunchedGroupsClient)?) {
         self.hosts = hosts.map { Host(environmentID: $0.environmentID) }
@@ -36,9 +39,23 @@ final class PastJobsModel {
 
     // MARK: - Pages
 
-    /// Loads the next page. When every host that is left has failed, this asks them again.
+    /// What stands at the end of the list.
+    var end: LaunchedListEnd { loadFailed ? .failed : hasMore || isLoading ? .loads : .complete }
+
+    /// Loads the next page. When every host that is left has failed, this asks them again. The load belongs to the sheet, so a
+    /// row that scrolls away does not stop it.
     func loadMore() async {
-        guard !isLoading, !isClosed else { return }
+        if loader == nil {
+            loader = Task {
+                await loadNext()
+                loader = nil
+            }
+        }
+        await loader?.value
+    }
+
+    private func loadNext() async {
+        guard !isClosed else { return }
         if !hosts.contains(where: { !$0.isAtEnd && !$0.hasFailed }) {
             for index in hosts.indices { hosts[index].hasFailed = false }
         }
@@ -51,6 +68,7 @@ final class PastJobsModel {
             publish()
         }
         isLoading = false
+        pagesLoaded += 1
         publish()
     }
 

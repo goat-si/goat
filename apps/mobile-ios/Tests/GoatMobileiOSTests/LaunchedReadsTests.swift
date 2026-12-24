@@ -179,4 +179,64 @@ final class LaunchedReadsTests: XCTestCase {
         await viewModel.markAllRead(threads: threads, client: host.client, refresh: {})
         XCTAssertEqual(calls.named("mark_group_read").count, 2)
     }
+
+    // MARK: Coordinators inside coordinators
+
+    /// A thread of a thread, on one machine. Each coordinator has its own group.
+    private func nested(_ host: Host, leadRuns: Bool = false, unreadLead: Int = 1) async {
+        await host.emit(["type": "cards_changed", "cards": [
+            Host.card("lead", running: leadRuns), Host.card("mid", unread: true, launcher: "lead"), Host.card("leaf", unread: true, launcher: "mid"),
+        ]])
+        var frame = Host.rollups("lead", total: 9, unread: unreadLead, latestSeq: 70)
+        let mid = Host.rollups("mid", total: 5, unread: 3, latestSeq: 60)
+        frame["rows"] = (frame["rows"] as? [Any] ?? []) + (mid["rows"] as? [Any] ?? [])
+        await host.emit(frame)
+    }
+
+    func testMarkAllAsReadReadsTheGroupOfEveryCoordinatorUnderARow() async throws {
+        let host = try await Host.connect(capabilities: Host.newHost), calls = calls(host)
+        await nested(host)
+        let (viewModel, threads) = await viewModel(host)
+        let plan = viewModel.priorityMarkAllPlan(threads: threads)
+        XCTAssertEqual(plan.groups.map { $0.children.map(\.id) }, [[Host.scoped("mid")], [Host.scoped("leaf")]], "each group covers its own children")
+        await viewModel.markAllRead(threads: threads, client: host.client, refresh: {})
+        XCTAssertEqual(calls.named("mark_group_read").map { $0["groupKey"] as? String }, ["thread:lead", "thread:mid"])
+        XCTAssertEqual(calls.named("mark_group_read").map { $0["untilSeq"] as? Int }, [70, 60])
+        XCTAssertTrue(calls.named("mark_read").isEmpty)
+        XCTAssertFalse(isUnread(host, "mid") || isUnread(host, "leaf"))
+    }
+
+    func testAThreadUnderACoordinatorWithoutUnreadCountsIsReadByItself() async throws {
+        let host = try await Host.connect(capabilities: Host.newHost), calls = calls(host)
+        await host.emit(["type": "cards_changed", "cards": [
+            Host.card("lead"), Host.card("mid", launcher: "lead"), Host.card("leaf", unread: true, launcher: "mid"),
+        ]])
+        await host.emit(Host.rollups("lead", total: 9, unread: 2, latestSeq: 70))
+        let (viewModel, threads) = await viewModel(host)
+        await viewModel.markAllRead(threads: threads, client: host.client, refresh: {})
+        XCTAssertEqual(calls.named("mark_group_read").map { $0["groupKey"] as? String }, ["thread:lead"])
+        XCTAssertEqual(calls.named("mark_read").map { $0["threadId"] as? String }, ["leaf"], "the group of lead does not cover it")
+    }
+
+    func testAFailedReadOfAnInnerGroupBringsItsRowBack() async throws {
+        let host = try await Host.connect(capabilities: Host.newHost), calls = calls(host)
+        await nested(host)
+        let (viewModel, threads) = await viewModel(host)
+        calls.refusal = "invalid_request"
+        await viewModel.markAllRead(threads: threads, client: host.client, refresh: {})
+        XCTAssertNotNil(viewModel.priorityHolds[Host.scoped("lead")])
+        XCTAssertNil(viewModel.priorityHolds[Host.scoped("mid")], "it has no row in Priority")
+    }
+
+    func testClearReadThreadsReadsWhatARunningCoordinatorStarted() async throws {
+        let host = try await Host.connect(capabilities: Host.newHost), calls = calls(host)
+        await nested(host, leadRuns: true)
+        let (viewModel, threads) = await viewModel(host)
+        XCTAssertTrue(viewModel.canClearRead(threads: threads))
+        let plan = viewModel.priorityClearPlan(threads: threads)
+        XCTAssertEqual(plan.releaseIDs, [], "the running row stays")
+        XCTAssertEqual(plan.markReadIDs, [])
+        await viewModel.clearReadThreads(threads: threads, client: host.client, refresh: {})
+        XCTAssertEqual(calls.named("mark_group_read").map { $0["groupKey"] as? String }, ["thread:lead", "thread:mid"])
+    }
 }

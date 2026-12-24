@@ -110,11 +110,9 @@ final class PastJobsTests: XCTestCase {
 
     // MARK: Reading a job
 
-    private func detail(unread: [String], updatedAt: String = "2026-12-24T08:00:00Z") -> String {
-        var job = Host.job("a", running: 0, unread: unread.count)
-        job["updatedAt"] = updatedAt
-        return LiveGoatCoreClientProjections.encodeJSON([
-            "job": job, "activeThreads": [], "completedThreads": ["d1", "d2"].map { ["id": $0, "unread": unread.contains($0)] as [String: Any] },
+    private func detail(unread: [String]) -> String {
+        LiveGoatCoreClientProjections.encodeJSON([
+            "job": Host.job("a", running: 0, unread: unread.count), "activeThreads": [], "completedThreads": ["d1", "d2"].map { ["id": $0, "unread": unread.contains($0)] as [String: Any] },
             "completedNextCursor": NSNull(), "pullRequests": [], "artifacts": [],
         ])
     }
@@ -130,7 +128,11 @@ final class PastJobsTests: XCTestCase {
         XCTAssertEqual(client.jobReads, ["a"])
         XCTAssertEqual(model.completed.map(\.isUnread), [false, false], "also when the sheet could not load again")
         XCTAssertFalse(model.canMarkAllRead)
-        client.queueJob(detail(unread: ["d2"], updatedAt: "2026-12-24T08:05:00Z"))
+        // The host has read them, and then a thread has news. Neither changes `updatedAt`.
+        client.queueJob(detail(unread: []))
+        await model.refresh()
+        XCTAssertFalse(model.canMarkAllRead)
+        client.queueJob(detail(unread: ["d2"]))
         await model.refresh()
         XCTAssertTrue(model.canMarkAllRead, "news after the tap")
     }
@@ -154,7 +156,8 @@ final class PastJobsTests: XCTestCase {
         await model.loadMore()
         XCTAssertEqual(ids(model), ["a"])
         let seen = host.client.launchedThreads(cards: [LiveGoatCoreClientProjections.encodeJSON(Host.card("d1", unread: true))], environmentID: Host.env)
-        try await host.client.markExternalJobRead(environmentID: Host.env, jobID: "a", seen: seen.compactMap(\.read))
+        let failed = try await host.client.markExternalJobRead(environmentID: Host.env, jobID: "a", seen: seen.compactMap(\.read))
+        XCTAssertEqual(failed, [])
         let calls = host.fake.recordedRPCs.filter { $0.method.hasPrefix("external_job") }
         XCTAssertEqual(calls.map(\.method), ["external_job_list", "external_job_mark_read"])
         let params = calls.map { LiveGoatCoreClientProjections.parseJSONObject($0.paramsJSON) as NSDictionary? }

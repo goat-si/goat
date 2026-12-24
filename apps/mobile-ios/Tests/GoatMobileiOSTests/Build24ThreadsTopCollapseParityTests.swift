@@ -100,7 +100,7 @@ final class Build24ThreadsTopCollapseParityTests: XCTestCase {
         }
         let lines: [AnyView] = [
             AnyView(LaunchedGroupLine(counts: LaunchedGroupCounts(total: 2), onOpen: {})),
-            AnyView(LaunchedPageFooter(isLoading: false, hasFailed: true, onRetry: {})),
+            AnyView(LaunchedPageFooter(end: .failed, onReach: {}, onRetry: {})),
         ]
         for line in lines { XCTAssertGreaterThan(height(line, .accessibility5), height(line, .large)) }
     }

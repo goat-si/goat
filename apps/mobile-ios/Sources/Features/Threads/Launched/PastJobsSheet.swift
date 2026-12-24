@@ -18,7 +18,7 @@ struct PastJobsLine: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityHint(LaunchedText.opensPastJobs(language))
+        .accessibilityHint(LaunchedText.text(.openPastJobs, language))
     }
 }
 
@@ -37,7 +37,7 @@ struct PastJobsSheetView: View {
         let hosts = model.jobs.reduce(into: [String]()) { ids, item in if ids.last != item.environmentID { ids.append(item.environmentID) } }
         VStack(spacing: 0) {
             ThreadOrganizeSheetHeader(
-                title: LaunchedText.pastJobsTitle(language), closeLabel: GoatL10n.string(.actionClose, locale: language), onClose: onClose
+                title: LaunchedText.text(.pastTitle, language), closeLabel: GoatL10n.string(.actionClose, locale: language), onClose: onClose
             )
             List {
                 ForEach(hosts, id: \.self) { host in
@@ -54,15 +54,17 @@ struct PastJobsSheetView: View {
                             .task { await model.loadMoreIfNeeded(after: item) }
                     }
                 }
-                if model.jobs.isEmpty, !model.hasMore {
-                    Text(LaunchedText.noPastJobs(language))
+                if model.jobs.isEmpty, model.end == .complete {
+                    Text(LaunchedText.text(.pastEmpty, language))
                         .font(.subheadline)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .frame(maxWidth: .infinity, minHeight: 120)
                         .launchedListRow()
                 }
-                LaunchedPageFooter(isLoading: model.isLoading, hasFailed: model.loadFailed) { Task { await model.loadMore() } }
-                    .launchedListRow()
+                LaunchedPageFooter(end: model.end, page: model.pagesLoaded, isOfJobs: true) { await model.loadMore() } onRetry: {
+                    await model.loadMore()
+                }
+                .launchedListRow()
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)

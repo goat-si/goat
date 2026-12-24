@@ -28,6 +28,7 @@ extension LiveGoatCoreClientFrames {
         let named = remotes.compactMap { LiveHostCatalogStore.nonEmpty($0["nodeId"]) }
         let machines = Set([environmentID] + named + named.compactMap { catalog.transportEnvironmentID(forLocalNodeID: $0) })
         guard let (answered, complete) = groupsAndJobs.completeAnswer(environmentID: environmentID, machines: machines) else { return false }
+        defer { groupsAndJobs.onAnswerComplete?(environmentID, answered, complete) }
         let held = lock.withLock { Array((cardsByEnv[environmentID] ?? [:]).keys) }
         let gone = held.filter { id in
             guard !answered.contains(id) else { return false }

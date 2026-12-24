@@ -53,13 +53,14 @@ final class LaunchedSheetSnapshotTests: XCTestCase {
         return LiveGoatCoreClientProjections.encodeJSON(["externalJobList": ["jobs": jobs, "total": 4]])
     }
 
-    private func jobDetail() -> String {
-        let active = [
+    /// With `isLong` the sheet has no room for the running threads of the job.
+    private func jobDetail(isLong: Bool = false) -> String {
+        let active = isLong ? [card("j-ask", "Publish the release branch", asks: true, minutesAgo: 2)] : [
             card("j-ask", "Publish the release branch", asks: true, minutesAgo: 2), card("j-run1", "Run the checkout tests", running: true, minutesAgo: 1),
             card("j-run2", "Translate the release notes", running: true, minutesAgo: 4),
         ]
         let detail: [String: Any] = [
-            "job": job, "activeThreads": active, "activeTruncated": false,
+            "job": job, "activeThreads": active, "activeTruncated": isLong,
             "completedThreads": Self.work.prefix(3).enumerated().map { card("j-done\($0)", $1, minutesAgo: Double(20 + $0 * 9)) }, "completedNextCursor": NSNull(),
             "pullRequests": [
                 ["threadId": "j-run1", "pullRequest": ["number": 482, "url": "https://example.com/pull/482", "state": "open", "title": "Spring release"]],
@@ -124,6 +125,7 @@ final class LaunchedSheetSnapshotTests: XCTestCase {
         await viewModel.syncLaunched(client: host.client)
         let looks: [(ColorScheme, Locale, String)] = [
             (.light, Locale(identifier: "en"), "en"), (.dark, Locale(identifier: "en"), "en"), (.light, Locale(identifier: "ko"), "ko"),
+            (.dark, Locale(identifier: "ko"), "ko"),
         ]
         for (scheme, locale, language) in looks {
             try await render(ThreadsTabView(workspace: workspace, viewModel: viewModel), scheme: scheme, locale: locale, name: "list-\(language)", to: directory)
@@ -149,6 +151,17 @@ final class LaunchedSheetSnapshotTests: XCTestCase {
             }
         }
 
+        // Nobody can be asked for the rest.
+        let away = GroupSheetModel(thread: lead, counts: LaunchedGroupCounts(total: 40), client: nil)
+        away.takeLive(Array(group.threads.suffix(3)), coordinator: nil, counts: nil, nested: [:])
+        await away.loadMore()
+        XCTAssertEqual(away.end, .failed)
+        for (scheme, locale, language) in looks + [(.light, Locale(identifier: "de"), "de"), (.light, Locale(identifier: "ru"), "ru")] {
+            try await render(content(.group(away)), scheme: scheme, locale: locale, name: "threads-failed-\(language)", to: directory)
+        }
+        try await render(content(.group(away)).environment(\.dynamicTypeSize, large), scheme: .light, locale: Locale(identifier: "de"),
+                         name: "threads-failed-large-text", to: directory)
+
         let item = try XCTUnwrap(viewModel.launchedSheets.jobs.first)
         workspace.inboxItems = [InboxDecisionItem(
             id: "ask", threadID: Host.scoped("j-ask"), kind: .approval, title: "Push release/spring?", summary: "git push origin release/spring",
@@ -163,6 +176,14 @@ final class LaunchedSheetSnapshotTests: XCTestCase {
         }
         try await render(content(.job(model)).environment(\.dynamicTypeSize, large), scheme: .light, locale: Locale(identifier: "en"), name: "job-large-text",
                          to: directory)
+
+        let long = jobDetail(isLong: true)
+        host.fake.rpcStructuredResponder = { method, _ in (true, method == "external_job_detail" ? long : method == "external_job_list" ? past : "{}", nil, nil) }
+        await model.refresh()
+        XCTAssertEqual(model.sections, [.made, .needsYou, .moreActive, .completed])
+        for (scheme, locale, language) in looks where language == "ko" {
+            try await render(content(.job(model)), scheme: scheme, locale: locale, name: "job-more-\(language)", to: directory)
+        }
 
         viewModel.openPastJobsSheet(client: host.client)
         guard case .pastJobs(let ended)? = viewModel.launchedSheets.open else { return XCTFail("no sheet of past jobs") }

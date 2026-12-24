@@ -149,6 +149,8 @@ public struct ThreadListLayout: Sendable, Equatable {
     public let hasAnyThreads: Bool
     /// Folded unseen descendant thread IDs grouped under each parent row ID (for Priority mark-read/clear parity).
     public let foldedUnseenByParentID: [String: [String]]
+    /// The coordinators with unread threads under each Priority row, the row itself included.
+    var unreadGroupsByRowID: [String: [ThreadListUnreadGroup]] = [:]
     /// Active bot coding threads shown in RN's collapsible `> Bots · N running` row above Priority.
     public let runningBotThreads: [ThreadSummary]
     public init(

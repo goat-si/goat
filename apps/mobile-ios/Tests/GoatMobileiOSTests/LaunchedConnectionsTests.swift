@@ -110,15 +110,14 @@ final class LaunchedConnectionsTests: XCTestCase {
 
     func testAPageOfTheListsBeforeDoesNotEnterTheSheet() async {
         let client = Client(), model = GroupSheetModel(thread: Client.thread("lead").thread, counts: LaunchedGroupCounts(total: 3), client: client)
-        client.queue(LaunchedGroupPage(threads: [Client.thread("old")]))
+        client.queue(LaunchedGroupPage(threads: [Client.thread("old")]), for: "g")
+        client.queue(LaunchedGroupPage(threads: [Client.thread("new")]), for: "other")
         client.onLoad = {
             client.onLoad = nil
             client.sources = [Client.source("other")]
             XCTAssertTrue(model.takeSources(of: client))
         }
         await model.loadMore()
-        XCTAssertEqual(ids(model), [])
-        client.queue(LaunchedGroupPage(threads: [Client.thread("new")]))
         await model.loadMore()
         XCTAssertEqual(ids(model), ["new"])
         XCTAssertFalse(model.hasMore)

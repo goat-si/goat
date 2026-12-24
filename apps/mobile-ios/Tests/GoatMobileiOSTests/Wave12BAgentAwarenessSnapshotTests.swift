@@ -174,7 +174,7 @@ final class Wave12BAgentAwarenessSnapshotTests: XCTestCase {
     private var launchRows: some View {
         VStack(spacing: 0) {
             LaunchedGroupLine(counts: LaunchedGroupCounts(total: 5, running: 2, needsYou: 1), onOpen: {})
-            LaunchedPageFooter(isLoading: false, hasFailed: true, onRetry: {})
+            LaunchedPageFooter(end: .failed, onReach: {}, onRetry: {})
         }
         .background(paletteCard)
     }

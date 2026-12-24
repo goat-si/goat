@@ -15,7 +15,7 @@ struct LaunchedGroupLine: View {
             LineThatOpens(text: LaunchedText.summary(counts, language)).launchFoldLine(depth: 0)
         }
         .buttonStyle(.plain)
-        .accessibilityHint(LaunchedText.opensThreads(language))
+        .accessibilityHint(LaunchedText.text(.openThreads, language))
     }
 }
 
@@ -64,7 +64,7 @@ struct ExternalJobRow: View {
             }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityHint(LaunchedText.opensJob(language))
+        .accessibilityHint(LaunchedText.text(.openJob, language))
     }
 }
 
@@ -93,31 +93,51 @@ struct LineThatOpens: View {
     }
 }
 
-/// The end of a list of pages: loading, a failure with Retry, or nothing.
+/// What stands at the end of a list of pages.
+enum LaunchedListEnd: Equatable { case complete, loads, failed }
+
+/// The end of a list of pages: loading, a failure with Retry, or nothing. While it is on screen it asks for page after page.
 struct LaunchedPageFooter: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
-    let isLoading: Bool
-    let hasFailed: Bool
-    let onRetry: () -> Void
+    let end: LaunchedListEnd
+    /// How many pages came. With each one the footer asks again, also when that page had no rows.
+    var page = 0
+    var isOfJobs = false
+    let onReach: () async -> Void
+    let onRetry: () async -> Void
 
     var body: some View {
         let language = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
-        if hasFailed {
-            Button(action: onRetry) {
-                Text(LaunchedText.retry(language))
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(palette.foreground.color)
-                    .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
-                    .contentShape(Rectangle())
+        switch end {
+        case .complete: EmptyView()
+        case .failed:
+            Button { Task { await onRetry() } } label: {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { failure(language) }
+                    VStack(spacing: 4) { failure(language) }
+                }
+                .font(.footnote)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-        } else if isLoading {
+        case .loads:
             ProgressView()
                 .controlSize(.small)
                 .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
-                .accessibilityLabel(LaunchedText.loading(language))
+                .accessibilityLabel(LaunchedText.text(isOfJobs ? .jobsLoading : .loading, language))
+                .task(id: page) { await onReach() }
         }
+    }
+
+    @ViewBuilder
+    private func failure(_ language: Locale) -> some View {
+        Text(LaunchedText.text(isOfJobs ? .jobsLoadFailed : .loadFailed, language)).foregroundStyle(palette.foregroundMuted.color)
+        Text(GoatL10n.string(.actionRetry, locale: language)).fontWeight(.medium).foregroundStyle(palette.foreground.color)
     }
 }
 

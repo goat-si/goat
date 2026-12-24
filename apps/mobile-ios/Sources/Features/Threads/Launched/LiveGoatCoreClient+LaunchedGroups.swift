@@ -41,14 +41,24 @@ extension LiveGoatCoreClient: LaunchedGroupsClient {
             }
         }
         // The machine itself when the phone is connected to it, else the home host, which names it by its node id.
-        let home = socketGovernor.currentHomeEnvironmentID ?? lock.withLock { activeMachineID ?? machineOrder.first }
-        let (isDirect, pairedNodeID) = lock.withLock { (socketIDByEnv[machineID]?.isEmpty == false, pairedMachines[machineID]?.nodeID) }
-        guard let host = isDirect ? machineID : home, frames.fleetPages.supportsLaunchPages(for: host) else { return [] }
-        let nodeID = host == machineID ? nil : frames.catalog.localNodeID(forTransport: machineID) ?? pairedNodeID ?? machineID
+        let (listing, home) = listingHost(of: machineID)
+        guard let host = listing, frames.fleetPages.supportsLaunchPages(for: host) else { return [] }
+        let nodeID = host == machineID ? nil
+            : frames.catalog.localNodeID(forTransport: machineID) ?? lock.withLock { pairedMachines[machineID]?.nodeID } ?? machineID
         return [LaunchedGroupSource(
             environmentID: host, nodeID: nodeID, includesRemote: nodeID != nil || home == nil || home == host,
             kind: .children(parentRawID: rawID)
         )]
+    }
+
+    private func listingHost(of machineID: String) -> (listing: String?, home: String?) {
+        let home = socketGovernor.currentHomeEnvironmentID ?? lock.withLock { activeMachineID ?? machineOrder.first }
+        return (lock.withLock { socketIDByEnv[machineID]?.isEmpty == false } ? machineID : home, home)
+    }
+
+    func canListThreads(machineID: String) -> Bool {
+        guard let host = listingHost(of: machineID).listing, lock.withLock({ socketIDByEnv[host]?.isEmpty == false }) else { return false }
+        return frames.fleetPages.hasNegotiatedHello(for: host)
     }
 
     func loadLaunchedGroupPage(_ source: LaunchedGroupSource, cursor: String?) async throws -> LaunchedGroupPage {

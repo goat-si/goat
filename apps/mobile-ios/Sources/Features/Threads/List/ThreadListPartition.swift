@@ -349,7 +349,7 @@ public enum ThreadListPartition {
                 }
             }
         }
-        return ThreadListLayout(
+        var layout = ThreadListLayout(
             items: items,
             priorityThreadIDs: windowPriority.map(\.id),
             workingCount: working.count,
@@ -362,5 +362,10 @@ public enum ThreadListPartition {
             foldedUnseenByParentID: foldedUnseenByParentID,
             runningBotThreads: runningBotThreads
         )
+        for thread in windowPriority {
+            let groups = unreadGroups(under: thread, fold: fold)
+            if !groups.isEmpty { layout.unreadGroupsByRowID[thread.id] = groups }
+        }
+        return layout
     }
 }

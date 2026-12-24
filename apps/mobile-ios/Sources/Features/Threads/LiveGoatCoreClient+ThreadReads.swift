@@ -46,12 +46,31 @@ extension LiveGoatCoreClient: ThreadReadNotingClient {
         }
     }
 
-    func markExternalJobRead(environmentID: String, jobID: String, seen: [ThreadReadTarget]) async throws {
+    func markExternalJobRead(environmentID: String, jobID: String, seen: [ThreadReadTarget]) async throws -> [JobReadFailure] {
         let params = LiveGoatCoreClientProjections.encodeJSON(["jobId": jobID])
-        try await sendRead(environmentID: environmentID, method: "external_job_mark_read", paramsJSON: params, key: "job::\(environmentID)::\(jobID)")
-        frames.threadList.facts.manualUnread.clear(seen.map(\.scopedID))
-        for target in seen { noteAcceptedRead(target, visitedAt: nil) }
+        let answer = try await sendRead(
+            environmentID: environmentID, method: "external_job_mark_read", paramsJSON: params, key: "job::\(environmentID)::\(jobID)"
+        )
+        // Threads on other machines can fail one by one.
+        let failed = jobReadFailures(answer, environmentID: environmentID), unread = Set(failed.map(\.threadID))
+        let read = seen.filter { !unread.contains($0.scopedID) }
+        frames.threadList.facts.manualUnread.clear(read.map(\.scopedID))
+        for target in read { noteAcceptedRead(target, visitedAt: nil) }
         notifyWorkspaceChanged()
+        return failed
+    }
+
+    private func jobReadFailures(_ answer: String?, environmentID: String) -> [JobReadFailure] {
+        let action = answer.flatMap(LiveGoatCoreClientProjections.parseJSONObject)?["externalJobAction"] as? [String: Any]
+        return (action?["failed"] as? [[String: Any]] ?? []).compactMap { failure in
+            guard let threadID = LiveHostCatalogStore.nonEmpty(failure["threadId"]) else { return nil }
+            let nodeID = LiveHostCatalogStore.nonEmpty((failure["machine"] as? [String: Any])?["nodeId"])
+            let machineID = nodeID.map { frames.catalog.transportEnvironmentID(forLocalNodeID: $0) ?? $0 } ?? environmentID
+            return JobReadFailure(
+                threadID: HostScopedThreadID.format(environmentID: machineID, threadID: threadID),
+                message: LiveHostCatalogStore.nonEmpty(failure["message"]) ?? ThreadOrganizeCopy.tryAgain
+            )
+        }
     }
 
     // MARK: - Noting
@@ -133,20 +152,20 @@ extension LiveGoatCoreClient: ThreadReadNotingClient {
 
     /// Joins calls with the same key and briefly backs off on transient Pen outbound queue backpressure, so rapid
     /// focus/Priority actions never flood the queue. A refusal of the host is never sent again.
-    private func sendRead(environmentID: String, method: String, paramsJSON: String, key: String) async throws {
-        let task: Task<Void, any Error> = lock.withLock {
+    @discardableResult
+    private func sendRead(environmentID: String, method: String, paramsJSON: String, key: String) async throws -> String? {
+        let task: Task<String?, any Error> = lock.withLock {
             if let existing = inFlightMarkReadTasks[key] { return existing }
             let retryDelays = markReadBackpressureRetryDelaysNs
             let created = Task { [weak self] in
-                guard let self else { return }
+                guard let self else { return String?.none }
                 defer { self.lock.withLock { _ = self.inFlightMarkReadTasks.removeValue(forKey: key) } }
                 var attempt = 0
                 while true {
                     do {
-                        _ = try await self.performCanonicalRPC(
+                        return try await self.performCanonicalRPC(
                             environmentID: environmentID, method: method, paramsJSON: paramsJSON, clientRequestID: UUID().uuidString
                         )
-                        return
                     } catch {
                         guard GoatCoreError.isTransportBackpressure(error) else { throw error }
                         guard attempt < retryDelays.count else { throw GoatCoreError.transportBackpressure }
@@ -160,6 +179,6 @@ extension LiveGoatCoreClient: ThreadReadNotingClient {
             inFlightMarkReadTasks[key] = created
             return created
         }
-        try await task.value
+        return try await task.value
     }
 }

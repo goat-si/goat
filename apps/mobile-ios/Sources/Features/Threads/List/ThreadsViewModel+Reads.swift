@@ -39,11 +39,8 @@ extension ThreadsViewModel {
         guard lifecycle.calls.contains(.markRead) else { return ThreadsPriorityClearPlan(releaseIDs: [], markReadIDs: []) }
         let currentLayout = layout(threads: threads, selectedThreadID: nil)
         let threadsByID = Dictionary(threads.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var plan = PriorityReadPlanBuilder()
-        for id in currentLayout.priorityThreadIDs {
-            guard let thread = threadsByID[id] else { continue }
-            plan.add(thread, lifecycle: lifecycle, foldedUnseen: (currentLayout.foldedUnseenByParentID[id] ?? []).compactMap { threadsByID[$0] })
-        }
+        var plan = PriorityReadPlanBuilder(layout: currentLayout, lifecycle: lifecycle, threadsByID: threadsByID)
+        for thread in currentLayout.priorityThreadIDs.compactMap({ threadsByID[$0] }) { plan.add(thread) }
         return plan.plan
     }
 
@@ -75,7 +72,9 @@ extension ThreadsViewModel {
         let start = now()
         let visitedAt = shown.compactMap { lifecycle.lifecycle(for: $0).wokeAt }.filter { $0 > start }.max()
         let failed = await send(reads, visitedAt: visitedAt, refresh: refresh)
-        for id in failed { holdInPriority(id, settled: released[id] ?? lifecycle.lifecycle(for: id).settled) }
+        for id in Set(failed.map { plan.rowIDs[$0] ?? $0 }).intersection(plan.releaseIDs) {
+            holdInPriority(id, settled: released[id] ?? lifecycle.lifecycle(for: id).settled)
+        }
     }
 
     /// Reads one row, up to its card on screen.
@@ -148,39 +147,4 @@ extension ThreadsViewModel {
         }
         return failed
     }
-}
-
-/// Collects what Mark all as read and Clear read threads read.
-struct PriorityReadPlanBuilder {
-    private var release: Set<String> = []
-    private var markRead: [String] = []
-    private var groups: [ThreadGroupReadPlan] = []
-    private var seen: Set<String> = []
-
-    /// True when the row has something to read.
-    @discardableResult
-    mutating func add(_ thread: ThreadSummary, lifecycle: ThreadListLifecycleSnapshot, foldedUnseen: [ThreadSummary]) -> Bool {
-        let own = lifecycle.lifecycle(for: thread.id)
-        let isUnread = own.canOperate && (thread.unreadCount > 0 || own.isWoke || own.isMarkedUnread)
-        let folded = foldedUnseen.filter { lifecycle.lifecycle(for: $0.id).canOperate && !seen.contains($0.id) }
-        let hasUnreadGroup = own.canOperate && (thread.childCounts.group?.unread ?? 0) > 0
-        guard isUnread || !folded.isEmpty || hasUnreadGroup else { return false }
-        release.insert(thread.id)
-        if isUnread, seen.insert(thread.id).inserted { markRead.append(thread.id) }
-        seen.formUnion(folded.map(\.id))
-        if hasUnreadGroup {
-            groups.append(ThreadGroupReadPlan(
-                threadID: thread.id, machineID: thread.machineID,
-                children: folded.map { .init(id: $0.id, machineID: $0.machineID, sequence: $0.cardSequence) },
-                groups: thread.childCounts.counted, isCountedByHost: true
-            ))
-        } else {
-            markRead += folded.map(\.id)
-        }
-        return true
-    }
-
-    mutating func release(_ ids: some Sequence<String>) { release.formUnion(ids) }
-
-    var plan: ThreadsPriorityClearPlan { ThreadsPriorityClearPlan(releaseIDs: release.sorted(), markReadIDs: markRead, groups: groups) }
 }

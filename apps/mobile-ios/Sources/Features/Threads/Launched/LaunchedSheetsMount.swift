@@ -44,6 +44,8 @@ struct LaunchedSheetContent: View {
     let destinations: ThreadsTabDestinations
     let refresh: @MainActor () async -> Void
     let onOpenThread: (ThreadSummary) -> Void
+    /// How many groups lie under this one.
+    var depth = 0
     @State private var inbox = InboxViewModel()
     @Environment(\.goatPalette) private var palette
     @Environment(\.openURL) private var openURL
@@ -59,8 +61,14 @@ struct LaunchedSheetContent: View {
         .modifier(ThreadsDialogs(viewModel: viewModel, client: workspace.client, refresh: refresh, isOnTop: isOnTop))
     }
 
-    /// False for the past jobs under a job that was opened from them.
-    private var isOnTop: Bool { if case .pastJobs = sheet { viewModel.launchedSheets.pastJob == nil } else { true } }
+    /// False for a sheet under another one that was opened from it.
+    private var isOnTop: Bool {
+        switch sheet {
+        case .pastJobs: viewModel.launchedSheets.pastJob == nil
+        case .group: viewModel.launchedSheets.inside.count <= depth
+        case .job: true
+        }
+    }
 
     /// Closes every sheet, before something opens under them.
     private func close() { viewModel.launchedSheets.open = nil }
@@ -80,11 +88,22 @@ struct LaunchedSheetContent: View {
     }
 
     private func group(_ model: GroupSheetModel) -> some View {
-        GroupSheetView(
+        let sheets = viewModel.launchedSheets
+        return GroupSheetView(
             model: model, row: threadRow,
-            onOpenGroup: { viewModel.openGroupSheet($0.thread, counts: $1, client: workspace.client) },
-            onMarkAllRead: { Task { await viewModel.markGroupRead(model, client: workspace.client, refresh: refresh) } }, onClose: close
+            onOpenGroup: { viewModel.openInsideGroupSheet($0.thread, counts: $1, client: workspace.client) },
+            onMarkAllRead: { Task { await viewModel.markGroupRead(model, client: workspace.client, refresh: refresh) } },
+            onClose: { if depth == 0 { close() } else { sheets.closeInside(from: depth - 1) } }
         )
+        .sheet(item: Binding(
+            get: { sheets.inside.indices.contains(depth) ? sheets.inside[depth] : nil }, set: { if $0 == nil { sheets.closeInside(from: depth) } }
+        )) { inner in
+            LaunchedSheetContent(
+                sheet: .group(inner), viewModel: viewModel, workspace: workspace, destinations: destinations, refresh: refresh,
+                onOpenThread: onOpenThread, depth: depth + 1
+            )
+            .environment(\.goatPalette, palette)
+        }
     }
 
     private func job(_ model: JobSheetModel) -> some View {

@@ -125,13 +125,22 @@ struct LaunchedHost {
             // discipline-allow: test-fixed-sleep bounded poll of the frames sent
             try await Task.sleep(for: .milliseconds(2))
         }
-        throw XCTSkip("The sheet sent no request")
+        XCTFail("The sheet sent no request")
+        throw CancellationError()
     }
 
     func answer(_ request: [String: Any], cards: [[String: Any]], before: String?, remaining: Int) async throws {
         let subID = try XCTUnwrap(request["subId"] as? String)
         await emit(["type": "cards_changed", "subId": subID, "cards": cards])
         await emit(["type": "card_page", "subId": subID, "pages": [["before": before ?? NSNull(), "remaining": remaining] as [String: Any]]])
+    }
+}
+
+/// The saved list of the fake bridge is `shellCards`.
+extension FakeNativeClientBridge: NativeSavedCardsBridge {
+    func savedThreadIDs(machineID: String) throws -> [String] { shellCards.filter { $0.environmentID == machineID }.map(\.threadID) }
+    func removeSavedCard(threadID: String, nodeID: String?, environmentID: String, socketID: String) throws {
+        shellCards.removeAll { $0.threadID == threadID && $0.environmentID == nodeID ?? environmentID }
     }
 }
 
@@ -145,7 +154,12 @@ final class ScriptedGroupsClient: LaunchedGroupsClient, @unchecked Sendable {
     private var lists: [Result<String, any Error>] = []
     private var listed: [(environmentID: String, cursor: String?)] = []
     private var reads: [String] = []
-    var readFailure: (any Error)?
+    var readFailure: (any Error)?, readFailures: [JobReadFailure] = []
+    var isReachable = true, failsWhenCancelled = false
+    private var pagesByKey: [String: [LaunchedGroupPage]] = [:]
+    private var parses: [(id: String, isOnMain: Bool)] = []
+    /// Runs before a card is read, with its id.
+    var onParse: (@Sendable (String) -> Void)?
     /// Runs while a page is on its way.
     var onLoad: (@MainActor () -> Void)?
     var jobs: [ExternalJobItem] = [], past: [PastJobsCount] = [], places = ExternalJobPlaces()
@@ -158,16 +172,23 @@ final class ScriptedGroupsClient: LaunchedGroupsClient, @unchecked Sendable {
     var requests: [(source: LaunchedGroupSource, cursor: String?)] { lock.withLock { asked } }
     var jobRequests: [String] { lock.withLock { detailParams } }
     func queue(_ page: LaunchedGroupPage) { lock.withLock { pages.append(.success(page)) } }
+    /// Only for the list with this key.
+    func queue(_ page: LaunchedGroupPage, for key: String) { lock.withLock { pagesByKey[key, default: []].append(page) } }
+    var parsed: [String] { lock.withLock { parses.map(\.id) } }
+    var parsedOnMain: Bool { lock.withLock { parses.contains(where: \.isOnMain) } }
     func queueFailure() { lock.withLock { pages.append(.failure(GoatCoreError.rpcFailure(message: "no answer"))) } }
     func queueJob(_ detail: String) { lock.withLock { details.append(.success(detail)) } }
     func queueJobFailure() { lock.withLock { details.append(.failure(GoatCoreError.rpcFailure(message: "no answer"))) } }
 
     func launchPageTargets() -> [String: ThreadLaunchPageTarget] { [:] }
+    func canListThreads(machineID: String) -> Bool { isReachable }
     func launchedGroupSources(threadID: String, machineID: String) -> [LaunchedGroupSource] { sources }
     func loadLaunchedGroupPage(_ source: LaunchedGroupSource, cursor: String?) async throws -> LaunchedGroupPage {
         if let onLoad { await onLoad() }
+        if failsWhenCancelled { try Task.checkCancellation() }
         return try lock.withLock {
             asked.append((source, cursor))
+            if case .group(let key) = source.kind, pagesByKey[key]?.isEmpty == false { return pagesByKey[key]!.removeFirst() }
             return pages.isEmpty ? LaunchedGroupPage() : try pages.removeFirst().get()
         }
     }
@@ -185,9 +206,10 @@ final class ScriptedGroupsClient: LaunchedGroupsClient, @unchecked Sendable {
             return try lists.removeFirst().get()
         }
     }
-    func markExternalJobRead(environmentID: String, jobID: String, seen: [ThreadReadTarget]) async throws {
+    func markExternalJobRead(environmentID: String, jobID: String, seen: [ThreadReadTarget]) async throws -> [JobReadFailure] {
         lock.withLock { reads.append(jobID) }
         if let readFailure { throw readFailure }
+        return readFailures
     }
     func loadExternalJob(environmentID: String, paramsJSON: String) async throws -> String {
         try lock.withLock {
@@ -197,7 +219,11 @@ final class ScriptedGroupsClient: LaunchedGroupsClient, @unchecked Sendable {
     }
     func launchedThreads(cards: [String], environmentID: String) -> [LaunchedThread] {
         cards.compactMap(LiveGoatCoreClientProjections.parseJSONObject).compactMap { card in
-            (card["id"] as? String).map { Self.thread($0, unread: card["unread"] as? Bool == true) }
+            guard let id = card["id"] as? String else { return nil }
+            let isOnMain = Thread.isMainThread
+            lock.withLock { parses.append((id, isOnMain)) }
+            onParse?(id)
+            return Self.thread(id, unread: card["unread"] as? Bool == true, seq: LiveGoatCoreClientProjections.uint64Value(card["appliedSeq"]) ?? 5)
         }
     }
 

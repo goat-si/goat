@@ -30,7 +30,7 @@ struct GroupSheetView<Row: View>: View {
     }
 
     private var filters: some View {
-        Picker(LaunchedText.text("Show", "표시", language), selection: $model.filter) {
+        Picker(LaunchedText.text(.show, language), selection: $model.filter) {
             ForEach([FfiGroupFilter.running, .unread, .all], id: \.self) { Text(LaunchedText.filter($0, language)).tag($0) }
         }
         .pickerStyle(.segmented)
@@ -54,24 +54,17 @@ struct GroupSheetView<Row: View>: View {
                 .launchedListRow()
                 .task { await model.loadMoreIfNeeded(after: thread) }
             }
-            if model.threads.isEmpty, !model.isShort || !(model.isLoading || model.loadFailed) {
+            if model.threads.isEmpty, model.end == .complete {
                 Text(LaunchedText.empty(model.filter, language))
                     .font(.subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .frame(maxWidth: .infinity, minHeight: 120)
                     .launchedListRow()
             }
-            // A page that this filter does not wait for loads without a word.
-            if model.isShort {
-                LaunchedPageFooter(isLoading: model.isLoading, hasFailed: model.loadFailed) { Task { await model.loadMore() } }
-                    .launchedListRow()
-            }
+            LaunchedPageFooter(end: model.end, page: model.pagesLoaded) { await model.loadMore() } onRetry: { await model.retry() }
+                .launchedListRow()
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .onChange(of: model.filter) { _, filter in
-            // Unread may need more pages than the phone has loaded.
-            if filter == .unread, model.isShort { Task { await model.loadMore() } }
-        }
     }
 }

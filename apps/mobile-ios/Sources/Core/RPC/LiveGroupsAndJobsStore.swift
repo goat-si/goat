@@ -4,7 +4,7 @@ import GoatClientCore
 #endif
 
 extension Notification.Name {
-    /// `userInfo`: `environmentId` and `jobIds`, the jobs whose open sheet is out of date.
+    /// `userInfo`: `environmentId` and `jobIds`, the jobs whose open sheet is out of date. With `isFirst` it is every job of the host.
     static let goatLiveExternalJobsDidChange = Notification.Name("si.goat.native.liveExternalJobsDidChange")
 }
 
@@ -20,6 +20,8 @@ final class LiveGroupsAndJobsStore: @unchecked Sendable {
         /// Linked machines that sent counts. The core answers for one named machine at a time.
         var nodeIDs: Set<String> = []
         var jobsSocketID: String?
+        /// The host was asked for its jobs and has not answered yet.
+        var awaitsFirstJobs = false
         /// Its counts are from before it went away.
         var isAway = false
         /// Nil when the open request had a cursor.
@@ -48,10 +50,17 @@ final class LiveGroupsAndJobsStore: @unchecked Sendable {
     /// Counts what can move a thread behind its job or back into the list.
     private var jobsRevision: UInt64 = 0
     private var _onJobsSupported: (@Sendable (_ environmentID: String, _ socketID: String) -> Void)?
+    private var _onAnswerComplete: (@Sendable (_ environmentID: String, _ answered: Set<String>, _ machines: Set<String>) -> Void)?
 
     var onJobsSupported: (@Sendable (_ environmentID: String, _ socketID: String) -> Void)? {
         get { lock.withLock { _onJobsSupported } }
         set { lock.withLock { _onJobsSupported = newValue } }
+    }
+
+    /// Runs once for each machine whose part of the first answer is complete, after its left-out cards left memory.
+    var onAnswerComplete: (@Sendable (_ environmentID: String, _ answered: Set<String>, _ machines: Set<String>) -> Void)? {
+        get { lock.withLock { _onAnswerComplete } }
+        set { lock.withLock { _onAnswerComplete = newValue } }
     }
 
     private func host(_ environmentID: String) -> Host? { lock.withLock { hosts[environmentID] } }
@@ -160,6 +169,7 @@ final class LiveGroupsAndJobsStore: @unchecked Sendable {
             var host = hosts[environmentID] ?? Host()
             let asks = isSupported && host.jobsSocketID != socketID
             host.jobsSocketID = isSupported ? socketID : nil
+            if asks { host.awaitsFirstJobs = true }
             hosts[environmentID] = host
             return (host.jobs, !host.jobs.active().isEmpty || host.jobs.pastTotal() > 0, asks, _onJobsSupported)
         }
@@ -175,10 +185,16 @@ final class LiveGroupsAndJobsStore: @unchecked Sendable {
 
     func applyJobs(rawJSON: String, environmentID: String) -> Bool {
         guard let changed = host(environmentID)?.jobs.applyFrameJson(frameJson: rawJSON) else { return false }
+        // The first frame says nothing about what changed before it, so everything that is open has to load again.
+        let isFirst = lock.withLock { () -> Bool in
+            defer { hosts[environmentID]?.awaitsFirstJobs = false }
+            return hosts[environmentID]?.awaitsFirstJobs ?? false
+        }
         jobPlacesChanged()
-        if !changed.isEmpty {
+        if isFirst || !changed.isEmpty {
             NotificationCenter.default.post(
-                name: .goatLiveExternalJobsDidChange, object: nil, userInfo: ["environmentId": environmentID, "jobIds": changed]
+                name: .goatLiveExternalJobsDidChange, object: nil,
+                userInfo: ["environmentId": environmentID, "jobIds": changed, "isFirst": isFirst]
             )
         }
         return true

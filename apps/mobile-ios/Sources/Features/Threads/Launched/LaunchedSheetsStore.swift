@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-/// The external jobs in Priority, and the one sheet that is open over the thread list.
+/// The external jobs in Priority, and the sheets that are open over the thread list.
 @Observable
 @MainActor
 final class LaunchedSheetsStore {
@@ -44,8 +44,13 @@ final class LaunchedSheetsStore {
             guard oldValue?.id != open?.id else { return }
             oldValue?.close()
             pastJob = nil
+            closeInside(from: 0)
         }
     }
+    /// Groups that were opened inside the open group, each over the one before. Closing one goes back to the sheet below it.
+    private(set) var inside: [GroupSheetModel] = []
+
+    var openGroups: [GroupSheetModel] { if case .group(let model)? = open { [model] + inside } else { [] } }
 
     func refreshJobs(from client: (any LaunchedGroupsClient)?) {
         let next = client?.activeExternalJobs() ?? []
@@ -58,7 +63,25 @@ final class LaunchedSheetsStore {
     }
 
     func openGroup(_ thread: ThreadSummary, counts: LaunchedGroupCounts, client: any GoatCoreClientProtocol) {
-        open = .group(GroupSheetModel(thread: thread, counts: counts, client: ReadyClient.find(client, as: (any LaunchedGroupsClient).self)))
+        open = .group(Self.group(thread, counts, client))
+    }
+
+    /// Opens the threads that a thread of the top sheet started.
+    func openInside(_ thread: ThreadSummary, counts: LaunchedGroupCounts, client: any GoatCoreClientProtocol) {
+        guard case .group? = open else { return openGroup(thread, counts: counts, client: client) }
+        inside.append(Self.group(thread, counts, client))
+    }
+
+    /// Closes the group at this place and those that were opened inside it.
+    func closeInside(from index: Int) {
+        guard inside.indices.contains(index) else { return }
+        let gone = inside[index...]
+        inside.removeSubrange(index...)
+        gone.forEach { $0.close() }
+    }
+
+    private static func group(_ thread: ThreadSummary, _ counts: LaunchedGroupCounts, _ client: any GoatCoreClientProtocol) -> GroupSheetModel {
+        GroupSheetModel(thread: thread, counts: counts, client: ReadyClient.find(client, as: (any LaunchedGroupsClient).self))
     }
 
     func openJob(_ item: ExternalJobItem, client: any GoatCoreClientProtocol) {
@@ -79,9 +102,12 @@ final class LaunchedSheetsStore {
         if case .job(let model)? = open { [model] } else { pastJob.map { [$0] } ?? [] }
     }
 
-    /// The host says that these jobs changed.
+    /// The host says that these jobs changed. Its first frame after a connection stands for all of them.
     func jobsChanged(_ notification: Notification) {
         let environmentID = notification.userInfo?["environmentId"] as? String, jobIDs = notification.userInfo?["jobIds"] as? [String] ?? []
-        for model in openJobs where model.environmentID == environmentID && jobIDs.contains(model.jobID) { Task { await model.refresh() } }
+        let isFirst = notification.userInfo?["isFirst"] as? Bool ?? false
+        for model in openJobs where model.environmentID == environmentID && (isFirst || jobIDs.contains(model.jobID)) {
+            Task { await model.refresh() }
+        }
     }
 }

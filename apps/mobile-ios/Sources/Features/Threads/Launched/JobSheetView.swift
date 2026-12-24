@@ -25,32 +25,8 @@ struct JobSheetView<Row: View, Request: View>: View {
                 closeLabel: GoatL10n.string(.actionClose, locale: language), onClose: onClose, action: markAllRead
             )
             List {
-                if !model.pullRequests.isEmpty || !model.artifacts.isEmpty {
-                    JobChips(pullRequests: model.pullRequests, artifacts: model.artifacts, onOpenPullRequest: onOpenPullRequest,
-                             onOpenArtifact: onOpenArtifact)
-                        .launchedListRow()
-                }
-                if !model.needsYou.isEmpty {
-                    header(LaunchedText.needsYou(language))
-                    ForEach(model.needsYou) { needsYou($0) }
-                }
-                if !model.running.isEmpty {
-                    header(LaunchedText.status(.running, language))
-                    rows(model.running)
-                    if model.hasMoreActive {
-                        Text(LaunchedText.moreActive(language))
-                            .font(.footnote)
-                            .foregroundStyle(palette.foregroundMuted.color)
-                            .padding(.horizontal, 20)
-                            .padding(.vertical, 8)
-                            .launchedListRow()
-                    }
-                }
-                if !model.completed.isEmpty {
-                    header(LaunchedText.completed(language))
-                    rows(model.completed)
-                }
-                LaunchedPageFooter(isLoading: model.isLoading && !hasRefreshOnly, hasFailed: model.loadFailed) { Task { await model.retry() } }
+                ForEach(model.sections, id: \.self) { section($0) }
+                LaunchedPageFooter(end: model.end, page: model.pagesLoaded) { await model.loadMore() } onRetry: { await model.retry() }
                     .launchedListRow()
             }
             .listStyle(.plain)
@@ -61,14 +37,34 @@ struct JobSheetView<Row: View, Request: View>: View {
         .presentationDragIndicator(.visible)
     }
 
+    @ViewBuilder
+    private func section(_ section: JobSheetModel.Section) -> some View {
+        switch section {
+        case .made:
+            JobChips(pullRequests: model.pullRequests, artifacts: model.artifacts, onOpenPullRequest: onOpenPullRequest, onOpenArtifact: onOpenArtifact)
+                .launchedListRow()
+        case .needsYou:
+            header(LaunchedText.status(.needsYou, language))
+            ForEach(model.needsYou) { needsYou($0) }
+        case .running:
+            header(LaunchedText.status(.running, language))
+            rows(model.running)
+        case .moreActive:
+            Text(LaunchedText.text(.moreActive, language))
+                .font(.footnote)
+                .foregroundStyle(palette.foregroundMuted.color)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 8)
+                .launchedListRow()
+        case .completed:
+            header(LaunchedText.text(.completed, language))
+            rows(model.completed)
+        }
+    }
+
     private var markAllRead: ThreadOrganizeSheetHeader.Action? {
         guard model.counts.unread > 0 else { return nil }
         return .init(label: LaunchedText.markAllRead(language), systemImage: "envelope.open", isEnabled: model.canMarkAllRead, run: onMarkAllRead)
-    }
-
-    /// A job that changes often must not show a spinner each time.
-    private var hasRefreshOnly: Bool {
-        !model.hasMore && !(model.needsYou.isEmpty && model.running.isEmpty && model.completed.isEmpty)
     }
 
     private var subtitle: String {
@@ -121,8 +117,7 @@ private struct JobChips: View {
                 chip("#\(pull.number)", symbol: Self.symbol(of: pull), label: LaunchedText.pullRequest(pull, language)) { onOpenPullRequest(pull) }
             }
             ForEach(artifacts, id: \.artifactId) { artifact in
-                chip(artifact.title, symbol: "doc.text",
-                     label: LaunchedText.text("Artifact, \(artifact.title)", "아티팩트, \(artifact.title)", language)) { onOpenArtifact(artifact) }
+                chip(artifact.title, symbol: "doc.text", label: LaunchedText.artifact(artifact, language)) { onOpenArtifact(artifact) }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

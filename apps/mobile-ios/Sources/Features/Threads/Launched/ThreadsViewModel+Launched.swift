@@ -8,7 +8,7 @@ extension ThreadsViewModel {
         launchedSheets.refreshJobs(from: groups)
         let targets = groups?.launchPageTargets() ?? [:]
         if targets != launchPages { launchPages = targets }
-        if case .group(let model)? = launchedSheets.open { await syncGroupSheet(model, client: client) }
+        for model in launchedSheets.openGroups { await syncGroupSheet(model, client: client) }
     }
 
     /// Jobs have no project, so a project filter and a search leave them out.
@@ -75,7 +75,17 @@ extension ThreadsViewModel {
 
     func openGroupSheet(_ thread: ThreadSummary, counts: LaunchedGroupCounts, client: any GoatCoreClientProtocol) {
         launchedSheets.openGroup(thread, counts: counts, client: client)
-        guard case .group(let model)? = launchedSheets.open else { return }
+        fillTopGroup(client: client)
+    }
+
+    /// For the line of a thread in an open group. Closing it goes back to that group.
+    func openInsideGroupSheet(_ thread: ThreadSummary, counts: LaunchedGroupCounts, client: any GoatCoreClientProtocol) {
+        launchedSheets.openInside(thread, counts: counts, client: client)
+        fillTopGroup(client: client)
+    }
+
+    private func fillTopGroup(client: any GoatCoreClientProtocol) {
+        guard let model = launchedSheets.openGroups.last else { return }
         Task {
             await syncGroupSheet(model, client: client)
             await model.loadMore()
@@ -114,7 +124,7 @@ extension ThreadsViewModel {
     func markGroupRead(_ model: GroupSheetModel, client: any GoatCoreClientProtocol, refresh: @escaping @MainActor () async -> Void) async {
         guard model.canMarkAllRead else { return }
         // The threads and counts of the sheet, which are on screen. What arrived since then stays unread.
-        let seen = model.unreadThreads
+        let seen = model.unreadThreads, counts = model.counts
         let reads = noteReads(of: ThreadGroupReadPlan(
             threadID: model.id, machineID: model.thread.machineID,
             children: seen.map { .init(id: $0.id, machineID: $0.thread.machineID, sequence: $0.sequence, target: $0.read) },
@@ -123,7 +133,7 @@ extension ThreadsViewModel {
         model.markingRead(true)
         let failed = await send(reads, visitedAt: nil, refresh: refresh)
         model.markingRead(false)
-        model.noteRead(seen.filter { !failed.contains($0.id) && !failed.contains(model.id) })
+        model.noteRead(seen.filter { !failed.contains($0.id) && !failed.contains(model.id) }, whole: failed.isEmpty ? counts : nil)
         await syncGroupSheet(model, client: client)
     }
 }

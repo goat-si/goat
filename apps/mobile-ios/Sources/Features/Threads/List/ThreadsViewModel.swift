@@ -485,8 +485,8 @@ public final class ThreadsViewModel {
 
     /// RN `selectPriorityClear` (`threadListPriority.ts:256-291`): a held row with no rank of its own is released; a
     /// Priority row with an unseen completion or a wake (rank 2) is released and marked read where this connection
-    /// may operate it and the read call exists. Requests and work in progress stay. Only the rows this layout's
-    /// Priority header shows are considered (`thread-list-v2-priority-header.tsx:32-47`).
+    /// may operate it and the read call exists. Requests and work in progress stay, and what they started is read. Only the
+    /// rows this layout's Priority header shows are considered (`thread-list-v2-priority-header.tsx:32-47`).
     public func priorityClearPlan(threads: [ThreadSummary]) -> ThreadsPriorityClearPlan {
         let currentLayout = layout(threads: threads, selectedThreadID: nil)
         let priorityIDs = currentLayout.priorityThreadIDs
@@ -499,7 +499,7 @@ public final class ThreadsViewModel {
             let ownRank = ThreadListPartition.priorityRank(thread, lifecycle: life, settled: life.settled, heldSettled: nil)
             return liftedPriorityRank(ownRank, lift: rowsByID[id]?.lift)
         }
-        var plan = PriorityReadPlanBuilder()
+        var plan = PriorityReadPlanBuilder(layout: currentLayout, lifecycle: lifecycle, threadsByID: threadsByID)
         plan.release(priorityIDs.filter { id in
             guard priorityHolds[id] != nil, let thread = threadsByID[id] else { return false }
             let life = lifecycle.lifecycle(for: id)
@@ -509,8 +509,7 @@ public final class ThreadsViewModel {
             for id in priorityIDs {
                 guard let thread = threadsByID[id] else { continue }
                 let life = lifecycle.lifecycle(for: id)
-                guard effectiveUnheldRank(for: id, thread: thread, life: life) == 2 else { continue }
-                plan.add(thread, lifecycle: lifecycle, foldedUnseen: (currentLayout.foldedUnseenByParentID[id] ?? []).compactMap { threadsByID[$0] })
+                plan.add(thread, stays: effectiveUnheldRank(for: id, thread: thread, life: life) != 2)
             }
         }
         return plan.plan
