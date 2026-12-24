@@ -1,5 +1,8 @@
 package si.goat.mobile.features.threads.list
 
+import si.goat.mobile.features.threads.launched.CoordinatorCounts
+import si.goat.mobile.features.threads.launched.GroupRead
+import si.goat.mobile.features.threads.launched.ThreadReadPlan
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadListStatus
 import si.goat.mobile.features.threads.ThreadProjectLabel
@@ -280,20 +283,6 @@ internal fun childState(thread: ThreadSummary, meta: ThreadListItemMetadata?): T
     }
 }
 
-internal fun formatLaunchGroupLabel(
-    totalCount: Int,
-    states: List<ThreadListV2LaunchChildState>,
-    extraAttention: Int = 0,
-    extraWorking: Int = 0,
-): String {
-    val parts = mutableListOf("$totalCount launched")
-    val attention = maxOf(states.count { it == ThreadListV2LaunchChildState.ATTENTION }, extraAttention)
-    val working = maxOf(states.count { it == ThreadListV2LaunchChildState.WORKING }, extraWorking)
-    if (attention > 0) parts += "$attention needs you"
-    if (working > 0) parts += "$working working"
-    return parts.joinToString(" · ")
-}
-
 private fun collectFoldedDescendants(
     rootId: String,
     childrenByParentId: Map<String, List<ThreadSummary>>,
@@ -315,32 +304,49 @@ private fun collectFoldedDescendants(
     return out
 }
 
+private fun shownSequences(threadIds: Collection<String>, metaMap: Map<String, ThreadListItemMetadata>): Map<String, Long> =
+    threadIds.associateWith { metaMap[it]?.cardSequence ?: 0L }
+
+/** Notes the row of [root] for all its threads, and each coordinator under it whose computer counts unread threads. */
+private fun noteReads(
+    root: ThreadSummary, childrenByParentId: Map<String, List<ThreadSummary>>, metaMap: Map<String, ThreadListItemMetadata>,
+    groupCounts: Map<String, CoordinatorCounts>, groups: MutableMap<String, GroupRead>, rows: MutableMap<String, String>,
+) {
+    for (thread in listOf(root) + collectFoldedDescendants(root.id, childrenByParentId)) {
+        rows[thread.id] = threadScopeKey(root)
+        val counted = groupCounts[thread.id]?.takeIf { it.counts.unread > 0L } ?: continue
+        if (metaMap[thread.id]?.canOperate != false) groups[thread.id] = GroupRead(counted.groups, shownSequences(childrenByParentId[thread.id].orEmpty().map { it.id }, metaMap))
+    }
+}
+
 internal fun buildMarkAllReadPlan(
     priorityRoots: List<ThreadSummary>,
     childrenByParentId: Map<String, List<ThreadSummary>>,
     metaMap: Map<String, ThreadListItemMetadata>,
+    groupCounts: Map<String, CoordinatorCounts> = emptyMap(),
 ): PriorityReadPlan {
     val markIds = linkedSetOf<String>()
     val releaseKeys = linkedSetOf<String>()
-    val restoreKeys = HashMap<String, String>()
+    val rows = HashMap<String, String>()
+    val groups = LinkedHashMap<String, GroupRead>()
     for (root in priorityRoots) {
         val meta = metaMap[root.id]
+        noteReads(root, childrenByParentId, metaMap, groupCounts, groups, rows)
+        if (root.id in groups) releaseKeys += threadScopeKey(root)
         val canOperate = meta?.canOperate ?: true
         if (canOperate && (isThreadUnread(root, meta) || isThreadWoke(meta))) {
             markIds += root.id
-            restoreKeys[root.id] = threadScopeKey(root)
             releaseKeys += threadScopeKey(root)
         }
         for (child in collectFoldedDescendants(root.id, childrenByParentId)) {
             val childMeta = metaMap[child.id]
             if ((childMeta?.canOperate ?: true) && isThreadUnread(child, childMeta)) {
                 markIds += child.id
-                restoreKeys[child.id] = threadScopeKey(root)
                 releaseKeys += threadScopeKey(root)
             }
         }
     }
-    return PriorityReadPlan(markIds.toList(), releaseKeys.toList(), restoreKeys)
+    return PriorityReadPlan(ThreadReadPlan(shownSequences(markIds, metaMap), groups), releaseKeys.toList(), rows)
 }
 
 internal fun buildClearReadPlan(
@@ -348,12 +354,15 @@ internal fun buildClearReadPlan(
     childrenByParentId: Map<String, List<ThreadSummary>>,
     liftByThreadId: Map<String, ThreadListV2LaunchLift>,
     metaMap: Map<String, ThreadListItemMetadata>,
+    groupCounts: Map<String, CoordinatorCounts> = emptyMap(),
 ): PriorityReadPlan {
     val markIds = linkedSetOf<String>()
     val releaseKeys = linkedSetOf<String>()
-    val restoreKeys = HashMap<String, String>()
+    val rows = HashMap<String, String>()
+    val groups = LinkedHashMap<String, GroupRead>()
     for (root in priorityRoots) {
         val meta = metaMap[root.id]
+        noteReads(root, childrenByParentId, metaMap, groupCounts, groups, rows)
         val rank = resolvePriorityRank(root, meta, liftByThreadId[root.id])
         val key = threadScopeKey(root)
         val canOperate = meta?.canOperate ?: true
@@ -361,7 +370,6 @@ internal fun buildClearReadPlan(
             null -> releaseKeys += key
             2 -> if (canOperate) {
                 if (isThreadUnread(root, meta) || isThreadWoke(meta)) markIds += root.id
-                restoreKeys[root.id] = key
                 releaseKeys += key
             }
         }
@@ -369,11 +377,10 @@ internal fun buildClearReadPlan(
             val childMeta = metaMap[child.id]
             if ((childMeta?.canOperate ?: true) && isThreadUnread(child, childMeta)) {
                 markIds += child.id
-                restoreKeys[child.id] = threadScopeKey(root)
             }
         }
     }
-    return PriorityReadPlan(markIds.toList(), releaseKeys.toList(), restoreKeys)
+    return PriorityReadPlan(ThreadReadPlan(shownSequences(markIds, metaMap), groups), releaseKeys.toList(), rows)
 }
 
 internal fun applyTrailingDividers(entries: List<ThreadListV2Entry>): List<ThreadListV2Entry> =

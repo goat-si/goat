@@ -6,6 +6,8 @@
   "previewSessions.deviceSimulator": "模拟器",
   "previewSessions.deviceTarget": "设备",
   "previewSessions.expand": "展开",
+  "previewSessions.finalScreenshot": "智能体屏幕，最后画面",
+  "previewSessions.finalScreenshotAlt": "智能体结束时的应用窗口",
   "previewSessions.hide": "隐藏屏幕上的智能体",
   "previewSessions.inControl": "已暂停，由你接管",
   "previewSessions.liveView.giveBack": "交还控制",

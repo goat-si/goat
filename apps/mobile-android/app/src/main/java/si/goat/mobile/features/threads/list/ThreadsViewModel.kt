@@ -1,6 +1,5 @@
 package si.goat.mobile.features.threads.list
 
-import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.ContinuationInterceptor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -33,6 +32,9 @@ import si.goat.mobile.features.threads.ThreadsIndexPageRequest
 import si.goat.mobile.features.threads.ThreadsListActionsClient
 import si.goat.mobile.features.threads.ThreadsListClient
 import si.goat.mobile.features.threads.ThreadsTerminalClient
+import si.goat.mobile.features.threads.launched.LaunchedSheets
+import si.goat.mobile.features.threads.launched.LaunchedThreadsClient
+import si.goat.mobile.features.threads.launched.ThreadsOnThisPhone
 import si.goat.mobile.features.threads.newtask.NewTaskFlowStore
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 
@@ -125,8 +127,14 @@ class ThreadsViewModel(
         listClient?.threadsListMetadata ?: MutableStateFlow(emptyMap())
     private val draftsFlow: StateFlow<List<PendingThreadDraft>> =
         listClient?.pendingThreadDrafts ?: MutableStateFlow(emptyList())
-    private val priorityReleaseSeq = AtomicLong(0L)
-    private val initialLaunchReadKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val launchedFlow: StateFlow<LaunchedThreadsClient?> = listClient?.launchedThreads ?: MutableStateFlow(null)
+
+    private val threadsOnThisPhone = listClient?.let(::ThreadsOnThisPhone)
+    private fun launched(): LaunchedThreadsClient? = launchedFlow.value ?: threadsOnThisPhone
+
+    /** The sheets over the list: the threads of a coordinator, and an external job. */
+    internal val sheets = LaunchedSheets(::launched, scope, clockEpochMs)
+    private val priorityReads = ThreadsPriorityReads(scope, ::launched, partitionLocal, clockEpochMs, ::applyActionFeedback)
 
     @Volatile
     private var lastPartition: ThreadListV2PartitionResult = emptyThreadListV2PartitionResult()
@@ -149,8 +157,9 @@ class ThreadsViewModel(
         metadataFlow,
         draftsFlow,
         seams.map { it.projects }.distinctUntilChanged(),
-    ) { metadata, drafts, projects ->
-        ThreadsPartitionSeamInputs(metadata, drafts, projects)
+        launchedFlow.launchedSlices(),
+    ) { metadata, drafts, projects, launched ->
+        ThreadsPartitionSeamInputs(metadata, drafts, projects, launched)
     }
 
     private val indexProjectKey: String? get() = indexProjectKey(filterStore.selectedProjectKey)
@@ -184,7 +193,7 @@ class ThreadsViewModel(
             workspace = inputs.workspace,
             filters = inputs.filters,
             localState = inputs.localState,
-            seamInputs = inputs.seams.copy(metadata = metadataFlow.value),
+            seamInputs = inputs.seams.copy(metadata = metadataFlow.value, launched = inputs.seams.launched.keepingRowsOf(lastPartition)),
             hasPrioritySeam = listClient != null,
             availableActionCalls = actionsController.availableActionCalls,
             nowEpochMs = clockEpochMs(),
@@ -196,7 +205,7 @@ class ThreadsViewModel(
         ).also { projected ->
             lastPartition = projected.partition
             settleBotsFold(projected.partition.entries)
-            maybeTriggerSavedLaunchReads(projected.partition.entries)
+            sheets.onList(projected.listedThreads())
         }
     }.flowOn(computeDispatcher)
 
@@ -291,7 +300,6 @@ class ThreadsViewModel(
                 }
                 .distinctUntilChanged()
                 .collectLatest {
-                    initialLaunchReadKeys.clear()
                     liveWorkingGuard.clear()
                     reloadClientSeams()
                 }
@@ -380,19 +388,6 @@ class ThreadsViewModel(
         filterStore.toggleSettledShelf()
     }
 
-    fun toggleLaunchGroup(parentKey: String, expanded: Boolean) {
-        if (expanded) {
-            partitionLocal.update { s -> if (parentKey in s.launchGroupLimits) s.copy(launchGroupLimits = s.launchGroupLimits - parentKey) else s }
-        } else {
-            initialLaunchReadKeys.add(parentKey)
-            val g = lastPartition.entries.filterIsInstance<ThreadListV2Entry.LaunchGroupRow>().firstOrNull { it.parentKey == parentKey }
-            if (g != null && opensWithLaunchRead(g.loaded) && listClient != null) {
-                scope.launch { listClient.loadLaunchChildrenPage(parentKey, THREAD_LIST_V2_LAUNCH_PAGE) }
-            }
-        }
-        filterStore.toggleLaunchGroup(parentKey, expanded)
-    }
-
     /** Projects again when a kept bot thread is due to leave. A fold that left opens closed (`BotCodingFold.tsx:46-47`). */
     private fun settleBotsFold(entries: List<ThreadListV2Entry>) {
         botsFoldRelease?.cancel()
@@ -409,77 +404,20 @@ class ThreadsViewModel(
 
     fun toggleBotsFold() = partitionLocal.update { it.copy(botsFoldExpanded = !it.botsFoldExpanded) }
 
-    fun showMoreLaunchChildren(parentKey: String) {
-        val nextLimit = (partitionLocal.value.launchGroupLimits[parentKey] ?: THREAD_LIST_V2_LAUNCH_PAGE) + THREAD_LIST_V2_LAUNCH_PAGE
-        partitionLocal.update { it.copy(launchGroupLimits = it.launchGroupLimits + (parentKey to nextLimit)) }
-        val g = lastPartition.entries.filterIsInstance<ThreadListV2Entry.LaunchGroupRow>().firstOrNull { it.parentKey == parentKey }
-        if (g != null && g.loaded < nextLimit && listClient != null) {
-            scope.launch { listClient.loadLaunchChildrenPage(parentKey, nextLimit) }
-        }
-    }
-
-    private fun maybeTriggerSavedLaunchReads(entries: List<ThreadListV2Entry>) {
-        val client = listClient ?: return
-        val keys = expandedLaunchGroupKeysNeedingRead(entries, initialLaunchReadKeys)
-        if (keys.isNotEmpty()) {
-            scope.launch { keys.forEach { key -> client.loadLaunchChildrenPage(key, THREAD_LIST_V2_LAUNCH_PAGE) } }
-        }
-    }
-
-    internal fun launchGroupLimitForTest(parentKey: String): Int =
-        partitionLocal.value.launchGroupLimits[parentKey] ?: THREAD_LIST_V2_LAUNCH_PAGE
-
     fun markAllPriorityRead() = runPriorityReadPlan(lastPartition.priorityMarkAllPlan)
 
     fun clearReadPriority() = runPriorityReadPlan(lastPartition.priorityClearReadPlan)
 
     fun acknowledgeThreadWoke(threadId: String) {
-        val client = listClient ?: return
+        val reads = sheets.noteRead(threadId)
         pacer.noteInteraction()
-        scope.launch { applyActionFeedback(client.acknowledgeThreadWoke(threadId, clockEpochMs())) }
+        scope.launch { for (read in reads) applyActionFeedback(read.send(clockEpochMs())) }
     }
 
     private fun runPriorityReadPlan(plan: PriorityReadPlan) {
-        val client = listClient ?: return
-        if (plan.markReadThreadIds.isEmpty() && plan.releaseKeys.isEmpty()) return
+        if (!plan.hasReads && plan.releaseKeys.isEmpty()) return
         pacer.noteInteraction()
-        val releaseVersion = priorityReleaseSeq.incrementAndGet()
-        val previousVersions = HashMap<String, Long?>(plan.releaseKeys.size)
-        partitionLocal.update { state ->
-            val updated = HashMap(state.priorityReleaseVersions)
-            for (key in plan.releaseKeys) {
-                previousVersions[key] = updated[key]
-                updated[key] = releaseVersion
-            }
-            state.copy(priorityReleaseVersions = updated)
-        }
-        if (plan.markReadThreadIds.isEmpty()) return
-        scope.launch {
-            val result = client.markThreadsRead(plan.markReadThreadIds, clockEpochMs())
-            if (result !is CoreActionResult.Accepted) {
-                // Only the rows whose read failed come back; null: every read failed.
-                val failedKeys = (result as? CoreActionResult.Rejected)?.failedThreadIds?.mapNotNullTo(HashSet()) { plan.restoreKeyByThreadId[it] }
-                partitionLocal.update { state ->
-                    val rolledBack = HashMap(state.priorityReleaseVersions)
-                    for ((key, prev) in previousVersions) {
-                        if (failedKeys != null && key !in failedKeys) continue
-                        if (rolledBack[key] == releaseVersion) {
-                            if (prev == null) rolledBack.remove(key) else rolledBack[key] = prev
-                        }
-                    }
-                    state.copy(priorityReleaseVersions = rolledBack)
-                }
-                chrome.update { state ->
-                    state.copy(
-                        feedbackMessage = when (result) {
-                            is CoreActionResult.Unavailable -> result.reason
-                            is CoreActionResult.Rejected -> result.message
-                            else -> state.feedbackMessage
-                        },
-                    )
-                }
-            }
-        }
+        priorityReads.run(plan)
     }
 
     /** RN `usePagedThreadList.ts:227-260` (R5-05): handles Show more, Retry, and search paging. */

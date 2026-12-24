@@ -108,7 +108,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     var inFlightReadRPCs: [ReadRPCFlightKey: SharedReadRPCFlight] = [:]
     var sharedFlightByRequestID: [String: SharedReadRPCFlight] = [:]
     var earlyRPCResponses: [String: Result<String?, any Error>] = [:], earlyRPCOrder: [String] = []
-    var inFlightMarkReadTasks: [String: Task<Void, any Error>] = [:]
+    var inFlightMarkReadTasks: [String: Task<String?, any Error>] = [:]
     var markReadBackpressureRetryDelaysNs: [UInt64] = [150_000_000, 350_000_000]
     /// Machines that refused `mark_read_many`, as host and machine id: they get single marks while the app runs.
     var unbatchedReadMarkRoutes: Set<String> = []
@@ -228,6 +228,8 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         }
         frames.onHostStatusPoolOwnerUpdated = { [weak self] envID, owner in self?.handleHostStatusPoolOwnerUpdated(environmentID: envID, owner: owner) }
         frames.onProvidersUpdated = { [weak self] envID in self?.handleRemoteProvidersUpdated(environmentID: envID) }
+        frames.groupsAndJobs.onJobsSupported = { [weak self] envID, socketID in self?.subscribeExternalJobs(environmentID: envID, socketID: socketID) }
+        frames.groupsAndJobs.onAnswerComplete = { [weak self] in self?.dropUnansweredSavedCards(environmentID: $0, answered: $1, machines: $2) }
         frames.botSettings.onTerminalStateChanged = { [weak self] envID, termID, status, exitCode in
             self?.updateCachedTerminalStatus(environmentID: envID, sessionID: termID, status: status, exitCode: exitCode)
             self?.notifyTerminalsChanged()
@@ -388,8 +390,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         if liveThreads.isEmpty, query.rootOnly, !hasStateFilter, needle.isEmpty, !query.includeArchived, !query.ownedAgentsOnly {
             let pageResult = (try? bridge.queryShellCardsPage(environmentID: machineFilter, rootOnly: true, limit: UInt32(clamping: pageLimit)))
                 ?? NativeShellCardPageResult(cards: [], hasMore: false, totalRoots: nil)
-            let projectedBase = pageResult.cards
-                .map { LiveGoatCoreClientProjections.projectThreadSummary(from: $0, machineNameLookup: machineDisplayName(for:)) }
+            let projectedBase = savedThreads(pageResult.cards)
                 .filter { !$0.isArchived && $0.isVisibleBrowseRoot(inMachineID: machineFilter) }
             let merged = appendingUncoveredHotShell(to: projectedBase, machineFilter: machineFilter, caughtUpEnvs: caughtUpEnvs) {
                 !$0.isArchived && $0.isVisibleBrowseRoot(inMachineID: machineFilter)
@@ -412,11 +413,10 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             let pageResult = (try? bridge.queryShellCardsPage(environmentID: machineFilter, rootOnly: false, limit: UInt32(clamping: fetchLimit)))
                 ?? NativeShellCardPageResult(cards: [], hasMore: false, totalRoots: nil)
             bridgeHasMore = pageResult.hasMore
-            let hydrated = pageResult.cards.map { LiveGoatCoreClientProjections.projectThreadSummary(from: $0, machineNameLookup: machineDisplayName(for:)) }
+            let hydrated = savedThreads(pageResult.cards)
             candidates = appendingUncoveredHotShell(to: hydrated, machineFilter: machineFilter, caughtUpEnvs: caughtUpEnvs).combined
             if machineFilter != nil && query.rootOnly && hasStateFilter {
-                let allCards = ((try? bridge.queryShellCardsPage(environmentID: nil, rootOnly: false, limit: UInt32(clamping: fetchLimit)))?.cards ?? [])
-                    .map { LiveGoatCoreClientProjections.projectThreadSummary(from: $0, machineNameLookup: machineDisplayName(for:)) }
+                let allCards = savedThreads((try? bridge.queryShellCardsPage(environmentID: nil, rootOnly: false, limit: UInt32(clamping: fetchLimit)))?.cards ?? [])
                 crossMachinePool = appendingUncoveredHotShell(to: allCards, machineFilter: nil, caughtUpEnvs: caughtUpEnvs).combined
             } else { crossMachinePool = candidates }
         }

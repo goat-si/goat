@@ -501,6 +501,174 @@ async fn a_slot_released_by_the_hold_shows_before_the_dial_ends() {
     );
 }
 
+/// Plays `script` on every dial and records when each one opened. A script ends its connection by
+/// returning; paused time makes the gaps between dials exactly the link's own waits.
+fn scripted<F, Fut>(
+    hub: &Arc<RemoteCards>,
+    script: F,
+) -> (
+    tokio::task::JoinHandle<()>,
+    Arc<Mutex<Vec<tokio::time::Instant>>>,
+)
+where
+    F: Fn(mpsc::UnboundedSender<SourceFrame>) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = ()> + Send,
+{
+    let (source, mut opened) = fake(false, Duration::ZERO);
+    let (link, _) = start(hub, "m", source, &DialGate::default());
+    let dials = Arc::new(Mutex::new(Vec::new()));
+    let seen = dials.clone();
+    let task = tokio::spawn(async move {
+        // Dropped with this task: the link ends with the test.
+        let _link = AbortOnDrop(link);
+        while let Some((_, tx)) = opened.recv().await {
+            seen.lock().unwrap().push(tokio::time::Instant::now());
+            script(tx).await;
+        }
+    });
+    (task, dials)
+}
+
+/// Lets this much simulated time pass: every caller runs on the paused clock.
+async fn simulated(time: Duration) {
+    // discipline-allow: test-fixed-sleep simulated time on a paused clock
+    tokio::time::sleep(time).await;
+}
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+fn caught_up(card_seq: u64) -> SourceFrame {
+    SourceFrame::CaughtUp {
+        epoch: Epoch::new("e"),
+        card_seq,
+    }
+}
+
+fn gaps(dials: &[tokio::time::Instant]) -> Vec<Duration> {
+    dials.windows(2).map(|w| w[1] - w[0]).collect()
+}
+
+/// A peer that takes the link and drops it at once was dialed again every 0.5 to 2.5 s forever.
+#[tokio::test(start_paused = true)]
+async fn links_that_drop_at_once_are_dialed_less_and_less_often() {
+    let hub = RemoteCards::new(NonZeroUsize::new(10).unwrap());
+    let (task, dials) = scripted(&hub, |_tx| async {});
+    simulated(Duration::from_secs(3600)).await;
+    task.abort();
+    let gaps = gaps(&dials.lock().unwrap());
+    assert!(
+        gaps.len() <= 490,
+        "{} dials in an hour, first waits {:?}",
+        gaps.len() + 1,
+        &gaps[..8]
+    );
+    assert!(
+        gaps[0] <= Duration::from_millis(2600),
+        "the first retry stays quick: {:?}",
+        gaps[0]
+    );
+    assert!(
+        gaps[4..]
+            .iter()
+            .all(|gap| (7_000..=16_000).contains(&gap.as_millis())),
+        "later ones settle between 7.5 and 15 s: {gaps:?}"
+    );
+}
+
+/// A link that works for 20 s at a time is never left offline for long.
+#[tokio::test(start_paused = true)]
+async fn a_link_that_keeps_working_for_twenty_seconds_is_back_within_fifteen() {
+    let hub = RemoteCards::new(NonZeroUsize::new(10).unwrap());
+    let (task, dials) = scripted(&hub, |tx| async move {
+        let _ = tx.send(caught_up(1));
+        simulated(Duration::from_secs(20)).await;
+    });
+    simulated(Duration::from_secs(1800)).await;
+    task.abort();
+    let gaps = gaps(&dials.lock().unwrap());
+    assert!(gaps.len() > 45, "{} dials", gaps.len());
+    let longest = gaps.iter().max().unwrap();
+    assert!(
+        *longest <= Duration::from_secs(36),
+        "20 s up and at most 15 s away: {longest:?}"
+    );
+}
+
+/// A machine whose every replay is refused was dialed again with no wait at all.
+#[tokio::test(start_paused = true)]
+async fn replays_that_are_always_refused_do_not_redial_in_a_tight_loop() {
+    let hub = RemoteCards::new(NonZeroUsize::new(10).unwrap());
+    let (task, dials) = scripted(&hub, |tx| async move {
+        // Announced under one epoch, ended under another: the projection refuses the stream.
+        let _ = tx.send(SourceFrame::Reset(Epoch::new("a")));
+        let _ = tx.send(caught_up(1));
+        simulated(Duration::from_millis(100)).await;
+    });
+    simulated(Duration::from_secs(600)).await;
+    task.abort();
+    let gaps = gaps(&dials.lock().unwrap());
+    assert!(gaps.len() > 10, "it keeps trying: {}", gaps.len());
+    assert!(gaps.len() <= 100, "{} dials in ten minutes", gaps.len() + 1);
+    assert!(
+        gaps[0] < Duration::from_millis(500),
+        "the first refused replay is asked for again at once: {:?}",
+        gaps[0]
+    );
+}
+
+/// Over the cap, each removed card wanted a full replay of the machine: a bulk delete replayed it
+/// back to back.
+#[tokio::test(start_paused = true)]
+async fn a_bulk_delete_over_the_cap_replays_at_most_every_five_seconds() {
+    use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+    let hub = RemoteCards::new(NonZeroUsize::new(1).unwrap());
+    // 200 cards; every 200 ms the machine removes its newest one.
+    let left = Arc::new(AtomicU64::new(200));
+    let seq = Arc::new(AtomicU64::new(200));
+    let (task, dials) = scripted(&hub, move |tx| {
+        let (left, seq) = (left.clone(), seq.clone());
+        async move {
+            for i in 1..=left.load(SeqCst) {
+                let at = format!("2026-11-30T00:{:02}:{:02}Z", i / 60, i % 60);
+                let _ = tx.send(SourceFrame::Changed(Box::new(card(
+                    &format!("t{i}"),
+                    i,
+                    &at,
+                ))));
+            }
+            let _ = tx.send(caught_up(seq.load(SeqCst)));
+            while !tx.is_closed() {
+                simulated(Duration::from_millis(200)).await;
+                let i = left.load(SeqCst);
+                if i > 1 {
+                    left.store(i - 1, SeqCst);
+                    let _ = tx.send(SourceFrame::Removed {
+                        thread_id: ThreadId::new(format!("t{i}")),
+                        card_seq: seq.fetch_add(1, SeqCst) + 1,
+                    });
+                }
+            }
+        }
+    });
+    // Less than the 40 s the deletes take, so one is always waiting.
+    simulated(Duration::from_secs(35)).await;
+    task.abort();
+    let gaps = gaps(&dials.lock().unwrap());
+    assert!(gaps.len() >= 4, "freed places are still refilled: {gaps:?}");
+    assert!(
+        gaps[1..]
+            .iter()
+            .all(|gap| *gap >= Duration::from_millis(4900)),
+        "replays are spaced: {} in 35 s, {gaps:?}",
+        gaps.len()
+    );
+}
+
 #[tokio::test]
 async fn pinning_an_omitted_card_wakes_an_idle_link_for_a_full_replay() {
     let hub = RemoteCards::new(NonZeroUsize::new(1).unwrap());
@@ -561,5 +729,134 @@ async fn pinning_an_omitted_card_wakes_an_idle_link_for_a_full_replay() {
             break;
         }
     }
+    task.abort();
+}
+
+/// Refills replace the link of a busy machine over the cap every few seconds. They do not count as the end of it:
+/// a drop now and then, minutes apart, is always followed by a quick first retry.
+#[tokio::test(start_paused = true)]
+async fn refills_do_not_keep_a_working_link_from_counting_as_stable() {
+    use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+    let hub = RemoteCards::new(NonZeroUsize::new(1).unwrap());
+    let links = Arc::new(AtomicU64::new(0));
+    let (task, dials) = scripted(&hub, move |tx| {
+        let links = links.clone();
+        async move {
+            let n = links.fetch_add(1, SeqCst) + 1;
+            for i in 1..=3u64 {
+                let at = format!("2026-11-30T00:00:0{i}Z");
+                let _ = tx.send(SourceFrame::Changed(Box::new(card(
+                    &format!("t{i}"),
+                    i,
+                    &at,
+                ))));
+            }
+            let _ = tx.send(caught_up(n * 10));
+            simulated(Duration::from_secs(10)).await;
+            // Every sixth link drops; the others end in a refill.
+            if !n.is_multiple_of(6) {
+                let _ = tx.send(SourceFrame::Removed {
+                    thread_id: ThreadId::new("t3"),
+                    card_seq: n * 10 + 1,
+                });
+                tx.closed().await;
+            }
+        }
+    });
+    simulated(Duration::from_secs(1200)).await;
+    task.abort();
+    let gaps = gaps(&dials.lock().unwrap());
+    assert!(gaps.len() > 100, "{} links", gaps.len());
+    let longest = gaps.iter().max().unwrap();
+    assert!(
+        *longest <= Duration::from_millis(12_600),
+        "10 s up, then at most 2.5 s away: {longest:?}"
+    );
+}
+
+/// Answers the first dials with failures, then opens links that drop at once.
+struct FailsThenDrops {
+    fails: u32,
+    dials: Arc<Mutex<Vec<tokio::time::Instant>>>,
+}
+
+impl CardSource for FailsThenDrops {
+    type Conn = FakeConn;
+    async fn open(&mut self, _after: Option<(Epoch, u64)>) -> Result<FakeConn, LinkError> {
+        self.dials.lock().unwrap().push(tokio::time::Instant::now());
+        if self.fails > 0 {
+            self.fails -= 1;
+            return Err(LinkError::Unreachable);
+        }
+        Ok(FakeConn(mpsc::unbounded_channel().1))
+    }
+}
+
+/// A machine that wakes up after many failed dials and drops its first link is dialed again quickly:
+/// failed dials and short links are counted apart.
+#[tokio::test(start_paused = true)]
+async fn failed_dials_do_not_slow_the_first_retry_of_a_link_that_dropped() {
+    let hub = RemoteCards::new(NonZeroUsize::new(10).unwrap());
+    let dials = Arc::new(Mutex::new(Vec::new()));
+    let source = FailsThenDrops {
+        fails: 5,
+        dials: dials.clone(),
+    };
+    let link = tokio::spawn(run_link(
+        hub.attach(machine("m")).unwrap(),
+        source,
+        DialGate::default(),
+        DialRank::Direct,
+        Arc::new(Mutex::new(LinkStats::default())),
+    ));
+    while dials.lock().unwrap().len() < 7 {
+        simulated(Duration::from_secs(1)).await;
+    }
+    link.abort();
+    let gaps = gaps(&dials.lock().unwrap());
+    assert!(
+        gaps[4] >= Duration::from_secs(8),
+        "the failures had backed off: {gaps:?}"
+    );
+    assert!(gaps[5] <= Duration::from_millis(2600), "{gaps:?}");
+}
+
+/// A person opening a thread whose card was left out does not wait for the spacing of the refills
+/// that only fill freed places, even while one of those is already waiting.
+#[tokio::test(start_paused = true)]
+async fn opening_a_left_out_thread_replays_at_once_while_a_refill_waits() {
+    let hub = RemoteCards::new(NonZeroUsize::new(1).unwrap());
+    let (source, mut opened) = fake(false, Duration::ZERO);
+    let (task, _) = start(&hub, "m", source, &DialGate::default());
+    let send_cards = |tx: &mpsc::UnboundedSender<SourceFrame>, ids: &[&str], seq: u64| {
+        for (i, id) in ids.iter().enumerate() {
+            let at = format!("2026-11-30T00:00:{:02}Z", 30 - i);
+            tx.send(SourceFrame::Changed(Box::new(card(id, i as u64 + 1, &at))))
+                .unwrap();
+        }
+        tx.send(caught_up(seq)).unwrap();
+    };
+    let remove = |tx: &mpsc::UnboundedSender<SourceFrame>, id: &str, seq: u64| {
+        tx.send(SourceFrame::Removed {
+            thread_id: ThreadId::new(id),
+            card_seq: seq,
+        })
+        .unwrap();
+    };
+    let (_, tx) = opened.recv().await.unwrap();
+    send_cards(&tx, &["a", "b", "c", "d"], 10);
+    remove(&tx, "a", 11);
+    let (after, tx) = opened.recv().await.unwrap();
+    assert_eq!(after, None, "the first freed place is refilled at once");
+    send_cards(&tx, &["b", "c", "d"], 11);
+    remove(&tx, "b", 12);
+    let waited = tokio::time::timeout(Duration::from_secs(2), opened.recv()).await;
+    assert!(waited.is_err(), "the next refill waits");
+    assert!(hub.pin_thread("m", ThreadId::new("d")));
+    let (after, _tx) = tokio::time::timeout(Duration::from_millis(100), opened.recv())
+        .await
+        .expect("the opened thread does not wait")
+        .unwrap();
+    assert_eq!(after, None);
     task.abort();
 }

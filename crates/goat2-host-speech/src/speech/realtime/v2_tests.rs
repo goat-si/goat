@@ -26,6 +26,7 @@ async fn v2_capabilities_are_guarded_and_do_not_grant_actions() {
     server.abort();
 }
 
+use super::super::sdp::TEST_SDP as SDP;
 use super::super::v2;
 use crate::speech::{SpeechService, live_action::*};
 use async_trait::async_trait;
@@ -50,7 +51,7 @@ use tokio_tungstenite::{
 type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
 fn offer() -> Value {
-    json!({"targetRef":"thread:a","media":{"kind":"openai_webrtc","offer":"v=0"}})
+    json!({"targetRef":"thread:a","media":{"kind":"openai_webrtc","offer":SDP}})
 }
 async fn begin(base: &str, service: &SpeechService) -> LiveV2Started {
     let response = reqwest::Client::new()
@@ -268,6 +269,7 @@ impl LiveActionPort for TestPort {
             summary: None,
             links: vec![],
             request_id: None,
+            approval: None,
             actions: vec![],
             notice_id: None,
             result_code: None,
@@ -281,7 +283,7 @@ impl LiveActionPort for TestPort {
         _: &LiveScope,
         _: &LiveV2Id,
         _: &LiveV2Id,
-        _: bool,
+        _: LiveDecision,
     ) -> LiveResult<LiveV2Work> {
         panic!("denied decision")
     }
@@ -374,6 +376,8 @@ async fn slow_action_does_not_stall_media_and_each_provider_call_has_one_owner()
     server.abort();
 }
 
+#[path = "v2_lifecycle_tests.rs"]
+mod lifecycle_tests;
 #[path = "local_v2_tests.rs"]
 mod local_v2_tests;
 
@@ -399,7 +403,7 @@ async fn admission_is_shared_but_only_the_local_owner_takes_the_capture_lock() {
         );
     }
     let legacy=serde_json::from_value::<LiveVoiceSessionStartRequest>(json!({
-        "mode":"thread_live","threadId":"a","transport":"byok_realtime","sdpOffer":"v=0","remoteAudio":true
+        "mode":"thread_live","threadId":"a","transport":"byok_realtime","sdpOffer":SDP,"remoteAudio":true
     })).unwrap();
     assert!(matches!(
         service.live_voice().start_session(&service, legacy).await,
@@ -423,9 +427,9 @@ async fn admission_is_shared_but_only_the_local_owner_takes_the_capture_lock() {
 async fn rejected_offers_do_not_reserve_a_slot_or_select_another_provider() {
     let (_dir, service, base, server) = spawn_test_server(false).await;
     for media in [
-        json!({"kind":"unknown","offer":"v=0"}),
+        json!({"kind":"unknown","offer":SDP}),
         json!({"kind":"gemini_pcm","format":"pcm16","sampleRateHz":24000}),
-        json!({"kind":"openai_webrtc","offer":"v=0","provider":"gemini"}),
+        json!({"kind":"openai_webrtc","offer":SDP,"provider":"gemini"}),
     ] {
         let response = reqwest::Client::new()
             .post(format!("{base}{}", v2::SESSIONS_PATH))
@@ -516,7 +520,12 @@ async fn binary_playout_discards_queued_cut_audio_and_precedes_new_audio_with_ph
                     LiveV2Id::new("call").unwrap(),
                     LiveV2Id::new("epoch").unwrap(),
                 )));
-                let wire = super::Wire::attach(socket, rec.clone());
+                let wire = super::Wire::attach(
+                    socket,
+                    rec.clone(),
+                    Default::default(),
+                    Default::default(),
+                );
                 {
                     let mut r = rec.lock().unwrap();
                     let old = r.audio("old").unwrap();
@@ -587,7 +596,7 @@ impl super::super::CodexRealtimeStarter for EarlyCodex {
         .unwrap();
         *self.0.lock().unwrap() = Some(tx);
         Ok(super::super::StartedCodexSession {
-            sdp_answer: "v=0".into(),
+            sdp_answer: SDP.into(),
             realtime_session_id: None,
             voices: vec![],
             bridge: None,
@@ -603,7 +612,7 @@ async fn codex_before_attach_is_in_the_first_snapshot() {
     let started = reqwest::Client::new()
         .post(format!("{base}{}", v2::SESSIONS_PATH))
         .bearer_auth(service.ui_token())
-        .json(&json!({"targetRef":"thread:a","media":{"kind":"codex_webrtc","offer":"v=0"}}))
+        .json(&json!({"targetRef":"thread:a","media":{"kind":"codex_webrtc","offer":SDP}}))
         .send()
         .await
         .unwrap()
@@ -663,7 +672,7 @@ async fn provider_stream_loss_after_warning_ends_the_call() {
     call.media.codex = Some(rx);
     tx.try_send(sideband_warning()).unwrap();
     drop(tx);
-    let (_attach, rx) = tokio::sync::oneshot::channel();
+    let (_attach, rx) = mpsc::channel(1);
     let reason = timeout(
         Duration::from_secs(3),
         call.drive(rx, Duration::from_secs(30), None, None),
@@ -741,6 +750,11 @@ async fn test_call(kind: LiveV2Transport, port: Arc<TestPort>) -> super::Call {
         pending: Default::default(),
         switching: false,
         wire: None,
+        end: Default::default(),
+        detached: Default::default(),
+        policy: Default::default(),
+        resumable: false,
+        degraded: false,
     }
 }
 
@@ -771,7 +785,7 @@ async fn review_losing_pcm_ends_the_epoch_instead_of_splicing_utterances() {
     let (pcm, _stalled_worker) = mpsc::channel(1);
     pcm.try_send(vec![1, 2]).unwrap();
     call.media.pcm = Some(pcm);
-    let (attach, rx) = tokio::sync::oneshot::channel();
+    let (attach, rx) = mpsc::channel(1);
     let attach = Arc::new(Mutex::new(Some(attach)));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -784,9 +798,10 @@ async fn review_losing_pcm_ends_the_epoch_instead_of_splicing_utterances() {
                     .unwrap()
                     .take()
                     .unwrap()
-                    .send(super::Attachment {
+                    .try_send(super::Attachment {
                         socket,
                         cancel: None,
+                        caps: Default::default(),
                     });
             })
         }),
@@ -835,7 +850,7 @@ async fn seam_binds_authenticated_owners_and_releases_the_exact_principal() {
     );
     let (tx, rx) = tokio::sync::watch::channel(false);
     let request = serde_json::from_value(
-        json!({"targetRef":"bot:bot1:thread:t1","media":{"kind":"openai_webrtc","offer":"v=0"}}),
+        json!({"targetRef":"bot:bot1:thread:t1","media":{"kind":"openai_webrtc","offer":SDP}}),
     )
     .unwrap();
     let mobile = v2::start(
@@ -950,7 +965,7 @@ async fn read_only_proposals_require_thread_observation_and_live_read_authority(
             id("thread:b").unwrap(),
             LiveV2Input::new("thread.list").unwrap(),
         ),
-        Request::Decide(id("r").unwrap(), true),
+        Request::Decide(id("r").unwrap(), LiveDecision::Approve(None)),
         Request::Cancel(id("job").unwrap()),
     ] {
         assert_eq!(

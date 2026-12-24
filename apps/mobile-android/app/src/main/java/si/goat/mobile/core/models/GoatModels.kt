@@ -5,6 +5,7 @@ import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.HostConnectionSummary
 import si.goat.mobile.features.bots.face.ThreadFaceFacts
 import si.goat.mobile.features.threads.ThreadListStatus
+import si.goat.mobile.features.threads.launched.ExternalJobRef
 
 /**
  * Core workspace presentation models projected across the [GoatCoreClient] seam.
@@ -136,6 +137,8 @@ data class ThreadSummary(
     val isSettled: Boolean = false,
     val snoozedUntilEpochMs: Long? = null,
     val providerId: String? = null,
+    /** The external job this thread works for, on the computer that sent the card. */
+    val externalJob: ExternalJobRef? = null,
     /** What a bot's face reads from the card. Null for a card from this phone's cache. */
     val face: ThreadFaceFacts? = null,
     /**

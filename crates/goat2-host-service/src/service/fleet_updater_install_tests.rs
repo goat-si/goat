@@ -952,6 +952,7 @@ async fn a_slow_update_is_left_running_and_blocks_a_second_one() {
     assert!(first.contains("still running"), "{first}");
     let second = live.apply_runtime_update(&local(), row).await.unwrap_err();
     assert!(second.contains("still running"), "{second}");
+    assert!(!live.close_installs(), "GOAT must not stop under it");
     std::fs::write(gate, "").unwrap();
     // Bounded: the installer ends within its own 30 s loop once the gate exists.
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
@@ -967,6 +968,18 @@ async fn a_slow_update_is_left_running_and_blocks_a_second_one() {
         "agy update\n",
         "the installer ran once and was not killed"
     );
+    // Its command ends a moment after its last write.
+    while !live.close_installs() {
+        // discipline-allow: test-wall-clock bounds the poll at the deadline above, no timing is asserted
+        assert!(std::time::Instant::now() < deadline, "still installing");
+        // discipline-allow: test-fixed-sleep bounded poll of in-process state, no child output read
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let wait = Duration::from_secs(10);
+    let here = local();
+    let again = live.run_update_script(&here, "agy", "true", wait).await;
+    let closed = again.err().unwrap();
+    assert!(closed.contains("stopping for its own update"), "{closed}");
 }
 
 /// Read-only live dry run (owner evidence, never in CI). With `GOAT2_RUNTIME_DRY_RUN_SCRIPT` set it
@@ -1821,6 +1834,28 @@ async fn a_failing_second_version_run_is_never_read_as_the_version() {
     let rows = rows(&live).await;
     let row = entry(&rows, "agy");
     assert_eq!(row.current_version.as_deref(), Some("1.5.22"), "{row:?}");
+}
+
+/// Stopping a local command (its timeout drops it the same way) ends what the program has started.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_local_command_leaves_nothing_running() {
+    let held = Arc::new(goat2_host_testkit::held_git::HeldGit::waiting());
+    let command = tokio::spawn({
+        let held = Arc::clone(&held);
+        async move {
+            let live = LiveFleetBackend::new("This machine", "0.0.0", None, Arc::new(Vec::new));
+            let dir = held.dir().to_str().unwrap().to_owned();
+            let mut args = vec!["-C", dir.as_str()];
+            args.extend(held.args());
+            live.run_local_command(std::ffi::OsStr::new("git"), &args, Duration::from_secs(60))
+                .await
+        }
+    });
+    let pid = held.started();
+    command.abort();
+    let _ = command.await;
+    assert!(held.ends(pid), "a process outlived the stopped command");
 }
 
 /// Decommission (OpenCodex cleanup): every runtime program GOAT starts on this machine, the probe's `sh` and a native

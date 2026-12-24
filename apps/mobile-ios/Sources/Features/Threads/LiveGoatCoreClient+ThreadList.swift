@@ -204,68 +204,6 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
         try await markThreadRead(threadID: threadID, visitedAt: nil)
     }
 
-    /// Marks a thread read on the host (`ClientFrame::MarkRead`) and advances the local `visitedAt`
-    /// watermark ONLY after the host accepts the RPC (clearing both unread and Woke indicators).
-    public func markThreadRead(threadID: String, visitedAt: Date?) async throws {
-        guard let mark = try prepareReadMark(threadID: threadID) else { return }
-        let target = mark.target, scoped = mark.scoped, wireSeq = mark.seq
-        var params: [String: Any] = [
-            "threadId": target.rawThreadID,
-            "seq": wireSeq,
-        ]
-        if let machine = target.remoteMachineWire { params["machine"] = machine }
-        let paramsJSON = LiveGoatCoreClientProjections.encodeJSON(params)
-        let dedupKey = "\(scoped)::\(wireSeq)"
-
-        // Coalesce concurrent `mark_read` calls for the same (thread, seq) and briefly back off on
-        // transient Pen outbound queue backpressure so rapid focus/Priority actions never flood the queue.
-        let task: Task<Void, any Error> = lock.withLock {
-            if let existing = inFlightMarkReadTasks[dedupKey] {
-                return existing
-            }
-            let retryDelays = markReadBackpressureRetryDelaysNs
-            let transportEnvID = target.transportEnvironmentID
-            let created = Task { [weak self] in
-                guard let self else { return }
-                defer {
-                    self.lock.withLock {
-                        _ = self.inFlightMarkReadTasks.removeValue(forKey: dedupKey)
-                    }
-                }
-                var attempt = 0
-                while true {
-                    do {
-                        _ = try await self.performCanonicalRPC(
-                            environmentID: transportEnvID,
-                            method: "mark_read",
-                            paramsJSON: paramsJSON,
-                            clientRequestID: UUID().uuidString
-                        )
-                        return
-                    } catch {
-                        if GoatCoreError.isTransportBackpressure(error), attempt < retryDelays.count {
-                            let delayNs = retryDelays[attempt]
-                            attempt += 1
-                            if delayNs > 0 {
-                                try await Task.sleep(nanoseconds: delayNs)
-                            }
-                            try Task.checkCancellation()
-                            continue
-                        }
-                        if GoatCoreError.isTransportBackpressure(error) {
-                            throw GoatCoreError.transportBackpressure
-                        }
-                        throw error
-                    }
-                }
-            }
-            inFlightMarkReadTasks[dedupKey] = created
-            return created
-        }
-        try await task.value
-        finishReadMark(mark, visitedAt: visitedAt)
-    }
-
     /// Marks every unread or woke thread read on connected hosts (RN "Mark all as read" / Clear read).
     /// Skips rows with open asks and relayed remote rows whose paired host lacks `remoteMarkRead`.
     public func markAllThreadsRead(threadIDs: [String]? = nil, visitedAt: Date? = nil) async throws {
@@ -302,8 +240,15 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
             }
             eligibleIDs.append(id)
         }
-        let failures = await markThreadsRead(threadIDs: eligibleIDs, visitedAt: visitedAt)
-        if let firstError = eligibleIDs.lazy.compactMap({ failures[$0] }).first {
+        var firstError: (any Error)?
+        for read in noteReads(threadIDs: eligibleIDs, sequences: [:], targets: [:]) {
+            do {
+                try await read.send(visitedAt)
+            } catch {
+                if firstError == nil { firstError = error }
+            }
+        }
+        if let firstError {
             throw firstError
         }
     }

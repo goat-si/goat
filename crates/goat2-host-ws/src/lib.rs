@@ -30,6 +30,7 @@ pub mod phone_pairing;
 pub mod problem_report_zip_http;
 pub mod provider_oauth_relay;
 pub mod remote_mcp_http;
+pub mod stage_http;
 pub mod support_share_http;
 pub mod theme_studio_http;
 pub mod ws;

@@ -38,6 +38,7 @@ export type HostGeneralSettingsField =
   | "defaultExecutionMachine"
   | "automaticRuntimeUpdates"
   | "automaticServerUpdates"
+  | "automaticUpdateWindow"
   | "textGenerationModelSelection"
   | "sourceControlWritingStyle"
   | "sourceControlCustomInstructions"

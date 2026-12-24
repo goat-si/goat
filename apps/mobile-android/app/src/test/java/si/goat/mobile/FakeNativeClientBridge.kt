@@ -81,8 +81,6 @@ internal class FakeNativeClientBridge : NativeClientBridge {
     var pairPollResponses = ArrayDeque<PenPairingHttpResponse>()
     var pairRequestInterceptor: ((pairingId: String, method: String, path: String) -> PenPairingHttpResponse)? = null
     var rpcResponder: ((SentRpc) -> Pair<Boolean, String>)? = null
-    /** The refusal code of a reply that rpcResponder refuses. */
-    var rpcErrorCode: String? = null
     var activeMarkdown: String? = null
     var quiesceCount: Int = 0
     var resumeCount: Int = 0
@@ -233,7 +231,6 @@ internal class FakeNativeClientBridge : NativeClientBridge {
                     method = method,
                     ok = ok,
                     resultJson = json,
-                    errorCodeText = if (ok) null else rpcErrorCode,
                     revision = reqSeq.get().toLong(),
                 ),
             )
@@ -305,13 +302,15 @@ internal class FakeNativeClientBridge : NativeClientBridge {
         sentRawTextFrames.add(socketId to payloadJson)
     }
 
+    val ingestedRawFrames: MutableList<String> = java.util.concurrent.CopyOnWriteArrayList()
+
     override fun ingestRawFrame(
         environmentId: String,
         socketId: String,
         attachmentEpoch: Long,
         rawJson: String,
         nowMs: Long,
-    ) = Unit
+    ) { ingestedRawFrames += rawJson }
 
     override fun compiledRelays(): List<String> = PenChannel.DEFAULT_RELEASE_RELAYS
 

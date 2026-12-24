@@ -48,7 +48,6 @@ import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadListStatus
 import si.goat.mobile.features.threads.list.ThreadListV2Entry
 import si.goat.mobile.features.threads.list.ThreadListV2Input
-import si.goat.mobile.features.threads.list.ThreadListV2LaunchChildState
 import si.goat.mobile.features.threads.list.buildThreadListV2Partition
 import si.goat.mobile.preview.PreviewGoatCoreClient
 import java.io.File
@@ -301,7 +300,7 @@ class Beta10RealPhoneFixesTest {
             val rt = makeRuntime(hosts = listOf(host), bridge = bridge)
             rt.activeEnvironmentId = host.environmentId
 
-            // 1. Fresh connect (cursor == null): MUST include projectPage { kind:"initial", sort:"settled", launchChildren:true }
+            // 1. Fresh connect (cursor == null): MUST include projectPage { kind:"initial", sort:"settled", no optional field }
             val attached1 = LiveGoatCoreClientRuntime.AttachedSocket("env-hub", "sock-1", 1L)
             rt.attachedSockets["env-hub"] = attached1
             rt.onHostConnected(attached1)
@@ -318,7 +317,7 @@ class Beta10RealPhoneFixesTest {
             )
             assertEquals("initial", projectPage!!.optString("kind"))
             assertEquals("settled", projectPage.optString("sort"))
-            assertTrue(projectPage.optBoolean("launchChildren", false))
+            assertFalse("Older hosts refuse launchChildren, so nothing optional goes out before the hello", projectPage.has("launchChildren"))
 
             // 2. Host sends cards_caught_up with saved cursor -> disconnect -> reconnect
             val caughtUp = JSONObject()
@@ -656,32 +655,6 @@ class Beta10RealPhoneFixesTest {
         assertTrue("settled-parent must stay settled (slim)", rowById["settled-parent"]?.isSettled == true)
         assertTrue("settled-read-failed must stay settled (slim)", rowById["settled-read-failed"]?.isSettled == true)
 
-        // Verify LaunchGroupRow child dots use RN filled emerald/focus/muted colors (not hollow outlines or faint tertiary gray)
-        val sectionSrc = mainSource("features/threads/list/ThreadsSectionComponents.kt")
-        assertTrue(
-            "Launch group FINISHED child dot must use filled emerald colors.statusOnline matching RN bg-adaptive-emerald-600-400",
-            sectionSrc.contains("ThreadListV2LaunchChildState.FINISHED -> colors.statusOnline"),
-        )
-        assertFalse(
-            "Launch group child dots must not use faint foregroundTertiary for FINISHED",
-            sectionSrc.contains("ThreadListV2LaunchChildState.FINISHED -> colors.foregroundTertiary"),
-        )
-
-        // Verify states cap at MAX_DOTS = 8 when > 8 children are folded
-        val bigParent = t("big-parent", updated = 9_000L)
-        val tenChildren = (1..10).map { i -> t("big-child-$i", updated = 8_000L + i) }
-        val bigMeta = buildMap {
-            put("big-parent", ThreadListItemMetadata("big-parent", "env-1"))
-            tenChildren.forEach { c ->
-                put(c.id, ThreadListItemMetadata(c.id, "env-1", launchedByThreadId = "big-parent"))
-            }
-        }
-        val bigPartition = buildThreadListV2Partition(
-            ThreadListV2Input(threads = listOf(bigParent) + tenChildren, metadataByThreadId = bigMeta),
-        )
-        val groupRow = bigPartition.entries.filterIsInstance<ThreadListV2Entry.LaunchGroupRow>().single()
-        assertEquals("Launch group dot list must cap at RN MAX_DOTS = 8", 8, groupRow.states.size)
-        assertTrue(groupRow.states.all { it == ThreadListV2LaunchChildState.FINISHED })
     }
 
     // -------------------------------------------------------------------------

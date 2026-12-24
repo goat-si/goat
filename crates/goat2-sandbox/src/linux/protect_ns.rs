@@ -102,10 +102,15 @@ impl NamespaceRefused {
 
 /// A new user namespace that maps this user to itself, and a mount namespace that belongs to it.
 pub(crate) fn enter_user_and_mount_namespace() -> Result<(), NamespaceRefused> {
+    enter_user_namespace_with(libc::CLONE_NEWNS)
+}
+
+/// A new user namespace that maps this user to itself, and the namespaces in "others", which belong to it.
+pub(crate) fn enter_user_namespace_with(others: libc::c_int) -> Result<(), NamespaceRefused> {
     // SAFETY: infallible queries.
     let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
     // SAFETY: a plain syscall without pointers; the launcher has one thread.
-    if unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNS) } != 0 {
+    if unsafe { libc::unshare(libc::CLONE_NEWUSER | others) } != 0 {
         let err = io::Error::last_os_error();
         return Err(NamespaceRefused::new("no user namespace", err));
     }

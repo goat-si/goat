@@ -6,6 +6,8 @@
   "previewSessions.deviceSimulator": "Simulador",
   "previewSessions.deviceTarget": "Dispositivo",
   "previewSessions.expand": "Expandir",
+  "previewSessions.finalScreenshot": "Tela do agente, última visão",
+  "previewSessions.finalScreenshotAlt": "A janela do app quando o agente terminou",
   "previewSessions.hide": "Ocultar agentes na tela",
   "previewSessions.inControl": "Em pausa, você está no controle",
   "previewSessions.liveView.giveBack": "Devolver controle",

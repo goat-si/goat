@@ -16,6 +16,8 @@ pub mod vad;
 pub mod warm_pool;
 pub mod worker;
 
+#[cfg(all(test, unix))]
+mod test_process;
 #[cfg(test)]
 mod tests;
 

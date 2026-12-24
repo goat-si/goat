@@ -1,0 +1,7 @@
+{
+  "type": "delete_finished_threads",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "threadId": "thr_parent",
+  "cursor": "thr_child"
+}

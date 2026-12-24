@@ -62,7 +62,8 @@ export interface LiveActivity {
   }[];
   readonly detail?: string;
   readonly preview?: { readonly targetRef: string; readonly alt: string };
-  readonly approval?: { readonly text: string; readonly risk: "external" | "destructive" };
+  /** What an approval runs, complete. action and digest: a host job, whose approval must name this digest. */
+  readonly approval?: { readonly text: string; readonly risk: "external" | "destructive"; readonly action?: string; readonly digest?: string };
   readonly groupId?: string;
   readonly links?: Readonly<LiveV2Work["links"]>;
   readonly actions?: Readonly<LiveV2Work["actions"]>;

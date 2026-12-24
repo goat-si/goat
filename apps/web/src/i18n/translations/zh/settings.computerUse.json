@@ -22,6 +22,8 @@
   "settings.computerUse.allowedApps.revokeError": "无法撤销应用访问权限。",
   "settings.computerUse.allowedApps.revoking": "正在撤销…",
   "settings.computerUse.allowedApps.title": "允许的应用",
+  "settings.computerUse.autoStage.description": "智能体把应用切到前台时，GOAT 会移到屏幕的 38%，其余部分留给该应用。智能体结束后，两个窗口都会恢复原位。默认关闭。需要宽度至少为 1280 点的显示器。",
+  "settings.computerUse.autoStage.title": "将 GOAT 放在应用旁边",
   "settings.computerUse.browser.access": "允许智能体使用浏览器",
   "settings.computerUse.browser.accessOff": "智能体无法使用浏览器：它们打开的标签页会关闭，所有智能体浏览器请求都会被拒绝。",
   "settings.computerUse.browser.accessOn": "智能体可以打开并控制自己的浏览器标签页。你自己的标签页不受影响。",

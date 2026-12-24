@@ -122,7 +122,9 @@ mod driver_adapters;
 mod dropdown_select;
 mod errors_redaction;
 mod expected_change;
+mod final_frame;
 mod find_text;
+mod foreground_mark;
 mod gate;
 mod guards;
 mod hover;
@@ -148,6 +150,7 @@ mod settings_overlay;
 mod settle;
 mod shot_ingest;
 mod silent_freeze;
+mod stage_placement;
 mod stale_relocation;
 mod stop;
 mod v0792_capabilities;
@@ -164,10 +167,12 @@ use self::activity_stop::{
 };
 use self::driver_adapters::{LaunchVia, ObserveVia, UnlockedWaitVia};
 pub use self::errors_redaction::{app_error, secure_input_active};
+pub use self::foreground_mark::ForegroundWindow;
 pub use self::remote_proxy_guard::{
     REMOTE_SCREENSHOT_MAX_EDGE, is_remote_blocked_app, is_remote_blocked_tool,
 };
 use self::settle::SettleRequest;
+pub use self::stage_placement::{StageAnswer, StageFrame, StageRequest};
 
 /// `computer_use_disabled`: computer use is off on this host (#4146). Only a person turns it on,
 /// so the next step never tells its reader (often an agent) to do it.
@@ -505,6 +510,12 @@ struct Inner {
     /// Active per-window foreground leases acquired via a successful `bring_to_front`, cleared on
     /// `end_foreground`, turn end, stop/pause/revoke, or target drop (`D017`).
     foreground_window_leases: HashSet<(ThreadId, RunId, u64)>,
+    /// The engine's slot, here so dropping a target ends its hold.
+    foreground_mark: foreground_mark::ForegroundSlot,
+    /// Set while the silent-freeze recovery raises a window: that raise is no foreground hold.
+    quiet_raise: bool,
+    /// The newest admitted input of each thread, for the picture at its run's end.
+    last_input: HashMap<ThreadId, AppCallCtx>,
     /// The place of the running call in an app.batch that goes one by one, if it is in one: such a
     /// step is never escalated to the foreground, and only the first may be sent again after a
     /// stale refusal.
@@ -557,6 +568,7 @@ impl Inner {
             self.ephemeral_frames.purge_window(thread, bound.window_id);
             self.foreground_window_leases
                 .retain(|(t, _, wid)| !(t == thread && *wid == bound.window_id));
+            self.foreground_mark.clear_window(thread, bound.window_id);
             self.stale_targets
                 .entry(thread.clone())
                 .or_default()
@@ -737,6 +749,8 @@ pub struct CuaAppEngine {
     /// Single background timer waking at the latest active session/lease expiry to publish
     /// `CuaActivityState { active: false, .. }` automatically when idle.
     activity_expiry_task: Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    /// The window held in front, for the desktop shell.
+    foreground_mark: foreground_mark::ForegroundSlot,
     /// Number of currently active computer-use driver calls (guard for the fd 3 Esc listener).
     in_flight_calls: Arc<std::sync::atomic::AtomicUsize>,
     /// Reference-counted active threads for in-flight computer-use calls.
@@ -761,6 +775,11 @@ pub struct CuaAppEngine {
     pasteboard: Arc<dyn crate::cua::desktop::clipboard_owner::PasteboardChangeCount>,
     /// Presses closed menu items through the macOS helper.
     closed_menu: Arc<dyn closed_menu::ClosedMenuRpc>,
+    /// Moves the held window through the macOS helper, and what it moved.
+    stage_rpc: Arc<dyn stage_placement::StageRpc>,
+    stage: stage_placement::StageState,
+    /// Ids of finished runs for the worker that takes their last picture.
+    ended_runs: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<String>>,
     /// Live broadcast of `CuaActivityState` for lifecycle status & NDJSON event stream.
     activity_tx: tokio::sync::watch::Sender<CuaActivityState>,
     /// Timeout waiting for fd 3 overlay hide `ack` before screenshot capture (default 250ms).

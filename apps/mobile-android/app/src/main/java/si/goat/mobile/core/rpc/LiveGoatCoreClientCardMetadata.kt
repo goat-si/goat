@@ -175,6 +175,7 @@ internal object LiveGoatCoreClientCardMetadata {
         return ThreadListItemMetadata(
             threadId = scopedId,
             environmentId = cardEnvId,
+            cardSequence = obj.optLong("appliedSeq", 0L),
             status = status,
             isSettled = isSettled,
             isWorkingShelfCandidate = status == ThreadListStatus.WORKING || status == ThreadListStatus.WAITING,

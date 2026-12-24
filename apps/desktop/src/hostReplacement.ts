@@ -25,6 +25,7 @@ export interface AttachedStopRequest {
   readonly replacementFor: (running: string) => string | null;
   /** The person agreed to stop running work. Without it the host itself decides idle. */
   readonly force: boolean;
+  readonly unattended?: boolean;
 }
 
 /** The version to name when "target" replaces "running": forward on one channel, any switch across channels. */
@@ -46,11 +47,11 @@ async function stopLanded(record: HostRecord): Promise<boolean> {
 }
 
 /** Sends the stop: force ends running work, otherwise the host itself decides idle under its admission fence. */
-export async function sendStop(record: HostRecord, replacement: string, force: boolean): Promise<HostStopResult> {
-  const { status, busy } = force ? { status: await stopNow(record), busy: 0 } : await stopForReplacement(record, replacement);
+export async function sendStop(record: HostRecord, replacement: string, force: boolean, unattended = false): Promise<HostStopResult> {
+  const { status, busy } = force ? { status: await stopNow(record, unattended), busy: 0 } : await stopForReplacement(record, replacement);
   if (status === 200 || (status === 0 && (await stopLanded(record)))) return { kind: "stopped" };
   if (status === 409 && busy > 0) return { kind: "busy", busyThreads: busy };
-  return { kind: "refused", reason: status === 409 ? "the host refused: it is detached or already stopping." : "the host did not accept the stop." };
+  return { kind: "refused", reason: status === 409 ? unattended ? "the host installs an update of its own, or is detached or already stopping." : "the host refused: it is detached or already stopping." : "the host did not accept the stop." };
 }
 
 export async function requestAttachedStop(request: AttachedStopRequest): Promise<AttachedStop> {
@@ -71,7 +72,7 @@ export async function requestAttachedStop(request: AttachedStopRequest): Promise
     const now = readHostRecord(dataDir);
     if (now === null || now.instance !== record.instance || now.owner !== "app") return refused("the host changed meanwhile.");
   }
-  const sent = await sendStop(record, replacement, force);
+  const sent = await sendStop(record, replacement, force, request.unattended);
   if (sent.kind === "stopped") return { kind: "stopping", record };
   return sent.kind === "busy" ? { ...sent, record } : refused(sent.kind === "refused" ? sent.reason : "the host did not accept the stop.");
 }

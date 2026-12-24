@@ -343,7 +343,8 @@ fn r18a_v2_shell_store_migrates_seamlessly_to_v3_and_hydrates_card_indexes_on_co
 }
 
 #[test]
-fn r18a_cold_start_card_indexes_hydration_serves_2000_cached_cards_across_restart() {
+fn r18a_cold_start_card_indexes_hydration_serves_the_200_newest_roots_of_2000_cards_across_restart()
+{
     let dir = tempfile::tempdir().expect("tempdir");
     let conv_path = dir.path().join("conversations.sqlite");
 
@@ -419,10 +420,11 @@ fn r18a_cold_start_card_indexes_hydration_serves_2000_cached_cards_across_restar
         .expect("instant root page");
     let query_elapsed = t_query.elapsed();
 
-    assert_eq!(hydrated_summary.total_cards, 2_000);
-    assert_eq!(hydrated_summary.total_roots, 1_500);
-    assert_eq!(hydrated_summary.total_running, 500);
-    assert_eq!(hydrated_summary.total_needs_you, 15);
+    // The 500 running children are newer than every root, and must not take the places of the list's own rows.
+    assert_eq!(hydrated_summary.total_cards, 200);
+    assert_eq!(hydrated_summary.total_roots, 200);
+    assert_eq!(hydrated_summary.total_running, 0);
+    assert_eq!(hydrated_summary.total_needs_you, 2);
     assert_eq!(hydrated_summary.projects.len(), 10);
     assert_eq!(first_page.cards.len(), 60);
     assert!(first_page.has_more);

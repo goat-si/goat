@@ -88,6 +88,9 @@ impl MemoryService {
             .run_blocking(move |s| {
                 let mutation = watcher.as_ref().map(|w| w.begin_internal_mutation());
                 let outcome = s.apply_remote_ops(&ops, now)?;
+                if ops.iter().any(|op| op.kind == MemoryOpKind::Forget) {
+                    scope_versions::forget(s.root());
+                }
                 if let Some(guard) = mutation.as_ref() {
                     guard.record_batch(&outcome.written_paths, &outcome.removed_paths);
                 }
@@ -248,16 +251,24 @@ impl MemoryService {
             })
             .collect();
         let watcher = self.watcher_handle();
-        let (outcome, vec) = self
+        // Scopes that already hold what this chunk brings are left out (see [scope_versions]).
+        let (outcome, changed_files, vec) = self
             .run_blocking(move |s| {
                 let mutation = watcher.as_ref().map(|w| w.begin_internal_mutation());
-                let outcome =
-                    s.apply_snapshot_chunk(&files, &forgotten_lines, &vector, is_final, now)?;
+                let applied = scope_versions::apply_snapshot_chunk(
+                    s,
+                    files,
+                    &forgotten_lines,
+                    &vector,
+                    is_final,
+                    now,
+                )?;
+                let outcome = applied.outcome;
                 if let Some(guard) = mutation.as_ref() {
                     guard.record_batch(&outcome.written_paths, &outcome.removed_paths);
                 }
                 let vec = s.version_vector()?;
-                Ok((outcome, vec))
+                Ok((outcome, applied.changed_files, vec))
             })
             .await?;
         if !snapshot_tombstones.is_empty() {
@@ -297,13 +308,9 @@ impl MemoryService {
             }
         }
         if is_final {
-            let changed_count = outcome
-                .written_paths
-                .len()
-                .saturating_add(outcome.removed_paths.len());
-            if changed_count > 0 {
-                self.model_manager
-                    .mark_files_stale(u32::try_from(changed_count).unwrap_or(u32::MAX));
+            // Of every chunk, also of one applied before a restart.
+            if changed_files > 0 {
+                self.model_manager.mark_files_stale(changed_files);
                 self.schedule_vector_sync();
             }
             self.mark_status_dirty();
@@ -328,6 +335,7 @@ impl MemoryService {
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         let mut tracker = load_tombstone_acks(&self.memory_root, &self.device_id);
+        let saved = tracker.clone();
         let entry = tracker
             .tombstones
             .entry(tombstone_id.to_owned())
@@ -340,7 +348,10 @@ impl MemoryService {
             });
         entry.acked_devices.insert(self.device_id.clone());
         prune_tombstone_acks(&mut tracker, &self.device_id);
-        let _ = save_tombstone_acks(&self.memory_root, &tracker);
+        // The same snapshot received again tells nothing new.
+        if tracker != saved {
+            let _ = save_tombstone_acks(&self.memory_root, &tracker);
+        }
     }
 
     pub(super) fn record_peer_tombstone_ack_for_id(&self, tombstone_id: &str, peer_device: &str) {
@@ -349,13 +360,16 @@ impl MemoryService {
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         let mut tracker = load_tombstone_acks(&self.memory_root, &self.device_id);
+        let saved = tracker.clone();
         if peer_device != self.device_id {
             tracker.trusted_peers.insert(peer_device.to_owned());
         }
         if let Some(entry) = tracker.tombstones.get_mut(tombstone_id) {
             entry.acked_devices.insert(peer_device.to_owned());
             prune_tombstone_acks(&mut tracker, &self.device_id);
-            let _ = save_tombstone_acks(&self.memory_root, &tracker);
+            if tracker != saved {
+                let _ = save_tombstone_acks(&self.memory_root, &tracker);
+            }
         }
     }
 
@@ -387,7 +401,7 @@ impl MemoryService {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct TombstoneAckEntry {
     tombstone_id: String,
@@ -399,7 +413,7 @@ pub(super) struct TombstoneAckEntry {
     acked_devices: BTreeSet<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct TombstoneAckFile {
     #[serde(default)]

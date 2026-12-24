@@ -1,7 +1,7 @@
 package si.goat.mobile.features.threads.list
 
 import si.goat.mobile.R
-import si.goat.mobile.features.threads.LaunchGroupKindCounts
+import si.goat.mobile.core.ffi.RustGroupSummaryPart
 import si.goat.mobile.features.threads.PendingThreadDraft
 import si.goat.mobile.core.models.PullRequestBadgeState
 import si.goat.mobile.features.threads.ThreadChildKind
@@ -11,6 +11,9 @@ import si.goat.mobile.features.threads.ThreadListStatus
 import si.goat.mobile.features.threads.ThreadPrLinkKind
 import si.goat.mobile.core.models.BotSummary
 import si.goat.mobile.core.models.ThreadSummary
+import si.goat.mobile.features.threads.launched.ExternalJobItem
+import si.goat.mobile.features.threads.launched.PastJobs
+import si.goat.mobile.features.threads.launched.ThreadReadPlan
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatThreadRef
 
@@ -19,9 +22,6 @@ const val THREAD_LIST_V2_SETTLED_INITIAL_COUNT = 10
 
 /** RN `PROJECT_THREAD_PAGE_COUNT` (`features/threads/threadListV2.ts:195`). */
 const val PROJECT_THREAD_PAGE_COUNT = 20
-
-/** RN `THREAD_LIST_V2_LAUNCH_PAGE` (`features/threads/threadListV2LaunchFold.ts:360`, PR #6838 / #6404). */
-const val THREAD_LIST_V2_LAUNCH_PAGE = 25
 
 /** Row visual variant matching RN `ThreadListV2Item["variant"]` (`threadListV2Types.ts`). */
 enum class ThreadListV2RowVariant {
@@ -224,24 +224,29 @@ sealed interface ThreadListV2Entry {
         override val key: String = "v2-thread:${thread.environmentId}:${thread.id}",
     ) : ThreadListV2Entry
 
+    /** The line under a coordinator. A tap opens the sheet of its threads. */
     data class LaunchGroupRow(
+        val coordinatorId: String,
         val parentKey: String,
         val depth: Int,
-        val label: String,
-        val states: List<ThreadListV2LaunchChildState>,
-        val expanded: Boolean,
-        val disabled: Boolean,
-        val loaded: Int = 0,
-        val kindCounts: LaunchGroupKindCounts = LaunchGroupKindCounts(totalCount = 0),
+        val parts: List<RustGroupSummaryPart>,
         override val key: String = "v2-launch-group:$parentKey",
     ) : ThreadListV2Entry
 
-    data class LaunchMoreRow(
-        val parentKey: String,
-        val depth: Int,
-        val hidden: Int,
-        override val key: String = "v2-launch-more:$parentKey",
+    /** An active job of an external client. A tap opens its sheet. */
+    data class JobRow(
+        val item: ExternalJobItem,
+        val parts: List<RustGroupSummaryPart>,
+        override val key: String = "v2-job:" + item.environmentId + ":" + item.job.jobId,
     ) : ThreadListV2Entry
+
+    /** The last line of the list. A tap opens the jobs that ended. */
+    data class PastJobsRow(
+        val computers: List<PastJobs>,
+        override val key: String = "v2-past-jobs",
+    ) : ThreadListV2Entry {
+        val count: Long get() = computers.sumOf { it.count }
+    }
 
     data class ShelfHeader(
         val kind: ThreadListV2ShelfKind,
@@ -287,11 +292,14 @@ data class ThreadListV2PagingState(
 
 /** Priority header action plans (`threadListV2PriorityRead.ts:20-69`, `threadListPriority.ts:230-287`). */
 data class PriorityReadPlan(
-    val markReadThreadIds: List<String>,
-    val releaseKeys: List<String>,
-    /** The row to restore when a thread's read fails: its own, or the row a folded child sits under. */
-    val restoreKeyByThreadId: Map<String, String> = emptyMap(),
-)
+    /** The unread threads, and the coordinators whose computer counts unread threads this phone may not hold. */
+    val reads: ThreadReadPlan = ThreadReadPlan(emptyMap()),
+    val releaseKeys: List<String> = emptyList(),
+    /** The Priority row each thread or coordinator above belongs to. A read that fails puts that row back. */
+    val rowKeyByThreadId: Map<String, String> = emptyMap(),
+) {
+    val hasReads: Boolean get() = reads.threads.isNotEmpty() || reads.groups.isNotEmpty()
+}
 
 data class ThreadListV2PartitionResult(
     val entries: List<ThreadListV2Entry>,
@@ -303,4 +311,6 @@ data class ThreadListV2PartitionResult(
     val settledTotalCount: Int,
     val paging: ThreadListV2PagingState,
     val unsentDraftCount: Int = 0,
+    /** Every coordinator of the list with the threads it started, also those inside another group. */
+    val groups: Map<String, LaunchedGroup> = emptyMap(),
 )

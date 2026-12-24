@@ -9,6 +9,7 @@ import type { ArtifactKind } from "./ArtifactKind.ts";
 import type { ArtifactRenderCapabilities } from "./ArtifactRenderCapabilities.ts";
 import type { ArtifactRenderShell } from "./ArtifactRenderShell.ts";
 import type { AttachmentUploadRequest } from "./AttachmentUploadRequest.ts";
+import type { AutomaticUpdateWindow } from "./AutomaticUpdateWindow.ts";
 import type { BoardEpoch } from "./BoardEpoch.ts";
 import type { BoardId } from "./BoardId.ts";
 import type { BoardWsAction } from "./BoardWsAction.ts";
@@ -168,6 +169,7 @@ import type { StorageCleanupSettingsPatch } from "./StorageCleanupSettingsPatch.
 import type { SurfaceFaviconDataUrl } from "./SurfaceFaviconDataUrl.ts";
 import type { TaskFolderMemberInput } from "./TaskFolderMemberInput.ts";
 import type { TerminalCursor } from "./TerminalCursor.ts";
+import type { ThreadCleanupTarget } from "./ThreadCleanupTarget.ts";
 import type { ThreadCursor } from "./ThreadCursor.ts";
 import type { ThreadEnvModeKnown } from "./ThreadEnvModeKnown.ts";
 import type { ThreadId } from "./ThreadId.ts";
@@ -390,6 +392,11 @@ automaticRuntimeUpdates?: boolean,
  * A person's setting: this frame is the only way to change it.
  */
 automaticServerUpdates?: boolean,
+/**
+ * Sets [crate::HostSettings::automatic_update_window]. Absent leaves it; null waits for idle again.
+ * A person's setting: this frame is the only way to change it.
+ */
+automaticUpdateWindow?: AutomaticUpdateWindow | null,
 /**
  * Sets [crate::HostSettings::computer_use_enabled]. Absent leaves it; null is invalid.
  * A person's setting: when false, computer use fails closed on the host.
@@ -1556,7 +1563,23 @@ targetNodeId?: string,
 /**
  * Give up an unfinished move. The target may already run the continuation.
  */
-abandon?: boolean, } | { "type": "handoff_worktree", reqId: string, clientRequestId: string, threadId: ThreadId,
+abandon?: boolean, } | { "type": "delete_finished_threads", reqId: string, clientRequestId: string, threadId: ThreadId,
+/**
+ * The threads' machine when they run on another one.
+ */
+machine?: MachineRef,
+/**
+ * The last answer's nextCursor. Only without `threads`.
+ */
+cursor?: ThreadId,
+/**
+ * Delete exactly these, 1 to 50, each only while it is as the preview showed it.
+ */
+threads?: Array<ThreadCleanupTarget>,
+/**
+ * The person chose to delete threads whose folder holds unsaved work too.
+ */
+includeUnsaved?: boolean, } | { "type": "handoff_worktree", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
  * The thread's machine when it runs on another one (host status `remoteThreadWorkspace`).
  */

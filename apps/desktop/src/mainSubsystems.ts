@@ -6,6 +6,7 @@ export { syncCliShimsAtStartup } from "./cliShim.ts";
 export { installDesktopSystemWake } from "./app/DesktopSystemWake.ts";
 export { installDesktopTray } from "./tray/DesktopTray.ts";
 export { createCuaSafetyBridge } from "./cua/cuaSafetyBridge.ts";
+export { withAutoStage } from "./cua/autoStage.ts";
 export { DesktopShellEnvironment } from "./shell/DesktopShellEnvironment.ts";
 export {
   createExternalLauncher,
@@ -46,6 +47,8 @@ export { createLocalPreviewProtocol } from "./preview/LocalPreviewProtocol.ts";
 export { createPreviewManager } from "./preview/Manager.ts";
 export { connectRelayWebSocket, createScreenRelay } from "./screen/ScreenRelay.ts";
 export { createDesktopUpdaterBackend } from "./updates/desktopUpdateBackend.ts";
+export { createUpdateQuitLimit } from "./updates/updateQuitLimit.ts";
+export { openWindowDate, readUpdateWindow } from "./updates/updateWindow.ts";
 export { createUpdateFetch } from "./updates/updateFetch.ts";
 export { createHostRunningWorkAdapter } from "./updates/HostRunningWorkPort.ts";
 export { checkForUpdatesFromMenu } from "./updates/menuUpdateCheck.ts";

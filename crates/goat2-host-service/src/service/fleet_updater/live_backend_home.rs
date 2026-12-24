@@ -49,7 +49,7 @@ impl LiveFleetBackend {
         }
         let output = tokio::time::timeout(
             self.command_timeout,
-            goat2_engine_api::spawn_guard::tokio_output(&mut cmd),
+            goat2_engine_api::spawn_guard::tokio_output_in_tree(&mut cmd),
         )
         .await
         .ok()?

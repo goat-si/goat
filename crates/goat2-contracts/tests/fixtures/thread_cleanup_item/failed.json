@@ -1,0 +1,8 @@
+{
+  "threadId": "thr_b",
+  "parentThreadId": "thr_parent",
+  "title": "Docs",
+  "seq": 4,
+  "state": "failed",
+  "message": "the thread could not be deleted"
+}

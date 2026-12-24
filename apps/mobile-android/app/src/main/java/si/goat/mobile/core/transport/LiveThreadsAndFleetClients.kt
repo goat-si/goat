@@ -3,7 +3,6 @@ package si.goat.mobile.core.transport
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import org.json.JSONObject
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.library.GoatRemoteMachinesSource
@@ -21,6 +20,8 @@ import si.goat.mobile.features.threads.ThreadsIndexPageRequest
 import si.goat.mobile.features.threads.ThreadsIndexPageResult
 import si.goat.mobile.features.threads.ThreadsListClient
 import si.goat.mobile.features.threads.ThreadsShellMachineCounts
+import si.goat.mobile.features.threads.launched.LaunchedThreadsClient
+import si.goat.mobile.features.threads.launched.ThreadReadPlan
 import si.goat.mobile.features.threads.list.LaunchPageSnapshot
 import si.goat.mobile.features.threads.list.LaunchPageSourceSnapshot
 
@@ -35,6 +36,9 @@ internal class LiveThreadsAndFleetClients(
     private val switchActiveHost: suspend (String) -> CoreActionResult,
     private val loadMoreThreadsAction: suspend () -> CoreActionResult,
 ) : ThreadsListClient, FleetHubClient, GoatRemoteMachinesSource {
+
+    private val launched = LiveLaunchedThreads(runtime, actions)
+    override val launchedThreads: StateFlow<LaunchedThreadsClient?> = MutableStateFlow(launched)
 
     override val threadsListMetadata: StateFlow<Map<String, ThreadListItemMetadata>>
         get() = runtime.frames.threadsListMetadata
@@ -115,14 +119,6 @@ internal class LiveThreadsAndFleetClients(
         }
     }
 
-    override suspend fun loadLaunchChildrenPage(
-        parentKey: String,
-        limit: Int,
-    ): CoreActionResult {
-        runtime.loadLaunchChildrenPage(parentKey)
-        return CoreActionResult.Accepted
-    }
-
     override suspend fun loadThreadsIndexPage(
         request: ThreadsIndexPageRequest,
     ): CoreValueResult<ThreadsIndexPageResult> {
@@ -198,10 +194,13 @@ internal class LiveThreadsAndFleetClients(
         )
     }
 
-    private val readMarks = ThreadReadMarks(runtime, actions)
-
-    override suspend fun markThreadsRead(threadIds: List<String>, visitedAtEpochMs: Long): CoreActionResult =
-        readMarks.send(threadIds, visitedAtEpochMs)
+    override suspend fun markThreadsRead(
+        threadIds: List<String>,
+        visitedAtEpochMs: Long,
+    ): CoreActionResult {
+        // Everything is noted before the first request goes, so news that arrives in between stays unread.
+        return joinReads(launched.noteReads(ThreadReadPlan(threadIds.associateWith { 0L })).map { it to it.send(visitedAtEpochMs) })
+    }
 
     override suspend fun acknowledgeThreadWoke(
         threadId: String,

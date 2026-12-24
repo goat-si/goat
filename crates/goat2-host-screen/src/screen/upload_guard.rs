@@ -3,12 +3,18 @@
 //!
 //! Fails closed whenever `allowed_roots` is empty, a root is overly broad or symlinked, a path is
 //! relative or contains `..`, any component below the canonical root is a symlink, the path looks
-//! like a credential or secret store, or the leaf is not a readable regular file.
+//! like a credential or secret store, or the leaf is neither a readable regular file nor a directory whose
+//! every entry passes the same checks (upload_guard_dir.rs).
 
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
+
+#[path = "upload_guard_dir.rs"]
+mod directory;
+pub(crate) use directory::StagedUploadDir;
+use directory::new_staging_dir;
 
 /// Hard cap per uploaded file (100 MiB) when staging verified descriptors.
 const MAX_UPLOAD_FILE_BYTES: u64 = 100 * 1024 * 1024;
@@ -627,22 +633,14 @@ pub fn resolve_thread_upload_roots(input: ThreadUploadRootInput<'_>) -> Vec<Path
     resolve_safe_upload_roots(&candidates, &policy)
 }
 
-/// RAII handle for a private (`0700` on Unix) upload staging directory.
-/// Automatically removes the staged file(s) when the owning tab closes or drops.
-pub(crate) struct StagedUploadDir(PathBuf);
-
-impl Drop for StagedUploadDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-/// A verified upload file copied directly from its `O_NOFOLLOW`-opened file descriptor into a
+/// A verified upload file, or a directory of them, copied directly from its `O_NOFOLLOW`-opened file descriptor into a
 /// private host-owned staging directory so Chromium cannot observe a workspace TOCTOU swap.
 pub(crate) struct StagedUpload {
     pub(crate) dir: StagedUploadDir,
     pub(crate) root: PathBuf,
     pub(crate) path: PathBuf,
+    /// The path is a whole directory: only a `webkitdirectory` input may get it.
+    pub(crate) is_directory: bool,
 }
 
 fn sanitize_basename(name: &std::ffi::OsStr) -> String {
@@ -670,18 +668,8 @@ fn stage_from_open_file(
         return Err("upload file exceeds 100 MiB size limit");
     }
 
-    let dir_path = std::env::temp_dir().join(format!("goat2-up-{}", crate::util::new_id("s")));
-    #[cfg_attr(not(unix), allow(unused_mut))]
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt as _;
-        builder.mode(0o700);
-    }
-    builder
-        .create(&dir_path)
-        .map_err(|_| "failed to create upload staging dir")?;
-    let guard = StagedUploadDir(dir_path.clone());
+    let dir_path = new_staging_dir()?;
+    let guard = StagedUploadDir::new(dir_path.clone());
     let canonical_root = fs::canonicalize(&dir_path).map_err(|_| "staging canonicalize failed")?;
     let safe_name = sanitize_basename(leaf_seg);
     let dest_path = canonical_root.join(&safe_name);
@@ -724,18 +712,25 @@ fn stage_from_open_file(
         dir: guard,
         root: canonical_root,
         path: canonical_dest,
+        is_directory: false,
     })
 }
 
 /// Validates a single upload file path against `allowed_roots`, opens it symlink-free with
 /// `O_NOFOLLOW`, and stages its verified bytes from the open descriptor into a private `0700`
-/// directory so downstream browser consumption is immune to workspace TOCTOU swaps.
+/// directory so downstream browser consumption is immune to workspace TOCTOU swaps. A directory is
+/// staged whole under its own name, or not at all.
 pub(crate) fn stage_upload_file_path(
     raw: &str,
     allowed_roots: &[PathBuf],
 ) -> Result<StagedUpload, &'static str> {
-    let (file, leaf_seg) = open_verified_file(raw, allowed_roots)?;
-    stage_from_open_file(file, &leaf_seg)
+    match open_verified(raw, allowed_roots)? {
+        Verified::File(file, leaf) => stage_from_open_file(file, &leaf),
+        Verified::Directory(root, segments) => {
+            let segments: Vec<&OsStr> = segments.iter().map(|s| s.as_os_str()).collect();
+            directory::stage_directory(&root, &segments, directory::DIRECTORY_LIMITS)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -743,14 +738,20 @@ pub(super) fn validate_upload_file_path(
     raw: &str,
     allowed_roots: &[PathBuf],
 ) -> Result<PathBuf, &'static str> {
-    let (_file, _leaf) = open_verified_file(raw, allowed_roots)?;
+    let Verified::File(..) = open_verified(raw, allowed_roots)? else {
+        return Err("upload path must be a regular file");
+    };
     canonicalize_clean(Path::new(raw)).map_err(|_| "canonicalize failed")
 }
 
-fn open_verified_file(
-    raw: &str,
-    allowed_roots: &[PathBuf],
-) -> Result<(fs::File, std::ffi::OsString), &'static str> {
+/// What a verified upload path names.
+enum Verified {
+    File(fs::File, std::ffi::OsString),
+    /// The canonical root and the directory's path below it.
+    Directory(PathBuf, Vec<std::ffi::OsString>),
+}
+
+fn open_verified(raw: &str, allowed_roots: &[PathBuf]) -> Result<Verified, &'static str> {
     if raw.is_empty()
         || raw.len() > 4096
         || raw.bytes().any(|b| b < 0x20 || b == 0x7f)
@@ -803,8 +804,13 @@ fn open_verified_file(
             return Err("upload path targets a restricted secret or credential file");
         }
 
+        if directory::is_directory_under(&canonical_root, &segments) {
+            let segments = segments.iter().map(|s| s.to_os_string()).collect();
+            return Ok(Verified::Directory(canonical_root, segments));
+        }
         if let Ok(opened) = open_under_canonical_root(&canonical_root, &segments) {
-            return Ok((opened, segments[segments.len() - 1].to_os_string()));
+            let leaf = segments[segments.len() - 1].to_os_string();
+            return Ok(Verified::File(opened, leaf));
         }
     }
 

@@ -140,6 +140,7 @@ internal object MobileWireFfi {
     // Another computer gets these only through a host with host_status.remoteConversationBranching (PR #7061). Rust gates
     // checkpoint_redo the same way. A phone may never send that one (phone_policy.rs), so it stays with the local-only frames.
     private const val CHECKPOINT_REDO = "checkpoint_redo"
+    private const val MARK_GROUP_READ = "mark_group_read"
     private const val CHECKPOINT_RESTORE = "checkpoint_restore"
     private const val REWIND_BRANCH = "rewind_branch"
     private val REMOTE_BRANCHING_METHODS = csvSet("$CHECKPOINT_RESTORE,$REWIND_BRANCH,switch_branch")
@@ -331,7 +332,7 @@ internal object MobileWireFfi {
 
     fun classifyClientFrameMachineSupport(method: String): String? {
         testAdapter?.classifyClientFrameMachineSupport(method)?.let { return it }
-        if (method in REMOTE_BRANCHING_METHODS) return "machine_scoped_but_refused"
+        if (method == MARK_GROUP_READ) return "optional_machine_ref" else if (method in REMOTE_BRANCHING_METHODS) return "machine_scoped_but_refused"
         if (method == CHECKPOINT_REDO) return "local_only"
         DirectMobileWireUniFfi.classifyClientFrameMachineSupport(method)?.let { return it }
         // Distinguish authoritative Rust `None` (unknown method while `.so` is loaded) from LinkageError/stub.
@@ -363,10 +364,8 @@ internal object MobileWireFfi {
     fun methodSupportsRemoteMachineWithGates(method: String, flags: RustRemoteCommandGateFlags?): Boolean =
         methodSupportsRemoteMachine(method) || (flags?.remoteConversationBranching == true && method in REMOTE_BRANCHING_METHODS)
 
-    /**
-     * The branching frames are always decided in Kotlin, because Rust would let checkpoint_redo through.
-     */
-    private fun isBranchingFrame(method: String): Boolean = method in REMOTE_BRANCHING_METHODS || method == CHECKPOINT_REDO
+    /** Always decided in Kotlin: Rust would let checkpoint_redo through, and does not know mark_group_read. */
+    private fun isBranchingFrame(method: String): Boolean = method in REMOTE_BRANCHING_METHODS || method == CHECKPOINT_REDO || method == MARK_GROUP_READ
 
     private fun branchingOutdatedMessage(machineName: String): String =
         "Update GOAT 2 on the connected host to edit earlier messages and switch versions on $machineName."
