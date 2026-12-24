@@ -215,7 +215,16 @@ pub fn screen_result(
     let mut hidden = BTreeSet::new();
     // The whole result is about a thread named in the call or outside any list.
     let mut about_hidden = false;
-    ids_in(args, false, &mut |id, _| about_hidden |= is_hidden(id));
+    ids_in(args, false, &mut |id, in_list| {
+        if is_hidden(id) {
+            // Every row of a batch status names its own thread.
+            if in_list && path == "thread.status" {
+                hidden.insert(id.to_owned());
+            } else {
+                about_hidden = true;
+            }
+        }
+    });
     ids_in(&value, false, &mut |id, in_list| {
         if is_hidden(id) {
             about_hidden |= !in_list;

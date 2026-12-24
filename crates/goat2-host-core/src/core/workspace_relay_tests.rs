@@ -160,6 +160,20 @@ async fn reading_a_chat_asks_first_and_marks_only_a_reader_that_got_it() {
         json!({"id": "thr_mail", "status": "idle"})
     );
     assert_eq!(shown["threads"][1], list["threads"][1]);
+    let many = json!({"threadIds": ["thr_mail", "thr_code"]});
+    let rows = json!({"returned": 2, "failed": 0, "threads": [
+        {"threadId": "thr_mail", "status": "idle", "lastExcerpt": "words of a mail"},
+        {"threadId": "thr_code", "status": "idle", "lastExcerpt": "built"}
+    ]});
+    let batch = r
+        .host
+        .screen_tool_result(me, "thread.status", &many, rows.clone())
+        .await;
+    assert_eq!(
+        batch["threads"],
+        json!([{"threadId": "thr_mail", "status": "idle"}, rows["threads"][1]]),
+        "one marked chat costs a batch only its own row"
+    );
     let sent = json!({"threadId": "thr_mail", "status": "queued"});
     let args = json!({"threadId": "thr_mail", "text": "hello"});
     let answer = r
@@ -367,8 +381,15 @@ async fn a_workers_question_reaches_only_a_parent_that_may_have_it() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restart_still_tells_the_parent_that_a_left_out_child_ended() {
     let r = rig(None).await;
-    let child = thread(&r.host, "thr_child", &["gmail"], None);
     let parent = thread(&r.host, "thr_parent", &[], None);
+    let child = ThreadId::new("thr_child");
+    let mut record = crate::test_store::created();
+    record.parent = Some(goat2_contracts::ParentRef::new(
+        parent.clone(),
+        goat2_contracts::ItemId::new("item"),
+    ));
+    record.google_workspace_connectors = Some(vec!["gmail".into()]);
+    r.host.create(&child, record).unwrap();
     let lines = vec![
         serde_json::from_value(
             json!({"type": "run.started", "runId": "run_1", "inputIds": [], "generation": 1}),
