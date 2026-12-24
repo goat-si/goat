@@ -181,6 +181,13 @@ impl EngineFactory for CodexEngineFactory {
         super::fork::fork_thread(self.options.clone(), spec).await
     }
 
+    async fn remove_session(
+        &self,
+        removal: goat2_engine_api::SessionRemoval,
+    ) -> Result<goat2_engine_api::SessionRemoved, EngineError> {
+        super::remove::remove_thread(self.options.clone(), removal).await
+    }
+
     /// P0-01.8: Codex sessions take the host's send gate. Memory never goes out at the start:
     /// thread/start and thread/resume carry no developer instructions, and GOAT's instructions
     /// (with any frozen <goat_memory>) stay in the session and go out as turn/start

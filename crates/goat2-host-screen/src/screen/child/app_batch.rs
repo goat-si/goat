@@ -11,7 +11,7 @@ impl CellState<'_> {
         method: screen::app_port::AppMethod,
         engine: &Arc<dyn screen::app_port::AppEngine>,
         call_started: std::time::Instant,
-        batch_meta: (usize, usize),
+        batch_meta: BatchMeta,
     ) -> Result<Flow, ChildError> {
         let CellEnv {
             thread,
@@ -37,7 +37,7 @@ impl CellState<'_> {
             ..
         } = self;
         let input = &mut **input;
-        let (index, size) = batch_meta;
+        let BatchMeta { index, size, .. } = batch_meta;
         if index == 0 && !pending_batch.is_empty() {
             pending_batch.clear();
             *pending_batch_size = 0;
@@ -53,6 +53,8 @@ impl CellState<'_> {
         if pending_batch.len() < *pending_batch_size {
             return Ok(Flow::Continue);
         }
+        // Only the last member carries it, and that is the frame just received.
+        let wants_settle = batch_meta.settle;
         let batch_calls = std::mem::take(pending_batch);
         *pending_batch_size = 0;
         use screen::app_port::{AppCallCtx, AppReadiness};
@@ -193,34 +195,26 @@ impl CellState<'_> {
             return Ok(Flow::Continue);
         }
         let mut batch_halted_by: Option<u64> = *cell_halted_by;
-        // C3 fast-path: a preflighted same-target `Promise.all`
-        // group of >= 2 `press_key` calls dispatches as a single
-        // `run_steps` driver RPC when the engine supports it.
-        let press_key_batch_target = if batch_halted_by.is_none()
+        // Fast path: the engine runs a preflighted group on one window as a batch when it can.
+        let one_window = batch_halted_by.is_none()
             && resolved.len() >= 2
+            && resolved[0]
+                .ctx
+                .binding
+                .is_some_and(|b| b.pid > 0 && b.window_id > 0)
             && resolved
                 .iter()
-                .all(|item| item.method == screen::app_port::AppMethod::PressKey)
-        {
-            let first = resolved[0].ctx.binding;
-            first.filter(|b| {
-                b.pid > 0
-                    && b.window_id > 0
-                    && resolved.iter().all(|item| item.ctx.binding == first)
-            })
-        } else {
-            None
-        };
-        let batched_outcomes = if press_key_batch_target.is_some() {
+                .all(|item| item.ctx.binding == resolved[0].ctx.binding);
+        let batched_outcomes = if one_window {
             for item in &resolved {
                 landed.lock().unwrap().insert(item.ctx.call_id);
             }
-            let batch_inputs: Vec<(AppCallCtx, Value)> = resolved
+            let batch_inputs: Vec<(AppCallCtx, screen::app_port::AppMethod, Value)> = resolved
                 .iter()
-                .map(|item| (item.ctx.clone(), item.args.clone()))
+                .map(|item| (item.ctx.clone(), item.method, item.args.clone()))
                 .collect();
             let batch_started = std::time::Instant::now();
-            match engine.call_press_key_batch(&batch_inputs).await {
+            match engine.call_action_batch(&batch_inputs).await {
                 Some(outcomes) if outcomes.len() == resolved.len() => {
                     Some((outcomes, batch_started))
                 }
@@ -238,7 +232,13 @@ impl CellState<'_> {
         } else {
             None
         };
-        if let Some((outcomes, batch_started)) = batched_outcomes {
+        if let Some((mut outcomes, batch_started)) = batched_outcomes {
+            if wants_settle
+                && outcomes.iter().all(group_goes_on)
+                && let (Some(item), Some(Ok(reply))) = (resolved.last(), outcomes.last_mut())
+            {
+                add_settle(engine, &item.ctx, reply).await;
+            }
             for (item, result) in resolved.into_iter().zip(outcomes) {
                 let step_started = batch_started;
                 let call_id = item.ctx.call_id;
@@ -298,6 +298,7 @@ impl CellState<'_> {
             }
             return Ok(Flow::Continue);
         }
+        let last_call = resolved.last().map(|item| item.ctx.call_id);
         for item in resolved {
             if let Some(halted_id) = batch_halted_by {
                 let resp = not_run_response(halted_id);
@@ -316,7 +317,14 @@ impl CellState<'_> {
             if item.method.is_effecting() {
                 landed.lock().unwrap().insert(call_id);
             }
-            let result = engine.call(item.ctx, item.method, item.args).await;
+            let settle_ctx = (wants_settle && last_call == Some(call_id)).then(|| item.ctx.clone());
+            let mut result = engine.call(item.ctx, item.method, item.args).await;
+            if let Some(ctx) = settle_ctx
+                && group_goes_on(&result)
+                && let Ok(reply) = result.as_mut()
+            {
+                add_settle(engine, &ctx, reply).await;
+            }
             let effect = match &result {
                 Ok(reply) => reply.effect,
                 Err(error) => error.effect(),
@@ -369,5 +377,31 @@ impl CellState<'_> {
             record_screen_call(actions, &item.frame, &response, step_started);
         }
         Ok(Flow::Continue)
+    }
+}
+
+/// Whether the rest of a group may still run after this outcome.
+fn group_goes_on(outcome: &Result<screen::app_port::AppReply, screen::app_port::AppError>) -> bool {
+    let Ok(reply) = outcome else {
+        return false;
+    };
+    let category = reply.value.get("category").and_then(Value::as_str);
+    !matches!(category, Some("partial" | "suspected_noop" | "refused"))
+}
+
+/// Waits for the window to come to rest and puts how that went on the last step's reply.
+async fn add_settle(
+    engine: &Arc<dyn screen::app_port::AppEngine>,
+    ctx: &screen::app_port::AppCallCtx,
+    reply: &mut screen::app_port::AppReply,
+) {
+    let Some(settle) = engine.settle_action_batch(ctx).await else {
+        return;
+    };
+    if let Some(body) = reply.value.as_object_mut() {
+        if !body.get("result").is_some_and(Value::is_object) {
+            body.insert("result".into(), json!({}));
+        }
+        body.insert("settle".into(), settle);
     }
 }

@@ -1,4 +1,5 @@
 {
+  "providers.sidebar.accountCount": "アカウント {count} 件",
   "providers.sidebar.addCustomProvider": "カスタムプロバイダーを追加",
   "providers.sidebar.addPill": "+ 追加",
   "providers.sidebar.addQuery": "「{query}」を追加",

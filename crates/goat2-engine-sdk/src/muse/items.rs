@@ -151,7 +151,10 @@ pub(crate) fn project_item(
     } else {
         visible
     };
-    if kind == "userShell" || contains_any(tool, &["shell", "bash", "exec_command"]) {
+    // A Google Workspace tool stays a tool row whatever its name contains, so the store can tell
+    // that its output must not be kept.
+    let google = goat2_contracts::google_connector_of_tool_name(tool).is_some();
+    if kind == "userShell" || (!google && contains_any(tool, &["shell", "bash", "exec_command"])) {
         let input = string(native, &["commandText"])
             .or_else(|| string(&args, &["command", "cmd"]))
             .or_else(|| native["args"].as_str())
@@ -169,6 +172,7 @@ pub(crate) fn project_item(
         .map(str::trim)
         .filter(|s| !s.is_empty());
     if kind == "toolCall"
+        && !google
         && contains_any(tool, &["write", "edit", "patch"])
         && let Some(path) = path
     {
@@ -177,7 +181,7 @@ pub(crate) fn project_item(
             json!({"fileName":path,"patchOmitted":true}),
         ));
     }
-    if kind == "toolCall" && contains_any(tool, &["web", "browse", "fetch"]) {
+    if kind == "toolCall" && !google && contains_any(tool, &["web", "browse", "fetch"]) {
         let mut body = Map::new();
         if let Some(query) = string(&args, &["query", "url", "pattern"])
             .map(str::trim)
@@ -341,6 +345,28 @@ pub(crate) fn turn_failure(
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Their output must never be stored, and the store knows them by the tool's name only.
+    #[test]
+    fn google_workspace_tools_stay_tool_rows_whatever_their_name_contains() {
+        for name in [
+            "gmail_goat_edit_draft",
+            "google-docs_goat.write_text",
+            "google_drive_goat_web_view",
+            "gmail_goat_shell",
+        ] {
+            let row = project_item(
+                &json!({"kind":"toolCall","itemId":"x","tool":name,"args":"{\"path\":\"a\",\"query\":\"q\"}","status":"completed","visibleOutput":"x"}),
+                "t",
+                "i",
+                "now",
+                "muse",
+            )
+            .expect("a finished tool call is a row");
+            assert_eq!(row["type"], "dynamic_tool", "{name}");
+            assert_eq!(row["toolName"], name);
+        }
+    }
+
     #[test]
     fn projects_visible_items_and_hides_internal_tools() {
         let message = project_item(

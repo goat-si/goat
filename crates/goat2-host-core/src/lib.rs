@@ -34,6 +34,7 @@ pub mod gateway;
 mod git_text;
 #[cfg(test)]
 use goat2_host_worktree::git_text_history;
+mod google_disconnect;
 pub mod grants;
 pub mod html_render;
 pub use goat2_host_mesh::identity;

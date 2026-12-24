@@ -56,6 +56,8 @@ pub enum RegistryError {
     NotNeedsReconsent(String),
     #[error("surface hash mismatch: expected {expected}, actual {actual}")]
     SurfaceHashMismatch { expected: String, actual: String },
+    #[error("this connector is still being disconnected; install it again once that is done")]
+    DisconnectUnfinished,
     #[error("io error: {0}")]
     Io(String),
 }

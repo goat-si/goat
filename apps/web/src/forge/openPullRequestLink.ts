@@ -10,6 +10,7 @@ import { useWebT } from "../i18n/index.ts";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { useRightPanelStore } from "../rightPanelStore";
 import { appAtomRegistry } from "../rpc/atomRegistry";
+import { usePanelThreadRef } from "../rightPanel/panelThreadContext";
 import { useOpenLink } from "../browser/useOpenLink";
 import { useForgeCapability } from "../forge/forgePort";
 import { timelineHostAtom } from "../timeline/hostItems";
@@ -52,11 +53,11 @@ export function useOpenChangeRequestLink(
   const openInApp = useClientSettings((settings) => settings.pullRequestLinksOpenInApp);
   const client = useOptionalHostClient() ?? appAtomRegistry.get(timelineHostAtom);
   const forgeEnabled = useForgeCapability(client);
+  const mountedPanelRef = usePanelThreadRef(threadRef);
 
   return (event, targetUrl, targetThreadRef, _targetEnvironmentId) => {
     if (!openInApp || !forgeEnabled || shouldOpenPullRequestExternally(event)) return false;
-    const resolvedThreadRef = targetThreadRef ?? threadRef;
-    const resolvedPanelRef = panelRef ?? resolvedThreadRef;
+    const resolvedPanelRef = panelRef ?? targetThreadRef ?? mountedPanelRef;
     if (resolvedPanelRef === undefined) return false;
     const parsed = sourceControlClients.parseChangeRequestUrl(targetUrl)?.link;
     if (parsed === undefined) return false;

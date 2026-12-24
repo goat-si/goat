@@ -564,7 +564,7 @@ async fn c3_call_press_key_batch_dispatches_single_run_steps_rpc_with_ordered_re
                     "total": len(steps),
                     "executed": len(steps),
                     "failed_step": None,
-                    "steps": [{"index": i, "tool": "press_key", "ok": True, "ms": 2} for i in range(len(steps))],
+                    "steps": [{"index": i, "tool": "press_key", "ok": True, "effect": "confirmed", "ms": 2} for i in range(len(steps))],
                 })})
                 handled = True
 "#;

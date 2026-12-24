@@ -33,6 +33,7 @@ pub mod secrets;
 pub mod semantic;
 pub mod sync_db;
 pub mod taxonomy;
+pub mod thread_entries;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;

@@ -344,7 +344,11 @@ pub(super) fn project_tool_completion(
     let input = &context.input;
     let name = context.name.as_str();
     let normalized = name.to_lowercase();
-    let mcp = name.starts_with("mcp__") || name.starts_with("goat_");
+    // A Google Workspace tool stays a tool row whatever its name contains, so the store can tell
+    // that its output must not be kept.
+    let mcp = name.starts_with("mcp__")
+        || name.starts_with("goat_")
+        || goat2_contracts::google_connector_of_tool_name(name).is_some();
     let command = !mcp && (normalized.contains("bash") || normalized.contains("shell"));
     let exit = if success && command {
         number(metadata, &["exit", "exitCode"])

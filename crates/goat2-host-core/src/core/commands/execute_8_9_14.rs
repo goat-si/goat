@@ -672,6 +672,12 @@ pub(super) async fn execute_9(
                 Err(why) => return Err(command_error(Reason::NotAvailable, why.clone()).into()),
             };
             let inner = host.inner.clone();
+            // Removing a Google connector's server deletes no conversation, and that is said.
+            if let Some(oauth) = host.inner.mcp.oauth() {
+                oauth
+                    .note_unpurged(&name)
+                    .map_err(|e| command_error(Reason::Internal, e))?;
+            }
             tokio::task::spawn_blocking(move || mcp_servers.remove(&inner.settings, &name))
                 .await
                 .map_err(|e| command_error(Reason::Internal, e.to_string()))?

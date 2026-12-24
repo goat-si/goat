@@ -31,6 +31,8 @@ import (
 // refuses (503) instead. The dedupe table lives in memory, so a notify signed before the service
 // started is refused (startMs fence); with a store, every accepted register/unregister is fsynced
 // to a journal before it is answered, so ownership and tombstones survive a crash.
+//
+// An account_deleted revocation erases every registration of that account, in memory and on disk (push_erase.go).
 
 // Push defaults.
 const (
@@ -152,7 +154,7 @@ type PushStats struct {
 	Coalesced    int64
 	Duplicate    int64
 	RateLimited  int64
-	Dropped      int64 // delivery queue full
+	Dropped      int64 // delivery queue full, or the registration was gone before its turn
 	HostLimited  int64 // notify requests refused 429
 	SaveFailures int64
 }
@@ -182,6 +184,7 @@ type pushTomb struct {
 
 type pushJob struct {
 	key    pushKey
+	dev    *pushDevice // the registration it was queued for
 	target PushTarget
 	msg    PushMessage
 }
@@ -259,6 +262,11 @@ type PushService struct {
 	hosts     map[string]*pushBucket
 	seen      map[[16]byte]time.Time
 	seenOrder [][16]byte
+
+	// erasures counts account erases; eraseUnsaved is set while the store's files may still hold an erased account's
+	// registrations. Both change under journalMu (push_erase.go).
+	erasures     atomic.Uint64
+	eraseUnsaved atomic.Bool
 
 	jobs     chan pushJob
 	stop     chan struct{}
@@ -340,6 +348,9 @@ func NewPushService(c PushConfig) (*PushService, error) {
 	}
 	p.ctx, p.cancel = context.WithCancel(context.Background())
 	if c.StorePath != "" {
+		if err := p.removeStaleSnapshots(); err != nil {
+			return nil, fmt.Errorf("relayserver: push store %s: %w", c.StorePath, err)
+		}
 		if err := p.load(); err != nil {
 			return nil, err
 		}
@@ -447,12 +458,14 @@ var (
 	errPushNotFound    = errors.New("device not registered")
 	errPushClosed      = errors.New("push service closed")
 	errPushStore       = errors.New("push store write failed")
+	errPushErased      = errors.New("an account was erased since the entitlement check")
 )
 
 type pushRegistration struct {
 	account, device, platform, env, token string
 	owner                                 string
 	tsMs                                  int64
+	erasures                              uint64 // PushService.erasures before the entitlement was checked
 }
 
 // register adds or refreshes a registration; it returns the registration time.
@@ -461,6 +474,9 @@ func (p *PushService) register(r pushRegistration) (int64, error) {
 	k := pushKey{r.account, r.device}
 	p.journalMu.Lock()
 	defer p.journalMu.Unlock()
+	if p.erasures.Load() != r.erasures {
+		return 0, errPushErased
+	}
 
 	p.mu.Lock()
 	if p.closed {
@@ -950,7 +966,7 @@ func (p *PushService) notifyRoster(n pushNotify) (PushNotifyResult, pushRoster, 
 }
 
 func (p *PushService) enqueueLocked(d *pushDevice, m PushMessage) bool {
-	j := pushJob{key: d.key, target: PushTarget{Platform: d.platform, Environment: d.env, Token: d.token}, msg: m}
+	j := pushJob{key: d.key, dev: d, target: PushTarget{Platform: d.platform, Environment: d.env, Token: d.token}, msg: m}
 	select {
 	case p.jobs <- j:
 		return true
@@ -1006,6 +1022,14 @@ func (p *PushService) deliver(j pushJob) {
 		p.disabled.Add(1)
 		return
 	}
+	// Queued, then unregistered or erased: the phone no longer asked for it.
+	p.mu.Lock()
+	registered := p.devices[j.key] == j.dev
+	p.mu.Unlock()
+	if !registered {
+		p.dropped.Add(1)
+		return
+	}
 	ctx, cancel := context.WithTimeout(p.ctx, p.c.SendTimeout)
 	out, _ := prov.Send(ctx, j.target, j.msg)
 	cancel()
@@ -1041,6 +1065,7 @@ func (p *PushService) background() {
 		}
 		p.sweepSeenLocked(now)
 		p.mu.Unlock()
+		p.retryErase()
 		if p.c.Log != nil && now.Sub(lastLog) >= time.Minute {
 			st := p.Stats()
 			if st != last {
@@ -1143,20 +1168,23 @@ func (p *PushService) closeFiles() {
 	p.seenIOMu.Unlock()
 }
 
-// appendJournalIOLocked makes e durable before the caller applies and acknowledges it. Without a
+// appendJournalIOLocked makes entries durable with one write before the caller applies and acknowledges them. Without a
 // store it does nothing; on a write failure the change must not be applied (errPushStore, 503).
-func (p *PushService) appendJournalIOLocked(e pushJournalEntry) error {
+func (p *PushService) appendJournalIOLocked(entries ...pushJournalEntry) error {
 	if p.c.StorePath == "" {
 		return nil
 	}
 	if p.journalBroken || p.journal == nil {
 		return errPushStore
 	}
-	b, err := json.Marshal(e)
-	if err != nil {
-		return errPushStore
+	var b []byte
+	for _, e := range entries {
+		line, err := json.Marshal(e)
+		if err != nil {
+			return errPushStore
+		}
+		b = append(append(b, line...), '\n')
 	}
-	b = append(b, '\n')
 	if _, err := p.journal.WriteAt(b, p.journalSize); err != nil {
 		p.rollbackJournalIOLocked()
 		return errPushStore
@@ -1166,7 +1194,7 @@ func (p *PushService) appendJournalIOLocked(e pushJournalEntry) error {
 		return errPushStore
 	}
 	p.journalSize += int64(len(b))
-	p.journaled++
+	p.journaled += len(entries)
 	return nil
 }
 
@@ -1254,6 +1282,7 @@ func (p *PushService) compactStoreIOLocked() error {
 		}
 	}
 	p.journaled = 0
+	p.eraseUnsaved.Store(false)
 	return nil
 }
 

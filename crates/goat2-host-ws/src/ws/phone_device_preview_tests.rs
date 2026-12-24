@@ -59,6 +59,7 @@ impl RecordingOAuthApi {
 impl goat2_host_ports::mcp_oauth::McpOAuthApi for RecordingOAuthApi {
     fn status(&self) -> McpOAuthStatusResponse {
         McpOAuthStatusResponse {
+            google_data_pending_purge: Vec::new(),
             connections: Vec::new(),
         }
     }

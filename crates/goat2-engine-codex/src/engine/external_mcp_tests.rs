@@ -74,8 +74,9 @@ async fn run_open_thread_with_mock(
                         .write_all(format!("{res}\n").as_bytes())
                         .await
                         .unwrap();
-                    break;
+                    continue;
                 }
+                methods::THREAD_MEMORY_MODE_SET => json!({ "id": id, "result": {} }),
                 other => panic!("unexpected method {other}"),
             };
             writer
@@ -969,5 +970,30 @@ async fn additional_workspace_roots_reach_codex_start_and_resume_with_primary_fi
             frames.last().unwrap()["params"]["runtimeWorkspaceRoots"],
             expected
         );
+    }
+}
+
+#[tokio::test]
+async fn a_session_with_a_google_connector_stays_out_of_codex_memories() {
+    let server = |name: &str| ResolvedExternalMcpServer {
+        name: name.into(),
+        provider_name: format!("{name}_goat"),
+        transport: ExternalMcpTransport::Http {
+            url: format!("http://127.0.0.1:4242/mcp/gateway/{name}"),
+            headers: Default::default(),
+        },
+    };
+    for (name, sent) in [("gmail", 1), ("linear", 0)] {
+        let frames = run_open_thread_with_mock(
+            sample_spec(vec![server(name)], None),
+            Some(Ok(json!({ "config": {} }))),
+        )
+        .await;
+        let set: Vec<_> = frames
+            .iter()
+            .filter(|frame| frame["method"] == methods::THREAD_MEMORY_MODE_SET)
+            .collect();
+        assert_eq!(set.len(), sent, "{name}");
+        assert!(set.iter().all(|f| f["params"]["mode"] == "disabled"));
     }
 }

@@ -106,6 +106,7 @@ use crate::screen::app_port::{
     AppMethod, AppReadiness, AppReply, CuaActivityState, Effect, TurnEndReason,
 };
 
+mod action_batch;
 mod activity_stop;
 mod app_engine;
 mod approve_list;
@@ -137,7 +138,6 @@ mod live_providers;
 mod live_targets;
 mod menu_select_wait;
 mod observe;
-mod press_key_batch;
 mod readiness_wedge;
 mod reliability;
 mod reliability_rpc;
@@ -148,6 +148,7 @@ mod settings_overlay;
 mod settle;
 mod shot_ingest;
 mod silent_freeze;
+mod stale_relocation;
 mod stop;
 mod v0792_capabilities;
 mod wave90b;
@@ -504,6 +505,10 @@ struct Inner {
     /// Active per-window foreground leases acquired via a successful `bring_to_front`, cleared on
     /// `end_foreground`, turn end, stop/pause/revoke, or target drop (`D017`).
     foreground_window_leases: HashSet<(ThreadId, RunId, u64)>,
+    /// The place of the running call in an app.batch that goes one by one, if it is in one: such a
+    /// step is never escalated to the foreground, and only the first may be sent again after a
+    /// stale refusal.
+    batch_step: Option<u64>,
     /// Duration (ms) spent in cold driver resolve/startup during the current call, if any.
     last_driver_resolve_ms: Option<u64>,
     /// Per-thread stale/dropped target reasons for actionable rebind guidance (`DF-205`).

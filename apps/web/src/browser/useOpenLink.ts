@@ -7,6 +7,7 @@ import { AsyncResult } from "effect/reactivity";
 import { getClientSettings } from "../hooks/useSettings";
 import { readLocalApi } from "../localApi";
 import { canOpenLinksInApp, isWebUrl, resolveLinkTarget } from "./browserLinkTarget";
+import { usePanelThreadRef } from "../rightPanel/panelThreadContext.ts";
 import { openUrlInPreview } from "./openFileInPreview";
 
 const NO_EVENT = { metaKey: false, ctrlKey: false } as const;
@@ -16,11 +17,13 @@ interface OpenLinkOptions {
   readonly threadRef?: ScopedThreadRef | undefined;
 }
 
+/** Opens a link of this thread in the right panel around the caller (a Side Chat's is its main thread's). */
 export function useOpenLink(threadRef: ScopedThreadRef | null | undefined): (
   url: string,
   options?: OpenLinkOptions,
 ) => Promise<void> {
-  return (url, options) => openLinkFor(threadRef, url, options);
+  const panelRef = usePanelThreadRef(threadRef);
+  return (url, options) => openLinkFor(panelRef, url, options);
 }
 
 /** useOpenLink's open, for code outside a component render (the document viewer's link reports). */
