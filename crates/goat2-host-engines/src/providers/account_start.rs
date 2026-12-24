@@ -1,6 +1,6 @@
 //! The account of new work: a named one is checked, an omitted one is chosen.
 
-use goat2_contracts::{AccountClosedReason, AccountSelector};
+use goat2_contracts::{AccountClosedReason, AccountSelector, ProviderAccountHealth};
 #[cfg(test)]
 use goat2_engine_api::AccountSignal;
 
@@ -20,6 +20,17 @@ pub struct AccountRefusal {
     pub retryable: bool,
 }
 
+fn paused_account(instance_id: &str) -> AccountRefusal {
+    AccountRefusal {
+        reason: "account_paused",
+        message: format!(
+            "Account {instance_id} is paused, so no new work starts on it. Resume it with provider.update (paused: false) or name another account."
+        ),
+        retry_at: None,
+        retryable: false,
+    }
+}
+
 impl Providers {
     /// Whether new work may name this account. A pause refuses it, and so does a sign-in the provider closed for
     /// good. A limit does not, since it may have ended meanwhile, nor an unpaid bill, which needs no new sign-in, and
@@ -35,14 +46,7 @@ impl Providers {
             .get(&instance.driver)
             .is_some_and(|ids| ids.iter().any(|id| id == instance_id));
         if paused {
-            return Err(AccountRefusal {
-                reason: "account_paused",
-                message: format!(
-                    "Account {instance_id} is paused, so no new work starts on it. Resume it with provider.update (paused: false) or name another account."
-                ),
-                retry_at: None,
-                retryable: false,
-            });
+            return Err(paused_account(instance_id));
         }
         let health = {
             let state = self.locked();
@@ -50,6 +54,17 @@ impl Providers {
                 (state.probes.get(instance_id)).map_or_else(unknown_auth, |row| row.auth.clone());
             self.health_in(&state, &settings, &instance, &auth, None)
         };
+        Self::refuse_closed(instance_id, health)
+    }
+
+    /// Refuses a named account that a person paused or that its provider closed for good.
+    pub(super) fn refuse_closed(
+        instance_id: &str,
+        health: ProviderAccountHealth,
+    ) -> Result<(), AccountRefusal> {
+        if health.closed_reason == Some(AccountClosedReason::Paused) {
+            return Err(paused_account(instance_id));
+        }
         if !matches!(
             health.closed_reason,
             Some(
@@ -141,16 +156,15 @@ impl Providers {
         &self,
         driver: &str,
         model: Option<&str>,
-        keys_only: bool,
         among: &dyn Fn(&ProviderInstance) -> bool,
     ) -> Result<String, AccountRefusal> {
         let cut_id = uuid::Uuid::new_v4().to_string();
-        let decision = self.resolve_account_among(driver, model, &cut_id, keys_only, among);
+        let decision = self.resolve_account_among(driver, model, &cut_id, among);
         self.end_account_walk(&cut_id);
         self.selected_account(driver, model, decision)
     }
 
-    fn selected_account(
+    pub(super) fn selected_account(
         &self,
         driver: &str,
         model: Option<&str>,

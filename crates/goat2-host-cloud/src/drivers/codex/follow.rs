@@ -1,0 +1,396 @@
+//! The codex programs that run a cloud turn. A task owns each one from its start to its end, keeps what it said last, and
+//! interrupts it when a person stops the turn or when the caller of a start went away before it got an answer.
+//!
+//! The program is the only way to stop its turn: killing it leaves the turn running at the provider. So nothing here kills a
+//! program to stop a turn, and only a program that ends by itself after an interrupt counts as stopped.
+
+use std::collections::{HashMap, HashSet};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use goat2_engine_api::owned_groups;
+use goat2_engine_api::process::{GroupGuard, StderrTail};
+use serde::Deserialize;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::process::{Child, ChildStderr, ChildStdout};
+use tokio::sync::{mpsc, watch};
+
+use super::cli::{self, Scratch};
+use crate::drivers::DriverError;
+
+/// A longer line is not an event GOAT reads.
+const MAX_LINE: usize = 8 * 1024 * 1024;
+/// Turns kept after their end, so their last answer can still be read.
+const MAX_TURNS: usize = 256;
+/// How long a program may stay after it closed its output.
+const LEAVE: Duration = Duration::from_secs(10);
+
+/// An account and one of its sessions.
+type Key = (String, String);
+
+#[derive(Default)]
+struct Table {
+    turns: HashMap<Key, Arc<Turn>>,
+    reserved: HashSet<Key>,
+}
+
+/// One table per process, as the programs are this process's. Its lock is never held across an await.
+static TABLE: LazyLock<Mutex<Table>> = LazyLock::new(Mutex::default);
+
+fn table() -> MutexGuard<'static, Table> {
+    TABLE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn key(account: &str, session: &str) -> Key {
+    (account.to_owned(), session.to_owned())
+}
+
+/// A session that gets one message at a time. Free again when dropped.
+pub(in crate::drivers) struct Reserved(Key);
+
+/// None while another message to the session is on its way or its turn runs.
+pub(in crate::drivers) fn reserve(account: &str, session: &str) -> Option<Reserved> {
+    let key = key(account, session);
+    let mut table = table();
+    let runs = (table.turns.get(&key)).is_some_and(|turn| turn.now().end.is_none());
+    // Made only when it is given out: dropping one frees the session, and takes the lock that is held here.
+    (!runs && table.reserved.insert(key.clone())).then(|| Reserved(key))
+}
+
+impl Drop for Reserved {
+    fn drop(&mut self) {
+        table().reserved.remove(&self.0);
+    }
+}
+
+/// How a turn ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum End {
+    Completed,
+    /// The program ended by itself after an interrupt.
+    Interrupted,
+    Failed,
+    /// The program is gone and did not say how the turn ended. It may still run at the provider.
+    Lost,
+    /// The program ended before the turn began.
+    NotStarted(DriverError),
+}
+
+/// What a program said so far.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Seen {
+    pub session: Option<String>,
+    /// The turn began.
+    pub works: bool,
+    /// The agent's last message.
+    pub text: Option<String>,
+    pub end: Option<End>,
+}
+
+pub(super) struct Turn {
+    seen: watch::Receiver<Seen>,
+    interrupt: mpsc::UnboundedSender<()>,
+}
+
+impl Turn {
+    pub(super) fn now(&self) -> Seen {
+        self.seen.borrow().clone()
+    }
+
+    /// Interrupts the turn and waits for its end. None when it did not end by then. It is followed on, and can be
+    /// interrupted again.
+    pub(super) async fn stop(&self, until: tokio::time::Instant) -> Option<End> {
+        let _ = self.interrupt.send(());
+        let mut seen = self.seen.clone();
+        let ended = seen.wait_for(|seen| seen.end.is_some());
+        let ended = tokio::time::timeout_at(until, ended).await.ok()?.ok()?;
+        ended.end.clone()
+    }
+}
+
+pub(super) fn turn(account: &str, session: &str) -> Option<Arc<Turn>> {
+    table().turns.get(&key(account, session)).cloned()
+}
+
+fn remember(account: &str, session: &str, turn: Arc<Turn>) {
+    let mut table = table();
+    if table.turns.len() >= MAX_TURNS {
+        table.turns.retain(|_, turn| turn.now().end.is_none());
+    }
+    table.turns.insert(key(account, session), turn);
+}
+
+/// Interrupts the turn unless its caller got the answer.
+struct Caller(Option<mpsc::UnboundedSender<()>>);
+
+impl Drop for Caller {
+    fn drop(&mut self) {
+        if let Some(interrupt) = self.0.take() {
+            let _ = interrupt.send(());
+        }
+    }
+}
+
+/// What a program is started with.
+pub(super) struct Start {
+    pub command: Command,
+    /// The task, on its standard input.
+    pub input: String,
+    /// The folder it runs in.
+    pub folder: Scratch,
+    pub account: String,
+    /// Held until the turn of a message is known. None for a new session.
+    pub reserved: Option<Reserved>,
+}
+
+/// Starts a program and returns its session's id: for a new session once it has one, for a message once its turn began.
+pub(super) async fn start(start: Start) -> Result<String, DriverError> {
+    let Start {
+        mut command,
+        input,
+        folder,
+        account,
+        reserved,
+    } = start;
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cli::spawn(command).map_err(|_| cli::missing("Codex"))?;
+    let mut group = GroupGuard::new(child.id());
+    // Unrecorded it would outlive a host that is killed. Dropping the child and its group ends it here.
+    let recorded = owned_groups::register_child(&child).map_err(|_| cli::not_prepared())?;
+    let (Some(mut stdin), Some(stdout), Some(stderr)) =
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    else {
+        return Err(cli::not_prepared());
+    };
+    tokio::spawn(async move {
+        // A program that ends without reading its task says why itself.
+        let _ = stdin.write_all(input.as_bytes()).await;
+    });
+    let is_message = reserved.is_some();
+    let (say, mut seen) = watch::channel(Seen::default());
+    let (interrupt, interrupts) = mpsc::unbounded_channel();
+    let turn = Arc::new(Turn {
+        seen: seen.clone(),
+        interrupt: interrupt.clone(),
+    });
+    let mut caller = Caller(Some(interrupt));
+    let program = Program {
+        child,
+        interrupts,
+        say,
+        turn,
+        account,
+        reserved,
+        interrupted: false,
+        waiting: false,
+    };
+    tokio::spawn(async move {
+        if program.follow(stdout, stderr).await {
+            // The leader was waited for, so the group's id may name another one now.
+            group.disarm();
+        }
+        drop((group, recorded, folder));
+    });
+    let known = |seen: &Seen| {
+        let began = seen.session.is_some() && (seen.works || !is_message);
+        began || seen.end.is_some()
+    };
+    let lost = || DriverError::Unconfirmed("Codex ended without an answer.".into());
+    let first = (seen.wait_for(known).await).map_err(|_| lost())?.clone();
+    if let Some(End::NotStarted(error)) = first.end {
+        return Err(error);
+    }
+    let session = first.session.ok_or_else(lost)?;
+    caller.0 = None;
+    Ok(session)
+}
+
+#[derive(Deserialize)]
+struct Event {
+    #[serde(rename = "type")]
+    kind: String,
+    thread_id: Option<String>,
+    item: Option<Item>,
+}
+
+#[derive(Deserialize)]
+struct Item {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    text: Option<String>,
+}
+
+struct Program {
+    child: Child,
+    interrupts: mpsc::UnboundedReceiver<()>,
+    say: watch::Sender<Seen>,
+    turn: Arc<Turn>,
+    account: String,
+    reserved: Option<Reserved>,
+    /// An interrupt was sent.
+    interrupted: bool,
+    /// An interrupt is due once the turn began. Before that the program may drop it.
+    waiting: bool,
+}
+
+impl Program {
+    /// Returns whether the program was waited for.
+    async fn follow(mut self, mut stdout: ChildStdout, stderr: ChildStderr) -> bool {
+        let errors = tokio::spawn(read_errors(stderr));
+        let (mut line, mut buffer) = (Vec::new(), vec![0; 16 * 1024]);
+        let mut too_long = false;
+        loop {
+            let count = tokio::select! {
+                read = stdout.read(&mut buffer) => read.unwrap_or(0),
+                Some(()) = self.interrupts.recv() => {
+                    self.waiting = true;
+                    self.interrupt();
+                    continue;
+                }
+            };
+            if count == 0 {
+                break;
+            }
+            for part in buffer[..count].split_inclusive(|byte| *byte == b'\n') {
+                too_long |= line.len() + part.len() > MAX_LINE;
+                if too_long {
+                    line.clear();
+                } else {
+                    line.extend_from_slice(part);
+                }
+                if part.ends_with(b"\n") {
+                    if !too_long {
+                        self.read(&line);
+                    }
+                    line.clear();
+                    too_long = false;
+                }
+            }
+            self.interrupt();
+        }
+        self.read(&line);
+        let status = self.child.wait();
+        let status = (tokio::time::timeout(LEAVE, status).await)
+            .ok()
+            .and_then(Result::ok);
+        // A helper that holds the output open must not keep the turn from ending.
+        let errors = tokio::time::timeout(Duration::from_secs(1), errors).await;
+        let errors = errors.ok().and_then(Result::ok).unwrap_or_default();
+        self.ended(status.and_then(|status| status.code()), &errors);
+        status.is_some()
+    }
+
+    /// Sends a due interrupt to the program itself. A wrapper passes it on, so its group would get it twice.
+    fn interrupt(&mut self) {
+        if !self.waiting || !self.say.borrow().works {
+            return;
+        }
+        self.waiting = false;
+        #[cfg(unix)]
+        if let Some(pid) = self
+            .child
+            .id()
+            .and_then(|pid| libc::pid_t::try_from(pid).ok())
+        {
+            // SAFETY: a signal to our own child. Its id is known only until it was waited for, so it names no other process.
+            self.interrupted |= unsafe { libc::kill(pid, libc::SIGINT) } == 0;
+        }
+    }
+
+    fn read(&mut self, line: &[u8]) {
+        let Ok(event) = serde_json::from_slice::<Event>(line) else {
+            return;
+        };
+        match event.kind.as_str() {
+            "thread.started" => {
+                self.say.send_modify(|seen| seen.session = event.thread_id);
+                if self.reserved.is_none() {
+                    self.remember();
+                }
+            }
+            "turn.started" => {
+                self.say.send_modify(|seen| seen.works = true);
+                self.remember();
+                self.reserved = None;
+            }
+            "item.completed" => {
+                let message =
+                    (event.item).filter(|item| item.kind.as_deref() == Some("agent_message"));
+                if let Some(text) = message.and_then(|item| item.text) {
+                    self.say.send_modify(|seen| seen.text = Some(text));
+                }
+            }
+            "turn.completed" => self.end(End::Completed),
+            "turn.failed" => self.end(End::Failed),
+            _ => {}
+        }
+    }
+
+    /// Makes the turn the one of its session.
+    fn remember(&self) {
+        let session = self.say.borrow().session.clone();
+        if let Some(session) = session {
+            remember(&self.account, &session, Arc::clone(&self.turn));
+        }
+    }
+
+    fn end(&self, end: End) {
+        self.say.send_modify(|seen| {
+            seen.end.get_or_insert(end);
+        });
+    }
+
+    fn ended(&self, code: Option<i32>, errors: &str) {
+        let seen = self.say.borrow().clone();
+        let began = seen.works || (seen.session.is_some() && self.reserved.is_none());
+        self.end(if !began {
+            End::NotStarted(refusal(errors))
+        } else if self.interrupted && matches!(code, Some(0 | 1)) {
+            End::Interrupted
+        } else {
+            End::Lost
+        });
+    }
+}
+
+async fn read_errors(mut from: ChildStderr) -> String {
+    let (mut tail, mut buffer) = (StderrTail::default(), [0; 4096]);
+    while let Ok(count @ 1..) = from.read(&mut buffer).await {
+        tail.push(&buffer[..count]);
+    }
+    tail.text()
+}
+
+/// Why a program ended before its turn. Its own words can hold paths and addresses, so only known ones are told, in other
+/// words. A start that ended for an unknown reason may have reached the provider.
+fn refusal(errors: &str) -> DriverError {
+    let has = |parts: &[&str]| parts.iter().any(|part| errors.contains(part));
+    let refused = |message: &str| DriverError::Refused(message.to_owned());
+    if has(&["already has an active turn"]) {
+        refused("The session still works on its last message. Wait for it or stop it first.")
+    } else if has(&["outcome may be unknown"]) {
+        DriverError::Unconfirmed(
+            "Codex Cloud did not confirm the start. A saved environment that does not exist is one reason.".into(),
+        )
+    } else if has(&[
+        "Not logged in",
+        "not logged in",
+        "codex login",
+        "401 Unauthorized",
+    ]) {
+        DriverError::AccessRefused(
+            "Codex is not signed in to a ChatGPT account here. Sign the account in and try again."
+                .into(),
+        )
+    } else if has(&["--cloud cannot", "Cloud resume uses"]) {
+        refused("Codex Cloud does not take a setting of this account or of this start.")
+    } else if has(&["unexpected argument", "unrecognized subcommand"]) {
+        refused("This version of Codex cannot run cloud sessions. Update it.")
+    } else {
+        DriverError::Unconfirmed("Codex ended before it confirmed the start.".into())
+    }
+}

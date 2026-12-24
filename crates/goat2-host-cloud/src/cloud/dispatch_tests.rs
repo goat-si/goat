@@ -670,11 +670,11 @@ async fn a_refused_step_forgets_what_the_account_reached() {
     assert_eq!(lab.driver.calls().len(), 1);
 }
 
+/// Never start a session through [drivers::all] in a test: the drivers run this machine's own programs and accounts.
 #[tokio::test]
-async fn every_provider_of_this_build_is_listed_and_refuses() {
+async fn every_provider_of_this_build_is_listed() {
     let dir = tempfile::tempdir().unwrap();
     let runtime = CloudRuntimeDispatch::new(dir.path().into());
-    assert!(!runtime.ready());
     let accounts = Accounts::default();
     let call = CloudCall {
         accounts: &accounts,
@@ -693,17 +693,9 @@ async fn every_provider_of_this_build_is_listed_and_refuses() {
         "antigravityCloud",
     ];
     assert_eq!(ids, expected);
-    assert!(providers.iter().all(|p| !p.available));
     let states: Vec<_> = (providers[0].accounts.iter())
         .map(|account| account.state.as_str())
         .collect();
     assert_eq!(states, ["ready", "ready", "closed", "credential_missing"]);
-    for id in expected {
-        let mut request = spawn();
-        request["input"]["providerId"] = json!(id);
-        let request = serde_json::from_value(request).unwrap();
-        let refused = runtime.run(call.clone(), &request).await.unwrap_err();
-        assert_eq!(refused.reason, "not_available");
-    }
     assert_eq!(drivers::all().len(), expected.len());
 }

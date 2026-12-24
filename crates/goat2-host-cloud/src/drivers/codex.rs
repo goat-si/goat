@@ -1,23 +1,309 @@
-//! Codex Cloud. Declared here so accounts, addresses and the overview know the provider. It has no `capabilities` yet, so the
-//! dispatcher answers `not_available` and never calls it.
+//! Codex Cloud through the account's own codex program: codex exec --cloud starts a session and codex exec resume
+//! --cloud sends a message. GOAT follows the program ([follow]) and asks the provider nothing else, so reading a session costs
+//! and wakes nothing.
 
-use goat2_contracts::CloudAgentProviderIdKnown;
+pub(super) mod access;
+pub(super) mod cli;
+pub(super) mod follow;
+#[cfg(all(test, unix))]
+pub(super) mod testkit;
+
+use std::time::Duration;
+
+use async_trait::async_trait;
+use goat2_contracts::{
+    CloudAgentCapabilities, CloudAgentControl, CloudAgentGithubAccess, CloudAgentLifecycle,
+    CloudAgentProviderIdKnown, CloudAgentSpawnRequest, CloudAgentVmPreset,
+};
 use goat2_host_engines::providers::cloud_accounts::CloudAccountRule;
 
-use super::CloudAgentDriver;
+use self::access::{Tools, default_branch_only, may_cost, only_linux, only_one};
+use self::cli::Scratch;
+use self::follow::{End, Seen, Start};
+use super::{
+    CloudAgentDriver, CloudWakePolicy, DriverCall, DriverError, ProbedRepo, SessionUpdate,
+};
+use crate::cloud::repos::Repository;
+use crate::cloud::sessions::SessionRow;
+
+const RULE: CloudAccountRule = CloudAccountRule {
+    driver: "codex",
+    registry_agent: None,
+    secret_setting: None,
+};
+
+/// The machine choice without a saved environment. Also kept with a session that runs on it.
+const READ_ONLY: &str = "read-only";
+const READ_ONLY_NOTE: &str = "This session runs without a saved Codex environment, so it can read the repository and not change files.";
+const NOT_FOLLOWED: &str = "GOAT no longer follows this session, so its state is not known here. Look at it on the provider's page.";
+/// Time kept for the answer after a stop that was not confirmed.
+const ANSWER: Duration = Duration::from_secs(2);
 
 pub struct CodexCloud;
 
+/// The state of a session its provider does not report to GOAT. Idle, and without an active run.
+pub(super) fn not_reported(message: &str) -> SessionUpdate {
+    SessionUpdate {
+        lifecycle: Some(CloudAgentLifecycle::Unknown("not_reported".into())),
+        message: Some(message.to_owned()),
+        ..SessionUpdate::default()
+    }
+}
+
+/// A model name that is passed on as one argument.
+pub(super) fn model_of(input: &CloudAgentSpawnRequest) -> Result<Option<String>, DriverError> {
+    let Some(model) = input.model.as_deref().map(str::trim) else {
+        return Ok(None);
+    };
+    if model.is_empty() || model.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(DriverError::Refused(
+            "This is not a model name, so nothing was started.".into(),
+        ));
+    }
+    Ok(Some(model.to_owned()))
+}
+
+pub(super) fn not_offered() -> DriverError {
+    DriverError::Refused("The provider does not offer this step.".into())
+}
+
+/// The saved environment a start names. None: it runs without one.
+fn environment(input: &CloudAgentSpawnRequest) -> Result<Option<&str>, DriverError> {
+    match input.vm_preset.as_deref() {
+        None | Some(READ_ONLY) => Ok(None),
+        Some(id)
+            if id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_-".contains(c)) =>
+        {
+            Ok(Some(id))
+        }
+        Some(_) => Err(DriverError::Refused(
+            "This is not the id of a saved Codex environment, so nothing was started.".into(),
+        )),
+    }
+}
+
+/// What a followed turn says about its session.
+fn update(seen: Seen, read_only: bool) -> SessionUpdate {
+    let sleeping = |message: Option<String>| SessionUpdate {
+        lifecycle: Some(CloudAgentLifecycle::Sleeping),
+        message,
+        ..SessionUpdate::default()
+    };
+    match seen.end {
+        None => SessionUpdate {
+            lifecycle: Some(CloudAgentLifecycle::Running),
+            message: read_only.then(|| READ_ONLY_NOTE.to_owned()),
+            ..SessionUpdate::default()
+        },
+        Some(End::Completed) => sleeping(seen.text),
+        Some(End::Interrupted) => sleeping(Some("The turn was stopped.".into())),
+        Some(End::Failed) => SessionUpdate {
+            lifecycle: Some(CloudAgentLifecycle::Failed),
+            message: Some("Codex reported that the turn failed.".into()),
+            ..SessionUpdate::default()
+        },
+        Some(End::Lost | End::NotStarted(_)) => not_reported(NOT_FOLLOWED),
+    }
+}
+
+fn session_id(known: &SessionRow) -> Result<&str, DriverError> {
+    let id = known.state.session_id.as_deref();
+    id.filter(|id| uuid::Uuid::try_parse(id).is_ok())
+        .ok_or_else(|| DriverError::Refused("This is not a Codex session id.".into()))
+}
+
+pub(super) async fn spawn_with(
+    tools: &Tools,
+    call: &DriverCall<'_>,
+    input: &CloudAgentSpawnRequest,
+    repos: &[Repository],
+) -> Result<SessionUpdate, DriverError> {
+    may_cost(call, &RULE)?;
+    only_linux(input)?;
+    if input.effort.is_some() {
+        return Err(DriverError::Refused(
+            "Codex Cloud takes no effort level from here, so nothing was started.".into(),
+        ));
+    }
+    let repo = only_one(repos)?;
+    let environment = environment(input)?;
+    let mut args: Vec<String> = ["exec", "--cloud", "--json", "--skip-git-repo-check"]
+        .map(str::to_owned)
+        .into();
+    args.extend(model_of(input)?.map(|model| format!("--model={model}")));
+    args.extend(environment.map(|id| format!("--env={id}")));
+    args.push("-".into());
+    let facts = tools.look(repo).await;
+    default_branch_only(&facts)?;
+    let folder = Scratch::new().map_err(|_| cli::not_prepared())?;
+    cli::write_repository(folder.path(), repo, facts.default_branch.as_deref())
+        .map_err(|_| cli::not_prepared())?;
+    let session = follow::start(Start {
+        command: cli::codex(&call.target, &args, folder.path())?,
+        input: input.prompt.clone(),
+        folder,
+        account: call.account_id.clone(),
+        reserved: None,
+    })
+    .await?;
+    let read_only = environment.is_none();
+    Ok(SessionUpdate {
+        session_id: Some(session),
+        stream_position: read_only.then(|| READ_ONLY.to_owned()),
+        ..update(Seen::default(), read_only)
+    })
+}
+
+async fn send(
+    call: &DriverCall<'_>,
+    known: &SessionRow,
+    text: &str,
+) -> Result<SessionUpdate, DriverError> {
+    may_cost(call, &RULE)?;
+    if call.wake != CloudWakePolicy::AllowWake {
+        return Err(DriverError::WouldWake);
+    }
+    let id = session_id(known)?;
+    let reserved = follow::reserve(&call.account_id, id).ok_or_else(|| {
+        DriverError::Refused(
+            "The session still works on its last message. Wait for it or stop it first.".into(),
+        )
+    })?;
+    let args = [
+        "exec",
+        "resume",
+        "--cloud",
+        "--json",
+        "--skip-git-repo-check",
+        id,
+        "-",
+    ];
+    let folder = Scratch::new().map_err(|_| cli::not_prepared())?;
+    follow::start(Start {
+        command: cli::codex(&call.target, &args.map(str::to_owned), folder.path())?,
+        input: text.to_owned(),
+        folder,
+        account: call.account_id.clone(),
+        reserved: Some(reserved),
+    })
+    .await?;
+    Ok(update(Seen::default(), is_read_only(known)))
+}
+
+fn is_read_only(known: &SessionRow) -> bool {
+    known.stream_position.as_deref() == Some(READ_ONLY)
+}
+
+async fn stop(call: &DriverCall<'_>, known: &SessionRow) -> Result<SessionUpdate, DriverError> {
+    if !cfg!(unix) {
+        return Err(DriverError::Refused(
+            "GOAT cannot stop a Codex session from this system. Stop it on the provider's page."
+                .into(),
+        ));
+    }
+    let id = session_id(known)?;
+    let Some(turn) = follow::turn(&call.account_id, id) else {
+        return if known.state.lifecycle == CloudAgentLifecycle::Sleeping {
+            Ok(SessionUpdate {
+                message: known.state.message.clone(),
+                ..SessionUpdate::default()
+            })
+        } else {
+            Err(DriverError::Refused(
+                "GOAT no longer follows this session, so it cannot stop it. Stop it on the provider's page.".into(),
+            ))
+        };
+    };
+    if turn.now().end.is_none() && turn.stop(call.deadline - ANSWER).await.is_none() {
+        return Err(DriverError::Unconfirmed(
+            "Codex has not confirmed the stop yet. The session can be stopped again.".into(),
+        ));
+    }
+    Ok(update(turn.now(), is_read_only(known)))
+}
+
+#[async_trait]
 impl CloudAgentDriver for CodexCloud {
     fn provider(&self) -> CloudAgentProviderIdKnown {
         CloudAgentProviderIdKnown::Codex
     }
 
     fn credential_rule(&self) -> CloudAccountRule {
-        CloudAccountRule {
-            driver: "codex",
-            registry_agent: None,
-            secret_setting: None,
+        RULE
+    }
+
+    fn capabilities(&self) -> Option<CloudAgentCapabilities> {
+        Some(CloudAgentCapabilities {
+            operating_systems: vec!["linux".into()],
+            vm_presets: vec![CloudAgentVmPreset {
+                id: READ_ONLY.into(),
+                label: "No saved environment (reads the repository, changes no files)".into(),
+                cpus: None,
+                memory_gb: None,
+                disk_gb: None,
+                gpu: None,
+            }],
+            // The program checks the name and lists none for its cloud.
+            models: Vec::new(),
+            github_access: CloudAgentGithubAccess::ProviderApp,
+            steer: false,
+            sleep: false,
+            keep_awake: false,
+            spending_limit: false,
+            resource_samples: false,
+        })
+    }
+
+    async fn probe_repos(
+        &self,
+        _: &DriverCall<'_>,
+        repos: &[Repository],
+    ) -> Result<Vec<ProbedRepo>, DriverError> {
+        Ok(Tools::default().probe(repos, true, None).await)
+    }
+
+    async fn spawn(
+        &self,
+        call: &DriverCall<'_>,
+        input: &CloudAgentSpawnRequest,
+        repos: &[Repository],
+    ) -> Result<SessionUpdate, DriverError> {
+        spawn_with(&Tools::default(), call, input, repos).await
+    }
+
+    async fn read_session(
+        &self,
+        call: &DriverCall<'_>,
+        known: &SessionRow,
+    ) -> Result<SessionUpdate, DriverError> {
+        match follow::turn(&call.account_id, session_id(known)?) {
+            Some(turn) => Ok(update(turn.now(), is_read_only(known))),
+            // It ran when GOAT ended.
+            None if known.state.lifecycle.is_active() => Ok(not_reported(NOT_FOLLOWED)),
+            None => Err(DriverError::WouldWake),
+        }
+    }
+
+    async fn control(
+        &self,
+        call: &DriverCall<'_>,
+        known: &SessionRow,
+        control: &CloudAgentControl,
+    ) -> Result<SessionUpdate, DriverError> {
+        match control {
+            CloudAgentControl::Send { text, .. } => send(call, known, text).await,
+            CloudAgentControl::Stop {} => stop(call, known).await,
+            CloudAgentControl::Sleep {}
+            | CloudAgentControl::Wake {}
+            | CloudAgentControl::KeepAwake {}
+            | CloudAgentControl::CancelKeepAwake {}
+            | CloudAgentControl::RaiseBudgetAndResume { .. } => Err(not_offered()),
         }
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "codex/tests.rs"]
+mod tests;
